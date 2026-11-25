@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +28,7 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
+import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from "./boards.ts";
@@ -233,6 +234,11 @@ export interface SubmitOptions {
 	/** Files of the conversation's folder that the owner pointed at in the message ("src/a.ts", "src/a.ts#20-45"). */
 	mentions?: string[];
 	quotes?: SentQuote[];
+	/**
+	 * The owner's own words, where pine wrote words of its own around them in `prompt` (the first
+	 * message of a goal or a swarm): what a UI shows of the message. Kept as `TaskMeta.body`.
+	 */
+	shown?: string;
 	/** See TaskMeta.compact. */
 	compact?: boolean;
 	/** See TaskMeta.via. */
@@ -418,6 +424,8 @@ export class AgentManager {
 	private lives = new Map<string, Live>();
 	private creating = new Map<string, Promise<Live>>();
 	private lanes = new Map<string, Promise<void>>();
+	private quieting = new Map<string, Promise<void>>();
+	private renaming = new Map<string, Promise<unknown>>();
 	private running = new Map<number, RunContext & { live?: Live }>();
 	private waiters = new Map<number, Array<(r: TaskResult) => void>>();
 	private taints = new Map<number, string>();
@@ -860,7 +868,7 @@ export class AgentManager {
 			prompt += `\n\n[your owner points at ${named.length === 1 ? "this file" : "these files"} in your working folder: ${named.join(", ")}. Read ${named.length === 1 ? "it" : "them"} before you answer.]`;
 		}
 		const head = quotes ? withQuotes(quotes, "") : "";
-		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : undefined;
+		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : trust === "owner" && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
 
 		if (o.whenBusy === "steer" && !ephemeral) {
 			const live = this.lives.get(`${agent.id}:${session}`);
@@ -1211,6 +1219,7 @@ export class AgentManager {
 			this.kv.set(`note:${agentId}:${key}`, null);
 			this.kv.set(`branch:${agentId}:${key}`, null);
 			this.kv.set(`visited:${agentId}:${key}`, null);
+			this.kv.set(`bookmarks:${agentId}:${key}`, null);
 			this.slots.forget(`${agentId}:${key}`);
 			this.goals.drop(agentId, key);
 			this.swarms.drop(agentId, key);
@@ -1283,8 +1292,11 @@ export class AgentManager {
 		});
 		const next = run.then(() => {}, () => {});
 		this.lanes.set(lane, next);
+		this.quieting.set(lane, next);
 		void next.finally(() => {
-			if (this.lanes.get(lane) === next) this.lanes.delete(lane);
+			if (this.quieting.get(lane) === next) this.quieting.delete(lane);
+			const now = [...this.lanes].find(([, p]) => p === next)?.[0];
+			if (now) this.lanes.delete(now);
 		});
 		return run;
 	}
@@ -1591,6 +1603,31 @@ export class AgentManager {
 		const names = new Set(list.map((s) => s.session));
 		for (const s of list) if (s.branch && !names.has(s.branch.from)) s.branch = undefined;
 		return [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)];
+	}
+
+	bookmarksOf(agentId: string, session: string): Bookmark[] {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		return bookmarkList(this.kv.get(`bookmarks:${agentId}:${sessionKey(session)}`));
+	}
+
+	addBookmark(agentId: string, session: string, value: unknown): Bookmark {
+		const read = readBookmark(value);
+		if (typeof read === "string") throw new Error(read);
+		const list = this.bookmarksOf(agentId, session);
+		const same = list.find((b) => JSON.stringify(b.source) === JSON.stringify(read.source) && b.start === read.start && b.end === read.end);
+		if (same) return same;
+		if (list.length >= MAX_BOOKMARKS) throw new Error(`a conversation has at most ${MAX_BOOKMARKS} bookmarks; remove one first`);
+		const made: Bookmark = { id: randomUUID(), ...read, created: Date.now() };
+		this.kv.set(`bookmarks:${agentId}:${sessionKey(session)}`, [...list, made]);
+		return made;
+	}
+
+	removeBookmark(agentId: string, session: string, id: string): boolean {
+		const list = this.bookmarksOf(agentId, session);
+		const kept = list.filter((b) => b.id !== id);
+		if (kept.length === list.length) return false;
+		this.kv.set(`bookmarks:${agentId}:${sessionKey(session)}`, kept.length ? kept : null);
+		return true;
 	}
 
 	/** Pin a conversation, so that it stays however long it is not used, or take the pin off. */
@@ -1934,6 +1971,7 @@ export class AgentManager {
 			this.kv.set(`note:${agentId}:${key}`, null);
 			this.kv.set(`branch:${agentId}:${key}`, null);
 			this.kv.set(`visited:${agentId}:${key}`, null);
+			this.kv.set(`bookmarks:${agentId}:${key}`, null);
 			this.slots.forget(`${agentId}:${key}`);
 			this.kv.set(`folder:${agentId}:${key}`, null);
 			this.kv.set(`group:${agentId}:${key}`, null);
@@ -2095,7 +2133,17 @@ export class AgentManager {
 	}
 
 	/** Give a conversation another name. Everything stays with it: its history, its pin, what it listens to. */
-	async renameSession(agentId: string, from: string, wanted: string): Promise<{ session: string; name?: string }> {
+	renameSession(agentId: string, from: string, wanted: string): Promise<{ session: string; name?: string }> {
+		const run = (this.renaming.get(agentId) ?? Promise.resolve()).then(() => this.renameNow(agentId, from, wanted));
+		const next = run.catch(() => {});
+		this.renaming.set(agentId, next);
+		void next.finally(() => {
+			if (this.renaming.get(agentId) === next) this.renaming.delete(agentId);
+		});
+		return run;
+	}
+
+	private async renameNow(agentId: string, from: string, wanted: string): Promise<{ session: string; name?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const a = sessionKey(from);
@@ -2106,13 +2154,55 @@ export class AgentManager {
 		if (a === "main" || from.endsWith("~u")) throw new Error(a === "main" ? "the main conversation cannot be renamed" : "this conversation holds what came from outside and cannot be renamed");
 		if (a === b) return named();
 		const root = path.join(agent.dir, "sessions");
+		const busy = (key: string) => this.lanes.has(key) || [...this.running.values()].some((r) => `${r.task.agent}:${r.task.session}` === key);
+		for (;;) {
+			const waits: Promise<unknown>[] = [];
+			for (const key of [`${agentId}:${a}`, `${agentId}:${a}~u`]) {
+				for (const p of [this.creating.get(key), this.quieting.get(key)]) if (p) waits.push(p);
+				const live = this.lives.get(key);
+				if (live && !live.current && !busy(key)) waits.push(this.dispose(live));
+			}
+			if (!waits.length) break;
+			await Promise.allSettled(waits);
+		}
 		if (b === "main" || b === "new" || fs.existsSync(path.join(root, b)) || fs.existsSync(path.join(root, `${b}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === b)) throw new Error(`${agentId} already has a conversation called ${b}`);
-		for (const end of ["", "~u"]) if (this.lives.get(`${agentId}:${a}${end}`)?.current) throw new Error(`the conversation ${from} of ${agentId} is working; rename it when it is done`);
 		for (const end of ["", "~u"]) {
-			const live = this.lives.get(`${agentId}:${a}${end}`);
-			if (live) await this.dispose(live);
+			const was = `${agentId}:${a}${end}`;
+			const now = `${agentId}:${b}${end}`;
 			if (fs.existsSync(path.join(root, `${a}${end}`))) fs.renameSync(path.join(root, `${a}${end}`), path.join(root, `${b}${end}`));
-			for (const mark of ["taint", "keep", "prefix", "note", "visited", "name"]) {
+			const live = this.lives.get(was);
+			if (live) {
+				this.lives.delete(was);
+				this.lives.set(now, live);
+				live.key = `${b}${end}`;
+				live.stale = true;
+				const files = live.session?.sessionManager;
+				if (files) {
+					files.sessionDir = path.join(root, live.key);
+					if (files.sessionFile) files.sessionFile = path.join(files.sessionDir, path.basename(files.sessionFile));
+				}
+			}
+			for (const [old, fresh] of [[this.views.file(was), this.views.file(now)], [this.localFile(was), this.localFile(now)]]) if (fs.existsSync(old)) fs.renameSync(old, fresh);
+			for (const l of this.lives.values()) {
+				if (l.perm === was) l.perm = now;
+				if (l.board === was) l.board = now;
+			}
+			const lane = this.lanes.get(was);
+			if (lane) this.lanes.delete(was), this.lanes.set(now, lane);
+			for (const r of this.running.values()) {
+				if (r.task.agent === agentId && r.task.session === `${a}${end}`) r.task.session = `${b}${end}`;
+				if (r.task.meta.notify?.agent === agentId && r.task.meta.notify.session === `${a}${end}`) r.task.meta.notify.session = `${b}${end}`;
+				if (r.task.meta.board === was) r.task.meta.board = now;
+			}
+			const pool = this.poolAt.get(was);
+			if (pool) this.poolAt.delete(was), this.poolAt.set(now, pool);
+			for (const key of [...this.pooling].filter((k) => k.endsWith(`:${was}`))) this.pooling.delete(key), this.pooling.add(`${key.slice(0, -was.length)}${now}`);
+			for (const map of [this.refused, this.handed, this.toldMode, this.toldHome, this.declared] as Array<Map<string, unknown>>) {
+				const had = map.get(was);
+				map.delete(was);
+				if (had !== undefined) map.set(now, had);
+			}
+			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "name"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -2223,6 +2313,8 @@ export class AgentManager {
 		// It is shown under the original, so it is in the original's group.
 		const group = this.kv.get<string>(`group:${agentId}:${from}`);
 		if (group) this.kv.set(`group:${agentId}:${to}`, group);
+		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
+		if (bookmarks.length) this.kv.set(`bookmarks:${agentId}:${to}`, bookmarks);
 		this.kv.set(`branch:${agentId}:${to}`, { from, at: msg.id });
 		if (called) this.nameSession(agentId, to, called);
 		this.log.info(`the conversation ${from} of ${agentId} was branched after message #${msg.id} into ${to}${marks.taint ? " (it holds outside content)" : ""}`);
@@ -2291,13 +2383,13 @@ export class AgentManager {
 	}
 
 	private enqueue(task: Task): void {
-		const lane = `${task.agent}:${task.session}`;
-		const next = (this.lanes.get(lane) ?? Promise.resolve())
+		const next = (this.lanes.get(`${task.agent}:${task.session}`) ?? Promise.resolve())
 			.then(() => this.execute(task))
 			.catch((e) => this.log.error(`task #${task.id} crashed`, e));
-		this.lanes.set(lane, next);
+		this.lanes.set(`${task.agent}:${task.session}`, next);
 		void next.finally(() => {
-			if (this.lanes.get(lane) !== next) return;
+			const lane = [...this.lanes].find(([, p]) => p === next)?.[0];
+			if (!lane) return;
 			this.lanes.delete(lane);
 			// The conversation has nothing left to do: now it hears which of its background commands have ended meanwhile.
 			this.programs.nudge(lane);
@@ -2310,14 +2402,18 @@ export class AgentManager {
 		if (!agent) return this.finish(task, "failed", "", `agent ${task.agent} no longer exists`, undefined);
 		// (In its model server's own queue, where that server has a limit of its own.)
 		const slot = await this.limiterOf(this.modelRefOf(task, agent)).acquire(task.priority);
-		if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return slot.release();
+		const stored = this.tasks.get(task.id);
+		if (this.stopping || stored?.status !== "pending") return slot.release();
+		task.session = stored.session;
+		if (stored.meta.notify) task.meta.notify = stored.meta.notify;
+		if (stored.meta.board) task.meta.board = stored.meta.board;
 		const ctx: RunContext & { live?: Live } = { task, slot };
 		this.running.set(task.id, ctx);
 		const started = Date.now();
 		this.tasks.update(task.id, { status: "running", started });
 		const source = `agent:${agent.id}`;
 		// Fields every activity event carries, so a viewer can attach it to the conversation that caused it.
-		const ids = { task: task.id, agent: agent.id, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
+		const ids = { task: task.id, agent: agent.id, get session() { return task.session; }, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
 		this.bus.publish(`agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 
 		const stats: NonNullable<Task["meta"]["stats"]> = { input: 0, output: 0, turns: 0, tools: [], ms: 0 };
@@ -2500,7 +2596,6 @@ export class AgentManager {
 			error = errText(e);
 		} finally {
 			slot.release();
-			this.running.delete(task.id);
 			stats.ms = Date.now() - started;
 			if (live) {
 				// A message that was steered in just as the work ended, or before it was stopped, was not
@@ -2518,10 +2613,14 @@ export class AgentManager {
 		}
 		// What the task left in its conversation's folder, for the owner's undo. A sub-agent's work is recorded when the task above it ends.
 		const top = task.meta.root ?? task.id;
-		if (!this.stopping) await this.turns.ended(task, top !== task.id && this.running.has(top) ? 0 : stats.tools.length);
-		// Met once it answered: a model that failed has met nobody.
-		if (status === "done" && introducing) this.kv.set(introducedKey(agent.id), Date.now());
-		this.finish(task, status, text, error, stats);
+		try {
+			if (!this.stopping) await this.turns.ended(task, top !== task.id && this.running.has(top) ? 0 : stats.tools.length);
+			// Met once it answered: a model that failed has met nobody.
+			if (status === "done" && introducing) this.kv.set(introducedKey(agent.id), Date.now());
+			this.finish(task, status, text, error, stats);
+		} finally {
+			this.running.delete(task.id);
+		}
 	}
 
 	private causeOf(task: Task): PineEvent {
@@ -2931,7 +3030,6 @@ export class AgentManager {
 				roots.fixed = rights.fixed;
 			}
 		}
-		const taintKey = `taint:${agent.id}:${task.session}`;
 		const persistTaint = !ephemeral && cfg.security.taint === "session";
 
 		const live: Live = {
@@ -2947,12 +3045,12 @@ export class AgentManager {
 			cap: trust === "owner" ? task.meta.level : undefined,
 			runtime: undefined,
 			session: undefined,
-			tainted: trust === "untrusted" ? "an untrusted event started this session" : persistTaint ? (this.kv.get<string>(taintKey) ?? undefined) : undefined,
+			tainted: trust === "untrusted" ? "an untrusted event started this session" : persistTaint ? (this.kv.get<string>(`taint:${agent.id}:${task.session}`) ?? undefined) : undefined,
 			taint: (reason) => {
 				if (live.tainted || cfg.security.taint === "off") return;
 				live.tainted = reason;
-				if (persistTaint) this.kv.set(taintKey, reason);
-				this.log.info(`session ${agent.id}/${task.session} is now tainted: ${reason}`);
+				if (persistTaint) this.kv.set(`taint:${agent.id}:${live.key}`, reason);
+				this.log.info(`session ${agent.id}/${live.key} is now tainted: ${reason}`);
 			},
 			restricted: () => live.trust === "untrusted" || Boolean(live.tainted),
 			mode: () => this.effectiveMode(agent, live),

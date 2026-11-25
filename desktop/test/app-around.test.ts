@@ -219,9 +219,9 @@ test("a right click on an agent renames it in place, colors it, and offers to re
 	};
 	// Both agents have one conversation here, so each line is that conversation too: what its row would offer comes first, and one conversation is not sorted.
 	// The main agent has nothing to remove it with.
-	assert.deepEqual(await shown("main"), ["Open", "Move to Group…", "Start over…", "New conversation with main", "Open a folder with main…", "New Group…", "Rename…", "Color…", "Agent settings…"]);
+	assert.deepEqual(await shown("main"), ["Open", "Open in New Window", "Move to Group…", "Start over…", "New conversation with main", "Open a folder with main…", "New Group…", "Rename…", "Color…", "Agent settings…"]);
 	// Rename turns its name in the side bar into a field: Escape keeps the name, Enter gives it the new one, and everything follows it.
-	assert.deepEqual(await shown("spare", "rename"), ["Open", "Move to Group…", "Start over…", "New conversation with spare", "Open a folder with spare…", "New Group…", "Rename…", "Color…", "Agent settings…", "Remove spare…"]);
+	assert.deepEqual(await shown("spare", "rename"), ["Open", "Open in New Window", "Move to Group…", "Start over…", "New conversation with spare", "Open a folder with spare…", "New Group…", "Rename…", "Color…", "Agent settings…", "Remove spare…"]);
 	await page.getByLabel("New name for spare").press("Escape");
 	await sees("[data-slot=agent-label] >> text=spare");
 	await shown("spare", "rename");
@@ -237,7 +237,7 @@ test("a right click on an agent renames it in place, colors it, and offers to re
 	for (let i = 0; i < 100 && !json(kept)?.color; i++) await new Promise((r) => setTimeout(r, 30));
 	assert.match(json(kept)?.color, /^#[0-9a-f]{6}$/);
 	await page.keyboard.press("Escape");
-	assert.deepEqual(await shown("spare-hands", "remove"), ["Open", "Move to Group…", "Start over…", "New conversation with spare-hands", "Open a folder with spare-hands…", "New Group…", "Rename…", "Color…", "Agent settings…", "Remove spare-hands…"]);
+	assert.deepEqual(await shown("spare-hands", "remove"), ["Open", "Open in New Window", "Move to Group…", "Start over…", "New conversation with spare-hands", "Open a folder with spare-hands…", "New Group…", "Rename…", "Color…", "Agent settings…", "Remove spare-hands…"]);
 	// It asks first, and how: nothing is removed by the menu alone.
 	// It is an alert dialog: it does not go away with a stray click beside it.
 	await sees("[role=alertdialog] [data-slot=alert-dialog-title] >> text=Remove the agent spare-hands?");
@@ -281,6 +281,22 @@ test("conversations are kept in groups: one made from the agent's menu is filled
 		throw new Error(`no menu for ${pick}`);
 	};
 	const agentLine = page.locator("[data-slot=sidebar-menu-item]:has([data-slot=agent-label])", { has: page.locator("[data-slot=agent-label] > :first-child", { hasText: /^scout$/ }) });
+	// A drag as the side bar is told of it: the events of the row and of the place it is dropped on, one
+	// after the other. Playwright's dragTo moves the mouse, and a list that redraws as the daemon tells it
+	// something (it does, live) can take the row away mid-drag, which drops nothing: a test of Chromium's
+	// pointer, not of the side bar.
+	const drag = async (source: any, target: any) => {
+		const data = await page.evaluateHandle(() => new DataTransfer());
+		// The element itself, as a browser keeps it: dragend goes to it after the drop, wherever the list put the row.
+		const held = await source.locator("xpath=ancestor-or-self::li[1]").elementHandle();
+		await held.dispatchEvent("dragstart", { dataTransfer: data });
+		await target.dispatchEvent("dragenter", { dataTransfer: data });
+		await target.dispatchEvent("dragover", { dataTransfer: data });
+		await target.dispatchEvent("drop", { dataTransfer: data });
+		await held.dispatchEvent("dragend", { dataTransfer: data });
+		await held.dispose();
+		await data.dispose();
+	};
 
 	// A group is made from the agent's menu, empty, with a name the owner types.
 	assert.ok((await choose(agentLine, "group")).includes("Sort by Last Used ✓"), "the list is sorted by when a conversation was last used, as it was");
@@ -293,7 +309,7 @@ test("conversations are kept in groups: one made from the agent's menu is filled
 
 	// A conversation dragged onto the group goes into it, with its branch; a branch is not dragged by itself.
 	assert.equal(await row("okapi-try").locator("xpath=ancestor::li[1]").getAttribute("draggable"), "false");
-	await row("okapi-api").dragTo(group("Okapi").locator("[data-slot=group-label]"));
+	await drag(row("okapi-api"), group("Okapi").locator("[data-slot=group-label]"));
 	await group("Okapi").locator("[role=option]", { hasText: /okapi-try$/ }).waitFor();
 	assert.deepEqual([await groupOf("okapi-api"), await groupOf("okapi-try")], ["Okapi", "Okapi"]);
 	// In the group, a conversation's name stands one step further in than outside it.
@@ -313,7 +329,7 @@ test("conversations are kept in groups: one made from the agent's menu is filled
 	assert.equal(await groupOf("okapi-web"), "Okapi");
 
 	// Dragged onto the agent's line, a conversation leaves its group; a move made by another hand (here the control API) is followed.
-	await group("Okapi").locator("[role=option]", { hasText: /okapi-web$/ }).dragTo(agentLine);
+	await drag(group("Okapi").locator("[role=option]", { hasText: /okapi-web$/ }), agentLine);
 	await page.waitForFunction(() => ![...document.querySelectorAll("[data-slot=conversation-group] [role=option]")].some((e) => /okapi-web$/.test(e.textContent ?? "")));
 	assert.equal(await groupOf("okapi-web"), undefined);
 	assert.ok((await api("POST", "/agents/scout/group", { session: "llama", group: "Okapi" })).ok);
