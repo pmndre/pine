@@ -149,17 +149,6 @@ The manual's index is [docs/SKILL.md](docs/SKILL.md).
 | Reference | [Commands](docs/references/commands.md), [Control API](docs/references/api.md), [Technology](docs/references/stack.md) |
 | Working on pine itself | [AGENTS.md](AGENTS.md), [docs/dev](docs/dev/README.md) |
 
-## Code signing policy
-
-The Pine app for Windows is signed. Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-- Committers and reviewers: [drcmda](https://github.com/drcmda), [abernier](https://github.com/abernier)
-- Approvers: [drcmda](https://github.com/drcmda)
-
-Only what the release workflow ([release.yml](.github/workflows/release.yml)) builds from this
-repository's source is signed, and every release is approved by hand. How it is set up:
-[desktop/signpath/](desktop/signpath/README.md).
-
 ### Privacy
 
 pine will not transfer any information to other networked systems unless specifically requested
