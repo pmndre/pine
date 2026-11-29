@@ -449,11 +449,12 @@ export class HttpServer {
 					if (body.action === "add") return send(200, m.addGroup(id, text(body.name, "name: the group's name")));
 					if (body.action === "rename") return send(200, m.renameGroup(id, text(body.name, "name: the group's name"), text(body.to, "to: the group's new name")));
 					if (body.action === "remove") return send(200, await m.removeGroup(id, text(body.name, "name: the group's name")));
-					if (body.action === "order") return send(200, m.setGroupOrder(id, body.to));
+					if (body.action === "order") return send(200, m.setGroupOrder(id, body.to, body.seed));
+					if (body.action === "move") return send(200, m.moveItem(id, body));
 				} catch (e) {
 					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
 				}
-				throw new HttpError(400, 'action: "add", "rename", "remove" or "order"');
+				throw new HttpError(400, 'action: "add", "rename", "remove", "order" or "move"');
 			}
 			if (parts[0] === "agents" && parts[2] === "bookmarks" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");

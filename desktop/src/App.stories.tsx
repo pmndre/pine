@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
 import { useEffect } from "react";
 import { SidebarFooter, SidebarMenu, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
-import type { AgentInfo, Conversation } from "./api.ts";
+import type { AgentInfo, Conversation, GroupList } from "./api.ts";
 import { AgentConversations, ConversationRow, Machines, Sidebar, TitleBar } from "./App.tsx";
 import { store, Tab } from "./model.ts";
 
@@ -200,7 +200,7 @@ function Opened() {
 	return null;
 }
 
-function Side({ conversations, working = [], shown = "main" }: { conversations: Record<string, Conversation[]>; working?: string[]; shown?: string }) {
+function Side({ conversations, working = [], shown = "main", groups }: { conversations: Record<string, Conversation[]>; working?: string[]; shown?: string; groups?: Record<string, GroupList> }) {
 	store.local = true;
 	store.service = { status: "ready", mode: "started here", started: true, home: "~/.pine", version: "0.23.0" } as typeof store.service;
 	store.connected = true;
@@ -208,7 +208,7 @@ function Side({ conversations, working = [], shown = "main" }: { conversations: 
 	// Every agent's conversations are loaded, and what was said: no skeleton here.
 	store.conversations = new Map(AGENTS.map((a) => [a.id, conversations[a.id] ?? []]));
 	store.titled = true;
-	store.groups = new Map([["books", { order: "recent", groups: conversations.books?.some((c) => c.group) ? [{ name: "Taxes", conversations: 2 }] : [] }]]);
+	store.groups = new Map(Object.entries(groups ?? { books: { order: "recent", groups: conversations.books?.some((c) => c.group) ? [{ name: "Taxes", conversations: 2 }] : [] } }));
 	store.busy = new Map(working.map((key) => [key, new Set([1])]));
 	store.folded = new Set();
 	store.sidebarAgent = shown;
@@ -275,6 +275,29 @@ export const ConversationsActionsOpen: Story = {
 		await waitFor(() => expect(document.querySelector("[data-agent-action=recent]")).toHaveAttribute("aria-checked", "true"));
 		await expect(document.querySelectorAll("[data-agent-action=new], [data-agent-action=folder], [data-agent-action=group]")).toHaveLength(3);
 	},
+};
+
+export const CustomOrder: Story = {
+	...side,
+	render: () => (
+		<Side
+			shown="books"
+			conversations={{
+				main: [said("main", 2)],
+				books: [said("main", 50), said("payroll", 40, { pinned: true }), said("vat 2026", 3, { group: "Taxes" }), said("receipts", 26, { group: "Taxes" }), said("invoices", 1), said("old ledger", 80, { group: "Archive" })],
+			}}
+			groups={{
+				books: {
+					order: "manual",
+					layout: [{ session: "payroll" }, { group: "Taxes" }, { session: "invoices" }, { group: "Archive" }],
+					groups: [
+						{ name: "Taxes", conversations: 2, sessions: ["receipts", "vat 2026"] },
+						{ name: "Archive", conversations: 1, sessions: ["old ledger"] },
+					],
+				},
+			}}
+		/>
+	),
 };
 
 /** A conversation's row in the side bar while the conversations load. */

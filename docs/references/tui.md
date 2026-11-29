@@ -50,7 +50,7 @@ or when it goes (`goes in 5 days`).
 | In the list | What it does |
 |---|---|
 | `enter`, or a click on a name | Opens it in a tab |
-| `▸ name` after a name | Its group. Type a group's name to find its conversations |
+| `▸ name` after a name | Its group. The list is in the side bar's order: `main` first, then the groups, then the conversations in no group; in Custom Order (set in the Pine app), groups and conversations mixed as you put them. Type a group's name to find its conversations |
 | `pin` / `unpin`, or `ctrl+p` | Pins it or takes the pin off. Pinned ones come first |
 | `×`, or `ctrl+x` | Removes it for good after a second press (`remove? ×`), with its history, permissions, subscriptions and what was set up for it alone. Not while it works |
 | `reset` on the agent's `main`, or `ctrl+x` on it | Starts it over like `/reset`, after a second press. The main conversation cannot be removed |
@@ -122,7 +122,7 @@ Type `/` for the list; keep typing to narrow it.
 | `/rename <name>` | Renames this conversation and its tab, keeping everything, running work included. Not for a main conversation |
 | `/branch [--worktree] [name]` | A new conversation from one of your messages, picked from a list (with a name: all of it). `--worktree` (`-w`) gives it its own worktree ([agents.md](agents.md#branching-a-conversation)) |
 | `/pin`, `/unpin` | Keep this conversation however long it is unused, or stop |
-| `/group [name\|-]` | Puts this conversation and its branches into a group, made if new; `-` takes it out ([agents.md](agents.md#groups-of-conversations)) |
+| `/group [name\|-]` | Puts this conversation and its branches into a group, made if new; `-` takes it out. Not for `main` or its branches ([agents.md](agents.md#groups-of-conversations)) |
 | `/reset` | Starts this conversation fresh and clears "outside content" |
 | `/undo` | Takes back your last message, to ask again differently: stops what the agent did, reverts the files it changed, puts your text back in the input. Repeat for earlier ones ([coding.md](coding.md), "Taking a message back") |
 | `/redo` | Brings back what `/undo` took, until you send a new message |

@@ -36,6 +36,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.0",
+    "@dnd-kit/core": "^6.3.1",
     "@emnapi/core": "^1.11.3",
     "@emnapi/runtime": "^1.11.3",
     "@lezer/highlight": "^1.2.5",

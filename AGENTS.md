@@ -49,6 +49,8 @@ src/
                     agents). The tables, who may use which board, a task taken in one step and given back when
                     its run ends. No bus, no agent in it: the tools (src/tools.ts) and the control API use it
   agents.ts         AgentManager: task queue, pi sessions, conversations, the policy gate, the download tool, context block
+  conversation-order.ts  the owner's own order of an agent's list of conversations and groups (`arrange`, `moveIn`, `sortedOrder`):
+                    no Node, so the daemon, the terminal UI and the Pine app's page share it
   tools.ts          the tools pine gives an agent: delegate, subagent, publish_event, send, read_source, request_access, state_get,
                     state_set, question, todo, stop_program, manual; the board tools (boards, board_read, board_post,
                     board_claim, board_done, board_answer, board_remove) and the pool of sub-agents that works through a board (`workPool`),

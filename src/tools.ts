@@ -2249,7 +2249,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 				defineTool({
 					name: "set_conversation",
 					label: "Change conversation",
-					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. "group": the name of a group of that agent\'s conversations to put it into (made if there is none), "" to take it out of the group; its branches go with it. Give only what changes. With a name that is new and "tab": true, a new, empty conversation is opened as a tab: what is to be done in it your owner says there. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
+					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. "group": the name of a group of that agent\'s conversations to put it into (made if there is none), "" to take it out of the group; its branches go with it. The main conversation is never in a group. Give only what changes. With a name that is new and "tab": true, a new, empty conversation is opened as a tab: what is to be done in it your owner says there. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
 					parameters: Type.Object({
 						name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 						agent: Type.Optional(Type.String({ description: "The agent whose conversation it is. Leave out for your own" })),
@@ -2271,6 +2271,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						if (p.tab !== true) lookUp(a, key);
 						if (p.tab === true && key.endsWith("~u")) throw new Error(`"${key}" holds what outside content started. It is read, not opened as a tab: read_conversation shows what is in it.`);
 						if (p.tab === false && inIt) throw new Error("This is the conversation you are in, and the tab is your owner's to close (/close).");
+						if (group !== undefined && manager.ofMain(a.id, key)) throw new Error(`"${key}" is the main conversation of ${a.id} or a branch of it: the main conversation and its branches stay at the top of the list and are never in a group.`);
 						const from = group !== undefined ? manager.conversations(a.id).find((c) => c.session === key)?.branch?.from : undefined;
 						if (from) throw new Error(`"${key}" is a branch of "${from}" and is in the group that one is in: put "${from}" into the group instead, and the conversations branched from it go along.`);
 						if (rename && inIt) throw new Error("This is the conversation you are in, and it cannot get another name while you work in it. Your owner renames it with /rename.");
@@ -2370,7 +2371,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 				defineTool({
 					name: "remove_group",
 					label: "Remove group",
-					description: 'Remove a group of conversations, yours or another agent\'s, when your owner asks for it: every conversation in it is removed for good, as remove_conversation removes one, and then the group. An agent\'s main conversation in it stays, in no group. Your owner sees what goes and confirms it. To keep a conversation, take it out of the group first (set_conversation with "group": "").',
+					description: 'Remove a group of conversations, yours or another agent\'s, when your owner asks for it: every conversation in it is removed for good, as remove_conversation removes one, and then the group. Your owner sees what goes and confirms it. To keep a conversation, take it out of the group first (set_conversation with "group": "").',
 					parameters: Type.Object({
 						name: Type.String({ description: "The group's name, as the conversations list has it" }),
 						agent: Type.Optional(Type.String({ description: "The agent whose group it is. Leave out for your own" })),
@@ -2382,8 +2383,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						const name = groupCalled(a, p.name);
 						const members = manager.groupMembers(a.id, name);
 						if (a.id === agent.id && members.includes(here())) throw new Error(`The group "${name}" holds the conversation you are in, which cannot be removed while you work in it. Your owner removes the group in the side bar, or takes this conversation out of it first.`);
-						const goes = members.filter((m) => m !== "main");
-						const lines = goes.map((m) => {
+						const lines = members.map((m) => {
 							const with_ = [
 								...[...new Set(a.subscribe.filter((x) => x.session === m).map((x) => x.source))].map((x) => `the subscription to ${x}`),
 								...(manager.sources?.boundTo(a.id, m) ?? []).map((x) => `the event source ${x}`),
@@ -2392,12 +2392,12 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 							];
 							return `- ${m}${with_.length ? `, with ${with_.join(", ")}` : ""}`;
 						});
-						const what = goes.length ? ` and ${goes.length === 1 ? "the conversation" : `the ${goes.length} conversations`} in it for good:\n${lines.join("\n")}\nWhat was said in ${goes.length === 1 ? "it" : "them"} is deleted and cannot be brought back.` : ": there is no conversation in it to remove";
-						const summary = `remove the group "${name}" of ${a.id}${what}${members.includes("main") ? `\nThe main conversation of ${a.id} is in it and stays, in no group.` : ""}`;
-						const decision = await confirm("remove_group", summary, goes.length ? "this deletes conversations" : "this removes a group", signal);
+						const what = members.length ? ` and ${members.length === 1 ? "the conversation" : `the ${members.length} conversations`} in it for good:\n${lines.join("\n")}\nWhat was said in ${members.length === 1 ? "it" : "them"} is deleted and cannot be brought back.` : ": there is no conversation in it to remove";
+						const summary = `remove the group "${name}" of ${a.id}${what}`;
+						const decision = await confirm("remove_group", summary, members.length ? "this deletes conversations" : "this removes a group", signal);
 						if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner.`);
 						const gone = await manager.removeGroup(a.id, name);
-						return ok(`Your owner confirmed it. The group "${name}" ${of(a)} is removed${gone.removed.length ? `, with the conversation${gone.removed.length === 1 ? "" : "s"} ${gone.removed.join(", ")}` : ""}${gone.kept.length ? "; the main conversation stays, in no group" : ""}.`);
+						return ok(`Your owner confirmed it. The group "${name}" ${of(a)} is removed${gone.removed.length ? `, with the conversation${gone.removed.length === 1 ? "" : "s"} ${gone.removed.join(", ")}` : ""}.`);
 					},
 				}),
 			);

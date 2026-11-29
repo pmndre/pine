@@ -5,6 +5,7 @@
 // The models are plain objects that are changed in place and then say that they changed
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
+import type { Arrangement, OrderItem } from "../../src/conversation-order.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentInfo, api, type Approval, type AskedQuestion, type Conversation, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
@@ -2621,12 +2622,10 @@ export class Store extends Model {
 		await this.refreshConversations(agent);
 	}
 
-	/** Remove a group and every conversation in it, after the owner's yes; the main conversation stays. */
+	/** Remove a group and every conversation in it, after the owner's yes. */
 	async removeGroup(agent: string, name: string): Promise<void> {
-		const inIt = (this.conversations.get(agent) ?? []).filter((c) => c.group === name && !c.session.endsWith("~u"));
-		const goes = inIt.filter((c) => c.session !== "main").map((c) => this.titleOf(agent, c.session));
-		const stays = inIt.some((c) => c.session === "main");
-		const about = goes.length ? `${goes.join(", ")}: the messages and anything set up only for ${goes.length === 1 ? "this conversation" : "these conversations"} are deleted. This cannot be undone.${stays ? ` The main conversation stays, under ${agent}.` : ""}` : stays ? `The group has no conversation to remove. The main conversation stays, under ${agent}.` : "The group has no conversations.";
+		const goes = (this.conversations.get(agent) ?? []).filter((c) => c.group === name && !c.session.endsWith("~u") && c.session !== "main").map((c) => this.titleOf(agent, c.session));
+		const about = goes.length ? `${goes.join(", ")}: the messages and anything set up only for ${goes.length === 1 ? "this conversation" : "these conversations"} are deleted. This cannot be undone.` : "The group has no conversations.";
 		const sure = await this.pick({ title: goes.length ? `Remove the group ${name} and the ${plural(goes.length, "conversation")} in it permanently?` : `Remove the group ${name}?`, items: [{ value: "yes", label: goes.length ? "Remove permanently" : "Remove the group", about, tone: goes.length ? "bad" : undefined }, { value: "no", label: "Cancel" }] });
 		if (sure !== "yes") return;
 		const gone = await this.attempt(() => api.removeGroup(agent, name));
@@ -2640,9 +2639,25 @@ export class Store extends Model {
 		await this.refreshConversations(agent);
 	}
 
-	/** How an agent's list is sorted: by when a conversation was last used, or by name. */
-	async sortConversations(agent: string, order: "recent" | "name"): Promise<void> {
-		if (await this.attempt(() => api.sortConversations(agent, order))) await this.refreshConversations(agent);
+	/** How an agent's list is sorted: by when a conversation was last used, by name, or in the owner's own order. */
+	async sortConversations(agent: string, order: GroupList["order"], seed?: Arrangement): Promise<void> {
+		if (await this.attempt(() => api.sortConversations(agent, order, seed))) await this.refreshConversations(agent);
+	}
+
+	async moveItem(agent: string, what: OrderItem, into: string | null, before: OrderItem | null, next: Arrangement, seed?: Arrangement, family: string[] = []): Promise<void> {
+		const g = this.groups.get(agent);
+		if (g) this.groups.set(agent, { ...g, order: "manual", layout: next.layout, groups: g.groups.map((x) => ({ ...x, sessions: next.within[x.name] ?? x.sessions })) });
+		const moved = "session" in what ? [what.session, ...family] : [];
+		const list = this.conversations.get(agent);
+		const joins = "session" in what && (list?.find((c) => c.session === what.session)?.group ?? this.placed.get(`${agent}:${what.session}`) ?? null) !== into;
+		if (list && joins) this.conversations.set(agent, list.map((c) => (moved.includes(c.session.replace(/~u$/, "")) ? { ...c, group: into ?? undefined } : c)));
+		if (joins && "session" in what) {
+			if (into) this.placed.set(`${agent}:${what.session}`, into);
+			else this.placed.delete(`${agent}:${what.session}`);
+		}
+		this.touch();
+		await this.attempt(() => api.moveItem(agent, { ...what, into, before, ...(seed ? { seed } : {}) }));
+		await this.refreshConversations(agent);
 	}
 
 	/** Fold or unfold a group in the side bar; kept in this window's storage. */

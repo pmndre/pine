@@ -190,7 +190,7 @@ test("admin: the main agent removes an agent with everything it has, after the o
 	await as("helper", "side")(call("add_schedule", { name: "soon", task: "Look again.", every: "1h" }));
 	await idle();
 	h.pine.agents.kv.set("taint:helper:main", "something from outside");
-	h.pine.agents.setGroup("helper", "main", "Papers");
+	h.pine.agents.setGroup("helper", "side", "Papers");
 	const dir = path.join(h.home, "agents", "helper");
 	assert.ok(fs.existsSync(path.join(h.home, "sandbox", "helper")));
 	const n = asked.length;

@@ -155,8 +155,9 @@ type `Pine <folder>` in a terminal, for a conversation that works in it. The ico
 conversations that wait for you.
 
 **The side bar.** It shows one agent at a time: the agent of the conversation in front. Under the
-agent switcher at its top are that agent's own conversation (`main conversation`), in no group, then its groups,
-pinned ones, then the rest by last use or name. Conversations of other agents stay in their tabs.
+agent switcher at its top are that agent's own conversation (`main conversation`), in no group, then its groups
+and the rest: sorted by last use or name, the groups first, then pinned ones, then the others; in your own order
+(Custom Order), groups and conversations mixed as you put them, pinned ones above the others of their list. Conversations of other agents stay in their tabs.
 Drag the edge to resize; `⌘B` hides it.
 
 **Other agents' activity.** Right under the switcher, a section, Other agents (its title folds it),
@@ -184,17 +185,23 @@ The marks of a run that ended are kept while the window is open; reloading it cl
 | At the head of the conversations (Conversations) | What it does |
 |---|---|
 | `+` New conversation, Open a folder…, New Group… | For the agent shown: a new conversation; one in a folder you pick; an empty group |
-| `+` Sort by Last Used, Name | The order of its conversations and groups |
+| `+` Sort by Last Used, Name, Custom Order | The order of its conversations and groups; Custom Order is your own, from dragging |
 
-A conversation's right click: Open, Pin, Rename, Branch, Move to Group…, Open in New Window, Remove
-(Start over for an agent's own). Agents made or removed elsewhere (by the main agent, `pine agent add`, the terminal UI) show up or
+A conversation's right click: Open, Pin, Rename, Branch, Move to Group…, Move Up, Move Down, Open in New
+Window, Remove (Start over for an agent's own, which is not moved). Agents made or removed elsewhere (by the main agent, `pine agent add`, the terminal UI) show up or
 go within seconds.
 
 **Groups of conversations** ([agents.md](agents.md#groups-of-conversations)): New Group… is in the
 `+` menu at the head of the conversations. The agent's own conversation and its branches are in no
-group: they stay at the top. Drag a conversation onto a group, or among the conversations in no group to take it out; its
-branches go along. Without a mouse: Move to Group…, or `Move conversation to group` in the palette
-(`/group`). A group's Remove Group… asks, then removes the group and all its conversations for good.
+group: they stay at the top. Drag a conversation onto the middle of a group's line to put it at the top of that group,
+between a group's conversations to put it there, or onto the agent's own conversation or among the conversations in
+no group to take it out; its branches go along, and a branch is not dragged alone. Drag a conversation or a group's
+line between others to reorder: a line shows where it lands, and the list is in your own order (Custom Order) from
+then on, starting from the order shown. Dropped below the last item, it goes to the end of the list. Pinned
+conversations stay above the others of their list. On a touch screen, hold a row a moment, then drag. Without a mouse:
+Move to Group…, Move Up and Move Down in a right click, or `Move conversation to group` in the palette (`/group`). A
+group's right click: New Conversation in it, Move Up, Move Down, Rename…, and Remove Group…, which asks, then removes
+the group and all its conversations for good.
 
 **Tabs.** A tab shows the same dot and `!` as the side bar, and `★` for a conversation kept for
 good. `⌄` after a row lists its tabs. Drag a tab to reorder it, into another group or window. Its

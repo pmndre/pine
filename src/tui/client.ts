@@ -1,5 +1,6 @@
 import type { PineEvent, Task, TaskResult, TranscriptEntry } from "../types.ts";
 import type { TurnView, UndoResult } from "../undo.ts";
+import type { OrderItem } from "../conversation-order.ts";
 
 /** One conversation of an agent. `expires`: when it is removed by itself unless something more is said in it. */
 export interface Conversation {
@@ -15,12 +16,14 @@ export interface Conversation {
 	worktree?: { branch: string; base: string; path: string; repo: string };
 	/** The group of the agent's conversations it is in, if any. */
 	group?: string;
+	branch?: { from: string; at?: number };
 }
 
 /** An agent's groups of conversations and how its list is sorted. */
 export interface GroupList {
-	order: "recent" | "name";
-	groups: Array<{ name: string; conversations: number }>;
+	order: "recent" | "name" | "manual";
+	groups: Array<{ name: string; conversations: number; sessions?: string[] }>;
+	layout?: OrderItem[];
 }
 
 /** A conversation's worktree and where it stands against what it was made from (src/worktrees.ts). */

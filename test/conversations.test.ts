@@ -213,9 +213,9 @@ test("groups: a conversation goes into a group with its branches and is kept the
 	assert.equal(conv("helper", branch).group, "Okapi");
 	await assert.rejects(api.setGroup("helper", branch, "Other"), /"okapi-api-branch" is a branch of "okapi-api" and is where that one is; move "okapi-api"/);
 	await assert.rejects(api.setGroup("helper", "nothing", "Okapi"), /helper has no conversation called "nothing"/);
-	// The same group whatever the letters; the main conversation may be in one too.
+	// The same group whatever the letters; the main conversation is never in one.
 	assert.equal((await api.setGroup("helper", "okapi-web", "okapi")).group, "Okapi");
-	assert.equal((await api.setGroup("helper", "main", "Okapi")).group, "Okapi");
+	await assert.rejects(api.setGroup("helper", "main", "Okapi"), /the main conversation is helper itself: it stays at the top of the list and is in no group/);
 	// A branch made later is in its original's group.
 	const later = (await m.branchSession("helper", "okapi-web", undefined, "web-try")).session;
 	assert.equal(conv("helper", later).group, "Okapi");
@@ -230,15 +230,16 @@ test("groups: a conversation goes into a group with its branches and is kept the
 	await assert.rejects(api.post("/agents/helper/groups", { action: "add", name: "OKAPI" }), /helper already has a group called Okapi/);
 	await assert.rejects(api.post("/agents/helper/groups", { action: "add", name: "x".repeat(41) }), /at most 40 characters/);
 	await assert.rejects(api.post("/agents/helper/groups", { action: "add", name: "a\u0007b" }), /one line/);
-	await assert.rejects(api.post("/agents/helper/groups", { action: "order", to: "size" }), /"recent" .* or "name"/);
+	await assert.rejects(api.post("/agents/helper/groups", { action: "order", to: "size" }), /"recent" .*"name" or "manual"/);
 	await api.post("/agents/helper/groups", { action: "add", name: "  Later   on " });
 	await api.post("/agents/helper/groups", { action: "order", to: "name" });
-	assert.deepEqual(await api.groups("helper"), { order: "name", groups: [{ name: "Okapi", conversations: 5 }, { name: "Later on", conversations: 0 }] });
+	const listed = await api.groups("helper");
+	assert.deepEqual([listed.order, listed.layout, listed.groups.map((g) => [g.name, g.conversations, [...(g.sessions ?? [])].sort()])], ["name", [{ group: "Later on" }, { group: "Okapi" }], [["Okapi", 4, ["okapi-api", "okapi-web"]], ["Later on", 0, []]]]);
 
 	// A rename keeps its conversations in it, and a renamed conversation keeps its group.
 	await api.post("/agents/helper/groups", { action: "rename", name: "okapi", to: "Okapi 2026" });
 	await m.renameSession("helper", "okapi-web", "okapi-site");
-	assert.deepEqual([conv("helper", "okapi-site").group, m.groupOf("helper", "main")], ["Okapi 2026", "Okapi 2026"]);
+	assert.deepEqual([conv("helper", "okapi-site").group, m.groupOf("helper", "main")], ["Okapi 2026", undefined]);
 	assert.equal(m.kv.get("group:helper:okapi-web"), null);
 
 	// Out of the group: with its branches, and it goes by itself again some day.
@@ -246,13 +247,13 @@ test("groups: a conversation goes into a group with its branches and is kept the
 	assert.deepEqual([conv("helper", "okapi-site").group, conv("helper", "web-try").group, typeof conv("helper", "okapi-site").expires], [undefined, undefined, "number"]);
 	await api.setGroup("helper", "okapi-site", "Okapi 2026");
 
-	// Removing the group removes what is in it, but the agent's own conversation, which stays in no group.
+	// Removing the group removes what is in it.
 	told.length = 0;
 	const gone = await api.post<any>("/agents/helper/groups", { action: "remove", name: "Okapi 2026" });
-	assert.deepEqual([gone.removed.sort(), gone.kept], [["okapi-api", "okapi-api-branch", "okapi-site", "web-try"], ["main"]]);
+	assert.deepEqual(gone.removed.sort(), ["okapi-api", "okapi-api-branch", "okapi-site", "web-try"]);
 	assert.deepEqual([m.conversations("helper"), m.groupOf("helper", "main")], [[], undefined]);
 	assert.ok(!fs.existsSync(path.join(h.home, "agents", "helper", "sessions", "okapi-api")));
-	assert.deepEqual(await api.groups("helper"), { order: "name", groups: [{ name: "Later on", conversations: 0 }] });
+	assert.deepEqual(await api.groups("helper"), { order: "name", layout: [{ group: "Later on" }], groups: [{ name: "Later on", conversations: 0, sessions: [] }] });
 	assert.deepEqual(told.map((x) => x.change).sort(), ["group", "remove", "remove", "remove", "remove"]);
 	assert.deepEqual(h.pine.agents.kv.keys("group:helper:").filter((k: string) => h.pine.agents.kv.get(k) != null), []);
 	await assert.rejects(api.post("/agents/helper/groups", { action: "remove", name: "Okapi 2026" }), /helper has no group called "Okapi 2026"\. Groups of helper: Later on/);

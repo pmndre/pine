@@ -477,26 +477,20 @@ test("conversations are kept in groups: one made from the head of the list is fi
 	const groupOf = async (session: string) => ((await api("GET", "/agents/scout/sessions")).data as any[]).find((c) => c.session === session)?.group;
 	const order = async () => (await api("GET", "/agents/scout/groups")).data.order;
 	await noteMenus();
-	// A drag as the side bar is told of it: the events of the row and of the place it is dropped on, one
-	// after the other. Playwright's dragTo moves the mouse, and a list that redraws as the daemon tells it
-	// something (it does, live) can take the row away mid-drag, which drops nothing: a test of Chromium's
-	// pointer, not of the side bar.
+	// A drag as the owner's hand makes it: pressed on the row, moved a little to start it, then onto the place, and let go.
 	const drag = async (source: any, target: any) => {
-		const data = await page.evaluateHandle(() => new DataTransfer());
-		// The element itself, as a browser keeps it: dragend goes to it after the drop, wherever the list put the row.
-		const held = await source.elementHandle();
-		await held.dispatchEvent("dragstart", { dataTransfer: data });
-		await target.dispatchEvent("dragenter", { dataTransfer: data });
-		await target.dispatchEvent("dragover", { dataTransfer: data });
-		await target.dispatchEvent("drop", { dataTransfer: data });
-		await held.dispatchEvent("dragend", { dataTransfer: data });
-		await held.dispose();
-		await data.dispose();
+		const a = (await source.boundingBox())!;
+		const b = (await target.boundingBox())!;
+		await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2 + 8, { steps: 4 });
+		await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+		await page.mouse.up();
 	};
 
 	// A group is made from the menu at the head of the list, empty, with a name the owner types. The list is sorted by when a conversation was last used, as it was.
 	const ofAgent = await conversationsActions();
-	assert.ok(ofAgent.includes("recent ✓") && ofAgent.includes("name"), ofAgent.join());
+	assert.ok(ofAgent.includes("recent ✓") && ofAgent.includes("name") && ofAgent.includes("manual"), ofAgent.join());
 	await conversationsAction("group");
 	await page.fill("[data-slot=dialog-content] [data-slot=command-input]", "Okapi");
 	await page.keyboard.press("Enter");
@@ -506,14 +500,14 @@ test("conversations are kept in groups: one made from the head of the list is fi
 	assert.equal(await group("Okapi").locator("[role=option]").count(), 0);
 
 	// A conversation dragged onto the group goes into it, with its branch; a branch is not dragged by itself.
-	assert.equal(await row("okapi-try").getAttribute("draggable"), "false");
-	assert.equal(await row("okapi-api").getAttribute("draggable"), "true");
+	assert.doesNotMatch((await row("okapi-try").getAttribute("class")) ?? "", /cursor-grab/);
+	assert.match((await row("okapi-api").getAttribute("class")) ?? "", /cursor-grab/);
 	await drag(row("okapi-api"), group("Okapi").locator("[data-slot=group-label]"));
 	await group("Okapi").locator(lineOf("okapi-try")).waitFor();
 	assert.deepEqual([await groupOf("okapi-api"), await groupOf("okapi-try")], ["Okapi", "Okapi"]);
 	// The agent's own conversation heads the list, above the groups, and is not dragged into one.
 	assert.equal(await scout.locator("[data-slot=sidebar-menu-item][data-session]").first().getAttribute("data-session"), "main");
-	assert.equal(await row("main").getAttribute("draggable"), "false");
+	assert.doesNotMatch((await row("main").getAttribute("class")) ?? "", /cursor-grab/);
 
 	// With the keyboard: the palette's command moves the conversation in front into a group it picks.
 	await row("okapi-web").locator("[role=option]").click();
@@ -539,17 +533,12 @@ test("conversations are kept in groups: one made from the head of the list is fi
 	await page.waitForSelector(`[data-slot=conversation-group] ${lineOf("llama")}`, { state: "detached" });
 	assert.ok((await api("POST", "/agents/scout/group", { session: "llama", group: "Okapi" })).ok);
 	await group("Okapi").locator(lineOf("llama")).waitFor();
-	// Put into a group by another hand, the agent's own conversation still heads the list, in no group.
-	// (Said something first, so that the daemon lists it with its group.)
+	// The agent's own conversation is never put into a group, not by another hand either, and still heads the list.
 	assert.ok((await api("POST", "/agents/scout/prompt", { prompt: "work on main", session: "main" })).ok);
 	await until(async () => ((await api("GET", "/agents/scout/sessions")).data as any[]).some((c) => c.session === "main"), Boolean, "the daemon does not list main");
-	assert.ok((await api("POST", "/agents/scout/group", { session: "main", group: "Okapi" })).ok);
-	await until(() => groupOf("main"), (g) => g === "Okapi", "the daemon did not put main into the group");
-	// What the side bar is told of that move is drawn within a moment; main must not be drawn in the group then either.
-	await page.waitForTimeout(300);
-	assert.equal(await group("Okapi").locator(lineOf("main")).count(), 0);
+	assert.equal((await api("POST", "/agents/scout/group", { session: "main", group: "Okapi" })).ok, false);
+	assert.equal(await groupOf("main"), undefined);
 	assert.equal(await scout.locator(`[data-slot=own-conversation] ${lineOf("main")}`).count(), 1);
-	assert.ok((await api("POST", "/agents/scout/group", { session: "main", group: null })).ok);
 
 	// Sorted by name, from the same menu: the daemon keeps the order, and the group's conversations stand in it.
 	await conversationsAction("name");

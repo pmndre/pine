@@ -993,16 +993,38 @@ const MODE_ITEMS: SelectItem[] = [
 const short = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /**
- * An agent's conversations in the order of the side bar: those in no group first, then each group's,
- * the groups by name or in the order they were made; in each, the main conversation, then pinned
- * ones, then by the agent's order (the last used first, or by name).
+ * An agent's conversations in the order of the side bar: the main conversation first; then in the owner's own
+ * order, the groups and the conversations in no group as the owner put them; otherwise each group's, then those
+ * in no group, the groups by name or by the last use of a conversation in them, pinned ones first in each, then by
+ * the agent's order (the last used first, or by name). In the owner's order a branch comes after the one it was made from.
  */
 export function grouped(list: Conversation[], groups: GroupList): Conversation[] {
+	const main = (x: Conversation) => Number(x.session === "main");
+	if (groups.order === "manual") {
+		const at = new Map<string, number>();
+		for (const item of groups.layout ?? []) {
+			if ("session" in item) at.set(item.session, at.size);
+			else for (const s of groups.groups.find((g) => g.name === item.group)?.sessions ?? []) at.set(s, at.size);
+		}
+		const rootOf = (x: Conversation) => {
+			let s = x.session.replace(/~u$/, "");
+			for (let i = 0; i < 50 && !at.has(s); i++) {
+				const from = list.find((y) => y.session === s)?.branch?.from;
+				if (!from) break;
+				s = from;
+			}
+			return s;
+		};
+		const place = (x: Conversation) => at.get(rootOf(x)) ?? -1;
+		return [...list].sort((x, y) => main(y) - main(x) || place(x) - place(y) || Number(x.session !== rootOf(x)) - Number(y.session !== rootOf(y)) || y.last - x.last);
+	}
 	const byName = groups.order === "name";
 	const names = groups.groups.map((g) => g.name);
+	const newest = (n: string) => Math.max(-1, ...list.filter((x) => x.group === n).map((x) => x.last));
 	if (byName) names.sort((a, b) => a.localeCompare(b));
-	const rank = (x: Conversation) => (x.group && names.includes(x.group) ? names.indexOf(x.group) + 1 : 0);
-	return [...list].sort((x, y) => rank(x) - rank(y) || Number(y.session === "main") - Number(x.session === "main") || Number(y.pinned) - Number(x.pinned) || (byName ? x.session.localeCompare(y.session) : y.last - x.last));
+	else names.sort((a, b) => newest(b) - newest(a));
+	const rank = (x: Conversation) => (x.group && names.includes(x.group) ? names.indexOf(x.group) : names.length);
+	return [...list].sort((x, y) => main(y) - main(x) || rank(x) - rank(y) || Number(y.pinned) - Number(x.pinned) || (byName ? x.session.localeCompare(y.session) : y.last - x.last));
 }
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
@@ -2897,6 +2919,7 @@ export class PineTui {
 						const now = (await this.client.sessions(t.agent)).find((s) => s.session === t.session)?.group;
 						return void this.say(t, c.gray(now ? `this conversation is in the group ${c.bold(now)} · /group - takes it out` : "this conversation is in no group · /group <name> puts it into one"));
 					}
+					if (t.session === "main") return void this.say(t, c.gray("the main conversation is the agent itself: it stays at the top of the list and is never in a group"));
 					const r = await this.client.setGroup(t.agent, t.session, name === "-" ? null : name);
 					const along = r.moved.length > 1 ? `, with the conversation${r.moved.length === 2 ? "" : "s"} branched from it: ${r.moved.slice(1).join(", ")}` : "";
 					this.say(t, c.gray(r.group ? `this conversation is in the group ${c.bold(r.group)}${along}: it is kept however long it is not used` : `this conversation is in no group now${along}`));

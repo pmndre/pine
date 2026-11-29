@@ -41,9 +41,9 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 | `POST /agents/<id>/rename` `{ session, to }` | Renames a conversation, also while it works |
 | `POST /agents/<id>/remove` `{ session }` | Removes one for good; not `main`, not while it works |
 | `POST /agents/<id>/close` `{ session }` | A UI closed its tab; ends the subscriptions it alone had |
-| `GET /agents/<id>/groups` | Groups (`name`, `conversations`) and `order` (`recent` or `name`) ([agents.md](agents.md#groups-of-conversations)) |
-| `POST /agents/<id>/group` `{ session, group }` | Moves a conversation and its branches into a group; `null` takes it out; 409 for a branch alone |
-| `POST /agents/<id>/groups` `{ action, name?, to? }` | `add`, `rename` (`to`), `remove` (with its conversations but `main`; 409 while one works), `order` (`to`: `recent` or `name`) |
+| `GET /agents/<id>/groups` | Groups (`name`, `conversations`, `sessions` in order), `order` (`recent`, `name` or `manual`) and `layout`, the custom order (`{ session }` or `{ group }`) ([agents.md](agents.md#groups-of-conversations)) |
+| `POST /agents/<id>/group` `{ session, group }` | Moves a conversation and its branches into a group; `null` takes it out; 409 for a branch alone or `main` |
+| `POST /agents/<id>/groups` `{ action, name?, to?, session?, group?, into?, before?, seed? }` | `add`, `rename` (`to`), `remove` (with its conversations; 409 while one works), `order` (`to`: `recent`, `name` or `manual`; `seed` `{ layout, within }` when none is saved), `move` (`session` or `group`, `before`: `{ session }`, `{ group }` or null for the end, `into`, `seed`): reorders, sets `manual`, answers as `GET`; 409 for `main` or a branch |
 | `POST /agents/<id>/branch` `{ session, at?, to?, worktree? }` | Branches after your message `at` (a task number; default all) into `to`. Answers `session`, `tasks`, `outside`, `worktree`. Not while it works ([agents.md](agents.md#branching-a-conversation)) |
 | `POST /agents/<id>/compact` `{ session? }` | Summarises the earlier part; queued like a message, answers the task id |
 | `POST /agents/<id>/reset` `{ session? }` | Starts over; the conversation's own subscriptions end |
