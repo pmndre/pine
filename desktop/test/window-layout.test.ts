@@ -250,6 +250,7 @@ test("cleanNewWindowOptions validates host, tab, moveFrom, and bounded draft", (
 		{ id: 2, tab: "main:main", text: "from letter", source: "letter" },
 		{ id: 3, tab: "main:main", text: "from task", source: { task: 4, part: "answer" } },
 		{ id: 4, tab: "main:main", text: "bad source", source: { task: 0, part: "answer" } },
+		{ id: 5, tab: "main:main", text: "from a note" },
 		...Array.from({ length: 25 }, (_, i) => ({
 			id: i + 10,
 			tab: "main:main",
@@ -272,6 +273,7 @@ test("cleanNewWindowOptions validates host, tab, moveFrom, and bounded draft", (
 	assert.deepEqual(res.draft.quotes?.[0], { id: 1, tab: "main:main", text: "from welcome", source: "welcome" });
 	assert.deepEqual(res.draft.quotes?.[2], { id: 3, tab: "main:main", text: "from task", source: { task: 4, part: "answer" } });
 	assert.ok(!res.draft.quotes?.some((q) => q.text === "bad source"));
+	assert.deepEqual(res.draft.quotes?.[3], { id: 5, tab: "main:main", text: "from a note" }, "a quote of text alone keeps no source");
 
 	// Invalid draft (missing string draft field) is dropped.
 	assert.equal(cleanNewWindowOptions({ draft: { draft: 42, attachments: [] } }), undefined);
@@ -345,4 +347,30 @@ test("a torn-off window keeps its size and puts the pointer on its tab row, insi
 	assert.deepEqual(tearOffBounds({ x: 2000, y: 300 }, { width: 700, height: 500 }, { x: 1512, y: 0, width: 1920, height: 1080 }), { x: 2000 - TEAR_OFF_GRIP.x, y: 300 - TEAR_OFF_GRIP.y, width: 700, height: 500 });
 	assert.equal(insideRect({ x: 10, y: 10 }, { x: 0, y: 0, width: 10, height: 20 }), false);
 	assert.equal(insideRect({ x: 9, y: 19 }, { x: 0, y: 0, width: 10, height: 20 }), true);
+});
+
+test("cleanWindowLayout keeps the arrangement of tabs, checked: conversations by name, the two panes, nothing else", () => {
+	const dock = {
+		kind: "split",
+		dir: "row",
+		sizes: [3, 1, "x"],
+		children: [
+			{ kind: "group", items: [{ agent: "main", session: "main" }, { agent: "", session: "x" }, "terminal", { agent: "scout", session: "s1" }], front: 2 },
+			{ kind: "group", items: ["code"] },
+			{ kind: "nonsense" },
+		],
+	};
+	const layout = cleanWindowLayout({ tabs: [], dock });
+	assert.deepEqual(layout?.dock, {
+		kind: "split",
+		dir: "row",
+		sizes: [0.75, 0.25],
+		children: [
+			{ kind: "group", items: [{ agent: "main", session: "main" }, { agent: "scout", session: "s1" }] },
+			{ kind: "group", items: ["code"] },
+		],
+	});
+	// What is not an arrangement is left out, and the rest of the layout stays.
+	assert.equal(cleanWindowLayout({ tabs: [], dock: { kind: "split", dir: "row", sizes: [], children: [] } })?.dock, undefined);
+	assert.equal(cleanWindowLayout({ tabs: [], dock: "row" })?.dock, undefined);
 });

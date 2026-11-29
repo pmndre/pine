@@ -66,6 +66,10 @@ export interface ScheduleInfo {
 	/** The next time it fires, if that can be said. */
 	next?: number;
 	topic: string;
+	/** Its times as a form takes them again: exactly one of the three. */
+	cron?: string;
+	every?: string;
+	at?: string;
 }
 
 interface Entry {
@@ -114,6 +118,10 @@ export class Scheduler {
 	}
 
 	start(): void {
+		// The routes before the catching up: a catch-up publishes the wake-up of a schedule with a task, and a
+		// wake-up sent before its route is there reaches nobody while the time itself has been written down
+		// already, so the run would never come again.
+		this.wire();
 		const now = minuteOf(Date.now());
 		for (const e of this.all()) {
 			const last = this.kv.get<number>(`timer:${e.key}`);
@@ -125,7 +133,6 @@ export class Scheduler {
 				break;
 			}
 		}
-		this.wire();
 		this.arm();
 	}
 
@@ -177,7 +184,27 @@ export class Scheduler {
 			tick();
 			this.handles.push(setInterval(tick, 15_000));
 		}
-		for (const e of entries.filter((x) => x.s.every)) this.handles.push(setInterval(() => this.fire(e, Date.now(), false), e.s.every));
+		for (const e of entries.filter((x) => x.s.every)) {
+			const period = e.s.every!;
+			// One handle for this clock, and each wait writes over the one before: an interval of a minute is re-armed from
+			// inside itself, and a handle kept for every run would be a handle for every minute pine runs.
+			const slot = this.handles.length;
+			const due = (at: number) => {
+				const wait = at - Date.now();
+				// A timeout cannot be longer than about 24 days, and a delay longer than that is 1 ms to Node, which is how an
+				// interval of a month came to fire a thousand times a second: one further away is looked at again then.
+				if (wait > 2 ** 31 - 1) return void (this.handles[slot] = setTimeout(() => due(at), 2 ** 31 - 1).unref());
+				this.handles[slot] = setTimeout(() => {
+					// The schedule may be gone by now: taking one away re-arms every clock, and this wait is not among them then.
+					if (!this.all().some((x) => x.key === e.key && x.s === e.s)) return;
+					this.fire(e, at, false);
+					// One that came late fires once and is not made up for: the next is counted on the same cadence, ahead of now
+					// (in one step: after a night asleep, a short interval counted up one period at a time would hold up pine).
+					due(at + period * (Math.floor(Math.max(0, Date.now() - at) / period) + 1));
+				}, Math.max(0, wait)).unref();
+			};
+			due(Date.now() + period);
+		}
 		for (const e of entries.filter((x) => x.s.at !== undefined)) {
 			const due = () => {
 				const wait = e.s.at! - Date.now();
@@ -217,7 +244,7 @@ export class Scheduler {
 	}
 
 	private info(e: Entry): ScheduleInfo {
-		return { name: e.name, scope: e.scope, session: e.scope === "global" ? undefined : (e.s.session ?? "main"), when: whenText(e.s), task: e.s.task, next: this.next(e), topic: e.s.topic };
+		return { name: e.name, scope: e.scope, session: e.scope === "global" ? undefined : (e.s.session ?? "main"), when: whenText(e.s), task: e.s.task, next: this.next(e), topic: e.s.topic, ...(e.s.cron ? { cron: e.s.cron } : e.s.every ? { every: span(e.s.every) } : e.s.at !== undefined ? { at: localTime(e.s.at).replace("T", " ").slice(0, 16) } : {}) };
 	}
 
 	list(): ScheduleInfo[] {
@@ -296,6 +323,31 @@ export class Scheduler {
 			this.log.info(`schedule ${name} removed ${agentId ? `from ${agentId}` : "for all agents"}`);
 		}
 		return done;
+	}
+
+	/**
+	 * A changed schedule in the place of one by its name: the old one is taken out, the new one checked
+	 * and added, and if that fails the file and the list are as they were.
+	 */
+	replace(agentId: string | undefined, name: string, raw: Parameters<Scheduler["check"]>[0]): ScheduleInfo {
+		const agent = agentId ? this.cfg.agents[agentId] : undefined;
+		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
+		const list = agent ? agent.schedules : this.cfg.schedules;
+		const at = list.findIndex((s) => s.name === name);
+		if (at < 0) throw new Error(`there is no schedule "${name}" ${agent ? `of ${agent.id}` : "for all agents"}`);
+		const old = list[at];
+		const file = this.file(agentId);
+		const before = fs.readFileSync(file, "utf8");
+		this.drop(agentId, name);
+		try {
+			return this.add(agentId, this.check(raw));
+		} catch (e) {
+			fs.writeFileSync(file, before);
+			list.splice(at, 0, old);
+			this.wire();
+			this.arm();
+			throw e;
+		}
 	}
 
 	/** A conversation was removed: what was scheduled for it alone goes with it. */

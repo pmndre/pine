@@ -10,10 +10,10 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { after, afterEach, before } from "node:test";
+import { after, afterEach, before, beforeEach } from "node:test";
 import { startMock } from "../../../baseline/tests/mock.mjs";
 import { sandboxMissing } from "../../../src/security.ts";
-import { launchApp } from "./app.ts";
+import { launchApp, patient } from "./app.ts";
 
 export const root = path.resolve(import.meta.dirname, "..", "..");
 export const shots = process.env.PINE_DESKTOP_SHOTS;
@@ -27,6 +27,8 @@ export let far: string;
 export let folder: string;
 /** Where the browser of the web tools would lie (Playwright's own variable for it): a folder of the test's, empty at the start. */
 export let browsers: string;
+/** The account whose browsers "Your own browser" registers pine with: the test's own, with a Chrome in it, never the developer's. */
+export let account: string;
 /** A stand-in for GitHub, which the app asks for pine's last release: what it answers, and how often it was asked. */
 export let github: http.Server;
 export const releases = { status: 200, tag: "v9.9.9", asked: 0 };
@@ -45,7 +47,7 @@ export async function shot(name: string): Promise<void> {
 }
 
 /** Wait for something on screen; when it does not come, say what is there instead. */
-export async function sees(selector: string, timeout = 20_000): Promise<void> {
+export async function sees(selector: string, timeout = patient(20_000)): Promise<void> {
 	try {
 		await page.waitForSelector(selector, { timeout });
 	} catch {
@@ -107,6 +109,8 @@ async function open(): Promise<void> {
 	write(path.join(home, "agents", "scout", "workspace", "AGENTS.md"), "Looks things up on the web.\n\nYou are scout.\n");
 	browsers = path.join(home, "browsers");
 	fs.mkdirSync(browsers, { recursive: true });
+	account = path.join(home, "account");
+	fs.mkdirSync(path.join(account, ...(process.platform === "darwin" ? ["Library", "Application Support", "Google", "Chrome"] : process.platform === "win32" ? ["AppData", "Local", "Nothing"] : [".config", "google-chrome"])), { recursive: true });
 	// A folder of the owner's, with a git history, to open for a conversation.
 	folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-desktop-folder-")));
 	write(path.join(folder, "README.md"), "# Okapi\n\nA small project.\n");
@@ -180,7 +184,7 @@ if (args.includes("-O")) {
 `);
 	fs.chmodSync(ssh, 0o755);
 
-	app = await launchApp({ ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, PINE_HOME: home, PINE_DESKTOP_DATA: path.join(home, "desktop-data"), PINE_SKIP_DOWNLOADS: "1", PINE_DESKTOP_DEV_URL: "", PINE_DESKTOP_VOICE: voice, PINE_DESKTOP_SHELL: "/bin/bash", PINE_DESKTOP_RELEASES: `http://127.0.0.1:${(github.address() as any).port}/repos/pmndre/pine/releases/latest`, PINE_DESKTOP_SSH: ssh });
+	app = await launchApp({ ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, PINE_HOME: home, PINE_CHROME_ACCOUNT: account, PINE_DESKTOP_DATA: path.join(home, "desktop-data"), PINE_SKIP_DOWNLOADS: "1", PINE_DESKTOP_DEV_URL: "", PINE_DESKTOP_VOICE: voice, PINE_DESKTOP_SHELL: "/bin/bash", PINE_DESKTOP_RELEASES: `http://127.0.0.1:${(github.address() as any).port}/repos/pmndre/pine/releases/latest`, PINE_DESKTOP_SSH: ssh });
 	page = await app.firstWindow();
 	page.on("pageerror", (e: Error) => pageErrors.push(String(e.stack ?? e.message).slice(0, 600)));
 	page.on("console", (m: any) => m.type() === "error" && pageErrors.push(m.text().slice(0, 600)));
@@ -213,6 +217,18 @@ export const OVER = "[role=dialog], [role=alertdialog], [role=menu]";
 // Every test here works in the one window. A test that fails halfway leaves what it had open (the
 // model picker, a menu) over the page, and each test after it then fails on that and not on what
 // it is about. So after a failed test, what is open is closed as the owner would close it.
+// A file of these that ends without a word (no failed test, no error) leaves nothing to go by on a
+// runner. So on one, which test begins and how the process ends is said on stderr.
+let say: ((line: string) => void) | undefined;
+if (process.env.CI) {
+	say = (line: string) => fs.writeSync(2, `[${path.basename(process.argv[1] ?? "")} ${new Date().toISOString().slice(11, 23)}] ${line}\n`);
+	beforeEach((t) => say!(`begins: ${t.name}`));
+	process.on("exit", (code) => code && say!(`the test process ends with ${code}\n${new Error("ended here").stack}`));
+	for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => (say!(`the test process got ${signal}`), process.exit(1)));
+	process.on("uncaughtException", (e) => (say!(`uncaught: ${e?.stack ?? e}`), process.exit(1)));
+	process.on("unhandledRejection", (e: any) => say!(`a promise nobody waited for failed: ${e?.stack ?? e}`));
+}
+
 afterEach(async (t) => {
 	if (t.passed || !page) return;
 	for (let i = 0; i < 5; i++) {
@@ -235,15 +251,13 @@ export function contextAt(body: any): number | undefined {
 	return n ? Math.round((WINDOW * Number(n)) / 100) : undefined;
 }
 
-/** The edge between the side bar and the rest of the window, and the one before the panel beside a conversation. */
 /** How the app calls this computer: "This Mac" on a Mac, "This computer" elsewhere. */
 export const HERE = process.platform === "darwin" ? "Mac" : "computer";
+/** The edge between the side bar and the rest of the window, and the one before the group the side panel is in. */
 export const SIDE_EDGE = "#sidebar-panel + [data-slot=resizable-handle]";
-export const CODE_EDGE = "[data-slot=resizable-handle]:has(+ #code-panel)";
-/** The edge before the browser's aside, and the toggles of the panel and of the browser at the top right of the title bar. */
-export const BROWSER_EDGE = "[data-slot=resizable-handle]:has(+ #browser-panel)";
+export const CODE_EDGE = "[data-slot=dock-edge][data-next~=code]";
+/** The toggle of the side panel at the top right of the window. */
 export const CODE_TOGGLE = "header [data-toggle=code]";
-export const BROWSER_TOGGLE = "header [data-toggle=browser]";
 
 /** A test closed the app itself: there is none left for the end of the file to close. */
 export const closed = () => void (app = undefined);
@@ -255,10 +269,12 @@ export const closed = () => void (app = undefined);
  */
 export async function started(): Promise<void> {
 	await opened.promise;
-	await sees("[data-slot=empty] h1");
-	await sees(`[data-slot=dialog-title] >> text=The browser for the web tools is not on this ${HERE}`);
-	await page.locator("[data-slot=dialog-footer]").getByRole("button", { name: "Not now" }).click();
+	await sees("[data-slot=empty] [data-slot=welcome-name]");
+	await sees("[data-dialog=browser-ask]");
+	await page.click("[data-dialog=browser-ask] [data-action=later]");
 	await page.waitForSelector("[data-slot=dialog-content]", { state: "detached" });
+	// "Not now" is kept once pine said its version: a reload before that would ask again, over what the test clicks.
+	await page.waitForFunction(() => localStorage.getItem("pine.browser.later"));
 }
 
 /** Where focus is: the field's role, and the option it marks active, as a screen reader hears them. */
@@ -285,7 +301,7 @@ export const named = (pattern: RegExp, is = true) =>
 			return field?.getAttribute("role") === "combobox" && option !== null && new RegExp(source).test(option.textContent ?? "") === is;
 		},
 		[pattern.source, is],
-		{ timeout: 20_000 },
+		{ timeout: patient(20_000) },
 	);
 
 /**
@@ -301,7 +317,7 @@ export const inDialog = () =>
 			return !dialog.querySelector("[role=option]") || Boolean(dialog.querySelector("[role=option][aria-selected=true]"));
 		},
 		undefined,
-		{ timeout: 20_000 },
+		{ timeout: patient(20_000) },
 	);
 
 /** Answers the dialog with that title with Enter, once it has the keyboard. */

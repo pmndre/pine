@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { EmptyView } from "@/components/empty-view";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { bridge } from "./bridge.ts";
 import { SUB } from "./CodePanel.tsx";
@@ -73,7 +73,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	const id = tab.key;
 
 	useEffect(() => {
-		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--mono") || "monospace", fontSize: 12, lineHeight: 1.2, cursorBlink: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
+		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono") || "monospace", fontSize: 14, lineHeight: 1.2, cursorBlink: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
 		const fit = new FitAddon();
 		xterm.loadAddon(fit);
 		xterm.open(host.current!);
@@ -161,17 +161,17 @@ export function TerminalView({ tab }: { tab: Tab }) {
 		<>
 			<div className={SUB}>
 				<SquareTerminalIcon className="size-3.5 flex-none" aria-hidden />
-				<span data-slot="terminal-cwd" className="min-w-0 flex-1 truncate font-mono">
+				<span data-slot="terminal-cwd" data-state={state.ended !== undefined ? "ended" : state.cwd ? "ready" : "starting"} className="min-w-0 flex-1 truncate font-mono">
 					{state.cwd ? tilde(state.cwd) : "Starting…"}
 					{state.ended !== undefined ? ` · ended${state.ended ? ` (${state.ended})` : ""}` : ""}
 				</span>
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Start the shell again" onClick={() => void restart()}><RotateCwIcon /></Button>} />
-					<TooltipContent>Start the shell again</TooltipContent>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Restart the shell" onClick={() => void restart()}><RotateCwIcon /></Button>} />
+					<TooltipContent>Restart the shell</TooltipContent>
 				</HoverTooltip>
 			</div>
 			{state.error ? (
-				<EmptyView icon={SquareTerminalIcon} title="The terminal did not start">{state.error}</EmptyView>
+				<Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
 			) : (
 				<div className="relative flex min-h-0 flex-1 flex-col bg-background p-1.5" onClick={() => term.current?.focus()}>
 					<div ref={host} data-slot="terminal" className={cn("min-h-0 flex-1", !state.cwd && "opacity-0")} />
@@ -180,7 +180,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 					{state.ended !== undefined ? (
 						<div className="flex flex-none items-center justify-center gap-2 py-1.5 text-xs text-muted-foreground">
 							The shell ended.
-							<Button variant="outline" size="xs" onClick={() => void restart()}>Start it again</Button>
+							<Button variant="outline" size="xs" onClick={() => void restart()}>Restart</Button>
 						</div>
 					) : null}
 				</div>

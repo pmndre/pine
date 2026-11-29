@@ -3,37 +3,39 @@
 // has which task and what was found, adds a task, takes one back, answers one that waits for them.
 // Everything is read and changed through the control API. What is on a board was written by agents
 // (and can repeat outside content): it is drawn as plain text, never as markup.
-import { CircleCheckIcon, CircleDotIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, EllipsisIcon, HourglassIcon, PlusIcon, SendIcon, StickyNoteIcon } from "lucide-react";
+import { CircleCheckIcon, CircleHelpIcon, CircleIcon, CircleXIcon, ClipboardListIcon, EllipsisIcon, HourglassIcon, PlusIcon, SendIcon, StickyNoteIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { EmptyView } from "@/components/empty-view";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Pulse } from "@/components/pulse";
 import { api, type BoardBrief, type BoardItem, type BoardView } from "./api.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { plural } from "./text.ts";
 import { useLoad } from "./use-load.ts";
 
-const SUB = "flex min-h-9 flex-none items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5 text-xs text-muted-foreground";
+const SUB = "flex min-h-9 flex-none items-center gap-1.5 border-b border-line-soft px-2.5 py-1.5 text-sm text-muted-foreground";
 
 /** A board as the owner calls it. */
-export const boardLabel = (b: BoardBrief) => (b.scope === "global" ? `${b.name} · all agents` : b.scope === "agent" ? `${b.name} · all conversations of ${b.agent}` : b.name || "This conversation");
+export const boardLabel = (b: BoardBrief) => (b.scope === "global" ? `${b.name} · all agents` : b.scope === "agent" ? `${b.name} · all of ${b.agent}'s conversations` : b.name || "This conversation");
 
 /** Where a task stands, in a few words. */
 export function taskLine(t: BoardItem): string {
 	if (t.state === "taken") return t.sub ? `A sub-agent of ${t.holder ?? "the agent"} is working on it` : `${t.holder ?? "An agent"} is working on it`;
 	if (t.state === "open") return t.waits.length ? `Waiting for ${t.waits.map((w) => `#${w}`).join(", ")}` : "Open";
-	return t.state === "done" ? "Done" : t.state === "failed" ? "Failed" : "Waits for an answer";
+	return t.state === "done" ? "Done" : t.state === "failed" ? "Failed" : "Waiting for an answer";
 }
 
 function TaskIcon({ task }: { task: BoardItem }) {
-	if (task.state === "taken") return <CircleDotIcon className="animate-pulse text-primary" />;
+	if (task.state === "taken") return <Pulse label="In progress" className="bg-primary" />;
 	if (task.state === "done") return <CircleCheckIcon className="text-primary" />;
 	if (task.state === "failed") return <CircleXIcon className="text-destructive" />;
 	if (task.state === "blocked") return <CircleHelpIcon className="text-warn" />;
@@ -41,7 +43,7 @@ function TaskIcon({ task }: { task: BoardItem }) {
 }
 
 /** One line to type into, with a button: a task to add, an answer to give. */
-function Entry({ label, placeholder, icon: Icon, send }: { label: string; placeholder: string; icon: typeof PlusIcon; send: (text: string) => Promise<unknown> | void }) {
+function Entry({ entry, label, placeholder, icon: Icon, send }: { entry: "answer" | "add"; label: string; placeholder: string; icon: typeof PlusIcon; send: (text: string) => Promise<unknown> | void }) {
 	const [text, setText] = useState("");
 	const go = () => {
 		const said = text.trim();
@@ -51,7 +53,7 @@ function Entry({ label, placeholder, icon: Icon, send }: { label: string; placeh
 	};
 	return (
 		<InputGroup>
-			<InputGroupInput aria-label={label} placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && go()} />
+			<InputGroupInput data-entry={entry} aria-label={label} placeholder={placeholder} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && go()} />
 			<InputGroupAddon align="inline-end">
 				<InputGroupButton size="icon-xs" aria-label={label} disabled={!text.trim()} onClick={go}>
 					<Icon />
@@ -89,8 +91,8 @@ function Fields({ data }: { data?: Record<string, unknown> }) {
 	return (
 		<span className="flex flex-wrap gap-1">
 			{fields.map(([k, v]) => (
-				<Badge variant="outline" key={k} className="max-w-full font-mono">
-					<span className="truncate">{fieldText(k, v)}</span>
+				<Badge variant="outline" key={k} className="max-w-full">
+					<span className="truncate font-mono">{fieldText(k, v)}</span>
 				</Badge>
 			))}
 		</span>
@@ -116,42 +118,47 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 						{view.tasks.map((t) => {
 							const shown = open.has(t.id) || t.state === "blocked";
 							const about = notesOf(t.id);
+							const result = t.result ? <p className="whitespace-pre-wrap text-muted-foreground select-text">{t.result}</p> : null;
 							return (
-								<Item size="sm" key={t.id} data-task={t.id} data-state={t.state}>
+								<Item size="sm" key={t.id} data-task={t.id} data-state={t.state} data-by={t.by}>
 									<ItemMedia variant="icon">
 										<TaskIcon task={t} />
 									</ItemMedia>
-									<ItemContent>
-										<ItemTitle className="w-full cursor-default select-text" onClick={() => toggle(t.id)}>
+									{/* The task's text opens the rest of it, by a click or the keyboard. A task that waits for the owner stays open. */}
+									<Collapsible open={shown} onOpenChange={() => t.state !== "blocked" && toggle(t.id)} render={<ItemContent />}>
+										<CollapsibleTrigger nativeButton={false} render={<ItemTitle className="w-full cursor-default rounded-sm text-left outline-none select-text focus-visible:ring-3 focus-visible:ring-ring/50" />}>
 											<span className={shown ? "whitespace-pre-wrap" : "line-clamp-2"}>
 												<span className="text-faint">#{t.id}</span> {t.text}
 											</span>
-										</ItemTitle>
+										</CollapsibleTrigger>
 										<ItemDescription>
 											{taskLine(t)}
 											{t.by === "owner" ? " · yours" : null}
 											{about.length ? ` · ${plural(about.length, "note")}` : null}
 										</ItemDescription>
 										{t.outside ? <Badge variant="outline">from outside content</Badge> : null}
-										{shown ? <Fields data={t.data} /> : null}
-										{t.result && (shown || t.state === "failed") ? <p className="text-xs whitespace-pre-wrap text-muted-foreground select-text">{t.result}</p> : null}
-										{shown ? about.map((n) => <Note note={n} key={n.id} />) : null}
-										{t.state === "blocked" ? <Entry label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
-									</ItemContent>
+										<CollapsibleContent className="flex flex-col gap-1">
+											<Fields data={t.data} />
+											{result}
+											{about.map((n) => <Note note={n} key={n.id} />)}
+										</CollapsibleContent>
+										{!shown && t.state === "failed" ? result : null}
+										{t.state === "blocked" ? <Entry entry="answer" label={`Answer task ${t.id}`} placeholder="Your answer" icon={SendIcon} send={(text) => actions.act(t.id, "answer", text)} /> : null}
+									</Collapsible>
 									<ItemActions>
 										<DropdownMenu>
-											<DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" aria-label={`What to do with task ${t.id}`} />}>
+											<DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" data-action="task-menu" aria-label={`Actions for task ${t.id}`} />}>
 												<EllipsisIcon />
 											</DropdownMenuTrigger>
 											<DropdownMenuContent align="end">
 												<DropdownMenuGroup>
 													{t.state === "taken" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Take it back</DropdownMenuItem> : null}
-													{t.state === "done" || t.state === "failed" || t.state === "blocked" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Open it again</DropdownMenuItem> : null}
+													{t.state === "done" || t.state === "failed" || t.state === "blocked" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "reopen")}>Reopen</DropdownMenuItem> : null}
 													{t.state !== "done" ? <DropdownMenuItem onClick={() => void actions.act(t.id, "done")}>Mark as done</DropdownMenuItem> : null}
 												</DropdownMenuGroup>
 												<DropdownMenuSeparator />
 												<DropdownMenuGroup>
-													<DropdownMenuItem variant="destructive" onClick={() => void actions.act(t.id, "remove")}>
+													<DropdownMenuItem variant="destructive" data-action="remove" onClick={() => void actions.act(t.id, "remove")}>
 														Remove
 													</DropdownMenuItem>
 												</DropdownMenuGroup>
@@ -166,7 +173,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 				{loose.length ? (
 					<div className="flex flex-col gap-2 px-2" data-slot="board-notes">
 						<span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-							<StickyNoteIcon className="size-3.5" />
+							<StickyNoteIcon className="size-3.5 shrink-0" />
 							{plural(loose.length, "note")}
 						</span>
 						{loose.map((n) => (
@@ -174,7 +181,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 						))}
 					</div>
 				) : null}
-				{!view.tasks.length && !loose.length ? <EmptyView icon={ClipboardListIcon} title="Nothing on this board yet">Add a task below, or ask the agent to split a job among sub-agents.</EmptyView> : null}
+				{!view.tasks.length && !loose.length ? <Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Nothing on this board yet</EmptyTitle><EmptyDescription>Add a task below, or ask the agent to split a job among sub-agents.</EmptyDescription></EmptyHeader></Empty> : null}
 			</div>
 		</ScrollArea>
 	);
@@ -182,7 +189,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 
 function Note({ note, remove }: { note: BoardItem; remove?: () => void }) {
 	return (
-		<div className="flex flex-col gap-1 border-l-2 border-line-soft pl-2 text-xs" data-note={note.id}>
+		<div className="flex flex-col gap-1 border-l-2 border-line-soft pl-2" data-note={note.id}>
 			<span className="flex items-center gap-1.5 text-faint">
 				<span>
 					#{note.id} · {note.by === "owner" ? "you" : note.by}
@@ -221,15 +228,23 @@ export function BoardTab({ tab }: { tab: Tab }) {
 	};
 	const add = (
 		<div className="flex-none border-t border-line-soft p-2">
-			<Entry label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
+			<Entry entry="add" label="Add a task" placeholder="Add a task for whoever takes it next" icon={PlusIcon} send={actions.post} />
 		</div>
 	);
 	if (!board)
 		return (
 			<>
-				<EmptyView icon={ClipboardListIcon} title="No board yet">
-					A board holds the tasks of a job that several work on, who has each, and what they found. The agent starts one when it splits a job among sub-agents, or you add the first task here.
-				</EmptyView>
+				<Empty>
+					<EmptyHeader>
+						<EmptyMedia variant="icon">
+							<ClipboardListIcon />
+						</EmptyMedia>
+						<EmptyTitle>No board yet</EmptyTitle>
+						<EmptyDescription>
+							A board tracks a job that several agents share: the tasks, who has each one, and what they found. The agent starts a board when it splits a job among sub-agents, or you can add the first task here.
+						</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
 				{add}
 			</>
 		);
@@ -257,22 +272,22 @@ export function BoardTab({ tab }: { tab: Tab }) {
 				)}
 				<span className="min-w-0 flex-1 truncate">{countsLine(board)}</span>
 				<AlertDialog>
-					<AlertDialogTrigger render={<Button variant="ghost" size="xs" />}>Clear</AlertDialogTrigger>
+					<AlertDialogTrigger render={<Button variant="ghost" size="xs" data-action="clear" />}>Clear</AlertDialogTrigger>
 					<AlertDialogContent>
 						<AlertDialogHeader>
 							<AlertDialogTitle>Remove this board?</AlertDialogTitle>
-							<AlertDialogDescription>The tasks on it, their results and the notes are deleted too. A sub-agent working on one of these tasks finishes without the board.</AlertDialogDescription>
+							<AlertDialogDescription>This also deletes the board's tasks, results and notes. A sub-agent still working on one of the tasks finishes without the board.</AlertDialogDescription>
 						</AlertDialogHeader>
 						<AlertDialogFooter>
 							<AlertDialogCancel>Cancel</AlertDialogCancel>
-							<AlertDialogCancel variant="destructive" onClick={() => void store.attempt(() => api.boardRemove(board.id)).then(done)}>
+							<AlertDialogPrimitive.Close render={<AlertDialogAction variant="destructive" />} onClick={() => void store.attempt(() => api.boardRemove(board.id)).then(done)}>
 								Remove
-							</AlertDialogCancel>
+							</AlertDialogPrimitive.Close>
 						</AlertDialogFooter>
 					</AlertDialogContent>
 				</AlertDialog>
 			</div>
-			{view.data ? <BoardList view={view.data} actions={actions} /> : view.error ? <EmptyView icon={ClipboardListIcon} title="The board cannot be read">{view.error}</EmptyView> : <Pulse label="Loading" className="m-auto" />}
+			{view.data ? <BoardList view={view.data} actions={actions} /> : view.error ? <Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Could not load the board</EmptyTitle><EmptyDescription>{view.error}</EmptyDescription></EmptyHeader></Empty> : <Pulse label="Loading" className="m-auto" />}
 			{add}
 		</>
 	);

@@ -153,6 +153,11 @@ export async function findPine(appRoot: string, resources?: string): Promise<Lau
 	if (script) {
 		// As nodejs.org hands it out for each system: bin/node, and node.exe at the top on Windows.
 		const own = resources ? (process.platform === "win32" ? path.join(resources, "node", "node.exe") : path.join(resources, "node", "bin", "node")) : undefined;
+		// The app's pine on the app's Node is taken without asking that Node its version: they were
+		// packed and tried together. Asking is not harmless either. The first run of a Node that came
+		// in a download waits for macOS to check it (seconds on a new, busy Mac), the question then
+		// runs out of time, and the owner would be told to install a Node the app already has.
+		if (script.from === "the app" && !process.env.PINE_NODE && own && fs.existsSync(own)) return { argv: [own, script.file], env, from: script.from };
 		const theirs = [onPath("node", env), ...(process.platform === "win32" ? [] : ["/opt/homebrew/bin/node", "/usr/local/bin/node", path.join(os.homedir(), ".volta", "bin", "node")])];
 		const candidates = [process.env.PINE_NODE, ...(script.from === "the app" ? [own, ...theirs] : [...theirs, own])].filter((x): x is string => Boolean(x && fs.existsSync(x)));
 		for (const node of candidates) if ((await nodeVersion(node, env)) >= 24) return { argv: [node, script.file], env, from: script.from };
@@ -234,7 +239,7 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean } 
 		};
 		const timer = setTimeout(() => {
 			child.kill("SIGTERM");
-			fail(new ServiceError("failed", `pine did not come up within a minute.${err.trim() ? ` It said: ${err.trim().slice(-400)}` : ""}`));
+			fail(new ServiceError("failed", `pine did not start within a minute.${err.trim() ? ` It said: ${err.trim().slice(-400)}` : ""}`));
 		}, 60_000);
 		child.stderr?.on("data", (d: Buffer) => (err = (err + d.toString("utf8")).slice(-4000)));
 		child.stdout!.on("data", (d: Buffer) => {
@@ -283,7 +288,7 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean } 
 		child.on("error", (e) => (clearTimeout(timer), fail(new ServiceError("failed", `pine could not be started: ${e.message}`))));
 		child.on("close", (code) => {
 			clearTimeout(timer);
-			if (!settled) fail(new ServiceError(/pine init|no pine home/i.test(err) ? "no-home" : "failed", err.trim().slice(-600) || `pine ended at once (exit ${code}) without saying why. An older pine has no "service" command: update it with "pine update".`));
+			if (!settled) fail(new ServiceError(/pine init|no pine home/i.test(err) ? "no-home" : "failed", err.trim().slice(-600) || `pine exited right away (exit ${code}) without giving a reason. An older pine has no "service" command, so update it with "pine update".`));
 		});
 	});
 }

@@ -39,21 +39,34 @@ const SYNONYMS: string[][] = [
 	["subscribe", "subscription", "listen", "follow", "wake", "notify", "notification"],
 	["unsubscribe", "stop", "mute", "silence"],
 	["introduce", "introduction", "hello", "hatch", "greet", "greeting", "welcome", "onboarding", "meet"],
+	// Onboarding: what a newcomer says who has just installed pine.
+	["setup", "onboarding", "newcomer", "beginner", "installed", "install"],
+	// The manual: what somebody calls the text they want to read about pine themselves.
+	["manual", "documentation", "docs", "doc", "handbook", "guide", "reference", "help", "readme"],
 	["mcp", "server", "connector", "integration", "plugin", "extension", "tool"],
+	["extension", "plugin", "addon", "package", "npm", "module"],
+	// The owner's own browser as the agents' browser: what somebody calls it who has not read "your own browser".
+	["chrome", "brave", "edge", "chromium", "vivaldi", "arc", "real", "logged", "cookies", "tabgroup"],
 	["skill", "procedure", "howto", "recipe", "playbook", "instruction", "knowhow"],
 	["secret", "token", "password", "key", "credential", "apikey", "env"],
 	["approve", "approval", "permission", "confirm", "consent", "ask", "allow", "deny", "dialog", "prompt", "question"],
-	["sandbox", "isolation", "confine", "restrict", "jail", "permission", "access"],
+	["sandbox", "isolation", "confine", "restrict", "jail", "permission", "access", "bubblewrap", "bwrap", "seccomp", "apparmor"],
 	["conversation", "session", "tab", "chat", "thread"],
 	["quote", "quotes", "quoting", "quoted", "cite", "excerpt", "passage", "sentence", "selection", "select", "selected", "highlight"],
 	["group", "groups", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
-	["theme", "colour", "color", "colorscheme", "appearance", "skin"],
+	["theme", "colour", "color", "colorscheme", "appearance", "skin", "dark", "light"],
+	// An agent's `scroll`: what somebody says who saw the conversation move when they sent a message.
+	["scroll", "scrolls", "scrolling", "scrolled", "jump", "jumps", "jumping", "glide", "glides"],
 	["branch", "fork", "split", "offshoot", "copy", "duplicate", "clone", "sidetrack", "tangent"],
 	["worktree", "worktrees", "checkout", "isolated", "collide", "clash", "interfere", "overwrite", "simultaneously"],
 	// Boards: what somebody who has not heard the word calls agents that share tasks and findings.
 	["board", "blackboard", "kanban", "backlog", "coordinate", "coordination", "collaborate", "claim", "findings"],
 	["swarm", "team", "crew", "fleet", "orchestrate", "orchestrator", "orchestration", "lead", "coordinator", "parallelize", "fan-out"],
 	["check", "verify", "verifier", "critic", "reviewer", "review", "validate", "judge", "audit"],
+	// A route's run: what people call reacting to an event with code of their own, no model in between.
+	["script", "automation", "automate", "react", "reaction", "instantly", "realtime", "immediately"],
+	// Typed questions on a route: what people call a model that answers with numbers and labels.
+	["typed", "classify", "classifier", "probability", "likely", "likelihood", "label", "labels", "categorize", "decision", "structured", "rating", "triage", "urgent", "jev", "typesafe", "decider", "pinecone"],
 	["stages", "stage", "phases", "phase", "dependency", "dependencies", "depends", "pipeline", "sequence"],
 	["interface", "ui", "gui", "frontend", "dashboard", "widget", "panel"],
 	["narrow", "narrower", "narrowing", "column", "columns", "sheet", "sidebar"],
@@ -72,6 +85,8 @@ const SYNONYMS: string[][] = [
 	["forget", "unpair", "unpaired", "unlink", "revoke", "revoked"],
 	// How a scanned link opens the mobile app: App Links on Android, the `pine:` scheme on iOS.
 	["applinks", "applink", "deeplink", "deeplinks"],
+	// How an owner on a Mac says installing the app: Homebrew's own words for it.
+	["homebrew", "brew", "cask", "tap"],
 	["fingerprint", "hostkey", "known_hosts", "knownhosts"],
 	["rss", "atom", "podcast", "blog", "newsletter", "release", "changelog", "syndication"],
 	["calendar", "ical", "ics", "icalendar", "webcal", "caldav", "appointment", "meeting", "agenda"],
@@ -85,14 +100,15 @@ const SYNONYMS: string[][] = [
 	["syslog", "rsyslog", "journal", "siem"],
 	["matrix", "element", "homeserver", "synapse"],
 	["discord", "guild", "gateway"],
+	["zulip", "zulipchat"],
 	["mention", "ping", "highlight"],
 	["modbus", "inverter", "solar", "photovoltaic", "pv", "heatpump", "wallbox", "sunspec", "register"],
-	["serial", "uart", "comport", "rs232", "arduino", "esp32", "microcontroller", "dsmr", "nmea"],
+	["serial", "uart", "comport", "rs232", "tty", "p1", "arduino", "esp32", "microcontroller", "dsmr", "nmea"],
 	["onvif", "camera", "ipcam", "cctv", "nvr", "surveillance"],
 	["presence", "geofence", "bonjour", "mdns", "zeroconf", "reachable"],
 	["system", "computer", "mac", "laptop", "sleep", "wake", "lock", "unlock", "battery"],
 	["catalogue", "catalog", "family", "families", "declare", "declared", "declaration", "toolset", "grouped", "schema"],
-	["cache", "cached", "caching", "slot", "warm", "reread", "reprocess", "reprocessing", "kept", "prefix", "page", "paging"],
+	["cache", "cached", "caching", "kv", "slot", "warm", "reread", "reprocess", "reprocessing", "kept", "prefix", "page", "paging"],
 	// Not "redo": it is the opposite of undo, and with it every undo part outranked the parts about /redo.
 	["undo", "revert", "rollback", "rewind", "restore", "checkpoint", "snapshot", "unsend", "mistake"],
 	["taint", "tainted", "outside", "untrusted", "injection", "external", "hostile"],
@@ -111,10 +127,10 @@ const SYNONYMS: string[][] = [
 	["run", "play", "execute", "launch"],
 	["background", "detach", "async", "asynchronous", "nohup", "meanwhile", "wait", "await", "blocking"],
 	["folder", "directory", "dir", "path", "file"],
-	["mqtt", "broker", "iot", "device", "topic", "publish"],
+	["mqtt", "broker", "iot", "device", "topic", "publish", "homeassistant", "hass"],
 	["send", "message", "notify", "reply", "answer", "push", "output"],
 	["memory", "remember", "note", "persist", "recall"],
-	["instruction", "persona", "soul", "prompt", "system", "identity", "rule"],
+	["instruction", "persona", "soul", "prompt", "system", "identity", "rule", "personality", "character"],
 	["config", "configuration", "setting", "option", "json", "setup", "configure"],
 	["install", "setup", "init", "start", "launch", "run", "boot", "service", "daemon"],
 	["remove", "delete", "uninstall", "drop", "clear"],
@@ -122,6 +138,17 @@ const SYNONYMS: string[][] = [
 	["add", "create", "new", "register", "make", "define"],
 	["list", "show", "status", "overview", "inspect"],
 	["mode", "auto", "safe", "manual", "bypass", "autonomy"],
+	// Other tools' words for bypass mode.
+	["bypass", "yolo", "unrestricted"],
+	// What an owner calls a critical action, asked about in every mode.
+	["critical", "dangerous", "destructive", "risky", "harmful"],
+	// The main agent administers pine: people call it "the admin".
+	["administer", "admin", "administrator", "manage", "management"],
+	// A local address the browser may reach once allowed.
+	["localhost", "devserver", "lan", "intranet"],
+	// What an owner says when the subscription's throttle swallowed an event.
+	["throttle", "dropped", "lost", "missed", "skipped", "ignored"],
+	["bookmark", "bookmarks", "favorite", "favourite", "star"],
 	["container", "docker", "podman", "kubernetes"],
 	["goal", "objective", "target", "aim", "mission", "autonomous", "autonomously", "unattended", "nonstop", "overnight"],
 	["error", "problem", "fail", "broken", "troubleshoot", "debug", "wrong", "stuck"],
@@ -129,10 +156,10 @@ const SYNONYMS: string[][] = [
 	["image", "picture", "photo", "screenshot", "video", "media", "clip"],
 	["sound", "audio", "speech", "voice", "music", "hear", "wav", "mp3"],
 	["bars", "waveform", "spectrum", "equalizer", "equaliser", "visualizer", "visualiser", "animation", "animated"],
-	["dictate", "dictating", "dictation", "microphone", "talk", "talking", "speak", "speaking"],
+	["dictate", "dictating", "dictation", "transcribe", "stt", "microphone", "talk", "talking", "speak", "speaking"],
 	["browser", "web", "playwright", "page", "search"],
 	["fold", "collapse", "collapsed", "collapsible", "expand", "expandable", "unfold", "accordion", "spoiler", "details", "disclosure", "clutter", "cluttered", "noise"],
-	["show", "visible", "headed", "headless", "window", "watch", "see"],
+	["show", "visible", "headed", "headless", "window", "watch", "see", "popout", "undock"],
 	["plan", "propose", "proposal", "outline", "preview", "dry"],
 	["todo", "step", "checklist", "track", "progress", "tasklist"],
 	["question", "choose", "choice", "decide", "decision", "pick", "option"],
@@ -151,6 +178,17 @@ const SYNONYMS: string[][] = [
 	["read", "write", "edit", "access", "permission"],
 	["ui", "tui", "interface", "terminal", "screen", "keyboard", "shortcut", "key"],
 	["type", "kind", "module", "custom", "own"],
+];
+
+/**
+ * Phrases of a question that stopwords would take apart ("get", "set" and "up" are stopwords), read
+ * as what they mean in the manual's words. Only the question is read this way, not the manual.
+ */
+const PHRASES: Array<[RegExp, string]> = [
+	// "how do I get started", "getting started": what a newcomer asks, which Onboarding answers.
+	[/\bget(?:ting)?\s+started\b/gi, "onboarding getting started"],
+	// "set up", "set pine up", "setting up". Not "set something up": the setup tools answer that.
+	[/\bset(?:ting)?\s+(pine\s+)?up\b/gi, "setup $1"],
 ];
 
 const SYNONYM_MAP = new Map<string, Set<string>>();
@@ -380,7 +418,8 @@ export function createManual(parts: Part[]): Manual {
 	return {
 		parts,
 		search(query, limit = 6) {
-			const direct = [...new Set(words(query).filter((w) => !STOP.has(w)).map(stem))];
+			const read = PHRASES.reduce((q, [phrase, meant]) => q.replace(phrase, meant), query);
+			const direct = [...new Set(words(read).filter((w) => !STOP.has(w)).map(stem))];
 			if (!direct.length) return { query, total: 0, hits: [] };
 			// [word, weight, the query word it stands for]
 			const weighted: Array<[string, number, number]> = direct.map((w, i) => [w, 1, i]);
@@ -538,4 +577,67 @@ export function showRead(manual: Manual, ids: string[], budget = 14_000): string
 		out.push(`${head}\n\n${r.text || "(nothing but the parts below it)"}${more}${below}${around}`);
 	}
 	return out.join("\n\n");
+}
+
+// ---- the manual as a book, for a person -----------------------------------------------------------
+//
+// The same parts, put back together for somebody who reads rather than searches: a chapter is one
+// file, its sections in the order they stand, each with the depth of its heading. The UIs draw it
+// (the Pine app's Manual tab); what they are handed is text of pine's own docs and nothing else.
+
+export interface Chapter {
+	id: string;
+	title: string;
+	/** The part of the manual it is in, as the index's table names it under "Which file to read" ("Start here"); the index is in the first. */
+	group?: string;
+	/** Its sections below the chapter's own heading: the second level, each with the third level under it. */
+	sections: Array<{ id: string; title: string; sections: Array<{ id: string; title: string }> }>;
+}
+
+/** The chapters in the order the table of the manual's index (SKILL.md) names them, the index first, and any it does not name after. */
+export function chapters(manual: Manual): Chapter[] {
+	const tops = manual.parts.filter((p) => p.kind === "section" && p.path.length === 1 && !p.note);
+	const byFile = new Map<string, Part>();
+	for (const t of tops) if (!byFile.has(t.file)) byFile.set(t.file, t);
+	// The index's table ("Read this when you want to ...") lists every file once, in an order that reads well.
+	const table = manual.parts.filter((p) => p.file === "pine" && p.kind === "section").flatMap((p) => p.text.split("\n")).filter((l) => l.trimStart().startsWith("|")).join("\n");
+	const named = [...table.matchAll(/references\/([a-z0-9-]+)\.md/g)].map((m) => m[1]);
+	const order = [...new Set(["pine", ...named, ...[...byFile.keys()].sort()])].filter((f) => byFile.has(f));
+	const byId = new Map(manual.parts.map((p) => [p.id, p]));
+	// The parts of the manual: a heading under "Which file to read", and the files its table names.
+	const groupOf = new Map<string, string>();
+	for (const p of manual.parts) {
+		if (p.file !== "pine" || p.kind !== "section" || p.path.length !== 3 || p.path[1] !== "Which file to read") continue;
+		for (const m of p.text.matchAll(/references\/([a-z0-9-]+)\.md/g)) if (!groupOf.has(m[1])) groupOf.set(m[1], p.title);
+	}
+	const first = [...groupOf.values()][0];
+	if (first) groupOf.set("pine", first);
+	return order.map((file) => {
+		const top = byFile.get(file)!;
+		const under = (p: Part) => p.children.map((c) => byId.get(c)).filter((c): c is Part => c?.kind === "section");
+		return { id: top.id, title: top.title, ...(groupOf.has(file) ? { group: groupOf.get(file) } : {}), sections: under(top).map((s) => ({ id: s.id, title: s.title, sections: under(s).map((x) => ({ id: x.id, title: x.title })) })) };
+	});
+}
+
+/** One chapter whole: its sections in order, each with its heading's level (1 for the chapter's own) and its Markdown. */
+export function chapter(manual: Manual, id: string): { id: string; title: string; sections: Array<{ id: string; title: string; level: number; text: string }> } | undefined {
+	const top = manual.parts.find((p) => p.id === id && p.kind === "section" && p.path.length === 1 && !p.note);
+	if (!top) return undefined;
+	const sections = manual.parts.filter((p) => p.kind === "section" && p.file === top.file && !p.note);
+	// A file with a second heading of the first level ("# .env" in sources.md) keeps it in its place, one level down.
+	return { id: top.id, title: top.title, sections: sections.map((p) => ({ id: p.id, title: p.title, level: p === top ? 1 : Math.max(2, p.path.length), text: p.text })) };
+}
+
+/** A search, as a person's UI shows it: where each hit stands, and the section it opens at (a row opens at the table it is a row of). */
+export function lookUp(manual: Manual, query: string, limit = 20): Array<{ id: string; chapter: string; section: string; title: string; where: string; line: string; row: boolean }> {
+	const byId = new Map(manual.parts.map((p) => [p.id, p]));
+	const tops = new Map(manual.parts.filter((p) => p.kind === "section" && p.path.length === 1).map((p) => [p.file, p.id]));
+	return manual
+		.search(query, limit)
+		.hits.filter((h) => !h.note)
+		.map((h) => {
+			const p = byId.get(h.id)!;
+			const section = p.kind === "row" ? h.id.slice(0, h.id.lastIndexOf(h.id.includes("/") ? "/" : "#")) : h.id;
+			return { id: h.id, chapter: tops.get(p.file) ?? p.file, section, title: p.title, where: p.path.slice(0, -1).join(" › "), line: h.line, row: p.kind === "row" };
+		});
 }

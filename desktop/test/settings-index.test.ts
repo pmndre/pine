@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { AGENT_PLACES, entries, PLACES, search, type Shown } from "../src/settings-index.ts";
+import { AGENT_PLACES, entries, GROUPS, LABELS, PLACES, search, type Shown } from "../src/settings-index.ts";
 
 const src = path.join(import.meta.dirname, "../src");
 const pages = ["Settings.tsx", "BrowserAccess.tsx"].map((f) => fs.readFileSync(path.join(src, f), "utf8")).join("\n");
@@ -18,9 +18,15 @@ const markup = (selector: string) => {
 	return `${m[1]}="${m[2]}"`;
 };
 
+/** Whether a page writes the mark: as it is (`data-find="x"`), or as one of the values an expression picks (`data-find={agent ? "agent-x" : "x"}`), for a list drawn on two pages. */
+const drawn = (mark: string) => {
+	const [, attr, value] = /^([\w-]+)="(.*)"$/.exec(mark)!;
+	return pages.includes(mark) || new RegExp(`${attr}=\\{[^}\\n]*"${value}"`).test(pages);
+};
+
 test("every place the search names is drawn by a page", () => {
-	for (const p of PLACES) if (p.find) assert.ok(pages.includes(markup(p.find)), `${p.id}: ${markup(p.find)} is on no page`);
-	for (const f of AGENT_PLACES) assert.ok(pages.includes(`data-find="agent-${f.id}"`), `the agent's ${f.id}: data-find="agent-${f.id}" is not on its page`);
+	for (const p of PLACES) if (p.find) assert.ok(drawn(markup(p.find)), `${p.id}: ${markup(p.find)} is on no page`);
+	for (const f of AGENT_PLACES) assert.ok(drawn(`data-find="agent-${f.id}"`), `the agent's ${f.id}: data-find="agent-${f.id}" is not on its page`);
 	// What pine has is marked by the lists that show it, with the same names the index builds.
 	for (const mark of ["data-find={`model-server:", "data-find={`mcp:", "data-find={`skill:", "data-find={`source:", "data-find={`schedule:", "data-find={`route:", "data-provider={p.id}", "data-environment={h ??", "data-setting-key={s.key}"]) assert.ok(pages.includes(mark), `${mark} is on no page`);
 });
@@ -40,7 +46,8 @@ test("pine's settings, agents and what pine has are found where their pages show
 	});
 	const one = (q: string) => search(list, q)[0];
 	assert.deepEqual(one("largest download").place, { section: "general", find: `[data-setting-key="limits.maxDownloadMb"]` });
-	assert.deepEqual(one("largest download").path, ["General", "Limits"]);
+	// Its path is the page's own name for itself and for the group, whatever they are called.
+	assert.deepEqual(one("largest download").path, [LABELS.general, GROUPS.find((g) => g.prefix === "limits.")!.title]);
 	assert.equal(one("largest download").about, "How large a download may be.", "only the first line of what a setting says");
 	// A setting the page does not show is not found either.
 	assert.equal(search(list, "warmSlots").length, 0);
@@ -51,7 +58,7 @@ test("pine's settings, agents and what pine has are found where their pages show
 	assert.equal(search(list, "mock").filter((e) => e.id.startsWith("provider:")).length, 0);
 	// By what people call it: pi's "Google" is found as Gemini, and as the subscription it cannot sign in with.
 	assert.equal(one("gemini").id, "provider:google");
-	assert.equal(one("gemini").title, "Google Gemini");
+	assert.match(one("gemini").title, /gemini/i, "under the name it was searched by");
 	assert.equal(one("antigravity").id, "provider:google");
 	// An agent's fields, for each agent, but the main agent cannot be removed.
 	assert.deepEqual(one("scout network").place, { section: "agents", agent: "scout", find: `[data-find="agent-network"]` });
@@ -78,4 +85,21 @@ test("a title that fits comes before a place that only mentions the words, and l
 	const loose = search(list, "ntfc").map((e) => e.id);
 	assert.ok(loose.includes("place:notifications"), loose.join());
 	assert.deepEqual(search(list, "   "), []);
+});
+
+test("what one agent has is found on its page, what is for all agents on the page of its kind", () => {
+	const list = entries(all, {
+		sources: [{ name: "scans", scope: "books", type: "folder" } as any, { name: "mail", scope: "global", type: "mail" } as any],
+		routes: [{ name: "flagged", on: ["state/agent/books/flag"], of: "books" } as any, { name: "door", on: ["source/door"], agent: "books" } as any],
+		skills: [{ name: "ledger", scope: "agent", agent: "books", dir: "/h/agents/books/skills/ledger", description: "Keep the ledger." } as any],
+	});
+	const one = (id: string) => list.find((e) => e.id === id)!;
+	assert.deepEqual(one("source:books:scans").place, { section: "agents", agent: "books", find: `[data-find="source:books:scans"]` });
+	assert.deepEqual(one("source:books:scans").path.slice(0, 2), [LABELS.agents, "books"]);
+	assert.equal(one("source:books:scans").path.length, 3, "then the part of the agent's page that lists it");
+	assert.deepEqual(one("source:global:mail").place, { section: "events", find: `[data-find="source:global:mail"]` });
+	// A route an agent made for itself is its own; one of pine's that wakes it stays on the Events page.
+	assert.equal(one("route:flagged").place.agent, "books");
+	assert.equal(one("route:door").place.section, "events");
+	assert.deepEqual(one("skill:/h/agents/books/skills/ledger").path.slice(0, 2), [LABELS.agents, "books"]);
 });

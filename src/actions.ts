@@ -22,11 +22,11 @@ export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" |
 /** Tools that only look. */
 /** Tools that carry a call out as a nested call of another tool (src/catalogue.ts). */
 export const ROUTERS = new Set<string>();
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
-export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_model_server", "remove_model_server", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "rename_group", "remove_group"];
+export const SETUP_TOOLS = ["request_access", "add_mcp_server", "remove_mcp_server", "add_source", "remove_source", "add_source_type", "remove_source_type", "add_extension", "update_extension", "remove_extension", "add_skill", "remove_skill", "add_schedule", "remove_schedule", "create_agent", "update_agent", "rename_agent", "remove_agent", "set_setting", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "set_conversation", "remove_conversation", "rename_group", "remove_group"];
 
 /**
  * Files and folders in the owner's home that make other programs run, or that are the keys to
@@ -73,6 +73,10 @@ export function readOnlyCommand(command: string): boolean {
 			if (!READ_ONLY_GIT.has(sub)) return false;
 			// "git branch -D x", "git remote add", "git tag -d": the same word, another thing.
 			if (/\s(-[dDmM]\b|--delete\b|--force\b|add\b|remove\b|rm\b|set-url\b|rename\b)/.test(part)) return false;
+			// "git diff --output $HOME/.zshrc": the subcommand only looks, the option writes its answer
+			// into a file, which the next program to start may read. (git has no short form of it:
+			// "git ls-files -o" is --others, and only looks.)
+			if (/--output(=|\s|$)/.test(part)) return false;
 			continue;
 		}
 		if (!READ_ONLY.has(name)) return false;
@@ -147,6 +151,8 @@ export interface ActionContext {
 	reachable(url: unknown): boolean;
 	/** For a shell without a sandbox: why a command is critical because of what it names (pine's own program files), or undefined. */
 	names?(command: string): string | undefined;
+	/** The agent's own memory or instruction file a shell command writes, as far as its words say (`reaches`), or undefined. */
+	ownWrites?(command: string): string | undefined;
 }
 
 export interface Action {
@@ -182,6 +188,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const command = String(input?.command ?? "");
 		const critical = criticalCommand(command) ?? (readOnlyCommand(command) ? undefined : ctx.names?.(command));
 		if (critical) return { cls: "critical", note: critical };
+		if (ctx.ownWrites?.(command)) return { cls: "own", note: "the agent's own memory or instructions" };
 		if (readOnlyCommand(command)) return { cls: "look" };
 		return { cls: ctx.shellReaches ? "reach" : "local" };
 	}

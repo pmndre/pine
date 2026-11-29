@@ -35,7 +35,8 @@ import {
 	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { TranscriptEntry } from "../types.ts";
-import type { PineEvent, Task } from "../types.ts";
+import type { AskedQuestion, PineEvent, Task } from "../types.ts";
+import { silent } from "../silent.ts";
 import { errText, expandHome, openInSystem, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
 import type { AgentInfo, Client, Conversation, GoalInfo, GroupList, SwarmInfo } from "./client.ts";
@@ -88,6 +89,11 @@ interface Tab {
 	/** Text of the message a task streamed last, so a finished task's answer is not shown twice. */
 	streamed: Map<number, string>;
 	approvals: Map<string, { card: Text; req: any }>;
+	/**
+	 * The questions of the conversation's latest turn, while the owner has written nothing since it
+	 * began: the turn, and each question with its block in the conversation. What a digit sends goes by it.
+	 */
+	asks?: { task: number; questions: Array<{ q: AskedQuestion; n: number; block: Text }> };
 	unread: boolean;
 	startedAt: number;
 	toolCalls: number;
@@ -500,6 +506,30 @@ class WithMicrophone implements Component {
 const PEEK = 4;
 
 /**
+ * What a text is not drawn with: a control sequence, a command of the terminal's own (its title,
+ * its clipboard), the two characters an escape can be, a tab (spaces are drawn in its place), and
+ * the control characters but a line break - among them a C1 control, such as a raw CSI.
+ * A command of the terminal's own goes only with its end: one that never ends loses its first two
+ * characters and nothing more, so that what follows it (the rest of a command the owner is asked
+ * about) is still shown.
+ */
+const NOT_TEXT = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?\x1b\\|\x1b[@-Z\\-_]|\t|[\x00-\x09\x0b-\x1f\x7f\x80-\x9f]/g;
+/** A color: the one kind of sequence that cannot reach past the line it is on. */
+const COLOR = /^\x1b\[[0-9;]*m$/;
+
+/**
+ * Somebody else's text drawn as text. A summary, an error, a tool's output, an event of another
+ * machine: an escape sequence in it moves the cursor, clears the screen, or paints over the line
+ * the owner is about to allow, and none of them is ours. Tabs become spaces, so that a table of a
+ * tool's output keeps its shape.
+ *
+ * `styled`: the text is one this UI has colored itself already, as say() is given it, so a color
+ * stays - it cannot leave its line - and everything else goes.
+ */
+const asText = (text: unknown, styled = false): string =>
+	String(text ?? "").replace(NOT_TEXT, (what) => (what === "\t" ? "  " : styled && COLOR.test(what) ? what : ""));
+
+/**
  * What a model thought before it answered. While it thinks, its last few lines are shown. A click
  * opens all of it, and a click anywhere on it closes it again, so there is nothing small to find
  * after scrolling. A thought that was not opened becomes one line when the thinking ends.
@@ -538,7 +568,7 @@ class Thought implements Component {
 	private lines(width: number): string[] {
 		if (this.wrapped?.width !== width) {
 			// A model's text, shown as it is: nothing in it may move the cursor or color the screen.
-			const clean = stripTerminalSequences(this.text).replace(/\t/g, "  ").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+			const clean = asText(this.text).replace(/\n{3,}/g, "\n\n").trim();
 			this.wrapped = { width, lines: clean ? wrapTextWithAnsi(clean, Math.max(10, width - 4)) : [] };
 		}
 		return this.wrapped.lines;
@@ -1062,14 +1092,15 @@ class ApprovalDialog implements Component {
 
 	render(width: number): readonly string[] {
 		const inner = Math.max(20, width - 4);
+		// What the request says is the tool's and the agent's: it is drawn as text, never obeyed.
 		const body = [
 			c.bold(c.yellow(this.fields.length ? "Approval needed, and something only you have" : "Approval needed")),
 			"",
 			`${c.gray("agent ")} ${this.req.agent}${this.req.task ? ` ${c.gray(`(task #${this.req.task})`)}` : ""}`,
-			`${c.gray("action")} ${c.bold(String(this.req.tool))}`,
-			...String(this.req.summary ?? "").split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`  ${l}`, inner)).slice(0, 12),
+			`${c.gray("action")} ${c.bold(asText(this.req.tool))}`,
+			...asText(this.req.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`  ${l}`, inner)).slice(0, 12),
 			"",
-			...wrapTextWithAnsi(c.gray(`Why you are asked: ${this.req.why}`), inner),
+			...wrapTextWithAnsi(c.gray(`Why you are asked: ${asText(this.req.why)}`), inner),
 			...(this.req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${this.req.holds}: you are not asked about it again there.`), inner) : []),
 			...(this.req.remember ? wrapTextWithAnsi(c.gray(`"Always here" stops asking about ${this.req.remember} in this conversation.`), inner) : []),
 			...(!this.req.remember && !this.req.holds && !this.fields.length ? wrapTextWithAnsi(c.gray("You are asked about this each time: there is no \"always\" for it."), inner) : []),
@@ -1081,7 +1112,8 @@ class ApprovalDialog implements Component {
 		this.fields.forEach((f, i) => {
 			const active = i === this.field;
 			// A label that reads "name: what it is" or "NAME (what it is)" is its name and, under it, the rest.
-			const [, name, about] = f.label.match(/^([\w.-]+): ([\s\S]+)$/) ?? f.label.match(/^([\w.-]+) \(([\s\S]+)\)$/) ?? [null, f.label, ""];
+			const label = asText(f.label);
+			const [, name, about] = label.match(/^([\w.-]+): ([\s\S]+)$/) ?? label.match(/^([\w.-]+) \(([\s\S]+)\)$/) ?? [null, label, ""];
 			const count = this.fields.length > 1 ? `${i + 1} of ${this.fields.length}` : "";
 			// A secret is never shown: a dot for each character, so that you see it arrive.
 			const shown = f.secret ? "•".repeat(Math.min(f.value.length, bar - 2)) : f.value.slice(-(bar - 2));
@@ -1125,62 +1157,183 @@ class ApprovalDialog implements Component {
 	}
 }
 
-/**
- * A question of the agent's (its `question` tool): the answers it offers, one to a line, and a
- * line for the owner's own words. Arrows and enter or a click pick an answer, a digit picks by
- * number; anything typed is an answer of the owner's own.
- */
-class QuestionDialog implements Component {
-	private req: any;
-	private done: (answer: string | undefined, dismissed?: boolean) => void;
-	private choices: string[];
-	private at = 0;
-	private own = "";
-	private rows: Array<{ row: number; index: number }> = [];
+/** A request that a yes or a no answers, with nothing to type, pick or open first: several of these that wait are asked as one list. */
+const isPlain = (req: any): boolean => !req.inputs?.length && !req.choices?.length && req.tool !== "sign_in";
 
-	constructor(req: any, done: (answer: string | undefined, dismissed?: boolean) => void) {
-		this.req = req;
+/** How long after something new has joined a list its yes to all is not heard: a key meant for what was there must not allow what has just come. */
+const SETTLE_MS = 500;
+
+type ListAnswer = { later: true } | { ids: string[]; answer: "allow" | "always" | "deny" };
+
+/**
+ * Several requests that wait at once, asked as one: a row for each, closed until it is opened, with
+ * what it warns of on the row. All are answered together, or the marked one by itself.
+ */
+class ApprovalsDialog implements Component {
+	private items: () => any[];
+	private done: (answer: ListAnswer) => void;
+	/** The rows of the terminal: the list shows as much as fits, around the marked row. */
+	private height: () => number;
+	private marked = "";
+	private opened = new Set<string>();
+	private newest = "";
+	private grewAt = 0;
+	private buttons: Array<{ row: number; from: number; to: number; press: () => void }> = [];
+	private headers: Array<{ row: number; id: string }> = [];
+
+	constructor(items: () => any[], done: (answer: ListAnswer) => void, height: () => number) {
+		this.items = items;
 		this.done = done;
-		this.choices = (Array.isArray(req.choices) ? req.choices : []).map((x: unknown) => String(x));
+		this.height = height;
+		this.look();
+	}
+
+	/** The requests as they are now, with the mark on one of them and the time of the latest arrival noted. */
+	private look(): any[] {
+		const reqs = this.items();
+		const last = reqs.at(-1)?.id ?? "";
+		if (last !== this.newest) [this.newest, this.grewAt] = [last, Date.now()];
+		if (!reqs.some((r) => r.id === this.marked)) this.marked = reqs[0]?.id ?? "";
+		return reqs;
+	}
+
+	private all(allow: boolean): void {
+		const reqs = this.look();
+		if (allow && Date.now() - this.grewAt < SETTLE_MS) return;
+		this.done({ ids: reqs.map((r) => r.id), answer: allow ? "allow" : "deny" });
+	}
+
+	private one(answer: "allow" | "always" | "deny"): void {
+		const req = this.look().find((r) => r.id === this.marked);
+		if (req && (answer !== "always" || req.remember)) this.done({ ids: [req.id], answer });
+	}
+
+	private move(by: number): void {
+		const reqs = this.look();
+		const at = reqs.findIndex((r) => r.id === this.marked);
+		this.marked = reqs[Math.max(0, Math.min(reqs.length - 1, at + by))]?.id ?? "";
+	}
+
+	private toggle(id: string, open = !this.opened.has(id)): void {
+		if (open) this.opened.add(id);
+		else this.opened.delete(id);
 	}
 
 	invalidate(): void {}
 
 	handleMouse(e: any) {
-		const hit = this.rows.find((r) => r.row === e.y);
-		if (hit && e.type === "click" && e.button === "left") this.done(this.choices[hit.index]);
+		if (e.type === "wheel") this.move(e.direction === "up" || e.deltaY < 0 ? -1 : 1);
+		if (e.type === "click" && e.button === "left") {
+			this.buttons.find((x) => e.y === x.row && e.x >= x.from && e.x < x.to)?.press();
+			const header = this.headers.find((x) => x.row === e.y);
+			if (header) {
+				this.marked = header.id;
+				this.toggle(header.id);
+			}
+		}
 		return { handled: true, render: true };
 	}
 
 	handleInput(data: string): void {
-		const paste = data.match(/\x1b\[200~([\s\S]*?)\x1b\[201~/);
-		if (paste) return void (this.own += paste[1].replace(/[\r\n\t]+/g, " ").trim());
-		if (matchesKey(data, "escape")) return this.done(undefined);
-		if (matchesKey(data, "enter")) {
-			if (this.own.trim()) return this.done(this.own.trim());
-			return this.choices.length ? this.done(this.choices[this.at]) : undefined;
-		}
-		if (matchesKey(data, "up") || matchesKey(data, "shift+tab")) this.at = (this.at + Math.max(1, this.choices.length) - 1) % Math.max(1, this.choices.length);
-		else if (matchesKey(data, "down") || matchesKey(data, "tab")) this.at = (this.at + 1) % Math.max(1, this.choices.length);
-		else if (matchesKey(data, "backspace")) this.own = this.own.slice(0, -1);
-		else if (matchesKey(data, "ctrl+u")) this.own = "";
-		else if (!this.own && /^[1-9]$/.test(data) && Number(data) <= this.choices.length) return this.done(this.choices[Number(data) - 1]);
-		else if (data.length === 1 && data >= " " && data !== "\x7f") this.own += data;
+		if (matchesKey(data, "escape")) return this.done({ later: true });
+		if (matchesKey(data, "up") || matchesKey(data, "shift+tab")) return this.move(-1);
+		if (matchesKey(data, "down") || matchesKey(data, "tab")) return this.move(1);
+		if (matchesKey(data, "enter") || data === " ") return this.toggle(this.marked);
+		if (matchesKey(data, "right")) return this.toggle(this.marked, true);
+		if (matchesKey(data, "left")) return this.toggle(this.marked, false);
+		// A key held down answers once.
+		if (isKeyRepeat(data)) return;
+		if (data === "a") return this.all(true);
+		if (data === "d") return this.all(false);
+		if (data === "y") return this.one("allow");
+		if (data === "n") return this.one("deny");
+		if (data === "s") return this.one("always");
 	}
 
 	render(width: number): readonly string[] {
 		const inner = Math.max(20, width - 4);
-		const body = [c.bold(c.accent(`${this.req.agent} asks`)), "", ...String(this.req.summary ?? "").split("\n").flatMap((l) => wrapTextWithAnsi(l, inner)).slice(0, 14), ""];
-		this.rows = [];
-		this.choices.forEach((choice, i) => {
-			this.rows.push({ row: 1 + body.length, index: i });
-			const label = truncateToWidth(`${i + 1}  ${choice}`, inner - 2);
-			body.push(i === this.at && !this.own ? c.bgAccent(` ${label} `) : ` ${label}`);
-		});
-		body.push("", `${c.gray(this.choices.length ? "or in your own words:" : "your answer:")} ${c.yellow(this.own.slice(-(inner - 26)))}${c.inverse(" ")}`, "", c.gray(this.choices.length ? "enter or a click answers · 1-9 picks by number · esc: later" : "enter answers · esc: later"));
-		const pad = (l: string) => `${c.accent("│")} ${l}${" ".repeat(Math.max(0, inner - visibleWidth(l)))} ${c.accent("│")}`;
-		return [c.accent(`╭${"─".repeat(inner + 2)}╮`), ...body.map((l) => pad(truncateToWidth(l, inner))), c.accent(`╰${"─".repeat(inner + 2)}╯`)];
+		const reqs = this.look();
+		const agents = new Set(reqs.map((r) => r.agent)).size > 1;
+		// What does not belong to the list: border, title, footer, and air around the dialog.
+		const room = Math.max(6, this.height() - 11);
+		// Each line of the list, and which request's header it is.
+		const list: Array<{ text: string; header?: string }> = [];
+		let from = 0;
+		let to = 0;
+		for (const req of reqs) {
+			const marked = req.id === this.marked;
+			const open = this.opened.has(req.id);
+			if (marked) from = list.length;
+			const marks = [req.critical ? c.red("[critical]") : "", req.tainted ? c.red("[after outside content]") : "", req.holds ? c.yellow(`[for ${asText(req.holds)}]`) : ""].filter(Boolean).join(" ");
+			list.push({ text: `${marked ? c.accent("›") : " "} ${open ? "▾" : "▸"} ${c.bold(asText(req.tool))}${agents ? ` ${c.gray(asText(req.agent))}` : ""} ${marks}`, header: req.id });
+			// The summary on one paragraph, so that a command's second line is not what a closed row leaves out unsaid.
+			const about = wrapTextWithAnsi(oneLine(asText(req.summary)), inner - 4);
+			if (!open) list.push(...about.slice(0, 2).map((l, i) => ({ text: `    ${c.gray(i === 1 && about.length > 2 ? `${truncateToWidth(l, inner - 6)} …` : l)}`, header: req.id })));
+			else {
+				const why = [
+					...wrapTextWithAnsi(c.gray(`Why you are asked: ${asText(req.why)}`), inner - 4),
+					...(req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${asText(req.holds)}: you are not asked about it again there.`), inner - 4) : []),
+					...(req.remember ? wrapTextWithAnsi(c.gray(`"Always here" stops asking about ${asText(req.remember)} in this conversation.`), inner - 4) : []),
+				];
+				const full = asText(req.summary).split("\n").flatMap((l) => wrapTextWithAnsi(l, inner - 4));
+				const shown = Math.max(3, Math.min(12, room - why.length - 3));
+				list.push(...[...full.slice(0, shown), ...(full.length > shown ? [c.gray(`… ${full.length - shown} more lines`)] : []), "", ...why, c.accent(`y allow · ${req.remember ? "s always here · " : ""}n deny`), ""].map((l) => ({ text: `    ${l}` })));
+			}
+			if (marked) to = list.length;
+		}
+		// The part that is shown holds the marked request, from its header on.
+		// Scrolled no further than the marked request's last line needs, and never past its header.
+		const start = Math.max(0, Math.min(from, to - room));
+		const part = list.slice(start, start + room);
+		const body = [c.bold(c.yellow(reqs.length === 1 ? "Approval needed" : `${reqs.length} approvals needed`)), c.gray("enter opens the marked one · ↑↓ move · y / n answer it alone"), ""];
+		if (start > 0) body.push(c.gray("  ↑ more"));
+		this.headers = [];
+		for (const line of part) {
+			// One line of border above the body.
+			if (line.header) this.headers.push({ row: 1 + body.length, id: line.header });
+			body.push(line.text);
+		}
+		if (start + room < list.length) body.push(c.gray("  ↓ more"));
+		body.push("");
+		this.buttons = [];
+		const options = [
+			{ label: "Allow all (a)", press: () => this.all(true) },
+			{ label: "Deny all (d)", press: () => this.all(false) },
+			{ label: "Later (esc)", press: () => this.done({ later: true }) },
+		];
+		let row = "";
+		let col = 0;
+		for (const o of options) {
+			const w = o.label.length + 2;
+			if (col > 0 && col + w > inner) {
+				body.push(row);
+				[row, col] = ["", 0];
+			}
+			row += ` ${o.label}   `;
+			this.buttons.push({ row: 1 + body.length, from: 2 + col, to: 2 + col + w, press: o.press });
+			col += w + 2;
+		}
+		body.push(row);
+		const pad = (l: string) => `${c.yellow("│")} ${l}${" ".repeat(Math.max(0, inner - visibleWidth(l)))} ${c.yellow("│")}`;
+		return [c.yellow(`╭${"─".repeat(inner + 2)}╮`), ...body.map((l) => pad(truncateToWidth(l, inner))), c.yellow(`╰${"─".repeat(inner + 2)}╯`)];
 	}
+}
+
+/**
+ * An agent's question (its `question` tool) as the conversation shows it: the header, the text, and
+ * the answers it offers one to a line with their numbers, what each means under it. The owner
+ * answers by a message like any other. `hint` says how, and is given only while the question is
+ * open: what a digit does depends on that.
+ */
+function questionText(q: AskedQuestion, n: number, hint?: string): string {
+	const header = String(q.header ?? "").trim();
+	const lines = [`${c.accent("?")} ${c.accent(`Q${n}`)} ${header ? `${c.inverse(` ${asText(header)} `)} ` : ""}${c.bold(asText(q.question))}`];
+	(q.options ?? []).forEach((option, i) => {
+		lines.push(`   ${i + 1}  ${asText(option.label)}`);
+		if (option.description) lines.push(c.gray(`      ${asText(option.description)}`));
+	});
+	if (hint) lines.push(c.gray(`  ${hint}`));
+	return lines.join("\n");
 }
 
 /**
@@ -1287,7 +1440,8 @@ export class PineTui {
 	private frame = 0;
 	private unsubscribe?: () => void;
 	/** `waits`: a question to the owner that is still open on the daemon's side. A click beside it does not close it. */
-	private dialog?: { id: string; handle: OverlayHandle; dismiss(): void; waits?: boolean };
+	/** `of`: the tab whose plain requests the dialog asks about, which others of that tab join; `list`: it is a list of them. */
+	private dialog?: { id: string; handle: OverlayHandle; dismiss(): void; waits?: boolean; of?: Tab; list?: boolean };
 	/** When a menu or question last closed. A key that closed it is not also a key for what lies under it. */
 	private dialogClosedAt = 0;
 	/** The requests whose dialog was opened once. One that arrived while another dialog was open is not among them, and is asked when that one is gone. */
@@ -1444,6 +1598,17 @@ export class PineTui {
 		await this.opts.onQuit?.();
 	}
 
+	/**
+	 * Where the UI stands, as values: its tabs in their order, which one is in front, which kind of dialog is
+	 * open (a question that waits for the owner, a menu, the list of conversations), whether the pane beside
+	 * the conversation is, and how far dictating a message is. For tests, which go by this and not by where on
+	 * the screen something is drawn.
+	 */
+	state(): { tabs: Array<{ kind: Tab["kind"]; agent: string; session: string }>; front: number; dialog?: "asks" | "menu" | "conversations"; pane: boolean; voice?: "starting" | "listening" | "finishing" } {
+		const dialog = !this.dialog ? undefined : this.dialog.waits ? "asks" : this.dialog.id === "conversations" ? "conversations" : "menu";
+		return { tabs: this.tabs.map(({ kind, agent, session }) => ({ kind, agent, session })), front: this.tabs.indexOf(this.active), dialog, pane: this.codeOpen, voice: this.voice?.state };
+	}
+
 	/** What is on screen, without colors. For tests and debugging. */
 	screen(): string[] {
 		this.tui.renderNow(true);
@@ -1497,7 +1662,7 @@ export class PineTui {
 			// folder lies (agents/main/workspace).
 			if (!history.length && info?.main && session === "main") this.say(tab, welcome(info.id, info.modelProblem, tilde(path.dirname(path.dirname(path.dirname(info.workspace))))));
 			if (history.length) this.say(tab, c.gray(`── earlier in this session (${history.length}) ──`));
-			for (const t of history) this.renderPast(tab, t);
+			this.renderHistory(tab, history);
 			this.takeStats(tab, history.at(-1)?.meta?.stats);
 			// What the agent listed for itself and has not finished is still its plan.
 			const steps = await this.client.todos(agent, session).catch(() => []);
@@ -1537,7 +1702,7 @@ export class PineTui {
 		else {
 			// No session file (not started yet, or cleared): what the task list knows.
 			this.user(tab, task.prompt, "task");
-			if (task.result) this.add(tab, new Answer(task.result));
+			if (task.result && !silent(task.result)) this.add(tab, new Answer(task.result));
 		}
 		if (live) {
 			tab.running.add(id);
@@ -1770,7 +1935,8 @@ export class PineTui {
 	}
 
 	private say(tab: Tab, text: string, gap = true): Text {
-		const t = new Text(text, 1, 0);
+		// Whatever was said here may be somebody else's words: a tool's, a model's, another machine's.
+		const t = new Text(asText(text, true), 1, 0);
 		this.add(tab, t, gap);
 		return t;
 	}
@@ -1888,7 +2054,7 @@ export class PineTui {
 	/** The agent's list of steps (its `todo` tool), drawn: done, in work, still to do. */
 	private stepsText(items: Array<{ text: string; status: string }>): string {
 		const done = items.filter((t) => t.status === "done").length;
-		const lines = items.map((t) => (t.status === "done" ? `${c.green("✓")} ${c.gray(t.text)}` : t.status === "in_progress" ? `${c.yellow("◐")} ${c.bold(t.text)}` : `${c.gray("☐")} ${t.text}`));
+		const lines = items.map((t) => (t.status === "done" ? `${c.green("✓")} ${c.gray(asText(t.text))}` : t.status === "in_progress" ? `${c.yellow("◐")} ${c.bold(asText(t.text))}` : `${c.gray("☐")} ${asText(t.text)}`));
 		return [c.gray(`steps · ${done} of ${items.length} done`), ...lines].join("\n");
 	}
 
@@ -1986,6 +2152,15 @@ export class PineTui {
 		this.say(tab, `${c.yellow("⚡")} ${c.bold(label)}\n${c.gray(`  ${short(oneLine(body).replaceAll(os.homedir(), "~"), 300)}`)}`);
 	}
 
+	/**
+	 * A note pine gave the agent (`notify`: a background command or a command run with a Run button has
+	 * ended, a delegated task was answered): its line and what it reports, never shown as the owner's message.
+	 */
+	private pineLine(tab: Tab, label: unknown, body: unknown): void {
+		const said = typeof body === "string" ? oneLine(body).replaceAll(os.homedir(), "~") : "";
+		this.say(tab, `${c.gray("·")} ${c.bold(typeof label === "string" && label ? label : "pine")}${said ? `\n${c.gray(`  ${short(said, 300)}`)}` : ""}`);
+	}
+
 	private user(tab: Tab, text: string, from?: string): void {
 		this.add(tab, new Text(`${from ? c.gray(`[${from}] `) : ""}${text}`, 1, 0, c.bgUser));
 	}
@@ -2019,7 +2194,8 @@ export class PineTui {
 		this.endWork(tab);
 		const history = (await this.client.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => t.depth === 0).reverse();
 		if (history.length) this.say(tab, c.gray(`── earlier in this session (${history.length}) ──`));
-		for (const t of history) this.renderPast(tab, t);
+		tab.asks = undefined;
+		this.renderHistory(tab, history);
 		this.say(tab, redo ? redoText(r) : undoText(r));
 		if (!redo && tab === this.active) this.editor.setText(r.prompt);
 		tab.scroll.scrollToEnd();
@@ -2028,15 +2204,79 @@ export class PineTui {
 		this.tui.requestRender();
 	}
 
+	/** A question the agent asked in its turn `task`, shown in the conversation and open until the owner writes or a new turn begins. */
+	private showAsked(tab: Tab, task: number, asked: AskedQuestion & { at?: number }): void {
+		if (tab.asks?.task !== task) {
+			this.closeAsks(tab);
+			tab.asks = { task, questions: [] };
+		}
+		const { at, ...q } = asked;
+		// Numbered in its turn, in call order (`at`), as the agent was told and as the Pine app shows it.
+		const n = (at ?? tab.asks.questions.length) + 1;
+		tab.asks.questions.push({ q, n, block: this.say(tab, questionText(q, n)) });
+		this.hintAsks(tab);
+		this.attention(`pine: ${tab.agent} has a question for you`);
+	}
+
+	/** What the open questions say about answering them: a number only where one question with answers is open. */
+	private hintAsks(tab: Tab): void {
+		const open = tab.asks?.questions ?? [];
+		for (const { q, n, block } of open) {
+			const hint = open.length > 1 ? `answer in a message of your own, naming it Q${n}` : q.options?.length ? "type a number to answer, or answer in your own words" : "answer in a message of your own";
+			block.setText(asText(questionText(q, n, hint), true));
+		}
+		this.tui.requestRender();
+	}
+
+	/** The questions are no longer open: their blocks stay, without the hint. */
+	private closeAsks(tab: Tab): void {
+		for (const { q, n, block } of tab.asks?.questions ?? []) block.setText(asText(questionText(q, n), true));
+		tab.asks = undefined;
+	}
+
+	/** What the owner's message sends: a bare digit of the one open question with answers is that answer's label. */
+	private answerOf(tab: Tab, text: string): string {
+		const open = tab.asks?.questions ?? [];
+		const options = open.length === 1 ? (open[0].q.options ?? []) : [];
+		const n = /^[1-9]$/.test(text) ? Number(text) : 0;
+		return n && n <= options.length ? options[n - 1].label : text;
+	}
+
+	/** Each question a past turn asked, shown as it was asked. */
+	private pastAsked(tab: Tab, t: Task): void {
+		const questions = (t.meta?.asked ?? []).map((q, i) => ({ q, n: i + 1, block: this.say(tab, questionText(q, i + 1)) }));
+		if (questions.length) tab.asks = { task: t.id, questions };
+	}
+
+	/**
+	 * The history: the last turn's questions are open, but for those a message of the owner's steered
+	 * into that turn came after (one steered in before a question does not answer it).
+	 */
+	private renderHistory(tab: Tab, history: Task[]): void {
+		for (const t of history) this.renderPast(tab, t);
+		const last = history.filter((t) => t.meta?.steered === undefined).at(-1);
+		const steered = history.filter((t) => last && t.meta?.steered === last.id).map((t) => t.created);
+		const told = steered.length ? Math.max(...steered) : undefined;
+		if (tab.asks && last && tab.asks.task === last.id) {
+			if (told !== undefined) tab.asks.questions = tab.asks.questions.filter(({ q }) => (q.when ?? last.started ?? last.created) > told);
+			if (tab.asks.questions.length) return this.hintAsks(tab);
+		}
+		tab.asks = undefined;
+	}
+
 	private renderPast(tab: Tab, t: Task): void {
 		if (t.meta?.compact) return void this.say(tab, c.gray(`⟲ ${t.status === "done" ? t.result : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`}`));
 		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
 		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
+		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
 		else this.user(tab, ownerWords(t.prompt, t.meta), t.kind === "prompt" ? undefined : t.kind);
 		(t.meta?.images ?? []).forEach((_, i) => this.picture(tab, `attached picture ${i + 1}`, () => this.client.taskImage(t.id, i)));
 		// It was read by work that was already running; the answer is that work's.
 		if (t.meta?.steered !== undefined) return;
+		this.pastAsked(tab, t);
 		if (t.status === "done") {
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
+			if (silent(t.result)) return;
 			if (t.result) tab.lastAnswer = t.result;
 			this.add(tab, new Answer(t.result || "(no answer)"));
 			this.answerPictures(tab, t.agent, t.result, false);
@@ -2175,7 +2415,7 @@ export class PineTui {
 			if (files) return files.forEach((f) => this.attachFile(f)), true;
 		}
 		const empty = this.editor.getText().length === 0;
-		// A question that was put off ("Later") is still waiting, and counts as a no when its time
+		// An approval that was put off ("Later") is still waiting, and counts as a no when its time
 		// is up: enter on an empty line opens it again.
 		if (matchesKey(data, "enter") && empty && !isKeyRepeat(data)) {
 			const waiting = [...this.active.approvals.values()][0];
@@ -2247,13 +2487,16 @@ export class PineTui {
 	 * ("steer"), so a correction lands without stopping anything; "queue" keeps it for afterwards.
 	 */
 	private async submit(raw: string, whenBusy: "steer" | "queue" = "steer"): Promise<void> {
-		const text = raw.trim();
-		if (!text) return;
-		this.editor.addToHistory(text);
+		const typed = raw.trim();
+		if (!typed) return;
+		this.editor.addToHistory(typed);
 		this.editor.setText("");
-		if (text.startsWith("/")) return this.run(text.slice(1));
+		if (typed.startsWith("/")) return this.run(typed.slice(1));
 		const tab = this.active;
 		if (tab.kind !== "chat") return this.flash(tab.kind === "task" ? "this tab shows one task's work and takes no messages; write in the conversation tab" : "this tab only shows events; switch to a conversation tab to write");
+		// The owner's message answers what was asked, whatever it says: after it nothing is open.
+		const text = this.answerOf(tab, typed);
+		this.closeAsks(tab);
 		const files = tab.attachments.splice(0);
 		this.user(tab, files.length ? `${text}\n${c.gray(`attached: ${files.map((f) => f.name).join(", ")}`)}` : text);
 		for (const f of files.filter((x) => isImageFile(x.name))) this.picture(tab, f.name, async () => ({ mime: mimeOf(f.name), bytes: await fs.promises.readFile(f.path) }));
@@ -2525,7 +2768,7 @@ export class PineTui {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
 				continue;
 			}
-			out.push("", t.kind === "prompt" ? (t.meta?.steered !== undefined ? "## You, while the agent worked" : "## You") : `## ${t.kind === "event" ? `Event${t.meta?.label ? `: ${t.meta.label}` : ""}` : `pine (${t.kind})`}`, "", ownerWords(t.prompt, t.meta).trim());
+			out.push("", t.kind === "prompt" ? (t.meta?.steered !== undefined ? "## You, while the agent worked" : "## You") : `## ${t.kind === "event" ? `Event${t.meta?.label ? `: ${t.meta.label}` : ""}` : t.kind === "notify" && t.meta?.label ? `pine: ${t.meta.label}` : `pine (${t.kind})`}`, "", ownerWords(t.prompt, t.meta).trim());
 			if (t.meta?.steered !== undefined) continue;
 			if (full) {
 				const steps = (await this.client.transcript(t.id).catch(() => undefined))?.entries ?? [];
@@ -2782,7 +3025,7 @@ export class PineTui {
 				},
 			},
 			{
-				name: "voice", description: "Dictate the message instead of typing it (on a Mac; ctrl+r does the same)", argumentHint: "[language, for example de-DE]",
+				name: "voice", description: "Dictate the message instead of typing it (ctrl+r does the same)", argumentHint: "[language, for example de-DE]",
 				run: async (args) => {
 					if (!chat()) return;
 					await this.dictate(args.trim() || undefined);
@@ -3058,32 +3301,63 @@ export class PineTui {
 		const cmds = this.commands.filter((x) => x.name !== "exit").map((x) => `  ${c.accent(`/${x.name}`)}${x.argumentHint ? c.gray(` ${x.argumentHint}`) : ""}${" ".repeat(Math.max(1, 24 - x.name.length - (x.argumentHint?.length ?? -1) - 2))}${x.description}`);
 		const keys = [
 			["enter", "send; while the agent works, the message goes into that work at the agent's next step"], ["alt+enter", "send, but let it wait until the agent is done with what it is doing"], ["shift+enter", "new line"], ["esc", "stop the agent"], ["tab", "next tab (when the input is empty)"], ["shift+tab", "next mode: auto, plan, safe, manual, bypass (when the input is empty)"],
-			["alt+1..9", "go to tab"], ["ctrl+t", "new conversation"], ["ctrl+w", "close tab"], ["ctrl+g", "open or close the code pane (changes, files, tool output)"], ["ctrl+r", "dictate the message instead of typing it (on a Mac); enter ends it"], ["pgup / pgdn", "scroll"], ["mouse", "click a tab, its ×, +, ▤ code, a web address, a thought (to open it, and anywhere on it to close it), or agent / conversation / folder / model / reasoning / mode in the bottom bar; drop files to attach"], ["ctrl+c twice, ctrl+d", "quit"],
+			["alt+1..9", "go to tab"], ["ctrl+t", "new conversation"], ["ctrl+w", "close tab"], ["ctrl+g", "open or close the code pane (changes, files, tool output)"], ["ctrl+r", "dictate the message instead of typing it; enter ends it"], ["pgup / pgdn", "scroll"], ["mouse", "click a tab, its ×, +, ▤ code, a web address, a thought (to open it, and anywhere on it to close it), or agent / conversation / folder / model / reasoning / mode in the bottom bar; drop files to attach"], ["ctrl+c twice, ctrl+d", "quit"],
 		].map(([k, d]) => `  ${c.accent(k.padEnd(22))} ${d}`);
 		this.say(this.active, [c.bold("Commands"), ...cmds, "", c.bold("Keys"), ...keys].join("\n"));
 	}
 
 	// ---- approvals -------------------------------------------------------------------------------
 
+	private plain(tab: Tab): any[] {
+		return [...tab.approvals.values()].map((a) => a.req).filter(isPlain);
+	}
+
 	private ask(tab: Tab, req: any): void {
-		if (this.dialog || tab !== this.active) return;
-		const dialog =
-			req.tool === "question"
-				? new QuestionDialog(req, (answer) => {
-						this.closeDialog();
-						if (answer === undefined) return; // later: the status line keeps saying that something waits
-						void this.client.decide(req.id, true, false, { answer }).catch((e) => this.flash(errText(e)));
-					})
-				: new ApprovalDialog(req, (answer, values) => {
-						this.closeDialog();
-						if (answer === "later") return; // the status line keeps saying that an approval is open
-						void this.client.decide(req.id, answer !== "deny", answer === "always", values).catch((e) => this.flash(errText(e)));
-					});
+		if (tab !== this.active) return;
+		if (this.dialog) {
+			// One more plain request joins the dialog that asks about its tab's: one alone becomes a list.
+			if (!isPlain(req) || this.dialog.of !== tab || this.dialog.id === req.id) return;
+			this.asked.add(req.id);
+			if (this.dialog.list) return void this.tui.requestRender();
+			this.closeDialog();
+		}
+		if (isPlain(req) && this.plain(tab).length > 1) return this.askList(tab);
+		const dialog = new ApprovalDialog(req, (answer, values) => {
+			this.closeDialog();
+			if (answer === "later") return; // the status line keeps saying that an approval is open
+			void this.client.decide(req.id, answer !== "deny", answer === "always", values).catch((e) => this.flash(errText(e)));
+		});
 		const handle = this.tui.showOverlay(dialog, { anchor: "center", width: "76%", minWidth: 40 });
 		handle.focus();
-		this.dialog = { id: req.id, handle, dismiss: () => this.closeDialog(), waits: true };
+		this.dialog = { id: req.id, handle, dismiss: () => this.closeDialog(), waits: true, ...(isPlain(req) ? { of: tab } : {}) };
 		this.asked.add(req.id);
 		this.tui.requestRender();
+	}
+
+	/** Every plain request a tab holds, asked as one list. */
+	private askList(tab: Tab): void {
+		const listed = () => this.plain(tab);
+		const dialog = new ApprovalsDialog(
+			listed,
+			(a) => {
+				if ("later" in a) return this.closeDialog();
+				// One answered by itself leaves the list open with the rest: the event that says so redraws it.
+				for (const id of a.ids) void this.client.decide(id, a.answer !== "deny", a.answer === "always").catch((e) => this.flash(errText(e)));
+			},
+			() => this.tui.terminal.rows,
+		);
+		const handle = this.tui.showOverlay(dialog, { anchor: "center", width: "76%", minWidth: 40 });
+		handle.focus();
+		this.dialog = { id: `list:${listed()[0].id}`, handle, dismiss: () => this.closeDialog(), waits: true, of: tab, list: true };
+		for (const r of listed()) this.asked.add(r.id);
+		this.tui.requestRender();
+	}
+
+	/** A request is gone: the dialog for it closes, and a list closes with its last row. */
+	private gone(id: string): void {
+		if (this.dialog?.list) {
+			if (!this.plain(this.dialog.of!).length) this.closeDialog();
+		} else if (this.dialog?.id === id) this.closeDialog();
 	}
 
 	/**
@@ -3106,10 +3380,10 @@ export class PineTui {
 		for (const tab of this.tabs) {
 			for (const [id, a] of tab.approvals) {
 				if (open.has(id)) continue;
-				a.card.setText(`${c.gray("– no longer open:")} ${c.bold(a.req.tool)} ${c.gray("(pine was restarted, or the question ran out of time)")}`);
+				a.card.setText(`${c.gray("– no longer open:")} ${c.bold(asText(a.req.tool))} ${c.gray("(pine was restarted, or the request ran out of time)")}`);
 				tab.approvals.delete(id);
 				this.asked.delete(id);
-				if (this.dialog?.id === id) this.closeDialog();
+				this.gone(id);
 			}
 		}
 		this.tui.requestRender();
@@ -3157,24 +3431,19 @@ export class PineTui {
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {
 				const tab = this.tabFor(p) ?? this.active;
-				// A question of the agent's is not a permission: it is shown as what it is.
-				const card =
-					p.tool === "question"
-						? this.say(tab, `${c.accent("? the agent asks")} ${short(oneLine(String(p.summary ?? "")), 300)}\n${c.gray("  answer it in the dialog, or with /approve")}`)
-						: this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(p.tool)} ${c.gray(short(oneLine(String(p.summary ?? "")), 120))}\n${c.gray(`  ${p.why} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
+				const card = this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(asText(p.tool))} ${c.gray(short(oneLine(asText(p.summary)), 120))}\n${c.gray(`  ${asText(p.why)} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
 				tab.approvals.set(p.id, { card, req: p });
-				this.attention(p.tool === "question" ? `pine: ${tab.agent} has a question for you` : `pine: ${tab.agent} needs your approval`);
+				this.attention(`pine: ${tab.agent} needs your approval`);
 				this.ask(tab, p);
 			} else if (e.topic === "approval/decided") {
 				for (const tab of this.tabs) {
 					const a = tab.approvals.get(p.id);
 					if (!a) continue;
-					if (a.req.tool === "question") a.card.setText(`${c.accent("?")} ${short(oneLine(String(a.req.summary ?? "")), 300)}\n${c.gray(`  ${p.allow ? `answered (${p.by})` : `no answer (${p.by})`}`)}`);
-					else a.card.setText(`${p.allow ? c.green("✓ allowed") : c.red("✗ denied")} ${c.bold(a.req.tool)} ${c.gray(`(${p.by})${p.always ? ` · ${p.remember} will not ask again in this conversation` : ""}`)}`);
+					a.card.setText(`${p.allow ? c.green("✓ allowed") : c.red("✗ denied")} ${c.bold(asText(a.req.tool))} ${c.gray(`(${p.by})${p.always ? ` · ${p.remember} will not ask again in this conversation` : ""}`)}`);
 					tab.approvals.delete(p.id);
 				}
 				this.asked.delete(p.id);
-				if (this.dialog?.id === p.id) this.closeDialog();
+				this.gone(p.id);
 				this.tui.requestRender();
 			}
 			return;
@@ -3200,7 +3469,11 @@ export class PineTui {
 			tab.roots.add(p.by);
 			const i = tab.awaiting.findIndex((a) => String(p.prompt ?? "").startsWith(a));
 			if (i >= 0) tab.awaiting.splice(i, 1);
-			else this.user(tab, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind);
+			else {
+				this.user(tab, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind);
+				// Written elsewhere into the turn that asked, after its questions: they are answered.
+				if (tab.asks?.task === Number(p.task)) this.closeAsks(tab);
+			}
 			this.tui.requestRender();
 			return;
 		}
@@ -3231,7 +3504,9 @@ export class PineTui {
 			} else if (!tab.roots.has(p.task)) {
 				if (p.kind === "event" && p.label) this.eventLine(tab, String(p.label), String(p.prompt ?? ""));
 				// A round of a goal was announced by the goal's own line; its text is the same every round.
-				else if (!isGoalRound(p.kind, p.label)) this.user(tab, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind);
+				else if (p.kind === "notify") {
+					if (!isGoalRound(p.kind, p.label)) this.pineLine(tab, p.label, p.body);
+				} else this.user(tab, ownerWords(p.prompt, p), p.kind === "prompt" ? "elsewhere" : p.kind);
 				// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved.
 				for (let n = 0; n < Number(p.images ?? 0); n++) this.picture(tab, `picture ${n + 1}`, () => this.client.taskImage(p.task, n));
 			}
@@ -3380,6 +3655,8 @@ export class PineTui {
 		switch (kind) {
 			case "started":
 				if (depth <= 0) {
+					// The agent's next turn: what the last one asked is no longer open.
+					if (tab.asks && tab.asks.task !== p.task) this.closeAsks(tab);
 					tab.running.add(p.task);
 					tab.startedAt = Date.now();
 					break;
@@ -3447,16 +3724,18 @@ export class PineTui {
 				this.endBlock(tab, p.task);
 				tab.streamed.delete(p.task);
 				const key = `${p.task}:${p.call}`;
-				const label = `${c.bold(p.tool)}${p.subject ? ` ${c.gray(short(oneLine(p.subject), 100))}` : ""}`;
+				const label = `${c.bold(asText(p.tool))}${p.subject ? ` ${c.gray(short(oneLine(asText(p.subject)), 100))}` : ""}`;
 				if (p.phase === "start") {
 					tab.toolCalls++;
 					if (depth === 0) this.foldWords(tab, p.task);
 					const line = new Text(`${indent}${c.yellow("●")} ${label}`, 1, 0);
 					tab.tools.set(key, { line, label, part: this.did(tab, line, { tool: p.tool }, depth === 0 && !tab.tools.size) });
+					// A question is something the agent says to the owner: it stands in the conversation, not in the folded work.
+					if (p.tool === "question" && p.asked && depth === 0 && tab.kind === "chat") this.showAsked(tab, p.task, p.asked);
 				} else {
 					const t = tab.tools.get(key);
 					const took = p.ms !== undefined ? c.gray(` ${p.ms < 1000 ? `${Math.round(p.ms)} ms` : `${(p.ms / 1000).toFixed(1)} s`}`) : "";
-					const failed = p.ok ? "" : `\n${indent}  ${c.red(short(oneLine(String(p.preview ?? "")), 160))}`;
+					const failed = p.ok ? "" : `\n${indent}  ${c.red(short(oneLine(asText(p.preview)), 160))}`;
 					const text = `${indent}${p.ok ? c.green("✓") : c.red("✗")} ${t?.label ?? label}${took}${failed}`;
 					// A call that began before this tab was opened has no line of its own yet.
 					if (t) t.line.setText(text);
@@ -3476,7 +3755,7 @@ export class PineTui {
 					const child = tab.children.get(p.task);
 					if (child) child.running = false;
 					const n = p.stats?.tools?.length ?? 0;
-					const how = p.status === "done" ? `${childKind(p.kind ?? child?.kind ?? "task")} #${p.task} answered (${Math.round((p.stats?.ms ?? 0) / 100) / 10} s${n ? `, ${n} tool call${n === 1 ? "" : "s"}` : ""})` : `${childKind(p.kind ?? child?.kind ?? "task")} #${p.task} ${p.status}: ${p.error ?? ""}`;
+					const how = p.status === "done" ? `${childKind(p.kind ?? child?.kind ?? "task")} #${p.task} answered (${Math.round((p.stats?.ms ?? 0) / 100) / 10} s${n ? `, ${n} tool call${n === 1 ? "" : "s"}` : ""})` : asText(`${childKind(p.kind ?? child?.kind ?? "task")} #${p.task} ${p.status}: ${p.error ?? ""}`);
 					this.did(tab, new Button(new Text(`${indent}${p.status === "done" ? c.green("✓") : c.red("✗")} ${c.bold(p.agent)} ${c.gray(how)} ${open}`, 1, 0), () => void this.openTask(p.task)));
 					break;
 				}
@@ -3489,13 +3768,13 @@ export class PineTui {
 				if (p.status !== "cancelled" && !tab.running.size) this.attention(`pine: ${tab.agent} ${p.status === "done" ? "is done" : "stopped with an error"}`);
 				if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
-					if (p.text) tab.lastAnswer = p.text;
-					if (!block && !tab.streamed.get(p.task) && p.text) {
+					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
+					if (!block && !tab.streamed.get(p.task) && p.text && !silent(p.text)) {
 						this.add(tab, new Answer(p.text));
 						this.answerPictures(tab, p.agent, p.text);
 					}
 				} else if (p.status === "cancelled") this.say(tab, c.gray("■ stopped"));
-				else this.say(tab, c.red(`✗ ${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`));
+				else this.say(tab, c.red(asText(`✗ ${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`)));
 				tab.streamed.delete(p.task);
 				if (tab.kind === "task") this.say(tab, c.gray(this.taskSummary(p.status, p.stats)));
 				else void this.refreshTaints();

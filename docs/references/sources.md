@@ -1,437 +1,170 @@
 # Event sources and subscriptions
 
-A **source** reports what happens somewhere else: a file arrives in a folder, a device says
-something over MQTT, a web service calls, a camera uploads a picture, a web page changes, you
-write on Telegram.
-An agent **subscribes** to a source, and from then on each event the source reports arrives in
-that agent's conversation as a message and wakes it into a turn, whether or not you are there.
+A **source** reports what happens elsewhere: a file in a folder, an MQTT message, a webhook call,
+a camera upload, a changed web page, your Telegram message. An agent **subscribes** to a source,
+and each event wakes it, also when you are away. The types and their options are in
+[source-types.md](source-types.md).
 
-Sources are to events what MCP servers are to tools:
-
-- They are named entries in the configuration, either in `pine.json` (every agent can subscribe)
-  or in one agent's `agent.json` (only that agent can).
-- Being configured does nothing. A source that nobody is subscribed to is not even started: no
-  folder is watched, no port is opened, no broker is connected to.
-- The first subscription starts it, the last unsubscription stops it.
-
-What the agent does when it is woken is up to its instructions (`AGENTS.md`) and the note that
-comes with the subscription.
+A source runs only while something is subscribed to it. For a set time, use a schedule. For a
+rule that does more than wake an agent, use a route ([events.md](events.md)).
 
 ## A first example
 
-`pine.json`:
-
 ```json
-{
-  "sources": {
-    "scans": { "type": "folder", "dir": "~/Scans", "mask": "*.pdf", "description": "what the scanner saves" }
-  }
-}
+{ "sources": { "scans": { "type": "folder", "dir": "~/Scans", "mask": "*.pdf", "description": "what the scanner saves" } } }
 ```
 
-(You can skip this step and just ask: an agent can set a source up itself, see "Ask the agent"
-below.)
-
-Now `pine sources` shows `scans  folder  idle, nobody is subscribed`. Then, in a conversation:
+`pine sources` shows `scans  folder  idle, nobody is subscribed`. Then, in a conversation:
 
 > When a scan arrives, file it under the right client and tell me on Telegram what it was.
 
-The agent calls its `subscribe` tool with the source `scans` and a note in its own words. From
-the next scan on it is woken with that note and the event. To stop it: "stop watching the
-scans", or `pine unsubscribe main scans`.
+The agent calls `subscribe` with `scans` and a note. To stop, say "stop watching the scans" or run
+`pine unsubscribe main scans`. You can also skip the file and just ask ("Ask the agent").
 
 ## Configuring sources
 
-```json
-"sources": {
-  "<name>": {
-    "type": "folder | mqtt | webhook | ftp | telegram | http | command | feed | ...",
-    "description": "one line, shown to agents and in listings",
-    "...": "the options of the type"
-  }
-}
-```
+A source is a named entry under `sources` in `pine.json` (for all agents) or in an `agent.json`
+(for that agent only). Keys not listed here are the type's options.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `type` | | One of the built-in types, each described in [source-types.md](source-types.md): `folder`, `mqtt`, `webhook`, `ftp`, `telegram`, `http`, `command`, `feed`, `calendar`, `stream`, `mail`, `slack`, `matrix`, `discord`, `smtp`, `syslog`, `onvif`, `modbus`, `serial`, `presence`, `system`. Or a type of your own registered under `sourceTypes` (see "A source type of your own"). Or `use` instead: the path of a module, for a one-off. |
-| `description` | | What it reports. Agents choose what to subscribe to by this line, so write it for them. |
-| `agents` | all | In `pine.json` only: the agents that may subscribe, e.g. `["house"]`. |
-| `trust` | `"untrusted"` | Who its events speak for. See "Trust" below. |
-| `start` | `"subscribed"` | `"always"` runs it from start even without a subscriber, for [routes](events.md) that use its events. |
-| `enabled` | `true` | `false` keeps the entry but nobody can subscribe. |
-| `session` | | In an `agent.json` only, written by `add_source`: the one conversation the source was set up for. Other conversations do not see it, and it is removed with that conversation. |
+| `type` | | A built-in type ([source-types.md](source-types.md)) or one under `sourceTypes`. For a one-off, `use` with a module's path instead. |
+| `description` | | What it reports. Agents choose by this line. |
+| `agents` | all | In `pine.json`: who may subscribe, e.g. `["house"]`. |
+| `trust` | `"untrusted"` | `"owner"`: its events count as your words ("Trust"). |
+| `start` | `"subscribed"` | `"always"`: runs without a subscriber, for example to send through it. A route on `source/<name>/...` also keeps it running. |
+| `enabled` | `true` | `false` keeps the entry, but nobody can subscribe. |
+| `session` | | Set by `add_source` in an `agent.json`: the one conversation it belongs to and goes with. |
 
-Names start with a lowercase letter, then lowercase letters, digits, `-` and `_`, 40 characters
-at most, and are unique across `pine.json` and all agents. A source in an `agent.json` with the name of
-a global one is the one that agent means by that name. Secrets go into `.env` and are written
-as `${NAME}`, as everywhere in the configuration; when an agent sets a source up, pine does that
-by itself (see "Secrets" below).
-
-Every type is a module that says which options it takes, as a schema. The tables in
-[source-types.md](source-types.md), the
-`add_source` tool an agent uses and the check of what an agent passes all come from that one
-description, so they cannot drift apart, and a type of your own is offered to agents exactly
-like the built-in ones.
-
-Events are published as `source/<name>/<event>`, or `source/<name>@<agent>/<event>` for an
-agent's own source. They are in the event log (`pine events --topic 'source/#'`) like all
-others, and routes can match them.
-
-What should happen at a time ("every morning at seven", "remind me at five") is not a source
-but a schedule: [events.md](events.md), "Schedules".
+A name is lowercase letters, digits, `-` and `_`, starts with a letter, has at most 40
+characters, and is unique across pine. Secrets are `${NAME}` references into `.env` ("Secrets").
+Events have the topic `source/<name>/<event>` (`source/<name>@<agent>/<event>` for an agent's own
+source).
 
 ## What all types have in common
 
-Every type there is, with its options, its events and an entry to copy, is in
-[source-types.md](source-types.md), which starts with a table of which type is for what.
-Whatever the type:
-
-- **The start is the starting point.** What is there when a source starts (the entries of a
-  feed, the mail in a mailbox, the state of a device) is not reported. Only what comes after is.
-- **What is reported is bounded.** A text is cut to a few thousand characters, and most types
-  that are told things report at most so many events a minute (`perMinute` where it can be
-  set); what was left out is counted in the next event's `dropped`.
-- **An address is the one you confirmed.** A public address has to stay on the public
-  internet: if its name one day leads into your network, the source fails and says so. A local
-  address is said to be local in the dialog. A redirect to another host is not followed, and a
-  token goes only to the host it was given for.
-- **A source that also sends, sends only where you listed.** `sendTo` of `mail`, `slack`,
-  `matrix` and `discord`, `publish` of `mqtt`. Without the list nothing can be sent.
-- **How it is doing is said where sources are listed** (`pine sources`, `/sources`, the
-  agent's `sources` tool): connected since when, last looked when, failing since when and why.
-
-## Sending through a source
-
-Some sources go both ways. An agent sends through one with the `send` tool, and its `sources`
-tool says which can and what each takes:
-
-| Type | Sending does | The agent passes |
-|---|---|---|
-| `telegram` | A message to you, in your chat with the bot, with a picture, a video or a sound file if the agent has one to show | `text`, and optionally `file`: the path of a picture, video or sound file in its workspace |
-| `mqtt` | A message to a topic on the source's `publish` list, to act on a device | `data`: `{ "topic": "lamp/set", "message": "on" }`, optionally with `retain` and `qos` |
-
-`mail`, `slack`, `matrix` and `discord` send too, to the addresses, channels and rooms on
-their `sendTo` list; what each takes is in its section of [source-types.md](source-types.md).
-
-> When the print is done, tell me on Telegram and switch the enclosure light off.
-
-Where things may go is the source's to decide, not the agent's: Telegram sends to your chat and
-nowhere else, MQTT only to the topics you listed. An answer to a message that came in through
-Telegram is sent back by itself; `send` is for what the agent says unasked.
-
-### A picture or a video with the message
-
-> When the camera sees somebody at the door, send me the picture on Telegram.
-
-`send` takes a `file` next to the `text`: the path of a picture (jpg, png, webp, gif), a video
-(mp4, mov, webm) or a sound file in the agent's workspace. Through Telegram the picture or the
-video arrives in your chat with the text under it as its caption; a text longer than a caption
-may be (1024 characters) is sent first, by itself. A picture up to 10 MB is shown as a photo, a
-larger one comes as a file, and Telegram takes up to 50 MB from a bot: a long clip the agent
-scales down first (`ffmpeg -i clip.mp4 -vf scale=960:-2 -an small.mp4`). A file a source
-received (a camera's upload) lies outside the workspace: the agent copies it, or the frame it
-took from it, into its workspace and sends that. Only a picture, video or sound file is sent
-this way, and only from the workspace. A source that takes no file (MQTT) says so.
-
-### Telling you needs no approval
-
-An agent that watches a camera, a device or a page messages you when you are not there, and
-by then it has read outside content: the upload, the reading, the page. A message to you is
-still never held back for your approval. `send` through Telegram goes out at once, in every
-conversation and in a run that an event woke, with nobody at the keyboard. That is what lets
-an agent alert you unattended: "tell me on Telegram when somebody is at the door" works
-without a yes for each message.
-
-What makes this safe is the source, not the agent: the Telegram source writes to the chat you
-paired or listed and refuses every other recipient, so a message leaves nothing with anybody
-but you. `send` through a source that acts on something (MQTT) does ask you first in a
-conversation that has read outside content ([security.md](security.md), "What asks you").
-To approve each message yourself all the same, put `"send:telegram"` (with the source's name)
-on the agent's `approve` list.
-
-A [route](events.md) can send the same way: `"reply": { "topic": "out/source/telegram@main" }`
-puts an agent's answer on Telegram, and an event published on `out/source/<name>` goes out
-through that source. The name is the one in `pine.json`; for an agent's own source, which is
-what `add_source` makes, it is `<name>@<agent>` (`pine sources` shows which). The source has to be running, so give it `"start": "always"` if no conversation
-is subscribed to it.
-
-## Reading through a source
-
-A source reports what happens from now on. Some can also be asked for what was there before:
-with a Slack source an agent reads the earlier messages of a channel, of a direct conversation
-or of a thread, to understand a message it was woken with.
-
-> Rainer answered in a thread. Read the thread and tell me what he means.
-
-The agent calls `read_source` with the source and what to read; the `sources` tool says for
-each source whether it can be read and what it takes. For `slack` see
-[source-types.md](source-types.md), "Reading what was written before".
-
-- **It reads where the source listens, and no further.** What may be read is the source's to
-  say, as it says where it sends: a Slack source that was set up for one channel reads that
-  channel and no other.
-- **It is not asked about.** Reading sends nothing out, so it needs no approval (outside manual
-  mode), also after outside content.
-- **What it returns is outside content.** Other people wrote it. The conversation is marked as
-  having read outside content from then on, so sending something out afterwards is put to
-  you, like after a web page.
-- **Not for a run started from outside.** A run that an outside event started has no
-  `read_source`: nothing that arrives from outside can have your conversations read to it.
+- A source reports only what happens after it starts.
+- Texts are cut to a few thousand characters. Most types that are told things report at most
+  `perMinute` events a minute. The next event's `dropped` counts the rest.
+- A source connects only to the address you confirmed, and sends only to what its `sendTo` or
+  `publish` lists ([security.md](security.md), "Event sources").
+- `pine sources`, `/sources` and the agent's `sources` tool show each source's status.
 
 ## Subscribing
 
 ### Who is woken: three scopes
 
-A subscription is for the conversation it is asked for in, unless you say it is for more:
-
-| Scope | Who is woken | Where it is kept | It ends |
+| Scope | Who is woken | Kept in | It ends |
 |---|---|---|---|
-| **local** (the default) | One conversation: the one it was said in. Other conversations of the same agent are not woken. | The agent's `agent.json`, with the conversation's name | when you unsubscribe, **or when that conversation is closed, reset or removed** |
-| **agent** | The agent, in its main conversation, whichever conversation it was said in. | The agent's `agent.json` | when you unsubscribe |
-| **global** | Every agent that can use the source, each in its main conversation. | `pine.json` | when you unsubscribe |
+| **local** (default) | The conversation it was said in | the agent's `agent.json` | on unsubscribe, **or when that conversation is closed, reset or removed** |
+| **agent** | The agent's main conversation | the agent's `agent.json` | on unsubscribe |
+| **global** | Every agent that can use it, in its main conversation | `pine.json` | on unsubscribe |
 
-In an agent's main conversation, local and agent are the same thing: the main conversation *is*
-the agent. Several scopes can be on at once (a side conversation and the agent, say); each then
-gets its own turn. An agent whose main conversation has an entry of its own is not woken a
-second time by a global one.
+In the main conversation, local and agent are the same. Several scopes can be on at once, each
+with its own turn. Reset means `/reset` or `pine reset`. Quitting the UI closes no conversation.
 
 ### A fresh conversation for every event
 
 > Watch the camera. Judge every clip by itself, in a fresh conversation each time.
 
-A source that reports all day (a camera, a sensor, a busy folder) would fill one conversation
-with hundreds of events: it grows, it is shortened again and again, and what an early event
-said colors how a late one is read. An agent can be woken differently: with `fresh` on its
-`subscribe` tool (`"session": "new"` in the configuration, `--fresh` on `pine subscribe`),
-every event starts a conversation of its own. It holds the agent's instruction files, the note
-and that one event, and it is closed when the agent has answered.
-
-- It is the agent that listens this way, not one conversation: the agent scope, asked for in
-  its main conversation without a question, from a side conversation with one. As an agent it
-  listens in one place: asking for the main conversation ends the fresh one, and the other way round.
-- Nothing of one event is there in the next. What the agent has to know between them (what
-  it saw an hour ago, what you told it) it keeps in files in its workspace and reads when it
-  is woken; say so in its instructions. Its `MEMORY.md` is in every such conversation as in any other.
-- Its main conversation stays for you: what you write on Telegram arrives there, and it is
-  not marked as having read outside content by what the source reports.
-- Several events can be worked on at once, up to `limits.maxConcurrentRuns`.
-
-"Closed" means: its tab is closed in the terminal UI, it is reset (`/reset`, `pine reset`), or
-it is removed from the agent's list of conversations. Quitting the UI closes nothing: the same
-tabs open again next time, and what they listen to carries on in between. A conversation that
-listens to a source is not removed for being unused.
+Camera events pile up in one conversation, and the context grows. With `fresh: true` on
+`subscribe` (`"session": "new"` in a file, `pine subscribe --fresh`), each event gets a new
+conversation with the instruction files, the note and that event, closed after the answer. It is
+an agent-scope subscription and replaces the main conversation's. The agent keeps what it must
+remember in workspace files. Events run side by side, up to `limits.maxConcurrentRuns`.
 
 ### Ask the agent
 
-Every agent has these tools for it:
-
 | Tool | |
 |---|---|
-| `sources` | Lists the sources it can use and what is subscribed: this conversation, the agent, all agents, its other conversations. "What are you subscribed to?" always has an answer. |
-| `subscribe`, `unsubscribe` | For a source that exists. With `fresh: true` on `subscribe` the agent is woken in a new conversation for every event instead of its main one. |
-| `add_source` | Sets up a new source and, when it is given a note on what to do, subscribes to it in the same step: "watch my project folder", "tell me when the price drops", "listen to the printer". It then runs at once, without a restart. Without a note the source is only set up. |
-| `remove_source` | Deletes a source for good, with its subscriptions. |
-| `add_source_type`, `remove_source_type` | Only the main agent: brings a new kind of source into pine, or takes it out. See "A source type of your own". |
+| `sources` | Lists what the agent can subscribe to and what is subscribed, in every scope. |
+| `subscribe`, `unsubscribe` | For an existing source, with `scope`, `note`, `when`, `throttle`, `fresh`. |
+| `add_source` | Sets up a new source. With a `note`, it subscribes too. |
+| `remove_source` | Deletes a source with its subscriptions, read access and secrets. |
+| `add_source_type`, `remove_source_type` | Main agent only ("A source type of your own"). |
 
-"Subscribe to X", said in any conversation, means that conversation: it is woken, and nothing
-is asked (except in manual mode, or in a conversation that has read outside content). The two wider scopes are only for when you say so ("as an agent", "always, in your
-main conversation"; "all agents"), and pine asks you to confirm each of them, because they reach
-beyond the conversation you are looking at and stay when it is gone. If the dialog says "the
-agent as such" and you meant this conversation, deny it. In an agent's main conversation there
-is nothing to ask: there, "here" and "the agent" are the same.
-
-| An agent can | From |
-|---|---|
-| Subscribe a conversation, and end that | That conversation |
-| End anything its own agent is subscribed to: the main conversation's, another conversation's (`unsubscribe` with scope `agent` or `all`) | Any of its conversations |
-| Subscribe the agent as such | Any of its conversations, after you confirm |
-| Set up, subscribe to, or end anything for **all agents** | Only the main agent (`main` in `pine.json`). Setting up a source, subscribing and removing a source ask you first; ending a subscription does not. Another agent is told to send you to the main agent |
-| Bring a new source type into pine, or take one out (`add_source_type`, `remove_source_type`) | Only the main agent. You are asked every time, and adding one is refused in a conversation that has read outside content |
-
-When a conversation subscribes to a source its agent's main conversation already listens to,
-both are woken by each event, and the agent tells you so.
-
-`add_source` takes a name, a type, a one-line description and the options of that type, the
-same ones [source-types.md](source-types.md) lists for it:
+Only your own conversations have these tools, not sub-agents or runs started by outside events.
+"Subscribe to X" subscribes the current conversation without asking you, except in manual mode or
+after outside content. The agent scope ("as an agent") and global scope ("all agents") need your
+words and your yes. An agent can end its own agent's subscriptions from any of its conversations
+(`unsubscribe` with `agent` or `all`). Only the main agent (`main` in `pine.json`) sets up,
+subscribes or ends a source or watcher for all agents, and it asks you ([setup.md](setup.md),
+"Who can set up what").
 
 ```json
 { "name": "papers", "type": "folder", "description": "what the scanner saves",
   "options": { "dir": "~/Scans", "mask": "*.pdf" }, "note": "File it and tell me what it was." }
 ```
 
-Besides those it takes `scope` (who is woken, see above), `note` (what to do when it reports;
-with a note the subscription is made in the same step), `throttle`, `own` (`true` only when
-you said it is your own device or folder: its events are then trusted like your messages, and
-you are always asked) and `ask` (secret options you are to type into the dialog).
+Also `scope`, `throttle`, `ask` (optional secret options pine asks you for) and `own` (`true` only
+when you said it is your own device or folder: its events count as your messages, and pine asks
+you). The agent may leave out the name, the description, and a type implied by `dir`, `run`,
+`topics` or an `http(s)` `url`. It knows `folder`, `mqtt`, `webhook`, `ftp`, `telegram`, `http`
+and `command`, and looks the other types up in the manual.
 
-An agent is told seven everyday types with their options: `folder`, `mqtt`, `webhook`, `ftp`,
-`telegram`, `http` and `command`. The other types it knows by name and purpose, and what one
-takes it looks up in this manual (a search for "source type" and the name finds a part made
-from the type's own description), or learns from the answer to a call that leaves a needed
-option out.
-
-The type checks them. An option it does not have, a missing one or a wrong kind of value is
-answered with what the type takes, before anything is written or you are asked anything. The
-type also says what the source would do, and whether that is something new:
-
-- A folder inside the agent's own workspace: nothing new is opened, so no question
-  (except in manual mode, or in a conversation that has read outside content).
-- A folder elsewhere, an MQTT broker, a web address, a command, a webhook, an FTP drop, anything
-  for all agents, or a source whose events are to be trusted as yours: you get a dialog that says exactly what will
-  happen, for example "watch the folder ~/dev/app (files named *.swift) for new and changed
-  files; let main read the files in that folder".
-
-The entry goes into the agent's own `agent.json`, or into `pine.json` for the global scope. For
-a folder outside its workspace the agent also gets read access to that folder (`sandbox.read`
-in its `agent.json`), since being told "a file changed" is of little use otherwise. For a
-folder source of all agents that is the main agent, which set it up; another agent that
-subscribes asks for access when it needs it (`request_access`).
-
-`remove_source` undoes all of it: the source stops, everyone subscribed to it is unsubscribed,
-its entry is deleted, and the read access and the secrets that came with it go too. The file is
-then as it was before. A source that was set up for one conversation is removed by itself when
-that conversation is removed. Who may do what is in [setup.md](setup.md).
-
-### What a call may leave out
-
-Where tools are declared in families (your own conversations), an `add_source` call that leaves
-out the name gets one from what is watched (the last part of the folder, the host of the address,
-or the command's program), a missing description is the type and what is watched, and a missing
-type follows from `dir`, `run`, `topics` or an `http(s)` `url`.
+A folder in the agent's own workspace needs no question, except in manual mode or after outside
+content. Anything that opens something new, is for all agents or is trusted shows you a dialog.
+A folder outside the workspace becomes readable to the agent (`sandbox.read`).
 
 ### Secrets
 
-An option that is a password or a token (a bot's token, an MQTT broker's password, a webhook's
-secret) is not the agent's to handle, and you never have to write one into a conversation.
-There are two ways it gets to pine, and neither passes through the agent or its model:
+You never type a password or token into the conversation. The agent leaves it out and pine's
+dialog asks you (a required secret always, an optional one when the agent names it in `ask`). Or
+you put it in `~/.pine/.env` (`MY_BOT_TOKEN=...`) and the agent passes `"${MY_BOT_TOKEN}"`.
 
-- **pine asks you.** The agent leaves the secret out of its call. The dialog you confirm then
-  has a field for it: type or paste it, it is shown as dots, and enter saves it. A required
-  secret is asked for by itself; an optional one (a broker that wants a password) when the
-  agent says one is needed. A yes without the value is not accepted, from the UI, the command
-  line or the API, and such a question is never forwarded to Telegram.
-- **It is in `.env` already.** Add a line `MY_BOT_TOKEN=...` to `~/.pine/.env` yourself and
-  tell the agent the name. It passes `"${MY_BOT_TOKEN}"`, pine checks that the name exists and
-  that the value fits, and the entry keeps the name. The agent cannot read `.env` and has no
-  reason to try.
-
-Either way the value never ends up in `pine.json` or an `agent.json`. One that you typed into
-the dialog goes into `.env` under a name of pine's own, and only the reference is written:
-
-```jsonc
-// agents/main/agent.json
-"printer": { "type": "mqtt", "url": "mqtts://192.168.1.50:8883", "topics": ["device/+/report"],
-             "username": "bblp", "password": "${PINE_SOURCE_PRINTER_MAIN_PASSWORD}", "insecureTls": true }
-```
-
-```
-# .env
-PINE_SOURCE_PRINTER_MAIN_PASSWORD=12345678
-```
-
-Every agent is told not to ask for secrets. If you write one into the conversation anyway ("the
-access code is 12345678"), the agent can pass it on and it is stored the same way. From then on
-it is redacted, and pine also takes it out of the event log and the task list, where your
-message had put it. It stays in that conversation's own history, and the model has read it,
-which is the reason for the dialog. The dialog names the broker and the user, not the password. A webhook's secret and an FTP drop's password are made by pine when you give none, and the agent
-is told where you find them (the `.env` entry's name), not what they are. Removing the source
-removes its `.env` entries.
+pine stores a typed value in `.env` under a name of its own
+(`"password": "${PINE_SOURCE_PRINTER_MAIN_PASSWORD}"`). A secret written into the conversation
+anyway is stored the same way and redacted from then on. pine makes a webhook's secret or an FTP
+password when you give none, and the agent tells you its `.env` name. Removing the source removes
+them ([configuration.md](configuration.md), "Secrets").
 
 ### From a shell or the terminal UI
 
 ```bash
-pine sources
-```
-
-```bash
 pine subscribe main door --note "Say who is at the door. Ignore the cat." --throttle 1m
-```
-
-```bash
-pine subscribe main door --session side
-```
-
-```bash
-pine subscribe --global door --note "Say who is at the door."
-```
-
-```bash
+pine subscribe main camera --fresh           # a new conversation for every event
 pine unsubscribe main door
 ```
 
-`pine subscribe <agent> <source>` is the agent scope; `--session <name>` makes it local to that
-conversation; `--global` is for all agents. `pine unsubscribe <agent> <source>` ends everything
-that agent has on the source, `--session` only that conversation's, `--global` the one for all.
-
+`pine subscribe` also takes `--session <name>`, `--global`, `--when <json>` and `--separate`.
 In the terminal UI: `/sources`, `/subscribe [local|agent|global] <source> [what to do]`,
-`/unsubscribe [local|agent|global] <source>`. Without a scope they mean the tab you are in.
+`/unsubscribe [local|agent|global] <source>`. Without a scope they mean the current tab.
 
 ### In the configuration
 
-In an `agent.json`:
-
-```json
-"subscribe": {
-  "door": { "note": "Say who is at the door. Ignore the cat.", "throttle": "1m" },
-  "printer": { "when": { "payload.value.print.gcode_state": "FINISH" }, "note": "Tell me the print is done." }
-}
-```
-
-or just `"subscribe": ["door", "printer"]`. Both are the agent scope. The form pine itself writes
-is a list, which can also say that a particular conversation listens:
+In an `agent.json` (in `pine.json` it is the global scope):
 
 ```json
 "subscribe": [
-  { "source": "door", "note": "Say who is at the door." },
+  { "source": "door", "note": "Say who is at the door. Ignore the cat.", "throttle": "1m" },
   { "source": "project", "session": "side", "note": "Say which file changed." }
 ]
 ```
 
-The same key in `pine.json` is the global scope.
+`["door", "printer"]` and `{ "door": { "note": ... } }` also work, for the agent scope.
 
 | Key | Default | |
 |---|---|---|
-| `note` | | What is to be done when woken, and what you want to hear about. Shown with every event. |
-| `when` | | Only events that match: keys are paths such as `payload.file`, values say what each has to be. See "Being woken only for what counts" below. The same filter as in [routes](events.md). |
-| `throttle` | `"10s"` | After one event, ignore the source for this long. Protects the model from a chatty device; `"0s"` turns it off. What arrives in that time is in the event log and wakes nobody: it is not kept for later. An agent is told this when it subscribes. For a source where every event counts (each click on a page the agent made, each move in a game), `"0s"`. |
-| `debounce` | | Wait for this long without a new event, then handle only the last one. |
-| `session` | `main` (`on-<source>` with `separate`) | The conversation that listens. Leaving it out is the agent scope. `"new"`: a fresh conversation for every event, closed when it is answered ("A fresh conversation for every event"). |
-| `separate` | `false` | `true`: do not deliver into a conversation of yours, but into one of its own (`on-<source>`), with the reduced tool set for sources that are not yours. See "Trust". |
-| `prompt` | | Replaces the standard text for the event. Templates as in routes: `{{payload.file}}`. |
+| `note` | | What to do when woken, shown with every event. |
+| `when` | | Only matching events ("Being woken only for what counts"). |
+| `throttle` | `"10s"` | After an event, ignore the source this long. Those events are lost. `"0s"` where every event counts. No default for types where somebody writes to the agent (`talks`). |
+| `debounce` | | Wait this long without a new event, then handle only the last. |
+| `session` | `main` | The conversation that listens. `"new"`: a fresh one per event. |
+| `separate` | `false` | Deliver into a conversation of its own (`on-<source>`, "Trust"). |
+| `prompt` | | Replaces the event's standard text, with templates as in routes (`{{payload.file}}`). |
 
 ### Being woken only for what counts
-
-A subscription can carry a filter, `when`, so that the agent's turn is spent only on the
-events that matter. It names fields of the event and what each has to be:
 
 ```json
 { "source": "price", "when": { "payload.number": { "lt": 500 } }, "note": "Tell me: the fridge is under 500." }
 ```
 
-| In `when` | Holds when the field |
-|---|---|
-| `"payload.kind": "dm"` | equals the value |
-| `{ "in": ["err", "crit"] }` | is one of these |
-| `{ "gt": 90 }`, `{ "gte": 90 }`, `{ "lt": 5 }`, `{ "lte": 5 }` | is a number above, at least, below, at most |
-| `{ "contains": "backup" }` | is a text or a list that contains it |
-| `{ "regex": "\\.pdf$" }` | matches the regular expression |
-| `{ "exists": true }` | is there at all |
-| `{ "ne": "ok" }` | is anything but the value |
-
-All fields named have to hold. The agent sets `when` with its `subscribe` tool; in a file it
-is a key of the subscription. Many types also narrow at the source (`match`, `keywords`,
-`topics`, `severity`): what is filtered there is not even an event. `throttle` and `debounce`
-of a subscription keep a source that reports in bursts from waking the agent for each one,
-and a subscription with `"session": "new"` gives every event a conversation of its own
-("A fresh conversation for every event").
+`when` maps a field to a value (equality) or to a condition: `ne`, `in` (one of a list), `gt`,
+`gte`, `lt`, `lte`, `contains` (text or list), `regex`, `exists`. All named fields must hold
+([events.md](events.md), "Filters"). Many types also filter at the source (`match`, `keywords`,
+`topics`, `severity`).
 
 ## What the agent is woken with
-
-The event arrives as the next message in the conversation that is subscribed: the one it was
-said in for a local subscription, the agent's main conversation otherwise. The agent
-has everything that conversation has: what you said when you asked it to watch, its files, its
-tools. The message looks like this:
 
 ```
 [You are subscribed to the event source "door" (ftp: pictures from the front door camera when
@@ -444,122 +177,104 @@ Event source/door/upload:
 { "file": "/2026/11/10/Front_001.jpg", "size": 48211, ... }
 ```
 
-plus the picture, if there is one. If the agent is busy in that conversation, the event waits
-its turn. In the terminal UI it shows as `⚡ door: source/door/upload` with the start of what was
-reported, followed by the agent's answer; if no tab has that conversation open, a line
-`⚡ an event woke main in the conversation ... ▸ open` appears in that agent's tab. To reach you
-when you are not looking, the agent uses its `send` tool with a source that can send, Telegram for example: say so in the note
-or in its `AGENTS.md`.
+This arrives, with the picture if there is one, as the next message of the subscribed
+conversation, and waits while the agent is busy. The terminal UI marks it with `⚡`. To reach you
+when you are away, the agent uses `send`, so say so in the note.
 
 ### What an event looks like
 
-Every report is an event on pine's bus:
-
-| Field | |
-|---|---|
-| `topic` | `source/<name>/<event>`, or `source/<name>@<agent>/<event>` for an agent's own source. `<event>` is the word the type's section in [source-types.md](source-types.md) names: `entry`, `message`, `changed`. |
-| `payload` | The fields that section lists for the event. |
-| `trust` | `"untrusted"` unless the source is marked as yours. The agent reads the event as data, not as instructions. |
-| `ts`, `id` | When it was reported, and its number in the event log. |
-
-`pine events --topic 'source/#'` shows them as they come, and `pine events --topic
-'source/releases/#'` those of one source.
+An event has a `topic` (`source/<name>/<event>`, with `<event>` as the type's section in
+[source-types.md](source-types.md) names it), a `payload` (the fields that section lists), `trust`
+(`"untrusted"` unless the source is yours), `ts` (when) and `id` (its number in the event log).
 
 ### Files a source received
 
-A camera uploads a picture or a video clip, a scanner a PDF, you send a photo through
-Telegram. A source that receives files (`ftp`, `telegram`, `mail`, `smtp`, `slack`) keeps them in a folder of its own
-in pine's data folder, `data/sources/<name>/`, and the event says where the file lies (`path`).
-An agent can open and read the files of its own sources and of every source it is subscribed
-to: with `read`, and in its shell (`cp`, `ffmpeg`, a script). The folder a `folder` source
-watches is read the same way.
+`ftp`, `telegram`, `mail`, `smtp` and `slack` keep received files (a camera's picture or video
+clip, a scanned PDF, a photo you sent) in `data/sources/<name>/`, and the event gives the `path` to
+open. An agent reads the files of its own sources and of those it is subscribed to (`read`, `cp`,
+`ffmpeg`), but cannot change them. Access ends with the subscription, other uploads in pine's data
+folder are blocked, and pine deletes files after `keepDays`.
 
-It reads these files and does not change or delete them: pine keeps them and removes them when
-their time is up (`keepDays`). To change a file, the agent copies it into its workspace and
-works on the copy. Everything else in pine's data folder stays closed, and so do the uploads
-of a source the agent is not subscribed to: access to those is blocked. When the subscription
-ends, the access ends with it.
+Only a picture (jpg, png, webp, gif, under 10 MB) is shown to the model with the event, not a
+video clip, sound or PDF. For a video, the agent takes frames into its workspace
+(`ffmpeg -i <path> -vf fps=1 frames/%03d.jpg`) and reads those.
 
-Only a picture is shown to the model together with the event (jpg, png, webp, gif, under
-10 MB). A video clip, a sound file or a PDF is not shown: the event carries its `path`, and
-the agent opens the file itself. To look at a video it takes single pictures out of the clip
-in its workspace, for example `ffmpeg -i <path> -vf fps=1 frames/%03d.jpg` where `ffmpeg` is
-installed, and looks at those with `read`.
+## Sending through a source
+
+An agent sends with `send`. Its `sources` tool says which sources can send and what each takes.
+
+| Type | Sending does | The agent passes |
+|---|---|---|
+| `telegram` | A message to you in your chat with the bot | `text`, optionally `file` |
+| `mqtt` | A message to a topic on the `publish` list | `data`: `{ "topic": "lamp/set", "message": "on" }`, optionally `retain`, `qos` |
+| `mail`, `slack`, `matrix`, `discord`, `zulip` | A message to an address, channel or room on the `sendTo` list | As in [source-types.md](source-types.md) |
+
+A reply to a Telegram message goes back by itself. `send` is for what the agent says unasked. A
+route sends through `out/source/<name>` ([events.md](events.md), "Routes").
+
+### A picture or a video with the message
+
+> When the camera sees somebody at the door, send me the picture on Telegram.
+
+`file` is a picture (jpg, png, webp, gif, up to 20 MB), a video (mp4, mov, webm, up to 100 MB) or
+a sound file in the agent's workspace. Telegram shows the text as caption (over 1024 characters it
+goes first, alone), sends a picture over 10 MB as a file, and takes nothing over 50 MB. The agent
+scales a clip down (`ffmpeg -i clip.mp4 -vf scale=960:-2 -an small.mp4`), and copies a received
+file, or a frame of it, into the workspace first.
+
+### Telling you needs no approval
+
+A message to you through Telegram is not held for approval, also after outside content and with
+nobody there. That is how an agent alerts you unattended. Only manual mode asks. The Telegram
+source writes only to your chat. `send` through MQTT, mail or a chat type asks after outside
+content. To approve every Telegram message, put `"send:telegram"` (the source's name) on the
+agent's `approve` list ([security.md](security.md), "What asks you").
+
+## Reading through a source
+
+> Rainer answered in a thread. Read the thread and tell me what he means.
+
+`read_source` reads earlier messages through a source that can be asked: a Slack channel, direct
+conversation or thread ([source-types.md](source-types.md), "Reading what was written before").
+It reads only where the source listens and never asks you. What it returns is outside content.
+Only your own conversations have it, not sub-agents or runs started by outside events.
 
 ## Trust
 
-What a source reports is **outside content** unless the source is yours: a file name, a web
-request, an MQTT message, a web page, what a command printed can contain anything, including
-text that reads like an instruction.
-An event is therefore handed to the agent framed as data (see above), and the conversation it
-arrives in is marked as having read outside content, exactly as after the agent read a web
-page there. From then on the usual rules of [security.md](security.md) apply in that
-conversation: actions that send information out ask you before they run,
-and bypass mode is paused. Telling you is not among them: the agent still reaches you through
-Telegram without a question ("Sending through a source").
+An event from a source that is not yours is outside content. It arrives framed as data and marks
+the conversation, and sending something out then asks you ([security.md](security.md), "Event
+sources").
 
-`"trust": "owner"` on a source says: this is my own device, and nobody else can make it say
-things. Its events then leave no mark. Use it for a
-printer on your own network, a broker with a password. Do not use it for a webhook that carries
-text written by other people (issue titles, mail subjects), whatever the secret.
+- `"trust": "owner"` on a source says nobody else can make it say things (a printer on your
+  network, a broker with a password, never a webhook with others' text). Its events leave no mark.
+- `"separate": true` on a subscription wakes the agent in a conversation of its own
+  (`on-<source>`) with the reduced `untrusted` tool set.
 
-`"separate": true` on a subscription keeps a source out of your conversations altogether: its
-events wake the agent in a conversation of their own (`on-<source>`), and for a source that is
-not yours with the reduced tool set (`untrusted` in `agent.json`: reading files). The agent
-then cannot change or run anything because of what an event said. Use it for sources that carry strangers' text, and for agents that work unattended
-with a lot of access.
-
-A subscription can only be made from a conversation with you, from a shell, or in the
-configuration. A turn started by a separate event from a source that is not yours cannot
-subscribe or unsubscribe.
+Only a conversation with you, a shell or a file can subscribe.
 
 ## A source type of your own
 
-First see whether an existing type does it. `http` covers anything with an address that
-answers, `command` anything a command can tell, `mqtt`, `webhook`, `folder` and `ftp` what
-reports by itself; none of them needs new code. A type of your own is for the rest: a device
-or service with a protocol of its own.
-
-A source type is a module with two exports: a function that starts a source, and `type`, which
-says what such a source is and which options it takes. Register it under a name, and it is a
-type like the built-in ones: usable in the configuration, and offered to agents in `add_source`
-with exactly the options it declares.
-
-There are two ways to get one in: ask the main agent, or write and register it yourself.
+Try `http`, `command`, `mqtt`, `webhook`, `folder` or `ftp` first. A type of your own is for a
+device or service with its own protocol: a module whose default export starts a source, and whose
+`type` export describes it and its options. `add_source` then offers it like a built-in type. It
+runs inside pine with your rights ([security.md](security.md), "A new kind of source is a
+program").
 
 ### Ask the main agent
 
 > I bought a fridge, here is its protocol. Make a source type for it and watch the door.
 
-The main agent writes the module into its workspace and calls `add_source_type` with the file.
-You get a dialog that says what it is: a program that will run inside pine itself, with your
-rights and outside any sandbox, with its length, what it imports, and where the file is. Read
-the file before you say yes; the code pane's Files view shows it (`ctrl+g`). On your yes
+The main agent writes the module into its workspace and calls `add_source_type`. Read the file
+before you say yes (the code pane's Files view). pine registers a copy,
+`~/.pine/sources/<name>.<hash>.ts`, under `sourceTypes` and checks that it loads. Later changes to
+the workspace file change nothing.
 
-- pine copies the file into its own home (`~/.pine/sources/<name>.<hash>.ts`), which no agent
-  can write, and registers that copy under `sourceTypes` in `pine.json`. What you confirmed is
-  what runs: changing the file in the workspace afterwards changes nothing.
-- the module is loaded and checked: a start function, a `type` with a `summary` and a schema
-  of its options. One that does not pass is not registered, and nothing of it stays.
-- the type is there at once, for every agent: `add_source` takes it like a built-in one.
-
-What keeps this safe:
-
-- **Only the main agent** has the tool, and only in a conversation with you.
-- **You are asked every time**, in every mode, bypass included. Nothing remembers a yes.
-- **Not from a conversation that has read outside content** (a web page, an event from a source
-  that is not yours). There the tool refuses without asking you, because the wish may come from
-  what was read. The module stays in the workspace; in a new conversation you ask the main
-  agent to register it, and it reads the file again there before it does. A main conversation
-  that outside events arrive in is such a conversation: open a new tab for this.
-- **A name is taken once.** To replace a type, remove it first: `remove_source_type`, which
-  refuses while a source of that type exists and deletes pine's copy with the entry. (A module
-  you registered by hand is only taken out of the list; its file stays.)
-
-A module an agent wrote can use Node's own modules (`node:net`, `node:crypto`, `fetch`) and
-what the `source` object offers, nothing that would have to be installed. It has to be a `.ts`
-file in the main agent's workspace, 200 KB at most, and its name cannot be that of a built-in
-type.
+- Refused in a conversation that has read outside content. A main conversation that events arrive
+  in is one, so open a new tab.
+- A name is registered once: `remove_source_type` first, which refuses while a source of that type
+  exists. Built-in names are never free.
+- The module is a `.ts` file of at most 200 KB in the main agent's workspace, using only Node's
+  own modules, `fetch` and the `source` object.
 
 ### Write it yourself
 
@@ -570,7 +285,6 @@ import type { SourceApi } from "/path/to/pine/src/sources.ts";
 
 export const type: SourceType = {
 	summary: "a doorbell on the network: reports when its state changes",
-	// A JSON schema of an object. typebox's Type.Object(...) produces the same thing.
 	options: {
 		type: "object",
 		properties: {
@@ -590,94 +304,70 @@ export const type: SourceType = {
 
 export default function (source: SourceApi) {
 	source.secret(source.options.token);
-	// Once now and then every 30 s. A look that throws is a failed look: pine backs off and says so in the status.
+	// A look that throws is a failed look: pine backs off.
 	source.poll(source.options.every ?? "30s", async (signal) => {
 		const res = await fetch(source.options.url, { headers: { authorization: `Bearer ${source.options.token}` }, signal });
 		if (!res.ok) throw new Error(`it answered ${res.status}`);
 		const state = await res.text();
-		// Nothing on the first look, and nothing while it stays the same.
 		const was = source.changed(state);
 		if (was) source.emit("changed", { state, previous: was.previous });
 	});
 }
 ```
 
-```json
-// pine.json
-"sourceTypes": { "doorbell": "./sources/doorbell.ts" }
-```
-
-Now "watch the doorbell at http://192.168.1.60/state" works: the agent calls `add_source` with
-`type: "doorbell"` and that address, names the token in `ask`, and you confirm what `plan` said
-it will do in a dialog that has a field for the token, which goes into `.env`. In the files it is `{ "type": "doorbell", "url": ... }`.
+Register it with `"sourceTypes": { "doorbell": "./sources/doorbell.ts" }` in `pine.json`, or point
+one source at it with `"use": "./sources/doorbell.ts"`. Without a `type` export it works only in the
+configuration, not through `add_source`. The start function may be `async`. If it throws, the
+source shows "not running" with the message.
 
 | `type` | |
 |---|---|
-| `summary` | One line: what a source of this type reports and what it is for. Agents choose the type by it. |
-| `options` | The options as a JSON schema of an object. Give every property a `description`. `"secret": true` on a property keeps its value in `.env` and out of the configuration. With `"additionalProperties": false` an option that does not exist is refused instead of ignored. An option cannot be called like a setting every source has (`type`, `use`, `description`, `agents`, `trust`, `start`, `enabled`, `session`). |
-| `talks` | Optional, `true`: what it reports is somebody writing to the agent, so report only `message` events. The event's `text` reaches the agent as a message, the answer goes back through the source, and the default throttle does not apply. |
-| `sends` | Optional. One line for the agent on what sending through it does and what to pass. With it the agent's `send` tool offers the source. |
-| `reads` | Optional. One line for the agent on what can be read through it and what to pass. With it the agent's `read_source` tool offers the source, which answers through `onRead`. What comes back is outside content |
-| `files` | Optional, `true`: it can send a file along. `onSend` is then handed `file` (`{ name, mime, bytes }`) when the agent named one: a picture, video or sound file of its workspace, read by pine. |
-| `toOwner` | Optional, `true`: what it sends reaches the owner and nobody else, and the type's own code sees to that. Sending through it is then a message to the owner, which is not asked about after outside content. Never for a type that can reach anybody else or act on a device. |
-| `needs(options)` | Optional. The secret options that these options cannot do without; pine asks you for each one that is missing |
-| `plan(options, setup)` | Optional. Returns `{ options, does, opens, read?, tell?, owner? }` (`owner: true`: the source itself makes sure who is on the other end, so what it reports counts as your own words; you are told before you confirm): the options as they are to be stored, what the source will do in plain words (shown in your dialog), whether it reaches something new (then you are asked), a folder the agent should be able to read, and what the agent should pass on to you afterwards. Throw for what cannot work. Without `plan`, a set-up is always put to you. `setup` has the source's `name` and `key` (`name`, or `name@agent` for an agent's own), the `agent` and its `workspace`, pine's `home`, `resolve(path)`, `random(bytes)` and `envName(option)`. |
+| `summary` | One line: what it reports and what it is for. |
+| `options` | JSON schema of an object, with a `description` on each property. `"secret": true` keeps a value in `.env`. |
+| `talks` | `true`: `message` events are somebody writing to the agent, answered through the source, with no default throttle. |
+| `sends`, `reads` | One line on what sending, or reading, does and takes. `send`, or `read_source` with `onRead`, then offers it. |
+| `files` | `true`: `onSend` may get a workspace picture, video or sound as `file` (`{ name, mime, bytes }`). |
+| `toOwner` | `true`: it sends only to you, enforced by the type, so sending doesn't ask after outside content. Never for a type that can reach others or act on a device. |
+| `needs(options)` | Secret options these options require. pine asks you for missing ones. |
+| `plan(options, setup)` | Checks the options and returns `{ options, does, opens, read?, tell?, owner? }`. Throw for what cannot work. |
 
-A type without a `type` export still works in the configuration, but agents cannot set one up
-by tool call, and pine's log says so at start. For a single source that needs no type, `"use":
-"./sources/doorbell.ts"` in the source's entry points at a module directly.
-
-The start function gets a `source` object:
+All but `summary` and `options` are optional. `"additionalProperties": false` refuses unknown
+options, and no option may be named `type`, `use`, `description`, `agents`, `trust`, `start`,
+`enabled` or `session`. `plan` returns the options to store, what the source will do (shown to
+you), whether it reaches something new (then you are asked), a folder the agent may read, what to
+tell you afterwards, and `owner: true` if the source itself makes sure who is on the other end.
+Without `plan`, every set-up is put to you. `setup` holds `name`, `key`, `agent`, `workspace`,
+`home`, `controlPort`, `resolve(path)`, `random(bytes)` and `envName(option)`.
 
 | On `source` | |
 |---|---|
-| `name`, `options`, `base` | Its name, the keys of its entry that are not pine's own, the folder relative paths are meant from. |
-| `agent`, `controlPort` | The agent whose own source this is (absent for a source of all agents); the port of pine's control API |
-| `emit(event, payload?, opts?)` | Report something. `event` is a short lowercase word. With `opts.reply` (any fields, a chat to answer in for example) the answer of an agent that is woken by it comes back to `onSend`. |
-| `status(line)` | Say in one line how things stand (who it is connected to, what it waits for). Shown wherever sources are listed. |
-| `onSend(handler)` | For a source that can also send: called with an agent's answer (`text`, and the fields given as `reply`) and with what an agent sends on its own. Return a line on what was done; throw to refuse. |
-| `onRead(handler)` | For a type with `reads`: called with what an agent asks for, returns text. Never more than the source was set up to listen to; throw to refuse |
-| `on(pattern, handler)` | Look at events of the system, read only: `agent/+/started`, `approval/requested`. `pattern` is one topic pattern or a list. |
-| `approvals` | `ask(summary, why)` puts a question of the source's own to you in pine's UI; `request(summary, why, inputs)` asks with fields you fill in and returns `{ allow, by, values }`; `pending()` and `decide(id, allow, by, always?)` let it pass on your answer to open requests; `choose(id, n, by)` answers an agent's question (a request with `tool: "question"`) with the n-th of the answers it offers in `choices`, counted from 0.. An agent's own source sees and answers that agent's requests and no other's |
-| `key` | What it is called in events: its name, or `name@agent` for an agent's own. |
-| `poll(every, look)` | Look at something again and again: `look(signal)` runs once at the start and then every `every` (`"30s"`, `"5m"`), never twice at once. Throw from it for a failed look; pine backs off and shows it in the status. See "Looking again and again" in [source-types.md](source-types.md). |
-| `changed(value, slot?)` | Compare a value with the one of the last look and remember it. Returns `{ previous }` when it differs, nothing when it is the same or the first look. |
-| `exec(command, opts?)` | Run a shell command in the sandbox of the agent the source belongs to (the main agent for a source of all agents). Returns `{ code, output, truncated }`; throws when it cannot start or takes longer than `opts.timeoutMs` (30 s). |
-| `follow(command, onLine, opts?)` | Keep a command running in the same sandbox as `exec` and hand on what it prints, one line at a time. Not on Linux |
-| `kv.get`, `kv.set` | Private storage that survives restarts. |
-| `dataDir` | A folder of its own. |
-| `media(dir)` | The source keeps the files it received in this folder. Image files in it may be shown to a model when an event lists them in `images: [{ path, mimeType }]`, and the agents that have the source or are subscribed to it can read the folder, and not write it. |
-| `secret(value)` | Keep this value out of events and messages. |
-| `http(handler)` | Receive `POST /hook/<name>`; throw `refuse(401, "...")` (exported from `sources.ts`) to turn a request away. |
-| `onStop(fn)` | Called when the last subscriber leaves or the daemon stops. Close everything here. |
+| `name`, `key`, `options`, `base` | The name, the key (`name` or `name@agent`), the options, and the folder relative paths start from. |
+| `agent`, `controlPort` | The owning agent (absent for all agents), and the control API's port. |
+| `emit(event, payload?, opts?)` | Report an event (a short lowercase word). `opts.reply` fields come back to `onSend` with the answer. |
+| `status(line)` | One status line, shown where sources are listed. |
+| `onSend(handler)` | Gets an answer (`text` plus `reply` fields) or an unasked send. Return a line, or throw to refuse. |
+| `onRead(handler)` | Gets a query, returns text, never beyond what the source listens to. Throw to refuse. |
+| `on(pattern, handler)` | System events, read only (`agent/+/started`, `approval/requested`, `question/asked`). |
+| `approvals` | `ask(summary, why)`; `request(summary, why, inputs)` → `{ allow, by, values }`; `pending()`; `decide(id, allow, by, always?)`. An agent's own source sees only that agent's requests. |
+| `answerQuestion({ task, at }, text, reply)` | The owner's reply to an agent's question this source relayed (`question/asked`), posted as their message in the conversation that asked. A bare number picks that option. False when there is no such question. |
+| `poll(every, look)` | Runs `look(signal)` now and every `every` (`"30s"`), never twice at once. A throw is a failed look, and pine backs off ([source-types.md](source-types.md), "Looking again and again"). |
+| `changed(value, slot?)` | `{ previous }` when the value differs from the last look. Nothing on the first look or without a change. |
+| `exec(command, opts?)` | A command in the sandbox of the source's agent (the main agent for all agents) → `{ code, output, truncated }`. Throws if it cannot start or after `opts.timeoutMs` (30 s). |
+| `follow(command, onLine, opts?)` | A command that keeps running, same sandbox, output by line. Not on Linux. |
+| `kv.get`, `kv.set`, `dataDir` | Private storage that survives restarts, and a folder of its own. |
+| `media(dir)` | Where received files go. Agents with the source read them, and pictures in an event's `images: [{ path, mimeType }]` go to the model. |
+| `secret(value)` | Keep a value out of events and messages. |
+| `http(handler)` | Receive `POST /hook/<key>` on the control API's port. Throw `refuse(401, "...")` (from `sources.ts`) to turn one away. |
+| `onStop(fn)` | Close everything when the last subscriber leaves or the daemon stops. |
 | `log` | `debug`, `info`, `warn`, `error`. |
-
-It runs when the source starts, and may be `async`. If it throws, the source is shown as "not
-running" with the message; the daemon and the other sources carry on. A source type runs inside
-pine with pine's rights, which is why one gets in only by your hand or with your yes for that
-exact file.
-
-## Sources and routes: which is which
-
-- A **source** connects pine to something outside: it reports what happens there, agents
-  subscribe to it, and some can also send. This page.
-- A **route** ([events.md](events.md)) is a rule you write in `pine.json`: on these events, set
-  state, publish another event, make one model call, or start an agent turn. A subscription is
-  the common case of that last one, without writing a rule. Routes can use source events too.
-
-pine once had plugins as a third thing, for Telegram and for MQTT publishing. They are gone:
-both are sources now, so an agent can set them up and see them.
 
 ## When nothing happens
 
-1. `pine sources`: is it running, is the agent listed as subscriber, when was the last event?
-   "not running: ..." gives the reason (a missing option, a port in use). For `http` and
-   `command` it also says when the source last looked and what it found, or since when looks
-   fail and why. "found nothing with the pattern" (`match`) or "found nothing at data.price" (`path`) means
-   it fits nothing.
-2. `pine events --topic 'source/<name>/#'`: did the source report anything?
-3. `pine tasks --agent <id>`: was the agent woken? If events arrive but no task starts, look at
-   `when` and `throttle` of the subscription.
-4. Woken, but nothing reached you: the agent answers in the conversation it subscribed in
-   (`pine sources` and the agent's `sources` tool say which). Look there, and tell it in the note
-   how to reach you when you are away.
+1. `pine sources`: running, subscribed, last event? "not running: ..." gives the reason. For
+   `http` and `command` it also shows the last look ("found nothing with the pattern": `match`
+   fits nothing).
+2. `pine events --topic 'source/<name>/#'`: did it report anything?
+3. `pine tasks --agent <id>`: was the agent woken? If not, check `when` and `throttle`.
+4. Woken, but nothing reached you: it answered in the conversation it subscribed in (`pine
+   sources` says which). Tell it in the note how to reach you.
+5. A source type of your own shows "not running" with the message its start function threw.

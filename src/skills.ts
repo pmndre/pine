@@ -3,7 +3,7 @@ import path from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, type PineConfig } from "./config.ts";
 import { isInside, realish } from "./security.ts";
-import { safeName } from "./util.ts";
+import { safeName, truncate } from "./util.ts";
 
 /**
  * Skills: what an agent knows how to do, written down. A skill is a folder with a SKILL.md (a
@@ -46,16 +46,93 @@ export function skillDirs(cfg: PineConfig, agent: AgentConfig, session: string):
 const read = (dir: string, scope: SkillScope, managed: boolean): SkillInfo[] =>
 	fs.existsSync(dir) ? loadSkillsFromDir({ dir, source: scope }).skills.map((s) => ({ name: s.name, description: s.description, scope, dir: s.baseDir, managed })) : [];
 
+interface Folder {
+	dir: string;
+	scope: SkillScope;
+	managed: boolean;
+}
+
+const globalFolders = (cfg: PineConfig): Folder[] => [
+	{ dir: globalSkillsDir(cfg), scope: "global", managed: true },
+	...cfg.skills.filter((d) => realish(d) !== realish(globalSkillsDir(cfg))).map((dir) => ({ dir, scope: "global" as const, managed: false })),
+];
+
+const agentFolders = (agent: AgentConfig): Folder[] => [{ dir: agentSkillsDir(agent), scope: "agent", managed: true }, ...agent.skills.map((dir) => ({ dir, scope: "agent" as const, managed: false }))];
+
+/** The folders one conversation of an agent takes skills from, the nearest first. */
+const foldersOf = (cfg: PineConfig, agent: AgentConfig, session: string): Folder[] => [
+	...(session === "main" ? [] : [{ dir: localSkillsDir(agent, session), scope: "local" as const, managed: true }]),
+	...agentFolders(agent),
+	...globalFolders(cfg),
+];
+
 /** The skills one conversation of an agent has, the nearest first: its own, the agent's, those for all agents. */
 export function listSkills(cfg: PineConfig, agent: AgentConfig, session: string): SkillInfo[] {
-	const out = [
-		...(session === "main" ? [] : read(localSkillsDir(agent, session), "local", true)),
-		...read(agentSkillsDir(agent), "agent", true),
-		...agent.skills.flatMap((d) => read(d, "agent", false)),
-		...read(globalSkillsDir(cfg), "global", true),
-		...cfg.skills.filter((d) => realish(d) !== realish(globalSkillsDir(cfg))).flatMap((d) => read(d, "global", false)),
-	];
+	const out = foldersOf(cfg, agent, session).flatMap((f) => read(f.dir, f.scope, f.managed));
 	return out.filter((s, i) => out.findIndex((x) => x.name === s.name) === i);
+}
+
+/** A SKILL.md that pine leaves out, so that its skill is in nobody's list. */
+export interface UnreadSkill {
+	file: string;
+	/** What is wrong with it, in words that say what to change. */
+	why: string;
+	scope: SkillScope;
+	/** In one of pine's own skill folders: written again with add_skill. */
+	managed: boolean;
+	agent?: string;
+	session?: string;
+}
+
+/**
+ * Why a file was left out. Only the first line of what the parser said: the lines after it quote
+ * the file. Its line numbers count from the line under the opening `---`, so one is added.
+ */
+function whyUnread(message: string): string {
+	const said = message.split("\n")[0].replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/:\s*$/, "").trim();
+	if (said === "description is required") return 'its header has no "description"';
+	if (/^E[A-Z]+:/.test(said)) return `it cannot be opened (${said.split(":")[0]})`;
+	return `its header is not valid YAML: ${truncate(said.replace(/at line (\d+)/, (_m, n) => `at line ${Number(n) + 1}`), 160)}`;
+}
+
+/** The skill files of one folder that are there and are left out. pi says why; nothing else would. */
+function unreadIn(f: Folder): UnreadSkill[] {
+	if (!fs.existsSync(f.dir)) return [];
+	const { skills, diagnostics } = loadSkillsFromDir({ dir: f.dir, source: f.scope });
+	const loaded = new Set(skills.map((s) => s.filePath));
+	const out = new Map<string, UnreadSkill>();
+	for (const d of diagnostics) {
+		if (!d.path || path.basename(d.path) !== "SKILL.md" || loaded.has(d.path) || out.has(d.path)) continue;
+		out.set(d.path, { file: d.path, why: whyUnread(d.message), scope: f.scope, managed: f.managed });
+	}
+	return [...out.values()];
+}
+
+const once = (list: UnreadSkill[]) => list.filter((s, i) => list.findIndex((x) => x.file === s.file && x.agent === s.agent) === i).sort((a, b) => a.file.localeCompare(b.file));
+
+/** The skill files one conversation should have and does not. */
+export const unreadSkills = (cfg: PineConfig, agent: AgentConfig, session: string): UnreadSkill[] => once(foldersOf(cfg, agent, session).flatMap(unreadIn));
+
+/** Every skill file pine leaves out, with whom it was for: for the owner. */
+export function allUnreadSkills(cfg: PineConfig): UnreadSkill[] {
+	const perAgent = Object.values(cfg.agents).flatMap((a) => [
+		...agentFolders(a).flatMap(unreadIn).map((s) => ({ ...s, agent: a.id })),
+		...(fs.existsSync(conversationsDir(a)) ? fs.readdirSync(conversationsDir(a)) : []).flatMap((session) => unreadIn({ dir: localSkillsDir(a, session), scope: "local", managed: true }).map((s) => ({ ...s, agent: a.id, session }))),
+	]);
+	return once([...globalFolders(cfg).flatMap(unreadIn), ...perAgent]);
+}
+
+/** How many unread files are named one by one to an agent; the rest are counted. */
+const NAMED_UNREAD = 25;
+
+/** What an agent is told about the skill files it does not get: which, why, and whose they are to fix. */
+export function unreadText(list: UnreadSkill[], workspace: string): string {
+	const mine = realish(workspace);
+	const whose = (s: UnreadSkill) => (isInside(mine, realish(s.file)) ? "in your workspace: fix it" : s.managed ? "write it again with add_skill under the same name" : "not yours to write: tell your owner");
+	const lines = list.slice(0, NAMED_UNREAD).map((s) => `- ${s.file}: ${s.why} (${whose(s)})`);
+	if (list.length > NAMED_UNREAD) lines.push(`- and ${list.length - NAMED_UNREAD} more`);
+	const many = list.length > 1;
+	return `pine cannot load ${list.length} skill file${many ? "s" : ""}, so ${many ? "those skills are" : "that skill is"} missing from your skills. Tell your owner, and fix what you may:\n${lines.join("\n")}\nA SKILL.md starts with a line ---, then name: and description: (the description in double quotes), then ---. A fixed skill is in your list once this conversation's session starts again; until then read the file itself.`;
 }
 
 /**

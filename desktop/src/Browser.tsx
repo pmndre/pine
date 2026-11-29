@@ -1,24 +1,20 @@
-// The browser of a conversation, in an aside of its own at the right of the window. It is the browser the agent works in:
+// The browser of a conversation, a part of the side panel (CodePanel.tsx). It is the browser the agent works in:
 // another process, behind pine's guard, without a window. What is shown here is a picture of its
 // page that the daemon hands over again and again, and what is done in the picture (a click, the
 // wheel, keys, an address) goes back to it through the daemon. Nothing of a web page is loaded
 // into this window: the picture is drawn, and its address and title are text.
-import { ChevronLeftIcon, ChevronRightIcon, EyeIcon, GlobeIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
-import { useMediaQuery } from "usehooks-ts";
+import { ChevronLeftIcon, ChevronRightIcon, EyeIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
-import { SideSheet } from "@/components/side-sheet";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useRef, useState } from "react";
 import { api, type BrowserState, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { ROOM, store, type Tab, useModel } from "./model.ts";
+import { store, type Tab, useModel } from "./model.ts";
 import { errText, macKeys, shortcut } from "./text.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { EmptyView } from "@/components/empty-view";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Pulse } from "@/components/pulse";
@@ -222,7 +218,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	};
 
 	return (
-		<div data-slot="browser" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+		<div data-slot="browser" className="flex min-h-0 flex-1 flex-col overflow-hidden text-sm">
 			{open && state.tabs.length ? (
 				<div className="flex flex-none items-center gap-0.5 border-b border-line-soft px-2 pt-1">
 					{/* The row scrolls sideways only. The padding is the room for the line under the tab in front, which stock draws
@@ -237,7 +233,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								<span className="min-w-0 flex-1 truncate text-left">{t.title || (t.url === "about:blank" ? "New tab" : t.url)}</span>
 							</TabsTrigger>
 							{/* (Closing the last tab leaves the browser up without a page: the view is empty again.) */}
-							<Button variant="ghost" size="icon-xs" aria-label={state.tabs.length > 1 ? "Close this tab" : "Close the page"} className={cn(i !== state.current && "invisible group-hover/tab:visible")} onClick={() => act({ do: "closetab", index: i })}><XIcon /></Button>
+							<Button variant="ghost" size="icon-xs" data-action="closetab" aria-label={state.tabs.length > 1 ? "Close this tab" : "Close the page"} className={cn(i !== state.current && "invisible group-hover/tab:visible")} onClick={() => act({ do: "closetab", index: i })}><XIcon /></Button>
 						</div>
 					))}
 							</TabsList>
@@ -245,15 +241,15 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						</div>
 					</ScrollArea>
 					<HoverTooltip>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="A new tab" onClick={() => (act({ do: "newtab" }), line.current?.focus())} />}><PlusIcon /></TooltipTrigger>
-						<TooltipContent>A new tab</TooltipContent>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="newtab" aria-label="New tab" onClick={() => (act({ do: "newtab" }), line.current?.focus())} />}><PlusIcon /></TooltipTrigger>
+						<TooltipContent>New tab</TooltipContent>
 					</HoverTooltip>
 				</div>
 			) : null}
 			<div className="flex flex-none items-center gap-0.5 border-b border-line-soft px-2 py-1.5">
 				<ButtonGroup>
 					<HoverTooltip>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Back" disabled={!open} onClick={() => act({ do: "back" })} />}><ChevronLeftIcon /></TooltipTrigger>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="back" aria-label="Back" disabled={!open} onClick={() => act({ do: "back" })} />}><ChevronLeftIcon /></TooltipTrigger>
 						<TooltipContent>Back</TooltipContent>
 					</HoverTooltip>
 					<HoverTooltip>
@@ -261,16 +257,17 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						<TooltipContent>Forward</TooltipContent>
 					</HoverTooltip>
 					<HoverTooltip>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Load the page again" disabled={!open} onClick={() => act({ do: "reload" })} />}><RotateCwIcon /></TooltipTrigger>
-						<TooltipContent>Load the page again</TooltipContent>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Reload the page" disabled={!open} onClick={() => act({ do: "reload" })} />}><RotateCwIcon /></TooltipTrigger>
+						<TooltipContent>Reload the page</TooltipContent>
 					</HoverTooltip>
 				</ButtonGroup>
 				<InputGroup className="ml-1 min-w-0 flex-1">
 					<InputGroupInput
 						aria-label="Address"
+						data-field="address"
 						className="min-w-0"
 						spellCheck={false}
-						placeholder="An address: example.com, or localhost:3000"
+						placeholder="Enter an address, like example.com or localhost:3000"
 						ref={line}
 						value={address ?? (front?.url === "about:blank" ? "" : (front?.url ?? ""))}
 						onChange={(e) => setAddress(e.target.value)}
@@ -287,13 +284,14 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			{inApp ? (
 				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={() => setNoPage(true)} />
 			) : open ? (
-				<ScrollArea ref={room} className="flex min-h-0 flex-1 flex-col bg-press *:data-[slot=scroll-area-viewport]:scroll-fade">
-					{/* The page keeps its shape: as wide as the panel, and scrolled down to when it is taller than the room. */}
+				<ScrollArea ref={room} className="flex min-h-0 flex-1 flex-col bg-accent *:data-[slot=scroll-area-viewport]:scroll-fade">
+					{/* The page keeps its shape: as wide as the panel, and scrolled down to when it is taller than the room. White under
+					    it, as a web page is where it says no color of its own. Reached by the keyboard, it shows the stock focus ring. */}
 					<canvas
 						ref={canvas}
 						tabIndex={0}
 						data-drawn={drawn || undefined}
-						className={cn("block h-auto w-full cursor-default bg-white outline-none", !drawn && "invisible")}
+						className={cn("block h-auto w-full cursor-default bg-white ring-ring/50 ring-inset outline-none focus-visible:ring-3", !drawn && "invisible")}
 						title={front?.title}
 						onMouseDown={(e) => {
 							e.currentTarget.focus();
@@ -327,15 +325,15 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					{drawn ? null : <BrowserSkeleton className="absolute inset-0" />}
 				</ScrollArea>
 			) : !state ? (
-				lookError ? <EmptyView icon={EyeIcon} title="The browser cannot be reached">{lookError}</EmptyView> : <BrowserSkeleton className="min-h-0 flex-1" />
+				lookError ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
 			) : (
-				<Empty>
+				<Empty data-state="no-page">
 					<EmptyHeader>
 						<EmptyMedia variant="icon">
 							<EyeIcon />
 						</EmptyMedia>
 						<EmptyTitle>No page is open</EmptyTitle>
-						<EmptyDescription>This is the browser the agent of this conversation works in. A page it opens is shown here as it is, and you can use it too: click, type, log in. Type an address above to open one yourself.</EmptyDescription>
+						<EmptyDescription>This is the browser this conversation's agent uses. Pages the agent opens appear here, and you can click, type and log in on them yourself. To open a page, type an address above.</EmptyDescription>
 					</EmptyHeader>
 					{/* What the conversation's own programs listen on (the code pane's Running): a server the agent started is one click away. */}
 					{running.length ? (
@@ -343,7 +341,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 							<EmptyDescription>Running in this conversation</EmptyDescription>
 							{running.map((r) => (
 								<HoverTooltip key={r.port}>
-									<TooltipTrigger render={<Button variant="link" size="xs" className="max-w-full font-mono" disabled={busy} onClick={() => void go(`http://localhost:${r.port}`)} />}><span className="truncate">localhost:{r.port}</span></TooltipTrigger>
+									<TooltipTrigger render={<Button variant="link" size="xs" className="max-w-full" disabled={busy} onClick={() => void go(`http://localhost:${r.port}`)} />}><span className="truncate font-mono">localhost:{r.port}</span></TooltipTrigger>
 									<TooltipContent>{r.command}</TooltipContent>
 								</HoverTooltip>
 							))}
@@ -351,11 +349,11 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					) : null}
 					{visited.length ? (
 						<EmptyContent data-offer="visited">
-							<EmptyDescription>Opened by the agent before</EmptyDescription>
+							<EmptyDescription>Opened earlier by the agent</EmptyDescription>
 							{/* (An address is text an agent chose: drawn as text, whole in the tooltip, and opened only by this click.) */}
 							{visited.map((url) => (
 								<HoverTooltip key={url}>
-									<TooltipTrigger render={<Button variant="link" size="xs" className="max-w-full font-mono" disabled={busy} onClick={() => void go(url)} />}><span className="truncate">{url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></TooltipTrigger>
+									<TooltipTrigger render={<Button variant="link" size="xs" className="max-w-full" disabled={busy} onClick={() => void go(url)} />}><span className="truncate font-mono">{url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span></TooltipTrigger>
 									<TooltipContent>{url}</TooltipContent>
 								</HoverTooltip>
 							))}
@@ -363,7 +361,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					) : null}
 				</Empty>
 			)}
-			{open ? <div className="flex flex-none items-center gap-1.5 border-t border-line-soft px-2.5 py-1 text-xs text-faint"><ShieldIcon size={11} /><span className="truncate">The agent's browser, behind pine's guard. What you do here, the agent sees when it next looks.</span></div> : null}
+			{open ? <div className="flex flex-none items-center gap-1.5 border-t border-line-soft px-2.5 py-1 text-xs text-faint"><ShieldIcon className="size-3 shrink-0" /><span className="truncate">The agent's browser, behind pine's guard. The agent sees what you do here the next time it looks.</span></div> : null}
 		</div>
 	);
 }
@@ -375,6 +373,8 @@ const OVER = ["popover-content", "dropdown-menu-content", "dropdown-menu-sub-con
 
 /** Whether something of the app's own lies over the place of the page: the page, a window of its own above the app's, would hide it. */
 function covered(el: HTMLElement, r: DOMRect): boolean {
+	// A tab dragged over the window: where it would land is drawn over the groups, the page's among them (App.tsx).
+	if (document.querySelector("[data-slot=dock][data-dropping]")) return true;
 	for (const o of document.querySelectorAll(COVERS)) if (!o.contains(el) && o.getClientRects().length) return true;
 	for (const o of document.querySelectorAll(OVER)) {
 		const b = o.getBoundingClientRect();
@@ -470,38 +470,5 @@ export function BrowserSkeleton({ className }: { className?: string }) {
 			<Skeleton className="h-4 w-3/4" />
 			<Skeleton className="mt-2 h-32 w-full" />
 		</div>
-	);
-}
-
-export const ASIDE_KEY = "pine.aside.width";
-
-/**
- * The browser's aside, at the right of the window after the side panel: a bar with its name and
- * its close button, and the browser under it. Where the window has no room for columns it is a
- * sheet over the conversation, like the side panel, and putting the sheet away closes it.
- */
-export function BrowserAside({ tab }: { tab: Tab }) {
-	const sheet = !useMediaQuery(ROOM);
-	return (
-		<SideSheet
-			id="browser-panel"
-			slot="browser-aside"
-			title="Browser"
-			sheet={sheet}
-			widthKey={ASIDE_KEY}
-			savedWidth={store.widthOf("aside")}
-			defaultWidth={560}
-			barClassName="pl-3 text-sm font-medium"
-			onClose={() => void store.command("browser")}
-			bar={
-				<>
-					<GlobeIcon className="size-3.5 text-muted-foreground" />
-					<span className="min-w-0 flex-1 truncate">Browser</span>
-					<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void store.command("browser")} aria-label="Close the browser"><XIcon /></Button>} /><TooltipContent>Close the browser<Kbd>{shortcut("⇧⌘B")}</Kbd></TooltipContent></HoverTooltip>
-				</>
-			}
-		>
-			<BrowserView tab={tab} />
-		</SideSheet>
 	);
 }

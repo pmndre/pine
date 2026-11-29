@@ -7,7 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { AGENT_TOOLS } from "./agent-admin.ts";
-import { type AgentConfig, delegatesText, isColor, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, unsandboxed } from "./config.ts";
+import { askProblem, type AskQuestions } from "./ask.ts";
+import { whereIs } from "./decisions.ts";
+import { type AgentConfig, delegatesText, isColor, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
@@ -17,7 +19,7 @@ import { placeOf } from "./snapshots.ts";
 import type { Kv, TaskStore } from "./store.ts";
 import type { Boards } from "./boards.ts";
 import { errText, type Logger, matchesAny, onPath, parseDuration } from "./util.ts";
-import { piDefaults, suggestModel } from "./models.ts";
+import { addServerModel, changeServerModel, checkContext, checkModelChange, checkServerModelRemoval, listModelServers, lookAt, type ModelChange, piDefaults, removeServerModel, serverKey, serverModel, suggestModel } from "./models.ts";
 import type { AgentManager } from "./agents.ts";
 
 export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -28,6 +30,8 @@ export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "ma
 export interface AgentChange {
 	/** Its color in the Pine app, `#rrggbb`; "none" or empty takes it away. */
 	color?: string;
+	/** Where its conversations go in the Pine app when the owner sends a message: top or follow (`SCROLLS`); "default" is top. */
+	scroll?: string;
 	/** The whole new text of its instruction file (AGENTS.md in its workspace), whose first paragraph says what it is for. */
 	instructions?: string;
 	/** The whole new text of its SOUL.md: who it is, its character and tone. */
@@ -50,6 +54,8 @@ export interface AgentChange {
 	/** Folders to take out of both lists again. */
 	forget?: string[];
 }
+
+const scrollText = (s: string) => (s === "top" ? "your message moves to the top" : "the conversation follows the answer");
 
 /**
  * An agent's color as a change gives it: `#rrggbb` in any case, kept in lower case; "none" (in any case) or
@@ -82,6 +88,13 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		const color = checkColor(change.color);
 		lines.push(`color: ${color ?? "none"}`);
 		steps.push((raw) => (color ? (raw.color = color) : delete raw.color));
+	}
+	if (change.scroll !== undefined) {
+		const none = change.scroll === "default" || change.scroll === "";
+		if (!none && !isScroll(change.scroll)) throw new Error(`"scroll" is top (your message moves to the top and the answer is written below it) or follow (your message stays at the end and the answer is followed as it is written), or default (top)`);
+		const next = none ? "top" : change.scroll;
+		lines.push(`when you send a message: ${scrollText(agent.scroll)} -> ${scrollText(next)}`);
+		steps.push((raw) => (none || next === "top" ? delete raw.scroll : (raw.scroll = next)));
 	}
 	if (change.model !== undefined) {
 		const none = change.model === "default" || change.model === "";
@@ -175,7 +188,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget");
 	return { lines, warnings, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 
@@ -210,7 +223,7 @@ export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: {
 /** The parts of the configuration that name an agent and stand in the way of removing it, or are corrected when it goes. */
 export function namedBy(cfg: PineConfig, id: string): { routes: string[]; delegators: string[]; sources: string[]; servers: string[] } {
 	return {
-		routes: cfg.routes.filter((r) => r.agent === id).map((r) => r.name),
+		routes: cfg.routes.filter((r) => r.agent === id || r.of === id || r.run?.agent === id).map((r) => r.name),
 		delegators: Object.values(cfg.agents).filter((a) => a.id !== id && a.delegates.includes(id)).map((a) => a.id),
 		sources: Object.entries(cfg.sources).filter(([, s]) => s.agents?.includes(id)).map(([name]) => name),
 		servers: Object.entries(cfg.mcp).filter(([, s]) => s.agents?.includes(id)).map(([name]) => name),
@@ -261,7 +274,8 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 		// no file, no keys
 	}
 	unsetEnv(cfg.home, [...new Set([...raw.matchAll(/\$\{(PINE_(?:SOURCE|MCP)_[A-Z0-9_]+)\}/g)].map((m) => m[1]))]);
-	const routes = cfg.routes.filter((r) => r.agent === id).map((r) => r.name);
+	// The routes that wake it, and those of its own (`of`) or that run a command as it.
+	const routes = cfg.routes.filter((r) => r.agent === id || r.of === id || r.run?.agent === id).map((r) => r.name);
 	for (const name of routes) dropRoute(cfg, name);
 	unname(cfg, id);
 	// A worktree of one of its conversations stays in the owner's repository, which is not pine's to
@@ -382,14 +396,21 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	renameEnv(cfg.home, secrets);
 
 	// pine.json: the routes that wake it or listen to its own sources and schedules, the lists of all agents' sources and servers, and which agent is the main one.
-	const routes = cfg.routes.filter((r) => r.agent === from || r.on.some((t) => topic(t) !== t)).map((r) => r.name);
+	const routes = cfg.routes.filter((r) => r.agent === from || r.of === from || r.run?.agent === from || r.on.some((t) => topic(t) !== t || t.startsWith(`state/agent/${from}/`))).map((r) => r.name);
+	// A route of its own writes its state and publishes under its name: those follow too.
+	const stateKey = (k: string) => (k.startsWith(`agent/${from}/`) ? `agent/${to}/${k.slice(`agent/${from}/`.length)}` : k);
+	const onTopic = (t: string) => (t.startsWith(`state/agent/${from}/`) ? `state/${stateKey(t.slice("state/".length))}` : topic(t));
 	const keepMain = main === from ? to : main;
 	editJson(path.join(cfg.home, "pine.json"), (raw) => {
 		for (const r of Array.isArray(raw.routes) ? raw.routes : []) {
 			if (!r || typeof r !== "object") continue;
 			if (r.agent === from) r.agent = to;
-			if (typeof r.on === "string") r.on = topic(r.on);
-			else if (Array.isArray(r.on)) r.on = r.on.map((x: unknown) => (typeof x === "string" ? topic(x) : x));
+			if (r.of === from) r.of = to;
+			if (r.run && typeof r.run === "object" && r.run.agent === from) r.run.agent = to;
+			if (r.publish && typeof r.publish.topic === "string") r.publish.topic = stateKey(topic(r.publish.topic));
+			if (r.set && typeof r.set === "object") r.set = Object.fromEntries(Object.entries(r.set).map(([k, v]) => [stateKey(k), v]));
+			if (typeof r.on === "string") r.on = onTopic(r.on);
+			else if (Array.isArray(r.on)) r.on = r.on.map((x: unknown) => (typeof x === "string" ? onTopic(x) : x));
 		}
 		for (const key of ["sources", "mcp"]) for (const entry of Object.values<any>(raw[key] ?? {})) if (Array.isArray(entry?.agents)) entry.agents = entry.agents.map((a: unknown) => (a === from ? to : a));
 		// Which agent is the main one does not change with a name: where it followed from the names alone, it is written down now.
@@ -397,7 +418,11 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	});
 	for (const r of cfg.routes) {
 		if (r.agent === from) r.agent = to;
-		r.on = r.on.map(topic);
+		if (r.of === from) r.of = to;
+		if (r.run?.agent === from) r.run.agent = to;
+		if (r.publish) r.publish.topic = stateKey(topic(r.publish.topic));
+		if (r.set) r.set = Object.fromEntries(Object.entries(r.set).map(([k, v]) => [stateKey(k), v]));
+		r.on = r.on.map(onTopic);
 	}
 	for (const entry of [...Object.values(cfg.sources), ...Object.values(cfg.mcp)]) if (entry.agents?.includes(from)) entry.agents = entry.agents.map((a) => (a === from ? to : a));
 	if (cfg.main !== undefined || main !== "main") cfg.main = keepMain;
@@ -524,6 +549,16 @@ export interface RouteInput {
 	call_prompt?: string;
 	call_system?: string;
 	call_model?: string;
+	/** Typed questions about each event, as JSON: {"urgent": {"type": "yesno", "question": "..."}}. */
+	ask_questions?: string;
+	ask_model?: string;
+	/** A source of all agents whose type answers typed questions, instead of a model. */
+	/** What the questions are about, as a template. Default: the event's payload. */
+	ask_data?: string;
+	/** A command run in an agent's sandbox, with no model, given the event as JSON on stdin. */
+	run_command?: string;
+	/** The agent in whose sandbox and workspace it runs. Default: the main agent. */
+	run_agent?: string;
 	trust?: string;
 }
 
@@ -540,7 +575,7 @@ const object = (text: string | undefined, what: string): Record<string, unknown>
 };
 
 /** Check a proposed route and say what it does, line by line. Nothing is written. */
-export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[]): { entry: Record<string, unknown>; lines: string[]; wider?: string } {
+export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[], own?: string): { entry: Record<string, unknown>; lines: string[]; wider?: string } {
 	const name = String(input.name ?? "").trim();
 	if (!/^[a-z][a-z0-9_-]{0,39}$/.test(name)) throw new Error(`"${name}" is not a usable route name: lowercase letters, digits, - and _, starting with a letter`);
 	if (cfg.routes.some((r) => r.name === name)) throw new Error(`a route called "${name}" exists already. remove_route takes it out; then add it again with what you want changed`);
@@ -548,6 +583,24 @@ export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[])
 	if (!on.length) throw new Error('"on" is the topic the route listens to, for example source/house/message. The sources tool shows a source\'s topic');
 	const entry: Record<string, unknown> = { name, on: on.length === 1 ? on[0] : on };
 	const lines = [`on ${on.join(", ")}`];
+	// An agent other than the main one makes routes of its own: on its own sources' events and its own
+	// state, acting within itself. Everything else of a route is pine-wide, and the main agent's to make.
+	const mine = own ? Object.keys(cfg.agents[own]?.sources ?? {}) : [];
+	const ownSource = (t: string, prefix: string) => t.startsWith(prefix) && mine.some((n) => t.slice(prefix.length).split("/")[0] === `${n}@${own}`);
+	if (own) {
+		const wrong = on.find((t) => !ownSource(t, "source/") && !t.startsWith(`state/agent/${own}/`));
+		if (wrong) throw new Error(`"${wrong}" is not an event of yours. A route of yours listens to your own sources (source/<name>@${own}/..., the sources tool lists them: ${mine.map((n) => `${n}@${own}`).join(", ") || "you have none yet, add_source makes one"}) or your own shared state (state/agent/${own}/...). Other routes are the main agent's to make`);
+		if (input.trust !== undefined && input.trust !== "") throw new Error('a route of yours takes no "trust": its events keep the trust they came with');
+		if (input.agent && input.agent !== own) throw new Error(`a route of yours wakes only you (${own})`);
+		if (input.run_agent && input.run_agent !== own) throw new Error(`a route of yours runs its command only in your own sandbox (${own})`);
+		const keys = Object.keys(object(input.set, "set") ?? {});
+		const outside = keys.find((k) => !k.startsWith(`agent/${own}/`));
+		if (outside) throw new Error(`"${outside}" is not your shared state: a route of yours writes keys under agent/${own}/`);
+		const topic = input.publish_topic?.trim();
+		if (topic && !ownSource(topic, "out/source/")) throw new Error(`a route of yours publishes only through your own sources (out/source/<name>@${own}, a source that can send). To keep what it found, write your shared state with "set" (keys under agent/${own}/)`);
+		entry.of = own;
+		lines.push(`a route of ${own}'s`);
+	}
 	const when = object(input.when, "when");
 	if (when) {
 		entry.when = when;
@@ -573,6 +626,37 @@ export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[])
 		entry.call = { ...(input.call_model ? { model: input.call_model } : {}), ...(input.call_system ? { system: input.call_system } : {}), prompt: input.call_prompt };
 		lines.push(`one model call without tools${input.call_model ? ` (${input.call_model})` : ""}: ${input.call_prompt}`);
 	} else if (input.call_system || input.call_model) throw new Error('a model call needs "call_prompt": what the model is asked');
+	if (input.ask_questions) {
+		if (entry.call) throw new Error("a route makes a model call or asks typed questions, not both");
+		const ask: Record<string, unknown> = { questions: object(input.ask_questions, "ask_questions") };
+		if (input.ask_model) ask.model = input.ask_model;
+		if (input.ask_data !== undefined && input.ask_data !== "") {
+			try {
+				ask.data = JSON.parse(input.ask_data);
+			} catch {
+				ask.data = input.ask_data;
+			}
+		}
+		const wrong = askProblem(ask);
+		if (wrong) throw new Error(wrong);
+		const decider = input.ask_model ? cfg.decisions[input.ask_model] : undefined;
+		if (!decider) throw new Error(input.ask_model ? `there is no decision model "${input.ask_model}". ${Object.keys(cfg.decisions).join(", ") || "There is none: the main agent adds one with add_decision_model"}` : `typed questions need "ask_model": the decision model that answers, by its name. ${Object.keys(cfg.decisions).join(", ") || "There is none: the main agent adds one with add_decision_model"}`);
+		if (!input.publish_topic && !input.set && !input.run_command) throw new Error('typed questions need "run_command" (a script acts on the answers, with no model), "publish_topic" (the answers go out as an event, and a second route filters on payload.answers.<name>) or "set" (the answers go into shared state: {"agent/main/answer": "{{answers}}"})');
+		entry.ask = ask;
+		const questions = ask.questions as AskQuestions;
+		const shown = ask.data === undefined ? "the event's whole payload" : `${JSON.stringify(ask.data)}`;
+		lines.push(`ask the decision model ${input.ask_model} about ${shown}: ${Object.entries(questions).map(([n, q]) => `${n} (${q.type}): ${q.question}`).join("; ")}`);
+		lines.push(`what it is asked about goes to ${whereIs(decider)}`);
+	} else if (input.ask_model || input.ask_data) throw new Error('typed questions need "ask_questions"');
+	if (input.run_command) {
+		const command = input.run_command.trim();
+		if (/\{\{/.test(command)) throw new Error("run_command is fixed text: the command is given the event (and the answers, the model's result) as JSON on stdin, so leave {{...}} out of it");
+		const runAgent = input.run_agent || own || mainAgentId(cfg);
+		if (!cfg.agents[runAgent]) throw new Error(`there is no agent "${runAgent}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+		entry.run = { command, ...(input.run_agent || own ? { agent: runAgent } : {}) };
+		lines.push(`run in ${runAgent}'s sandbox and workspace, with no model: ${command}`);
+		lines.push(`it is given the event${entry.ask ? ", the answers" : ""}${entry.call ? ", the model's answer" : ""} as JSON on stdin; what it prints is {{output}}`);
+	} else if (input.run_agent) throw new Error('"run_agent" belongs to "run_command": what is run');
 	if (input.publish_topic) {
 		const topic = input.publish_topic.trim();
 		if (matchesAny(RESERVED_TOPICS, topic)) throw new Error(`"${topic}" is a topic only pine itself publishes on. Pick one of your own, for example cam/classified`);
@@ -595,7 +679,8 @@ export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[])
 		if (input.session) entry.session = input.session;
 		lines.push(`wake the agent ${input.agent}${input.session ? ` (conversation: ${input.session})` : ""}${input.prompt ? ` with: ${input.prompt}` : " with the event"}`);
 	} else if (input.prompt || input.session) throw new Error('"prompt" and "session" belong to "agent": name the agent the route wakes');
-	if (!entry.set && !entry.call && !entry.publish && !entry.agent) throw new Error("a route has to do something: give at least one of agent (wake an agent), set (write shared state), publish_topic (publish another event), call_prompt (one model call)");
+	if (entry.ask && entry.agent) throw new Error("a route asks typed questions or wakes an agent, not both. Let it publish the answers, and a second route wake the agent when payload.answers.<name> is what you want");
+	if (!entry.set && !entry.call && !entry.publish && !entry.agent && !entry.run) throw new Error("a route has to do something: give at least one of agent (wake an agent), run_command (run a script, no model), set (write shared state), publish_topic (publish another event), call_prompt (one model call)");
 	let wider: string | undefined;
 	if (input.trust !== undefined && input.trust !== "") {
 		if (input.trust !== "owner" && input.trust !== "untrusted") throw new Error('"trust" is owner or untrusted. Leave it out: an event keeps the trust it came with');
@@ -627,6 +712,31 @@ export function addRoute(cfg: PineConfig, entry: Record<string, unknown>): Route
 	}
 }
 
+/**
+ * Put a changed route in the place of one by its name, in one write: the old one stays where it was
+ * if the new one does not load. The routes that stay keep their names, as with dropRoute.
+ */
+export function replaceRoute(cfg: PineConfig, name: string, entry: Record<string, unknown>): RouteConfig {
+	const file = path.join(cfg.home, "pine.json");
+	const before = fs.readFileSync(file, "utf8");
+	try {
+		editJson(file, (raw) => {
+			const named = (Array.isArray(raw.routes) ? raw.routes : []).map((r: any, i: number) => (r && typeof r === "object" && r.name === undefined ? { name: `route${i}`, ...r } : r));
+			const at = named.findIndex((r: any) => r?.name === name);
+			if (at < 0) throw new Error(`there is no route "${name}"`);
+			named[at] = entry;
+			raw.routes = named;
+		});
+		const made = loadConfig(cfg.home).routes.find((r) => r.name === entry.name);
+		if (!made) throw new Error("the route was not found after writing it");
+		cfg.routes.splice(cfg.routes.findIndex((r) => r.name === name), 1, made);
+		return made;
+	} catch (e) {
+		fs.writeFileSync(file, before);
+		throw new Error(`not changed: ${errText(e)}`);
+	}
+}
+
 /** Take a route out of pine.json by its name. The routes that stay keep their names, also those that had none of their own. */
 export function dropRoute(cfg: PineConfig, name: string): boolean {
 	if (!cfg.routes.some((r) => r.name === name)) return false;
@@ -643,7 +753,7 @@ export function dropRoute(cfg: PineConfig, name: string): boolean {
 /** The routes as a list for the agent. */
 export function routesText(cfg: PineConfig): string {
 	const does = (r: RouteConfig) =>
-		[r.set ? `sets ${JSON.stringify(r.set)}` : "", r.call ? `asks a model: ${r.call.prompt}` : "", r.publish ? `publishes ${r.publish.topic}` : "", r.agent ? `wakes ${r.agent}${r.session ? ` (conversation: ${r.session})` : ""}${r.prompt ? ` with: ${r.prompt}` : ""}` : ""].filter(Boolean).join("; ");
+		[r.set ? `sets ${JSON.stringify(r.set)}` : "", r.call ? `asks a model: ${r.call.prompt}` : "", r.ask ? `asks the decision model ${r.ask.model}: ${Object.entries(r.ask.questions).map(([n, q]) => `${n} (${q.type})`).join(", ")}` : "", r.run ? `runs "${r.run.command}" in ${r.run.agent ?? mainAgentId(cfg)}'s sandbox` : "", r.publish ? `publishes ${r.publish.topic}` : "", r.agent ? `wakes ${r.agent}${r.session ? ` (conversation: ${r.session})` : ""}${r.prompt ? ` with: ${r.prompt}` : ""}` : ""].filter(Boolean).join("; ");
 	return cfg.routes.map((r) => `- ${r.name}: on ${r.on.join(", ")}${r.when ? ` when ${JSON.stringify(r.when)}` : ""}${r.throttleMs ? ` · at most one per ${ms(r.throttleMs)}` : ""}${r.debounceMs ? ` · after ${ms(r.debounceMs)} of quiet` : ""}${r.trust === "owner" ? " · its events count as the owner's words" : ""}\n    ${does(r)}`).join("\n");
 }
 
@@ -658,7 +768,7 @@ export function holdingsOf(cfg: PineConfig, id: string): { conversations: string
 		servers: Object.keys(agent.mcp),
 		schedules: agent.schedules.map((s) => s.name),
 		skills: names(path.join(agent.dir, "skills")),
-		routes: cfg.routes.filter((r) => r.agent === id).map((r) => r.name),
+		routes: cfg.routes.filter((r) => r.agent === id || r.of === id || r.run?.agent === id).map((r) => r.name),
 		files: countFiles(agent.workspace),
 		outside: !isInside(realish(agent.dir), realish(agent.workspace)),
 	};
@@ -729,6 +839,14 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.judge": { title: "Judge of goal mode", about: "In goal mode (/goal) a model says after each round whether the goal is met. This is that model. Not set: the agent's own model.", kind: "model", now: (c) => c.defaults.judge ?? "not set (the agent's own model)", live: true },
 	"defaults.checker": { title: "Check of a swarm's answer", about: "In a swarm (/swarm) a sub-agent that did none of the work checks the answer before the swarm is done. This is the model it runs on. Another model than the agent's does not share its misreadings. Not set: the agent's own model.", kind: "model", now: (c) => c.defaults.checker ?? "not set (the agent's own model)", live: true },
 	"defaults.introduce": { title: "Agents introduce themselves", about: "Agents introduce themselves in their first answer to the owner, once each.", kind: "boolean", now: (c) => String(c.defaults.introduce), live: true },
+	"defaults.browser": {
+		title: "Browser",
+		about: "Which browser agents use in the owner's own conversations.\npine: pine's own browser, without the owner's logins.\nchrome: the owner's own browser (Chrome, Brave or Edge) whenever it runs with pine's extension: a tab group there, with the owner's logins. An agent can also move there and back in one conversation when asked to.",
+		kind: { one: ["pine", "chrome"] },
+		now: (c) => c.defaults.browser ?? "pine",
+		live: true,
+		wider: (v) => (v === "chrome" ? "agents then browse in your own browser, logged in as you wherever you are logged in, and without the guard that keeps pine's own browser off your local network" : undefined),
+	},
 	"defaults.bashTimeoutSec": { title: "Longest shell command", about: "Seconds a shell command may run before it is ended. 900 is 15 minutes. A command started in the background is not held to it.", kind: { from: 5, to: 86_400 }, now: (c) => String(c.defaults.bashTimeoutSec), live: false },
 	"defaults.taskTimeoutSec": { title: "Longest task", about: "Seconds an agent may work on one message or event before it is stopped. 7200 is two hours.", kind: { from: 30, to: 604_800 }, now: (c) => String(c.defaults.taskTimeoutSec), live: false },
 	"limits.maxConcurrentRuns": { title: "Agents at work at once", about: "How many agents and sub-agents work at the same time, all conversations together; the others wait their turn. An agent that only waits (for its sub-agents, another agent or an approval) does not count. With a local model, set it to how many requests the model server answers side by side: more only makes each slower.", kind: { from: 1, to: 64 }, now: (c) => String(c.limits.maxConcurrentRuns), live: false },
@@ -736,7 +854,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"limits.maxPoolTasks": { title: "Largest batch of sub-agent tasks", about: "When an agent splits a big job into many tasks (one per file, say), sub-agents work through at most this many in one go, a few at a time.", kind: { from: 1, to: 1000 }, now: (c) => String(c.limits.maxPoolTasks), live: true },
 	"limits.maxDownloadMb": { title: "Largest download", about: "The largest file an agent may download, in megabytes.", kind: { from: 1, to: 100_000 }, now: (c) => String(c.limits.maxDownloadMb), live: true },
 	"security.askAccess": { title: "Ask when an agent needs more", about: "When an agent in the sandbox needs a file or folder outside it, or the network, pine asks the owner whether to allow it. Off: nothing is asked, and the agent gets more only by asking for it itself.", kind: "boolean", now: (c) => String(c.security.askAccess), live: true },
-	"security.approvalTimeout": { title: "How long a question waits", about: "How long a request for approval waits for an answer, for example 5m. After that it counts as a no.", kind: "duration", now: (c) => ms(c.security.approvalTimeoutMs), live: false },
+	"security.approvalTimeout": { title: "How long an approval waits", about: "How long a request for approval waits for an answer, for example 5m. After that it counts as a no. An agent's question is no approval: the owner answers it with a message.", kind: "duration", now: (c) => ms(c.security.approvalTimeoutMs), live: false },
 	"security.taint": {
 		title: "Outside content",
 		about: "After a conversation has read something from outside (a web page, a mail, somebody else's message), pine asks before the agent sends anything out. This says how long that lasts.\nsession: until the conversation is reset.\nrun: only until that one task is done.\noff: never, which takes this protection away.",
@@ -925,4 +1043,112 @@ export async function settleModel(cfg: PineConfig, manager: AgentManager, log: L
 		log.warn(`could not choose a model that answers: ${errText(e)}`);
 		return undefined;
 	}
+}
+
+// ---- models of the owner's own servers: added, set up, removed one by one ------------------------
+// One road for the main agent's tools and the control API: a plan is checked and says in words what
+// it does, before anybody is asked; `apply` writes it. models.json is pi's file: after a change pi
+// reads it again, and a model that pi then does not have puts the file back as it was.
+
+/** "server/id" as its two parts. */
+export function splitModelRef(ref: unknown): { name: string; id: string } {
+	const text = String(ref ?? "").trim();
+	const at = text.indexOf("/");
+	if (at < 1 || at === text.length - 1) throw new Error(`give the model as server/model, as the models list names it (for example studio/qwen3-coder), not "${text}"`);
+	return { name: text.slice(0, at), id: text.slice(at + 1) };
+}
+
+async function rewriteModels(cfg: PineConfig, manager: AgentManager, write: () => void, expect?: string): Promise<void> {
+	const file = path.join(cfg.home, "models.json");
+	const before = fs.readFileSync(file, "utf8");
+	write();
+	await manager.reloadModels();
+	if (expect && !(await manager.availableModels()).includes(expect)) {
+		fs.writeFileSync(file, before, { mode: 0o600 });
+		await manager.reloadModels();
+		throw new Error(`not changed: pine did not find ${expect} in models.json afterwards, so the file is as it was. pine check and pine's log say why`);
+	}
+}
+
+/** The agents whose conversations run on this model: they start their next turn with the model as it is now. */
+const runningOn = (cfg: PineConfig, ref: string) => Object.values(cfg.agents).filter((a) => (a.model ?? cfg.defaults.model) === ref).map((a) => a.id);
+
+export interface ModelPlan {
+	/** The model, as "server/id". */
+	ref: string;
+	/** What happens, in words, for the owner's question. */
+	lines: string[];
+	apply: () => Promise<void>;
+}
+
+/** A model that a server of the owner's own serves and pine does not have yet. The server is asked; nothing is written. */
+export async function planModelAdd(cfg: PineConfig, manager: AgentManager, ref: unknown, context?: number): Promise<ModelPlan> {
+	const { name, id } = splitModelRef(ref);
+	checkContext(context);
+	const key = serverKey(cfg.home, name);
+	const server = listModelServers(cfg.home).find((s) => s.name === name)!;
+	if (server.models.some((m) => m.id === id)) throw new Error(`"${name}/${id}" is there already. To change how it is set up: configure_model`);
+	const look = await lookAt(server.baseUrl, key);
+	if (look.locked) throw new Error(`the model server "${name}" did not accept the key pine has for it. Nothing was added. Your owner removes the server and adds it again with the right key`);
+	const model = look.models.find((m) => m.id === id);
+	if (!model) throw new Error(`"${name}" serves no model "${id}". It serves: ${look.models.map((m) => m.id).join(", ")}. A model the server does not list is set up on the server first (loaded, or given a name with --alias)`);
+	const size = context ?? model.contextWindow;
+	if (!size) throw new Error(`the server does not say how much context ${id} gets. Give it as "context": the number of tokens one request may use, as your owner says (what the server was started with); never a guess`);
+	const full = `${name}/${id}`;
+	return {
+		ref: full,
+		lines: [`add the model ${full} of the model server "${name}" at ${server.baseUrl}`, `${size} tokens of context, ${model.images ? "text and pictures" : "text only"}${model.reasoning ? ", reasons" : ""}`],
+		apply: () => rewriteModels(cfg, manager, () => addServerModel(cfg.home, name, model, context), full),
+	};
+}
+
+/** What can be set for one model: its entry (only for a server of the owner's own), and how many runs it takes at a time (for any model). */
+export interface ModelSetup extends ModelChange {
+	/** Runs at a time on this model (`limits.models`); 0 gives it back to pine's own limit. */
+	runs?: number;
+}
+
+/** A change to how one model is set up, checked. Nothing is written. */
+export async function planModelChange(cfg: PineConfig, manager: AgentManager, ref: unknown, setup: ModelSetup): Promise<ModelPlan> {
+	const { name, id } = splitModelRef(ref);
+	const full = `${name}/${id}`;
+	const { runs, ...change } = setup;
+	const entry = Object.values(change).some((v) => v !== undefined);
+	const lines: string[] = [];
+	if (entry) {
+		// Throws for a provider pine signs in to: its models are pi's, as they come.
+		serverModel(cfg.home, name, id);
+		lines.push(...checkModelChange(cfg.home, name, id, change));
+	}
+	let limit: ReturnType<typeof checkModelLimit> | undefined;
+	if (runs !== undefined) {
+		const known = [...new Set([...listModelServers(cfg.home).flatMap((x) => x.models.map((m) => `${x.name}/${m.id}`)), ...(await manager.availableModels())])];
+		limit = checkModelLimit(known, name, id, runs === 0 ? undefined : runs);
+		const was = cfg.limits.models[full];
+		const pine = `pine's own limit (${cfg.limits.maxConcurrentRuns}, shared with every model without a number)`;
+		if (was !== limit.limit) lines.push(`runs at a time: ${was ?? pine} -> ${limit.limit ?? pine}`);
+	}
+	if (!entry && runs === undefined) throw new Error("nothing to change: give at least one of context, max_output, pictures, reasoning, runs");
+	if (!lines.length) throw new Error(`nothing changes: ${full} is set up that way already`);
+	return {
+		ref: full,
+		lines: [`change the model ${full}`, ...lines],
+		apply: async () => {
+			if (entry && lines.some((l) => !l.startsWith("runs at a time"))) await rewriteModels(cfg, manager, () => changeServerModel(cfg.home, name, id, change), full);
+			if (limit) applyModelLimit(cfg, limit);
+			await manager.refreshSessions(runningOn(cfg, full));
+		},
+	};
+}
+
+/** One model taken out of a server of the owner's own, checked. Nothing is written. */
+export function planModelRemove(cfg: PineConfig, manager: AgentManager, ref: unknown): ModelPlan {
+	const { name, id } = splitModelRef(ref);
+	checkServerModelRemoval(cfg, name, id);
+	const full = `${name}/${id}`;
+	return {
+		ref: full,
+		lines: [`remove the model ${full} from pine`, `The server "${name}" and its other models stay${cfg.limits.models[full] !== undefined ? "; its number of runs at a time goes with it" : ""}. Nothing uses it.`],
+		apply: () => rewriteModels(cfg, manager, () => removeServerModel(cfg, name, id)),
+	};
 }

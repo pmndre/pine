@@ -59,7 +59,7 @@ test("live: the agent's real browser is shown in the panel, and the owner's hand
 
 		// The agent opens a page (a local one: the owner says yes) and wants its owner to see the browser.
 		const opened = say("open the shop", [{ tools: [{ name: "mcp__browser__browser_navigate", args: { url: `${at}/one` } }] }, { tools: [{ name: "mcp__browser__browser_show", args: {} }] }, { text: "It is open." }], "It is open.");
-		const allow = page.locator("[data-slot=dialog-content][data-tone=warn]").getByRole("button", { name: /^Allow/ });
+		const allow = page.locator("role=dialog[name=/^Approval needed/]").getByRole("button", { name: /^Allow/ });
 		await allow.waitFor({ timeout: 30_000 });
 		await allow.click();
 		await opened;
@@ -67,7 +67,7 @@ test("live: the agent's real browser is shown in the panel, and the owner's hand
 		assert.match(toolSaid(), /Your owner sees the browser in the Pine app/);
 		// The page itself is there, the app's own browser laid over the panel: not pictures.
 		await page.waitForSelector("[data-slot=browser] [data-slot=browser-page]", { timeout: 20_000 });
-		assert.equal(await page.$("[data-slot=browser] canvas"), null, "no pictures where the page itself is shown");
+		assert.equal(await page.locator("[data-slot=browser] canvas").count(), 0, "no pictures where the page itself is shown");
 		await address("/one");
 		const view = async (end: string) => {
 			for (let i = 0; i < 100; i++) {

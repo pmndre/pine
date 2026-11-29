@@ -7,14 +7,17 @@
 // list for each would be the slowest thing the app does.
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentInfo, api, type Approval, type Conversation, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentInfo, api, type Approval, type AskedQuestion, type Conversation, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type ChromeLayout, type Prefs, type ServiceState, type Update, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
-import { baseName, childKind, errText, eventBody, isGoalRound, learnHome, MODES, oneLine, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, errText, eventBody, isGoalRound, learnHome, localAddress, MODES, oneLine, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
+import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isPaired, machineName, machinesView, pairingEnded, readPairLink, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
+import * as dock from "./dock.ts";
+import { STANDING_WEIGHT, type Standing } from "./standing.ts";
 
 /** The reasoning levels, each with what it means for the answer. */
 export const REASONING_ABOUT: Record<string, string> = { off: "answers at once", minimal: "a moment of thought", low: "thinks briefly", medium: "thinks it through", high: "thinks long", xhigh: "thinks very long", max: "as long as the model can" };
@@ -58,14 +61,16 @@ interface Base {
 
 export type Item = Base &
 	(
-		| { t: "user"; text: string; from?: string; files?: string[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from. */ task?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
+		| { t: "user"; text: string; from?: string; files?: string[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open: boolean; startedAt: number; ms?: number }
-		| { t: "note"; tone: Tone; text: string; lines?: Array<{ text: string; tone?: Tone }>; action?: { label: string; run: () => void } }
-		| { t: "event"; label: string; body: string }
+		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
+		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
 		| { t: "model"; agent: string }
-		| { t: "approval"; req: Approval; state: "open" | "allowed" | "denied" | "gone"; by?: string; always?: boolean }
+		| { t: "approval"; req: Approval; state: "open" | "allowed" | "denied" | "gone"; by?: string; always?: boolean; /** What the owner answered a question with here, for the line it folds into. */ answer?: string }
+		/** The questions a turn asked the owner (its `question` calls), by their place in the turn. */
+		| { t: "questions"; task: number; agent: string; asked: AskedQuestion[] }
 		| { t: "steps"; task: number; items: Todo[] }
 		| { t: "media"; name: string; url: string; kind: "image" | "video" | "audio" }
 		| { t: "goal"; goal: GoalInfo; full?: boolean }
@@ -81,6 +86,8 @@ export interface Steer {
 	task: number;
 	into: number;
 	read?: number;
+	/** When it came (the daemon's clock, ms), where the history says: placed after a question, it may still have come before it. */
+	at?: number;
 }
 
 export interface Attachment {
@@ -99,6 +106,8 @@ export type { Bookmark, QuoteSource, SentQuote };
  * (`truncate` in the daemon), so a long one, which quotes make common, is compared by its beginning.
  */
 const ownMessage = (prompt: unknown, sent: string) => String(prompt ?? "").startsWith(sent.slice(0, 2000));
+/** Why the agent's own conversation is never put into a group: it heads the list of its conversations. */
+const NO_GROUP_FOR_OWN = "The agent's own conversation is in no group: it stays at the top of the list, with what was branched from it.";
 
 export interface Quote extends SentQuote {
 	id: number;
@@ -118,34 +127,64 @@ export const quoteId = () => ++quoteIds;
  */
 const ownerText = (p: { prompt?: unknown; quotes?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[] } => (Array.isArray(p.quotes) && p.quotes.length ? { text: String(p.body ?? ""), quotes: p.quotes as SentQuote[] } : { text: String(typeof p.body === "string" ? p.body : (p.prompt ?? "")) });
 
+/**
+ * A note pine gave the agent (`notify`: a background command or a command run with a Run button has
+ * ended, a delegated task was answered): its line and what it reports, never shown as the owner's message.
+ */
+const pineNote = (label: unknown, body: unknown): Omit<Of<"event">, "id" | "v"> & { t: "event" } => ({ t: "event", label: typeof label === "string" && label ? label : "pine", body: typeof body === "string" ? body : "", pine: true });
+
 /** The same as one text, quotes as markdown: for a title, a search, an export. */
 const ownerSaid = (t: Task) => (t.meta?.quotes?.length ? t.prompt : (t.meta?.body ?? t.prompt));
 
-export type CodeView = "agent" | "files" | "changes" | "turn" | "output" | "running" | "board" | "terminal";
+export type CodeView = "agent" | "files" | "changes" | "turn" | "output" | "running" | "board" | "terminal" | "browser";
 
-/** What can be shown beside a conversation: the side panel, the browser's aside, and the view of all of pine
- *  (which needs no conversation). */
-export type Beside = "code" | "aside" | "view";
+/** The two panes a window has besides its tabs: the side panel (of the conversation last in front, the browser among
+ *  its parts) and the view of all of pine (which needs no conversation). */
+export type Beside = "code" | "view";
 
-/** Tailwind's `lg`: below it a conversation and the side panel beside it do not both fit, with the side bar as a column too.
- *  There the side panel (CodePanel.tsx) and the browser's aside (Browser.tsx) are sheets over the conversation, one at a time. */
+/** The items of the layout (dock.ts) that are those panes; every other item is a tab's id. */
+export const PANE: Record<Beside, string> = { code: "@code", view: "@view" };
+export const paneOf = (item: string): Beside | undefined => (item === PANE.code ? "code" : item === PANE.view ? "view" : undefined);
+/** An item of the layout as it is kept with the window: a conversation by its name, or a pane. */
+export type DockItem = { agent: string; session: string } | Beside;
+/** The share of the window a pane takes when it opens at the right. */
+const CODE_SHARE = 0.36;
+const VIEW_SHARE = 0.3;
+/** Where a page without the desktop app's main process keeps its arrangement. */
+const DOCK_KEY = "pine.dock";
+const localDock = (): unknown => {
+	try {
+		const raw = localStorage.getItem(DOCK_KEY);
+		return raw ? JSON.parse(raw) : undefined;
+	} catch {
+		return undefined;
+	}
+};
+
+/** Tailwind's `lg`: below it there is no room for groups side by side. There the window shows one tab at a time, and
+ *  the side panel (CodePanel.tsx) and the view are sheets over it, one at a time. */
 export const ROOM = "(min-width: 64rem)";
-
-/** The room beside the side bar, in pixels, below which the side panel and the aside are not both drawn as columns: the
- *  conversation, the panel and the aside at their least (320 each) with the edges between them, and a little more so
- *  that none of the three is squeezed to its minimum. There only the one opened last is drawn; the other comes back
- *  by itself when there is room again. */
-export const BOTH = 1100;
-/** The same for all three: the conversation and three panels side by side. */
-export const THREE = 1500;
 
 const MEDIA_KIND = (name: string): "image" | "video" | "audio" | undefined => (/\.(png|jpe?g|gif|webp)$/i.test(name) ? "image" : /\.(mp4|mov|webm|m4v)$/i.test(name) ? "video" : /\.(wav|mp3|m4a|ogg|flac|aiff?)$/i.test(name) ? "audio" : undefined);
 export const mediaKind = MEDIA_KIND;
 
+/**
+ * A request answered by picking one of its choices, on the question card above the composer: what a
+ * sign-in's flow asks to choose. It opens no approval dialog. (An agent's question is no request: it
+ * is a call of its turn, `openQuestions`.)
+ */
+export const isPick = (req: Approval): boolean => Boolean(req.choices?.length);
+
+/**
+ * A request that a yes or a no answers, with nothing to type, pick or open first. Several of these
+ * that wait in one tab are asked in one dialog, as a list; any other has a dialog of its own.
+ */
+export const isPlain = (req: Approval): boolean => !isPick(req) && !req.inputs?.length && req.tool !== "sign_in";
+
 /** One tab: a conversation, the work of one task, or the event log. */
 export class Tab extends Model {
 	id = uid();
-	kind: "chat" | "task" | "events" | "settings";
+	kind: "chat" | "task" | "events" | "settings" | "manual";
 	agent: string;
 	session: string;
 	/** For a tab on one task. */
@@ -169,6 +208,8 @@ export class Tab extends Model {
 	children = new Map<number, { agent: string; kind: string; label: string; running: boolean }>();
 	approvals = new Map<string, Of<"approval">>();
 	steps?: Of<"steps">;
+	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
+	folded?: number;
 
 	unread = false;
 	startedAt = 0;
@@ -224,6 +265,11 @@ export class Tab extends Model {
 		this.session = session;
 	}
 
+	/** What the tab is in the window's layout (dock.ts): an id that a rename does not change. */
+	get item(): string {
+		return `t${this.id}`;
+	}
+
 	get key(): string {
 		return this.kind === "chat" ? `${this.agent}:${this.session}` : this.kind === "task" ? `task:${this.task}` : this.kind;
 	}
@@ -251,7 +297,7 @@ export class Tab extends Model {
 		this.items = [];
 		for (const live of [this.roots, this.running, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
-		this.work = this.said = this.lastThought = this.steps = undefined;
+		this.work = this.said = this.lastThought = this.steps = this.folded = undefined;
 		this.thinking = false;
 	}
 }
@@ -259,6 +305,9 @@ export class Tab extends Model {
 const STOP_GRACE = 3000;
 /** What the gate says of a pine that answered with no agent at all, until one is made there. */
 const NO_AGENTS = "This pine has no agents.";
+
+/** The main agent's conversation that sets pine up ("Onboarding", src/setup/). */
+export const SETUP = "setup";
 /** Kept once the home-screen suggestion was made, so that it is never made again. */
 const HOME_SCREEN_KEY = "pine.homeScreen";
 const sessionName = () => `s${Date.now().toString(36)}`;
@@ -273,21 +322,26 @@ const draftOf = (tab: Tab): WindowDraft | undefined =>
 		: undefined;
 /** What a conversation is told when it moves into a worktree. */
 const worktreeNote = (made: WorktreeMade) =>
-	`This conversation now works in the worktree ${made.branch} at ${tilde(made.path)}${made.base ? `, made from ${made.base}` : ""}: a separate checkout, so other conversations' files are not touched. What is not committed in the folder stayed there.${made.copied.length ? ` Copied from .worktreeinclude: ${made.copied.join(", ")}.` : ""} Merge it back from the folder's chip.`;
+	`This conversation now works in the worktree ${made.branch} at ${tilde(made.path)}${made.base ? `, made from ${made.base}` : ""}. A worktree is a separate checkout, so the files of other conversations are not touched. Uncommitted changes stayed in the original folder.${made.copied.length ? ` Copied from .worktreeinclude: ${made.copied.join(", ")}.` : ""} To merge it back, use the folder chip.`;
 
 /** Where the app's update of a newer release stands (`Store.updatePhase`), with what a view of it says. */
 export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "link"; version: string; mine: string; url: string; reason?: string };
 
 /** `loading`: the dialog is open while what it lists is still asked for, and draws skeleton lines. */
-export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean };
+export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
 
 /** The app as a whole. */
 export class Store extends Model {
 	service: ServiceState = { status: "starting" };
+	/**
+	 * Whether the bridge has said what it is (`bridge.state()`): until then `service`, `local` and `canPair` are only
+	 * defaults, and the first screen draws a skeleton rather than a screen it would leave a frame later.
+	 */
+	stateRead = false;
 	/** Why the agents of the pine that answered could not be loaded, until they are asked again: the gate says it and offers to try again. */
 	loadError?: string;
 	connected = false;
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -358,10 +412,24 @@ export class Store extends Model {
 	settingsAgent?: string;
 	/** What the search of Settings (or the palette) picked on that page: the element to show, and the words for the page's own search. Taken once the page shows it. */
 	settingsFind?: { find?: string; filter?: string };
-	/** Whether the dialog that makes a new agent is open: over whatever is in front, from the side bar's + and from Settings > Agents. */
+	/** Where the Manual tab stands: a chapter, the section in it to show (its top without one), the row of a table in it; `n` rises with each move. */
+	manualAt: { chapter: string; section?: string; row?: string; n: number } = { chapter: "pine", n: 0 };
+	/** Whether the dialog that makes a new agent is open: over whatever is in front, from the side bar's agent switcher and from Settings > Agents. */
 	newAgent = false;
+	/**
+	 * The agent whose conversations the side bar shows. It follows the conversation in front (`activate`), and the
+	 * switcher sets it, with that agent's conversation brought to the front (`showAgent`), or on a phone-wide window
+	 * alone (`listAgent`), so that one of its conversations is picked there: until then the side bar shows another
+	 * agent than the conversation in front.
+	 */
+	sidebarAgent?: string;
 	/** Conversations in which an agent is at work right now, whether a tab shows them or not: "agent:session". */
 	busy = new Map<string, Set<number>>();
+	/**
+	 * What a conversation's last run left that the owner has not looked at, open in a tab or not: an answer
+	 * (`unread`) or an error (`failed`). "agent:session"; it goes when that conversation is brought to the front.
+	 */
+	ended = new Map<string, "unread" | "failed">();
 	/** What was said lately, in every conversation: for finding one by its words, and for naming one that has no name of its own. */
 	said: Task[] = [];
 	titles = new Map<string, string>();
@@ -371,17 +439,26 @@ export class Store extends Model {
 	private saidLater?: number;
 	/** A conversation that is to open with something looked for in it. */
 	pendingFind?: { key: string; query: string };
-	/** Agents whose list of conversations is folded away in the side bar. */
+	/** Groups of conversations folded away in the side bar ("agent:group:name"). */
 	folded = new Set<string>(JSON.parse(localStorage.getItem("pine.folded") ?? "[]"));
 	/** Whether the side bar shows as a column in a wide window. Kept like its width, so that it is after a restart as it was left. */
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
-	/** Whether the side panel is open. Kept by the daemon with the tabs, for the next start. */
-	code = false;
+	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
-	/** Whether the browser's aside is open: a matter of this window alone, kept like the side bar. */
-	aside = localStorage.getItem("pine.aside") === "shown";
-	/** Whether the view's panel is open: kept like the aside. */
-	view_ = localStorage.getItem("pine.view") === "shown";
+	/**
+	 * How the window's tabs and panes are arranged in a wide window: groups of tabs side by side and one above another
+	 * (dock.ts). Its items are tabs' ids and the panes (`PANE`). Kept with the window, for the next start.
+	 */
+	dock: dock.Node = dock.group();
+	/** The group last clicked into or brought to the front: where a new tab goes. */
+	focus?: string;
+	/** The conversation the side panel showed last: it follows the conversation in front, and stays when a tab that is none comes to the front. */
+	private chatLast?: Tab;
+	/** In a narrow window, which pane lies over the tab as a sheet, if one does: a matter of the moment, never kept. */
+	sheet?: Beside;
+	/** A tab is being dragged over this window (one of its own, or one of another window's): the app's own browser page,
+	 *  laid over the window, steps aside while it lasts so that where a tab would land is seen (Browser.tsx). */
+	dragging?: string;
 	/** Whether this page can run a view at all (`AppState.views`): the desktop app's can, the others' cannot. */
 	viewsHere = false;
 	/** The view pine has in force (`ui.view`), the ones in its folder, and the one pine.json names; no view in force: no panel, no button. */
@@ -390,37 +467,20 @@ export class Store extends Model {
 	viewChosen: string | null = null;
 	/** Who else reads the daemon's live events, batch by batch (the view's world). */
 	readonly taps = new Set<(batch: PineEvent[]) => void>();
-	/** The panels beside a conversation, the one opened last at the end: where there is room for fewer than are open,
-	 *  the ones opened last are drawn. */
-	order: Beside[] = ["view", "aside", "code"];
-	/** In a window with sheets, the sheet in front was put away while the other was open: that one stays open behind,
-	 *  and comes forward by its own toggle, or as a column once the window is wide. */
-	tucked = false;
-	/** Whether the side panel and the aside lie over the conversation as sheets, one at a time: a window narrower than `ROOM`. */
+	/** Whether the window is too narrow for groups side by side: one tab at a time, and the panes as sheets over it. */
 	get sheets(): boolean {
 		return !window.matchMedia(ROOM).matches;
-	}
-	/** The width of the room beside the side bar, as the window last measured it (`App.tsx`). */
-	room = Infinity;
-	/** How many of the panels beside a conversation are drawn at a time: one as sheets or with less room than `BOTH`,
-	 *  two with less than `THREE`. */
-	get fits(): number {
-		return this.sheets || this.room < BOTH ? 1 : this.room < THREE ? 2 : 3;
-	}
-	/** Called as the room beside the side bar changes size; the page is drawn again only when that changes what shows. */
-	measure(room: number): void {
-		const was = this.fits;
-		this.room = room;
-		// Once the window has room for columns, the one left behind has shown as one: a sheet is no longer held back.
-		if (!this.sheets) this.tucked = false;
-		if (this.fits !== was) this.touch();
 	}
 	palette = false;
 	picker?: Picker;
 	/** The form that publishes an event as the owner, while it is open. */
 	publishing = false;
-	/** The approval or question whose dialog is open. */
+	/** The approval whose dialog is open. (A sign-in's choice has none: its card is above the composer.) */
 	asking?: string;
+	/** The sign-in choices the owner folded away: their card is not shown until they are opened again. */
+	later = new Set<string>();
+	/** What the app's icon last said, so that it is told only when that changes. */
+	private badged = -1;
 	/** The tabs of last time are open (there may be none): until then the window shows that pine is starting. */
 	opened = false;
 	/** What was typed into a conversation's input and not sent when its tab closed, given back when it opens again. */
@@ -428,6 +488,8 @@ export class Store extends Model {
 	asked = new Set<string>();
 	initLines: string[] = [];
 	initRunning = false;
+	/** pine init ended badly and the app asked for its pine all the same: the answer to that asking starts no second pine init. */
+	private initFailed = false;
 	/** Whether the browser build this pine drives is on this computer; nothing while it is not known. */
 	browser?: boolean;
 	/** Whether `checkBrowser` has answered once, read or not (at once for another machine's pine, which has nothing to check here). */
@@ -435,6 +497,11 @@ export class Store extends Model {
 	/** The question at the start, when it is not: fetch it now, or later. */
 	browserAsk = false;
 	browserFetching = false;
+	/**
+	 * The question at the start, once: let agents work in your own browser, by getting pine's extension from its
+	 * store. Only while the extension has a store page (`api.ownBrowser().store`) and does not answer yet.
+	 */
+	ownBrowserAsk?: { store: string };
 	/** Something a menu asked for that only a part of the page can do (save the file in the editor, focus the input). */
 	signal = new Model();
 	/** The name of what was asked for last. Read with `useSignal`, which several parts can do for the same asking. */
@@ -451,6 +518,8 @@ export class Store extends Model {
 	widths: WindowWidths = {};
 
 	private initialLayout?: WindowLayout;
+	/** The view was open in the window this one's chrome comes from (a window opened again after the last one closed). */
+	private chromeView = false;
 	private startNoTab = false;
 	private initialTab?: WindowTabRef;
 	private initialDraft?: WindowDraft;
@@ -485,6 +554,8 @@ export class Store extends Model {
 			const back = up && !this.connected;
 			this.connected = up;
 			if (back && this.agents.length) void this.dropAnswered();
+			// A pine that was started again may read other files than before.
+			if (back) void this.checkSkills();
 			this.touch();
 		});
 		bridge.onMenu((command: string) => void this.command(command));
@@ -506,8 +577,7 @@ export class Store extends Model {
 			this.touch();
 		});
 		bridge.onInitLine((line: string) => {
-			this.initLines.push(line);
-			if (this.initLines.length > 200) this.initLines.shift();
+			addPrinted(this.initLines, line);
 			this.touch();
 		});
 		bridge.onOpenHosts?.((hosts: string[]) => {
@@ -532,18 +602,12 @@ export class Store extends Model {
 		this.initialTab = first.initialTab;
 		this.initialDraft = first.initialDraft;
 		const chrome: ChromeLayout | undefined = first.windowLayout ?? first.chromeLayout;
+		this.chromeView = chrome?.view === true;
 		if (chrome) {
 			this.sidebar = chrome.sidebar !== false;
-			this.aside = chrome.aside === true;
-			this.view_ = chrome.view === true;
-			if (chrome.order?.length) {
-				const valid = chrome.order.filter((w): w is Beside => w === "code" || w === "aside" || w === "view");
-				if (valid.length) this.order = valid;
-			}
 			this.widths = { ...chrome.widths };
 			this.folded = new Set(chrome.folded);
 		}
-		if (first.windowLayout) this.code = first.windowLayout.code === true;
 		// Whether the event stream is up: a page loaded anew is not told it by an event.
 		this.connected = first.connected === true;
 		this.prefs = first.prefs;
@@ -572,6 +636,8 @@ export class Store extends Model {
 		this.envHome = first.prefs.home ? undefined : first.home;
 		document.documentElement.dataset.platform = this.platform;
 		bridge.ready();
+		// Set with the service the bridge said, drawn in the same frame: onService draws before it awaits anything.
+		this.stateRead = true;
 		await this.onService(first.state);
 	}
 
@@ -581,8 +647,9 @@ export class Store extends Model {
 	 * conversation has no browser at all, the address goes to the owner's own browser.
 	 */
 	async showInBrowser(tab: Tab, url: string): Promise<void> {
-		const before = { aside: this.aside, order: [...this.order], tucked: this.tucked };
-		this.open("aside");
+		const before = { open: this.isOpen("code"), view: this.codeView };
+		this.codeView = "browser";
+		this.open("code");
 		this.touch();
 		const state = await api.browserOpen(tab.agent, tab.session, url).catch(() => undefined);
 		if (state?.open) {
@@ -591,18 +658,36 @@ export class Store extends Model {
 			this.saveTabs();
 			return this.touch();
 		}
-		// Put back as it was: closed if it was, and the side panel in front again if it was.
-		if (!before.aside) this.close("aside");
-		this.order = before.order;
-		this.tucked = before.tucked;
-		this.flash("This conversation has no browser, so the address was opened in your own.", "muted", 6000);
+		// Put back as it was: the side panel closed if it was, and on the part it showed.
+		this.codeView = before.view;
+		if (!before.open) this.close("code");
+		this.flash("This conversation has no browser, so the address opened in your own browser.", "muted", 6000);
 		this.touch();
 		void bridge.open(url);
 	}
 
 	/**
+	 * A link of an answer, clicked. A page on the web opens in the conversation's browser, beside
+	 * it, where the agent sees the same page. An address on this computer or the local network goes
+	 * to the owner's own browser: in the conversation's it would be allowed to the agent, and a
+	 * link's words may come from a page the agent read. The link's menu opens it there on purpose
+	 * (`inPine`). `outside` is the owner's own browser, asked for.
+	 */
+	openLink(agent: string, session: string | undefined, url: string, how: "click" | "inPine" | "outside" = "click"): void {
+		const tab = this.answerTab(agent, session);
+		if (how === "outside" || !tab || (how === "click" && localAddress(url))) return void bridge.open(url);
+		if (this.active !== tab) this.activate(tab);
+		void this.showInBrowser(tab, url);
+	}
+
+	/** The open tab of an answer's conversation, if there is one. */
+	answerTab(agent: string, session: string | undefined): Tab | undefined {
+		return session === undefined ? undefined : this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+	}
+
+	/**
 	 * Remove an agent, after asking how: with everything it has, or with its folder kept. The
-	 * settings page and the side bar's menu both come here. Says whether it is gone.
+	 * settings page and the side bar's agent switcher both come here. Says whether it is gone.
 	 */
 	async removeAgent(id: string): Promise<boolean> {
 		const d = await this.attempt(() => api.agentDetail(id));
@@ -611,19 +696,22 @@ export class Store extends Model {
 		const how = await this.pick({
 			title: `Remove the agent ${id}?`,
 			items: [
-				{ value: "erase", label: "Remove it with everything it has", about: `the agent's ${plural(d.holdings.conversations.length, "conversation")}, sources, schedules, servers, skills and folder. This cannot be undone`, tone: "bad" },
-				{ value: "keep", label: "Remove it, but keep the agent's folder", about: "the folder is moved to removed/ in pine's home" },
+				{ value: "erase", label: "Remove the agent and everything it owns", about: `the agent's ${plural(d.holdings.conversations.length, "conversation")}, sources, schedules, servers, skills and folder. This cannot be undone`, tone: "bad" },
+				{ value: "keep", label: "Remove the agent but keep the folder", about: "the folder is moved to removed/ in pine's home" },
 				{ value: "no", label: "Cancel" },
 			],
 		});
 		if (how !== "erase" && how !== "keep") return false;
 		const gone = await this.attempt(() => api.eraseAgent(id, how === "keep"));
 		if (!gone) return false;
-		if (gone.problem) this.flash(`${id} is taken out, but what is left of the configuration does not load: ${gone.problem}`, "bad", 12_000);
+		if (gone.problem) this.flash(`${id} was removed, but the remaining configuration does not load: ${gone.problem}`, "bad", 12_000);
 		else this.flash(`Removed the agent ${id}.${gone.kept ? ` The agent's folder is kept at ${tilde(gone.kept)}.` : ""}`, "good");
 		this.agents = await this.askAgents().catch(() => this.agents);
 		this.tabs = this.tabs.filter((t) => t.agent !== id || t.kind === "events");
 		if (this.active?.agent === id) this.active = this.tabs[0];
+		// The side bar showed it: it shows the agent of the conversation now in front, else the main agent.
+		if (this.sidebarAgent === id) this.sidebarAgent = this.active?.kind === "chat" ? this.active.agent : this.agents.find((a) => a.main)?.id;
+		this.syncDock();
 		if (!this.tabs.length && this.agents[0]) await this.openTab((this.agents.find((a) => a.main) ?? this.agents[0]).id, "main", false);
 		this.conversations.delete(id);
 		this.touch();
@@ -631,7 +719,7 @@ export class Store extends Model {
 	}
 
 	/**
-	 * Give an agent another id (its name on its settings page, or Rename in the side bar's menu).
+	 * Give an agent another id (its name on its settings page, or Rename in the side bar's agent switcher).
 	 * The daemon moves everything that carries its name; here its tabs, its folded group and what
 	 * is known about its conversations follow it. Says whether it is renamed.
 	 */
@@ -642,7 +730,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
-		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.titles] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.ended, this.titles] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -652,11 +740,14 @@ export class Store extends Model {
 		for (const set of [this.pins, this.folded]) for (const key of [...set]) if (moved(key) !== key) set.delete(key), set.add(moved(key));
 		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
 		if (this.settingsAgent === from) this.settingsAgent = to;
+		// Renamed here first, so that the side bar finds the agent it shows under its new name before the daemon's list comes.
+		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
+		if (this.sidebarAgent === from) this.sidebarAgent = to;
 		this.saveTabs();
 		this.agents = await this.askAgents().catch(() => this.agents);
 		void this.refreshConversations(to);
-		if (done.problem) this.flash(`${from} is called ${to} now, but the configuration does not load: ${done.problem}`, "bad", 12_000);
-		else this.flash(`${from} is called ${to} now.${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}: give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls.` : ""}`, done.addresses.length ? "warn" : "good", done.addresses.length ? 12_000 : 3500);
+		if (done.problem) this.flash(`${from} is now called ${to}, but the configuration does not load: ${done.problem}`, "bad", 12_000);
+		else this.flash(`${from} is now called ${to}.${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}. Give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls the webhook.` : ""}`, done.addresses.length ? "warn" : "good", done.addresses.length ? 12_000 : 3500);
 		this.touch();
 		return true;
 	}
@@ -692,10 +783,10 @@ export class Store extends Model {
 		if (!n) return this.installUpdate();
 		this.updateAsk = false;
 		const how = await this.pick({
-			title: `Agents are at work in ${plural(n, "conversation")}`,
+			title: `Agents are working in ${plural(n, "conversation")}`,
 			items: [
-				{ value: "done", label: "Restart when they are done", about: "the update is installed once nothing is at work" },
-				{ value: "now", label: "Restart now", about: "what they are doing is cut off", tone: "bad" },
+				{ value: "done", label: "Restart when they are done", about: "the update is installed once all work is finished" },
+				{ value: "now", label: "Restart now", about: "interrupts the work in progress", tone: "bad" },
 				{ value: "no", label: "Cancel" },
 			],
 		});
@@ -747,7 +838,7 @@ export class Store extends Model {
 	 * show it); when the owner asked (the menu, the settings), the answer is said too.
 	 */
 	async lookForUpdate(asked = false): Promise<void> {
-		if (!this.updates) return asked ? this.flash("This Pine runs from a checkout and is no release: update the checkout.") : undefined;
+		if (!this.updates) return asked ? this.flash("This Pine runs from a checkout, not a release. Update the checkout instead.") : undefined;
 		if (this.updateLooking) return;
 		this.updateLooking = asked;
 		this.touch();
@@ -760,6 +851,27 @@ export class Store extends Model {
 		else if (said?.status === "latest") this.flash(`Pine ${said.mine} is the latest version.`, "good");
 		else this.flash("Could not ask GitHub for the latest version. You may be offline.", "warn", 6000);
 		this.touch();
+	}
+
+	/**
+	 * This computer has no pine home: `pine init` makes one, without a question, and the app asks for its pine again.
+	 * What it prints is shown as it comes (the Gate in App.tsx).
+	 */
+	private async setUp(): Promise<void> {
+		if (this.initRunning) return;
+		this.initRunning = true;
+		this.initLines = [];
+		this.touch();
+		const code = await bridge.init().catch(() => 1);
+		this.initRunning = false;
+		this.touch();
+		// What needs an administrator (Linux) is printed on the screen, for a terminal: it stays in view until Try again.
+		if (code === "administrator") this.flash("Part of the setup needs an administrator. Run the command shown above in a terminal, then press Try again.", "warn", 15000);
+		else {
+			// Ended badly: the home may be there all the same, so the app asks for its pine and says what came of it (onService).
+			this.initFailed = code !== 0;
+			await bridge.retry();
+		}
 	}
 
 	private async onService(s: ServiceState): Promise<void> {
@@ -778,6 +890,16 @@ export class Store extends Model {
 		else if (s.host || (s.status === "starting" && s.pairing)) this.pairFailed = false;
 		this.service = s;
 		if (ended === "paired") void this.paired();
+		if (moved && s.status !== "starting") {
+			const failed = this.initFailed;
+			this.initFailed = false;
+			const noHome = s.status === "error" && s.kind === "no-home" && !s.host && this.local;
+			// Each time this computer's pine is asked for and has no home, pine init makes one: but not again by itself after one that failed, only by Try again.
+			if (noHome && !failed) void this.setUp();
+			else if (noHome) this.flash("pine init did not finish. The output is shown above.", "bad");
+			// A home was made and something else was not (the browser, when offline): the app goes on, and asks about the browser as at any start.
+			else if (failed && s.status === "ready") this.flash("pine is set up, but pine init did not finish all of it. The browser of the web tools may be missing: see Settings > General.", "warn", 10000);
+		}
 		const envKey = s.host ?? "";
 		const again = s.status === "ready" && (was !== "ready" || (!this.agents.length && this.loadingHost !== envKey));
 		// A reason the agents did not load is wiped only by a new attempt or another pine: never left in place of one, never wiped without one.
@@ -835,8 +957,8 @@ export class Store extends Model {
 		if (!this.canPasteLink) return undefined;
 		const link = readPairLink(text);
 		const http = link ? undefined : httpService(text);
-		if (http) return `This pairing link reaches your computer through ${http} over http, and this ${this.device} pairs only through https: nothing was used. Pair with a link of an https meeting service, or connect over SSH instead.`;
-		if (!link) return "That is not a pairing link. On your computer, choose Pine > Add a device, and copy the link it gives.";
+		if (http) return `This pairing link reaches your computer through ${http} over http, but this ${this.device} pairs only over https, so the link was not used. Pair with a link from an https meeting service, or connect over SSH instead.`;
+		if (!link) return "That is not a pairing link. On your computer, choose Pine > Add a device, and copy the link shown there.";
 		this.pairAsk = { ...link, link: text.trim() };
 		this.touch();
 		return undefined;
@@ -878,7 +1000,7 @@ export class Store extends Model {
 			const sure = await this.pick({
 				title: `Forget ${name}?`,
 				items: [
-					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} no longer lists it. Access stays open until you remove this ${this.device} in the Pine app on ${name}: Settings > Browser access, Remove`, tone: "bad" },
+					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Browser access`, tone: "bad" },
 					{ value: "no", label: "Cancel" },
 				],
 			});
@@ -939,11 +1061,18 @@ export class Store extends Model {
 		this.agents = [];
 		this.tabs = [];
 		this.active = undefined;
+		this.dock = dock.group();
+		this.focus = undefined;
+		this.chatLast = undefined;
+		this.sidebarAgent = undefined;
 		this.conversations = new Map();
+		// What was typed in that pine's tabs was for its conversations: another pine's of the same name never gets it.
+		this.drafts.clear();
 		this.taints = new Map();
 		this.sessionModes = new Map();
 		this.pins = new Set();
 		this.busy = new Map();
+		this.ended = new Map();
 		// A wait for the end of the work was for that pine's work: the next one's would install in the middle of it.
 		this.updateWhenDone = false;
 		this.said = [];
@@ -958,6 +1087,7 @@ export class Store extends Model {
 		this.settingsAgent = undefined;
 		this.browser = undefined;
 		this.browserAsk = false;
+		this.ownBrowserAsk = undefined;
 		for (const t of this.timers) clearInterval(t);
 		this.timers = [];
 	}
@@ -1055,8 +1185,10 @@ export class Store extends Model {
 			return this.touch();
 		}
 		for (const a of this.agents) learnHome(a.workspace);
+		void this.checkSkills();
 		// The browser build is fetched onto this computer: another machine's pine is not asked about it here.
 		if (!this.remote) void this.checkBrowser(true);
+		if (!this.remote && this.local) void this.checkOwnBrowser();
 		else ((this.browserChecked = true), this.touch());
 		for (const t of this.timers) clearInterval(t);
 		// The app shows an agent's browser itself, in its aside: the daemon is told so while the app runs, and the browser opens no window.
@@ -1078,11 +1210,18 @@ export class Store extends Model {
 		this.initialLayout = undefined;
 		this.startNoTab = false;
 
-		// A daemon that was started again: what the tabs showed is asked for anew.
+		// A daemon that was started again: what the tabs showed is asked for anew. What was typed in them is not
+		// the daemon's to give back, so it is kept as a closed tab keeps it (`shut`), and `openTab` takes it up again.
+		for (const tab of this.tabs) if (tab.kind === "chat" && (tab.draft.trim() || tab.attachments.length || tab.quotes.length)) this.drafts.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes });
 		this.tabs = [];
 		this.active = undefined;
+		this.dock = dock.group();
+		this.focus = undefined;
+		this.chatLast = undefined;
 		this.opened = false;
-		let nextCode = this.code;
+		/** How the tabs were arranged, where that was kept; else which panes were open. */
+		let kept: unknown;
+		let panes = { code: false, view: this.chromeView };
 		// The window shows once the agents and the tabs are known: the tabs are filled behind it, the one in front first.
 		// Each fill reads its own conversation and writes its own tab only, so the others are filled side by side.
 		this.restoring = true;
@@ -1101,7 +1240,7 @@ export class Store extends Model {
 					await this.openTab(first.id, "main", false, false);
 				}
 				this.activate(this.tabs[0]);
-				nextCode = false;
+				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				const again = initialLayout.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 				if (again.length) {
@@ -1112,10 +1251,11 @@ export class Store extends Model {
 					await this.openTab(first.id, "main", false, false);
 					this.activate(this.tabs[0]);
 				}
-				nextCode = initialLayout.code === true;
+				kept = initialLayout.dock;
+				panes = { code: initialLayout.code === true, view: initialLayout.view === true };
 			} else if (startNoTab) {
 				// Generic New Window on an environment already viewed by another window starts on NoTab.
-				nextCode = false;
+				panes = { code: false, view: false };
 			} else {
 				const saved = await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false }));
 				const again = saved.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
@@ -1123,13 +1263,15 @@ export class Store extends Model {
 				for (const t of again) await this.openTab(t.agent, t.session, false, false);
 				const chats = this.tabs.filter((t) => t.kind === "chat");
 				this.activate(chats[again.length ? Math.min(saved.active, chats.length - 1) : 0] ?? this.tabs[0]);
-				nextCode = saved.code === true;
+				panes.code = saved.code === true;
+				// The page of the web client and the mobile app keeps its arrangement itself: the daemon keeps the tabs.
+				if (typeof bridge.windowLayout !== "function") kept = localDock();
 			}
 		} finally {
 			this.restoring = false;
 			this.opened = true;
 		}
-		this.code = nextCode;
+		this.arrange(kept, panes);
 		this.saveTabs();
 		const front = this.active as Tab | undefined;
 		const rest = this.tabs.filter((t) => t !== front && t.kind === "chat");
@@ -1144,6 +1286,8 @@ export class Store extends Model {
 		void this.refreshThemes();
 		void this.refreshViews();
 		this.touch();
+		// A pine whose agents cannot answer is set up first (a window opened for one conversation is left to it).
+		if (!this.hasModel && !initialTab && !startNoTab) await this.openSetup();
 	}
 
 	/**
@@ -1210,12 +1354,17 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.model}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.model}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.scroll ?? ""}|${a.model}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.scroll ?? ""}|${a.model}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
+		const had = this.hasModel;
 		this.agents = list;
+		// The model was lost (signed out, a server removed): the setup conversation comes again, to connect one;
+		// behind the settings, where the owner may be setting it up already.
+		if (had && !this.hasModel && this.opened) void this.openSetup(this.active?.kind !== "settings");
+		if (this.hasModel) this.endNoModelNotice();
 		for (const a of list) learnHome(a.workspace);
 		// The pine had no agents when the page was loaded and has one now: the page is loaded, not left on that screen.
 		if (!this.opened && this.loadError === NO_AGENTS && list.length) {
@@ -1266,6 +1415,7 @@ export class Store extends Model {
 	 */
 	titleOf(agent: string, session: string): string {
 		if (session === "main") return "main conversation";
+		if (session === SETUP && this.agent(agent)?.main) return "Onboarding";
 		const named = this.conversations.get(agent)?.find((c) => c.session === session)?.name;
 		if (named) return named;
 		// A branch of a conversation that has no name of its own is called after that one's title.
@@ -1311,12 +1461,69 @@ export class Store extends Model {
 		this.ask_("find");
 	}
 
-	toggleFold(agent: string): void {
-		if (this.folded.has(agent)) this.folded.delete(agent);
-		else this.folded.add(agent);
+	private toggleFold(key: string): void {
+		if (this.folded.has(key)) this.folded.delete(key);
+		else this.folded.add(key);
 		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
 		this.reportLayout();
 		this.touch();
+	}
+
+	/**
+	 * What an agent's conversations (all of them, or those named) call for, the weightiest first: one waits for the
+	 * owner (`!`), one is at work, one's last run failed, one has something new. The one rule for a row, a group, the
+	 * agent switcher and the lines under it.
+	 */
+	standing(agent: string, sessions?: string[]): Standing | undefined {
+		const tabs = this.tabs.filter((t) => t.kind === "chat" && t.agent === agent && (!sessions || sessions.includes(t.session)));
+		// What this agent asks waits for the owner wherever it was put: an approval asked where no tab of its own was is in the tab in front.
+		if (tabs.some((t) => this.openQuestions(t) || this.approvalOf(t, agent)) || (!sessions && this.tabs.some((t) => this.approvalOf(t, agent)))) return "waits";
+		if (tabs.some((t) => t.busy) || (sessions ? sessions.some((session) => this.isBusy(agent, session)) : this.isBusy(agent))) return "working";
+		const ended = [...this.ended].filter(([key]) => key.startsWith(`${agent}:`) && (!sessions || sessions.includes(key.slice(agent.length + 1)))).map(([, v]) => v);
+		if (ended.includes("failed")) return "failed";
+		if (ended.length || tabs.some((t) => t.unread)) return "unread";
+		return undefined;
+	}
+
+	/** Whether a tab holds an approval that an agent asks for. */
+	private approvalOf(tab: Tab, agent: string): boolean {
+		for (const item of tab.approvals.values()) if (item.req.agent === agent) return true;
+		return false;
+	}
+
+	/**
+	 * The conversation of an agent that calls for the most (`standing`), and what it calls for; none when nothing does.
+	 * An approval asked where the agent had no tab is answered where it was put: that tab's conversation, another agent's.
+	 */
+	calling(agent: string): { agent: string; session: string; standing: Standing } | undefined {
+		const sessions = new Set<string>();
+		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
+		for (const key of [...this.busy.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		let most: { agent: string; session: string; standing: Standing } | undefined;
+		for (const session of sessions) {
+			const standing = this.standing(agent, [session]);
+			if (standing && (!most || STANDING_WEIGHT[standing] > STANDING_WEIGHT[most.standing])) most = { agent, session, standing };
+		}
+		const holder = most?.standing === "waits" ? undefined : this.tabs.find((t) => t.kind === "chat" && t.agent !== agent && this.approvalOf(t, agent));
+		return holder ? { agent: holder.agent, session: holder.session, standing: "waits" } : most;
+	}
+
+	/** The agent the side bar shows: the one it was set to while it is there, else the agent of the conversation in front, else the main agent. */
+	get scopedAgent(): AgentInfo | undefined {
+		return (this.sidebarAgent ? this.agent(this.sidebarAgent) : undefined) ?? (this.active?.kind === "chat" ? this.agent(this.active.agent) : undefined) ?? this.agents.find((a) => a.main) ?? this.agents[0];
+	}
+
+	/** The side bar lists that agent's conversations, and nothing else changes: the conversation in front stays. */
+	listAgent(id: string): void {
+		this.sidebarAgent = id;
+		this.touch();
+	}
+
+	/** The switcher's pick: the side bar shows that agent, with the conversation of its used last in front (its main one when none was). */
+	async showAgent(id: string, session?: string): Promise<void> {
+		this.listAgent(id);
+		const last = (this.conversations.get(id) ?? []).filter((c) => c.tasks && !c.session.endsWith("~u")).sort((x, y) => y.last - x.last)[0];
+		await this.openTab(id, session ?? last?.session ?? "main");
 	}
 
 	/** Whether an agent is at work in a conversation, open in a tab or not. */
@@ -1324,6 +1531,19 @@ export class Store extends Model {
 		if (session !== undefined) return (this.busy.get(`${agent}:${session}`)?.size ?? 0) > 0;
 		for (const [key, tasks] of this.busy) if (tasks.size && key.startsWith(`${agent}:`)) return true;
 		return false;
+	}
+
+	/** The Manual tab, at a chapter or a section of it when one is named (a part's id: "sources#a-first-example"). */
+	openManual(to?: { chapter: string; section?: string; row?: string }): void {
+		if (to) this.manualAt = { ...to, n: this.manualAt.n + 1 };
+		let tab = this.tabs.find((t) => t.kind === "manual");
+		if (!tab) {
+			tab = new Tab("manual", "manual", "");
+			tab.loaded = true;
+			this.tabs.push(tab);
+		}
+		this.activate(tab);
+		this.touch();
 	}
 
 	openSettings(section?: string, agent?: string): void {
@@ -1338,7 +1558,7 @@ export class Store extends Model {
 		this.activate(tab);
 	}
 
-	/** Questions that were asked before this window was there. */
+	/** Approvals that were asked for before this window was there. (Questions come with the history of their conversation.) */
 	private async pending(): Promise<void> {
 		const list = await api.approvals().catch(() => [] as Approval[]);
 		for (const req of list) {
@@ -1363,7 +1583,7 @@ export class Store extends Model {
 
 	/** Add a device: a pairing is opened (closing the one that was open) and its dialog shows it. Only the desktop app's bridge opens one. */
 	async addDevice(): Promise<void> {
-		if (typeof bridge.openPairing !== "function") return this.flash("Devices are added in the Pine app on the computer: Pine > Add a device.");
+		if (typeof bridge.openPairing !== "function") return this.flash("Add devices in the Pine app on your computer, under Pine > Add a device.");
 		const opened = await this.attempt(() => bridge.openPairing!());
 		if (!opened) return;
 		this.devicePairing = { ...opened };
@@ -1419,6 +1639,38 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/**
+	 * Whether to ask, at the start, about the owner's own browser: once, on this computer's pine, while pine's
+	 * extension can be had from a store, a browser for it is here, and it does not answer already.
+	 */
+	async checkOwnBrowser(): Promise<void> {
+		try {
+			if (localStorage.getItem("pine.ownBrowser.asked")) return;
+		} catch {
+			// No storage to remember the answer in: it is not asked, rather than at every start.
+			return;
+		}
+		const b = await api.ownBrowser().catch(() => undefined);
+		if (!b?.store || b.connected || !b.browsers.length) return;
+		this.ownBrowserAsk = { store: b.store };
+		this.touch();
+	}
+
+	/** The owner answered the question about their own browser: it is not asked again. Settings > General still offers it. */
+	async ownBrowserAnswer(get: boolean): Promise<void> {
+		const asked = this.ownBrowserAsk;
+		this.ownBrowserAsk = undefined;
+		this.touch();
+		try {
+			localStorage.setItem("pine.ownBrowser.asked", "1");
+		} catch {
+			// Then it was the last time for this window all the same.
+		}
+		if (!get || !asked) return;
+		// pine is made known to the browsers here, and the extension's page opens in the owner's browser.
+		if (await this.attempt(() => api.connectOwnBrowser(true))) await bridge.open(asked.store);
+	}
+
 	/** Not now: it is not asked again until pine is another version. Settings > General still offers it. */
 	async browserLater(): Promise<void> {
 		this.browserAsk = false;
@@ -1440,24 +1692,120 @@ export class Store extends Model {
 		const code = await bridge.browserInstall().catch(() => 1);
 		this.browserFetching = false;
 		await this.checkBrowser();
-		if (this.browser) this.flash(`The browser of the web tools is on this ${computerWord(this.platform)} now.`, "good");
-		else this.flash(code === 0 ? "The browser is still not there. What was said is shown in Settings > General." : "The browser could not be fetched. What was said is shown in Settings > General; try again when you are online.", "bad", 8000);
+		if (this.browser) this.flash(`The browser for the web tools is now installed on this ${computerWord(this.platform)}.`, "good");
+		else this.flash(code === 0 ? "The browser is still missing. See the output in Settings > General." : "Could not download the browser. See the output in Settings > General, and try again when you are online.", "bad", 8000);
 		this.touch();
+	}
+
+	/**
+	 * Open "Onboarding", the main agent's conversation that sets pine up, in front and pinned. The
+	 * pin is the daemon's like any other; a conversation with nothing said in it is not in its list,
+	 * so the page marks it here too.
+	 */
+	async openSetup(front = true): Promise<void> {
+		const main = this.agents.find((a) => a.main);
+		if (!main) return;
+		await this.openTab(main.id, SETUP, front);
+		const key = `${main.id}:${SETUP}`;
+		if (this.pins.has(key)) return;
+		this.pins.add(key);
+		this.touch();
+		await api.pinSession(main.id, SETUP, true).catch(() => {});
+	}
+
+	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
+	private unread: { id?: string; said?: string } = {};
+
+	/**
+	 * Say in one warning that stays, however many there are, that skill files cannot be read. Said
+	 * again only when they are other files than before (also after the owner closed it), and taken
+	 * away when there are none left.
+	 */
+	async checkSkills(): Promise<void> {
+		const host = this.service?.host ?? "";
+		// An older pine has no such call: nothing to say.
+		const list = await api.unreadSkills().catch(() => []);
+		const said = list.length ? [host, ...list.map((s) => `${s.agent ?? ""} ${s.file}`)].join("\n") : undefined;
+		if (said === this.unread.said) return;
+		if (this.unread.id) toast.close(this.unread.id);
+		this.unread = { said };
+		if (!said) return;
+		const names = [...new Set(list.map((s) => s.file.split("/").at(-2) ?? s.file))];
+		const agents = [...new Set(list.map((s) => s.agent ?? "all agents"))];
+		const more = names.length > 3 ? ` and ${names.length - 3} more` : "";
+		this.unread.id = toast.add({
+			title: list.length === 1 ? "A skill could not be loaded" : `${list.length} skills could not be loaded`,
+			description: `${names.slice(0, 3).join(", ")}${more} (${agents.join(", ")}). pine can't read the SKILL.md ${list.length === 1 ? "file" : "files"}. ${agents.length === 1 && list[0].agent ? "The agent is" : "Agents are"} told with your next message.`,
+			type: "warning",
+			timeout: 0,
+		});
+	}
+
+	/** The toast that says the main agent has no model that answers: its id while shown, `closed` once the owner closed it. */
+	private noModel: { id?: string; closed?: boolean; text?: { title: string; description: string } } = {};
+
+	/**
+	 * Say once, in a toast that stays (the stock Toaster, no timeout), that the main agent has no model
+	 * that answers, with the way to the setup conversation. Shown from `main`'s welcome card; gone when
+	 * a model answers, and not shown again for this page once the owner closed it. Kept back while
+	 * "Onboarding" is in front, which it points to and would only cover (`placeNoModelNotice`).
+	 */
+	noModelNotice(text: { title: string; description: string }): void {
+		if (this.hasModel || this.noModel.closed) return;
+		this.noModel.text = text;
+		if (this.noModel.id || (this.active && this.isSetup(this.active))) return;
+		const shown = this.noModel;
+		shown.id = toast.add({
+			...text,
+			type: "warning",
+			timeout: 0,
+			actionProps: { children: "Set up a model…", onClick: () => void this.openSetup() },
+			onClose: () => {
+				// Closed by the owner, not because a model answers.
+				if (shown.id) shown.closed = true;
+				shown.id = undefined;
+			},
+		});
+	}
+
+	/** The toast goes away when "Onboarding" comes to the front, not as closed by the owner, and comes back on any other tab. */
+	private placeNoModelNotice(tab: Tab): void {
+		if (!this.isSetup(tab)) {
+			if (this.noModel.text) this.noModelNotice(this.noModel.text);
+			return;
+		}
+		const id = this.noModel.id;
+		if (!id) return;
+		this.noModel.id = undefined;
+		toast.close(id);
+	}
+
+	private endNoModelNotice(): void {
+		const id = this.noModel.id;
+		this.noModel = {};
+		if (id) toast.close(id);
+	}
+
+	/** Whether the main agent has a model that answers, as the daemon says it (`modelProblem`). */
+	get hasModel(): boolean {
+		const main = this.agents.find((a) => a.main);
+		return !main || !main.modelProblem;
 	}
 
 	/** Where there is no model to choose from yet: the way to Settings › Models, in place of an empty list. */
 	async connectModel(): Promise<void> {
-		const go = await this.pick({ title: "Connect a model first", items: [{ value: "models", label: "Settings › Models", about: "Sign in to a subscription or add a model server of your own." }] });
+		const go = await this.pick({ title: "Connect a model first", items: [{ value: "models", label: "Settings › Models", about: "Sign in to a subscription or add your own model server." }] });
 		if (go) this.openSettings("models");
 	}
 
 	/**
 	 * Choose the model of every agent that has none of its own (`defaults.model`), from `among` or
 	 * from all that can be used now. Offered where a model was just made available, and where an
-	 * agent's model cannot answer.
+	 * agent's model cannot answer. Gives the model picked (the one there was, too), nothing when the
+	 * picker was closed or the change failed.
 	 */
-	async chooseDefaultModel(among?: string[]): Promise<void> {
-		const title = "Model for all agents without a model of their own";
+	async chooseDefaultModel(among?: string[]): Promise<string | undefined> {
+		const title = "Default model for agents without one of their own";
 		// Settings that cannot be read only leave the picker without the current value.
 		const loaded = await this.loadPick(title, async () => {
 			const [models, settings] = await Promise.all([among?.length ? among : api.models(), api.settings().catch(() => [] as Awaited<ReturnType<typeof api.settings>>)]);
@@ -1465,13 +1813,23 @@ export class Store extends Model {
 		});
 		if (!loaded) return;
 		const { models } = loaded;
-		if (!models.length) return this.connectModel();
+		if (!models.length) {
+			await this.connectModel();
+			return;
+		}
 		const now = loaded.settings.find((x) => x.key === "defaults.model")?.now;
 		const model = await this.pick({ title, items: models.map((m) => ({ value: m, label: m })), current: now, placeholder: "Search models" });
-		if (!model || model === now) return;
-		if (!(await this.attempt(() => api.setSetting("defaults.model", model)))) return;
+		if (!model) return;
+		if (model === now) return model;
+		return (await this.setDefaultModel(model)) ? model : undefined;
+	}
+
+	/** Set the model of every agent that has none of its own (`defaults.model`): true when the daemon took it. */
+	async setDefaultModel(model: string): Promise<boolean> {
+		if (!(await this.attempt(() => api.setSetting("defaults.model", model)))) return false;
 		await this.refreshAgents();
-		this.flash(`Your agents now run on ${model}. Agents with a model of their own keep it.`, "good", 6000);
+		this.flash(`Your agents now run on ${model}. Agents with their own model keep it.`, "good", 6000);
+		return true;
 	}
 
 	/** Open or close the form that publishes an event as the owner. What waits for an answer is asked once it is closed. */
@@ -1545,6 +1903,7 @@ export class Store extends Model {
 	}
 
 	private seen(tab: Tab): void {
+		if (tab.kind === "chat" && this.ended.delete(`${tab.agent}:${tab.session}`)) this.touch();
 		if (tab.unread) {
 			tab.unread = false;
 			this.touch();
@@ -1554,7 +1913,10 @@ export class Store extends Model {
 
 	/** How many tabs want the owner: shown on the app's icon. */
 	private badge(): void {
-		void bridge.badge(this.tabs.filter((t) => t.approvals.size > 0).length);
+		const n = this.tabs.filter((t) => this.waits(t)).length;
+		if (n === this.badged) return;
+		this.badged = n;
+		void bridge.badge(n);
 	}
 
 	/**
@@ -1572,6 +1934,11 @@ export class Store extends Model {
 		if (!tab) return;
 		this.active = tab;
 		tab.unread = false;
+		if (tab.kind === "chat") ((this.chatLast = tab), (this.sidebarAgent = tab.agent), this.ended.delete(`${tab.agent}:${tab.session}`));
+		this.placeNoModelNotice(tab);
+		this.place(tab);
+		this.dock = dock.setFront(this.dock, tab.item);
+		this.focus = dock.groupHolding(this.dock, tab.item)?.id ?? this.focus;
 		this.saveTabs();
 		this.touch();
 		this.badge();
@@ -1584,6 +1951,7 @@ export class Store extends Model {
 	private tabsSaved: Promise<unknown> = Promise.resolve();
 
 	private saveTabs(): void {
+		this.syncDock();
 		if (this.restoring) return;
 		this.reportLayout();
 	}
@@ -1591,8 +1959,9 @@ export class Store extends Model {
 	/** Reports this window's tabs and panel layout to the main process (desktop) or directly to the daemon (web/mobile/preview). */
 	private reportLayout(): void {
 		if (this.restoring || !this.opened || this.service.status !== "ready") return;
-		const chats = this.tabs.filter((t) => t.kind === "chat");
+		const chats = this.ordered.filter((t) => t.kind === "chat");
 		const activeIndex = Math.max(0, chats.indexOf(this.active!));
+		const arranged = dock.save(this.dock, (item) => this.keepItem(item));
 		if (typeof bridge.windowLayout === "function") {
 			const snapshot: WindowLayout = {
 				...(this.service.host ? { host: this.service.host } : {}),
@@ -1600,17 +1969,164 @@ export class Store extends Model {
 				active: activeIndex,
 				...(chats.length === 0 ? { noTab: true } : {}),
 				sidebar: this.sidebar,
-				code: this.code,
-				aside: this.aside,
-				view: this.view_,
-				order: [...this.order],
+				code: this.hasPane("code"),
+				aside: false,
+				view: this.hasPane("view"),
+				dock: arranged,
 				widths: { ...this.widths },
 				folded: [...this.folded],
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
 		} else {
-			this.tabsSaved = api.saveTabs(chats.map((t) => ({ agent: t.agent, session: t.session })), activeIndex, this.code).catch(() => {});
+			this.tabsSaved = api.saveTabs(chats.map((t) => ({ agent: t.agent, session: t.session })), activeIndex, this.hasPane("code")).catch(() => {});
+			try {
+				localStorage.setItem(DOCK_KEY, JSON.stringify(arranged));
+			} catch {
+				// no storage here (a private window): the arrangement is not kept
+			}
 		}
+	}
+
+	// ---- the layout: groups of tabs, and the panes among them ------------------------------------------
+
+	/** The tab an item of the layout is, if it is one (not a pane, not a tab that closed). */
+	tabOf(item: string | undefined): Tab | undefined {
+		return item === undefined ? undefined : this.tabs.find((t) => t.item === item);
+	}
+
+	/** The window's tabs in the order they are drawn: group after group, and any the layout does not hold yet at the end. */
+	get ordered(): Tab[] {
+		const placed = dock.itemsOf(this.dock).map((i) => this.tabOf(i)).filter((t): t is Tab => Boolean(t));
+		return [...placed, ...this.tabs.filter((t) => !placed.includes(t))];
+	}
+
+	/** The tabs of the group a tab is in, in their order: what the tab's menu, ⌃Tab and ⌘1… go through. A narrow window has one row of all. */
+	siblings(tab: Tab | undefined): Tab[] {
+		const holder = tab && !this.sheets ? dock.groupHolding(this.dock, tab.item) : undefined;
+		return holder ? holder.items.map((i) => this.tabOf(i)).filter((t): t is Tab => Boolean(t)) : this.ordered;
+	}
+
+	/** The conversation the side panel shows: the one last in front, else one that is in front of a group, else any. */
+	get codeTab(): Tab | undefined {
+		if (this.chatLast && this.tabs.includes(this.chatLast)) return this.chatLast;
+		const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t) => t?.kind === "chat");
+		return fronts[0] ?? this.tabs.find((t) => t.kind === "chat");
+	}
+
+	private hasPane(which: Beside): boolean {
+		return Boolean(dock.groupHolding(this.dock, PANE[which]));
+	}
+
+	/** An item as it is kept: a conversation by its name, a pane by its; a tab of another kind is not kept (it is not opened again at the start). */
+	private keepItem(item: string): DockItem | undefined {
+		const pane = paneOf(item);
+		if (pane) return pane;
+		const tab = this.tabOf(item);
+		return tab?.kind === "chat" ? { agent: tab.agent, session: tab.session } : undefined;
+	}
+
+	/** A kept item read back: the open tab of that conversation, or the pane. */
+	private readItem(raw: unknown): string | undefined {
+		if (raw === "code" || raw === "view") return PANE[raw];
+		if (!raw || typeof raw !== "object") return undefined;
+		const { agent, session } = raw as Record<string, unknown>;
+		return this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session)?.item;
+	}
+
+	/**
+	 * The tabs opened at the start, arranged as they were kept. Where nothing was kept (a window of an earlier app, the
+	 * first start), they are one group, and the panes that were open lie at the right of it.
+	 */
+	private arrange(kept: unknown, panes: { code: boolean; view: boolean }): void {
+		const restored = kept === undefined ? undefined : dock.restore(kept, (x) => this.readItem(x));
+		let tree: dock.Node = restored && dock.itemsOf(restored).length ? restored : dock.group(this.tabs.map((t) => t.item));
+		if (tree !== restored) {
+			if (panes.code) tree = dock.splitWindow(tree, "right", PANE.code, CODE_SHARE);
+			if (panes.view) tree = dock.splitWindow(tree, "right", PANE.view, VIEW_SHARE);
+		}
+		this.dock = tree;
+		this.syncDock();
+		if (this.active) this.dock = dock.setFront(this.dock, this.active.item);
+		this.focus = (this.active && dock.groupHolding(this.dock, this.active.item)?.id) ?? dock.groupsOf(this.dock)[0]?.id;
+	}
+
+	/** The layout made to hold exactly the window's tabs: what closed goes, a tab it does not hold yet is placed. */
+	private syncDock(): void {
+		const ids = new Set(this.tabs.map((t) => t.item));
+		for (const item of dock.itemsOf(this.dock)) if (!paneOf(item) && !ids.has(item)) this.dock = dock.remove(this.dock, item);
+		for (const t of this.tabs) this.place(t);
+		if (!this.focus || !dock.findGroup(this.dock, this.focus)) this.focus = (this.active && dock.groupHolding(this.dock, this.active.item)?.id) ?? dock.groupsOf(this.dock)[0]?.id;
+	}
+
+	/**
+	 * A tab the layout does not hold yet goes at the end of the group last clicked into (where that holds tabs), else
+	 * of the group the tab in front is in, else of the first that holds a tab, behind what is in front there. Where
+	 * every group holds only panes, it gets a group of its own at the left.
+	 */
+	private place(tab: Tab): void {
+		if (dock.groupHolding(this.dock, tab.item)) return;
+		const groups = dock.groupsOf(this.dock);
+		const holdsTab = (g: dock.Group) => !g.items.length || g.items.some((i) => !paneOf(i));
+		const ofActive = this.active && this.active !== tab ? dock.groupHolding(this.dock, this.active.item) : undefined;
+		const focused = this.focus ? dock.findGroup(this.dock, this.focus) : undefined;
+		const target = (focused && holdsTab(focused) ? focused : undefined) ?? ofActive ?? groups.find(holdsTab);
+		if (!target) return void (this.dock = dock.splitWindow(this.dock, "left", tab.item, 1 - CODE_SHARE));
+		const front = target.front;
+		this.dock = dock.insert(this.dock, target.id, tab.item);
+		if (front) this.dock = dock.setFront(this.dock, front);
+	}
+
+	/** A group clicked into: new tabs go there, and its tab in front is the one in front of the window. */
+	focusGroup(id: string): void {
+		const g = dock.findGroup(this.dock, id);
+		if (!g) return;
+		const tab = this.tabOf(g.front);
+		if (tab && tab !== this.active) return this.activate(tab);
+		if (this.focus !== id) ((this.focus = id), this.touch());
+	}
+
+	/** A tab or a pane brought to the front of its group, by a click on it. */
+	front(item: string): void {
+		const tab = this.tabOf(item);
+		if (tab) return this.activate(tab);
+		this.dock = dock.setFront(this.dock, item);
+		this.focus = dock.groupHolding(this.dock, item)?.id ?? this.focus;
+		this.saveTabs();
+		this.touch();
+	}
+
+	/** A tab or a pane put into a group, before another of its items (at its end without one), in front there. */
+	putInGroup(item: string, groupId: string, before?: string): void {
+		if (before === item) return;
+		this.dock = dock.insert(this.dock, groupId, item, before);
+		this.front(item);
+	}
+
+	/** A tab or a pane put into a new group at one edge of a group, which gives it half its room. */
+	splitGroup(item: string, groupId: string, edge: dock.Edge): void {
+		this.dock = dock.split(this.dock, groupId, edge, item);
+		this.front(item);
+	}
+
+	/** A tab or a pane put into a new group along a whole edge of the window. */
+	splitWindow(item: string, edge: dock.Edge): void {
+		this.dock = dock.splitWindow(this.dock, edge, item, dock.WINDOW_SHARE);
+		this.front(item);
+	}
+
+	/** The edge between two groups dragged: their shares of the split they are in. */
+	resizeSplit(splitId: string, sizes: number[], done: boolean): void {
+		this.dock = dock.resize(this.dock, splitId, sizes);
+		if (done) this.saveTabs();
+		this.touch();
+	}
+
+	/** Closes what an item is: a tab, or a pane. */
+	closeItem(item: string): void {
+		const pane = paneOf(item);
+		if (pane) return this.close(pane);
+		const tab = this.tabOf(item);
+		if (tab) this.closeTab(tab);
 	}
 
 	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). */
@@ -1655,7 +2171,8 @@ export class Store extends Model {
 			const told = new Set(history.map((t) => t.id));
 			const done = new Set(history.filter((t) => t.status !== "running" && t.status !== "pending").map((t) => t.id));
 			// The owner's message is in the history once it is a task; the rest of a task that is over is too.
-			for (const item of early) if (!("task" in item && item.task !== undefined && (done.has(item.task) || (item.t === "user" && told.has(item.task))))) tab.items.push(item);
+			// A turn's questions are in its record from the moment they were asked.
+			for (const item of early) if (!("task" in item && item.task !== undefined && (done.has(item.task) || ((item.t === "user" || item.t === "questions") && told.has(item.task))))) tab.items.push(item);
 			this.takeStats(tab, history.at(-1)?.meta?.stats);
 			// What is still at work goes on live from here.
 			for (const t of history) {
@@ -1711,11 +2228,15 @@ export class Store extends Model {
 		if (t.meta?.compact) return void tab.note(t.status === "done" ? (t.result ?? "The earlier part of the conversation was summarised.") : `Shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`);
 		if (t.kind === "event" && t.meta?.label) tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt) });
 		else if (isGoalRound(t.kind, t.meta?.label)) tab.note(`↻ ${t.meta.label}`);
-		else tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), from: t.kind === "prompt" ? undefined : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read } });
+		else if (t.kind === "notify") tab.add(pineNote(t.meta?.label, t.meta?.body));
+		else tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), from: t.kind === "prompt" ? undefined : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created } });
 		(t.meta?.images ?? []).forEach((_, i) => tab.add({ t: "media", kind: "image", name: `attached picture ${i + 1}`, url: media.task(t.id, i) }));
 		// It was read by work that was already running; the answer is that work's.
 		if (t.meta?.steered !== undefined) return;
+		if (t.meta?.asked?.length) tab.add({ t: "questions", task: t.id, agent: t.agent, asked: [...t.meta.asked] });
 		if (t.status === "done") {
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
+			if (silent(t.result)) return;
 			if (t.result) tab.lastAnswer = t.result;
 			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false });
 		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
@@ -1752,11 +2273,11 @@ export class Store extends Model {
 		tab.roots.add(id);
 		const who = task.kind === "subagent" ? `sub-agent of ${task.agent}` : task.kind === "delegate" ? `${task.agent}, on a task from ${task.meta.chain?.at(-1) ?? "another agent"}` : task.agent;
 		const live = task.status === "running" || task.status === "pending";
-		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [{ text: "This tab shows the work and takes no messages." }] });
+		tab.note(`${who} · task #${id}${task.parent !== undefined ? ` · started by task #${task.parent}` : ""} · ${task.status}`, "muted", { lines: [{ text: "This tab shows the task's work and is read-only." }] });
 		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
 		else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -1808,7 +2329,7 @@ export class Store extends Model {
 	 */
 	closeTab(tab: Tab): void {
 		if (!this.tabs.includes(tab)) return;
-		if (tab.approvals.size && this.tabs.length === 1) return this.flash(`${tab.kind === "chat" ? tab.agent : "This tab"} waits for your answer here: answer it first, then close the tab.`, "warn", 6000);
+		if (tab.approvals.size && this.tabs.length === 1) return this.flash(`${tab.kind === "chat" ? tab.agent : "This tab"} is waiting for your answer here. Answer first, then close the tab.`, "warn", 6000);
 		this.shut([tab]);
 	}
 
@@ -1818,14 +2339,16 @@ export class Store extends Model {
 	 * stays open, and the owner is told why: what is asked keeps its place.
 	 */
 	closeTabs(which: "others" | "right" | "all", from: Tab | undefined = this.active): void {
-		const at = from ? this.tabs.indexOf(from) : -1;
+		// Of the tab's group, as in VS Code: the other groups keep theirs.
+		const row = this.siblings(from);
+		const at = from ? row.indexOf(from) : -1;
 		if ((which === "others" || which === "right") && at < 0) return;
-		const chosen = this.tabs.filter((t, i) => (which === "others" ? t !== from : which === "right" ? i > at : true));
+		const chosen = row.filter((t, i) => (which === "others" ? t !== from : which === "right" ? i > at : true));
 		const shut = chosen.filter((t) => !t.approvals.size);
 		const kept = chosen.length - shut.length;
 		// The tab the menu was opened on comes to the front when the one in front closes, as in VS Code.
 		this.shut(shut, which === "others" || which === "right" ? from : undefined);
-		if (kept) this.flash(`${plural(kept, "tab")} stayed open: ${kept === 1 ? "it waits" : "they wait"} for your answer.`, "warn", 6000);
+		if (kept) this.flash(`${plural(kept, "tab")} stayed open because ${kept === 1 ? "it is" : "they are"} waiting for your answer.`, "warn", 6000);
 	}
 
 	/** Moves a conversation tab to a new window on the same environment, transferring unsent draft state and any live local terminal. */
@@ -1851,6 +2374,7 @@ export class Store extends Model {
 	 * window can take it or it can be torn off into a window of its own; the drag itself carries nothing of it.
 	 */
 	startTabDrag(tab: Tab): void {
+		this.startDrag(tab.item);
 		if (tab.kind !== "chat" || typeof bridge.tabDrag !== "function") return;
 		const draft = draftOf(tab);
 		void bridge.tabDrag({ tab: { agent: tab.agent, session: tab.session }, ...(draft ? { draft } : {}) }).catch(() => {});
@@ -1861,14 +2385,45 @@ export class Store extends Model {
 	 * outside every window: the tab then lives in a window of its own, and goes from this one. `x` and `y` are where it ended on the screen.
 	 */
 	async endTabDrag(tab: Tab, outside: boolean, x: number, y: number): Promise<void> {
+		// A drop this window took is never one outside it, whatever the drag's end says.
+		if (this.tookDrop) outside = false;
+		this.endDrag();
 		if (typeof bridge.tabDragEnd !== "function") return;
 		const alone = this.tabs.length === 1;
 		const torn = await bridge.tabDragEnd({ outside: outside && tab.kind === "chat", alone, x, y }).catch(() => false);
 		if (torn && this.tabs.includes(tab)) this.shut([tab], undefined, { detach: true });
 	}
 
-	/** A tab of another window was let go on this one's tab row, to stand at `at`: it is asked for, and opened here with its draft. */
-	async dropTab(at: number): Promise<void> {
+	/** A tab or a pane of this window is picked up: the groups show where it can go, and the app's browser page steps aside. */
+	startDrag(item: string): void {
+		this.tookDrop = false;
+		// After the drag has begun: what is drawn over the window for it must not be there while the page starts the drag.
+		window.clearTimeout(this.dragTimer);
+		this.dragTimer = window.setTimeout(() => ((this.dragging = item), this.touch()));
+	}
+
+	endDrag(): void {
+		window.clearTimeout(this.dragTimer);
+		if (this.dragging === undefined) return;
+		this.dragging = undefined;
+		this.touch();
+	}
+
+	private dragTimer?: number;
+	/** The drag under way was let go on this window, which took it (App.tsx, `landed`). */
+	private tookDrop = false;
+
+	/** A tab dragged in this window was let go on it, and it took the drop. */
+	tookTheDrop(): void {
+		this.tookDrop = true;
+		this.endDrag();
+	}
+
+	/**
+	 * A tab of another window was let go on this one: before a tab of a group, at the end of one, or at one of its edges.
+	 * It is asked for, and opened here with its draft.
+	 */
+	async dropTab(to: { group: string; before?: string; edge?: dock.Edge; window?: boolean }): Promise<void> {
 		this.tabDragIn = false;
 		this.touch();
 		if (typeof bridge.tabDrop !== "function") return;
@@ -1888,9 +2443,10 @@ export class Store extends Model {
 			if (!tab) return;
 			void this.fill(tab).then(() => this.refreshConversations(agent));
 		}
-		const from = this.tabs.indexOf(tab);
-		this.moveTab(from, from < at ? at - 1 : at);
-		this.activate(tab);
+		if (!dock.findGroup(this.dock, to.group)) this.activate(tab);
+		else if (to.edge && to.window) this.splitWindow(tab.item, to.edge);
+		else if (to.edge) this.splitGroup(tab.item, to.group, to.edge);
+		else this.putInGroup(tab.item, to.group, to.before);
 		// What it was asked and nobody answered yet is shown here now.
 		const asks = await api.approvals().catch(() => [] as Approval[]);
 		for (const req of asks) if (this.tabFor(req) === tab && this.tabs.includes(tab)) this.takeAsk(tab, req, false);
@@ -1919,7 +2475,9 @@ export class Store extends Model {
 		if (!tabs.length) return;
 		const detach = options?.detach === true;
 		const before = this.tabs;
+		const holder = this.active && tabs.includes(this.active) ? dock.groupHolding(this.dock, this.active.item) : undefined;
 		this.tabs = before.filter((t) => !tabs.includes(t));
+		for (const tab of tabs) this.dock = dock.remove(this.dock, tab.item);
 		for (const tab of tabs) {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
@@ -1937,9 +2495,10 @@ export class Store extends Model {
 		}
 		if (front && this.tabs.includes(front) && this.active !== front) this.activate(front);
 		else if (this.active && tabs.includes(this.active)) {
-			// The nearest tab to the left of the one that was in front, else the first.
-			const was = before.indexOf(this.active);
-			const next = before.slice(0, was).reverse().find((t) => this.tabs.includes(t)) ?? this.tabs[0];
+			// The tab beside it in its group (the one to its left, else to its right), else the tab in front of another group, else any.
+			const same = holder ? dock.findGroup(this.dock, holder.id) : undefined;
+			const fronts = dock.groupsOf(this.dock).map((g) => this.tabOf(g.front)).filter((t): t is Tab => Boolean(t));
+			const next = this.tabOf(same?.front) ?? same?.items.map((i) => this.tabOf(i)).find(Boolean) ?? fronts[0] ?? this.tabs[0];
 			if (next) this.activate(next);
 			else ((this.active = undefined), this.saveTabs(), this.touch(), this.badge());
 		} else {
@@ -1972,25 +2531,18 @@ export class Store extends Model {
 		if (fresh) this.endWork(tab);
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (tab !== this.active) tab.unread = true;
-		if (fresh) this.attention("Pine", req.tool === "question" ? `${tab.agent} has a question for you` : `${tab.agent} needs your approval`, tab);
+		if (fresh) this.attention("Pine", isPick(req) ? `${tab.agent} has a question for you` : `${tab.agent} needs your approval`, tab);
 		tab.touch();
 		this.touch();
 		this.badge();
-		if (fresh ? tab === this.active && !this.asking && !this.picker && !this.publishing : false) this.ask(req.id);
+		if (fresh && !isPick(req) ? tab === this.active && !this.asking && !this.picker && !this.publishing : false) this.ask(req.id);
 		else if (tab === this.active) this.askNext();
 	}
 
-	moveTab(from: number, to: number): void {
-		if (from === to || from < 0 || to < 0 || from >= this.tabs.length || to >= this.tabs.length) return;
-		const [tab] = this.tabs.splice(from, 1);
-		this.tabs.splice(to, 0, tab);
-		this.saveTabs();
-		this.touch();
-	}
-
 	cycle(by: number): void {
-		if (this.tabs.length < 2 || !this.active) return;
-		this.activate(this.tabs[(this.tabs.indexOf(this.active) + by + this.tabs.length) % this.tabs.length]);
+		const row = this.siblings(this.active);
+		if (row.length < 2 || !this.active) return;
+		this.activate(row[(row.indexOf(this.active) + by + row.length) % row.length]);
 	}
 
 	/** The agent something new is meant for when nobody said: the one of the tab in front, if that tab is an agent's. */
@@ -2029,6 +2581,7 @@ export class Store extends Model {
 
 	/** Put a conversation into a group (made if there is none of that name), or with null take it out. */
 	async moveToGroup(agent: string, session: string, group: string | null): Promise<void> {
+		if (session === "main" && group) return this.flash(NO_GROUP_FOR_OWN);
 		const done = await this.attempt(() => api.setGroup(agent, session, group));
 		if (!done) return;
 		if (group) this.placed.set(`${agent}:${session}`, done.group ?? group);
@@ -2038,8 +2591,9 @@ export class Store extends Model {
 
 	/** Where a conversation goes: one of the agent's groups, a new one, or out of the one it is in. */
 	async askMoveToGroup(agent: string, session: string, now?: string): Promise<void> {
+		if (session === "main") return this.flash(NO_GROUP_FOR_OWN);
 		const names = (this.groups.get(agent)?.groups ?? []).map((g) => g.name).filter((n) => n !== now);
-		const items = [...names.map((n) => ({ value: `in:${n}`, label: n })), { value: "new", label: "New group…" }, ...(now ? [{ value: "out", label: `Out of ${now}`, about: `Back under ${agent}` }] : [])];
+		const items = [...names.map((n) => ({ value: `in:${n}`, label: n })), { value: "new", label: "New group…" }, ...(now ? [{ value: "out", label: `Out of ${now}`, about: "Out of any group" }] : [])];
 		const picked = await this.pick({ title: `Move ${this.titleOf(agent, session)} to`, items, placeholder: "A group" });
 		if (!picked) return;
 		if (picked === "out") return this.moveToGroup(agent, session, null);
@@ -2055,7 +2609,7 @@ export class Store extends Model {
 	}
 
 	async renameGroup(agent: string, name: string): Promise<void> {
-		const to = await this.pick({ title: `Another name for the group ${name}`, items: [], free: true, placeholder: "The new name" });
+		const to = await this.pick({ title: `Rename the group ${name}`, items: [], free: true, placeholder: "New name" });
 		if (!to?.trim() || to.trim() === name) return;
 		const done = await this.attempt(() => api.renameGroup(agent, name, to.trim()));
 		if (!done) return;
@@ -2074,8 +2628,8 @@ export class Store extends Model {
 		const inIt = (this.conversations.get(agent) ?? []).filter((c) => c.group === name && !c.session.endsWith("~u"));
 		const goes = inIt.filter((c) => c.session !== "main").map((c) => this.titleOf(agent, c.session));
 		const stays = inIt.some((c) => c.session === "main");
-		const about = goes.length ? `${goes.join(", ")}: what was said in ${goes.length === 1 ? "it" : "them"}, and what was set up for ${goes.length === 1 ? "it" : "them"} alone, is deleted. This cannot be undone.${stays ? ` The main conversation stays, under ${agent}.` : ""}` : stays ? `There is no conversation in it to remove: the main conversation stays, under ${agent}.` : "There is no conversation in it.";
-		const sure = await this.pick({ title: goes.length ? `Remove the group ${name} and the ${plural(goes.length, "conversation")} in it for good?` : `Remove the group ${name}?`, items: [{ value: "yes", label: goes.length ? "Remove them for good" : "Remove the group", about, tone: goes.length ? "bad" : undefined }, { value: "no", label: "Cancel" }] });
+		const about = goes.length ? `${goes.join(", ")}: the messages and anything set up only for ${goes.length === 1 ? "this conversation" : "these conversations"} are deleted. This cannot be undone.${stays ? ` The main conversation stays, under ${agent}.` : ""}` : stays ? `The group has no conversation to remove. The main conversation stays, under ${agent}.` : "The group has no conversations.";
+		const sure = await this.pick({ title: goes.length ? `Remove the group ${name} and the ${plural(goes.length, "conversation")} in it permanently?` : `Remove the group ${name}?`, items: [{ value: "yes", label: goes.length ? "Remove permanently" : "Remove the group", about, tone: goes.length ? "bad" : undefined }, { value: "no", label: "Cancel" }] });
 		if (sure !== "yes") return;
 		const gone = await this.attempt(() => api.removeGroup(agent, name));
 		if (!gone) return;
@@ -2093,7 +2647,7 @@ export class Store extends Model {
 		if (await this.attempt(() => api.sortConversations(agent, order))) await this.refreshConversations(agent);
 	}
 
-	/** Fold or unfold a group in the side bar; kept like a folded agent, in this window's storage. */
+	/** Fold or unfold a group in the side bar; kept in this window's storage. */
 	toggleGroupFold(agent: string, name: string): void {
 		this.toggleFold(`${agent}:group:${name}`);
 	}
@@ -2120,7 +2674,7 @@ export class Store extends Model {
 	/** A new conversation in a worktree: of the folder of the conversation in front, or of one the owner picks. */
 	async newInWorktree(): Promise<void> {
 		const front = this.active?.kind === "chat" ? this.active : undefined;
-		const dir = front?.folder && !front.worktree ? front.folder : await this.chooseFolder("A new conversation in a worktree of which repository?");
+		const dir = front?.folder && !front.worktree ? front.folder : await this.chooseFolder("Choose a repository for a new conversation in a worktree");
 		if (dir) await this.openFolder(dir, front?.folder && !front.worktree ? front.agent : undefined, true);
 	}
 
@@ -2135,7 +2689,7 @@ export class Store extends Model {
 	/** Move a conversation into a worktree of its folder's repository. */
 	async makeWorktree(tab: Tab, name?: string): Promise<void> {
 		if (tab.kind !== "chat") return;
-		if (!tab.folder) return this.flash("This conversation has no folder to make a worktree of. Open one for it first.", "bad");
+		if (!tab.folder) return this.flash("This conversation has no folder to make a worktree from. Open a folder for it first.", "bad");
 		const made = await this.attempt(() => api.makeWorktree(tab.agent, tab.session, name));
 		if (!made) return;
 		await this.followWorktree(tab.agent, tab.session);
@@ -2148,16 +2702,16 @@ export class Store extends Model {
 		const w = (await this.loadPick(`Worktree of ${tab.agent} · ${tab.session}`, () => api.worktree(tab.agent, tab.session)))?.worktree;
 		if (w === undefined) return;
 		if (!w) {
-			const make = await this.pick({ title: "Work in a worktree?", items: [{ value: "make", label: "Make a worktree of this folder", about: "A separate checkout of the repository, on a branch pine/<name>: other conversations' files are not touched, and you merge it back when it is done." }, { value: "no", label: "Cancel" }] });
+			const make = await this.pick({ title: "Work in a worktree?", items: [{ value: "make", label: "Make a worktree of this folder", about: "A separate checkout of the repository on a branch pine/<name>. Files of other conversations are not touched, and you merge it back when the work is done." }, { value: "no", label: "Cancel" }] });
 			return make === "make" ? this.makeWorktree(tab) : undefined;
 		}
 		const stand = `${plural(w.ahead, "commit")} ahead of ${w.base}${w.behind ? `, ${w.behind} behind` : ""}${w.dirty ? `, ${plural(w.dirty, "file")} not committed` : ""}`;
 		const items: Array<{ value: string; label: string; about?: string; tone?: "bad" }> = [];
 		if (w.mergeable && w.ahead) items.push({ value: "merge", label: `Merge into ${w.base}`, about: stand }, { value: "squash", label: `Squash into ${w.base}`, about: "All of it as one commit" });
-		if (w.behind) items.push({ value: "update", label: `Update from ${w.base}`, about: `Bring the ${plural(w.behind, "new commit")} of ${w.base} into the worktree` });
-		if (w.dirty) items.push({ value: "commit", label: "Ask the agent to commit", about: "A merge takes what is committed" });
+		if (w.behind) items.push({ value: "update", label: `Update from ${w.base}`, about: `Bring the ${plural(w.behind, "new commit")} from ${w.base} into the worktree` });
+		if (w.dirty) items.push({ value: "commit", label: "Ask the agent to commit", about: "A merge only includes committed changes" });
 		items.push({ value: "discard", label: "Discard the worktree…", about: w.merged && !w.dirty ? "Everything in it is merged" : "The worktree's changes and branch are deleted", tone: w.merged && !w.dirty ? undefined : "bad" });
-		items.push({ value: "keep", label: "Discard, keep the branch", about: `The folder goes, ${w.branch} stays for git` });
+		items.push({ value: "keep", label: "Discard, keep the branch", about: `Deletes the folder but keeps ${w.branch} in git` });
 		const chosen = await this.pick({ title: `${w.branch} · ${stand}`, items });
 		if (!chosen) return;
 		if (chosen === "merge" || chosen === "squash") {
@@ -2165,16 +2719,16 @@ export class Store extends Model {
 			if (r) this.flash(`${plural(r.commits, "commit")} of ${w.branch} ${r.how === "squash" ? "squashed into" : "merged into"} ${w.base}${r.how === "ff" ? " (a fast-forward)" : ""}.`, "good");
 		} else if (chosen === "update") {
 			const r = await this.attempt(() => api.updateWorktree(tab.agent, tab.session));
-			if (r) this.flash("conflicts" in r ? `${w.base} and the worktree both changed ${r.conflicts.join(", ")}; nothing was changed. Ask the agent to merge ${w.base} and settle it.` : `The worktree has the ${plural(r.merged, "new commit")} of ${w.base} now.`, "conflicts" in r ? "bad" : "good");
+			if (r) this.flash("conflicts" in r ? `${w.base} and the worktree both changed ${r.conflicts.join(", ")}, so nothing was merged. Ask the agent to merge ${w.base} and resolve the conflicts.` : `The worktree now has the ${plural(r.merged, "new commit")} from ${w.base}.`, "conflicts" in r ? "bad" : "good");
 		} else if (chosen === "commit") {
 			await this.submit(tab, "Commit what you changed in this worktree that is meant to stay, with a message that says what it does.", "queue");
 		} else {
 			if (chosen === "discard" && !(w.merged && !w.dirty)) {
-				const sure = await this.pick({ title: `Delete ${w.branch} and what is in it?`, items: [{ value: "yes", label: "Delete it", about: `${plural(w.ahead, "commit")} not merged${w.dirty ? `, ${plural(w.dirty, "changed file")}` : ""}. This cannot be undone.`, tone: "bad" }, { value: "no", label: "Cancel" }] });
+				const sure = await this.pick({ title: `Delete ${w.branch} and everything in it?`, items: [{ value: "yes", label: "Delete it", about: `${plural(w.ahead, "commit")} not merged${w.dirty ? `, ${plural(w.dirty, "changed file")}` : ""}. This cannot be undone.`, tone: "bad" }, { value: "no", label: "Cancel" }] });
 				if (sure !== "yes") return;
 			}
 			const r = await this.attempt(() => api.discardWorktree(tab.agent, tab.session, chosen === "keep"));
-			if (r) tab.note(`The worktree is gone${chosen === "keep" ? `; the branch ${w.branch} stays` : ""}. This conversation works in ${r.folder ? tilde(r.folder) : "the agent's workspace"} again.`);
+			if (r) tab.note(`The worktree is removed${chosen === "keep" ? `, but the branch ${w.branch} is kept` : ""}. This conversation works in ${r.folder ? tilde(r.folder) : "the agent's workspace"} again.`);
 		}
 		await this.followWorktree(tab.agent, tab.session);
 	}
@@ -2228,7 +2782,7 @@ export class Store extends Model {
 			for (const t of this.tabs) {
 				if (t.kind !== "chat" || t.pauseNoted || !this.bypassPaused(t)) continue;
 				t.pauseNoted = true;
-				t.note(`Bypass is paused in this conversation: it has read outside content (${this.taints.get(`${t.agent}:${t.session}`)}).`, "warn", { lines: [{ text: "The agent asks again before a critical action and before it sends something out. Choosing bypass again offers a clean conversation or bypass here anyway; a reset starts over." }] });
+				t.note(`Bypass is paused in this conversation because it has read outside content (${this.taints.get(`${t.agent}:${t.session}`)}).`, "warn", { lines: [{ text: "The agent asks again before critical actions and before sending anything out. Choose bypass again to move to a clean conversation or to bypass here anyway. A reset also starts over." }] });
 				t.touch();
 			}
 			this.touch();
@@ -2263,38 +2817,50 @@ export class Store extends Model {
 
 	// ---- what the owner does in a conversation -----------------------------------------------------
 
-	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer"): Promise<void> {
+	/**
+	 * Send a message of the owner's. `alone`: these words and nothing of the composer's (its draft, its
+	 * files, its quotes stay where they are), as the questions' card sends its answers.
+	 */
+	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		const typed = raw.trim();
-		if ((!typed && !tab.quotes.length) || tab.kind !== "chat") return;
+		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length))) || tab.kind !== "chat") return;
 		if (typed) tab.inputs.push(typed);
-		const quotes = tab.quotes.splice(0);
-		tab.replying = undefined;
+		const quotes = alone ? [] : tab.quotes.splice(0);
+		if (!alone) tab.replying = undefined;
 		const sent = quotes.length ? quotes.map((q): SentQuote => ({ text: q.text, source: q.source, ...(q.reply?.trim() ? { reply: q.reply.trim() } : {}) })) : undefined;
 		const text = withQuotes(sent ?? [], typed);
-		const files = tab.attachments.splice(0);
-		tab.draft = "";
-		const mine = tab.add({ t: "user", text: typed, files: files.map((f) => f.name), quotes: sent });
+		const files = alone ? [] : tab.attachments.splice(0);
+		if (!alone) tab.draft = "";
+		const mine = tab.add({ t: "user", text: typed, files: files.map((f) => f.name), quotes: sent, at: Date.now() });
 		for (const f of files) if (f.preview) tab.add({ t: "media", kind: "image", name: f.name, url: f.preview });
 		tab.awaiting.push(text);
 		tab.touch();
+		// What it answered is no longer open: the tab's mark and the app's icon say so at once.
+		this.touch();
+		this.badge();
 		try {
 			const busy = tab.busy;
 			const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => tab.files.has(m.split("#")[0]));
 			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote);
 			tab.roots.add(task);
+			// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
+			// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
+			const aside = this.openChoice(tab) ? undefined : this.hiddenChoice(tab);
+			if (aside) void this.decide(aside.req.id, false, false, undefined, true);
 			if (steered === undefined) (mine.task = task), mine.v++;
 			if (steered !== undefined) {
-				mine.steer ??= { task, into: steered };
+				// When it came, until the daemon's event says it on its own clock.
+				mine.steer ??= { task, into: steered, at: Date.now() };
 				mine.v++;
 				tab.awaiting = tab.awaiting.filter((p) => p !== text);
-				this.flash(`Given to the agent while it works. ${shortcut("⌥↩")} makes a message wait until the agent is done instead.`, "muted", 3000);
-			} else if (busy) this.flash("Queued: it is answered when the agent is done with the current work.", "muted", 3000);
+				this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
+			} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
 		} catch (e) {
 			tab.awaiting = tab.awaiting.filter((p) => p !== text);
 			tab.attachments.unshift(...files);
 			tab.quotes.unshift(...quotes);
 			tab.remove(mine);
-			tab.draft = typed;
+			if (!alone) tab.draft = typed;
 			tab.note(`Not sent: ${errText(e)}`, "bad");
 			tab.touch();
 		}
@@ -2310,7 +2876,7 @@ export class Store extends Model {
 		if (!tab.busy) return;
 		const recent = tab.stopped && Date.now() - tab.stopped.at < STOP_GRACE ? tab.stopped : undefined;
 		const ids = [...tab.running].filter((id) => !recent?.spared.has(id));
-		if (!ids.length) return this.flash("Stopped. This is your next message being answered; stop again in a moment to stop it too.");
+		if (!ids.length) return this.flash("Stopped. The agent is now answering your next message. Stop again in a moment to stop that too.");
 		tab.stopped = { at: Date.now(), waiting: tab.awaiting.length, spared: recent?.spared ?? new Set() };
 		for (const id of ids) await api.cancel(id).catch(() => {});
 	}
@@ -2318,23 +2884,33 @@ export class Store extends Model {
 	/** A message steered into work that has not read it yet: that work stops the step it is on and reads it now. */
 	async sendNow(tab: Tab, steer: Steer): Promise<void> {
 		const r = await this.attempt(() => api.sendNow(steer.task));
-		if (r && !r.sent) this.flash("The agent has read it already.", "muted", 3000);
+		if (r && !r.sent) this.flash("The agent has already read it.", "muted", 3000);
 		tab.touch();
 	}
 
-	async undo(tab: Tab, redo: boolean): Promise<void> {
+	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it. */
+	async undo(tab: Tab, redo: boolean, to?: number): Promise<void> {
 		if (tab.kind !== "chat") return;
-		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session)));
+		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session, to)));
 		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => t.depth === 0).reverse();
 		for (const t of history) (this.past(tab, t), tab.roots.add(t.id));
 		const said = undoLines(r, redo);
-		tab.note(`${redo ? "↷" : "↶"} ${said.head}`, "accent", { lines: said.lines });
+		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
+		// (a warning). An undo says that it went back, with the way forward again beside it.
+		if (redo) for (const l of said.lines) tab.note(l.text, l.tone ?? "warn");
+		else tab.note(said.head, "muted", { lines: said.lines, more: said.more, kind: "undo", action: r.redo ? { label: "Redo", aria: `Redo ${said.what}`, run: () => void this.undo(tab, true) } : undefined });
 		if (!redo) {
 			tab.draft = r.quotes?.length ? (r.body ?? "") : r.prompt;
 			tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 			tab.replying = undefined;
+			// The text is back to be edited: the input takes the focus, as it does after a click on a message.
+			this.ask_("focus-input");
+		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
+			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
+			tab.draft = "";
+			tab.quotes = [];
 		}
 		tab.codeTick++;
 		tab.touch();
@@ -2347,14 +2923,14 @@ export class Store extends Model {
 		if (!r) return;
 		await this.openTab(agent, r.session);
 		if (r.worktree && this.active?.kind === "chat") this.active.note(worktreeNote(r.worktree));
-		this.flash(`A branch of ${this.titleOf(agent, session)}${at !== undefined ? " from that message" : ""}: what you say here stays here.${r.outside ? " It holds outside content, as that conversation did." : ""}`, "muted", 5000);
+		this.flash(`This is a branch of ${this.titleOf(agent, session)}${at !== undefined ? " from that message" : ""}. What you say here stays here.${r.outside ? " It contains outside content, like the original conversation." : ""}`, "muted", 5000);
 		void this.refreshConversations(agent);
 		void this.refreshTaints();
 	}
 
 	async reset(tab: Tab): Promise<void> {
 		if (tab.kind !== "chat") return;
-		const ok = await this.pick({ title: `Start the conversation ${tab.session} of ${tab.agent} over?`, items: [{ value: "yes", label: "Forget it and start fresh", about: "The messages are deleted, along with what the agent may do without asking here, the goal and what only this conversation listens to.", tone: "bad" }, { value: "no", label: "Cancel" }] });
+		const ok = await this.pick({ title: `Start the conversation ${tab.session} with ${tab.agent} over?`, items: [{ value: "yes", label: "Forget it and start fresh", about: "This deletes the messages, the permissions you gave the agent here, the goal and the conversation's own subscriptions.", tone: "bad" }, { value: "no", label: "Cancel" }] });
 		if (ok !== "yes") return;
 		if (!(await this.attempt(() => api.reset(tab.agent, tab.session)))) return;
 		this.freshen(tab);
@@ -2375,7 +2951,7 @@ export class Store extends Model {
 		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
 		if (!r) return;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) ((t.folder = r.folder), t.codeTick++);
-		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}: ${tab.agent}'s tools start there and may read and change what is in it, from your next message on.` : `This conversation works in ${tab.agent}'s own workspace again; the folder is closed to it from your next message on.`);
+		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
 		tab.touch();
 		this.touch();
 	}
@@ -2385,7 +2961,7 @@ export class Store extends Model {
 		const used = await api.folders(tab.agent).catch(() => [] as Array<{ session: string; folder: string }>);
 		const items = [{ value: "none", label: "No folder", about: `${tab.agent}'s own workspace` }, ...(tab.folder ? [{ value: tab.folder, label: tilde(tab.folder), about: "this conversation's folder" }] : [])];
 		for (const u of used) if (!items.some((i) => i.value === u.folder) && items.length < 9) items.push({ value: u.folder, label: tilde(u.folder), about: `also open in ${u.session}` });
-		items.push({ value: "pick", label: "Choose a folder…", about: this.remote ? `any folder on ${this.remote}` : "any folder of yours" });
+		items.push({ value: "pick", label: "Choose a folder…", about: this.remote ? `any folder on ${this.remote}` : "any of your folders" });
 		const chosen = await this.pick({ title: `Folder for ${tab.agent} · ${tab.session}`, items, current: tab.folder ?? "none" });
 		if (!chosen || chosen === (tab.folder ?? "none")) return;
 		if (chosen !== "pick") return this.setFolder(tab, chosen === "none" ? null : chosen);
@@ -2398,12 +2974,12 @@ export class Store extends Model {
 		if (!info) return;
 		const models = await this.loadPick(`Model for ${tab.agent}`, () => api.models());
 		if (!models) return;
-		if (!models.length) return this.connectModel();
+		if (!models.length) return void (await this.connectModel());
 		const model = await this.pick({ title: `Model for ${tab.agent}`, items: models.map((m) => ({ value: m, label: m })), current: info.model, placeholder: "Search models" });
 		if (!model || model === info.model) return;
 		if (!(await this.attempt(() => api.setModel(tab.agent, model)))) return;
 		info.model = model;
-		tab.note(`${tab.agent} now uses ${model}. It is saved, and holds after a restart too.`);
+		tab.note(`${tab.agent} now uses ${model}. The choice is saved and survives a restart.`);
 		tab.touch();
 		this.touch();
 	}
@@ -2420,7 +2996,7 @@ export class Store extends Model {
 		if (!info || level === info.thinking) return;
 		if (!(await this.attempt(() => api.setThinking(tab.agent, level)))) return;
 		info.thinking = level;
-		tab.note(`${tab.agent} now reasons at "${level}". A model that cannot reason ignores it.`);
+		tab.note(`${tab.agent} now reasons at "${level}". A model that cannot reason ignores this setting.`);
 		tab.touch();
 		this.touch();
 	}
@@ -2441,7 +3017,7 @@ export class Store extends Model {
 				title: "This conversation has read outside content",
 				items: [
 					{ value: "new", label: "Bypass in a new, clean conversation", about: "recommended" },
-					{ value: "anyway", label: "Bypass here anyway", about: "what it read could steer an agent with your whole account", tone: "bad" },
+					{ value: "anyway", label: "Bypass here anyway", about: "what it read could steer an agent that has access to your whole account", tone: "bad" },
 					{ value: "cancel", label: "Cancel" },
 				],
 			});
@@ -2451,7 +3027,7 @@ export class Store extends Model {
 				if (!(await this.attempt(() => api.setMode(t.agent, mode)))) return;
 				info.mode = "bypass";
 				await this.openTab(t.agent, sessionName());
-				this.active?.note(`${t.agent} is in bypass mode in this new conversation. Nothing waits for approval, and the agent's shell and file tools reach your whole account and the network.`, "warn");
+				this.active?.note(`${t.agent} is in bypass mode in this new conversation. The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.`, "warn");
 				return void this.active?.touch();
 			}
 		}
@@ -2459,13 +3035,13 @@ export class Store extends Model {
 		info.mode = mode as AgentInfo["mode"];
 		t.pauseNoted = false;
 		const more: Record<string, string> = {
-			bypass: "Nothing waits for approval now, and the agent's shell and file tools reach your whole account and the network.",
-			plan: "It looks, reads and asks, and changes nothing: ask for what you want, read the plan, then switch the mode back to have it carried out.",
-			auto: "The agent's shell and file tools work without a sandbox: your whole account and the network. What is critical is still asked about.",
-			safe: "The agent's shell and file tools work inside a sandbox: the agent's own folders, and what you allow.",
+			bypass: "The agent no longer asks for approval, and the shell and file tools can reach your whole account and the network.",
+			plan: "The agent looks, reads and asks, but changes nothing. Ask for what you want, read the plan, then switch the mode back to have the agent carry it out.",
+			auto: "The agent's shell and file tools work without a sandbox and can reach your whole account and the network. The agent still asks before critical actions.",
+			safe: "The agent's shell and file tools work inside a sandbox, limited to the agent's own folders and anything you allow.",
 			manual: "Each command, edit and message waits for your go-ahead.",
 		};
-		t.note(`${t.agent} is now in ${mode} mode${mode === "bypass" || mode === "plan" ? " (until pine restarts)" : "; it is saved, and holds after a restart too"}.`, mode === "bypass" ? "warn" : "muted", { lines: [{ text: more[mode] ?? "" }] });
+		t.note(`${t.agent} is now in ${mode} mode${mode === "bypass" || mode === "plan" ? " (until pine restarts)" : ", saved across restarts"}.`, mode === "bypass" ? "warn" : "muted", { lines: [{ text: more[mode] ?? "" }] });
 		t.touch();
 		await this.refreshTaints();
 	}
@@ -2476,7 +3052,7 @@ export class Store extends Model {
 		if (!arg.trim()) {
 			tab.goal = (await api.goal(tab.agent, tab.session).catch(() => undefined))?.goal;
 			if (tab.goal) tab.add({ t: "goal", goal: tab.goal, full: true });
-			else tab.note("This conversation has no goal. Set one, and the agent works until it is met.");
+			else tab.note("This conversation has no goal. Set one, and the agent keeps working until the goal is met.");
 			return tab.touch();
 		}
 		if (word === "pause" || word === "resume" || word === "clear") {
@@ -2506,7 +3082,7 @@ export class Store extends Model {
 		if (!arg.trim()) {
 			tab.swarm = (await api.swarm(tab.agent, tab.session).catch(() => undefined))?.swarm;
 			if (tab.swarm) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
-			else tab.note("This conversation has no swarm. Type /swarm and what is to be done: the agent hands the job out to sub-agents on the board, and the result is checked before it tells you it is done.");
+			else tab.note("This conversation has no swarm. Type /swarm followed by the job. The agent splits the job among sub-agents on the board, and the result is checked before the agent reports that it is done.");
 			return tab.touch();
 		}
 		if (word === "pause" || word === "resume" || word === "clear") {
@@ -2530,14 +3106,14 @@ export class Store extends Model {
 
 	async askGoal(tab: Tab): Promise<void> {
 		const g = tab.goal;
-		const items = g ? [...(g.status === "active" ? [{ value: "pause", label: "Pause", about: "no further rounds until you resume" }] : g.status !== "met" ? [{ value: "resume", label: "Resume", about: "go on with the goal" }] : [{ value: "resume", label: "Resume", about: "it was called met too early" }]), { value: "clear", label: "Clear", about: "take the goal off this conversation" }] : [];
-		const answer = await this.pick({ title: g ? `Goal: ${short(oneLine(g.objective), 70)}` : "A goal for this conversation", items, free: true, placeholder: g ? "Or type a new objective and press ↩" : "What should be reached? The agent works until a judge says it is met" });
+		const items = g ? [...(g.status === "active" ? [{ value: "pause", label: "Pause", about: "no further rounds until you resume" }] : g.status !== "met" ? [{ value: "resume", label: "Resume", about: "continue working on the goal" }] : [{ value: "resume", label: "Resume", about: "the goal was marked as met too early" }]), { value: "clear", label: "Clear", about: "remove the goal from this conversation" }] : [];
+		const answer = await this.pick({ title: g ? `Goal: ${short(oneLine(g.objective), 70)}` : "Set a goal for this conversation", items, free: true, placeholder: g ? "Or type a new objective and press ↩" : "What should the agent achieve? It works until a judge says the goal is met" });
 		if (answer) await this.setGoal(tab, answer);
 	}
 
 	/** Pins or unpins a conversation, from its tab or its row in the side bar: a star on both, and first in its list. */
 	async pin(tab: Tab | { agent: string; session: string }, pinned: boolean): Promise<void> {
-		if (tab.session === "main") return this.flash("An agent's main conversation always stays.");
+		if (tab.session === "main") return this.flash("An agent's main conversation is always kept.");
 		if (!(await this.attempt(() => api.pinSession(tab.agent, tab.session, pinned)))) return;
 		const key = `${tab.agent}:${tab.session}`;
 		if (pinned) this.pins.add(key);
@@ -2558,7 +3134,7 @@ export class Store extends Model {
 	async askRename(tab: Tab): Promise<void> {
 		if (tab.kind !== "chat") return;
 		if (tab.session === "main") return this.flash("An agent's main conversation cannot be renamed.");
-		const to = await this.pick({ title: `Another name for ${this.titleOf(tab.agent, tab.session)}`, items: [], free: true, placeholder: "The new name" });
+		const to = await this.pick({ title: `Rename ${this.titleOf(tab.agent, tab.session)}`, items: [], free: true, placeholder: "New name" });
 		if (to?.trim()) await this.rename(tab.agent, tab.session, to.trim());
 	}
 
@@ -2567,12 +3143,13 @@ export class Store extends Model {
 		if (!gone) return;
 		this.dropTabs(agent, session);
 		const with_ = [...(gone.sources.length ? [`${plural(gone.sources.length, "event source")} ${gone.sources.join(", ")}`] : gone.unsubscribed.length ? [`${plural(gone.unsubscribed.length, "subscription")} to ${gone.unsubscribed.join(", ")}`] : []), ...(gone.servers.length ? [`${plural(gone.servers.length, "MCP server")} ${gone.servers.join(", ")}`] : [])];
-		this.flash(`Removed the conversation ${this.titleOf(agent, session)} of ${agent}${with_.length ? `, with ${with_.join(" and ")}` : ""}.`, "muted", with_.length ? 7000 : 4000);
+		this.flash(`Removed ${agent}'s conversation ${this.titleOf(agent, session)}${with_.length ? `, with ${with_.join(" and ")}` : ""}.`, "muted", with_.length ? 7000 : 4000);
 		void this.refreshConversations(agent);
 	}
 
 	/** A conversation is gone: a tab that showed it has nothing left to show. */
 	private dropTabs(agent: string, session: string): void {
+		this.ended.delete(`${agent}:${session}`);
 		const showing = this.tabs.filter((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 		if (!showing.length) return;
 		this.tabs = this.tabs.filter((t) => !showing.includes(t));
@@ -2588,7 +3165,7 @@ export class Store extends Model {
 	async copyAnswer(tab: Tab): Promise<void> {
 		if (!tab.lastAnswer) return this.flash("There is no answer to copy yet.");
 		await navigator.clipboard.writeText(tab.lastAnswer);
-		this.flash("Copied the last answer, as the agent wrote it.");
+		this.flash("Copied the last answer as Markdown.");
 	}
 
 	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
@@ -2624,12 +3201,176 @@ export class Store extends Model {
 
 	// ---- approvals and questions -------------------------------------------------------------------
 
-	async decide(id: string, allow: boolean, always = false, values?: Record<string, string>): Promise<void> {
+	/** True when the daemon took the decision; `quiet` says nothing when it did not (the caller does). */
+	async decide(id: string, allow: boolean, always = false, values?: Record<string, string>, quiet = false): Promise<boolean> {
 		const r = await this.attempt(() => api.decide(id, allow, always, values));
-		if (r && !r.decided) this.flash("That request was already answered.");
+		if (r && !r.decided && !quiet) this.flash("That request was already answered.");
+		return Boolean(r?.decided);
+	}
+
+	/**
+	 * Whether a question or an approval is this tab's own: asked in its conversation. A tab may hold one
+	 * of another conversation of the agent's, or of another agent's, when that has no tab (`holderFor`):
+	 * it is said in the line under the conversation then, never answered from this one.
+	 */
+	ownAsk(tab: Tab, req: Approval): boolean {
+		return tab.kind === "chat" && req.agent === tab.agent && (req.root === undefined || tab.roots.has(req.root));
+	}
+
+	/**
+	 * The questions of a conversation that are open, by the one rule the daemon goes by too
+	 * (`openQuestions` in src/agents.ts): those its latest turn asked after the last message of the
+	 * owner's that was steered into it, while no other message of the owner's has come after them (a
+	 * turn of its own, or one on its way), and the agent's next turn has not begun. What comes back is
+	 * the turn's questions with only the open ones in `asked`. The card, the line that brings a folded
+	 * card back, the thread, the tab's mark and the app's icon all ask this, so that they always agree.
+	 */
+	openQuestions(tab: Tab): Of<"questions"> | undefined {
+		if (tab.kind !== "chat" || !tab.roots.size) return undefined;
+		const at = tab.items.findLastIndex((it) => it.t === "questions");
+		const item = tab.items[at];
+		if (item?.t !== "questions") return undefined;
+		// The latest turn: a message steered into running work is no turn of its own.
+		const steered = new Set(tab.items.flatMap((it) => (it.t === "user" && it.steer ? [it.steer.task] : [])));
+		if (item.task !== Math.max(...[...tab.roots].filter((id) => !steered.has(id)))) return undefined;
+		// A message after them that is not steered into the turn answers them all: one on its way too (not a task yet).
+		const into = (it: Item): it is Of<"user"> & { steer: Steer } => it.t === "user" && it.steer?.into === item.task;
+		if (tab.items.slice(at + 1).some((it) => it.t === "user" && !into(it))) return undefined;
+		// One steered into the turn answers what the turn asked before it came, not what it asks after (both clocks the
+		// daemon's). Where its time is not known, one placed after the questions answers them all.
+		const told = Math.max(-Infinity, ...tab.items.map((it, i) => (into(it) ? (it.steer.at ?? (i > at ? Infinity : -Infinity)) : -Infinity)));
+		const open = item.asked.filter((q) => q && (q.when ?? 0) > told);
+		if (!open.length) return undefined;
+		return open.length === item.asked.filter(Boolean).length ? item : { ...item, asked: open };
+	}
+
+	/** Whether an agent's open questions get their card above the composer (Settings > General); off, the thread shows them in full. */
+	get questionCards(): boolean {
+		return this.prefs.questionCards !== false;
+	}
+
+	/** The open questions whose card stands above the composer: those the owner did not fold away, while the card is on at all. */
+	shownQuestions(tab: Tab): Of<"questions"> | undefined {
+		if (!this.questionCards) return undefined;
+		const open = this.openQuestions(tab);
+		return open && tab.folded !== open.task ? open : undefined;
+	}
+
+	/** Fold the open questions' card away, or bring it back (`FoldButton` in the card's corner, `FoldedCard` in its place). */
+	foldQuestions(tab: Tab, fold: boolean): void {
+		const open = this.openQuestions(tab);
+		if (!open) return;
+		tab.folded = fold ? open.task : undefined;
+		tab.touch();
+		this.touch();
+	}
+
+	/** Whether a tab waits for the owner: an approval, or questions that are open (its "!", the app's icon). */
+	waits(tab: Tab): boolean {
+		return tab.approvals.size > 0 || Boolean(this.openQuestions(tab));
+	}
+
+	/** Answer the open questions from their card: an ordinary message of the owner's, which starts the agent's next turn. */
+	async answerQuestions(tab: Tab, text: string): Promise<void> {
+		await this.submit(tab, text, "steer", true);
+	}
+
+	/** A question a turn asked, live: it joins the turn's questions, at its place, after the work before it. */
+	private noteAsked(tab: Tab, task: number, asked: AskedQuestion & { at: number }): void {
+		const { at, ...question } = asked;
+		let item = tab.items.findLast((it): it is Of<"questions"> => it.t === "questions" && it.task === task);
+		if (!item) {
+			this.endWork(tab);
+			item = tab.add({ t: "questions", task, agent: tab.agent, asked: [] });
+		}
+		item.asked[at] = question;
+		item.v++;
+		// The tab's mark and the side bar's say that it waits for the owner.
+		this.dirty.add(tab).add(this);
+	}
+
+	/** The sign-in choice of a conversation whose card is shown above its composer: the first of its own that is open and not folded. */
+	openChoice(tab: Tab): Of<"approval"> | undefined {
+		return [...tab.approvals.values()].find((a) => isPick(a.req) && !this.later.has(a.req.id) && this.ownAsk(tab, a.req));
+	}
+
+	/** A sign-in choice of this conversation's own that the owner folded: its card comes back by the line in its place (`FoldedCard`). */
+	hiddenChoice(tab: Tab): Of<"approval"> | undefined {
+		return [...tab.approvals.values()].find((a) => isPick(a.req) && this.later.has(a.req.id) && this.ownAsk(tab, a.req));
+	}
+
+	/** "Onboarding": the main agent's conversation `setup`. */
+	isSetup(tab: Tab): boolean {
+		return tab.kind === "chat" && tab.session === SETUP && Boolean(this.agent(tab.agent)?.main);
+	}
+
+	/**
+	 * Which card stands above a conversation's composer: a sign-in's choice first (its flow waits for
+	 * it), else the agent's open questions, else pine's own step in "Onboarding". The one place that
+	 * decides it.
+	 */
+	cardAbove(tab: Tab): "choice" | "questions" | "setup" | undefined {
+		if (tab.kind !== "chat") return undefined;
+		if (this.openChoice(tab)) return "choice";
+		if (this.shownQuestions(tab)) return "questions";
+		return this.isSetup(tab) ? "setup" : undefined;
+	}
+
+	/** Go to the conversation a question was asked in: its tab, or the conversation opened, which takes the question over (`rehome`). */
+	async goToAsk(req: Approval): Promise<void> {
+		const own = this.tabs.find((t) => this.ownAsk(t, req) && t.approvals.has(req.id)) ?? this.tabs.find((t) => this.ownAsk(t, req) && req.root !== undefined);
+		if (own) return this.activate(own);
+		const task = req.root !== undefined ? await this.attempt(() => api.taskRecord(req.root!)) : undefined;
+		if (task?.session) await this.openTab(req.agent, task.session);
+	}
+
+	/** Fold a sign-in's choice away: its card goes, and the line in its place (`FoldedCard`) brings it back. */
+	putOff(id: string): void {
+		this.later.add(id);
+		this.tabs.find((t) => t.approvals.has(id))?.touch();
+		this.touch();
+	}
+
+	/**
+	 * Answer a sign-in's choice with the choices picked (counted from 1): their labels, joined by ", "
+	 * for several. The line the card folds into says them.
+	 */
+	async answer(req: Approval, picked: number[]): Promise<void> {
+		const labels = picked.map((n) => req.choices?.[n - 1]).filter((l): l is string => Boolean(l));
+		if (!labels.length) return;
+		const text = labels.join(", ");
+		const item = this.tabs.map((t) => t.approvals.get(req.id)).find(Boolean);
+		if (item) item.answer = text;
+		await this.decide(req.id, true, false, { answer: text });
+	}
+
+	/** What the open dialog asks about: the request it is for and, where that one is plain, every plain one its tab holds. */
+	together(): Approval[] {
+		const id = this.asking;
+		const tab = id ? this.tabs.find((t) => t.approvals.has(id)) : undefined;
+		const req = id ? tab?.approvals.get(id)?.req : undefined;
+		if (!tab || !req || isPick(req)) return [];
+		return isPlain(req) ? [...tab.approvals.values()].map((a) => a.req).filter(isPlain) : [req];
+	}
+
+	/** Answer every request of a list the same way. Only those given: one that came while this was on its way is not among them. */
+	async decideAll(reqs: Approval[], allow: boolean): Promise<void> {
+		await Promise.all(reqs.map((r) => this.decide(r.id, allow, false, undefined, true)));
+	}
+
+	/** The request the dialog is for is gone: the dialog goes on with the others it listed (`listed`, from before), or closes. */
+	private askingGone(id: string, listed: Approval[]): void {
+		if (this.asking !== id) return;
+		const left = listed.find((r) => r.id !== id && this.tabs.some((t) => t.approvals.has(r.id)));
+		if (!left) return this.closeAsking();
+		this.asking = left.id;
+		this.asked.add(left.id);
+		this.touch();
 	}
 
 	closeAsking(): void {
+		// Everything the dialog listed was put to the owner: none of it opens a dialog again by itself.
+		for (const req of this.together()) this.asked.add(req.id);
 		this.asking = undefined;
 		this.touch();
 		// After what closed this one has run to its end.
@@ -2642,14 +3383,23 @@ export class Store extends Model {
 	 */
 	askNext(): void {
 		if (this.asking || this.picker || this.publishing || !this.active) return;
-		const next = [...this.active.approvals.values()].find((a) => !this.asked.has(a.req.id));
+		// A question is answered from its card above the composer: it opens no dialog.
+		const next = [...this.active.approvals.values()].find((a) => !isPick(a.req) && !this.asked.has(a.req.id));
 		if (!next) return;
 		this.asking = next.req.id;
 		this.asked.add(next.req.id);
 		this.touch();
 	}
 
+	/** Bring what is asked to the owner: an approval's dialog, or a question's card above the composer. */
 	ask(id: string): void {
+		const tab = this.tabs.find((t) => t.approvals.has(id));
+		const item = tab?.approvals.get(id);
+		if (tab && item && isPick(item.req)) {
+			this.later.delete(id);
+			tab.touch();
+			return this.touch();
+		}
 		this.asking = id;
 		this.asked.add(id);
 		this.touch();
@@ -2660,6 +3410,8 @@ export class Store extends Model {
 		const pending = await api.approvals().catch(() => undefined);
 		if (!pending) return;
 		const open = new Set(pending.map((p) => p.id));
+		const listed = this.together();
+		const was = this.asking;
 		for (const tab of this.tabs) {
 			for (const [id, item] of tab.approvals) {
 				if (open.has(id)) continue;
@@ -2667,10 +3419,10 @@ export class Store extends Model {
 				item.v++;
 				tab.approvals.delete(id);
 				this.asked.delete(id);
-				if (this.asking === id) this.asking = undefined;
 				tab.touch();
 			}
 		}
+		if (was && !open.has(was)) this.askingGone(was, listed);
 		this.touch();
 		this.badge();
 	}
@@ -2686,55 +3438,48 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Whether the side panel, the aside or the view is open. */
+	/** Whether a pane can be drawn at all: the side panel needs a conversation, the view a view. */
+	private available(which: Beside): boolean {
+		return which === "code" ? Boolean(this.codeTab) : this.hasView;
+	}
+
+	/** Whether a pane is open: in the layout of a wide window, or as the sheet of a narrow one. */
 	isOpen(which: Beside): boolean {
-		return which === "code" ? this.code : which === "aside" ? this.aside : this.view_ && this.hasView;
+		if (!this.available(which)) return false;
+		return this.sheets ? this.sheet === which : this.hasPane(which);
 	}
 
-	/** The side panel and the browser belong to a conversation; the view is drawn beside any tab. */
-	private drawable(which: Beside): boolean {
-		return which === "view" || this.active?.kind === "chat";
-	}
-
-	/** Whether a panel is open, and drawn: where there is room for fewer than are open (`fits`), the ones opened last are. */
+	/** Whether a pane is open and drawn: in front of its group (the sheet in a narrow window). */
 	shown(which: Beside): boolean {
-		if (!this.isOpen(which) || !this.drawable(which) || (this.sheets && this.tucked)) return false;
-		const open = this.order.filter((w) => this.isOpen(w) && this.drawable(w));
-		return open.slice(-this.fits).includes(which);
+		if (!this.isOpen(which)) return false;
+		return this.sheets || dock.groupHolding(this.dock, PANE[which])?.front === PANE[which];
 	}
 
-	/** Open but not drawn: there is no room for it, and others were opened after it. */
+	/** Open but not drawn: another tab of its group is in front of it. */
 	behind(which: Beside): boolean {
-		return this.isOpen(which) && this.drawable(which) && !this.shown(which);
+		return this.isOpen(which) && !this.shown(which);
 	}
 
-	/** Opens a panel, in front of the others. */
+	/** Opens a pane, in front of its group; one that was not open gets a group of its own at the right of the window. */
 	open(which: Beside): void {
-		this.order = [...this.order.filter((w) => w !== which), which];
-		this.tucked = false;
-		if (which === "code") {
-			this.code = true;
-			this.saveTabs();
-		} else {
-			if (which === "view") this.view_ = true;
-			else this.aside = true;
-			if (typeof bridge.windowLayout !== "function") localStorage.setItem(`pine.${which}`, "shown");
-			this.reportLayout();
+		if (this.sheets) {
+			this.sheet = which;
+			return this.touch();
 		}
+		const item = PANE[which];
+		this.dock = this.hasPane(which) ? dock.setFront(this.dock, item) : dock.splitWindow(this.dock, "right", item, which === "code" ? CODE_SHARE : VIEW_SHARE);
+		this.saveTabs();
+		this.touch();
 	}
 
 	close(which: Beside): void {
-		// A sheet put away does not bring up another in its place: that one stays open, behind. (Columns do show it.)
-		if (this.sheets && this.shown(which) && this.order.some((w) => w !== which && this.isOpen(w) && this.drawable(w))) this.tucked = true;
-		if (which === "code") {
-			this.code = false;
-			this.saveTabs();
-		} else {
-			if (which === "view") this.view_ = false;
-			else this.aside = false;
-			if (typeof bridge.windowLayout !== "function") localStorage.setItem(`pine.${which}`, "hidden");
-			this.reportLayout();
+		if (this.sheets) {
+			if (this.sheet === which) this.sheet = undefined;
+			return this.touch();
 		}
+		this.dock = dock.remove(this.dock, PANE[which]);
+		this.saveTabs();
+		this.touch();
 	}
 
 	/** What the icon of each does: a closed one opens, one that is behind comes to the front, the one in front closes. */
@@ -2787,11 +3532,11 @@ export class Store extends Model {
 	 */
 	runInTerminal(agent: string, session: string, code: string): void {
 		// The terminal is a shell of this computer: a conversation of another machine's pine works there, not here.
-		if (this.remote) return this.flash(`The terminal is a shell on this computer, and this conversation works on ${this.remote}.`, "warn", 8000);
+		if (this.remote) return this.flash(`The terminal is a shell on this computer, but this conversation works on ${this.remote}.`, "warn", 8000);
 		const ok = runnable(code);
 		if (!ok.ok) return this.flash(ok.why, "warn", 8000);
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session) ?? (this.active?.kind === "chat" ? this.active : undefined);
-		if (!tab) return this.flash("This answer's conversation is not open in a tab: open it to run the code.", "warn");
+		if (!tab) return this.flash("The conversation for this answer is not open in a tab. Open it to run the code.", "warn");
 		tab.runs.push(ok.text);
 		tab.touch();
 		if (this.active !== tab) this.activate(tab);
@@ -2804,9 +3549,9 @@ export class Store extends Model {
 		const tab = this.active;
 		const chat = tab?.kind === "chat" ? tab : undefined;
 		// A folder opened with the app from the Finder is this computer's.
-		if (name.startsWith("folder:")) return this.remote ? this.flash(`That folder is on this computer, and the app uses the pine on ${this.remote}. Use this ${computerWord(this.platform)}'s pine to open it.`, "warn", 7000) : this.openFolder(name.slice(7));
+		if (name.startsWith("folder:")) return this.remote ? this.flash(`That folder is on this computer, but the app uses the pine on ${this.remote}. Use this ${computerWord(this.platform)}'s pine to open it.`, "warn", 7000) : this.openFolder(name.slice(7));
 		if (name.startsWith("focus:")) return this.activate(this.tabs.find((t) => t.key === name.slice(6)));
-		if (name.startsWith("tab-")) return this.activate(this.tabs[Number(name.slice(4)) - 1]);
+		if (name.startsWith("tab-")) return this.activate(this.siblings(this.active)[Number(name.slice(4)) - 1]);
 		if (name.startsWith("code-")) {
 			this.codeView = name.slice(5) as CodeView;
 			this.open("code");
@@ -2828,12 +3573,18 @@ export class Store extends Model {
 			case "code":
 				return this.toggle("code");
 			case "browser":
-				return this.toggle("aside");
+				// The browser is a part of the side panel: the key shows it there, and puts the panel away when it is in front.
+				if (this.shown("code") && this.codeView === "browser") return this.toggle("code");
+				this.codeView = "browser";
+				this.open("code");
+				return this.touch();
 			case "view":
-				if (!this.hasView) return this.flash(this.viewsHere ? "There is no view: put one into the views folder of pine's home, or choose one in Settings." : "Views are shown in the Pine app on your computer.", "muted", 6000);
+				if (!this.hasView) return this.flash(this.viewsHere ? "No view is set. Put one into the views folder in pine's home, or choose one in Settings." : "Views are only available in the Pine app on your computer.", "muted", 6000);
 				return this.toggle("view");
 			case "events":
 				return this.openEvents();
+			case "manual":
+				return this.openManual();
 			case "updates":
 				return this.lookForUpdate(true);
 			case "add-device":
@@ -2936,6 +3687,8 @@ export class Store extends Model {
 		}
 		for (const m of this.dirty) m.touch();
 		this.dirty.clear();
+		// Questions open and close with the turns of a conversation: the app's icon follows.
+		this.badge();
 	}
 
 	private onEvent(e: PineEvent): void {
@@ -2955,6 +3708,7 @@ export class Store extends Model {
 				if (!tab) return void this.holderFor(p).then((to) => to && this.takeAsk(to, p, true));
 				this.takeAsk(tab, p, true);
 			} else if (e.topic === "approval/decided") {
+				const listed = this.together();
 				for (const tab of this.tabs) {
 					const item = tab.approvals.get(p.id);
 					if (!item) continue;
@@ -2966,10 +3720,21 @@ export class Store extends Model {
 					this.dirty.add(tab);
 				}
 				this.asked.delete(p.id);
-				if (this.asking === p.id) this.closeAsking();
+				this.later.delete(p.id);
+				this.askingGone(p.id, listed);
 				this.dirty.add(this);
 				this.badge();
 			}
+			return;
+		}
+		if (e.topic === "question/asked") {
+			// Said once for a turn's questions, in pine's words: what they ask is shown in the conversation.
+			if (p.at !== 0) return;
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent) ?? this.active;
+			if (!tab) return;
+			if (tab !== this.active) tab.unread = true;
+			this.attention("Pine", `${String(p.agent)} has a question for you`, tab);
+			this.dirty.add(tab);
 			return;
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
@@ -2981,6 +3746,7 @@ export class Store extends Model {
 		}
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
+		if (e.topic === "pine/skills") return void this.checkSkills();
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "defaults.model" && this.refreshAgents());
 		if (ns !== "agent") return;
 		if (kind === "goal") return this.goalEvent(p);
@@ -2995,6 +3761,10 @@ export class Store extends Model {
 				this.dirty.add(this);
 			} else if (kind === "done" || kind === "failed") {
 				for (const tasks of this.busy.values()) tasks.delete(p.task);
+				// What the run left stays marked on its conversation, also one no tab shows, until the owner looks at it.
+				const status = typeof p.status === "string" ? p.status : kind;
+				const front = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
+				if (!front && (status === "failed" || status === "done")) this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
 				this.dirty.add(this);
 				this.installWhenDone();
 				// What an agent just did may have been making, changing or removing an agent.
@@ -3023,10 +3793,18 @@ export class Store extends Model {
 		if (kind === "steered") {
 			// A message that went into running work: ours is on screen already, somebody else's is shown.
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
-			if (!tab || tab.roots.has(p.by)) return;
+			if (!tab) return;
+			// When it came, on the daemon's clock as a question's `when` is: what the turn asked before it, it answers.
+			const at = Number(e.ts) || Date.now();
+			if (tab.roots.has(p.by)) {
+				// Ours, whose request came back first: it had only the page's clock until now.
+				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
+				if (it?.steer) ((it.steer.at = at), it.v++, this.dirty.add(tab));
+				return;
+			}
 			tab.roots.add(p.by);
 			const i = tab.awaiting.findIndex((x) => ownMessage(p.prompt, x));
-			const steer = { task: Number(p.by), into: Number(p.task) };
+			const steer: Steer = { task: Number(p.by), into: Number(p.task), at };
 			if (i >= 0) {
 				// Ours: the bubble on screen gets its line now, before the answer to the request comes.
 				const text = tab.awaiting.splice(i, 1)[0];
@@ -3067,7 +3845,9 @@ export class Store extends Model {
 			} else if (!tab.roots.has(p.task)) {
 				if (p.kind === "event" && p.label) tab.add({ t: "event", label: String(p.label), body: eventBody(String(p.prompt ?? "")) });
 				// A round of a goal was announced by the goal's own line; its text is the same every round.
-				else if (!isGoalRound(p.kind, p.label)) tab.add({ t: "user", ...ownerText(p), from: p.kind === "prompt" ? "elsewhere" : p.kind });
+				else if (p.kind === "notify") {
+					if (!isGoalRound(p.kind, p.label)) tab.add(pineNote(p.label, p.body));
+				} else tab.add({ t: "user", ...ownerText(p), from: p.kind === "prompt" ? "elsewhere" : p.kind });
 				// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved.
 				for (let n = 0; n < Number(p.images ?? 0); n++) tab.add({ t: "media", kind: "image", name: `picture ${n + 1}`, url: media.task(p.task, n) });
 			}
@@ -3104,6 +3884,8 @@ export class Store extends Model {
 			if (showing.length) this.saveTabs();
 			const tasks = this.busy.get(`${agent}:${session}`);
 			if (tasks) this.busy.delete(`${agent}:${session}`), this.busy.set(`${agent}:${p.to}`, new Set([...(this.busy.get(`${agent}:${p.to}`) ?? []), ...tasks]));
+			const ended = this.ended.get(`${agent}:${session}`);
+			if (ended) this.ended.delete(`${agent}:${session}`), this.ended.set(`${agent}:${p.to}`, ended);
 			void this.refreshTaints();
 		} else if (p.change === "remove") this.dropTabs(agent, session);
 		// Its folder was changed, or a worktree made or discarded, elsewhere (a terminal UI): the chip and the side bar say where it works now.
@@ -3228,6 +4010,7 @@ export class Store extends Model {
 				if (depth <= 0) {
 					tab.running.add(p.task);
 					tab.startedAt = Date.now();
+					if (tab.steps) tab.steps.v++; // its step in work is at work again
 					break;
 				}
 				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true });
@@ -3300,15 +4083,26 @@ export class Store extends Model {
 				tab.streamed.delete(p.task);
 				const key = `${p.task}:${p.call}`;
 				if (p.phase === "start") {
-					// The agent wants its owner to see the browser: it is in the aside at the right of the window.
-					if (/(^|_)browser_show$/.test(String(p.tool)) && tab === this.active && depth === 0) this.open("aside");
+					// The agent wants its owner to see the browser: it is a part of the side panel.
+					if (/(^|_)browser_show$/.test(String(p.tool)) && tab === this.active && depth === 0) ((this.codeView = "browser"), this.open("code"));
 					tab.toolCalls++;
 					if (depth === 0) this.foldWords(tab, p.task);
+					// A question to the owner is not work: it stands in the thread as what was asked. What it asked comes with
+					// the call's start or its end, whichever the daemon says it on; a call that failed gets its line at its end.
+					if (p.tool === "question" && depth === 0) {
+						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
+						break;
+					}
 					const part: Extract<Part, { p: "tool" }> = { p: "tool", key, tool: p.tool, subject: p.subject ? short(oneLine(String(p.subject)), 200) : undefined, status: "run", depth };
 					tab.tools.set(key, part);
 					this.did(tab, part);
 				} else {
 					let part = tab.tools.get(key);
+					// A question has no line of its own (above); one asked before this tab was opened is in the turn's record.
+					if (!part && p.tool === "question" && depth === 0) {
+						if (typeof p.asked?.question === "string") this.noteAsked(tab, p.task, p.asked);
+						if (p.asked || p.ok !== false) break;
+					}
 					// A call that began before this tab was opened has no line of its own yet.
 					if (!part) {
 						part = { p: "tool", key, tool: p.tool, subject: p.subject ? short(oneLine(String(p.subject)), 200) : undefined, status: "run", depth };
@@ -3357,6 +4151,8 @@ export class Store extends Model {
 					break;
 				}
 				tab.running.delete(p.task);
+				// A step "in work" is at work only while the conversation is: stopped, it stands still.
+				if (!tab.busy && tab.steps) tab.steps.v++;
 				// A message steered into that work and not read is not waiting for it any more: its line goes.
 				for (const it of tab.items) if (it.t === "user" && it.steer && it.steer.into === p.task && !it.steer.read) it.v++;
 				tab.thinking = false;
@@ -3366,8 +4162,8 @@ export class Store extends Model {
 				if (p.status !== "cancelled" && !tab.busy) this.attention("Pine", `${tab.agent} ${p.status === "done" ? "is done" : "stopped with an error"}`, tab);
 				if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
-					if (p.text) tab.lastAnswer = p.text;
-					if (!item && !tab.streamed.has(p.task) && p.text) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
+					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 				} else if (p.status === "cancelled") tab.note("Stopped");
 				else if (p.status === "failed") this.failed(tab, p.error);
 				else tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");

@@ -188,7 +188,8 @@ test("sub-agents run on the model and at the reasoning level their conversation 
 
 	// What there is to choose from, the agent is told by a tool.
 	let r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("models")] }]), ...owner });
-	assert.match(h.toolResults()[0], /^3 models:\n- mock\/eyes: text only, reasons\n- mock\/m \(yours\): sees pictures\n- mock\/quick: text only\n/);
+	assert.match(h.toolResults()[0], /^3 models:\n- mock\/eyes: text only, reasons, 128000 tokens of context, answers up to 4096, server of your owner's own\n- mock\/m \(yours\): sees pictures, 128000 tokens of context, answers up to 4096, server of your owner's own\n- mock\/quick: text only, 128000 tokens of context, answers up to 4096, server of your owner's own\n/);
+	assert.match(h.toolResults()[0], /As the main agent you set models up: add_model_server and add_model add, configure_model changes/, "the main agent is told where a model is set up");
 
 	// The id alone is enough where one model has it. The copy has the agent's files, tools and instructions: only the model differs.
 	r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("subagent", { tasks: ["@@REF:look@@"], model: "eyes", thinking: "high" })] }, { tools: [call("subagent", { tasks: ["@@REF:plain@@"] })] }]), session: "chooses", ...owner });
@@ -222,15 +223,12 @@ test("sub-agents run on the model and at the reasoning level their conversation 
 });
 
 test("sub-agents run in parallel with fresh contexts, even when only one model slot exists", async () => {
-	const took: Record<number, number> = {};
 	for (const maxConcurrentRuns of [1, 3]) {
 		const h = await harness({ pine: { limits: { maxConcurrentRuns } }, agents: { main: { files: { "AGENTS.md": "WS-MAIN\n" } } } });
 		const children = () => h.mock.state.requests.filter((q: any) => users(q)[0]?.includes("@@REF:s") && !users(q)[0].includes("<<MOCK"));
 		// With one slot each takes its time, one after the other; with three, each answers once all three are at the model.
 		for (const n of [1, 2, 3]) h.mock.state.scripts[`s${n}`] = [maxConcurrentRuns === 1 ? { delayMs: 300, text: `answer ${n}` } : { until: () => children().length >= 3, text: `answer ${n}` }];
-		const t0 = Date.now();
 		const r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "subagent", args: { tasks: ["@@REF:s1@@", "@@REF:s2@@", "@@REF:s3@@"] } }] }], "PARENT-CONTEXT "), ...owner });
-		const ms = Date.now() - t0;
 		assert.equal(r.status, "done");
 		for (const n of [1, 2, 3]) assert.ok(r.text.includes(`## Sub-task ${n}: done\nanswer ${n}`), r.text);
 		assert.equal(children().length, 3);
@@ -241,10 +239,8 @@ test("sub-agents run in parallel with fresh contexts, even when only one model s
 		}
 		// Counted at the model server, not timed: the turn's own work around the sub-agents (the
 		// folder recorded for undo before its first tool call and after it) is no part of this.
-		if (maxConcurrentRuns === 1) {
-			assert.equal(h.mock.state.maxInflight, 1, "one slot: one request at a time");
-			assert.ok(ms >= 450, `one slot: sequential (${ms} ms)`);
-		} else assert.equal(h.mock.state.maxInflight, 3, `three slots: the three sub-agents at once (${ms} ms)`);
+		if (maxConcurrentRuns === 1) assert.equal(h.mock.state.maxInflight, 1, "one slot: one request at a time");
+		else assert.equal(h.mock.state.maxInflight, 3, "three slots: the three sub-agents at once");
 		assert.equal(h.pine.agents.limiter.stats.active, 0);
 		await h.close();
 	}
@@ -272,6 +268,16 @@ test("tasks for one session run in order; a model failure fails the task and is 
 	await h.pine.bus.drain();
 	assert.equal(silent.text, "NO_REPLY");
 	assert.ok(replies.every((r) => r.text !== "NO_REPLY"), "NO_REPLY is not delivered");
+	// Nor is it shown: a UI is not streamed it, and the conversation's transcript leaves it out. An answer that begins
+	// like it is streamed all the same.
+	const deltas: string[] = [];
+	h.pine.bus.subscribe("agent/main/delta", (e) => void deltas.push(String((e.payload as { text?: string }).text)));
+	const quiet = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ text: "NO_REPLY" }]), ...owner });
+	const said = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ text: "NO wait, here it is" }]), ...owner });
+	await h.pine.bus.drain();
+	assert.equal(deltas.join(""), "NO wait, here it is");
+	assert.ok(!h.pine.agents.transcript(quiet.id)!.entries.some((e) => e.kind === "text"), "the transcript shows no NO_REPLY");
+	assert.ok(h.pine.agents.transcript(said.id)!.entries.some((e) => e.kind === "text" && e.text === "NO wait, here it is"));
 	await h.close();
 });
 
@@ -588,5 +594,29 @@ test("steps: a list that stands still over the work is brought back in a tool's 
 	assert.deepEqual(said.exec(h.toolResults()[6])!.slice(1), ["1", "no step in work"]);
 	await run("d", Array.from({ length: 8 }, (_, n) => look(n)));
 	assert.equal(h.toolResults().filter((r) => /\[pine:/.test(r)).length, 0);
+	await h.close();
+});
+
+test("a run that cannot be marked as started gives its place at the model server back and leaves no task running", async () => {
+	const h = await harness({ pine: { limits: { maxConcurrentRuns: 1 } }, agents: { main: {} } });
+	const tasks = h.pine.tasks;
+	const update = tasks.update.bind(tasks);
+	let broken = true;
+	// The store fails right after the place was taken, before the run's own try.
+	tasks.update = ((id: number, patch: any) => {
+		if (broken && patch.status === "running") {
+			broken = false;
+			throw new Error("the store is full");
+		}
+		return update(id, patch);
+	}) as typeof tasks.update;
+	const r = await Promise.race([h.pine.agents.run({ agent: "main", prompt: "hello", ...owner }), sleep(3000).then(() => undefined)]);
+	assert.ok(r, "the run did not hang");
+	assert.equal(r!.status, "failed");
+	assert.match(r!.error ?? "", /the store is full/);
+	assert.equal(h.pine.agents.limiter.stats.active, 0, "the place at the model server was given back");
+	assert.equal(h.pine.tasks.get(r!.id)?.status, "failed");
+	// The next run gets the one place there is.
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: "hello again", ...owner })).status, "done");
 	await h.close();
 });

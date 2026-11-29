@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { allSkills } from "../src/skills.ts";
-import { harness, MCP_STUB, mockMsg, refused } from "./support/harness.ts";
+import { allSkills, allUnreadSkills } from "../src/skills.ts";
+import { harness, MCP_STUB, mockMsg, notesOf, refused } from "./support/harness.ts";
 import { sandboxAvailable } from "../src/security.ts";
 
 const owner = { trust: "owner" as const };
@@ -155,5 +155,44 @@ test("skills: the agent reads its skill and the files beside it, and cannot rewr
 	assert.ok(out.includes("Run run.sh.") && out.includes("from-the-skill"), out);
 	assert.equal(out.split(refused).length, 3, out);
 	assert.ok(!fs.readFileSync(path.join(dir, "SKILL.md"), "utf8").includes("changed") && !fs.existsSync(path.join(dir, "new.txt")));
+	await h.close();
+});
+
+test("skills: a SKILL.md pine cannot read is said to the agent, to the owner and once on pine/skills, and no longer once it is put right", async () => {
+	// A colon and a space in an unquoted value is not YAML; the line after the error quotes the file.
+	const broken = "---\nname: boiler\ndescription: The boiler: PRIVATE-WORDS.\n---\n\nhub\n";
+	const h = await harness({
+		pine: { main: "main", http: { port: 0 } },
+		agents: {
+			main: {
+				agent: { skills: ["workspace/corpus"] },
+				files: { "corpus/boiler/SKILL.md": broken, "corpus/bare/SKILL.md": "---\nname: bare\n---\n\nhub\n", "corpus/stove/SKILL.md": "---\nname: stove\ndescription: The stove.\n---\n\nhub\n", "corpus/README.md": "# not a skill\n" },
+			},
+		},
+	});
+	const said: any[] = [];
+	h.pine.bus.subscribe("pine/skills", (e) => void said.push(e.payload));
+	const file = path.join(h.workspace("main"), "corpus", "boiler", "SKILL.md");
+
+	assert.deepEqual(allUnreadSkills(h.pine.cfg).map((x) => [path.basename(path.dirname(x.file)), x.agent]), [["bare", "main"], ["boiler", "main"]], "a readable one and a README are not among them");
+	const answer = await (await fetch(`http://127.0.0.1:${h.pine.http!.port}/skills/unread`, { headers: { authorization: `Bearer ${h.pine.token}` } })).json() as any[];
+	assert.deepEqual(answer.map((x) => path.normalize(x.file)), allUnreadSkills(h.pine.cfg).map((x) => x.file));
+
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("skills", {})] }]), ...owner });
+	const note = notesOf(h.mock.state.requests.at(-1)).at(-1)!;
+	assert.ok(note.includes(file) && note.includes(path.join("bare", "SKILL.md")), note);
+	// The line the file has it on, so that it can be found.
+	assert.match(note, /at line 3\b/);
+	assert.ok(!note.includes("PRIVATE-WORDS"), "what a file says is not passed on with what is wrong with it");
+	assert.ok(h.toolResults().at(-1)!.includes(file), "asking for the skills says it too");
+
+	// Put right: gone from the note and the list, and pine/skills has said both counts once each.
+	fs.writeFileSync(file, broken.replace("description: The boiler: PRIVATE-WORDS.", 'description: "The boiler: PRIVATE-WORDS."'));
+	fs.rmSync(path.join(h.workspace("main"), "corpus", "bare"), { recursive: true });
+	await h.pine.agents.run({ agent: "main", prompt: "hello", ...owner });
+	assert.ok(!notesOf(h.mock.state.requests.at(-1)).at(-1)!.includes(file));
+	assert.deepEqual(allUnreadSkills(h.pine.cfg), []);
+	// The first was at the start, before anybody here listened.
+	assert.deepEqual(said, [{ unread: 0 }]);
 	await h.close();
 });

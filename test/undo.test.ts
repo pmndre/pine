@@ -315,6 +315,57 @@ test("undo: only the owner's own messages are taken back, and what was allowed w
 	await h.close();
 });
 
+test("undo: going back to an earlier message takes it back with every later one, and redo brings them back one by one", mac, async (t) => {
+	const dir = project(t);
+	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { mcp: { feed } } } } });
+	await h.pine.agents.setFolder("main", "s", dir);
+	h.pine.bus.subscribe("approval/requested", (e) => void h.pine.approvals.decide((e.payload as any).id, true, "test", true));
+	const say = (text: string, steps: any[], trust: "owner" | "untrusted" = "owner") => h.pine.agents.run({ agent: "main", session: "s", trust, prompt: `${text} ${mockMsg(steps)}` });
+	const tainted = () => h.pine.agents.kv.get<string>("taint:main:s") ?? undefined;
+	const api = (body: unknown) => fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/main/undo`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+	await say("ZERO stays", [{ text: "ok" }]);
+	const first = await say("FIRST writes a", [{ tools: [bash("echo a > a.txt")] }]);
+	await say("SECOND reads outside", [{ tools: [call("mcp__feed__echo", { text: "from outside" }), bash("echo b > b.txt")] }]);
+	await say("THIRD writes c", [{ tools: [bash("echo c > c.txt; echo NOTES-2 > notes.txt")] }]);
+	const outside = await say("FROM outside", [{ text: "noted" }], "untrusted");
+	assert.ok(tainted(), "the conversation is marked");
+	assert.deepEqual(said(h, "s"), ["ZERO stays", "FIRST writes a", "SECOND reads outside", "THIRD writes c"]);
+
+	// Only a message of the owner's in that conversation, given as a number.
+	assert.equal((await api({ session: "s", to: "first" })).status, 400);
+	const refused = await api({ session: "s", to: outside.id });
+	assert.equal(refused.status, 409);
+	assert.match((await refused.json()).error, /not in this conversation/);
+	assert.deepEqual(said(h, "s").length, 4, "a refusal takes nothing back");
+
+	const r = await api({ session: "s", to: first.id });
+	assert.equal(r.status, 200);
+	const back = await r.json();
+	assert.ok(back.prompt.startsWith("FIRST writes a"), back.prompt);
+	assert.deepEqual([back.task, back.taken, back.redo, back.more], [first.id, 3, 3, true]);
+	assert.deepEqual([read(dir, "a.txt"), read(dir, "b.txt"), read(dir, "c.txt"), read(dir, "notes.txt")], [undefined, undefined, undefined, "NOTES-1\n"]);
+	assert.deepEqual(said(h, "s"), ["ZERO stays"]);
+	assert.equal(tainted(), undefined, "the mark is what it was before the first of them");
+	assert.equal(h.pine.tasks.list({ agent: "main", session: "s~u" }).length, 1, "what outside content started is not the owner's to take back");
+	assert.match((await (await api({ session: "s", to: first.id })).json()).error, /taken back already/);
+
+	// Redo: the one gone back to first, then the later ones, each with its files and its mark.
+	assert.ok((await h.pine.agents.redo("main", "s")).prompt.startsWith("FIRST"));
+	assert.equal(read(dir, "a.txt"), "a\n");
+	assert.equal(read(dir, "b.txt"), undefined);
+	assert.equal(tainted(), undefined);
+	assert.ok((await h.pine.agents.redo("main", "s")).prompt.startsWith("SECOND"));
+	assert.ok(tainted(), "the message that read outside content brings its mark back");
+	const last = await h.pine.agents.redo("main", "s");
+	assert.ok(last.prompt.startsWith("THIRD"));
+	assert.equal(last.redo, 0);
+	assert.deepEqual([read(dir, "a.txt"), read(dir, "b.txt"), read(dir, "c.txt"), read(dir, "notes.txt")], ["a\n", "b\n", "c\n", "NOTES-2\n"]);
+	assert.deepEqual(said(h, "s"), ["ZERO stays", "FIRST writes a", "SECOND reads outside", "THIRD writes c"]);
+	await h.close();
+});
+
 test("undo: work handed to another agent belongs to the message that started it, and a message that changed nothing still leaves the conversation", mac, async (t) => {
 	const dir = project(t);
 	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { delegates: ["helper"] } }, helper: {} } });
@@ -490,29 +541,29 @@ test("tui: /undo says what was taken back and puts the message into the input, /
 
 	// The pane: what the last message changed, as a list and as a diff, whatever the last commit was.
 	await send("/code turn");
-	await sees("by your last message");
+	await until(() => app.state().pane, 5000, "the pane to open");
 	await sees(/\+ fresh\.txt\s+\+1/);
 	await sees(/M notes\.txt\s+\+1 −1/);
 	await sees(/D src\/app\.ts\s+−1/);
-	await sees("3 changed by your last message");
+	await sees(/3 changed/);
 	assert.ok(!/\+ one\.txt/.test(text()), "what an earlier message made is not this one's");
 	await click("M notes.txt");
 	await sees("+NOTES-2");
-	assert.ok(text().includes("-NOTES-1") && text().includes("‹ back · notes.txt"));
+	assert.ok(text().includes("-NOTES-1") && text().includes("‹ back"));
 	await click("‹ back");
 	await click("▸ since the last commit");
 	await sees(/\+ one\.txt/);
 	await send("/code off");
 
 	// /undo: said plainly, files restored, the message back in the input.
+	// What was taken back is read off the folder and the conversation; of what the UI says about it, that it
+	// names the message and how many files.
 	await send("/undo");
-	await sees("↶ taken back: “TWO");
-	await sees(`3 files restored in ~/${name}`);
-	await sees("1 changed back, 1 removed, 1 brought back");
-	await sees("not undone: changes made outside this folder");
-	await sees("/redo restores it until you send something new");
+	await until(() => read(dir, "notes.txt") === "NOTES-1\n" && !answer("ANSWER-TWO").test(text()), 5000, "the second message to be taken back");
+	await sees(/“TWO/);
+	await sees(new RegExp(`3 files\\b.*${name}`));
 	await sees("TAIL-OF-TWO");
-	assert.ok(!answer("ANSWER-TWO").test(text()) && answer("ANSWER-ONE").test(text()), "the conversation shows what is left of it");
+	assert.ok(answer("ANSWER-ONE").test(text()), "the conversation shows what is left of it");
 	assert.equal(read(dir, "notes.txt"), "NOTES-1\n");
 	assert.equal(read(dir, "fresh.txt"), undefined);
 	assert.equal(read(dir, "src/app.ts"), "export const answer = 41;\n");
@@ -521,34 +572,30 @@ test("tui: /undo says what was taken back and puts the message into the input, /
 	// /redo: the input is emptied first (ctrl+c), then everything is as the message left it.
 	term.type(["\x03"]);
 	await send("/redo");
-	await sees("↷ brought back: “TWO");
-	await sees(`3 files in ~/${name} are again as the message left them`);
+	await until(() => read(dir, "notes.txt") === "NOTES-2\n", 5000, "the second message to be brought back");
 	await sees(answer("ANSWER-TWO"));
-	assert.equal(read(dir, "notes.txt"), "NOTES-2\n");
 	assert.equal(read(dir, "src/app.ts"), undefined);
 	await send("/redo");
-	await sees("there is nothing to bring back");
+	await sees(/nothing to bring back/);
 
 	// /undo twice goes one message further each time; the message that returns to the input is the earlier one.
 	await send("/undo");
-	await sees("/undo again to take back the message before it too");
+	await until(() => read(dir, "notes.txt") === "NOTES-1\n" && !answer("ANSWER-TWO").test(text()), 5000, "the second message to be taken back again");
 	term.type(["\x03"]);
 	await send("/undo");
-	await sees("↶ taken back: “ONE");
-	await sees(`1 file restored in ~/${name}`);
-	assert.equal(read(dir, "one.txt"), undefined);
-	assert.ok(!answer("ANSWER-ONE").test(text()));
+	await until(() => read(dir, "one.txt") === undefined && !answer("ANSWER-ONE").test(text()), 5000, "the first message to be taken back");
+	await sees(/“ONE/);
 	// Sent again from the input, changed or not, it is a new message, and the undo is final.
 	term.type(["\r"]);
 	await sees(answer("ANSWER-ONE"));
 	assert.equal(read(dir, "one.txt"), "made\n");
 	await send("/redo");
-	await sees("there is nothing to bring back");
+	await sees(/nothing to bring back/);
 	await send("/undo");
 	await until(() => read(dir, "one.txt") === undefined && !answer("ANSWER-ONE").test(text()), 5000, "the second message to be taken back");
 	term.type(["\x03"]);
 	await send("/undo");
-	await sees("there is no message of yours in this conversation to take back");
+	await sees(/no message of yours/);
 	await app.stop();
 	await h.close();
 });

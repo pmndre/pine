@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { isInside, realish } from "../security.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
-import { parseDuration, resolvePath } from "../util.ts";
+import { errText, parseDuration, resolvePath } from "../util.ts";
 
 /**
  * A folder: reports every new or changed file once it has stopped growing. For things that drop
@@ -22,6 +22,9 @@ import { parseDuration, resolvePath } from "../util.ts";
  *
  * event "added": { path, file, size, images? }   images is set for jpg, png, webp and gif under 10 MB
  */
+/** How soon a watcher that failed is tried again, and how far apart the tries grow. Tests move it. */
+export const timing = { retryMs: 1000, retryMaxMs: 60_000 };
+
 const TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif" };
 
 /** A file name mask ("*.pdf", "*.{png,jpg}", "a?.txt, b*.md") as a test for a file's name. Capitals do not matter. */
@@ -78,9 +81,14 @@ export default function folder(source: SourceApi): void {
 	const settleMs = parseDuration(o.settle ?? "1.5s");
 	const pending = new Map<string, NodeJS.Timeout>();
 	const seen = new Map<string, number>();
+	// How many more looks a file that is there but empty gets before it is reported as it is: written
+	// in one go a file is empty for an instant, while one made to be empty (a `touch`ed marker, a
+	// lock) stays so, and waiting on it for ever kept a timer for it as long as pine ran and never
+	// reported it at all.
+	const EMPTY_ROUNDS = 2;
 	source.media(dir);
 
-	const check = (file: string, lastSize: number) => {
+	const check = (file: string, lastSize: number, round = 0) => {
 		pending.delete(file);
 		let stat: fs.Stats;
 		try {
@@ -90,7 +98,7 @@ export default function folder(source: SourceApi): void {
 		} catch {
 			return;
 		}
-		if (stat.size !== lastSize || stat.size === 0) return void pending.set(file, setTimeout(() => check(file, stat.size), settleMs));
+		if (stat.size !== lastSize || (stat.size === 0 && round < EMPTY_ROUNDS)) return void pending.set(file, setTimeout(() => check(file, stat.size, round + 1), settleMs));
 		if (seen.get(file) === stat.mtimeMs) return;
 		seen.set(file, stat.mtimeMs);
 		if (seen.size > 5000) for (const k of [...seen.keys()].slice(0, 2500)) seen.delete(k);
@@ -98,15 +106,51 @@ export default function folder(source: SourceApi): void {
 		source.emit("added", { path: file, file: path.relative(dir, file), size: stat.size, images: mimeType && stat.size < 10 * 1024 * 1024 ? [{ path: file, mimeType }] : undefined });
 	};
 
-	const watcher = fs.watch(dir, { recursive: o.recursive !== false }, (_type, name) => {
-		if (!name) return;
-		const file = path.join(dir, String(name));
-		if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(String(name)) || pending.has(file)) return;
-		pending.set(file, setTimeout(() => check(file, -1), 200));
-	});
+	// A watcher gives up for reasons that are none of the folder's doing: an inotify limit reached, its
+	// rights taken away, the folder removed or replaced (Windows says so with an error). Unhandled that
+	// is an exception nothing catches, logged while the source still says it runs, so it goes into the
+	// source's status, the dead watcher is dropped, and a new one is tried, further apart each time.
+	// A new one throws at once while the folder is gone, and that is a failure like the other.
+	let watcher: fs.FSWatcher | undefined;
+	let retry: NodeJS.Timeout | undefined;
+	let waitMs = timing.retryMs;
+	let stopped = false;
+	const failed = (e: unknown) => {
+		if (stopped) return;
+		watcher?.close();
+		watcher = undefined;
+		source.log.warn(`stopped watching ${dir}`, errText(e));
+		// The status line is read without the outside-content mark, and an error's text can name a folder
+		// inside, which anybody who drops files there named: only the error's code goes into it.
+		const code = String((e as NodeJS.ErrnoException)?.code ?? "");
+		source.status(`not watching the folder${/^E[A-Z]{2,12}$/.test(code) ? ` (${code})` : ""}; trying again in ${Math.round(waitMs / 1000)} s, and less often each time it fails`);
+		retry = setTimeout(open, waitMs);
+		waitMs = Math.min(waitMs * 2, timing.retryMaxMs);
+	};
+	const open = () => {
+		retry = undefined;
+		try {
+			watcher = fs.watch(dir, { recursive: o.recursive !== false }, (_type, name) => {
+				// One that reports something is a working one: the wait for a new one starts over.
+				waitMs = timing.retryMs;
+				if (!name) return;
+				const file = path.join(dir, String(name));
+				if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(String(name)) || pending.has(file)) return;
+				pending.set(file, setTimeout(() => check(file, -1), 200));
+			});
+		} catch (e) {
+			return failed(e);
+		}
+		watcher.on("error", failed);
+		// A watcher that works has nothing to say about itself: this clears the line a failure wrote.
+		source.status("");
+		source.log.info(`watching ${dir}`);
+	};
+	open();
 	source.onStop(() => {
-		watcher.close();
+		stopped = true;
+		if (retry) clearTimeout(retry);
+		watcher?.close();
 		pending.forEach((t) => clearTimeout(t));
 	});
-	source.log.info(`watching ${dir}`);
 }

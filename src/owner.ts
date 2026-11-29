@@ -9,23 +9,26 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { addRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, dropRoute, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
+import { addRoute, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
-import { type AgentConfig, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES } from "./config.ts";
+import { type AgentConfig, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { findServer, piMcp, serverStates } from "./mcp-config.ts";
-import { addModelServer, checkServerName, listModelServers, lookAt, modelKeys, modelServerUsers, removeModelServer, serverUrl } from "./models.ts";
+import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
+import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, removeModelServer, serverUrl } from "./models.ts";
 import type { Router } from "./router.ts";
 import { audit, isInside, realish, sandboxAvailable } from "./security.ts";
-import { allSkills, checkSkill, deleteSkill, skillDir, skillsBeside, writeSkill } from "./skills.ts";
+import { inPi, install as installExtension, listExtensions, newer as newerExtension, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
+import { allSkills, allUnreadSkills, checkSkill, deleteSkill, skillDir, skillsBeside, writeSkill } from "./skills.ts";
 import type { SourceHost } from "./sources.ts";
 import { localTime, type Scheduler } from "./timers.ts";
 import { errText, type Logger, parseDuration } from "./util.ts";
+import { chapter, chapters, lookUp, pineManual } from "./manual.ts";
 import { listThemes, themeInForce } from "./themes.ts";
 import { listViews, viewCode, viewInForce } from "./views.ts";
-import { MAX_EDIT, writeText } from "./workspace-view.ts";
+import { changeFiles, type FileChange, MAX_EDIT, writeText } from "./workspace-view.ts";
 
 /** A request that is refused, with the status it is answered with and what a client needs besides the sentence. */
 export class Refusal extends Error {
@@ -93,6 +96,32 @@ interface LoginSession extends LoginView {
 
 /** What a sign-in is run with: pi's own flow, or a stand-in in a test. Returns the models the provider then has. */
 export type LoginRunner = (provider: string, type: "api_key" | "oauth" | undefined, prompter: Prompter, signal: AbortSignal) => Promise<string[]>;
+
+/**
+ * A browser sign-in without a browser, for the Pine app's tests (`PINE_LOGIN_STAND_IN`, for tests
+ * only, not a user option): it shows a page and a device code as a provider's flow does, waits
+ * until the file the variable names exists, and then stores what the file holds as that
+ * provider's token in auth.json, as a browser sign-in leaves it (`oauth`, so that the page tells
+ * it from a key). A sign-in with a key is pi's own, as it is.
+ */
+function browserStandIn(cfg: PineConfig, file: string): LoginRunner {
+	return async (provider, type, prompter, signal) => {
+		if (type === "api_key") return login(cfg, provider, type, prompter, signal);
+		prompter.device?.("https://sign-in.example/device", "PINE-1234");
+		while (!fs.existsSync(file)) {
+			if (signal.aborted) throw new Error("cancelled");
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		const token = fs.readFileSync(file, "utf8").trim();
+		fs.rmSync(file, { force: true });
+		const authFile = path.join(cfg.home, "auth.json");
+		const auth = fs.existsSync(authFile) ? JSON.parse(fs.readFileSync(authFile, "utf8")) : {};
+		auth[provider] = { type: "oauth", access: token, refresh: token, expires: Date.now() + 365 * 86_400_000 };
+		fs.writeFileSync(authFile, JSON.stringify(auth, null, 2), { mode: 0o600 });
+		const rt = await modelRuntime(cfg.home);
+		return [...(await rt.getAvailable(provider))].map((m: any) => `${provider}/${m.id}`);
+	};
+}
 
 const MAX_LOGINS = 4;
 const KEEP_ENDED_MS = 5 * 60_000;
@@ -231,7 +260,8 @@ export class OwnerApi {
 		this.schedules = deps.schedules;
 		this.router = deps.router;
 		this.log = deps.log;
-		this.logins = new Logins(deps.loginRunner ?? ((provider, type, prompter, signal) => login(this.cfg, provider, type, prompter, signal)), {
+		const standIn = process.env.PINE_LOGIN_STAND_IN;
+		this.logins = new Logins(deps.loginRunner ?? (standIn ? browserStandIn(this.cfg, standIn) : (provider, type, prompter, signal) => login(this.cfg, provider, type, prompter, signal)), {
 			// A key that was typed is a secret from then on, wherever it might turn up.
 			secret: (value) => this.sources?.keepOut([value]),
 			ended: (provider) => this.modelsChanged(provider),
@@ -292,13 +322,22 @@ export class OwnerApi {
 			const file = (name: string) => { const t = textOf(path.join(a.workspace, name)); return t === undefined ? t : ownText(t); };
 			const files = { instructions: file("AGENTS.md"), soul: file("SOUL.md"), tooling: file("TOOLS.md"), memory: file("MEMORY.md"), rules: textOf(path.join(a.dir, "AGENTS.md")) };
 			return {
-				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), workspace: a.workspace, dir: a.dir,
+				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), scroll: a.scroll, workspace: a.workspace, dir: a.dir,
 				...(a.model ? { model: a.model } : {}), defaultModel: cfg.defaults.model, thinking: a.thinking, mode: a.mode,
 				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
 				holdings: { ...this.manager.holdings(a.id), routes: cfg.routes.filter((r) => r.agent === a.id).map((r) => r.name) },
 				files: Object.fromEntries(Object.entries(files).filter(([, text]) => text !== undefined)),
 			};
 		}
+		// pine's manual for the owner to read (the app's Manual tab): its chapters, one chapter whole, a search. The same
+		// docs/ the agents search with their `manual` tool, read from pine's own code; a chapter is named by its id, never a path.
+		if (at === "manual") return chapters(pineManual(path.join(PINE_ROOT, "docs")));
+		if (at === "manual/chapter") {
+			const found = chapter(pineManual(path.join(PINE_ROOT, "docs")), q.get("id") ?? "");
+			if (!found) throw new Refusal(404, `there is no chapter "${q.get("id") ?? ""}" in the manual`);
+			return found;
+		}
+		if (at === "manual/search") return lookUp(pineManual(path.join(PINE_ROOT, "docs")), (q.get("q") ?? "").slice(0, 200));
 		// The themes of the owner's UIs, each as the colors it gives (src/theme-colors.ts), and the one in force.
 		if (at === "themes") {
 			const themes = listThemes(cfg.home);
@@ -313,17 +352,34 @@ export class OwnerApi {
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
 		if (at === "shared") return SHARED_FILES.map((name) => ({ name, about: SHARED_ABOUT[name] ?? "", text: ownText(textOf(path.join(cfg.home, name)) ?? "") }));
 		if (at === "skills") return allSkills(cfg).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
+		if (at === "skills/unread") return allUnreadSkills(cfg).map((s) => ({ ...s, file: s.file.split(path.sep).join("/") }));
+		// Extensions installed into pine's home, and what pi itself has for the owner to bring over (never loaded from there).
+		if (at === "extensions") return (await listExtensions(cfg)).map(({ load: _load, ...x }) => x);
+		if (at === "extensions/pi") {
+			const have = new Set((await listExtensions(cfg)).filter((x) => x.scope === "global").map((x) => x.name));
+			return inPi().map((x) => ({ ...x, installed: have.has(x.name) }));
+		}
 		if (at === "schedules") return this.need(this.schedules, "a scheduler").list();
-		if (at === "routes") return cfg.routes.map((r) => ({ name: r.name, on: r.on, when: r.when, throttleMs: r.throttleMs, debounceMs: r.debounceMs, agent: r.agent, prompt: r.prompt, session: r.session, set: r.set, publish: r.publish, call: r.call, trust: r.trust }));
+		if (at === "routes") return cfg.routes.map((r) => ({ name: r.name, on: r.on, when: r.when, throttleMs: r.throttleMs, debounceMs: r.debounceMs, agent: r.agent, prompt: r.prompt, session: r.session, set: r.set, publish: r.publish, call: r.call, ask: r.ask, run: r.run, trust: r.trust, of: r.of }));
 		if (at === "sources/types") return this.need(this.sources, "event sources").typeList().map((t) => ({ name: t.name, summary: t.summary, options: t.options, own: t.name in cfg.sourceTypes }));
 		// (Each model with its own number of runs at a time, where it has one; and what holds for the others.)
+		if (at === "decisions")
+			return {
+				typesafe: { signedIn: typesafeSignedIn(cfg), console: TYPESAFE.console },
+				models: Object.entries(cfg.decisions).map(([name, d]) => ({ name, model: d.model, server: d.server, host: d.url ? new URL(d.url).host : undefined, where: whereIs(d), routes: usersOf(cfg, name) })),
+			};
 		if (at === "models/servers") return listModelServers(cfg.home).map((x) => ({ ...x, models: x.models.map((m) => ({ ...m, ...(cfg.limits.models[`${x.name}/${m.id}`] !== undefined ? { limit: cfg.limits.models[`${x.name}/${m.id}`] } : {}) })), runs: cfg.limits.maxConcurrentRuns }));
+		// The model servers on the usual ports of this computer (llama.cpp, Ollama, LM Studio, Pinecone), for the owner to pick one.
+		if (at === "models/local") return { found: await lookAround(cfg.http?.port) };
 		if (at === "models/providers") {
 			// What pi says of each provider. `signedIn` is "pi has a credential or a key for it", which
 			// for a model server of the owner's own without a key is true as well; `oauth` is "its
-			// definition has a browser sign-in", whether or not that is how it is signed in now.
+			// definition has a browser sign-in", whether or not that is how it is signed in now. `via` is
+			// how it is signed in now: in the browser ("oauth") or with a key ("api_key"), so that a key for
+			// a provider that also has a subscription (Anthropic, OpenAI) is not taken for the subscription.
 			const rt = this.manager.models;
-			return rt.getProviders().map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
+			const via = (id: string) => (rt.hasConfiguredAuth(id) ? (rt.isUsingOAuth(id) ? "oauth" : "api_key") : undefined);
+			return rt.getProviders().map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
 		}
 		if (at === "mcp/states") return serverStates(cfg);
 		if (parts[0] === "models" && parts[1] === "login" && parts.length === 3) {
@@ -337,7 +393,7 @@ export class OwnerApi {
 	/** A POST request. Undefined: not one of these. `long` is called by a request that takes as long as a person does. */
 	async post(parts: string[], body: any, long: () => void = () => {}): Promise<unknown | undefined> {
 		const at = parts.join("/");
-		const mine = ["settings", "shared", "skills", "skills/remove", "schedules", "schedules/remove", "routes", "routes/remove", "sources", "sources/propose", "sources/remove", "models/servers", "models/servers/remove", "models/servers/limit", "models/login", "models/logout", "mcp/login"].includes(at) || (parts[0] === "models" && parts[1] === "login" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4);
+		const mine = ["settings", "shared", "skills", "skills/remove", "extensions", "extensions/propose", "extensions/remove", "extensions/update", "schedules", "schedules/remove", "routes", "routes/remove", "decisions", "decisions/remove", "decisions/typesafe", "decisions/typesafe/remove", "sources", "sources/propose", "sources/remove", "models/servers", "models/servers/remove", "models/servers/limit", "models/model", "models/model/set", "models/model/remove", "models/login", "models/logout", "mcp/login"].includes(at) || (parts[0] === "models" && parts[1] === "login" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files") && parts.length === 4);
 		if (!mine) return undefined;
 		try {
 			return await this.change(at, parts, body ?? {}, long);
@@ -400,6 +456,44 @@ export class OwnerApi {
 			return { removed: true };
 		}
 
+		// An extension is a program inside the daemon. Here it is the owner who installs it: the page shows
+		// what `propose` found, and what is posted back is installed as it was shown.
+		if (at === "extensions/propose") return proposeExtension(String(body.source ?? ""));
+		if (at === "extensions") {
+			const agent = this.maybeAgent(body.agent);
+			long();
+			const proposal = await proposeExtension(String(body.source ?? ""));
+			const made = await installExtension(cfg, proposal, agent, body.scripts === true);
+			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			this.log.info(`extension ${made.source} installed ${agent ? `for ${agent.id}` : "for all agents"} through the control API`);
+			const { load: _load, ...shown } = made;
+			return shown;
+		}
+		if (at === "extensions/remove") {
+			const agent = this.maybeAgent(body.agent);
+			const found = (await listExtensions(cfg)).find((x) => x.source === body.source && (agent ? x.agent === agent.id : x.scope === "global"));
+			if (!found) throw new Refusal(404, `there is no extension "${String(body.source)}" ${agent ? `of ${agent.id}` : "for all agents"}`);
+			if (!found.managed) throw new Refusal(409, `"${found.name}" lies where you put it yourself (${found.path}), and stays yours: take it out there`);
+			long();
+			await uninstallExtension(cfg, found.source, agent);
+			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			this.log.info(`extension ${found.source} removed through the control API`);
+			return { removed: true };
+		}
+		if (at === "extensions/update") {
+			const agent = this.maybeAgent(body.agent);
+			const found = (await listExtensions(cfg)).find((x) => x.source === body.source && x.managed && (agent ? x.agent === agent.id : x.scope === "global"));
+			if (!found) throw new Refusal(404, `there is no extension "${String(body.source)}" ${agent ? `of ${agent.id}` : "for all agents"}`);
+			long();
+			const next = await newerExtension(found.source);
+			// `check`: only say what it would become.
+			if (body.check === true || !next) return { from: found.version ?? null, to: next?.version ?? null, source: next?.source ?? null, updated: false };
+			const made = await installExtension(cfg, next, agent, body.scripts === true);
+			await manager.refreshSessions(agent ? [agent.id] : undefined);
+			this.log.info(`extension ${found.source} updated to ${made.source} through the control API`);
+			return { from: found.version ?? null, to: made.version ?? null, source: made.source, updated: true };
+		}
+
 		if (at === "schedules") {
 			const sched = this.need(this.schedules, "a scheduler");
 			const agent = this.maybeAgent(body.agent);
@@ -414,8 +508,10 @@ export class OwnerApi {
 				if (when! < Date.now() - 60_000) throw new Refusal(400, `${body.at} is in the past: it is ${localTime(Date.now()).replace("T", " ")} now`);
 			}
 			if (str(body.session) && !agent) throw new Refusal(400, '"session" names a conversation of an agent: give "agent" too');
-			const entry = sched.check({ name: body.name, task: body.task, cron: str(body.cron), every: str(body.every), at: when, session: agent ? str(body.session) : undefined });
-			return sched.add(agent?.id, entry);
+			const raw = { name: body.name, task: body.task, cron: str(body.cron), every: str(body.every), at: when, session: agent ? str(body.session) : undefined };
+			// `replace` names the schedule of the same agent (or of all agents) this one takes the place of.
+			if (str(body.replace)) return sched.replace(agent?.id, String(body.replace), raw);
+			return sched.add(agent?.id, sched.check(raw));
 		}
 		if (at === "schedules/remove") {
 			const agent = this.maybeAgent(body.agent);
@@ -426,8 +522,24 @@ export class OwnerApi {
 
 		if (at === "routes") {
 			const input = body as RouteInput;
-			const checked = checkRoute(cfg, input, input.call_model ? await manager.availableModels() : []);
-			this.router?.add(addRoute(cfg, checked.entry));
+			// `replace` names the route this one takes the place of: it is checked as if that one were gone.
+			const old = str(body.replace) ? cfg.routes.find((r) => r.name === body.replace) : undefined;
+			if (str(body.replace) && !old) throw new Refusal(404, `there is no route "${String(body.replace)}"`);
+			// `of`: the route is the agent's own, as one it made itself: on its own sources and state, acting
+			// within it, and gone with it. A route that changes keeps the agent it was of.
+			const of = old ? old.of : str(body.of);
+			if (of && !old) {
+				const agent = this.maybeAgent(of)!;
+				if (agent.id === mainAgentId(cfg)) throw new Refusal(400, "the main agent's routes are pine's: leave out \"of\"");
+			}
+			const view = old ? { ...cfg, routes: cfg.routes.filter((r) => r !== old) } : cfg;
+			const checked = checkRoute(view, input, input.call_model || input.ask_model ? await manager.availableModels() : [], of);
+			if (old) {
+				const made = replaceRoute(cfg, old.name, checked.entry);
+				this.router?.remove(old.name);
+				this.router?.add(made);
+			} else this.router?.add(addRoute(cfg, checked.entry));
+			await manager.sources?.routesChanged();
 			return { name: String(checked.entry.name), lines: checked.lines, ...(checked.wider ? { wider: checked.wider } : {}) };
 		}
 		if (at === "routes/remove") {
@@ -435,6 +547,7 @@ export class OwnerApi {
 			if (!found) throw new Refusal(404, `there is no route "${String(body.name)}". ${cfg.routes.length ? `Routes: ${cfg.routes.map((r) => r.name).join(", ")}` : "There are no routes"}`);
 			dropRoute(cfg, found.name);
 			this.router?.remove(found.name);
+			await manager.sources?.routesChanged();
 			return { removed: true };
 		}
 
@@ -470,6 +583,45 @@ export class OwnerApi {
 			return gone;
 		}
 
+		// Decision models: the owner's own hand, with the checks of add_decision_model, remove_decision_model and sign_in.
+		if (at === "decisions") {
+			const input = { name: String(body.name ?? ""), server: body.server ? String(body.server) : undefined, url: body.url ? String(body.url) : undefined, model: body.model ? String(body.model) : undefined, local: body.local === true };
+			const checked = (() => {
+				try {
+					return checkDecision(cfg, input);
+				} catch (e) {
+					throw new Refusal(400, errText(e));
+				}
+			})();
+			if (checked.needsKey) throw new Refusal(409, "pine is not signed in to TypeSafe: sign in first, with a key from console.typesafe.ai", { signIn: "typesafe" });
+			const key = input.url && typeof body.key === "string" && body.key.trim() ? body.key.trim() : undefined;
+			if (key) manager.sources?.keepOut([key]);
+			const made = addDecision(cfg, input.name, checked.entry, key);
+			return { name: input.name, model: made.model, where: whereIs(made), lines: checked.lines };
+		}
+		if (at === "decisions/remove") {
+			const name = String(body.name ?? "");
+			if (!cfg.decisions[name]) throw new Refusal(404, `there is no decision model "${name}"`);
+			const users = usersOf(cfg, name);
+			if (users.length) throw new Refusal(409, `the route${users.length === 1 ? "" : "s"} ${users.join(", ")} ask${users.length === 1 ? "s" : ""} "${name}". Remove ${users.length === 1 ? "it" : "them"} first, under Events`, { users });
+			removeDecision(cfg, name);
+			return { removed: true };
+		}
+		if (at === "decisions/typesafe") {
+			const key = String(body.key ?? "").trim();
+			if (!key) throw new Refusal(400, "the key is empty");
+			manager.sources?.keepOut([key]);
+			try {
+				await signInTypesafe(cfg, key);
+			} catch (e) {
+				throw new Refusal(409, errText(e));
+			}
+			return { signedIn: true };
+		}
+		if (at === "decisions/typesafe/remove") {
+			signOutTypesafe(cfg);
+			return { signedIn: false };
+		}
 		if (at === "models/servers") {
 			const baseUrl = serverUrl(String(body.url ?? ""));
 			const name = String(body.name ?? "");
@@ -486,7 +638,14 @@ export class OwnerApi {
 				key = given;
 			}
 			const context = body.context === undefined || body.context === null || body.context === "" ? undefined : Number(body.context);
-			const models = addModelServer(cfg.home, { name, baseUrl, key, models: look.models, context, reasoning: typeof body.reasoning === "boolean" ? body.reasoning : undefined });
+			let models: string[];
+			try {
+				models = addModelServer(cfg.home, { name, baseUrl, key, models: look.models, context, reasoning: typeof body.reasoning === "boolean" ? body.reasoning : undefined });
+			} catch (e) {
+				// A server that does not say how much context its models get: `unsized`, for a UI to ask for it by that and not by the words.
+				const unsized = !context && look.models.some((m) => !m.contextWindow);
+				throw new Refusal(400, errText(e), unsized ? { unsized: true } : undefined);
+			}
 			const chosen = await this.modelsChanged(name);
 			return { models, ...(chosen ? { chosen } : {}) };
 		}
@@ -502,6 +661,25 @@ export class OwnerApi {
 			}
 			applyModelLimit(cfg, checked);
 			return { name: checked.name, model: checked.model, ...(checked.limit !== undefined ? { limit: checked.limit } : {}), runs: cfg.limits.maxConcurrentRuns };
+		}
+		if (at === "models/model" || at === "models/model/set" || at === "models/model/remove") {
+			// One model of a server of the owner's own: added, set up, removed. The same plans as the main agent's
+			// add_model, configure_model and remove_model, without the question: the token is the owner.
+			const num = (v: unknown) => (v === undefined || v === null || v === "" ? undefined : Number(v));
+			const bool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
+			let plan: ModelPlan;
+			try {
+				plan =
+					at === "models/model"
+						? await planModelAdd(cfg, manager, body.model, num(body.context))
+						: at === "models/model/set"
+							? await planModelChange(cfg, manager, body.model, { context: num(body.context), maxTokens: num(body.maxTokens), images: bool(body.images), reasoning: bool(body.reasoning), runs: num(body.runs) })
+							: planModelRemove(cfg, manager, body.model);
+			} catch (e) {
+				throw new Refusal(/in use by/.test(errText(e)) ? 409 : 400, errText(e));
+			}
+			await plan.apply();
+			return { model: plan.ref, changed: plan.lines.slice(1) };
 		}
 		if (at === "models/servers/remove") {
 			const name = String(body.name ?? "");
@@ -546,19 +724,24 @@ export class OwnerApi {
 			return { code: done.code, out: done.out };
 		}
 
-		if (parts[0] === "agents" && parts[2] === "view" && parts[3] === "write") {
+		if (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files")) {
 			this.agent(parts[1]);
 			const root = manager.viewRoot(parts[1], str(body.session) ?? "main");
 			if (!root) throw new Refusal(404, "no such agent");
-			if (typeof body.path !== "string" || typeof body.text !== "string") throw new Refusal(400, "path and text required: the file, from the top of the folder, and what it is to hold");
-			if (Buffer.byteLength(body.text, "utf8") > MAX_EDIT) throw new Refusal(413, `that is too much for one file here (at most ${MAX_EDIT} bytes)`);
+			if (parts[3] === "write") {
+				if (typeof body.path !== "string" || typeof body.text !== "string") throw new Refusal(400, "path and text required: the file, from the top of the folder, and what it is to hold");
+				if (Buffer.byteLength(body.text, "utf8") > MAX_EDIT) throw new Refusal(413, `that is too much for one file here (at most ${MAX_EDIT} bytes)`);
+			} else if (!["folder", "file", "rename", "copy", "move", "delete"].includes(String(body.op))) throw new Refusal(400, 'op: "folder", "file", "rename", "copy", "move" or "delete"');
 			// A conversation works in a folder of the owner's or in its agent's workspace. Neither is
-			// pine's home or pine's code, nor holds them: where one would be, nothing is written.
+			// pine's home or pine's code, nor holds them: where one would be, nothing is changed.
 			const base = realish(root);
-			for (const own of [realish(cfg.home), realish(PINE_ROOT)]) if (base === own || isInside(base, own)) throw new Refusal(403, "pine's own files are not written through a conversation's folder");
-			if (isInside(realish(PINE_ROOT), base)) throw new Refusal(403, "pine's own code is not written through a conversation's folder");
+			for (const own of [realish(cfg.home), realish(PINE_ROOT)]) if (base === own || isInside(base, own)) throw new Refusal(403, "pine's own files are not changed through a conversation's folder");
+			if (isInside(realish(PINE_ROOT), base)) throw new Refusal(403, "pine's own code is not changed through a conversation's folder");
 			try {
-				return await writeText(root, body.path, body.text);
+				if (parts[3] === "write") return await writeText(root, body.path as string, body.text as string);
+				// In the agent's workspace its own files stay where they are; they are edited, not deleted, moved or renamed.
+				const own = base === realish(cfg.agents[parts[1]].workspace) ? WORKSPACE_FILES : [];
+				return await changeFiles(root, body as unknown as FileChange, own);
 			} catch (e) {
 				throw new Refusal(409, errText(e));
 			}

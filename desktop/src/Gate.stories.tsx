@@ -11,7 +11,7 @@ import { store } from "./model.ts";
 
 window.pine.deviceKey = async () => ({ key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq3lYcVb0mXkJ2yq8rV6tZsP4dW1nE9fKcH7uR2aB3m pine-android", copy: async () => {}, share: async () => {} });
 
-function Before({ state, hosts, loadError, names, canAddHost = true, canPair = false, serviceHost, pairFailed = false, phone = false, nearby, openApp = false }: { state: ServiceState; hosts: string[]; loadError?: string; names?: Record<string, string>; canAddHost?: boolean; canPair?: boolean; serviceHost?: string; pairFailed?: boolean; phone?: boolean; nearby?: NearbyFound; openApp?: boolean }) {
+function Before({ state, hosts, loadError, names, canAddHost = true, canPair = false, serviceHost, pairFailed = false, phone = false, nearby, openApp = false, read = true }: { state: ServiceState; hosts: string[]; loadError?: string; names?: Record<string, string>; canAddHost?: boolean; canPair?: boolean; serviceHost?: string; pairFailed?: boolean; phone?: boolean; nearby?: NearbyFound; openApp?: boolean; read?: boolean }) {
 	// `nearby`: what a phone whose app looks on the network finds (the bridge tells it at once); none: a bridge that does not look.
 	// (False, not undefined: the stand-in bridge answers a name it does not have with a function.)
 	Object.assign(window.pine, {
@@ -19,6 +19,8 @@ function Before({ state, hosts, loadError, names, canAddHost = true, canPair = f
 		pairNearby: nearby ? fn(async () => {}) : false,
 	});
 	store.canOpenApp = openApp;
+	// `read`: whether the bridge has answered `state()`; until it has, the first screen is a skeleton.
+	store.stateRead = read;
 	// `phone`: the mobile app's bridge, which pairs from a link in the owner's hand (`pair`) where it says `canPair`.
 	store.platform = phone ? "android" : "darwin";
 	store.pairsFromHand = phone;
@@ -31,7 +33,7 @@ function Before({ state, hosts, loadError, names, canAddHost = true, canPair = f
 	store.serviceHost = serviceHost;
 	store.pairFailed = pairFailed;
 	return (
-		<div className="flex h-200 w-full">
+		<div className="flex h-dvh w-full">
 			<Gate />
 		</div>
 	);
@@ -42,14 +44,14 @@ const meta = {
 	parameters: { layout: "fullscreen" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, loadError, canAddHost, canPair, serviceHost, machinesChosen, pairFailed, platform, pairsFromHand, canOpenApp } = store;
-		return () => void Object.assign(store, { local, service, prefs, loadError, canAddHost, canPair, serviceHost, machinesChosen, pairFailed, platform, pairsFromHand, canOpenApp });
+		const { stateRead, local, service, prefs, loadError, canAddHost, canPair, serviceHost, machinesChosen, pairFailed, platform, pairsFromHand, canOpenApp } = store;
+		return () => void Object.assign(store, { stateRead, local, service, prefs, loadError, canAddHost, canPair, serviceHost, machinesChosen, pairFailed, platform, pairsFromHand, canOpenApp });
 	},
 	// Nothing of a local machine, and the machines listed: they are the only way to a pine.
 	play: async ({ canvasElement }) => {
 		await expect(canvasElement.querySelector('[data-slot="gate-machines"]')).not.toBeNull();
 		await expect(canvasElement.querySelector('[data-environment="local"]')).toBeNull();
-		await expect(within(canvasElement).queryAllByText(/This (Mac|computer)|Use this (Mac|computer)|Set up pine/)).toHaveLength(0);
+		await expect(within(canvasElement).queryAllByText(/This (Mac|computer)|Use this (Mac|computer)|Setting up pine/)).toHaveLength(0);
 	},
 } satisfies Meta<typeof Before>;
 export default meta;
@@ -143,8 +145,8 @@ export const NotReached: Story = {
 	play: async (context) => {
 		await meta.play(context);
 		const { canvasElement, userEvent } = context;
-		await expect(within(canvasElement).getByText(/is not reached over SSH/)).toHaveTextContent("me@build-box is not reached over SSH");
-		await expect(canvasElement.querySelector('[data-environment="me@build-box"] [data-slot="badge"]')).toHaveTextContent("not reached");
+		await expect(within(canvasElement).getByText(/Could not reach/)).toHaveTextContent("Could not reach me@build-box over SSH");
+		await expect(canvasElement.querySelector('[data-environment="me@build-box"] [data-slot="badge"]')).toHaveTextContent("unreachable");
 		await userEvent.click(canvasElement.querySelector<HTMLElement>('[data-environment="me@build-box"] [data-slot="disconnect"]')!);
 		await expect(disconnected).toHaveBeenCalledTimes(1);
 	},
@@ -199,7 +201,7 @@ export const LoadFailed: Story = {
 		await meta.play(context);
 		const { canvasElement, userEvent } = context;
 		const canvas = within(canvasElement);
-		await expect(canvas.getByText(/Could not load the agents of/)).toHaveTextContent("me@build-box");
+		await expect(canvas.getByText(/Could not load the agents on/)).toHaveTextContent("me@build-box");
 		await expect(canvas.getByText("The channel to the daemon was closed.")).toBeInTheDocument();
 		await expect(canvasElement.querySelector('[data-environment="me@build-box"] [data-slot="disconnect"]')).not.toBeNull();
 		// No wait shown on the row: it answered, and did not load.
@@ -231,7 +233,7 @@ export const PairingExpired: Story = {
 	play: async (context) => {
 		await meta.play(context);
 		const canvas = within(context.canvasElement);
-		await expect(canvas.getByText("The pairing did not go through")).toBeInTheDocument();
+		await expect(canvas.getByText("Pairing failed")).toBeInTheDocument();
 		await expect(canvas.getByText(/expired or was used already/)).toBeInTheDocument();
 	},
 };
@@ -282,7 +284,7 @@ export const PairedComputerNotReached: Story = {
 	play: async (context) => {
 		await meta.play(context);
 		const { canvasElement, userEvent } = context;
-		await expect(within(canvasElement).getByText(/is not reached$/)).toHaveTextContent("Studio Mac is not reached");
+		await expect(within(canvasElement).getByText(/^Could not reach/)).toHaveTextContent("Could not reach Studio Mac");
 		await expect(within(canvasElement).queryAllByText(/q1w2e3r4/)).toHaveLength(0);
 		const row = canvasElement.querySelector<HTMLElement>(`[data-environment="${PAIRED}"]`)!;
 		await expect(row).toHaveTextContent("Studio Mac");
@@ -307,36 +309,58 @@ export const BrowserOnAComputer: Story = {
 	},
 };
 
-/**
- * The official service, nothing added yet: how to pair, and a discreet link to SSH. The link shows the SSH
- * view (the back control at its top, the field, the key, and the relay named), and the back control returns.
- */
+/** The official service, nothing added yet: how to pair, and a discreet link to SSH. Drawn still: nothing is clicked. */
 export const PairOrSsh: Story = {
 	args: { hosts: [], canPair: true, serviceHost: SERVICE, state: { status: "error", kind: "ssh", message: "Add the machine whose pine this browser is to use, as user@host or user@host:port. Put this browser's key into ~/.ssh/authorized_keys there first." } },
 	play: async (context) => {
 		await meta.play(context);
-		const { canvasElement, userEvent } = context;
+		const { canvasElement } = context;
 		const canvas = within(canvasElement);
 		// The pairing view: never the SSH view beside it.
 		await expect(canvas.getByText("Pair this browser with your computer")).toBeInTheDocument();
 		await expect(canvasElement).not.toHaveTextContent(/\bMac\b/);
 		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).not.toBeNull();
-		await expect(canvasElement.querySelector('[data-slot="meeting-line"]')).toHaveTextContent(`Found through ${SERVICE}. The connection is then made between the two devices, directly or through a relay server the computer's owner named.`);
+		await expect(canvasElement.querySelector('[data-slot="meeting-line"]')).toHaveTextContent(`Found through ${SERVICE}. The two devices then connect directly, or through a relay server that the computer's owner chose.`);
 		await expect(canvasElement.querySelector("input")).toBeNull();
 		await expect(canvasElement.querySelector('[data-slot="device-key"]')).toBeNull();
 		await expect(canvasElement.querySelector('[data-slot="back-to-pairing"]')).toBeNull();
+		await expect(canvas.getByRole("button", { name: "Or connect to a server over SSH" })).toBeInTheDocument();
+	},
+};
+
+/** From Pair Or Ssh, the link to SSH shows the SSH view (the back control at its top, the field, the key, and the relay named), and the back control returns. */
+export const PairToSshAndBack: Story = {
+	args: PairOrSsh.args,
+	play: async (context) => {
+		await meta.play(context);
+		const { canvasElement, userEvent } = context;
+		const canvas = within(canvasElement);
 		await userEvent.click(canvas.getByRole("button", { name: "Or connect to a server over SSH" }));
 		// The SSH view: the back control, the field, the key, the relay named; no pairing.
 		await expect(canvas.getByText("Choose a machine")).toBeInTheDocument();
 		await expect(canvas.getByRole("button", { name: "Back to pairing" })).toBeInTheDocument();
 		await expect(canvasElement.querySelector("input")).not.toBeNull();
 		await expect(canvasElement.querySelector('[data-slot="device-key"]')).not.toBeNull();
-		await expect(canvasElement.querySelector('[data-slot="relay-line"]')).toHaveTextContent(`Connections go through the relay at ${SERVICE}. It carries SSH only and cannot read it.`);
+		await expect(canvasElement.querySelector('[data-slot="relay-line"]')).toHaveTextContent(`Connections go through the relay at ${SERVICE}. The relay carries only SSH and cannot read it.`);
 		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).toBeNull();
 		await expect(canvasElement.querySelector('[data-slot="ssh-instead"]')).toBeNull();
 		await userEvent.click(canvas.getByRole("button", { name: "Back to pairing" }));
 		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).not.toBeNull();
 		await expect(canvasElement.querySelector("input")).toBeNull();
+	},
+};
+
+/**
+ * Before the bridge has answered (`bridge.state()`): the logo, a skeleton for the title and one for the column's card,
+ * where the first screen comes a frame later. No screen it would leave: not "Starting pine", not the machines.
+ */
+export const BeforeTheBridgeAnswers: Story = {
+	args: { ...PairOrSsh.args, read: false },
+	play: async ({ canvasElement }) => {
+		await expect(canvasElement.querySelector('[data-slot="gate-skeleton"]')).not.toBeNull();
+		await expect(canvasElement.querySelectorAll('[data-slot="skeleton"]').length).toBeGreaterThan(0);
+		await expect(canvasElement.querySelector('[data-slot="gate-machines"]')).toBeNull();
+		await expect(canvasElement).not.toHaveTextContent(/Starting pine|Pair this|Choose a machine/);
 	},
 };
 
@@ -348,7 +372,7 @@ export const ThroughTheService: Story = {
 		const { canvasElement } = context;
 		await expect(canvasElement.querySelector('[data-slot="back-to-pairing"]')).not.toBeNull();
 		await expect(canvasElement.querySelector('[data-environment="me@build-box"] [data-slot="reached-through"]')).toHaveTextContent(`Through the relay at ${SERVICE}.`);
-		await expect(canvasElement.querySelector(`[data-environment="${PAIRED}"] [data-slot="reached-through"]`)).toHaveTextContent(`Found through ${SERVICE}. The connection is then made between the two devices, directly or through a relay server the computer's owner named.`);
+		await expect(canvasElement.querySelector(`[data-environment="${PAIRED}"] [data-slot="reached-through"]`)).toHaveTextContent(`Found through ${SERVICE}. The two devices then connect directly, or through a relay server that the computer's owner chose.`);
 	},
 };
 
@@ -423,7 +447,7 @@ export const PhoneNearbyFound: Story = {
 export const PhoneNearbyEmpty: Story = {
 	args: { hosts: [], canPair: true, phone: true, state: { status: "error", kind: "ssh", message: NO_MACHINE }, nearby: { computers: [] } },
 	play: async ({ canvasElement }) => {
-		await expect(canvasElement.querySelector('[data-slot="pair-nearby-empty"]')).toHaveTextContent("No computer found on this network yet. Pine must be open, with Browser access on.");
+		await expect(canvasElement.querySelector('[data-slot="pair-nearby-empty"]')).toHaveTextContent("No computer found on this network yet. Pine must be open there, with Browser access turned on.");
 	},
 };
 

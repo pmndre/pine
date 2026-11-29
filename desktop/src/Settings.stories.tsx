@@ -2,8 +2,9 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, waitFor, within } from "storybook/test";
 import type { AgentDetail, AgentInfo, McpServer, Overview, Route, Schedule, Setting } from "./api.ts";
 import { store } from "./model.ts";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker } from "./Settings.tsx";
+import { NewRoute, NewSchedule, Routes, Schedules, Settings, SettingsItem, ThemePicker, ThingDialog } from "./Settings.tsx";
 import { THEMES } from "../.storybook/themes.ts";
 import type { ThemeEntry } from "./theme.ts";
 
@@ -32,7 +33,8 @@ const settings: Setting[] = [
 	{ key: "security.bypassWhenTainted", title: "Bypass after outside content", about: "Whether bypass mode still asks nothing once a conversation has read outside content.", kind: "boolean", now: "false", live: true },
 ];
 
-const models = ["anthropic/claude-sonnet", "anthropic/claude-haiku", "local/qwen3-coder"];
+// One name longer than a control: its list is as wide as it, and wraps it at a phone's width.
+const models = ["anthropic/claude-sonnet", "anthropic/claude-haiku", "fireworks/accounts/my-company/routers/deepseek-v4-instruct-turbo", "local/qwen3-coder"];
 
 const agents: AgentInfo[] = [
 	{ id: "main", main: true, description: "Your assistant: it runs pine and hands work to the others.", workspace: "/Users/owner/.pine/agents/main/workspace", model: "anthropic/claude-sonnet", mode: "safe", thinking: "medium", delegates: ["scout", "mail"] },
@@ -69,11 +71,12 @@ const scout: AgentDetail = {
 	files: { instructions: "You look things up on the web.\n" },
 };
 
-/** One route of each kind: state set without an agent, a model's look passed on, an agent woken on that, a pause between alarms. */
+/** One route of each kind: state set without an agent, a model's look passed on, an agent woken on that, a decision a filter reads, a pause between alarms. */
 const routes: Route[] = [
 	{ name: "mode", on: ["source/house/message"], when: { "payload.topic": "house/mode" }, set: { "house/mode": "{{payload.value}}" } },
 	{ name: "classify", on: ["source/cam/added"], debounceMs: 4000, call: { prompt: "Camera file {{payload.file}}", system: "Answer PERSON, VEHICLE, ANIMAL or NOTHING." }, publish: { topic: "cam/classified" } },
 	{ name: "intruder", on: ["cam/classified"], when: { "payload.text": { regex: "^PERSON" }, "state.house/mode": "away" }, agent: "main", session: "new", prompt: "The camera saw somebody while the house is empty: {{payload.text}}" },
+	{ name: "mail-judge", on: ["source/inbox/mail"], ask: { model: "decider", data: "{{payload.subject}} {{payload.text}}", questions: { kind: { type: "choice", question: "What is it?", options: { invoice: "A bill to pay", other: "Anything else" } } } }, publish: { topic: "mail/judged" } },
 	{ name: "smoke", on: ["source/house/message", "hook/smoke"], throttleMs: 300_000, agent: "scout", trust: "owner" },
 ];
 
@@ -99,9 +102,23 @@ const answers: Record<string, unknown> = {
 		{ name: "local", baseUrl: "http://127.0.0.1:8080/v1", key: "none", runs: 8, models: [{ id: "qwen3-coder", contextWindow: 65536, images: false, reasoning: true }, { id: "gemma-4-vision", contextWindow: 32768, images: true, reasoning: false, limit: 1 }, { id: "nomic-embed-text-v2-moe-long-name-of-a-model", contextWindow: 8192, images: false, reasoning: false }] },
 		{ name: "studio", baseUrl: "http://studio.local:1234/v1", key: "PINE_MODEL_STUDIO_API_KEY in .env", runs: 8, models: [{ id: "glm-5.3", contextWindow: 131072, images: true, reasoning: true }] },
 	],
+	// Extensions: a package from npm for all agents, one from git with a skill, a file placed by hand, one of an
+	// agent's own that is no longer on disk; and what pi has that pine does not.
+	"/extensions": [
+		{ source: "npm:pi-web-tools@1.4.2", kind: "npm", name: "pi-web-tools", version: "1.4.2", description: "Search and fetch tools with citations.", scope: "global", path: "/Users/me/.pine/packages/npm/node_modules/pi-web-tools", managed: true, extensions: ["extensions/search.ts", "extensions/fetch.ts"], skills: [], unused: ["2 prompt templates"] },
+		{ source: "git:github.com/example/pi-review@3f2c1a9b7d", kind: "git", name: "pi-review", version: "3f2c1a9b7d", description: "A review checklist as a tool, with the skill that says when to run it.", scope: "global", path: "/Users/me/.pine/packages/git/github.com/example/pi-review", managed: true, extensions: ["src/review.ts"], skills: ["review"], unused: [] },
+		{ source: "/Users/me/.pine/agents/scout/extensions/citations.ts", kind: "file", name: "citations", description: "Cite the paragraph for every legal claim.", scope: "agent", agent: "scout", path: "/Users/me/.pine/agents/scout/extensions/citations.ts", managed: false, extensions: ["citations.ts"], skills: [], unused: [] },
+		{ source: "npm:pi-notes@0.9.0", kind: "npm", name: "pi-notes", scope: "agent", agent: "scout", path: "", managed: true, extensions: [], skills: [], unused: [], problem: "it is not installed here any more; remove it and install it again" },
+	],
+	"/extensions/pi": [
+		{ source: "npm:pi-web-tools@1.4.2", name: "pi-web-tools", version: "1.4.2", kind: "npm", installed: true },
+		{ source: "npm:pi-git-helpers@2.0.1", name: "pi-git-helpers", version: "2.0.1", description: "Commit, branch and review helpers for a coding session.", kind: "npm", installed: false },
+	],
 	"/mcp": mcp,
 	"/mcp/states": { linear: "needs sign-in", notes: "connected" },
 	"/routes": routes,
+	// Decision models: one on a model server of the owner's own, which a route asks; TypeSafe not signed in.
+	"/decisions": { typesafe: { signedIn: false, console: "https://console.typesafe.ai" }, models: [{ name: "decider", model: "decider", server: "studio", where: "the model server studio", routes: ["mail-judge"] }] },
 	"/schedules": schedules,
 	// The files for all agents, under the list on the Agents page: one written, two still empty.
 	"/shared": [
@@ -139,7 +156,7 @@ const meta = {
 /** Nothing of a local machine on the page: no row for it, no "This Mac" or "This computer", nothing to use or set up there. */
 async function noLocalMachine(root: HTMLElement) {
 	await expect(root.querySelector('[data-environment="local"]')).toBeNull();
-	await expect(within(root).queryAllByText(/This (Mac|computer)|Use this (Mac|computer)|Set up pine/)).toHaveLength(0);
+	await expect(within(root).queryAllByText(/This (Mac|computer)|Use this (Mac|computer)|Setting up pine/)).toHaveLength(0);
 }
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -168,6 +185,9 @@ export const Agents: Story = { args: { section: "agents" } };
 
 /** One agent's page: at the top its avatar in its color (coral), which opens the color, and its name, which renames it; then its model, mode, tools and files. */
 export const AgentPage: Story = { args: { section: "agents", agent: "scout" } };
+
+/** Extensions: those for all agents with their versions, the agents' own, and what pi has that pine does not, each with Install. */
+export const Extensions: Story = { args: { section: "extensions" } };
 
 /** MCP servers in each scope and state, with Sign in and Remove, above the form that adds one. */
 export const McpServers: Story = { args: { section: "mcp" } };
@@ -203,7 +223,7 @@ export const SearchFindsNothing: Story = {
 	args: { section: "general" },
 	play: async ({ canvas, userEvent }) => {
 		await userEvent.type(await canvas.findByRole("searchbox", { name: "Search Settings" }), "zzqqxx");
-		await canvas.findByText("Nothing in Settings fits");
+		await canvas.findByText("No matches in Settings");
 	},
 };
 
@@ -234,7 +254,7 @@ export const EnvironmentsMultiWindow: Story = {
 		await expect(within(studio).getByText("in another window")).toBeVisible();
 		await expect(canvasElement.querySelectorAll('[data-slot="open-in-new-window"]')).toHaveLength(3);
 		await userEvent.click(within(studio).getByRole("button", { name: "Forget" }));
-		await expect(await within(document.body).findByRole("button", { name: "Close its window and forget" })).toBeVisible();
+		await expect(await within(document.body).findByRole("button", { name: "Close the window and forget" })).toBeVisible();
 	},
 };
 
@@ -246,6 +266,8 @@ export const ScheduleList: Story = {
 		return (
 			<div className="flex w-full max-w-250 flex-col gap-6">
 				<Schedules />
+				{/* A row opens in the app's one dialog, which App.tsx holds. */}
+				<ThingDialog />
 			</div>
 		);
 	},
@@ -272,6 +294,8 @@ export const RouteList: Story = {
 		return (
 			<div className="flex w-full max-w-250 flex-col gap-6">
 				<Routes />
+				{/* A row opens in the app's one dialog, which App.tsx holds. */}
+				<ThingDialog />
 			</div>
 		);
 	},
@@ -308,6 +332,20 @@ export const NewRouteAsk: Story = {
 		const then = [...document.querySelectorAll("[data-slot=dialog-content] legend")].find((l) => l.textContent === "Then");
 		if (viewport && then) viewport.scrollTop += then.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
 	},
+};
+
+/** The same form with Then set to Make a decision: the question, how it is answered, what of the event is judged, who decides (the models and a source that decides), the answer's name and topic. */
+export const NewRouteDecide: Story = {
+	args: { section: "events" },
+	render: () => {
+		store.agents = agents;
+		return (
+			<Dialog open>
+				<DialogContent showCloseButton={false} className="sm:max-w-2xl"><NewRoute made={() => {}} does="decide" /></DialogContent>
+			</Dialog>
+		);
+	},
+	play: NewRouteAsk.play,
 };
 
 // The client's own SSH key, as a bridge with an SSH of its own gives it (the mobile and the web bridge) (the desktop's bridge has none, and shows no row for it).
@@ -426,7 +464,7 @@ export const AccessNotOfferedWithoutBridgeCalls: Story = {
 /** The outline row of the Settings lists: a title with its badges, lines below it, and actions. */
 export const SettingsItemDefault: Story = {
 	args: { section: "general" },
-	render: () => <SettingsItem title="linear" description={["https://mcp.linear.app/mcp", "for main"]} actions={<span>Sign in</span>} />,
+	render: () => <SettingsItem title="linear" description={["https://mcp.linear.app/mcp", "for main"]} actions={<Button variant="outline" size="sm">Sign in</Button>} />,
 };
 
 /** The same row while its list loads: a bar for the title, bars for the lines, a block for the actions. */
@@ -434,7 +472,7 @@ export const SettingsItemSkeleton: Story = {
 	args: { section: "general" },
 	render: () => <SettingsItem skeleton />,
 	play: async ({ canvasElement }) => {
-		await expect(canvasElement.querySelector("[data-slot=settings-item] [data-slot=skeleton]")).not.toBeNull();
+		await expect(canvasElement.querySelector("[data-slot=settings-item-skeleton] [data-slot=skeleton]")).not.toBeNull();
 	},
 };
 
@@ -450,7 +488,7 @@ function neverAnswers(section: string, agent?: string): Story {
 		play: async ({ canvasElement }) => {
 			const page = canvasElement.querySelector("[data-slot=settings-page]")!;
 			await expect(page.querySelectorAll("[data-slot=skeleton]").length).toBeGreaterThan(0);
-			await expect(page.querySelectorAll("[data-slot=pulse]")).toHaveLength(0);
+			await expect(page.querySelectorAll("[data-slot=pulse], [data-slot=spinner]")).toHaveLength(0);
 			// A value still to come is a bar, never an element that says only "…".
 			await expect([...page.querySelectorAll("*")].filter((x) => x.textContent?.trim() === "…")).toHaveLength(0);
 		},
@@ -463,6 +501,8 @@ export const ModelsLoading = neverAnswers("models");
 export const McpLoading = neverAnswers("mcp");
 /** Skills on their first load. */
 export const SkillsLoading = neverAnswers("skills");
+/** Extensions before the list arrived: bars in the shape of its rows. */
+export const ExtensionsLoading = neverAnswers("extensions");
 /** Events on their first load: sources, schedules and routes as skeleton rows. */
 export const EventsLoading = neverAnswers("events");
 /** One agent's page on its first load: its heading, fields and editor as skeletons. */

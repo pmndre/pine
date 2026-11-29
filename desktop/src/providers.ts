@@ -13,11 +13,24 @@ export const SUBSCRIPTIONS: Record<string, { title: string; about: string }> = {
 	"github-copilot": { title: "GitHub Copilot", about: "Sign in with your GitHub Copilot subscription" },
 };
 
+/**
+ * The providers people most often have an API key for, by the provider's id in pi, in the order the
+ * setup conversation offers them; every other one is found by searching. The name is the company's,
+ * since a key comes from it ("Anthropic", not "Claude").
+ */
+export const KEY_PROVIDERS: Record<string, { title: string; about: string }> = {
+	anthropic: { title: "Anthropic", about: "Claude models. A key from console.anthropic.com" },
+	openai: { title: "OpenAI", about: "GPT models. A key from platform.openai.com" },
+	google: { title: "Google Gemini", about: "Gemini models. A key from Google AI Studio" },
+	openrouter: { title: "OpenRouter", about: "Models from many companies with one key from openrouter.ai" },
+	xai: { title: "xAI", about: "Grok models. A key from console.x.ai" },
+};
+
 /** Providers that are better known by another name, and what to say about them on their row. */
 const KNOWN: Record<string, { title?: string; about?: string; words: string }> = {
 	// pi took out the sign-in with a Gemini subscription (Gemini CLI, Antigravity): searching for one finds this row,
 	// which says what works instead.
-	google: { title: "Google Gemini", about: "Needs an API key from Google AI Studio: there is no sign-in with a Gemini or Antigravity subscription", words: "gemini antigravity gemini-cli ai studio" },
+	google: { title: "Google Gemini", about: "Needs an API key from Google AI Studio. Signing in with a Gemini or Antigravity subscription is not possible", words: "gemini antigravity gemini-cli ai studio" },
 	"google-vertex": { words: "gemini" },
 	anthropic: { words: "claude anthropic" },
 	"openai-codex": { words: "chatgpt codex gpt" },

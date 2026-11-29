@@ -1,10 +1,12 @@
-import { TriangleAlertIcon } from "lucide-react";
+import { ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Item, ItemContent, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Printed } from "@/components/printed";
@@ -17,15 +19,31 @@ const labelParts = (label: string): [string, string] => {
 	return m ? [m[1], m[2]] : [label, ""];
 };
 
+/** Why pine asks, and what each yes would cover. */
+function Why({ req }: { req: Approval }) {
+	return (
+		<>
+			Why pine is asking: {req.why}
+			{req.holds ? <div>“Allow” covers {req.holds}, so pine will not ask about it again there.</div> : null}
+			{req.remember ? <div>“Always here” stops asking about {req.remember} in this conversation.</div> : null}
+			{!req.remember && !req.holds && !req.inputs?.length ? <div>pine asks about this each time. It has no “always” option.</div> : null}
+		</>
+	);
+}
+
 /** A request for the owner's approval. Values only the owner has are typed here and go straight to the daemon. */
 export function ApprovalDialog({ req }: { req: Approval }) {
 	const s = store;
 	const fields = req.inputs ?? [];
 	const [values, setValues] = useState<Record<string, string>>({});
+	// An empty value is marked as missing once the owner tried to allow without it, not before.
+	const [tried, setTried] = useState(false);
+	const missing = (name: string) => tried && !values[name]?.trim();
 	// The first value asked for, where there is one; past what is to be approved, which comes first.
 	const first = useRef<HTMLInputElement>(null);
 	const allow = (always = false) => {
 		if (fields.length) {
+			setTried(true);
 			const empty = fields.find((f) => !values[f.name]?.trim());
 			if (empty) return void document.getElementById(`ap-${empty.name}`)?.focus();
 			return void s.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])));
@@ -49,46 +67,145 @@ export function ApprovalDialog({ req }: { req: Approval }) {
 	}, [req.id]);
 	return (
 		<Dialog open onOpenChange={(open) => open || s.closeAsking()}>
-			<DialogContent data-tone="warn" showCloseButton={false} initialFocus={fields.length ? first : true} className="sm:max-w-xl">
+			<DialogContent showCloseButton={false} initialFocus={fields.length ? first : true} className="sm:max-w-xl" data-dialog="approval" data-tool={req.tool} data-inputs={fields.length || undefined}>
 				<DialogHeader>
-					<DialogTitle className="flex items-center gap-2"><TriangleAlertIcon className="text-warn" /> {fields.length ? "Approval needed, and something only you have" : "Approval needed"}</DialogTitle>
+					<DialogTitle className="flex items-center gap-2"><TriangleAlertIcon className="text-warn" /> {fields.length ? "Approval needed, plus something only you can provide" : "Approval needed"}</DialogTitle>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 max-h-(--dialog-scroll) min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 				<div className="flex flex-col gap-3 px-4 select-text">
 					<div className="flex items-center gap-2 text-muted-foreground">
 						<span>{req.agent}</span>
 						{req.task ? <span className="text-faint">task #{req.task}</span> : null}
-						<Badge variant="secondary" className="font-mono">{req.tool}</Badge>
+						<Badge variant="secondary">{req.tool}</Badge>
 					</div>
 					<Printed sm text={req.summary} />
-					<div className="text-xs text-muted-foreground">
-						Why you are asked: {req.why}
-						{req.holds ? <div>“Allow” holds for {req.holds}: you are not asked about it again there.</div> : null}
-						{req.remember ? <div>“Always here” stops asking about {req.remember} in this conversation.</div> : null}
-						{!req.remember && !req.holds && !fields.length ? <div>You are asked about this each time: there is no “always” for it.</div> : null}
-					</div>
-					{fields.map((f, i) => {
-						const [name, about] = labelParts(f.label ?? f.name);
-						return (
-							<Field key={f.name}>
-								<FieldLabel htmlFor={`ap-${f.name}`}>{name}{fields.length > 1 ? <span className="text-faint"> · {i + 1} of {fields.length}</span> : null}</FieldLabel>
-								{about ? <FieldDescription>{about}</FieldDescription> : null}
-								<Input id={`ap-${f.name}`} ref={i === 0 ? first : undefined} className="font-mono" type={f.secret !== false ? "password" : "text"} autoComplete="off" spellCheck={false} value={values[f.name] ?? ""} onChange={(e) => setValues({ ...values, [f.name]: e.target.value })} onKeyDown={(e) => e.key === "Enter" && allow()} />
-							</Field>
-						);
-					})}
-					{fields.length ? <FieldDescription>{fields.some((f) => f.secret !== false) ? "What you type is not shown, goes into pine's .env file, and never reaches the agent or the model." : "Without it, this cannot be allowed."}</FieldDescription> : null}
+					{/* Lines of their own inside it: a div, since the stock description is a paragraph. */}
+					<DialogDescription render={<div />}>
+						<Why req={req} />
+					</DialogDescription>
+					{fields.length ? (
+						<FieldGroup>
+							{fields.map((f, i) => {
+								const [name, about] = labelParts(f.label ?? f.name);
+								return (
+									<Field key={f.name} data-invalid={missing(f.name) || undefined}>
+										<FieldLabel htmlFor={`ap-${f.name}`}>{name}{fields.length > 1 ? <span className="text-faint"> · {i + 1} of {fields.length}</span> : null}</FieldLabel>
+										{about ? <FieldDescription>{about}</FieldDescription> : null}
+										<Input id={`ap-${f.name}`} ref={i === 0 ? first : undefined} aria-invalid={missing(f.name) || undefined} type={f.secret !== false ? "password" : "text"} autoComplete="off" spellCheck={false} value={values[f.name] ?? ""} onChange={(e) => setValues({ ...values, [f.name]: e.target.value })} onKeyDown={(e) => e.key === "Enter" && allow()} />
+										{/* What becomes of the values, said once, under the last of them. */}
+										{i === fields.length - 1 ? <FieldDescription>{fields.some((f) => f.secret !== false) ? "What you type stays hidden. It is saved in pine's .env file and never reaches the agent or the model." : "pine cannot allow this without it."}</FieldDescription> : null}
+									</Field>
+								);
+							})}
+						</FieldGroup>
+					) : null}
 				</div>
 				</ScrollArea>
 				<DialogFooter>
-					<Button variant="ghost" onClick={() => s.closeAsking()}>Later <Kbd>esc</Kbd></Button>
+					<Button variant="ghost" data-action="later" onClick={() => s.closeAsking()}>Later <Kbd>esc</Kbd></Button>
 					<span className="min-w-0 flex-1" />
-					{/* A key on a filled button is a darker shade of the button, in the button's own text color. */}
-					<Button variant="destructive" onClick={() => void s.decide(req.id, false)}>Deny{fields.length ? "" : <Kbd className="bg-black/15 text-current">d</Kbd>}</Button>
-					{req.remember && !fields.length ? <Button variant="outline" onClick={() => allow(true)}>Always here <Kbd>s</Kbd></Button> : null}
-					<Button onClick={() => allow()}>{fields.length ? "Save and allow" : req.holds ? "Allow" : "Allow once"}{fields.length ? "" : <Kbd className="bg-black/15 text-current">a</Kbd>}</Button>
+					<Button variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny{fields.length ? "" : <Kbd>d</Kbd>}</Button>
+					{req.remember && !fields.length ? <Button variant="outline" data-action="always" onClick={() => allow(true)}>Always here <Kbd>s</Kbd></Button> : null}
+					<Button data-action="allow" onClick={() => allow()}>{fields.length ? "Save and allow" : req.holds ? "Allow" : "Allow once"}{fields.length ? "" : <Kbd>a</Kbd>}</Button>
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+/** How long after something new has joined a list its yes to all waits: a press meant for what was there must not allow what has just come. */
+const SETTLE_MS = 500;
+
+/**
+ * Several requests that a yes or a no answers, asked at once: a list with a row for each, closed until
+ * the owner opens it. What a row warns of shows while it is closed. Allowed or denied all together, or
+ * one at a time from an open row.
+ */
+export function ApprovalsDialog({ reqs }: { reqs: Approval[] }) {
+	const s = store;
+	const newest = reqs[reqs.length - 1]?.id;
+	const [settledAt, setSettledAt] = useState<string>();
+	const settled = settledAt === newest;
+	const [sending, setSending] = useState(false);
+	const agents = new Set(reqs.map((r) => r.agent)).size > 1;
+	const all = (allow: boolean) => {
+		if (sending || (allow && !settled)) return;
+		setSending(true);
+		void s.decideAll(reqs, allow).finally(() => setSending(false));
+	};
+	useEffect(() => {
+		const timer = window.setTimeout(() => setSettledAt(newest), SETTLE_MS);
+		return () => window.clearTimeout(timer);
+	}, [newest]);
+	useEffect(() => {
+		const key = (e: KeyboardEvent) => {
+			if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+			if (e.key === "a" || e.key === "y") all(true);
+			else if (e.key === "d" || e.key === "n") all(false);
+			else return;
+			e.preventDefault();
+		};
+		window.addEventListener("keydown", key);
+		return () => window.removeEventListener("keydown", key);
+	});
+	return (
+		<Dialog open onOpenChange={(open) => open || s.closeAsking()}>
+			<DialogContent showCloseButton={false} className="sm:max-w-xl" data-dialog="approvals">
+				<DialogHeader>
+					<DialogTitle className="flex items-center gap-2"><TriangleAlertIcon className="text-warn" /> {reqs.length === 1 ? "Approval needed" : `${reqs.length} approvals needed`}</DialogTitle>
+					<DialogDescription>Open a row to read it in full, or to answer it by itself. “Allow all” allows every row once.</DialogDescription>
+				</DialogHeader>
+				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ItemGroup className="px-4">
+						{reqs.map((req) => <Row key={req.id} req={req} showAgent={agents} />)}
+					</ItemGroup>
+				</ScrollArea>
+				<DialogFooter>
+					<Button variant="ghost" data-action="later" onClick={() => s.closeAsking()}>Later <Kbd>esc</Kbd></Button>
+					<span className="min-w-0 flex-1" />
+					<Button variant="destructive" data-action="deny-all" disabled={sending} onClick={() => all(false)}>Deny all<Kbd>d</Kbd></Button>
+					<Button data-action="allow-all" disabled={sending || !settled} onClick={() => all(true)}>Allow all<Kbd>a</Kbd></Button>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	);
+}
+
+/** One request of the list: what it is and what it warns of, and under that, once opened, all that the dialog of one shows. */
+function Row({ req, showAgent }: { req: Approval; showAgent: boolean }) {
+	const s = store;
+	return (
+		<Collapsible role="listitem" data-approval={req.id} data-tool={req.tool}>
+			<Item variant="outline" size="sm">
+				<CollapsibleTrigger render={<Item size="xs" className="group/row cursor-pointer p-0 text-start hover:bg-muted" render={<button type="button" />} />}>
+					<ItemMedia variant="icon">
+						<ChevronRightIcon className="transition-transform group-data-panel-open/row:rotate-90" />
+					</ItemMedia>
+					<ItemContent className="min-w-0">
+						<ItemTitle>
+							<Badge variant="secondary">{req.tool}</Badge>
+							{showAgent ? <span className="text-muted-foreground">{req.agent}</span> : null}
+							{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+							{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
+							{req.holds ? <Badge variant="outline" data-mark="holds">for {req.holds}</Badge> : null}
+						</ItemTitle>
+						{/* On one paragraph: a command's second line must not be the part that a closed row leaves out unsaid. */}
+						<ItemDescription>{req.summary.replace(/\s+/g, " ")}</ItemDescription>
+					</ItemContent>
+				</CollapsibleTrigger>
+				<CollapsibleContent className="w-full">
+					<div className="flex flex-col gap-3 select-text">
+						{req.task ? <div className="text-faint">{req.agent}, task #{req.task}</div> : null}
+						<Printed sm text={req.summary} />
+						<div className="text-muted-foreground"><Why req={req} /></div>
+						<ItemFooter className="justify-end">
+							<Button size="sm" variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny</Button>
+							{req.remember ? <Button size="sm" variant="outline" data-action="always" onClick={() => void s.decide(req.id, true, true)}>Always here</Button> : null}
+							<Button size="sm" data-action="allow" onClick={() => void s.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
+						</ItemFooter>
+					</div>
+				</CollapsibleContent>
+			</Item>
+		</Collapsible>
 	);
 }

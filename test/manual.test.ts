@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { createManual, loadManual, partsOf, showRead, showSearch, stem } from "../src/manual.ts";
+import { chapter, chapters, createManual, loadManual, lookUp, partsOf, pineManual, showRead, showSearch, stem } from "../src/manual.ts";
 import { harness, mockMsg } from "./support/harness.ts";
 
 const run = promisify(execFile);
@@ -32,12 +32,37 @@ test("manual: a file is cut into a part per heading and a part per row that desc
 test("manual: questions in an agent's own words find the part of pine's manual that answers them", () => {
 	const manual = createManual(loadManual(DOCS));
 	assert.ok(manual.parts.length > 300, `${manual.parts.length} parts`);
-	const top = (q: string, n = 3) => manual.search(q, n).hits.map((h) => h.id);
-	// [what is asked, a part that must be among the first three]
+	// What the agent is shown: the `manual` tool gives 6 parts for one question and 4 for each of several
+	// (`showSearch`), so an answer among the first 4 is found. Asking for less would hold every question
+	// to the ranking of all the others, and a sentence added anywhere in docs/ could push one out.
+	const top = (q: string, n = 4) => manual.search(q, n).hits.map((h) => h.id);
+	// [what is asked, a part that must be among the first four]
 	const cases: Array<[string, RegExp]> = [
 		["telegram pairing code", /^source-types#telegram$/],
+		["where can I read the documentation myself in the app", /^desktop#the-manual$/],
+		["the app's side bar only lists one agent, how do I see another agent's conversations", /^desktop#the-window/],
+		["how do I see which of my other agents needs me or failed while the side bar shows one agent", /^desktop#the-window/],
+		["I have fifty agents, how do I find one in the switcher", /^desktop#(the-window|in-the-agent-switcher)/],
+		["where in the app do I see the schedules and routes one agent made for itself", /^desktop#settings/],
+		["my owner typed a message instead of picking one of the answers I offered", /^(agents#when-the-agent-asks-you-something|agents#a-message-while-the-agent-works|desktop#when-the-agent-asks-you-something|setup)/],
+		["turn off the card that shows an agent's questions above the input", /^desktop#/],
+		["how do I answer an agent's question", /^(agents#when-the-agent-asks-you-something|desktop#when-the-agent-asks-you-something|setup)/],
+		["the agent asked me several questions, how do I say which one my answer is for", /^(tui|desktop)#when-the-agent-asks-you-something/],
+		["quote one of the agent's questions in my reply", /^desktop#quoting-part-of-a-conversation/],
+		["install the mac app with brew", /^desktop#getting-it/],
+		["does a question time out", /^(agents#when-the-agent-asks-you-something|tui#when-the-agent-asks-you-something|configuration#|security#4-taint-and-approvals)/],
+		["only wake the agent for mail that is probably urgent, as a number I can filter on", /^events#typed-questions/],
+		["a decision model service that answers with a probability instead of text", /^(events#typed-questions|configuration#decision-models)/],
+		["set up jev with my typesafe key", /^configuration#decision-models/],
+		["use the decision model pinecone serves on my mac for a route", /^(configuration#decision-models|events#typed-questions)/],
+		["test a route without waiting for a real event", /^events#trying-a-route/],
+		["react to each click on my page with a script instead of waking the agent", /^(events#running-a-script|interfaces)/],
 		["can the agent use bold text and formatting in telegram messages, markdown", /^source-types#telegram$/],
 		["why do questions of one agent show up in the telegram bot of another agent", /^source-types#telegram$/],
+		["the agent asks me to pick several things, how do I tick more than one in the terminal", /^tui#when-the-agent-asks-you-something$/],
+		["the agent asked me a question in the terminal, can I answer with the number of an answer", /^tui#when-the-agent-asks-you-something$/],
+		["answer a question with several choices from telegram", /^source-types#telegram/],
+		["my schedule asked me something while I was away, how do I reply from my phone", /^source-types#telegram/],
 		["how do sub-agents know which of them looks at which file", /^boards(#a-pool-of-sub-agents)?$/],
 		["ten agents on one project: how do they share what they found", /^boards/],
 		["more than four sub-agents at once", /^boards#a-pool-of-sub-agents$/],
@@ -83,10 +108,19 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["put my coding chats into folders so the list stays tidy", /^agents#groups-of-conversations/],
 		["group the okapi conversations together", /^(agents#groups-of-conversations|setup#conversations-and-tabs)/],
 		["delete a whole group with its conversations", /^(agents#groups-of-conversations|setup#conversations-and-tabs)/],
-		["start the daemon from a desktop app and get its token", /^operations#(a-ui-of-its-own|commands\/pine-service)/],
-		["change a setting over the control api from a script", /^operations#(setting-pine-up-through-the-control-api|the-control-api)/],
-		["save a file from an editor through the daemon", /^(operations#setting-pine-up-through-the-control-api\/post-agents-id-view-write|security#3-the-sandbox|coding#from-a-script)/],
-		["sign in to a model provider from another program", /^operations#setting-pine-up-through-the-control-api/],
+		["start the daemon from a desktop app and get its token", /^commands($|#a-ui-of-its-own|#pine-service)/],
+		["how do I see which pine daemons are running on my computer", /^commands($|#pine-list)/],
+		["kill every pine process that is still running", /^commands($|#pine-killall)/],
+		["change a setting over the control api from a script", /^api($|#setting-pine-up-through-the-control-api)/],
+		["save a file from an editor through the daemon", /^(api#setting-pine-up-through-the-control-api\/post-agents-id-view-write|security#3-the-sandbox|coding#from-a-script)/],
+		["sign in to a model provider from another program", /^api#setting-pine-up-through-the-control-api/],
+		["I restarted my llama server with a bigger context window, how does pine know", /^setup#setting-up-a-model/],
+		["my server loaded another model but pine does not show it", /^(setup#setting-up-a-model|operations#problems)/],
+		["turn off thinking for one of my local models", /^(setup#setting-up-a-model|configuration#thinking-levels)/],
+		["only one request at a time to the model on my laptop", /^(setup#setting-up-a-model|configuration#.*limits-models)/],
+		["which models does my llama server have that pine does not know about", /^setup#(setting-up-a-model|.*\/models$)/],
+		["configure_model", /configure-model$/],
+		["remove_model", /remove-model$/],
 		["alert my owner unattended without approval for each message", /^sources#telling-you-needs-no-approval$/],
 		["send a photo or a video clip to my owner on telegram", /^sources#a-picture-or-a-video-with-the-message$/],
 		["camera events pile up in my conversation and the context grows", /^sources#a-fresh-conversation-for-every-event$/],
@@ -104,15 +138,31 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["I have more conversations than the model server has slots, is each read again", /^(agents#what-the-model-server-keeps|operations#problems)/],
 		["can I talk to pine instead of typing", /^(tui|desktop)#(dictating-a-message|commands|keys)/],
 		["is there an app with a window instead of the terminal", /^desktop/],
+		["getting started with pine", /^desktop#onboarding/],
+		["how do I get started", /^desktop#onboarding/],
+		["set pine up", /^desktop#onboarding/],
+		["pine did not find the Ollama running on my computer", /^setup#a-model-server-on-this-computer/],
+		["the app opened a setup conversation, what is it", /^desktop#onboarding/],
+		["what is Onboarding", /^desktop#onboarding/],
+		["I typed in setup and it says there is no model yet to answer that", /^desktop#onboarding/],
 		["how do I search my old sessions for something that was said", /^desktop#finding-a-conversation/],
 		["the Pine app keeps forgetting the ssh server I entered", /^desktop#environments/],
 		["how do I reply to one sentence of the agent's answer in the app", /^desktop#quoting-part-of-a-conversation/],
+		["put two conversations side by side in the app", /^desktop#groups-of-tabs/],
+		["where did the browser panel go in the Pine app", /^desktop#(the-browser|groups-of-tabs|the-window)/],
+		["a site refuses the agent's browser, can it use my real chrome where I am logged in", /^mcp#your-own-browser/],
+		["hand the agent a tab I already have open in brave", /^mcp#your-own-browser/],
+		["pine chrome", /^(mcp#your-own-browser|commands#)/],
 		["how do I search the settings in the Pine app for a setting whose name I know", /^desktop#settings/],
 		["where did the list of conversations go when I made the pine window narrow, to put it beside another app", /^desktop#the-window/],
 		["close the other tabs in the app; does a conversation go away with its tab", /^desktop#the-window/],
+		["move between the tabs of the pine app with the arrow keys instead of clicking", /^desktop#the-window$/],
+		["the gear and folder buttons beside an agent in the side bar only show when I hover, can I reach them with the keyboard", /^desktop#the-window$/],
 		["pull a tab out of the pine app into its own window, like in chrome", /^desktop#multiple-windows/],
 		["is there a settings panel where I can change pine's configuration by clicking", /^desktop#settings/],
 		["an editor to change a file myself beside the conversation", /^desktop#the-code-panel-and-the-editor/],
+		["how do I rename or delete several files in the side panel, can I select more than one", /^desktop#files/],
+		["search for a word inside the files of my project, not just file names", /^desktop#(files|the-code-panel-and-the-editor)/],
 		["can I run the commands the agent gives me with a play button", /^desktop#the-terminal/],
 		["where do I type shell commands myself in the Pine app", /^desktop#the-terminal/],
 		["does the mac app start pine or do I have to start it first", /^desktop#the-daemon-started-or-reused/],
@@ -122,7 +172,6 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["how do I install pine on my iPhone", /^mobile#(getting-it|on-an-iphone)/],
 		["the app on my iphone stopped opening after a week", /^mobile#on-an-iphone/],
 		["I reinstalled the app with another Apple ID and my server refuses me", /^mobile#the-phone-s-key/],
-		["try the iOS app on the simulator", /^mobile#ios/],
 		["the phone app shows a key, where do I add it on my server", /^mobile#the-phone-s-key/],
 		["the app on my phone says the host key of my server changed", /^mobile#the-machine-s-host-key/],
 		["how do I reach the computer at home from my mobile when I am out", /^mobile#making-a-machine-reachable/],
@@ -148,12 +197,13 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["the app says the browser for the web tools is not on this Mac", /^(desktop#the-first-start|desktop#settings|operations#problems)/],
 		["my agent says its model cannot answer because the claude command is missing", /^(desktop#the-first-start|operations#problems)/],
 		["try the beta before it is released", /^operations#trying-a-version-before-it-is-released/],
-		["code sign the mac app with my apple developer certificate and notarize it", /^desktop#packing-and-signing/],
 		["use the app with pine running on my server over ssh", /^desktop#environments/],
 		["switch the window between the pine on my laptop and the one on a remote machine", /^desktop#environments/],
-		["open the terminal ui on the pine running on my server, from my laptop", /^(tui#the-pine-of-another-machine|operations#commands\/pine---ssh)/],
+		["open the terminal ui on the pine running on my server, from my laptop", /^(tui#the-pine-of-another-machine|commands#pine---ssh)/],
 		["voice input does not work on linux", /^tui#dictating-a-message/],
 		["how many tokens per second does my model make, and how fast does it process the prompt", /^tui#(how-fast-the-model-is|what-a-model-thinks)/],
+		["when I send a message the conversation jumps and my message goes to the top", /^(configuration#identity-and-model|setup#changing-and-removing-an-agent|desktop#)/],
+		["keep my message at the bottom and follow the answer like a terminal", /^(configuration#identity-and-model|setup#changing-and-removing-an-agent|desktop#)/],
 		["how do I give an agent its own colour", /^(setup#(changing-and-removing-an-agent\/color|changing-and-removing-an-agent|creating-an-agent)|configuration#.*color)/],
 		["my owner wants an agent deleted together with its folder", /^(setup#(changing-and-removing-an-agent|the-main-agent-administers-pine|the-tools)|pine#if-you-are-an-agent-running-inside-pine)/],
 		["give another agent a different model and let it read a folder", /^setup#(changing-and-removing-an-agent|the-main-agent-administers-pine|the-tools)/],
@@ -163,10 +213,12 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["my owner wants to rename the books agent to ledger", /^setup#(renaming-an-agent|the-tools)/],
 		["what does an agent that delegates see about the other agent", /^agents#handing-work-to-another-agent/],
 		["change what an agent is for", /^setup#(changing-and-removing-an-agent|the-main-agent-administers-pine)/],
-		["update an agent's settings from the command line", /^(setup#(the-main-agent-administers-pine|changing-and-removing-an-agent)|operations#commands)/],
+		["update an agent's settings from the command line", /^(setup#(the-main-agent-administers-pine|changing-and-removing-an-agent)|commands)/],
 		["my owner was asked to let me read a folder although I never asked for it", /^(security#(when-a-call-needs-something-outside|modes-how-much-an-agent-does-without-asking)|operations#problems)/],
 		["ls says no such file for a folder in my owner's home that I wrote with ~", /^(security#when-a-call-needs-something-outside|operations#problems)/],
 		["a command was refused a file it did not name, what happens then", /^security#when-a-call-needs-something-outside/],
+		["why was my owner asked before I could save a note in my memory after reading a web page", /^security#(its-own-memory-and-instructions-after-outside-content|4-taint-and-approvals)$/],
+		["a sub-agent was not allowed to change MEMORY.md", /^security#its-own-memory-and-instructions-after-outside-content$/],
 		["how do I turn off the question pine asks itself when a command needs a folder outside the sandbox", /^(configuration#pine-json|security#when-a-call-needs-something-outside)/],
 		["how do I see what the model was thinking before it answered", /^tui#what-a-model-thinks/],
 		["the conversation is cluttered with tool calls, can they be collapsed so that I only see the answer", /^tui#the-tool-calls-of-a-turn/],
@@ -181,6 +233,7 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["how do I point the agent at one file and a few lines of it", /^tui#pointing-at-a-file/],
 		["tell me with a sound when the agent has finished", /^tui#commands/],
 		["open the browser so my owner can see it and log in", /^mcp#seeing-the-browser/],
+		["does my agent see the usage notes an mcp server sends when it connects", /^mcp#/],
 		["is the browser headless", /^mcp#(seeing-the-browser|bundled-browser)/],
 		["remind me every morning at seven", /^events#(ask-the-agent|in-the-files|schedules)/],
 		["cron job", /^(events#|operations#coming-from-openclaw)/],
@@ -216,6 +269,7 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["slack was disconnected for a while, is what came in during that time complete or incomplete", /^source-types#(after-a-time-without-a-connection|slack)/],
 		["messages in an encrypted matrix room do not arrive", /^source-types#matrix/],
 		["discord closes the connection, something about message content intent", /^source-types#discord/],
+		["the bot on our zulip never notices when somebody mentions it", /^source-types#zulip/],
 		["tell me when an email from my bank arrives", /^source-types#(mail|which-type)/],
 		["does watching my inbox mark messages as read", /^source-types#mail/],
 		["my NAS can only send email notifications", /^source-types#(smtp|which-type-for-which-service)/],
@@ -239,7 +293,11 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["device with its own protocol new kind of source", /^sources#(a-source-type-of-your-own|ask-the-main-agent)/],
 		["what counts as outside content", /^security#|^sources#trust|^configuration#pine-json\/security-taint/],
 		["approval dialog always allow in this conversation", /^(security#4|tui#approvals)/],
+		["clicking allow for every single skill, can I confirm them all at once", /^(tui#several-at-once|tui#approvals|desktop#|security#4)/],
 		["write down how to do something as a skill", /^agents#(skills|ask-the-agent)/],
+		["my skill does not show up in the list and could not be loaded", /^agents#(a-skill-that-cannot-be-loaded|skills|troubleshooting)/],
+		["install a plugin from npm that gives agents more tools", /^extensions#/],
+		["which plugins are installed", /^extensions#/],
 		["sub-agents in parallel", /^agents#sub-agents/],
 		["run a helper on a different model than my own", /^agents#sub-agents/],
 		["give a sub task to a bigger model with more reasoning", /^agents#sub-agents/],
@@ -262,6 +320,7 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["open a project folder for a conversation", /^coding#a-folder-for-a-conversation/],
 		["the agent messed up my files with its last change, how do I get them back the way they were", /^coding#(taking-a-message-back|what-is-restored)/],
 		["revert what the agent just did and ask again differently", /^(coding#(taking-a-message-back|what-is-restored)|tui#commands\/undo)/],
+		["go back to an earlier message of mine and undo everything after it", /^coding#taking-a-message-back/],
 		["/redo", /redo$/],
 		["can I fork a chat to try something else without losing the original", /^(agents#branching-a-conversation|tui#.*branch|desktop#)/],
 		["try a second way from an earlier point of the conversation without losing the first", /^agents#branching-a-conversation/],
@@ -348,11 +407,11 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["skill single conversation location on disk", /^(setup#what-is-written|agents#)/],
 		["code pane open terminal columns beside conversation", /^coding#the-code-pane/],
 		["web address watch failed checks unreachable down up", /^source-types#http/],
-		["pine schedules list scheduled command", /^(operations#commands|events#ask-the-agent)/],
-		["shell command list every skill list scheduled tasks", /^operations#commands/],
+		["pine schedules list scheduled command", /^(commands|events#ask-the-agent)/],
+		["shell command list every skill list scheduled tasks", /^commands/],
 		["conversation removed renamed sources set up for one conversation", /^setup#(three-scopes|what-is-written|conversations-and-tabs)/],
 		["sub-agents helpers run at the same time default concurrency", /^(agents#sub-agents|configuration#working-with-other-agents)/],
-		["model runs agent no model named default model", /^configuration#/],
+		["model runs agent no model named default model", /^(configuration#|setup#setting-up-a-model)/],
 		["notify owner phone message away push", /^(source-types#telegram|sources#sending-through-a-source)/],
 		["autonomy levels without asking", /^(security#modes|tui#modes)/],
 		["drag folder onto terminal window drop", /^(coding#a-folder-for-a-conversation|tui#attachments)/],
@@ -369,7 +428,6 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["reach my pine from a work laptop where I cannot install anything", /^web/],
 		["the browser shows a fingerprint SHA256 what do I do with it", /^web#/],
 		["where is the key of the browser kept and can a web page steal it", /^web#/],
-		["try the browser version of a pull request before it is merged", /^web#(previews|web-preview)/],
 		["use the web client with a machine on my tailscale network", /^web#a-machine-on-a-tailnet/],
 		["the browser cannot reach my mac that is only on tailscale", /^web#a-machine-on-a-tailnet/],
 		// The first screen's link to the SSH view: in "The first screen" (Using it), and the official service's row of the paired section.
@@ -399,6 +457,11 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["can my phone find my mac on the wifi without scanning a code", /^(mobile#a-computer-on-this-network|desktop#(without-scanning-a-code|from-a-phone-without-ssh|browser-access))/],
 		["stop phones on the same network from seeing my computer", /^desktop#(without-scanning-a-code|pairing-a-device|what-the-app-is-careful-about)/],
 		["the phone app lists no computer under on this network", /^(mobile#a-computer-on-this-network|desktop#when-a-paired-device-does-not-connect)/],
+		// Found while the manual was checked against the code.
+		["is a run that a webhook started ever asked about anything", /^security#(2-where-content-came-from-decides-what-it-may-do|modes-how-much-an-agent-does-without-asking)/],
+		["can a downloaded file make the conversation count as outside content", /^security#(downloads|4-taint-and-approvals)/],
+		["the telegram bot gets no messages, another program reads them", /^source-types#telegram$/],
+		["read a serial device on windows", /^source-types#serial/],
 	];
 	const missed = cases.filter(([q, want]) => !top(q).some((id) => want.test(id))).map(([q]) => `${q} → ${top(q).join(", ")}`);
 	assert.deepEqual(missed, []);
@@ -420,7 +483,7 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 	assert.match(showRead(long, ["long@2"]), /page 2 of 2\)[\s\S]*Paragraph 299 of a long part\.$/);
 	assert.match(showRead(manual, ["telegram"]), /^## source-types#telegram/, "the last piece of an id is enough when it is the only one");
 	assert.match(showRead(manual, ["source-types#telegramm"]), /"source-types#telegramm" is not a part of the manual\. Close to it: [^\n]*source-types#telegram/);
-	assert.match(manual.contents(), /^pine: pine\n[\s\S]*\nsources: Event sources and subscriptions\n    sources#a-first-example/);
+	assert.match(manual.contents(), /^pine: Introduction\n[\s\S]*\nsources: Event sources and subscriptions\n    sources#a-first-example/);
 });
 
 test("manual: every agent has it as a tool instead of a skill in its prompt, and pine manual is the same search in a shell", async () => {
@@ -442,4 +505,46 @@ test("manual: every agent has it as a tool instead of a skill in its prompt, and
 	assert.match(found.stdout, /^"telegram pairing": \d of \d+ parts, the best first\n1\. source-types#telegram /);
 	const part = await run(process.execPath, [CLI, "manual", "--read", "source-types#telegram"]);
 	assert.ok(part.stdout.startsWith("## source-types#telegram"));
+});
+
+test("manual: a person reads it as a book, chapters in the order of the index's table, each whole, and searches it as an agent does", () => {
+	const manual = pineManual(DOCS);
+	const list = chapters(manual);
+	assert.equal(list[0].id, "pine", "the index comes first");
+	assert.equal(list[1].id, "overview", "then the files in the order the index's table names them");
+	assert.deepEqual([...new Set(list.map((c) => c.group))], ["Start here", "Where you talk to pine", "Agents", "Reacting to the world", "Setting pine up", "Reference"], "each chapter in its part of the manual, the index in the first");
+	assert.equal(new Set(list.map((c) => c.id)).size, list.length);
+	assert.ok(list.find((c) => c.id === "sources")!.sections.some((x) => x.id === "sources#a-first-example"));
+
+	const sources = chapter(manual, "sources")!;
+	assert.equal(sources.sections[0].level, 1);
+	assert.ok(sources.sections.slice(1).every((x) => x.level === 2 || x.level === 3));
+	assert.ok(sources.sections.every((x) => x.id === "sources" || x.id.startsWith("sources#")), "a chapter holds its own file and nothing else");
+	assert.equal(chapter(manual, "../package"), undefined, "a chapter is named by its id, never a path");
+	assert.equal(chapter(manual, "sources#a-first-example"), undefined, "a section is not a chapter");
+
+	const hits = lookUp(manual, "remind me every morning");
+	assert.ok(hits.length);
+	assert.equal(hits[0].chapter, "events", "a reminder is a schedule");
+	const row = lookUp(manual, "bashTimeoutSec").find((h) => h.row);
+	assert.ok(row, "a key is found by its name");
+	assert.ok(chapter(manual, row!.chapter)!.sections.some((x) => x.id === row!.section), "a row opens at the section it stands in");
+});
+
+test("manual: the control API hands the owner's UI the chapters, a chapter and a search", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const get = async (url: string, token = h.pine.token) => {
+		const res = await fetch(base + url, { headers: { authorization: `Bearer ${token}` } });
+		return { status: res.status, body: (await res.json()) as any };
+	};
+	const list = await get("/manual");
+	assert.equal(list.status, 200);
+	assert.equal(list.body[0].id, "pine");
+	const one = await get("/manual/chapter?id=overview");
+	assert.equal(one.body.title, "How pine works");
+	assert.equal((await get("/manual/chapter?id=..%2F..%2Fpackage.json")).status, 404);
+	const found = await get(`/manual/search?q=${encodeURIComponent("telegram pairing")}`);
+	assert.ok(found.body.some((x: any) => x.chapter === "source-types"));
+	assert.equal((await get("/manual", "wrong")).status, 401, "the manual is behind the token like the rest of the control API");
 });

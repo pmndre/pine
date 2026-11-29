@@ -16,10 +16,14 @@ test("quotes: what comes in is checked piece by piece", () => {
 	const ok = readQuotes([
 		{ text: "an answer's words", source: { task: 3, part: "answer" }, extra: "dropped" },
 		{ text: "the letter's", source: "letter" },
+		{ text: "Q2 · Which end?", source: { task: 3, part: "questions" } },
+		{ text: "a note of pine's" },
 	]);
 	assert.deepEqual(ok, [
 		{ text: "an answer's words", source: { task: 3, part: "answer" } },
 		{ text: "the letter's", source: "letter" },
+		{ text: "Q2 · Which end?", source: { task: 3, part: "questions" } },
+		{ text: "a note of pine's" },
 	]);
 	assert.equal(typeof readQuotes("nope"), "string");
 	assert.equal(typeof readQuotes([{ text: "", source: "letter" }]), "string");
@@ -85,7 +89,7 @@ test("quotes: the control API takes them from the owner, the agent reads them be
 test("quotes: a branch carries them with the numbers its copies got, and only the owner's messages have any", async () => {
 	const h = await harness({ agents: { main: {} } });
 	const first = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `start ${mockMsg([{ text: "ANSWER-ONE" }])}` });
-	const quoted = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `and? ${mockMsg([{ text: "ANSWER-TWO" }])}`, quotes: [{ text: "ANSWER-ONE", source: { task: first.id, part: "answer" } }, { text: "hello", source: "letter" }] });
+	const quoted = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `and? ${mockMsg([{ text: "ANSWER-TWO" }])}`, quotes: [{ text: "ANSWER-ONE", source: { task: first.id, part: "answer" } }, { text: "hello", source: "letter" }, { text: "a note" }] });
 	const r = await h.pine.agents.branchSession("main", "s");
 	const copies = h.pine.tasks.list({ agent: "main", session: r.session });
 	const copyOfFirst = copies.find((t) => t.prompt.startsWith("start"))!;
@@ -94,6 +98,7 @@ test("quotes: a branch carries them with the numbers its copies got, and only th
 	assert.deepEqual(copyOfQuoted.meta.quotes, [
 		{ text: "ANSWER-ONE", source: { task: copyOfFirst.id, part: "answer" } },
 		{ text: "hello", source: "letter" },
+		{ text: "a note" },
 	]);
 	assert.deepEqual(h.pine.tasks.get(quoted.id)!.meta.quotes?.[0].source, { task: first.id, part: "answer" }, "the original keeps its own");
 
@@ -155,4 +160,10 @@ test("quotes: a reply goes with its quote, after it, is left out when empty, is 
 	assert.deepEqual(back.quotes, quotes);
 	assert.ok(back.body!.startsWith("and how do we prevent it"), String(back.body));
 	await h.close();
+});
+
+test("bookmarks: a turn's questions are quoted but never bookmarked, since their lines change form", async () => {
+	const { readBookmark } = await import("../src/bookmarks.ts");
+	assert.equal(typeof readBookmark({ text: "words", source: { task: 3, part: "answer" }, start: 0, end: 5 }), "object");
+	assert.equal(typeof readBookmark({ text: "Q2 · Which end?", source: { task: 3, part: "questions" }, start: 0, end: 5 }), "string");
 });

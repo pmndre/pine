@@ -17,13 +17,14 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { dropConversationSkills, renameConversationSkills, skillDirs } from "./skills.ts";
+import { dropConversationSkills, renameConversationSkills, allUnreadSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
+import { loadedFor } from "./extensions.ts";
 import { type AgentConfig, loadConfig, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { modelRuntime } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
-import { type Approvals, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, levelOf, matchesToolPattern, outsidePath, ownFileOf, realish, received, type Roots, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, toolSubject } from "./security.ts";
+import { type Approvals, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownFiles, realish, received, type Roots, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, toolSubject } from "./security.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
@@ -39,25 +40,26 @@ import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import type { SourceHost } from "./sources.ts";
 import { describeOptions } from "./sources.ts";
 import type { Scheduler } from "./timers.ts";
-import { pineTools } from "./tools.ts";
+import { askedOf, pineTools } from "./tools.ts";
 import { type Program, Programs } from "./programs.ts";
 import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser-view.ts";
+import { chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
 import { INTRODUCE, introducedKey } from "./hatch.ts";
-import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedNotice, startedText, tailOf, terminalNotice, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
+import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
-import { branchFile, onBranch, ownerMessage, redoMessage, sessionFile, standingBefore, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult } from "./undo.ts";
+import { branchFile, onBranch, ownerMessage, redoMessage, sessionFile, standingBefore, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
+import { maybeSilent, silent } from "./silent.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS, ROUTERS } from "./actions.ts";
 import { Type } from "typebox";
-import type { ContextUse, ImageRef, PineEvent, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
+import type { AskedQuestion, ContextUse, ImageRef, PineEvent, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
 import { callTiming, cleanName, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
 const FILE_TOOLS: Record<string, "read" | "write"> = { read: "read", grep: "read", find: "read", ls: "read", write: "write", edit: "write" };
-const SILENT = /^\s*(NO_REPLY|SILENT)\s*$/;
 /** What an agent with no model is told, and its owner: how a new home starts. */
 /** How a run that was still at work when pine stopped ends at the next start: it is not resumed, since its tool calls may have had effects. */
 const INTERRUPTED = "interrupted by a daemon restart";
@@ -68,8 +70,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string): Record<string, unknown> =>
-	owner ? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && hostFile ? (room ?? null) : null } : { localFile: null, window: false, viewFile: null, hostFile: null, room: null };
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean): Record<string, unknown> =>
+	owner
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome) }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false };
 
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -99,7 +103,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 	const mainId = mainAgentId(cfg);
 	const role =
 		agent.id === mainId
-			? `You are the main agent, and pine's administrator: what your owner wants changed about pine, you change with your tools, and you never tell them to edit pine's files or delete pine's folders by hand. Only you can create, change, rename and remove agents (create_agent, update_agent, rename_agent, remove_agent; agents lists them), change pine's settings (settings, set_setting) and routes (routes, add_route, remove_route), set things up for all agents (scope "global") and bring in a new kind of event source (add_source_type). And you can do for another agent what it can do for itself: each tool for event sources, MCP servers, schedules and skills takes "agent". Your owner confirms what matters. Sub-agents are not agents: every agent starts its own with subagent, and nothing is created for them.`
+			? `You are the main agent, and pine's administrator: what your owner wants changed about pine, you change with your tools, and you never tell them to edit pine's files or delete pine's folders by hand. Only you can create, change, rename and remove agents (create_agent, update_agent, rename_agent, remove_agent; agents lists them), change pine's settings (settings, set_setting) and routes (routes, add_route, remove_route), set things up for all agents (scope "global") bring in a new kind of event source (add_source_type) and install extensions (add_extension; extensions lists them). And you can do for another agent what it can do for itself: each tool for event sources, MCP servers, schedules and skills takes "agent". Your owner confirms what matters. Sub-agents are not agents: every agent starts its own with subagent, and nothing is created for them.`
 			: `Creating, changing and removing agents, pine's settings, and anything that is for all agents, is the main agent's job (the main agent is ${mainId}): you have no tools for it. When your owner wants that, tell them to ask ${mainId}. Sub-agents are not agents: you start them yourself with subagent, also when you are asked to "create" them.`;
 	// What holds for all agents: the main agent is told that it keeps these files and what goes into which,
 	// every other agent that they are in its instructions and whom to tell.
@@ -117,7 +121,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 		const reach = "How far your shell and file tools reach is said in the pine-note at the start of a message: your workspace and a private home folder, or your owner's whole account. pine's own configuration and code are closed to you in every case.";
 		const shortRole =
 			agent.id === mainId
-				? `You are the main agent, and pine's administrator: what your owner wants changed about pine (agents, settings, routes, model servers, and things for all agents with scope "global"), you change with your tools, and you never tell them to edit pine's files or delete pine's folders by hand. For another agent you do what it can do for itself: the tools for event sources, MCP servers, schedules and skills take "agent". Your owner confirms what matters.`
+				? `You are the main agent, and pine's administrator: what your owner wants changed about pine (agents, settings, routes, models and model servers, and things for all agents with scope "global"), you change with your tools, and you never tell them to edit pine's files or delete pine's folders by hand. For another agent you do what it can do for itself: the tools for event sources, MCP servers, schedules and skills take "agent". Your owner confirms what matters.`
 				: role;
 		return SHORT_PROMPT.replace("{{ROLE}}", shortRole).replace("{{OWNER}}", owner).replace("{{REACH}}", reach);
 	}
@@ -145,6 +149,7 @@ const BASE_PROMPT = `You are an agent in pine, a system that runs several AI age
 <limits>
 - {{REACH}} When a tool call is refused, do not look for a way around it: say what you could not do.
 - pine's setup is changed through tools, never by writing pine's files: they are closed to you, and pine writes them itself. With your tools you can set up, subscribe to and remove event sources (add_source, subscribe, unsubscribe, remove_source), connect and remove MCP servers, remote ones by their address and local ones by their command (add_mcp_server, remove_mcp_server), write down how something is done as a skill (add_skill, remove_skill), and do things at set times (add_schedule, remove_schedule); a source that can also send (Telegram, MQTT) you send through with the send tool. What you set up is for the conversation it is asked for in and goes away with it; when your owner says so, it is for you as an agent and stays. What you have of each, and whom it is for, a tool tells you: sources (event sources and subscriptions), mcp_servers, skills, schedules. Call it when your owner asks what you have or what is connected; never guess it, and never look for it in pine's files. {{ROLE}} What has no tool (the control API, secrets) your owner changes in pine's home folder, followed by a restart: look it up in pine's manual and explain the steps for them to take.
+- What pine has, and what each is for: event sources (something outside reports what happens: a folder, mail, a chat, a device), schedules (something at a time), routes (rules that act on each event at once, without an agent's turn: a script, a decision, an agent woken only when it matters), decision models (answer a typed question about a text in a fraction of a second: how likely, which option, which level), models (what agents think with), MCP servers (more tools), skills (written-down ways of doing something), and other agents and sub-agents (work handed on). Pick what fits the task; the manual has each.
 - How pine itself works is in pine's manual, which you search with the manual tool: your tools and what they take, event sources and their options, schedules, the configuration files and every key in them, modes and approvals, the sandbox, the terminal UI, the pine command. Search it before you answer a question about pine, before you say that pine cannot do something, and when one of your tools refuses and you want to know why. Do not answer such questions from memory.
 - Passwords, tokens and keys are not yours to handle. Never ask your owner to write one into the conversation, and do not look for one in files: a tool that needs one gets it from your owner through pine's own dialog, or by the key's name in pine's .env file.
 - Some actions need your owner's approval. If one is not approved, do not retry it: report what you wanted to do and why.
@@ -175,6 +180,7 @@ const SHORT_PROMPT = `You are an agent in pine, a system that runs several AI ag
 <limits>
 - {{REACH}} When a tool call is refused, do not look for a way around it: say what you could not do.
 - pine's setup is changed through tools, never by writing pine's files. Event sources, MCP servers, skills and schedules you set up and remove with your tools pine_sources, pine_mcp, pine_skills and pine_schedules. What you set up is for the conversation it is asked for in and goes away with it; when your owner says so, it is for you as an agent and stays. What is to happen by itself from now on (when something arrives or changes, or at a time), you set up with these tools: a promise or a note in your memory makes nothing happen. What you have of each, pine_list tells you: when your owner asks about one of them, ask for that one list and answer from it, and never guess it. {{ROLE}} What has no tool (the control API, secrets) your owner changes in pine's home folder, followed by a restart: look it up in the manual and explain the steps.
+- What pine has, and what each is for: event sources (something outside reports what happens: a folder, mail, a chat, a device), schedules (something at a time), routes (rules that act on each event at once, without an agent's turn: a script, a decision, an agent woken only when it matters), decision models (answer a typed question about a text in a fraction of a second: how likely, which option, which level), models (what agents think with), MCP servers (more tools), skills (written-down ways of doing something), and other agents and sub-agents (work handed on). Pick what fits the task; the manual has each.
 - How pine itself works is in pine's manual (the manual tool). Search it before you answer a question about pine, before you say that pine cannot do something, and when a tool refuses and you want to know why. Do not answer such questions from memory.
 - Passwords, tokens and keys are not yours to handle. Never ask your owner to write one into the conversation, and do not look for one in files: a tool that needs one gets it from your owner through pine's own dialog, or by the key's name in pine's .env file.
 - Some actions need your owner's approval. If one is not approved, do not retry it: report what you wanted to do and why.
@@ -235,8 +241,9 @@ export interface SubmitOptions {
 	mentions?: string[];
 	quotes?: SentQuote[];
 	/**
-	 * The owner's own words, where pine wrote words of its own around them in `prompt` (the first
-	 * message of a goal or a swarm): what a UI shows of the message. Kept as `TaskMeta.body`.
+	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
+	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
+	 * reports, without its instructions. Kept as `TaskMeta.body`.
 	 */
 	shown?: string;
 	/** See TaskMeta.compact. */
@@ -433,6 +440,15 @@ export class AgentManager {
 	private warnedNoSandbox = new Set<string>();
 	/** Conversations ("agent:session") where the owner chose bypass although they have read outside content. */
 	private bypassAnyway = new Set<string>();
+	/**
+	 * The owner's answer, in safe and manual mode, on whether a conversation that has read outside content may
+	 * change the agent's own memory and instructions ("agent:session" -> yes or no). A no is kept here until a reset
+	 * or a restart. A yes of a conversation that is kept is in the store with its mark (`keep:`), where undo,
+	 * reset and rename find it; here only that of a conversation that is not kept (a task handed on, `_t`).
+	 */
+	private ownAnswer = new Map<string, boolean>();
+	/** The skill files pine could not read when it last looked: a change is said, once. */
+	private unreadSeen = "";
 	private readonly views: BrowserViews;
 	/** Until when a UI of the owner's counts as showing the browser itself (browserEmbedded). */
 	private embedUntil = 0;
@@ -540,6 +556,15 @@ export class AgentManager {
 	async browserState(agentId: string, session: string): Promise<BrowserState> {
 		const perm = this.browserOf(agentId, session);
 		return this.withVisited(perm, await this.views.state(perm));
+	}
+
+	/**
+	 * Whether a conversation's browser is the owner's own (Chrome, Brave, Edge with pine's extension) whenever that
+	 * one is there: what its agent last did about it (browser_to_chrome, browser_to_pine: kv `chrome:`), else the owner's setting.
+	 */
+	private inChrome(perm: string): boolean {
+		const kept = this.kv.get<unknown>(`chrome:${perm}`);
+		return typeof kept === "boolean" ? kept : this.cfg.defaults.browser === "chrome";
 	}
 
 	/** The addresses the agent opened in a conversation, newest first (kv `visited:`). */
@@ -663,7 +688,7 @@ export class AgentManager {
 			// A command that is over may have left a program behind: that is listed under the same id.
 			const left = new Set(this.programs.list(conversation).map((p) => p.id));
 			// `tainted`: a command of a conversation that had read outside content may print what that content made it print.
-			this.submit({ agent: agent.id, session: conversation.slice(agent.id.length + 1), kind: "notify", trust: "owner", reply: ended.at(-1)!.reply, tainted: ended.find((j) => j.tainted)?.tainted, prompt: endedNotice(ended, tails, left) });
+			this.submit({ agent: agent.id, session: conversation.slice(agent.id.length + 1), kind: "notify", trust: "owner", reply: ended.at(-1)!.reply, tainted: ended.find((j) => j.tainted)?.tainted, prompt: endedNotice(ended, tails, left), shown: endedReport(ended, tails, left), label: endedLabel(ended) });
 			this.programs.told(ended);
 		} catch (e) {
 			// A full queue, for one: they are told when the conversation is next without work.
@@ -681,6 +706,7 @@ export class AgentManager {
 		// What the owner allowed a conversation holds until the daemon restarts: nothing is left over from the last run.
 		fs.rmSync(path.join(this.cfg.dataDir, "browser-local"), { recursive: true, force: true });
 		this.views.clear();
+		this.lookAtSkills();
 		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
 		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
 		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
@@ -843,7 +869,7 @@ export class AgentManager {
 		// A message of the owner's own in a conversation that works on a goal: the goal waits for their word (src/goals.ts).
 		if (trust === "owner" && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
 		// And one in a conversation whose swarm waits for their answer: the swarm goes on with it (src/swarm.ts).
-		if (trust === "owner" && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(written ?? ""));
+		if (trust === "owner" && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
 		let images = o.images;
 		if (o.attachments?.length) {
@@ -851,7 +877,7 @@ export class AgentManager {
 			const saved = this.saveAttachments(agent, o.attachments);
 			const seen = saved.images.length && this.canSee(agent);
 			if (seen) images = [...(images ?? []), ...saved.images];
-			prompt += `\n\n[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
+			prompt += `${prompt ? "\n\n" : ""}[files attached by your owner, saved in your workspace: ${saved.files.join(", ")}${saved.images.length ? (seen ? "; the images are also shown to you" : "; your model cannot look at images, so work with the files") : ""}]`;
 		}
 
 		// A message for a conversation that is working goes into that work, at its next step, instead
@@ -868,7 +894,7 @@ export class AgentManager {
 			prompt += `\n\n[your owner points at ${named.length === 1 ? "this file" : "these files"} in your working folder: ${named.join(", ")}. Read ${named.length === 1 ? "it" : "them"} before you answer.]`;
 		}
 		const head = quotes ? withQuotes(quotes, "") : "";
-		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : trust === "owner" && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
+		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : (trust === "owner" || o.kind === "notify") && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
 
 		if (o.whenBusy === "steer" && !ephemeral) {
 			const live = this.lives.get(`${agent.id}:${session}`);
@@ -1085,7 +1111,7 @@ export class AgentManager {
 			} else if (m.role === "assistant" && Array.isArray(m.content)) {
 				for (const part of m.content) {
 					if (part.type === "thinking" && part.thinking) entries.push({ kind: "thinking", text: truncate(String(part.thinking), 4000) });
-					else if (part.type === "text" && part.text) entries.push({ kind: "text", text: truncate(String(part.text), 20_000) });
+					else if (part.type === "text" && part.text && !silent(String(part.text))) entries.push({ kind: "text", text: truncate(String(part.text), 20_000) });
 					else if (part.type === "toolCall") {
 						const entry: TranscriptEntry = { kind: "tool", tool: String(part.name), subject: toolSubject(String(part.name), part.arguments ?? {}) };
 						calls.set(String(part.id), entry);
@@ -1219,6 +1245,7 @@ export class AgentManager {
 			this.kv.set(`note:${agentId}:${key}`, null);
 			this.kv.set(`branch:${agentId}:${key}`, null);
 			this.kv.set(`visited:${agentId}:${key}`, null);
+			this.kv.set(`chrome:${agentId}:${key}`, null);
 			this.kv.set(`bookmarks:${agentId}:${key}`, null);
 			this.slots.forget(`${agentId}:${key}`);
 			this.goals.drop(agentId, key);
@@ -1245,8 +1272,10 @@ export class AgentManager {
 	// these are reached from the control API only: no agent has a tool for them, and a run that
 	// outside content started (its conversation is the "~u" one) is never taken back this way.
 
-	async undo(agentId: string, session = "main"): Promise<UndoResult> {
+	/** `to`: the owner's message to go back to before, taken back with every later one; else the last one alone. */
+	async undo(agentId: string, session = "main", to?: number): Promise<UndoResult> {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (to !== undefined) return undoTo(this.undoHost(), agentId, sessionKey(session), to);
 		return undoMessage(this.undoHost(), agentId, sessionKey(session));
 	}
 
@@ -1833,7 +1862,7 @@ export class AgentManager {
 	terminalReport(agentId: string, session: string, run: TerminalRun): Task {
 		if (!this.cfg.agents[agentId]) throw new Error(`no agent called ${agentId}`);
 		if (session.endsWith("~u")) throw new Error("that conversation was started by outside content");
-		return this.submit({ agent: agentId, session, kind: "notify", trust: "owner", tainted: this.outsideMark(agentId, session), prompt: terminalNotice(run), label: run.state === "running" ? "terminal: still running" : "terminal: ended" });
+		return this.submit({ agent: agentId, session, kind: "notify", trust: "owner", tainted: this.outsideMark(agentId, session), prompt: terminalNotice(run), shown: terminalReport(run), label: run.state === "running" ? "terminal: still running" : "terminal: ended" });
 	}
 
 	/** Why a conversation counts as holding outside content, if it does. */
@@ -1971,6 +2000,7 @@ export class AgentManager {
 			this.kv.set(`note:${agentId}:${key}`, null);
 			this.kv.set(`branch:${agentId}:${key}`, null);
 			this.kv.set(`visited:${agentId}:${key}`, null);
+			this.kv.set(`chrome:${agentId}:${key}`, null);
 			this.kv.set(`bookmarks:${agentId}:${key}`, null);
 			this.slots.forget(`${agentId}:${key}`);
 			this.kv.set(`folder:${agentId}:${key}`, null);
@@ -2111,7 +2141,7 @@ export class AgentManager {
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
 		// What the owner allowed its conversations, and what they were refused, is theirs under the new name too.
 		const moved = (key: string) => `${to}${key.slice(from.length)}`;
-		for (const map of [this.allowed, this.grants, this.refused] as Array<Map<string, unknown>>) {
+		for (const map of [this.allowed, this.grants, this.refused, this.ownAnswer] as Array<Map<string, unknown>>) {
 			for (const key of [...map.keys()].filter(ours)) {
 				map.set(moved(key), map.get(key));
 				map.delete(key);
@@ -2207,7 +2237,7 @@ export class AgentManager {
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
 			}
-			for (const map of [this.allowed, this.grants] as Array<Map<string, any>>) {
+			for (const map of [this.allowed, this.grants, this.ownAnswer] as Array<Map<string, any>>) {
 				const had = map.get(`${agentId}:${a}${end}`);
 				map.delete(`${agentId}:${a}${end}`);
 				if (had !== undefined) map.set(`${agentId}:${b}${end}`, had);
@@ -2410,11 +2440,19 @@ export class AgentManager {
 		const ctx: RunContext & { live?: Live } = { task, slot };
 		this.running.set(task.id, ctx);
 		const started = Date.now();
-		this.tasks.update(task.id, { status: "running", started });
 		const source = `agent:${agent.id}`;
 		// Fields every activity event carries, so a viewer can attach it to the conversation that caused it.
 		const ids = { task: task.id, agent: agent.id, get session() { return task.session; }, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth };
-		this.bus.publish(`agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+		// Between taking the place at the model server and the run's own try: a store that cannot be
+		// written or an event that cannot go out would keep the place and leave the task running for good.
+		try {
+			this.tasks.update(task.id, { status: "running", started });
+			this.bus.publish(`agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+		} catch (e) {
+			slot.release();
+			this.running.delete(task.id);
+			return this.finish(task, "failed", "", errText(e), undefined);
+		}
 
 		const stats: NonNullable<Task["meta"]["stats"]> = { input: 0, output: 0, turns: 0, tools: [], ms: 0 };
 		let status: TaskStatus = "done";
@@ -2423,6 +2461,7 @@ export class AgentManager {
 		let live: Live | undefined;
 		// Whether the agent meets its owner in this turn (src/hatch.ts).
 		let introducing = false;
+		let stepsBefore: string | undefined;
 		try {
 			live = await this.live(agent, task);
 			ctx.live = live;
@@ -2430,6 +2469,8 @@ export class AgentManager {
 			if (task.meta.tainted) live.taint(task.meta.tainted);
 			else if (this.cfg.security.taint === "run" && live.trust === "owner") live.tainted = undefined;
 			await this.refresh(live);
+			// A list of steps left open by an earlier turn, as it stood when the owner wrote again: dropped at the end if the agent left it so.
+			stepsBefore = task.kind === "prompt" && live.trust === "owner" && !live.leaf && this.todos(live.perm).some((t) => t.status !== "done") ? JSON.stringify(this.todos(live.perm)) : undefined;
 			introducing = this.cfg.defaults.introduce && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !task.meta.compact && !this.kv.get(introducedKey(agent.id));
 			// For the owner's undo: where the conversation stands before this task, and what it may do there (src/undo.ts).
 			if (live.trust === "owner" && !live.ephemeral) this.turns.starting(task, { file: live.session.sessionManager.getSessionFile(), leaf: live.session.sessionManager.getLeafId(), root: realish(live.folder ?? agent.workspace), marks: { taint: this.kv.get<string>(`taint:${live.perm}`) ?? undefined, keep: this.kv.get(`keep:${live.perm}`) === true }, rights: this.rightsOf(live.perm) });
@@ -2437,21 +2478,31 @@ export class AgentManager {
 			const live_ = { persist: false, source } as const;
 			let compacted = "";
 			let pendingText = "";
+			/** Whether the answer being written has been shown yet: until then it may still be NO_REPLY, which is shown nowhere. */
+			let spoke = false;
 			let pendingThought = "";
 			let thoughtAt = 0;
 			// A model call, split at its first token: before it the server reads the prompt, after it it writes.
 			let callAt = 0;
 			let firstAt = 0;
 			let flushTimer: NodeJS.Timeout | undefined;
-			const flush = () => {
+			/** `ended`: the model has finished this message, so what is held back is either said or, as NO_REPLY, dropped. */
+			const flush = (ended = false) => {
 				clearTimeout(flushTimer);
 				flushTimer = undefined;
 				// What the model thought comes before what it then said.
 				if (pendingThought) this.bus.publish(`agent/${agent.id}/thinking`, { ...ids, text: pendingThought }, live_);
 				pendingThought = "";
-				if (!pendingText) return;
-				this.bus.publish(`agent/${agent.id}/delta`, { ...ids, text: pendingText }, live_);
-				pendingText = "";
+				if (ended && !spoke && silent(pendingText)) pendingText = "";
+				if (pendingText && (spoke || ended || !maybeSilent(pendingText))) {
+					this.bus.publish(`agent/${agent.id}/delta`, { ...ids, text: pendingText }, live_);
+					pendingText = "";
+					spoke = true;
+				}
+				if (ended) {
+					pendingText = "";
+					spoke = false;
+				}
 			};
 			/** Calls of a routing tool that led to a call of the tool that was meant. */
 			const routed = new Set<string>();
@@ -2484,7 +2535,7 @@ export class AgentManager {
 				} else if (e.type === "message_end" && e.message?.role === "assistant") {
 					// A reply that came after a steered message was read has taken it into account.
 					if (e.message.stopReason !== "aborted" && e.message.stopReason !== "error") live!.steering = live!.steering.filter((x) => !x.read);
-					flush();
+					flush(true);
 					if (e.message.usage) {
 						stats.input += e.message.usage.input ?? 0;
 						stats.output += e.message.usage.output ?? 0;
@@ -2514,12 +2565,21 @@ export class AgentManager {
 					stats.tools.push(e.toolName);
 					// Where the agent sends its browser, in the owner's conversation: kept once the page came (below).
 					if (live!.trust === "owner" && this.browserTool(agent, live!, String(e.toolName)) === "browser_navigate") going.set(String(e.toolCallId), e.args?.url);
-					this.bus.publish(`agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
+					// A question is said when it was asked, not when the model began the call (which may never run: its
+					// arguments cut off, or refused): its start goes out with its end, below, carrying what was asked.
+					if (e.toolName !== "question") this.bus.publish(`agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300) }, live_);
 				} else if (e.type === "tool_execution_end") {
+					if (e.toolName === "question") {
+						const asked = this.askedBy.get(String(e.toolCallId));
+						this.askedBy.delete(String(e.toolCallId));
+						this.bus.publish(`agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "start", tool: e.toolName, subject: truncate(toolSubject(e.toolName, e.args), 300), ...(asked ? { asked } : {}) }, live_);
+					}
 					const out = (e.result?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
 					// The agent put its browser on the owner's screen, or took it off: it is told so with the next message.
 					const shown = e.isError ? undefined : this.browserTool(agent, live!, String(e.toolName));
 					if (shown === "browser_show" || shown === "browser_hide") live!.window = shown === "browser_show";
+					// The agent moved its browser into the owner's own, or back: kept for the conversation, over the owner's setting.
+					if ((shown === "browser_to_chrome" || shown === "browser_to_pine") && live!.trust === "owner") this.kv.set(`chrome:${live!.perm}`, shown === "browser_to_chrome");
 					// An address it opened is offered to the owner again where the browser has no page (GET /agents/<id>/browser).
 					if (shown === "browser_navigate" && going.has(String(e.toolCallId))) this.visit(live!.perm, going.get(String(e.toolCallId)));
 					going.delete(String(e.toolCallId));
@@ -2547,6 +2607,7 @@ export class AgentManager {
 				} else {
 					// Nobody but the daemon writes a note; an incoming text that carries the tag loses it.
 					let prompt = task.prompt.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
+					this.lookAtSkills();
 					const note = this.contextNote(agent, live, task.meta.via);
 					// The note that was last said is remembered beyond a restart: the conversation still has it,
 					// and saying it again would only make the conversation longer.
@@ -2617,9 +2678,31 @@ export class AgentManager {
 			if (!this.stopping) await this.turns.ended(task, top !== task.id && this.running.has(top) ? 0 : stats.tools.length);
 			// Met once it answered: a model that failed has met nobody.
 			if (status === "done" && introducing) this.kv.set(introducedKey(agent.id), Date.now());
+			// The owner wrote, the agent answered and left an earlier turn's open steps as they were: that work was
+			// stopped (a restart, the owner's stop) or set aside, and a list nobody keeps would stand "in work" for good.
+			if (status === "done" && live && stepsBefore !== undefined && JSON.stringify(this.todos(live.perm)) === stepsBefore) this.dropSteps(live, task);
 			this.finish(task, status, text, error, stats);
+			// The run may have written a skill file, or put one right.
+			this.lookAtSkills();
 		} finally {
 			this.running.delete(task.id);
+		}
+	}
+
+	/**
+	 * Whether the skill files pine cannot read are others than last time. Said in the log and on
+	 * pine/skills, which holds a count and no word of a file: a UI asks the control API which they are.
+	 */
+	private lookAtSkills(): void {
+		try {
+			const list = allUnreadSkills(this.cfg);
+			const now = list.map((s) => `${s.agent ?? ""} ${s.file} ${s.why}`).join("\n");
+			if (now === this.unreadSeen) return;
+			this.unreadSeen = now;
+			if (list.length) this.log.warn(`cannot load ${list.length} skill file${list.length > 1 ? "s" : ""} ("pine skills" says why)`, list.map((s) => s.file).join(", "));
+			this.bus.publish("pine/skills", { unread: list.length }, { persist: false, source: "pine" });
+		} catch (e) {
+			this.log.warn("could not look at the skill files", errText(e));
 		}
 	}
 
@@ -2636,6 +2719,80 @@ export class AgentManager {
 		return { id: t.id, agent: t.agent, status: t.status, text: t.result ?? "", error: t.error, tainted: this.taints.get(t.id) ?? (t.meta.trust === "untrusted" ? "an untrusted event" : t.meta.tainted) };
 	}
 
+	/** What a `question` call recorded, by its call, until its tool event goes out at the call's end. */
+	private askedBy = new Map<string, AskedQuestion & { at: number }>();
+
+	/**
+	 * A `question` call runs (from the tool's `execute`, after the gate and pi's check of its arguments,
+	 * and in the order the model made the calls, which pi starts one after the other): the question goes
+	 * into the turn's record (`TaskMeta.asked`) at once, so that a conversation opened while the turn
+	 * still works shows it too, and `question/asked` says so. Nothing waits for an answer: the owner's
+	 * answer is their next message. Undefined, and nothing recorded, where nobody would see the question
+	 * or could answer it: a run handed its task by another run (`delegate`, whose answer goes back to
+	 * that run), or a conversation the owner does not write in.
+	 */
+	noteQuestion(task: Task, args: unknown, call: string): (AskedQuestion & { at: number }) | undefined {
+		const cleaned = askedOf(args);
+		if (!cleaned || task.parent !== undefined || !ownerWrites(task.session)) return undefined;
+		const q: AskedQuestion = { ...cleaned, when: Date.now() };
+		const at = (task.meta.asked ??= []).push(q) - 1;
+		this.tasks.update(task.id, { meta: task.meta });
+		// Started from outside: the turn's work began with an event (a schedule, a source, a message on Telegram), not the owner in a UI.
+		const top = task.meta.root !== undefined && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
+		this.bus.publish("question/asked", { agent: task.agent, session: task.session, task: task.id, at, ...q, outside: (top ?? task).kind === "event" }, { source: `agent:${task.agent}` });
+		this.askedBy.set(call, { ...q, at });
+		return { ...q, at };
+	}
+
+	/**
+	 * The open questions: those of a conversation's latest turn that no message of the owner's has come
+	 * after. The owner's next message is a turn of its own, or one steered into the turn: that answers
+	 * what was asked before it, not what the turn asks after it. The one rule every reader goes by; with
+	 * `agent` and `session`, of that conversation alone.
+	 */
+	openQuestions(agent?: string, session?: string): Array<{ agent: string; session: string; task: number; asked: AskedQuestion[] }> {
+		return this.tasks
+			.latestTurns(agent, session)
+			.filter((t) => t.meta.asked?.length && ownerWrites(t.session))
+			.map((t) => {
+				const told = this.tasks.lastSteered(t.id);
+				// A record made before questions had a time: asked when the turn began.
+				const asked = told === undefined ? t.meta.asked! : t.meta.asked!.filter((q) => (q.when ?? t.started ?? t.created) > told);
+				return { agent: t.agent, session: t.session, task: t.id, asked };
+			})
+			.filter((q) => q.asked.length);
+	}
+
+	/**
+	 * The owner's reply to a question that a source relayed (Telegram's reply to that message): the
+	 * owner's message in the conversation that asked, found by the question's task, whether the
+	 * question is still open or not. A bare number 1..n is that option's label; anything else goes as
+	 * written. `of` is the agent whose own source it came through: it answers that agent's questions
+	 * alone. False when there is no such question there.
+	 */
+	answerQuestion(question: { task: number; at: number }, text: string, o: { of?: string; via: string; reply: ReplyTarget; tainted?: string }): boolean {
+		const t = Number.isInteger(question.task) ? this.tasks.get(question.task) : undefined;
+		const asked = t?.meta.asked?.[question.at];
+		if (!t || !asked || !ownerWrites(t.session) || (o.of !== undefined && t.agent !== o.of)) return false;
+		const said = text.trim();
+		if (!said) return false;
+		const n = /^\d+$/.test(said) ? Number(said) : 0;
+		const answer = asked.options && n >= 1 && n <= asked.options.length ? asked.options[n - 1].label : said;
+		this.submit({
+			agent: t.agent,
+			session: t.session,
+			prompt: `[Your owner answers your question "${truncate(asked.question, 200)}" through ${o.via}. Your answer is sent back there, so write it for that reader.]\n\n${answer}`,
+			shown: answer,
+			kind: "event",
+			trust: "owner",
+			tainted: o.tainted,
+			reply: o.reply,
+			label: `answer: ${truncate(asked.question, 60)}`,
+			whenBusy: "steer",
+		});
+		return true;
+	}
+
 	private finish(task: Task, status: TaskStatus, text: string, error: string | undefined, stats: Task["meta"]["stats"]): void {
 		const meta = { ...task.meta, stats };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
@@ -2650,7 +2807,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats }, { source, cause, hop: true });
-		if (task.reply && status !== "cancelled" && !(status === "done" && SILENT.test(text))) {
+		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
 			this.bus.publish(task.reply.topic, { ...(task.reply.payload ?? {}), text: body, agent: task.agent, task: task.id, ...(status !== "done" ? { failed: true } : {}) }, { source, cause, hop: true });
 		}
@@ -2662,6 +2819,8 @@ export class AgentManager {
 					session: n.session.startsWith("_t") ? "main" : n.session.replace(/~u$/, ""),
 					kind: "notify",
 					prompt: `[answer to task #${task.id} that you handed to agent ${task.agent}]\n${status === "done" ? text : `It failed: ${error ?? status}`}`,
+					shown: status === "done" ? text : `It failed: ${error ?? status}`,
+					label: status === "done" ? `${task.agent} answered task #${task.id}` : `${task.agent} could not finish task #${task.id}`,
 					trust: task.meta.trust,
 					tainted: this.resultOf(done).tainted,
 					event: { id: task.event ?? 0, hops: task.hops + 1, trust: task.meta.trust ?? "untrusted" } as PineEvent,
@@ -3050,6 +3209,8 @@ export class AgentManager {
 				if (live.tainted || cfg.security.taint === "off") return;
 				live.tainted = reason;
 				if (persistTaint) this.kv.set(`taint:${agent.id}:${live.key}`, reason);
+				// In safe mode its own memory and instructions close with the mark, until the owner says yes.
+				live.syncGrants();
 				this.log.info(`session ${agent.id}/${live.key} is now tainted: ${reason}`);
 			},
 			restricted: () => live.trust === "untrusted" || Boolean(live.tainted),
@@ -3110,7 +3271,9 @@ export class AgentManager {
 		const moreSkills = skillDirs(cfg, agent, conversation);
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
+		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
+		const installed = await loadedFor(cfg, agent);
+		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {
 			const settingsManager = SettingsManager.create(o.cwd, agent.dir, { projectTrusted: agent.trustWorkspace });
@@ -3135,8 +3298,8 @@ export class AgentManager {
 					// folder still replaces it.
 					systemPromptOverride: (base: string | undefined) => base ?? basePrompt(this.cfg, agent, trust),
 					extensionFactories,
-					additionalExtensionPaths: [...cfg.extensions, ...agent.extensions],
-					additionalSkillPaths: [...cfg.skills, ...agent.skills, ...moreSkills],
+					additionalExtensionPaths: [...cfg.extensions, ...agent.extensions, ...installed.extensions],
+					additionalSkillPaths: [...cfg.skills, ...agent.skills, ...moreSkills, ...installed.skills],
 					// pi also discovers skills and instruction files in the user's home and in the folders
 					// above the workspace. An agent gets only what its own configuration names.
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
@@ -3315,6 +3478,12 @@ export class AgentManager {
 		return list;
 	}
 
+	/** An abandoned list of steps goes, and the owner's UI is told so with an empty one. */
+	private dropSteps(live: Live, task: Task): void {
+		this.kv.set(`todos:${live.perm}`, []);
+		this.bus.publish(`agent/${live.agent.id}/todos`, { task: task.meta.root ?? task.id, root: task.meta.root ?? task.id, agent: live.agent.id, session: live.perm.slice(live.agent.id.length + 1), depth: 0, items: [] }, { persist: false, source: `agent:${live.agent.id}` });
+	}
+
 	/** The owner said no to this for a conversation: it is not asked again there. */
 	private refuse(perm: string, w: Want): void {
 		if (!this.refused.has(perm)) this.refused.set(perm, new Set());
@@ -3325,6 +3494,7 @@ export class AgentManager {
 	private dropGrants(perm: string): void {
 		if (this.todos(perm).length) this.kv.set(`todos:${perm}`, []);
 		this.grants.delete(perm);
+		this.ownAnswer.delete(perm);
 		this.handed.delete(perm);
 		this.refused.delete(perm);
 		this.toldHome.delete(perm);
@@ -3346,6 +3516,24 @@ export class AgentManager {
 		const jail = sandboxed ? (variant: SandboxVariant = live.variant(), tag?: string) => (isOpen(variant) ? [] : (sourceFiles(), sandboxArgv(cfg, agent, roots, variant, network, tag))) : undefined;
 		/** Whether the call that is about to run meets a sandbox. */
 		const boxed = () => Boolean(jail) && !isOpen(live.variant());
+		// Its own memory and instructions (MEMORY.md, AGENTS.md, SOUL.md, TOOLS.md; for the main agent the
+		// files for all agents): read into every later conversation, so what is written there outlives this
+		// one. In safe and manual mode a conversation that has read outside content changes them only after
+		// the owner's yes, which the sandbox holds it to. In auto and bypass there is no sandbox to hold
+		// the shell back, and they stay open as before ("What is not solved"). A sub-agent has its
+		// conversation's answer (the same `perm`).
+		const keptSession = !live.perm.slice(agent.id.length + 1).startsWith("_t") && cfg.security.taint === "session";
+		const ownKept = () => this.ownAnswer.get(live.perm) ?? (keptSession && this.kv.get(`keep:${live.perm}`) === true ? true : undefined);
+		const ownAsks = () => live.trust === "owner" && Boolean(live.tainted) && !unsandboxed(this.effectiveLevel(agent, live)) && ownKept() !== true;
+		const ownOpenNow = () => live.trust === "owner" && !ownAsks();
+		const decideOwn = (keep: boolean) => {
+			if (keep && keptSession) this.kv.set(`keep:${live.perm}`, true);
+			else this.ownAnswer.set(live.perm, keep);
+			for (const other of this.lives.values()) if (other.perm === live.perm) other.syncGrants();
+			this.log.info(`conversation ${live.perm} has read outside content and ${keep ? "may" : "may not"} change the agent's own memory and instructions`);
+		};
+		/** The own file a shell command writes, as far as its words say. */
+		const ownWrites = (command: string) => reaches(command, where(), { relative: true }).find((r) => r.write && ownFiles(roots).includes(realish(r.path)))?.path;
 		// What the conversation was granted before this session existed (a sub-agent starting later, or
 		// the conversation's own session coming back after a pause) applies from the start.
 		const sync = () => {
@@ -3355,8 +3543,7 @@ export class AgentManager {
 				for (const p of g.read) if (!roots.read.includes(p)) roots.read.push(p);
 				for (const p of g.write) if (!roots.write.includes(p)) roots.write.push(p);
 			}
-			// Its own memory and instructions stay its own to write in the owner's conversations, also after outside content.
-			roots.ownOpen = live.trust === "owner";
+			roots.ownOpen = ownOpenNow();
 		};
 		sync();
 		live.sandboxed = sandboxed;
@@ -3432,6 +3619,7 @@ export class AgentManager {
 								root: run.task.meta.root ?? run.task.id,
 								tool: "request_access",
 								holds: "this conversation",
+								tainted: Boolean(live.tainted),
 								summary: `${need.map(wantText).join("\n")}\nfor: ${truncate(about.replace(/\s+/g, " "), 300)}`,
 								why: `${when === "before" ? `${agent.id} is about to do this, and it lies outside the agent's sandbox` : `a command of ${agent.id} tried this, and the sandbox stopped it`}. A yes holds for this conversation, until it is reset${when === "after" ? "; the agent is told to run the command again" : ""}${live.tainted ? ". Careful: this conversation has read outside content, which may be where this comes from" : ""}`,
 							},
@@ -3552,7 +3740,7 @@ export class AgentManager {
 				wants.length && !result.given.length && !result.refused.length && !result.open.length ? "You have that access now. Run the command again." : "",
 				pine.length ? `${short(pine)}: part of pine itself, which is closed to every agent in every mode. Do not look for another way. What pine holds for you, your tools tell you (sources, schedules, mcp_servers, skills, manual).` : "",
 				other.length ? `${short(other)}: another agent's files. Hand that agent the task with delegate instead.` : "",
-				frozen.length ? `${short(frozen)}: your own instructions or memory, or a repository's hooks and configuration. A command cannot change them in a conversation that has read outside content.` : "",
+				frozen.length ? `${short(frozen)}: your own instructions or memory, or a repository's hooks and configuration. A command cannot change them in a conversation that has read outside content.${frozen.some((p) => ownFiles(roots).includes(p)) && ownAsks() && !lone ? " For your own memory or instructions, use the write or edit tool: your owner is asked." : ""}` : "",
 				bad && quiet.length ? `Not writable for the command: ${short(quiet)}. A program that wants a folder for a cache or settings can be given one in your workspace or in your home (${roots.sandboxHome}).` : "",
 				failed && services.length && !wants.length && !pine.length && !other.length && !frozen.length ? `The command asked for system services it does not get in your sandbox (${short(services)}). If that is why it failed, it cannot be changed from here: tell your owner what you were trying to do.` : "",
 			].filter(Boolean);
@@ -3661,7 +3849,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap) ?? {}) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap) ?? {}) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra));
 			}
 
@@ -3707,10 +3895,15 @@ export class AgentManager {
 							const gone = guard?.restore() ?? [];
 							if (gone.length) this.log.warn(`${agent.id}: a command made ${gone.join(", ")}, which a run that has read outside content may not; removed again`);
 						}
+						// A tree too large for the guard to look through: what the command made past its look may still be there. The
+						// command is not refused (a large repository is ordinary work), but this is not passed over in silence either.
+						const unseen = guard?.uncertain();
+						if (unseen) this.log.warn(`${agent.id}: ${unseen} What a command made past that was not taken away`);
 						// What its sandbox refused it is said at the end of its answer, and put to the owner where a yes would help.
 						const said = failure ? failure.message : (out?.content ?? []).map((c: any) => (c?.type === "text" ? c.text : "")).join("\n");
 						if (tag && signal?.aborted) this.denials.drop(tag);
-						const note = inBox && !signal?.aborted ? await afterShell(command, said, failure !== undefined || out?.isError === true, tag, signal).catch(() => "") : "";
+						const denied = inBox && !signal?.aborted ? await afterShell(command, said, failure !== undefined || out?.isError === true, tag, signal).catch(() => "") : "";
+						const note = [denied, unseen ? `Note from pine: ${unseen} An instruction file or a repository's hook that this command made there may still be there.` : ""].filter(Boolean).join("\n\n");
 						if (failure) throw note ? new Error(`${failure.message}\n\n${note}`) : failure;
 						return note ? { ...out, content: [...(out.content ?? []), { type: "text", text: note }] } : out;
 					},
@@ -3851,6 +4044,8 @@ export class AgentManager {
 				const run = live.current;
 				if (!run) return { block: true, reason: "no task is running in this session" };
 				sourceFiles();
+				// The mode may have changed since the last call, and with it whether its own files are open.
+				roots.ownOpen = ownOpenNow();
 				// The folder as it is before the first thing a message does there: what the owner's undo goes back to (src/undo.ts).
 				await this.turns.touching(run.task);
 
@@ -3873,14 +4068,8 @@ export class AgentManager {
 					if (own) return { block: true, reason: pineOwnRefusal(own) };
 				}
 				const fileKind = FILE_TOOLS[tool];
-				// A conversation of the owner's that has now read outside content: somebody else may be
-				// steering. One question settles what it keeps, asked with the first call that needs it:
-				// the whole account and the network (for an agent that has them), and the agent's own
-				// memory and instructions, which are read into every later conversation. A yes holds until
-				// the conversation is reset. A no holds until then or a restart. No answer is no answer:
-				// this call runs without, and the next one asks again.
+				// The owner has said yes to this very call (and manual mode does not ask about it again).
 				let answered = false;
-				const own = fileKind === "write" && typeof input.path === "string" ? ownFileOf(roots, input.path, agent.workspace) : undefined;
 				// A tool of the bundled app control server, by its own name ("app_click").
 				const appServer = prefixes.find((p) => tool.startsWith(p.prefix) && profile.mcp[p.name]?.pine === "computer");
 				const appTool = appServer ? tool.slice(appServer.prefix.length) : undefined;
@@ -3899,6 +4088,49 @@ export class AgentManager {
 						reachable: () => false,
 					});
 					if (planned.cls !== "look") return { block: true, reason: PLAN_REFUSAL };
+				}
+				// Its own memory and instructions, in safe and manual mode, once the conversation has read outside
+				// content: the first change is put to the owner, and the answer holds for the conversation (a yes
+				// until it is reset, a no until then or a restart). No answer is no answer: the next change asks
+				// again. A sub-agent has its conversation's answer and does not ask.
+				if (ownAsks()) {
+					// A command is asked about by the own file it names, whatever else it does: one that also plants a hook
+					// is critical for that, and the owner's yes to the hook must not stand in for this question.
+					let file: string | undefined;
+					if (tool === "bash") file = ownWrites(String(input.command ?? ""));
+					else if (tool !== "add_skill" && classify(tool, input, { roots, cwd: agent.workspace, shellReaches: true, sends: false, reachable: () => false }).cls === "own") file = fileKind ? (ownFileOf(roots, String(input.path ?? ""), agent.workspace) ?? "") : "";
+					if (file !== undefined) {
+						const name = path.basename(file);
+						const refusal = (by: string) => `Not done: ${name} is your own memory or instructions, which every later conversation reads, and this conversation has read content from outside. Your owner has not let it change them (${by}). Do not retry and do not look for another way: go on without it, or tell your owner what you wanted to write and why.`;
+						if (ownKept() === false) return { block: true, reason: refusal("they said no in this conversation") };
+						if (lone) return { block: true, reason: `Not done: ${name} is your own memory or instructions, and this conversation has read content from outside, so changing them needs your owner's yes. ${SUBAGENT_CANNOT_ASK}` };
+						let by = "nobody answered";
+						let mine = false;
+						// Calls issued side by side wait for the one question.
+						await this.askOnce(`own:${live.perm}`, async () => {
+							mine = true;
+							const decision = await run.slot.suspend(() =>
+								this.approvals.request(
+									{
+										agent: agent.id,
+										task: run.task.id,
+										root: run.task.meta.root ?? run.task.id,
+										tool,
+										summary: `${tool === "bash" ? `bash: ${truncate(String(input.command ?? ""), 300)}` : tool} -> ${name}, ${agent.id}'s own ${name === "MEMORY.md" ? "memory" : "instructions"}${tool === "bash" ? "" : `\n${truncate(typeof input.content === "string" ? input.content : JSON.stringify(input.edits ?? input), 900)}`}`,
+										why: `this conversation has read content from outside (${live.tainted}), which may try to steer the agent. ${name} is read in every later conversation, so what is written there stays after this one is reset. Yes: the agent may change its own memory and instructions in this conversation until it is reset. No: it may not, in this conversation`,
+										holds: "this conversation",
+										tainted: true,
+									},
+									ctx?.signal,
+								),
+							);
+							by = decision.by;
+							if (decision.allow || !["timeout", "aborted", "shutdown"].includes(decision.by)) decideOwn(decision.allow);
+						});
+						roots.ownOpen = ownOpenNow();
+						if (!roots.ownOpen) return { block: true, reason: refusal(ownKept() === false ? "they said no" : by) };
+						if (mine) answered = true;
+					}
 				}
 				if (fileKind) {
 					const target = typeof input.path === "string" && input.path ? input.path : ".";
@@ -3963,6 +4195,7 @@ export class AgentManager {
 									tool,
 									summary: `open ${truncate(String(input.url), 300)} in the browser\n${local.key} is on this computer or your local network`,
 										holds: "this address in this conversation",
+									tainted: Boolean(live.tainted),
 									why: `the browser normally cannot reach local addresses; a yes lets it open ${local.key} for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
 								},
 								ctx?.signal,
@@ -4002,6 +4235,7 @@ export class AgentManager {
 											why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it. A yes holds for this app in this conversation`}${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
 											remember: "every app",
 											holds: screen ? "this conversation" : "this app in this conversation",
+											tainted: Boolean(live.tainted),
 										},
 										ctx?.signal,
 									),
@@ -4058,7 +4292,7 @@ export class AgentManager {
 				if (why && !answered) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
-					const decision = await run.slot.suspend(() => this.approvals.request({ agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember }, ctx?.signal));
+					const decision = await run.slot.suspend(() => this.approvals.request({ agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal));
 					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
 					if (decision.always) {
 						if (!this.allowed.has(sessionId)) this.allowed.set(sessionId, new Map());
@@ -4140,6 +4374,9 @@ export class AgentManager {
 			const ownTypes = live.trust === "owner" && !live.leaf ? (this.sources?.typeList() ?? []).filter((t) => theirOwn.has(t.name)) : [];
 			if (ownTypes.length) lines.push(`Kinds of event source this pine has besides the built-in ones: ${ownTypes.map((t) => `${t.name} (${t.summary}. Options: ${describeOptions(t.options)})`).join("; ")}`);
 		}
+		// A skill file pine cannot read is a skill the agent does not know it should have.
+		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm)) : [];
+		if (unread.length) lines.push(unreadText(unread, agent.workspace));
 		// What its commands left running, so that it knows without looking and can stop it.
 		const running = live.trust === "owner" ? this.programs.list(live.perm) : [];
 		if (running.length) lines.push(`Programs your commands left running in this conversation (your owner sees them too and can stop them):\n${running.map((p) => `- ${programName(p.command)}${p.ports.length ? `, port ${p.ports.join(", ")}` : ""}, for ${since(p.seconds)} (id ${p.id})${p.background ? `, in the background: you are told when it ends, its output is in ${p.output}` : ""}`).join("\n")}\nStop one with stop_program when it is no longer needed.`);
@@ -4160,6 +4397,9 @@ export class AgentManager {
 				// Who it can still tell without a question: said by name, so that a watcher does not hold back what its owner has to hear.
 				const owners = (this.sources?.senders(agent.id, conversationOf(agent.id, live.perm)) ?? []).filter((s) => s.toOwner).map((s) => s.name);
 				lines.push(`You keep working as before. Sending something out (an event, a message or a command through an event source, a task for an agent that can send) asks your owner first from here on.${owners.length ? ` A message to your owner themself does not: the send tool through ${owners.join(" or ")} goes out at once, so tell them what your instructions say they should hear.` : ""}`);
+				// In safe mode its own files wait for the owner's yes (`ownAsks` in coreExtension). Said until the yes is there.
+				const kept = this.ownAnswer.get(live.perm) ?? this.kv.get(`keep:${live.perm}`) === true;
+				if (mode === "safe" && live.trust === "owner" && !live.leaf && kept !== true) lines.push(kept === false ? "Your owner said no to changing your own memory and instructions (MEMORY.md, AGENTS.md, SOUL.md, TOOLS.md) in this conversation: leave them as they are." : "Changing your own memory or instructions (MEMORY.md, AGENTS.md, SOUL.md, TOOLS.md) asks your owner once first. Use the write or edit tool for them.");
 			}
 		}
 		// A memory that only ever grows is read again with every message. Past a size, say so once per thousand characters.
@@ -4741,6 +4981,14 @@ export class AgentManager {
 const STEPS_STALE = 6;
 
 /** Added to a tool's answer when the list of steps has stood still over the work (see the tool_result handler). */
+/**
+ * A conversation the owner writes in: never a run from outside's own (`~u`), a one-off (`_t<task id>`)
+ * or one held to another level (`~safe`). Only there is a question recorded, shown and answered.
+ */
+export function ownerWrites(session: string): boolean {
+	return !/[~]|^_/.test(session);
+}
+
 function stepsReminder(list: Todo[]): string {
 	const done = list.filter((t) => t.status === "done").length;
 	const doing = list.find((t) => t.status === "in_progress");

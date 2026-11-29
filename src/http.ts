@@ -2,12 +2,13 @@ import crypto from "node:crypto";
 import http from "node:http";
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
+import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf } from "./config.ts";
 import { type Approvals, timingSafeEqual } from "./security.ts";
 import type { Bus, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
-import { changes, diffOf, listDir, MAX_EDIT, readText, findFiles } from "./workspace-view.ts";
+import { changes, diffOf, listDir, MAX_EDIT, readText, findFiles, grepFiles } from "./workspace-view.ts";
 import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
@@ -145,11 +146,13 @@ export class HttpServer {
 			if (method === "GET") {
 				const q = url.searchParams;
 				const num = (k: string) => (q.has(k) ? Number(q.get(k)) : undefined);
-				if (url.pathname === "/status") return send(200, { ...this.manager.status(), agents: Object.keys(this.cfg.agents), approvals: this.approvals.pending().length, bypassWhenTainted: this.cfg.security.bypassWhenTainted, version: pineVersion() });
+				if (url.pathname === "/status") return send(200, { ...this.manager.status(), agents: Object.keys(this.cfg.agents), approvals: this.approvals.pending().length, questions: this.manager.openQuestions().reduce((n, q) => n + q.asked.length, 0), bypassWhenTainted: this.cfg.security.bypassWhenTainted, version: pineVersion() });
+				// The owner's own browser as the agents' browser: whether pine is connected to the browsers here, and whether one answers.
+				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
 				if (url.pathname === "/agents") {
 					// (`modelProblem` only where there is one: why that agent's model cannot answer.)
 					const problems = await this.manager.modelProblems();
-					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainAgentId(this.cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
+					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainAgentId(this.cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), scroll: a.scroll, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, await this.manager.availableModels());
@@ -246,7 +249,7 @@ export class HttpServer {
 					const root = this.manager.viewRoot(parts[1], q.get("session") ?? "main");
 					if (!root) throw new HttpError(404, "no such agent");
 					const rel = q.get("path") ?? "";
-					const found = parts[3] === "find" ? { files: await findFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "changes" ? { root, ...(await changes(root)), worktree: await this.worktreeLine(parts[1], q.get("session") ?? "main") } : parts[3] === "diff" ? await diffOf(root, rel) : parts[3] === "tree" ? listDir(root, rel) : parts[3] === "file" ? readText(root, rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined) : undefined;
+					const found = parts[3] === "find" ? { files: await findFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "grep" ? { files: await grepFiles(root, (q.get("q") ?? "").slice(0, 200)) } : parts[3] === "changes" ? { root, ...(await changes(root)), worktree: await this.worktreeLine(parts[1], q.get("session") ?? "main") } : parts[3] === "diff" ? await diffOf(root, rel) : parts[3] === "tree" ? listDir(root, rel) : parts[3] === "file" ? readText(root, rel, q.has("max") ? Math.max(1, Math.min(MAX_EDIT, Math.floor(num("max") || 0))) : undefined) : undefined;
 					if (!found) throw new HttpError(404, "nothing there");
 					return send(200, found);
 				}
@@ -287,7 +290,8 @@ export class HttpServer {
 			if (parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3) {
 				const quotes = body.quotes === undefined ? undefined : readQuotes(body.quotes);
 				if (typeof quotes === "string") throw new HttpError(400, quotes);
-				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length)) throw new HttpError(400, "prompt required");
+				// A message may be files alone: a picture with nothing to say about it.
+				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
 				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
@@ -520,15 +524,26 @@ export class HttpServer {
 			// A UI that shows the browser itself says so, again and again while it runs: browser_show then opens no window.
 			// The Pine app on this computer also says where its own browser is (`host`), which the agents' browsers become.
 			if (url.pathname === "/browser/embedded") return this.manager.browserEmbedded(body.host), send(200, { ok: true });
+			// The owner connects pine to the browsers of this computer (so that pine's extension finds it), or takes that back.
+			// Only here and in `pine chrome`: no agent has a tool for it.
+			if (url.pathname === "/chrome") {
+				if (typeof body.connect !== "boolean") throw new HttpError(400, "connect required: true or false");
+				if (body.connect) connectChrome(this.cfg);
+				else disconnectChrome(this.cfg);
+				return send(200, chromeState(this.cfg));
+			}
 			if (parts[0] === "agents" && parts[2] === "programs" && parts[3] === "stop" && parts.length === 4) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				return send(200, { stopped: this.manager.stopProgram(parts[1], String(body.session ?? "main"), Number(body.id)) });
 			}
-			// The owner takes back their last message in a conversation, or brings it back. Only here: no agent has a tool for it.
+			// The owner takes back their last message in a conversation (or, with `to`, an earlier one with
+			// everything after it), or brings one back. Only here: no agent has a tool for it.
 			if (parts[0] === "agents" && (parts[2] === "undo" || parts[2] === "redo") && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (parts[2] === "undo" && body.to !== undefined && !Number.isInteger(body.to)) throw new HttpError(400, "to: the number of your message to go back to before");
 				try {
-					return send(200, await this.manager[parts[2]](parts[1], String(body.session ?? "main")));
+					if (parts[2] === "undo") return send(200, await this.manager.undo(parts[1], String(body.session ?? "main"), body.to as number | undefined));
+					return send(200, await this.manager.redo(parts[1], String(body.session ?? "main")));
 				} catch (e) {
 					throw new HttpError(409, errText(e));
 				}
@@ -600,8 +615,13 @@ export class HttpServer {
 		return w && !w.gone ? { branch: w.branch, base: w.base, ahead: w.ahead, behind: w.behind, dirty: w.dirty, merged: w.merged } : undefined;
 	}
 
-	private guardBrowser(req: http.IncomingMessage): void {
+	/** The part of the guard a page trips whatever the route: a browser sends Origin or Sec-Fetch-Site, a program calling us sends neither. */
+	private guardWebPage(req: http.IncomingMessage): void {
 		if (req.headers.origin || req.headers["sec-fetch-site"]) throw new HttpError(403, "requests from web pages are not accepted");
+	}
+
+	private guardBrowser(req: http.IncomingMessage): void {
+		this.guardWebPage(req);
 		const host = (req.headers.host ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
 		const allowed = ["127.0.0.1", "localhost", "::1", this.cfg.http!.host];
 		if (!allowed.includes(host)) throw new HttpError(403, "unexpected Host header");
@@ -630,6 +650,11 @@ export class HttpServer {
 
 	/** A webhook: outside content by definition, so the event is untrusted whatever it says. */
 	private async hook(name: string, req: http.IncomingMessage): Promise<{ id: number }> {
+		// This route carries no token, so a page that can reach the port would otherwise be the one
+		// caller that gets in unguarded. The Host is not checked here: a webhook from outside
+		// arrives through a tunnel or proxy that forwards /hook/ under its own name, and a real
+		// sender sends no Origin, so the page check alone leaves those working.
+		this.guardWebPage(req);
 		const hook = this.cfg.http!.hooks[name];
 		// A running event source of type webhook (or one of your own) takes requests under its name.
 		const sourceHook = hook ? undefined : this.sources?.hookFor(name);

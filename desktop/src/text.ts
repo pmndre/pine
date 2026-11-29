@@ -4,6 +4,20 @@ import type { Stats, UndoResult } from "./api.ts";
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/**
+ * A line a program printed, added to the lines kept of it. A download's progress comes as a line for every
+ * tenth, each with a bar eighty characters wide (Playwright's installer, where there is no terminal): the
+ * bar is drawn twenty wide, so that the line fits a narrow window, and each such line takes the place of the
+ * one before, so a download is one line that counts up.
+ */
+export function addPrinted(lines: string[], line: string, keep = 200): void {
+	const m = /^\|[■ ]*\|\s*(\d+)% of (.+)$/.exec(line);
+	const filled = m ? Math.min(20, Math.round(Number(m[1]) / 5)) : 0;
+	const progress = m && `|${"■".repeat(filled)}${" ".repeat(20 - filled)}| ${m[1].padStart(3)}% of ${m[2]}`;
+	if (progress && /^\|[■ ]{20}\| +\d+% of /.test(lines.at(-1) ?? "")) lines[lines.length - 1] = progress;
+	else lines.push(progress ?? line);
+	if (lines.length > keep) lines.shift();
+}
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
@@ -19,12 +33,12 @@ export const macKeys = (p = platform()) => p === "darwin" || p === "ios";
 /** What a newer app is on the release's page for this system, and what to do with it. */
 export function newApp(p = platform()): { what: string; how: string } {
 	if (p === "win32") return { what: "an installer", how: "download it, quit Pine and run it" };
-	if (p === "linux") return { what: "an AppImage and a .deb package", how: "download the kind you installed, quit Pine and put it in place of this one" };
-	return { what: "a disk image", how: "download it, quit Pine and put the new app in place of this one" };
+	if (p === "linux") return { what: "an AppImage and a .deb package", how: "download the kind you installed, quit Pine and replace this app with it" };
+	return { what: "a disk image", how: "download it, quit Pine and replace this app with the new one" };
 }
 
 const HELD: Record<string, string> = { "⌃": "Ctrl", "⌘": "Ctrl", "⌥": "Alt", "⇧": "Shift" };
-const NAMED: Record<string, string> = { "↩": "Enter", "⇥": "Tab" };
+const NAMED: Record<string, string> = { "↩": "Enter", "⇥": "Tab", "⌫": "Backspace", "⌦": "Delete" };
 
 /**
  * A shortcut as this system writes it. Shortcuts are written the Mac's way, "⇧⌘T" or "⌘1 … ⌘9"
@@ -108,33 +122,36 @@ const quoted = (text: string) => `“${short(oneLine(text), 80)}”`;
 const files = (n: number) => plural(n, "file");
 
 /**
- * What is said after a message was taken back or brought back: which message, which files, and
- * what could not be taken back. Said every time: an undo that is believed to have undone more
- * than it did is worse than none.
+ * What is said after a message was taken back or brought back. One short line says that it was; what has to be
+ * seen at once (a file left as it was, the daemon's note) is a warning of its own below it; the rest (which
+ * message, how many, which files where, what an undo never takes back) is behind the line, said every time all
+ * the same: an undo that is believed to have undone more than it did is worse than none. `what` names the
+ * message, for the button that undoes or redoes it.
  */
-export function undoLines(r: UndoResult, redo: boolean): { head: string; lines: Array<{ text: string; tone?: "good" | "warn" }> } {
-	if (!redo && r.waiting) return { head: `Withdrawn before work on it began: ${quoted(r.prompt)}`, lines: [{ text: "What you wrote is back in the message box: edit it and send it again." }] };
+export function undoLines(r: UndoResult, redo: boolean): { head: string; lines: Array<{ text: string; tone?: "good" | "warn" }>; more: string[]; what: string } {
+	const what = quoted(r.prompt);
+	if (!redo && r.waiting) return { head: "Withdrawn before the agent started on it", lines: [], more: [`Withdrawn: ${what}`, "Nothing had been done yet. Your message is back in the message box."], what };
 	const lines: Array<{ text: string; tone?: "good" | "warn" }> = [];
-	if (!redo && r.stopped) lines.push({ text: `What was still running was stopped first (${plural(r.stopped, "task")}).` });
+	const more: string[] = [];
+	// A redo shows what it brought back in the conversation itself: details only for the files it changed.
+	if (!redo) more.push(`Taken back: ${what}${r.taken && r.taken > 1 ? `, and ${plural(r.taken - 1, "later message")} with it` : ""}`);
+	if (!redo && r.stopped) more.push(`Running work was stopped first (${plural(r.stopped, "task")}).`);
 	const f = r.restored;
 	if (f) {
 		const n = f.changed + f.removed + f.back;
 		const where = tilde(f.root);
-		if (!n) lines.push({ text: redo ? `No file had to be changed in ${where}.` : `No file had to be restored in ${where}: the message changed none that pine records.` });
+		if (!n) {
+			if (!redo) more.push(`No file had to be restored in ${where}.`);
+		}
 		else {
 			const parts = [f.changed ? `${f.changed} changed back` : "", f.removed ? `${f.removed} removed` : "", f.back ? `${f.back} brought back` : ""].filter(Boolean).join(", ");
-			const names = `${f.files.join(", ")}${n > f.files.length ? `, and ${n - f.files.length} more` : ""}`;
-			lines.push({ tone: "good", text: redo ? `${files(n)} in ${where} ${n === 1 ? "is" : "are"} again as the message left ${n === 1 ? "it" : "them"} (${parts}): ${names}` : `${files(n)} restored in ${where} (${parts}): ${names}` });
+			more.push(`${files(n)} ${redo ? "redone" : "restored"} in ${where} (${parts}): ${f.files.join(", ")}${n > f.files.length ? `, and ${n - f.files.length} more` : ""}`);
 		}
-		if (f.left.length) lines.push({ tone: "warn", text: `Left as ${f.left.length === 1 ? "it is" : "they are"}, too large to be recorded: ${f.left.slice(0, 8).join(", ")}` });
+		if (f.left.length) lines.push({ tone: "warn", text: `Left unchanged, too large to track: ${f.left.slice(0, 8).join(", ")}` });
 	}
 	if (r.note) lines.push({ tone: "warn", text: r.note });
-	if (redo) lines.push({ text: `Undo takes it back again${r.redo ? `; redo brings back ${r.redo === 1 ? "one more message" : `${r.redo} more messages`}` : ""}.` });
-	else {
-		lines.push({ text: "Not undone: changes made outside this folder, files git ignores, files over 2 MB, and anything that was sent out." });
-		lines.push({ text: `What you wrote is back in the message box: edit it and send it again. Redo restores it until you send something new${r.more ? ". Undo again to take back the message before it too" : ""}.` });
-	}
-	return { head: `${redo ? "Brought back" : "Taken back"}: ${quoted(r.prompt)}`, lines };
+	if (!redo) more.push("Not undone: changes outside this folder, files git ignores or over 2 MB, anything sent out.");
+	return { head: "Went back to here", lines, more, what };
 }
 
 /** Letters in order, with anything between them: "agts" finds "src/agents.ts". Lower is better; -1 does not fit. */
@@ -149,12 +166,62 @@ export function fuzzy(query: string, text: string): number {
 	return -1;
 }
 
+/**
+ * What a picker lists for what was typed: the items whose label fits, then those whose line beside it
+ * fits, each in the order `fuzzy` ranks them. An item that fits neither is left out; a line that does not
+ * fit is a miss, not a rank (a miss of -1 counted after the labels came out as 9 and kept every item).
+ * Then those found by the words they are known by and that are not shown (`words`: "grok" finds xAI),
+ * matched only where a word begins.
+ */
+export function narrow<T extends { label: string; about?: string; words?: string }>(query: string, items: T[]): T[] {
+	if (!query) return items;
+	const q = query.toLowerCase();
+	const rank = (i: T) => {
+		const label = fuzzy(query, i.label);
+		if (label >= 0) return label;
+		const about = i.about ? fuzzy(query, i.about) : -1;
+		if (about >= 0) return 10 + about;
+		return i.words?.toLowerCase().split(/\s+/).some((w) => w.startsWith(q)) ? 20 : -1;
+	};
+	return items.map((i) => ({ i, rank: rank(i) })).filter((x) => x.rank >= 0).sort((a, b) => a.rank - b.rank).map((x) => x.i);
+}
+
 export const MODES: Array<{ value: string; label: string; about: string }> = [
-	{ value: "auto", label: "Auto", about: "Works without asking and without a sandbox: your whole account and the network. Critical actions are still asked about." },
-	{ value: "safe", label: "Safe", about: "Works without asking inside a sandbox: the agent's own folders, no network. Asks for what lies outside." },
-	{ value: "plan", label: "Plan", about: "Looks, reads and asks, and changes nothing. The answer is a plan. Until pine restarts." },
-	{ value: "manual", label: "Manual", about: "In a sandbox, and each command, edit and message waits for your go-ahead." },
-	{ value: "bypass", label: "Bypass", about: "No sandbox and no questions. Nothing is checked. Until pine restarts." },
+	{ value: "auto", label: "Auto", about: "Works without asking and without a sandbox, with access to your whole account and the network. Still asks before critical actions." },
+	{ value: "safe", label: "Safe", about: "Works without asking inside a sandbox, limited to the agent's own folders with no network. Asks before reaching anything outside." },
+	{ value: "plan", label: "Plan", about: "Read-only: looks, reads and asks, but changes nothing. The answer is a plan. Lasts until pine restarts." },
+	{ value: "manual", label: "Manual", about: "Works in a sandbox and waits for your go-ahead before each command, edit and message." },
+	{ value: "bypass", label: "Bypass", about: "No sandbox and no questions. Nothing is checked. Lasts until pine restarts." },
 ];
 
 export const REASONING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** Where a conversation goes when you send a message (an agent's `scroll`), the default first. */
+export const SCROLLS: Array<{ value: "follow" | "top"; label: string; about: string }> = [
+	{ value: "top", label: "Message to the top", about: "Your message moves to the top of the window, and the answer is written below it." },
+	{ value: "follow", label: "Follow the answer", about: "Your message is added at the end, and the conversation follows the answer as it is written." },
+];
+
+/**
+ * The host and port of an address on this computer or the local network, as the daemon's
+ * `localTarget` (src/net.ts) finds one: a name that says it is local, or an address in a private
+ * range. Opened in a conversation's browser, such an address is allowed to the agent for the
+ * conversation, so a link to one is not opened there by a plain click. Any address in the form of
+ * IPv6 counts as local here: one too many sends a link to the owner's own browser, never one too few.
+ */
+export function localAddress(url: string): string | undefined {
+	let u: URL;
+	try {
+		u = new URL(url);
+	} catch {
+		return undefined;
+	}
+	if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+	const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+	const named = host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal");
+	const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host)?.slice(1).map(Number);
+	const private4 = v4 ? (([a, b, c]) => a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || a >= 224)(v4) : false;
+	if (!named && !private4 && !host.includes(":")) return undefined;
+	return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
+}

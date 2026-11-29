@@ -1,3 +1,4 @@
+import { installedSources } from "./extensions.ts";
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -15,8 +16,11 @@ export function realish(p: string): string {
 	const rest: string[] = [];
 	for (;;) {
 		try {
-			// (On Windows the system's own resolution, which also turns a short name like RUNNER~1 into the long one.)
-			return path.join(process.platform === "win32" ? fs.realpathSync.native(cur) : fs.realpathSync(cur), ...rest.reverse());
+			// The system's own resolution everywhere: it reports the case of the file on disk, where the
+			// JavaScript one hands back the case it was given, in a file system that ignores case (APFS by
+			// default) and would let a re-cased path past a check that compares text. On Windows it also
+			// turns a short name like RUNNER~1 into the long one.
+			return path.join(fs.realpathSync.native(cur), ...rest.reverse());
 		} catch {
 			const parent = path.dirname(cur);
 			if (parent === cur) return path.resolve(p);
@@ -261,15 +265,26 @@ function ownRules(roots: Roots, target: string, p: string): string | undefined {
 	return undefined;
 }
 
+/**
+ * A name as the file system tells names apart. macOS and Windows ignore case by default, so
+ * `claude.md` written where there is no CLAUDE.md yet is read by the next coding agent as CLAUDE.md.
+ * realish() gives a file that exists the case it has on disk; a file that is still to be made
+ * keeps the case it was given, and only a comparison that folds case knows it for what it is.
+ * (These names only refuse: folding them on a volume that tells case apart refuses a little more.)
+ */
+const folded = (name: string) => (process.platform === "darwin" || process.platform === "win32" ? name.toLowerCase() : name);
+const named = (list: string[], name: string) => list.some((n) => folded(n) === folded(name));
+
 export function isInstructionPath(workspace: string, p: string): boolean {
 	if (!isInside(workspace, p)) return false;
-	const rel = path.relative(workspace, p);
-	return INSTRUCTION_FILES.includes(path.basename(p)) || INSTRUCTION_DIRS.some((d) => rel === d || rel.startsWith(d + path.sep));
+	// "/" between the parts, as INSTRUCTION_DIRS writes them (".git/hooks"), also on Windows.
+	const rel = folded(path.relative(workspace, p).split(path.sep).join("/"));
+	return named(INSTRUCTION_FILES, path.basename(p)) || INSTRUCTION_DIRS.map(folded).some((d) => rel === d || rel.startsWith(`${d}/`));
 }
 
 /** Whether a path is one of the files that are read into the agent's prompt from its workspace, or one of those for all agents in pine's home. */
 export function isOwnFile(roots: Roots, p: string): boolean {
-	return roots.shared.includes(p) || (path.dirname(p) === roots.workspace && WORKSPACE_FILES.includes(path.basename(p)));
+	return roots.shared.includes(p) || (path.dirname(p) === roots.workspace && named(WORKSPACE_FILES, path.basename(p)));
 }
 
 /** The files an agent keeps itself: its memory and instructions at the top of its workspace, and for the main agent what holds for all agents. */
@@ -286,7 +301,8 @@ export function ownFileOf(roots: Roots, given: string, cwd: string): string | un
 
 /** Whether a path in one of the agent's folders is a repository's hooks or configuration, or the repository's own folder. */
 export function isGitRunPath(root: string, p: string): boolean {
-	return isInside(root, p) && GIT_RUNS.test(`/${path.relative(root, p)}`);
+	// With "/" between the parts on every system: on Windows path.relative() gives .git\config.
+	return isInside(root, p) && GIT_RUNS.test(folded(`/${path.relative(root, p).split(path.sep).join("/")}`));
 }
 
 /**
@@ -695,21 +711,31 @@ export interface ApprovalRequest {
 	tool: string;
 	summary: string;
 	why: string;
+	/** When an unanswered request counts as no. */
 	expires: number;
 	/** What "always" would cover for the rest of the conversation, e.g. "all home-link tools". Absent: the question is asked every time. */
 	remember?: string;
 	/** What a plain yes already covers, when that is more than this one call ("this conversation"): the dialog then says so, and not "once". */
 	holds?: string;
 	/**
+	 * What `why` warns of, said once more as values: a UI that shows several requests folded up marks
+	 * each with these, so that a warning is not something the owner has to unfold a request to see.
+	 */
+	critical?: boolean;
+	tainted?: boolean;
+	/**
 	 * Values only the owner has and that must not pass through a model: a password, a token. The
 	 * owner types them where the question is shown. A yes without them is not a yes.
 	 */
 	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
-	/**
-	 * A question of the agent's rather than a permission: answers to pick from. The one that is
-	 * picked, or the owner's own words, comes back as the input `answer`.
-	 */
+	/** A choice of a sign-in's (`sign_in`) rather than a permission: the one picked comes back as the input `answer`. */
 	choices?: string[];
+}
+
+/** One answer an agent offers to its question. */
+export interface QuestionOption {
+	label: string;
+	description?: string;
 }
 
 export interface ApprovalDecision {
@@ -734,6 +760,10 @@ export class Approvals {
 		this.timeoutMs = timeoutMs;
 	}
 
+	/**
+	 * Puts a request to the owner. It counts as no after the approval timeout, which protects an
+	 * action nobody looked at.
+	 */
 	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
 		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), id: crypto.randomBytes(4).toString("hex"), expires: Date.now() + this.timeoutMs };
 		return new Promise((resolve) => {
@@ -856,6 +886,7 @@ export function audit(cfg: PineConfig): string[] {
 		if (isInside(realish(a.workspace), realish(cfg.home))) out.push(`agent ${a.id}: the workspace contains pine's home directory`);
 		if (a.untrusted && a.untrusted.tools.some((t) => ["bash", "write", "edit"].includes(t))) out.push(`agent ${a.id}: runs triggered by untrusted events may use ${a.untrusted.tools.filter((t) => ["bash", "write", "edit"].includes(t)).join(", ")}`);
 	}
+	for (const x of installedSources(cfg)) out.push(`extension ${x.source} (${x.agent ? `agent ${x.agent}` : "all agents"}): its code runs inside the daemon, with your rights and outside any sandbox`);
 	if (cfg.http && !["127.0.0.1", "localhost", "::1"].includes(cfg.http.host)) out.push(`http listens on ${cfg.http.host}; anyone who can reach it and knows the token controls every agent. Prefer loopback plus a tunnel.`);
 	for (const [name, h] of Object.entries(cfg.http?.hooks ?? {})) if (!h.secret) out.push(`http hook "${name}" has no secret; anyone who can reach the port can publish ${h.topic}`);
 	// A source whose events count as the owner's words: fine for a paired Telegram account, a risk for anything others can feed.
@@ -873,5 +904,7 @@ export function audit(cfg: PineConfig): string[] {
 		}
 	}
 	for (const r of cfg.routes) if (r.trust === "owner") out.push(`route "${r.name}" treats events on ${r.on.join(", ")} as coming from you; whoever can publish there gets the agent's full tool set`);
+	for (const r of cfg.routes) if (r.ask && !cfg.decisions[r.ask.model]) out.push(`route "${r.name}" asks "${r.ask.model}", which is no decision model: it fails on every event until there is one (add_decision_model, or Settings > Models)`);
+	for (const [name, d] of Object.entries(cfg.decisions)) if (d.server === "typesafe" && !d.key) out.push(`the decision model "${name}" is at TypeSafe, and pine is not signed in there: it fails until it is (Settings > Models, or: pine login typesafe)`);
 	return out;
 }

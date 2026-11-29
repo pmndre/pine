@@ -31,7 +31,7 @@ test("families: a group of tools is one declared tool, and a call is carried out
 	assert.deepEqual(fam.parameters.properties.action.enum, ["add_schedule", "remove_schedule"]);
 	// The lists are a tool of their own, which takes several at once.
 	const lists = tool(first, "pine_list");
-	assert.deepEqual([...lists.parameters.properties.what.items.enum].sort(), ["agents", "boards", "conversations", "mcp_servers", "models", "routes", "schedules", "settings", "skills", "sources"]);
+	assert.deepEqual([...lists.parameters.properties.what.items.enum].sort(), ["agents", "boards", "conversations", "extensions", "mcp_servers", "models", "routes", "schedules", "settings", "skills", "sources"]);
 	assert.match(lists.description, /- schedules: what is scheduled for you/);
 	assert.deepEqual(fam.parameters.properties.scope.enum, ["local", "agent", "global"]);
 	assert.deepEqual(tool(first, "pine_sources").parameters.properties.type.enum, SOURCE_TYPES);
@@ -595,6 +595,29 @@ test("families: a family is declared with its own schema in every provider's for
 	isFamily(send({ tools: [{ name: "pine_list", description: "x", input_schema: standIn }] }).tools[0].input_schema, "messages");
 });
 
+test("families: a server's tool says what the server says about using it, and what its shared arguments are", () => {
+	// The ClassCAD MCP: its instructions say that a model's first call passes drawing "new", and so does its `drawing`.
+	// Without either, a model called use_session with a drawing it had made up ("box").
+	const drawing = 'The drawing this call works on. "new" opens a new, empty drawing, and the answer names its id; from then on pass that id (e.g. "d-k3v9q2xa") in every call of this conversation about that model.';
+	const declared = [
+		{ name: "mcp__cad__use_session", description: 'Make this the FIRST call of a drawing (drawing: "new") when the user names a session or hands you a session URL.', parameters: { type: "object", properties: { drawing: { type: "string", description: drawing }, url: { type: "string", description: "A ws(s) URL of a session to attach to. Only when the user hands you one, never otherwise." } } } },
+		{ name: "mcp__cad__run_script", description: "Execute JavaScript against the CAD session.", parameters: { type: "object", properties: { drawing: { type: "string", description: drawing }, script: { type: "string" } }, required: ["drawing", "script"] } },
+	];
+	const fam = families({ servers: [{ name: "cad", namespace: "mcp__cad", about: "Build CAD models." }] });
+	const on: Record<string, (e: any) => any> = {};
+	fam.extension({ on: (event: string, fn: (e: any) => any) => (on[event] = fn), getAllTools: () => [] });
+	const instructions = `DRAWINGS: the first call of a model passes "new".\n\n${"More about the app. ".repeat(200)}`;
+	const out = (fam.tools.find((t: any) => t.name === "cad") as any).prepareLoadout({ declared, getNamespace: () => ({ name: "mcp__cad", instructions }) });
+	const description = out.descriptions.cad as string;
+	assert.match(description, /What the server says about using it:\nDRAWINGS: the first call of a model passes "new"\./);
+	assert.ok(description.length < 2048 + 1200, `the instructions are cut: ${description.length}`);
+	assert.match(description, /use_session\(drawing\?, url\?\): Make this the FIRST call of a drawing \(drawing: "new"\) when the user names a session/, "a colon in brackets ends no sentence");
+	const sent = on.before_provider_request({ payload: { tools: [{ type: "function", function: { name: "cad", description: "x", parameters: {} } }] } });
+	const props = sent.tools[0].function.parameters.properties;
+	assert.equal(props.drawing.description, drawing, "an argument that every tool takes is said in full, once");
+	assert.match(props.url.description ?? "", /^A ws\(s\) URL of a session to attach to\./, "another keeps a clause");
+});
+
 test("arguments that are nearly right are taken as what was meant, and only those", () => {
 	// A name as the owner says it.
 	assert.equal(ease("add_schedule", { name: "Check mail", task: "x" }).name, "check-mail");
@@ -626,6 +649,10 @@ test("arguments that are nearly right are taken as what was meant, and only thos
 	const schema = { type: "object", properties: { count: { type: "number" }, tags: { type: "array", items: { type: "string" } }, size: { type: "string", enum: ["standard", "large"] }, fullPage: { type: "boolean" }, note: { type: "string" } }, required: ["count"] };
 	assert.deepEqual(fit(schema, { count: "3", tags: "a", size: "Large", full_page: "true", note: null }), { count: 3, tags: ["a"], size: "large", fullPage: true });
 	assert.deepEqual(fit({ type: "object", properties: { tools: { type: "string" } } }, { tools: ["read", "bash"] }), { tools: "read, bash" });
+	// A choice written together where the tool writes it apart, as one server's word for another's (pine's yesno, an MCP server's yes_no).
+	assert.deepEqual(fit({ type: "object", properties: { type: { type: "string", enum: ["choice", "yes_no", "score"] } } }, { type: "yesno" }), { type: "yes_no" });
+	// A tool that takes JSON as text, given the JSON itself (add_route's ask_questions, when and set).
+	assert.deepEqual(fit({ type: "object", properties: { questions: { type: "string" } } }, { questions: { overdue: { type: "yesno", question: "Overdue?" } } }), { questions: '{"overdue":{"type":"yesno","question":"Overdue?"}}' });
 	// What has no single reading is left as it is, for the tool to refuse in its own words.
 	assert.deepEqual(fit(schema, { count: "three", size: "huge" }), { count: "three", size: "huge" });
 });

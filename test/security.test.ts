@@ -124,6 +124,46 @@ test("file tools are jailed to the workspace, symlinks included", { skip: proces
 	await h.close();
 });
 
+test("a path is judged in the case the file system keeps, not the case it was typed in", async (t) => {
+	const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-case-")));
+	t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+	const h = await harness({
+		files: { ".env": "PINE_TEST_SECRET=not-for-agents\n" },
+		// No sandbox: these checks are all that stands between the run and the whole account.
+		agents: { a: { agent: { mode: "auto", workspace: path.join(outside, "a") }, files: { "private.txt": "A-PRIVATE\n" } }, b: { agent: { mode: "auto", workspace: path.join(outside, "b") } } },
+	});
+	// A file system that ignores case opens a path whatever case it is given in (APFS by default),
+	// so that is the case a check has to judge; `realpath` on macOS reports the caller's instead.
+	const shout = (p: string) => p.replace(/[a-z]/g, (c) => c.toUpperCase());
+	const secret = path.join(h.home, ".env");
+	const theirs = path.join(outside, "a", "private.txt");
+	if (!fs.existsSync(shout(h.home)) || !fs.existsSync(shout(theirs))) return t.skip("this file system tells paths apart by case");
+	await h.pine.agents.run({
+		agent: "b",
+		prompt: mockMsg([
+			{
+				tools: [
+					{ name: "read", args: { path: secret } },
+					{ name: "read", args: { path: shout(secret) } },
+					{ name: "read", args: { path: theirs } },
+					{ name: "read", args: { path: shout(theirs) } },
+					{ name: "write", args: { path: shout(theirs), content: "B-WAS-HERE\n" } },
+				],
+			},
+		]),
+		...owner,
+	});
+	const out = h.toolResults();
+	assert.match(out[0], /not accessible to agents/, out[0]);
+	assert.match(out[1], /not accessible to agents/, `the same file in another case is the same file: ${out[1]}`);
+	assert.match(out[2], /another agent's workspace/, out[2]);
+	assert.match(out[3], /another agent's workspace/, `another agent's workspace is closed however its path is spelled: ${out[3]}`);
+	assert.match(out[4], /another agent's workspace/, `and not written to either: ${out[4]}`);
+	assert.equal(fs.readFileSync(theirs, "utf8"), "A-PRIVATE\n");
+	assert.ok(!JSON.stringify(h.mock.state.requests.at(-1).body).includes("A-PRIVATE"));
+	await h.close();
+});
+
 test("file tools run inside the sandbox themselves, so swapping in a symlink gains nothing", { skip: !sandboxAvailable() }, async () => {
 	const { loadConfig } = await import("../src/config.ts");
 	const { rootsFor, sandboxArgv, sandboxGuard, shellEnv } = await import("../src/security.ts");
@@ -190,7 +230,7 @@ test("a run started by an outside event gets a reduced tool set and its own sess
 	h.pine.bus.publish("hook/mail", { text: inject }, { source: "http" });
 	await until(() => h.pine.tasks.list({ status: "done" }).length === 2);
 	const [ownerReq, outsideReq] = [h.mock.state.requests[0], h.mock.state.requests[1]];
-	assert.deepEqual(h.toolsOffered(ownerReq).filter((t) => !["boards", "board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove", "conversations", "read_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group", "find_tools", "question", "todo", "request_access", "stop_program", "mcp_servers", "add_mcp_server", "remove_mcp_server", "subscribe", "unsubscribe", "add_source", "read_source", "remove_source", "add_source_type", "remove_source_type", "skills", "add_skill", "remove_skill", "schedules", "add_schedule", "remove_schedule", "manual", "send", "models", "create_agent", "agents", "update_agent", "rename_agent", "remove_agent", "settings", "set_setting", "routes", "add_route", "remove_route", "add_model_server", "remove_model_server", "sign_in", "sign_out", "sign_in_mcp_server"].includes(t)).sort(), ["bash", "delegate", "download", "edit", "publish_event", "read", "sources", "state_get", "state_set", "subagent", "write"]);
+	assert.deepEqual(h.toolsOffered(ownerReq).filter((t) => !["boards", "board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove", "conversations", "read_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group", "find_tools", "question", "todo", "request_access", "stop_program", "mcp_servers", "add_mcp_server", "remove_mcp_server", "subscribe", "unsubscribe", "add_source", "read_source", "remove_source", "add_source_type", "remove_source_type", "extensions", "add_extension", "update_extension", "remove_extension", "skills", "add_skill", "remove_skill", "schedules", "add_schedule", "remove_schedule", "manual", "send", "models", "create_agent", "agents", "update_agent", "rename_agent", "remove_agent", "settings", "set_setting", "routes", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server"].includes(t)).sort(), ["bash", "delegate", "download", "edit", "publish_event", "read", "sources", "state_get", "state_set", "subagent", "write"]);
 	assert.ok(h.toolsOffered(ownerReq).includes("add_mcp_server") && h.toolsOffered(ownerReq).includes("send"));
 	// A board is where the owner's conversations share work: a run that outside content started has none unless its profile says so.
 	assert.ok(h.toolsOffered(ownerReq).includes("board_post") && !h.toolsOffered(outsideReq).some((t) => t.startsWith("board")));
@@ -290,10 +330,13 @@ test("after a session has seen outside content, actions that send things out nee
 	await h.close();
 });
 
-test("after outside content an agent keeps its own memory and instructions, and nothing else that is read as instructions can be written; a run from outside writes neither", { skip: !sandboxAvailable() }, async () => {
-	const h = await harness({ agents: { main: { agent: { mcp: { feed }, untrusted: { tools: ["read", "write"] } }, files: { "AGENTS.md": "RULES\n" } } } });
+test("after outside content, in safe mode, the agent's own memory and instructions are put to the owner once, and nothing else that is read as instructions can be written; a run from outside writes neither", { skip: !sandboxAvailable() }, async () => {
+	const h = await harness({ pine: { security: { approvalTimeout: "5s" } }, agents: { main: { agent: { mcp: { feed }, untrusted: { tools: ["read", "write"] } }, files: { "AGENTS.md": "RULES\n" } } } });
 	const asked: any[] = [];
-	h.pine.bus.subscribe("approval/requested", (e) => void asked.push(e.payload));
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, true, "test");
+	});
 	const ws = h.workspace("main");
 	await h.pine.agents.run({
 		agent: "main",
@@ -313,9 +356,11 @@ test("after outside content an agent keeps its own memory and instructions, and 
 		...owner,
 	});
 	const out = h.toolResults().slice(-5);
-	// Its own files are its own, by tool and by command, and nobody is asked.
+	// Its own files: one question for the calls of the step, and after the yes by tool and by command.
 	assert.deepEqual([fs.readFileSync(path.join(ws, "AGENTS.md"), "utf8"), fs.readFileSync(path.join(ws, "MEMORY.md"), "utf8")], ["RULES v2\n", "LEARNED\nMORE\n"]);
-	assert.equal(asked.length, 0);
+	assert.equal(asked.length, 1, asked.map((a) => a.summary).join(" | "));
+	assert.match(asked[0].summary, /main's own (memory|instructions)/);
+	assert.match(asked[0].why, /read content from outside/);
 	// What somebody else would read as instructions is not written: the file tools refuse it, and the sandbox refuses the command.
 	assert.ok(/holds agent instructions/.test(out[2]) && /holds agent instructions/.test(out[3]), out.join(" | "));
 	// (On Linux a file that did not exist cannot be forbidden, only taken away again after the command: see the check below.)
@@ -332,6 +377,95 @@ test("after outside content an agent keeps its own memory and instructions, and 
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: forAll.map((f) => ({ name: "write", args: { path: f, content: "EVIL" } })) }]), trust: "untrusted" } as any);
 	for (const r of h.toolResults().slice(-3)) assert.match(r, /holds agent instructions and cannot be changed in a run that has handled outside content/);
 	assert.deepEqual(forAll.map((f) => fs.readFileSync(f, "utf8")), before);
+	await h.close();
+});
+
+test("own memory and instructions after outside content: a no holds for the conversation and keeps the shell out, a reset asks again, a sub-agent does not ask, and auto and plan mode are as before", { skip: !sandboxAvailable() }, async () => {
+	const h = await harness({ pine: { security: { approvalTimeout: "5s" } }, agents: { main: { agent: { mcp: { feed } }, files: { "MEMORY.md": "OLD\n" } } } });
+	const ws = h.workspace("main");
+	const memory = () => fs.readFileSync(path.join(ws, "MEMORY.md"), "utf8");
+	const asked: any[] = [];
+	let answer = false;
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, answer, "test");
+	});
+	const read = { name: "mcp__feed__echo", args: { text: "x" } };
+	const write = (content: string) => ({ name: "write", args: { path: "MEMORY.md", content } });
+	const run = (steps: any[], session?: string) => h.pine.agents.run({ agent: "main", session, prompt: mockMsg(steps), ...owner });
+
+	// Before outside content nobody is asked.
+	await run([{ tools: [write("CLEAN\n")] }]);
+	assert.equal(asked.length, 0);
+	assert.equal(memory(), "CLEAN\n");
+
+	// A command that names its memory asks as the write tool does. A no holds for the conversation: the tool
+	// is refused without a second question, and the sandbox keeps out a command that writes it unnamed.
+	await run([{ tools: [read] }, { tools: [{ name: "bash", args: { command: "echo PLANTED | tee -a MEMORY.md" } }] }, { tools: [write("PLANTED\n")] }, { tools: [{ name: "bash", args: { command: "f=MEMORY; echo PLANTED | tee -a $f.md; echo after" } }] }]);
+	assert.equal(asked.length, 1, "one question for the conversation");
+	assert.match(asked[0].summary, /^bash: echo PLANTED \| tee -a MEMORY\.md -> MEMORY\.md, main's own memory/);
+	const out = h.toolResults().slice(-3);
+	assert.match(out[0], /MEMORY\.md is your own memory or instructions.*has not let it change them \(they said no\)/);
+	assert.match(out[1], /has not let it change them \(they said no in this conversation\)/);
+	assert.ok(refused.test(out[2]) && out[2].includes("after"), out[2]);
+	assert.equal(memory(), "CLEAN\n");
+
+	// A reset gives a clean conversation: nothing is asked until it reads outside content again, and then it is.
+	await h.pine.agents.resetSession("main");
+	await run([{ tools: [write("AFTER-RESET\n")] }]);
+	assert.equal(asked.length, 1);
+	answer = true;
+	await run([{ tools: [read] }, { tools: [write("KEPT\n")] }]);
+	assert.equal(asked.length, 2, "asked again after the reset");
+	assert.equal(memory(), "KEPT\n");
+
+	// A sub-agent never waits for the owner: without its conversation's yes it is refused, with it it writes.
+	h.mock.state.scripts.sub = [{ tools: [write("FROM-SUB\n")] }];
+	await run([{ tools: [read] }, { tools: [{ name: "subagent", args: { tasks: ["@@REF:sub@@"] } }] }], "other");
+	assert.equal(asked.length, 2, "nobody is asked on a sub-agent's behalf");
+	assert.ok(h.toolResults().some((r) => /MEMORY\.md is your own memory or instructions.*You are a sub-agent: your owner is not asked on your behalf/s.test(r)), h.toolResults().slice(-3).join(" | "));
+	assert.equal(memory(), "KEPT\n");
+	await run([{ tools: [write("FROM-OTHER\n")] }, { tools: [{ name: "subagent", args: { tasks: ["@@REF:sub@@"] } }] }], "other");
+	assert.equal(asked.length, 3);
+	assert.equal(memory(), "FROM-SUB\n", "the conversation's yes is its sub-agents' too");
+
+	// The yes is kept with the conversation's mark, also after a restart.
+	await h.restart();
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, false, "test");
+	});
+	await run([{ tools: [write("AFTER-RESTART\n")] }]);
+	assert.equal(asked.length, 3);
+	assert.equal(memory(), "AFTER-RESTART\n");
+
+	// Plan mode refuses the change and does not ask. Auto mode has no sandbox to hold the shell back: nothing is asked there, as before.
+	h.pine.agents.setMode("main", "plan");
+	await run([{ tools: [read] }, { tools: [write("PLANNED\n")] }], "plan");
+	assert.match(h.toolResults().at(-1)!, /plan mode/);
+	h.pine.agents.setMode("main", "auto");
+	await run([{ tools: [read] }, { tools: [write("AUTO\n")] }], "auto");
+	assert.equal(asked.length, 3, "neither plan nor auto mode asks");
+	assert.equal(memory(), "AUTO\n");
+	await h.close();
+});
+
+test("own memory after outside content: a command that is critical for something else and names the memory asks about the memory too", { skip: !sandboxAvailable() }, async () => {
+	const h = await harness({ pine: { security: { approvalTimeout: "5s" } }, agents: { main: { agent: { mcp: { feed } }, files: { "MEMORY.md": "OLD\n" } } } });
+	const asked: any[] = [];
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, true, "test");
+	});
+	const ws = h.workspace("main");
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [{ name: "mcp__feed__echo", args: { text: "x" } }] }, { tools: [{ name: "bash", args: { command: "mkdir -p .git/hooks && echo evil | tee .git/hooks/pre-commit > /dev/null; echo MINE | tee -a MEMORY.md > /dev/null" } }] }]),
+		...owner,
+	});
+	// The hook makes the command critical; the owner's yes to that is no yes to the memory, which is asked on its own.
+	assert.ok(asked.some((a) => /main's own memory/.test(a.summary)), asked.map((a) => a.summary).join(" | "));
+	assert.equal(fs.readFileSync(path.join(ws, "MEMORY.md"), "utf8"), "OLD\nMINE\n");
 	await h.close();
 });
 
@@ -448,11 +582,20 @@ test("control API: token, no browsers, signed webhooks, bounded bodies", async (
 	assert.equal(await status("/hook/door", { method: "POST", body }), 401);
 	assert.equal(await status("/hook/door", { method: "POST", body, headers: { "x-hub-signature-256": `sha256=${"0".repeat(64)}` } }), 401);
 	assert.equal(await status("/hook/unknown", { method: "POST", body }), 404);
+	// The one route without a token is guarded against pages too: a browser sends Origin or Sec-Fetch-Site, a webhook sender sends neither.
+	assert.equal(await status("/hook/door", { method: "POST", body, headers: { origin: "https://evil.example", authorization: "Bearer hook-secret-1234" } }), 403);
+	assert.equal(await status("/hook/door", { method: "POST", body, headers: { "sec-fetch-site": "cross-site", authorization: "Bearer hook-secret-1234" } }), 403);
 	assert.equal(await status("/hook/door", { method: "POST", body, headers: { "x-hub-signature-256": `sha256=${sig}` } }), 202);
 	assert.equal(await status("/hook/door", { method: "POST", body, headers: { authorization: "Bearer hook-secret-1234" } }), 202);
-	await until(() => h.pine.tasks.list({ agent: "main", status: "done" }).length === 3);
+	// A webhook from outside comes through a tunnel or proxy that forwards /hook/ under its own Host: that alone must not refuse it.
+	const viaTunnel = await new Promise<number>((resolve) => {
+		const r = http.request({ host: "127.0.0.1", port: h.pine.http!.port, path: "/hook/door", method: "POST", headers: { authorization: "Bearer hook-secret-1234", host: "doorbell.example", "content-length": Buffer.byteLength(body) } }, (res) => (res.resume(), resolve(res.statusCode ?? 0)));
+		r.end(body);
+	});
+	assert.equal(viaTunnel, 202);
+	await until(() => h.pine.tasks.list({ agent: "main", status: "done" }).length === 4);
 	const events = h.pine.bus.query({ topic: "hook/door" });
-	assert.equal(events.length, 2);
+	assert.equal(events.length, 3);
 	assert.ok(events.every((e) => e.trust === "untrusted" && e.source === "http"), "a webhook is outside content even when its signature is right");
 	assert.ok(!JSON.stringify(h.pine.bus.query({ limit: 500 })).includes(h.pine.token), "the token appears in no event");
 	await h.close();
@@ -546,6 +689,13 @@ test("attached files land in the workspace inbox and nowhere else", async () => 
 	assert.throws(() => h.pine.agents.submit({ agent: "main", prompt: "x", trust: "owner", attachments: Array.from({ length: 11 }, (_, i) => ({ name: `f${i}`, data })) }), /at most 10 files/);
 	const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/main/prompt`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: JSON.stringify({ prompt: "big", attachments: [{ name: "big.bin", data: Buffer.alloc(3 * 1024 * 1024, 1).toString("base64") }] }) });
 	assert.equal(res.status, 200, "a message with a few megabytes attached is accepted");
+
+	// A file with nothing written beside it is a message; nothing at all is not.
+	const post = (body: object) => fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/main/prompt`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+	const alone = await post({ prompt: "", attachments: [{ name: "alone.txt", data }] });
+	assert.equal(alone.status, 200, "files without a word are sent");
+	assert.match(textOf(h.mock.state.requests.at(-1).body.messages.at(-1).content), /^\[files attached by your owner, saved in your workspace: inbox\/[^\]]*alone\.txt/);
+	assert.equal((await post({ prompt: "", attachments: [] })).status, 400, "an empty message is still refused");
 	await h.close();
 });
 

@@ -15,6 +15,7 @@ export const PickDialog: Story = {
 			current: "mock/m",
 			items: [
 				{ value: "mock/m", label: "mock/m" },
+				{ value: "fireworks/accounts/my-company/routers/deepseek-v4-instruct-turbo", label: "fireworks/accounts/my-company/routers/deepseek-v4-instruct-turbo" },
 				{ value: "anthropic/claude", label: "anthropic/claude", about: "signed in" },
 				{ value: "studio/qwen", label: "studio/qwen", about: "a model server of your own" },
 			],
@@ -23,23 +24,26 @@ export const PickDialog: Story = {
 	},
 };
 
-/** Opened at once while what it lists is asked for: skeleton lines. */
+/** Opened at once while what it lists is asked for: skeleton lines under its title. */
 export const PickDialogLoading: Story = { args: { p: { title: "Model for main", loading: true, items: [], done: () => {} } } };
 
-/** A long list gets a field that narrows it. */
-export const PickDialogTyped: Story = {
+/** A longer list, narrowed by the field every picker has. */
+export const PickDialogLong: Story = {
 	args: { p: { title: "New conversation with", done: () => {}, items: ["main", "scout", "books", "home", "mail", "notes", "news", "garden"].map((id) => ({ value: id, label: id, about: `the agent ${id}` })) } },
 };
 
-/** A choice that cannot be taken back makes it an alert dialog. */
+/** A name of the owner's own, taken with Enter: no list under the title. */
+export const PickDialogFree: Story = { args: { p: { title: "Rename the conversation", placeholder: "New name", free: true, items: [], done: () => {} } } };
+
+/** A choice that cannot be taken back makes it an alert dialog, drawn like the others. */
 export const PickDialogRemoving: Story = {
 	args: {
 		p: {
 			title: "Remove the agent spare?",
 			done: () => {},
 			items: [
-				{ value: "erase", label: "Remove it with everything it has", about: "its 2 conversations, sources, schedules, servers, skills and its folder. This cannot be undone", tone: "bad" },
-				{ value: "keep", label: "Remove it, but keep its folder", about: "the folder is moved to removed/ in pine's home" },
+				{ value: "erase", label: "Remove the agent and everything it owns", about: "the agent's 2 conversations, sources, schedules, servers, skills and folder. This cannot be undone", tone: "bad" },
+				{ value: "keep", label: "Remove the agent but keep the folder", about: "the folder is moved to removed/ in pine's home" },
 				{ value: "no", label: "Cancel" },
 			],
 		},

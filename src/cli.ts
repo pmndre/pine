@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { ConfigError, defaultHome, delegatesText, effectiveMcp, loadConfig, mainAgentId, PINE_ROOT, type PineConfig, purposeOf, unsandboxed } from "./config.ts";
 import { audit, levelOf } from "./security.ts";
 import { pineManual, showRead, showSearch } from "./manual.ts";
 import { modelKeys } from "./models.ts";
-import { allSkills, listSkills } from "./skills.ts";
+import { allSkills, allUnreadSkills, listSkills } from "./skills.ts";
 import { whenText } from "./timers.ts";
-import { expandHome } from "./util.ts";
+import { expandHome, since } from "./util.ts";
 
 const HELP = `pine - PI neural engine
 
@@ -32,6 +33,10 @@ Daemon
                                   the web tools use, and on Linux the sandbox (asks before it runs anything
                                   as administrator; --yes skips the question). Safe to run again
   pine check                      validate the configuration and list what it sets up
+  pine list [--json]              the pine daemons running on this computer: pine start, pine service (the
+                                  Pine app's), and the terminal UI with a daemon inside. --home: that home's only
+  pine killall                    stop all of them (one still there after 12 seconds is killed). --home: that home's only
+  pine kill <pid>                 stop one of them, by the number pine list shows
   pine start                      run the daemon in the foreground
   pine service [--keep]           for a UI that is a separate program: find the running daemon or start one,
                                   and say on one line of JSON where it answers and with which token. A daemon
@@ -44,6 +49,8 @@ Daemon
   pine update --next | --release  follow previews of the next release, or releases only; the choice is kept
   pine version                    which version this is and how it is installed
   pine browser-install            fetch the browser again (pine init and pine update do this)
+  pine chrome [install | remove]  your own browser (Chrome, Brave, Edge) as the agents' browser: whether pine's
+                                  extension is connected; install connects pine to the browsers here, remove takes it back
 
 Talking to a running daemon
   pine status                     running tasks, live sessions, queue
@@ -60,7 +67,7 @@ Talking to a running daemon
   pine approvals                  open approval requests
   pine approve <id> [--always] | pine deny <id>     --always: do not ask again in that conversation
   pine reset <agent> [session]    forget a conversation (also clears the taint)
-  pine mode <agent> [auto|plan|manual|bypass]
+  pine mode <agent> [auto|safe|manual|bypass|plan]
                                   show or change how much an agent may do without asking
 
 Event sources
@@ -76,13 +83,14 @@ Event sources
 Schedules, skills, the manual
   pine schedules                  what is scheduled: for whom, when, and the task
   pine skills                     every skill: whom it is for and where it lies
+  pine extensions                 every installed extension: whom it is for and where it came from
   pine manual <words>             search pine's manual, as the agents do; --read <id> shows a part in full
 
 Agents (the main agent does the same when you ask it: create_agent, update_agent, rename_agent, remove_agent)
   pine agent list                 the agents: what each is for, the model, the reach, what it has
   pine agent add <id> [--description "what it is for"] [--instructions "who it is and how it works"]
        [--instructions-file <file>] [--model provider/model] [--tools read,bash,...]
-  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none]
+  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--scroll top|follow]
        [--soul ... | --soul-file <file>] [--tooling ... | --tooling-file <file>]
        [--model provider/model|default] [--thinking off|low|...|max]
        [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*]
@@ -205,7 +213,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 		}
 		case "update": {
 			const id = rest[0];
-			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path]';
+			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--scroll top|follow|default] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path]';
 			if (!id) throw new Error(usage);
 			const agent = cfg.agents[id];
 			if (!agent) throw new Error(`there is no agent "${id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
@@ -215,6 +223,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 			if (flags.description !== undefined) throw new Error("what an agent is for is the first paragraph of the agent's instructions (AGENTS.md in the agent's workspace): change it with --instructions or --instructions-file");
 			const change = {
 				color: str(flags.color),
+				scroll: str(flags.scroll),
 				instructions: fromFile ?? str(flags.instructions),
 				soul: typeof flags["soul-file"] === "string" ? fs.readFileSync(expandHome(flags["soul-file"]), "utf8") : str(flags.soul),
 				tooling: typeof flags["tooling-file"] === "string" ? fs.readFileSync(expandHome(flags["tooling-file"]), "utf8") : str(flags.tooling),
@@ -382,7 +391,7 @@ async function installBrowser(): Promise<number> {
 	return spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" }).status ?? 1;
 }
 
-const COMMANDS = new Set(["agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "deny", "dev-model", "emit", "events", "help", "init", "login", "logout", "manual", "mcp", "mode", "model", "reset", "schedules", "send", "service", "skills", "sources", "start", "state", "status", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
+const COMMANDS = new Set(["agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "reset", "schedules", "send", "service", "skills", "sources", "start", "state", "status", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
 
 /** Whether a first argument means a folder to open: something written as a path, or the name of a folder here that is not a command. */
 function folderArgument(word: string | undefined, cwd = process.cwd()): string | undefined {
@@ -536,6 +545,39 @@ async function main(): Promise<void> {
 		return;
 	}
 
+	if (cmd === "list" || cmd === "killall" || cmd === "kill") {
+		// Every pine daemon on this computer, whatever started it, found in the system's list of processes.
+		const { findDaemons, stopDaemons } = await import("./daemons.ts");
+		const only = typeof flags.home === "string" ? home : undefined;
+		// pine kill <pid> stops a daemon pine found, never whatever process a number names.
+		const pid = cmd === "kill" ? Number(rest[0]) : undefined;
+		if (cmd === "kill" && !(Number.isInteger(pid) && pid! > 0)) throw new Error("usage: pine kill <pid>   (pine list shows the numbers)");
+		// macOS and Windows ignore case in a path, so --home does too there.
+		const same = (a: string, b: string) => (process.platform === "darwin" || process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+		const daemons = (await findDaemons(COMMANDS)).filter((d) => (!only || same(d.home, only)) && (pid === undefined || d.pid === pid));
+		const tilde = (p: string) => (p === os.homedir() || p.startsWith(`${os.homedir()}${path.sep}`) ? `~${p.slice(os.homedir().length)}` : p);
+		const line = (d: (typeof daemons)[number]) =>
+			`${d.pid}  ${d.command}${d.app ? " (the Pine app)" : ""}  home ${tilde(d.home)}  ${d.base ?? (d.portsKnown ? "control API not answering" : "control API not known")}  up ${since(d.age)}`;
+		const none = only ? `No pine daemon runs for ${tilde(only)}.` : "No pine daemon runs on this computer.";
+		if (cmd === "list") {
+			if (flags.json === true) return out(daemons);
+			if (!daemons.length) return out(none);
+			for (const d of daemons) out(line(d));
+			return;
+		}
+		if (!daemons.length) {
+			if (cmd === "kill") throw new Error(`${pid} is not a pine daemon${only ? ` of ${tilde(only)}` : ""}, so it is left alone. pine list shows the ones there are.`);
+			return out(none);
+		}
+		let failed = false;
+		for (const r of await stopDaemons(daemons)) {
+			if (r.how === "failed") failed = true;
+			out(`${r.how === "stopped" ? "Stopped" : r.how === "killed" ? "Killed (it did not stop within 12 seconds)" : `Could not stop (${r.error})`}  ${line(r.daemon)}`);
+		}
+		if (failed) process.exitCode = 1;
+		return;
+	}
+
 	if (cmd === "service") {
 		// The answer is for a program: one line of JSON on stdout, whatever happens, and nothing else there.
 		const say = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
@@ -583,6 +625,33 @@ async function main(): Promise<void> {
 		const { runTui } = await import("./tui/run.ts");
 		if (flags.worktree !== undefined && flags.worktree !== false && !folder) throw new Error("--worktree goes with a folder: pine <folder> --worktree [name]");
 		return runTui(cfg, { folder, worktree: typeof flags.worktree === "string" ? flags.worktree : flags.worktree === true ? true : undefined });
+	}
+
+	if ((cmd === "login" || cmd === "logout") && rest[0] === "typesafe") {
+		// TypeSafe is no model provider of pi's: its key is for decision models (src/decisions.ts).
+		const { readSecret } = await import("./login.ts");
+		const { signInTypesafe, signOutTypesafe, TYPESAFE } = await import("./decisions.ts");
+		const daemon = async (pathname: string, body: unknown) => {
+			try {
+				const api = client(cfg);
+				if (!(await fetch(`${api.base}/health`, { signal: AbortSignal.timeout(800) })).ok) return false;
+				await api.post(pathname, body);
+				return true;
+			} catch (e) {
+				if (e instanceof Error && !/fetch failed|ECONNREFUSED|aborted|timeout/i.test(e.message)) throw e;
+				return false;
+			}
+		};
+		if (cmd === "login") {
+			const key = (await readSecret(`TypeSafe API key (from ${TYPESAFE.console})`)).trim();
+			// A running daemon takes it at once; without one it is written here and read at the next start.
+			if (!(await daemon("/decisions/typesafe", { key }))) await signInTypesafe(cfg, key);
+			out("Signed in to TypeSafe. Add Jev as a decision model in Settings > Models, or ask the main agent.");
+		} else {
+			if (!(await daemon("/decisions/typesafe/remove", {}))) signOutTypesafe(cfg);
+			out("Signed out of TypeSafe.");
+		}
+		return;
 	}
 
 	if (cmd === "login" || cmd === "logout") {
@@ -677,12 +746,48 @@ async function main(): Promise<void> {
 
 	if (cmd === "skills") {
 		const list = allSkills(cfg);
+		const unread = allUnreadSkills(cfg);
+		const cannot = () => {
+			if (!unread.length) return;
+			out(`\nNot loaded (${unread.length}):`);
+			for (const s of unread) out(`  ! ${s.file}${s.agent ? `  (agent ${s.agent})` : ""}\n    ${s.why}`);
+		};
+		if (!list.length && unread.length) return cannot();
 		if (!list.length) return out("no skills yet. An agent writes one when you ask it to (\"make a skill for this\"), or put a folder with a SKILL.md into the skills folder of pine's home or of an agent; see docs/references/agents.md");
 		for (const s of list) {
 			out(`${s.name}  ${s.scope === "global" ? "all agents" : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`}${s.managed ? "" : "  [yours, from the configuration]"}`);
 			out(`    ${s.description}`);
 			out(`    ${s.dir}`);
 		}
+		cannot();
+		return;
+	}
+
+	if (cmd === "extensions") {
+		const { listExtensions } = await import("./extensions.ts");
+		const list = await listExtensions(cfg);
+		if (!list.length) return out("no extensions. Install one in the Pine app (Settings > Extensions) or ask the main agent (\"install the extension npm:name\"); see docs/references/extensions.md");
+		for (const x of list) {
+			out(`${x.name}${x.version ? ` ${x.version}` : ""}  ${x.scope === "global" ? "all agents" : `agent ${x.agent}`}${x.managed ? "" : "  [yours, put there by hand]"}${x.problem ? `  [${x.problem}]` : ""}`);
+			if (x.description) out(`    ${x.description}`);
+			out(`    ${x.source}`);
+		}
+		return;
+	}
+
+	if (cmd === "chrome") {
+		const { chromeState, connectChrome, disconnectChrome } = await import("./chrome.ts");
+		if (rest[0] !== undefined && rest[0] !== "install" && rest[0] !== "remove") throw new Error("usage: pine chrome [install | remove]");
+		if (rest[0] === "remove") return disconnectChrome(cfg), out("pine is no longer connected to your browsers. The extension itself you remove in the browser (chrome://extensions).");
+		if (rest[0] === "install") connectChrome(cfg);
+		const state = chromeState(cfg);
+		if (!state.set) return out("Your own browser is not connected to pine. Connect it with: pine chrome install\nThen agents can work in Chrome, Brave or Edge, in a tab group of their own, with your logins; see docs/references/mcp.md, \"Your own browser\"");
+		const known = state.browsers.filter((b) => b.registered).map((b) => b.name);
+		out(known.length ? `pine is connected to: ${known.join(", ")}` : "pine found no browser of Chrome's kind on this account (Chrome, Brave, Edge, Chromium, Vivaldi, Arc).");
+		if (state.connected) return out(`The extension is running in ${state.connected.browser}${state.connected.version ? ` ${state.connected.version}` : ""}. Tell an agent to use your browser, or set it for all conversations: Settings > General > Browser in the Pine app (the setting defaults.browser).`);
+		out("The extension does not answer yet. It needs:");
+		out(state.store ? `  1. the extension, from ${state.store}` : `  1. the extension: open chrome://extensions in the browser, switch on "Developer mode", press "Load unpacked" and pick\n     ${state.folder}`);
+		out("  2. the browser restarted once, if it ran before pine was connected");
 		return;
 	}
 
@@ -716,6 +821,8 @@ async function main(): Promise<void> {
 		}
 		const keys = modelKeys(cfg.home).problems;
 		if (keys.length) out(`\nModel notes:\n${keys.map((k) => `  ! ${k}`).join("\n")}`);
+		const unread = allUnreadSkills(cfg);
+		if (unread.length) out(`\nSkill files that are not loaded:\n${unread.map((s) => `  ! ${s.file}: ${s.why}`).join("\n")}`);
 		const warnings = audit(cfg);
 		out(warnings.length ? `\nSecurity notes:\n${warnings.map((w) => `  ! ${w}`).join("\n")}` : "\nNo security notes.");
 		// Which conversations hold a worktree is the daemon's to say; without one running, check says nothing about them.

@@ -11,6 +11,7 @@ import { parseEnv } from "node:util";
 import { secretName, setEnv, unsetEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import type { SourcePlan, SourceType } from "./source-types.ts";
+import type { AgentManager } from "./agents.ts";
 import type { Router } from "./router.ts";
 import { type Approvals, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
 import type { Bus, Kv } from "./store.ts";
@@ -89,9 +90,15 @@ export interface SourceApi {
 		request(summary: string, why: string, inputs: Array<{ name: string; label: string; secret?: boolean }>): Promise<{ allow: boolean; by: string; values?: Record<string, string> }>;
 		pending(): Array<{ id: string; agent: string; tool: string; summary: string; why: string; remember?: string; task: number; choices?: string[] }>;
 		decide(id: string, allow: boolean, by: string, always?: boolean): boolean;
-		/** Answer an agent's question with one of the answers it offered (by its place in `choices`). */
-		choose(id: string, choice: number, by: string): boolean;
 	};
+	/**
+	 * The owner's reply to an agent's question that this source relayed (`question/asked`): posted as
+	 * the owner's message in the conversation that asked, found by the question's task, and answered
+	 * through this source to `reply` as a message of theirs would be. A bare number picks that option.
+	 * Only for a source that hears the owner alone, with the reply to that exact question; an agent's
+	 * own source answers that agent's questions and no other's. False when there is no such question.
+	 */
+	answerQuestion(question: { task: number; at: number }, text: string, reply: Record<string, unknown>): boolean;
 	/**
 	 * Look at something again and again, for what cannot report by itself: a web address, a
 	 * command, a mailbox. `look` runs once right away and then every `every` ("30s", "5m"), never
@@ -223,14 +230,17 @@ export class SourceHost {
 	private off?: () => void;
 	private offOut?: () => void;
 	private approvals?: Approvals;
+	/** Where the owner's reply to a relayed question goes: the conversation that asked. */
+	private questions?: Pick<AgentManager, "answerQuestion">;
 	private globalRoutes: string[] = [];
 	/** Where each running source keeps the files it received (`media`), by the source's key. */
 	private media = new Map<string, string[]>();
 	/** Every source type there is: pine's own and the ones pine.json registers. `type` is what the module says about itself. */
 	private types = new Map<string, { file: string; type?: SourceType }>();
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; kv: Kv; redactor: Redactor; router: Router; log: Logger; http: boolean; approvals?: Approvals }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; kv: Kv; redactor: Redactor; router: Router; log: Logger; http: boolean; approvals?: Approvals; questions?: Pick<AgentManager, "answerQuestion"> }) {
 		this.approvals = deps.approvals;
+		this.questions = deps.questions;
 		this.cfg = deps.cfg;
 		this.bus = deps.bus;
 		this.kv = deps.kv;
@@ -267,6 +277,19 @@ export class SourceHost {
 			if (found) keys.add(found.key);
 		}
 		return [...keys].flatMap((key) => this.media.get(key) ?? []);
+	}
+
+	/** Whether a route listens to this source by its name (source/<key>/...): then it runs, as for a subscriber. */
+	private routed(key: string): boolean {
+		return this.cfg.routes.some((r) => r.on.some((p) => p.split("/")[0] === "source" && p.split("/")[1] === key));
+	}
+
+	/** Routes came or went: a source a route now listens to is started, one nothing wants any more is stopped. */
+	async routesChanged(): Promise<void> {
+		for (const { key, source } of this.all()) {
+			if (source.enabled && this.routed(key)) await this.ensure(key);
+			else if (this.running.has(key)) await this.settle(key);
+		}
 	}
 
 	private subscribersOf(key: string): string[] {
@@ -491,7 +514,7 @@ export class SourceHost {
 		}
 		this.wireGlobal();
 		for (const { key, source } of this.all()) {
-			if (source.enabled && (source.start === "always" || this.subscribersOf(key).length)) await this.ensure(key);
+			if (source.enabled && (source.start === "always" || this.subscribersOf(key).length || this.routed(key))) await this.ensure(key);
 		}
 	}
 
@@ -604,10 +627,18 @@ export class SourceHost {
 				request: async (summary, why, inputs) => (this.approvals ? this.approvals.request({ agent: `${name} (event source)`, of: owner, task: 0, tool: source.type ?? name, summary, why, inputs }) : { allow: false, by: "nobody" }),
 				pending: open,
 				decide: (id, allow, by, always) => open().some((r) => r.id === id) && (this.approvals?.decide(id, allow, by, always) ?? false),
-				choose: (id, choice, by) => {
-					const answer = open().find((r) => r.id === id)?.choices?.[choice];
-					return answer !== undefined && (this.approvals?.decide(id, true, by, false, { answer }) ?? false);
-				},
+			},
+			answerQuestion: (question, text, reply) => {
+				const what = `${source.type ?? "custom"}${source.description ? `: ${source.description}` : ""}`;
+				// As a message through a subscription: in the owner's conversation, and what a source that is not the owner's says marks it.
+				return (
+					this.questions?.answerQuestion(question, String(text ?? ""), {
+						of: owner,
+						via: `"${name}" (${what})`,
+						reply: { topic: outTopic(key), payload: reply },
+						tainted: source.trust === "owner" ? undefined : `a reply through the source "${name}"`,
+					}) ?? false
+				);
 			},
 			poll: (every, look) => {
 				const ms = parseDuration(every);
@@ -671,8 +702,8 @@ export class SourceHost {
 	}
 
 	/** A source's shell command, started the way the shell of the agent it belongs to would start it. Throws when it cannot be. */
-	private shell(key: string, command: string) {
-		const agent = this.cfg.agents[key.includes("@") ? key.slice(key.lastIndexOf("@") + 1) : mainAgentId(this.cfg)];
+	private shell(key: string, command: string, opts: { agent?: string; stdin?: boolean } = {}) {
+		const agent = this.cfg.agents[opts.agent ?? (key.includes("@") ? key.slice(key.lastIndexOf("@") + 1) : mainAgentId(this.cfg))];
 		if (!agent) throw new Error("the agent this source belongs to is gone");
 		const roots = rootsFor(this.cfg, agent);
 		// Where the agent's own shell is withheld because nothing could confine it, a source's command is not run either.
@@ -681,7 +712,7 @@ export class SourceHost {
 		const argv = [...sandboxArgv(this.cfg, agent, roots, "restricted"), bin("bash"), "-c", command];
 		// On Linux a protected file that did not exist cannot be forbidden, only taken away again.
 		const guard = sandboxGuard(roots, "restricted");
-		const child = spawn(argv[0], argv.slice(1), { cwd: roots.workspace, env: shellEnv(agent, roots, {}), stdio: ["ignore", "pipe", "pipe"], detached: true });
+		const child = spawn(argv[0], argv.slice(1), { cwd: roots.workspace, env: shellEnv(agent, roots, {}), stdio: [opts.stdin ? "pipe" : "ignore", "pipe", "pipe"], detached: true });
 		// The whole group: a command that started others must not leave them behind.
 		const kill = () => {
 			try {
@@ -694,18 +725,24 @@ export class SourceHost {
 	}
 
 	/** A source's shell command, run the way the shell of the agent it belongs to would run it. */
-	private exec(key: string, command: string, opts: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal } = {}): Promise<{ code: number; output: string; truncated: boolean }> {
+	private exec(key: string, command: string, opts: { timeoutMs?: number; maxBytes?: number; signal?: AbortSignal; agent?: string; input?: string; stdout?: boolean } = {}): Promise<{ code: number; output: string; truncated: boolean }> {
 		const max = opts.maxBytes ?? 256 * 1024;
 		const timeoutMs = opts.timeoutMs ?? 30_000;
 		return new Promise((resolve, reject) => {
 			if (opts.signal?.aborted) return reject(new Error("stopped"));
 			let sh: ReturnType<SourceHost["shell"]>;
 			try {
-				sh = this.shell(key, command);
+				sh = this.shell(key, command, { agent: opts.agent, stdin: opts.input !== undefined });
 			} catch (e) {
 				return reject(e);
 			}
 			const { child, guard } = sh;
+			if (opts.input !== undefined) {
+				// A command that does not read what it is given closes its end early: that is no failure.
+				child.stdin!.on("error", () => {});
+				child.stdin!.end(opts.input);
+			}
+			const errors: Buffer[] = [];
 			const chunks: Buffer[] = [];
 			let size = 0;
 			let why = "";
@@ -718,8 +755,9 @@ export class SourceHost {
 				size += d.length;
 				if (size > max * 4) kill("");
 			};
-			child.stdout.on("data", take);
-			child.stderr.on("data", take);
+			child.stdout!.on("data", take);
+			// With `stdout`, what the command prints is kept apart from what it complains about.
+			child.stderr!.on("data", opts.stdout ? (d: Buffer) => void (errors.length < 64 && errors.push(d)) : take);
 			const timer = setTimeout(() => kill(`it took longer than ${timeoutMs / 1000} s`), timeoutMs);
 			const stop = () => kill("stopped");
 			opts.signal?.addEventListener("abort", stop, { once: true });
@@ -732,9 +770,20 @@ export class SourceHost {
 				done();
 				guard?.restore();
 				if (why) return reject(new Error(why));
+				if (opts.stdout && code) return reject(new Error(`it ended with ${code}${errors.length ? `: ${Buffer.concat(errors).toString("utf8").trim().slice(-300)}` : ""}`));
 				resolve({ code: code ?? 1, output: Buffer.concat(chunks).toString("utf8"), truncated: size > max });
 			});
 		});
+	}
+
+	/**
+	 * A route's `run`: the command in the sandbox of the agent it names, as that agent's sources run theirs
+	 * (its workspace, nothing of pine's, nowhere without a sandbox). What the route knows is handed in on
+	 * stdin; what it prints on stdout comes back. Throws when it fails, with the end of what it wrote on stderr.
+	 */
+	runCommand(agentId: string, command: string, input: string, timeoutMs: number): Promise<string> {
+		if (!this.cfg.agents[agentId]) return Promise.reject(new Error(`there is no agent "${agentId}" to run the command for`));
+		return this.exec(`route@${agentId}`, command, { agent: agentId, input, timeoutMs, maxBytes: 64 * 1024, stdout: true }).then((r) => r.output);
 	}
 
 	/** A source's command that keeps running: what it prints is handed on line by line until it ends or is stopped. */
@@ -760,7 +809,7 @@ export class SourceHost {
 					this.log.warn(`source ${key} failed on a line`, errText(e));
 				}
 			};
-			child.stdout.on("data", (d: Buffer) => {
+			child.stdout!.on("data", (d: Buffer) => {
 				rest += text.write(d);
 				for (let at = rest.indexOf("\n"); at >= 0; at = rest.indexOf("\n")) {
 					hand(rest.slice(0, at).replace(/\r$/, ""));
@@ -773,7 +822,7 @@ export class SourceHost {
 				}
 			});
 			let error = "";
-			child.stderr.on("data", (d: Buffer) => (error = (error + d.toString("utf8")).slice(-2000)));
+			child.stderr!.on("data", (d: Buffer) => (error = (error + d.toString("utf8")).slice(-2000)));
 			signal.addEventListener("abort", kill, { once: true });
 			child.on("error", (e) => (signal.removeEventListener("abort", kill), reject(new Error(`could not be started: ${errText(e)}`))));
 			child.on("close", (code) => {
@@ -1045,7 +1094,7 @@ export class SourceHost {
 			if (found) this.router.add(this.route(agentId, found.key, found.source, sub));
 		}
 		this.wireGlobal();
-		for (const { key, source } of this.all()) if (key.endsWith(`@${agentId}`) && source.enabled && (source.start === "always" || this.subscribersOf(key).length)) await this.ensure(key);
+		for (const { key, source } of this.all()) if (key.endsWith(`@${agentId}`) && source.enabled && (source.start === "always" || this.subscribersOf(key).length || this.routed(key))) await this.ensure(key);
 	}
 
 	/** Agents were added or removed: who a subscription for everyone reaches has changed. */
@@ -1199,7 +1248,7 @@ export class SourceHost {
 	/** Stop a source that nobody listens to any more. */
 	private async settle(key: string): Promise<void> {
 		const source = this.all().find((x) => x.key === key)?.source;
-		if (source && source.start !== "always" && !this.subscribersOf(key).length) await this.halt(key);
+		if (source && source.start !== "always" && !this.subscribersOf(key).length && !this.routed(key)) await this.halt(key);
 	}
 }
 

@@ -63,7 +63,7 @@ export const type: SourceType = {
 				ids.length ? `listen only to the Telegram user${ids.length === 1 ? "" : "s"} ${ids.join(", ")}` : "listen to nobody until you have paired your own account: the bot sends a code to the account that writes to it, and you type that code into pine",
 				"take what that account writes as coming from you, with everything your agents may do for you",
 				"send answers back to that chat, and nowhere else",
-				...(o.approvals === false ? [] : ["send approval requests there too, with buttons"]),
+				...(o.approvals === false ? [] : ["send approval requests there too, with buttons, and agents' questions from runs started outside a UI"]),
 			],
 			tell: ids.length ? "Your owner can write to the bot now." : "Tell your owner to open the bot in Telegram and write anything to it. The bot answers with a six-digit code, and pine asks for that code here. Once they have typed it, that account is the only one the bot listens to.",
 		};
@@ -216,7 +216,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 	const api = async (method: string, body: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> => {
 		const res = await fetch(`${base}/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]) });
 		const json: any = await res.json().catch(() => ({}));
-		if (!json.ok) throw new Error(`Telegram refused ${method}: ${json.description ?? res.status}`);
+		if (!json.ok) throw Object.assign(new Error(`Telegram refused ${method}: ${json.description ?? res.status}`), { code: Number(json.error_code ?? res.status) });
 		return json.result;
 	};
 	// A wrong token is found out here, and shows as the reason the source is not running.
@@ -329,24 +329,53 @@ export default async function telegram(source: SourceApi): Promise<void> {
 	});
 	source.onStop(() => typing.forEach((h) => clearInterval(h)));
 
-	// ---- approval requests, to answer from the phone ---------------------------------------------------
+	// ---- approval requests and questions, to answer from the phone ------------------------------------
+	/**
+	 * The agents' questions sent here, by the id of the message that asked: the owner's reply to that
+	 * message is their answer. Kept in the source's storage, so that a reply after a restart still
+	 * finds its question; the latest few only.
+	 */
+	type Relayed = { message: number; task: number; at: number; buttons?: true };
+	const relayed = () => source.kv.get<Relayed[]>("questions") ?? [];
+	const questionOf = (message: number | undefined) => (message === undefined ? undefined : relayed().find((q) => q.message === message));
+	/**
+	 * A question was answered here: its buttons go, so that a second tap does not say the same again.
+	 * A reply still answers it. `shown` is what stands in their place (the option that was tapped).
+	 */
+	const settle = (q: Relayed, shown?: string) => {
+		if (!q.buttons) return;
+		source.kv.set("questions", relayed().map(({ buttons, ...x }) => (x.message === q.message || !buttons ? x : { ...x, buttons })));
+		void api("editMessageReplyMarkup", { chat_id: ownerChat(), message_id: q.message, reply_markup: { inline_keyboard: shown ? [[{ text: shown, callback_data: "noop" }]] : [] } }).catch(() => {});
+	};
 	if (o.approvals !== false) {
 		const asked = new Map<string, number>();
-		source.on("approval/requested", async (e) => {
-			const r = e.payload as any;
+		// A question of a run started from outside (a schedule, an event): the owner may be away from pine's
+		// UIs. A question of the owner's own conversation in a UI stays there.
+		source.on("question/asked", async (e) => {
+			const q = e.payload as any;
+			if (q?.outside !== true) return;
 			// An agent's own bot carries that agent's questions; a bot for all agents carries every agent's.
-			if (source.agent !== undefined && r.agent !== source.agent && r.of !== source.agent) return;
+			if (source.agent !== undefined && q.agent !== source.agent) return;
 			const chat = ownerChat();
 			if (chat === undefined) return;
-			// A question of the agent's with answers to pick from: one button each. (Their own words they type on their machine.)
-			if (r.tool === "question" && Array.isArray(r.choices) && r.choices.length) {
-				const rows = r.choices.slice(0, 6).map((c: string, i: number) => [{ text: truncate(String(c), 60), callback_data: `ap:${r.id}:c${i}` }]);
-				const msg = await send(chat, `${r.agent} asks:\n${truncate(String(r.summary), 1200)}`, { reply_markup: { inline_keyboard: [...rows, [{ text: "No answer", callback_data: `ap:${r.id}:0` }]] } });
-				if (msg?.message_id) asked.set(r.id, msg.message_id);
-				return;
-			}
-			// A question the owner answers by typing a secret belongs on their own machine, not in a chat.
+			const options: Array<{ label: string; description?: string }> = Array.isArray(q.options) ? q.options.slice(0, 6) : [];
+			const head = `${q.agent} asks${q.header ? ` (${truncate(String(q.header), 12)})` : ""}:\n${truncate(String(q.question), 1200)}`;
+			const list = options.map((x, i) => `${i + 1}. ${truncate(String(x.label), 80)}${x.description ? `: ${truncate(String(x.description), 200)}` : ""}`).join("\n");
+			// One option is picked with a tap. Where several may be picked, a tap would answer with the first: those are written.
+			const buttons = options.length > 0 && q.multiSelect !== true;
+			const how = buttons ? "Tap an option, or reply to this message to answer in your own words." : options.length ? "Reply to this message to answer: with a number for an option, or in your own words." : "Reply to this message to answer.";
+			// A button says which option by its number, never which question: that is the message it hangs on (`questionOf`).
+			const keyboard = { reply_markup: { inline_keyboard: options.map((x, i) => [{ text: truncate(String(x.label), 60), callback_data: `q:${i + 1}` }]) } };
+			const msg = await send(chat, `${head}\n\n${list ? `${list}\n\n` : ""}${how}`, buttons ? keyboard : {});
+			if (msg?.message_id) source.kv.set("questions", [...relayed(), { message: msg.message_id, task: Number(q.task), at: Number(q.at), ...(buttons ? { buttons: true as const } : {}) }].slice(-50));
+		});
+		source.on("approval/requested", async (e) => {
+			const r = e.payload as any;
+			if (source.agent !== undefined && r.agent !== source.agent && r.of !== source.agent) return;
+			// A question the owner answers by typing (a secret, a sign-in's choice) belongs on their own machine, not in a chat.
 			if (r.inputs?.length) return;
+			const chat = ownerChat();
+			if (chat === undefined) return;
 			const always = r.remember ? [{ text: `Always: ${truncate(String(r.remember), 30)}`, callback_data: `ap:${r.id}:2` }] : [];
 			const msg = await send(chat, `Approval needed\nAgent: ${r.agent}${r.task ? ` (task #${r.task})` : ""}\nAction: ${truncate(String(r.summary), 1200)}\nWhy you are asked: ${r.why}`, { reply_markup: { inline_keyboard: [[{ text: "Allow", callback_data: `ap:${r.id}:1` }, ...always, { text: "Deny", callback_data: `ap:${r.id}:0` }]] } });
 			if (msg?.message_id) asked.set(r.id, msg.message_id);
@@ -355,7 +384,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const d = e.payload as any;
 			const messageId = asked.get(d.id);
 			asked.delete(d.id);
-			if (messageId) await api("editMessageReplyMarkup", { chat_id: ownerChat(), message_id: messageId, reply_markup: { inline_keyboard: [[{ text: d.tool === "question" ? (d.allow ? `Answered (${d.by})` : `No answer (${d.by})`) : d.allow ? `Allowed (${d.by})` : `Denied (${d.by})`, callback_data: "noop" }]] } }).catch(() => {});
+			if (messageId) await api("editMessageReplyMarkup", { chat_id: ownerChat(), message_id: messageId, reply_markup: { inline_keyboard: [[{ text: d.allow ? `Allowed (${d.by})` : `Denied (${d.by})`, callback_data: "noop" }]] } }).catch(() => {});
 		});
 	}
 
@@ -429,17 +458,26 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const ok = id ? source.approvals.decide(id, verdict[1] === "allow", `telegram:${userId}`) : false;
 			return void send(chatId, ok ? "Noted." : "No such open request.").catch(() => {});
 		}
+		// A reply to the very message that asked is the answer, in the conversation that asked. Nothing
+		// else is: an ordinary message, or a reply to anything else, goes where the owner's messages go.
+		const question = text ? questionOf(Number(m.reply_to_message?.message_id)) : undefined;
+		if (question && source.answerQuestion(question, text, { chatId })) return settle(question);
 		source.emit("message", { text: text || "(a picture)", name, username: m.from?.username, chatId, messageId: m.message_id, images: images.length ? images : undefined }, { reply: { chatId } });
 	};
 
 	const onCallback = async (c: any) => {
 		const userId = Number(c.from?.id);
-		const m = String(c.data ?? "").match(/^ap:(\w+):([012]|c\d)$/);
-		if (!heard(userId) || !m) return void api("answerCallbackQuery", { callback_query_id: c.id }).catch(() => {});
-		if (m[2].startsWith("c")) {
-			const chosen = source.approvals.choose(m[1], Number(m[2].slice(1)), `telegram:${userId}`);
-			return void api("answerCallbackQuery", { callback_query_id: c.id, text: chosen ? "Answered" : "Already answered or expired" }).catch(() => {});
+		// A tap on a question's option: the answer a reply with that number would be, to the question of the message the button hangs on.
+		const picked = String(c.data ?? "").match(/^q:([1-6])$/);
+		if (picked && heard(userId) && o.approvals !== false) {
+			const question = questionOf(Number(c.message?.message_id));
+			const label = String(c.message?.reply_markup?.inline_keyboard?.[Number(picked[1]) - 1]?.[0]?.text ?? picked[1]);
+			const ok = question?.buttons ? source.answerQuestion(question, picked[1], { chatId: Number(c.message?.chat?.id ?? userId) }) : false;
+			if (ok) settle(question!, `Answered: ${label}`);
+			return void api("answerCallbackQuery", { callback_query_id: c.id, text: ok ? "Answered" : "Already answered or gone" }).catch(() => {});
 		}
+		const m = String(c.data ?? "").match(/^ap:(\w+):([012])$/);
+		if (!heard(userId) || !m) return void api("answerCallbackQuery", { callback_query_id: c.id }).catch(() => {});
 		const ok = source.approvals.decide(m[1], m[2] !== "0", `telegram:${userId}`, m[2] === "2");
 		await api("answerCallbackQuery", { callback_query_id: c.id, text: ok ? (m[2] === "0" ? "Denied" : m[2] === "2" ? "Allowed for this conversation" : "Allowed") : "Already answered or expired" }).catch(() => {});
 	};
@@ -448,10 +486,17 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const pollSec = 25;
 		let offset = source.kv.get<number>("offset") ?? 0;
 		let backoff = 1000;
+		// Telegram hands a bot's messages to one reader only: with a second one (another pine with this
+		// token, a script) this bot gets nothing, which is said where the sources are listed, in pine's words.
+		let conflict = false;
 		while (!stop.signal.aborted) {
 			try {
 				const updates: any[] = await api("getUpdates", { offset, timeout: pollSec, allowed_updates: ["message", "callback_query"] }, (pollSec + 10) * 1000);
 				backoff = 1000;
+				if (conflict) {
+					conflict = false;
+					say();
+				}
 				for (const u of updates) {
 					offset = u.update_id + 1;
 					source.kv.set("offset", offset);
@@ -461,6 +506,10 @@ export default async function telegram(source: SourceApi): Promise<void> {
 				}
 			} catch (e) {
 				if (stop.signal.aborted) break;
+				if ((e as any)?.code === 409 && !conflict) {
+					conflict = true;
+					source.status(`@${me.username} gets no messages: another program reads this bot's messages, and Telegram gives them to one only. Stop that one (another pine with this bot's token, a script), or make a new token for the bot with BotFather (/revoke) and set this source up again with it`);
+				}
 				source.log.warn(`asking Telegram for messages failed, trying again in ${backoff} ms`, errText(e));
 				await sleep(backoff);
 				backoff = Math.min(backoff * 2, 60_000);

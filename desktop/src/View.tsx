@@ -13,9 +13,11 @@ import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Item, ItemActions, ItemContent, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { type Layout, usePanelRef } from "react-resizable-panels";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -26,14 +28,14 @@ import { cn } from "@/lib/utils";
 import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
 import { api } from "./api.ts";
 import { boardLabel, taskLine } from "./Board.tsx";
+import { Entry } from "./Conversation.tsx";
 import { useLoad } from "./use-load.ts";
 import { ROOM, store, useModel } from "./model.ts";
 import { AGENT_COLORS } from "./theme.ts";
 import { type Holdings, happeningsOf, knownTarget, talkHappenings, viewStateOf } from "./view-state.ts";
 import { colorFor, ENDED, type From, fromText, type Job, World } from "./view-world.ts";
-import { shortcut } from "./text.ts";
+import { count, shortcut } from "./text.ts";
 
-export const VIEW_KEY = "pine.view.width";
 
 const NARROW_TO_WIDE = ["manual", "plan", "safe", "auto", "bypass"];
 /** Whether mode `a` is stricter than `b`. */
@@ -54,10 +56,28 @@ const announce = (list: ViewHappening[]) => {
 	for (const h of list) for (const fn of happenings) fn(h);
 };
 /** What the events do not say and the view shows: asked again when an event says it may have changed. */
-const stale = { conversations: true, schedules: true, boards: true };
+const stale = { conversations: true, schedules: true, boards: true, holdings: true };
+/** The tools that change what an agent has (sources, subscriptions, MCP servers, skills, schedules) or which agents there are. */
+const SETUP = /^((add|remove)_(source|source_type|mcp_server|skill|schedule)|subscribe|unsubscribe|(create|remove|rename|update)_agent)$/;
+/** Asks each agent what it has, and the daemon which sources there are, and gives both to the world. */
+async function fetchHoldings(agents: string[], gone: () => boolean): Promise<void> {
+	const [sources] = await Promise.all([
+		api.sources().catch(() => undefined),
+		...agents.map(async (id) => {
+			const d = await api.agentDetail(id).catch(() => undefined);
+			const h = d?.holdings;
+			if (!gone() && h) holdings.set(id, { servers: [...h.servers], skills: [...h.skills], sources: [...h.sources], schedules: [...h.schedules] });
+		}),
+	]);
+	if (gone()) return;
+	if (sources) world.setSources(sources);
+	else world.touch();
+}
 store.taps.add((batch) => {
 	world.take(batch);
 	for (const e of batch) {
+		const p = e.payload as { tool?: unknown; phase?: unknown } | undefined;
+		if (/^agent\/[^/]+\/tool$/.test(e.topic) && p?.phase === "end" && SETUP.test(String(p.tool ?? ""))) stale.holdings = true;
 		// A conversation was made, removed, branched or given a worktree; work began or ended in one (a branch is new with its first work).
 		if (e.topic === "pine/conversation" || /^agent\/[^/]+\/(started|done|failed)$/.test(e.topic)) stale.conversations = true;
 		if (e.topic === "pine/board") stale.boards = true;
@@ -115,15 +135,13 @@ function useSeed(): void {
 	const s = useModel(store);
 	useEffect(() => {
 		world.setPlaces(s.agents.map((a) => ({ id: a.id, main: a.main, color: a.color, mode: a.mode, description: a.description })));
-		// What each agent has, by name: its MCP servers, skills, sources and schedules.
+		// What each agent has, by name: its MCP servers, skills, sources and schedules. Asked again below when it may have changed.
 		let gone = false;
-		void Promise.all(
-			s.agents.map(async (a) => {
-				const d = await api.agentDetail(a.id).catch(() => undefined);
-				const h = d?.holdings;
-				if (!gone && h) holdings.set(a.id, { servers: [...h.servers], skills: [...h.skills], sources: [...h.sources], schedules: [...h.schedules] });
-			}),
-		).then(() => !gone && world.touch());
+		for (const id of holdings.keys()) if (!s.agents.some((a) => a.id === id)) holdings.delete(id);
+		void fetchHoldings(
+			s.agents.map((a) => a.id),
+			() => gone,
+		);
 		return () => void (gone = true);
 	}, [s.agents]);
 	useEffect(() => {
@@ -165,6 +183,14 @@ function useSeed(): void {
 		let talked = 0;
 		let timed = 0;
 		let boarded = 0;
+		// What each agent has and which sources there are: asked when an agent's setup tool ended, and now and then for what the owner changed in Settings.
+		let held = Date.now();
+		const holds = () => {
+			held = Date.now();
+			stale.holdings = false;
+			void fetchHoldings([...world.places.keys()], () => gone);
+		};
+		stale.holdings = false;
 		// The boards (how many tasks stand how, and which work has one): asked when pine says one changed, and now and then.
 		const boards = async () => {
 			boarded = Date.now();
@@ -200,6 +226,7 @@ function useSeed(): void {
 			const due = world.schedules.some((s) => s.next !== undefined && s.next - world.skew < t - 1500);
 			if ((stale.schedules && t - timed > 700) || (due && t - timed > 3000) || t - timed > 30_000) void schedules();
 			if ((stale.boards && t - boarded > 500) || t - boarded > 30_000) void boards();
+			if ((stale.holdings && t - held > 500) || t - held > 30_000) holds();
 		}, 300);
 		return () => ((gone = true), window.clearInterval(id));
 	}, [s.home, s.remote]);
@@ -241,7 +268,7 @@ function doingText(j: Job, w: World): string {
 		case "waiting": {
 			const on = j.waitingOn.map((c) => w.jobs.get(c)).filter((c): c is Job => Boolean(c && !ENDED.includes(c.doing)));
 			const names = [...new Set(on.map((c) => (c.kind === "subagent" ? "copies" : c.agent)))];
-			return names.length ? `waits for ${names.join(", ")}` : "waits";
+			return names.length ? `waiting for ${names.join(", ")}` : "waiting";
 		}
 		case "asking":
 			return "asks you";
@@ -256,7 +283,7 @@ function doingText(j: Job, w: World): string {
 
 function DoingIcon({ j }: { j: Job }) {
 	const c = "size-3 flex-none";
-	if (j.doing === "asking") return <span aria-hidden className="size-1.5 flex-none animate-pulse rounded-full bg-warn [animation-timing-function:steps(4,jump-none)]" />;
+	if (j.doing === "asking") return <Pulse label="asks you" className="size-1.5 bg-warn" />;
 	if (j.doing === "tool") return <WrenchIcon className={c} />;
 	if (j.doing === "writing") return <PenLineIcon className={c} />;
 	if (j.doing === "waiting") return <HourglassIcon className={c} />;
@@ -276,17 +303,17 @@ function Marks({ j }: { j: Job }) {
 			{held ? (
 				<HoverTooltip>
 					<TooltipTrigger render={<span className="flex-none text-warn" />}>
-						<ShieldIcon className="size-3" aria-label={`held to ${mode} mode`} />
+						<ShieldIcon className="size-3 shrink-0" aria-label={`limited to ${mode} mode`} />
 					</TooltipTrigger>
-					<TooltipContent>Held to {mode} mode: it was handed on from work in that mode, and {j.agent} works in {own} by itself</TooltipContent>
+					<TooltipContent>Limited to {mode} mode because the task was delegated from work in that mode. By default, {j.agent} works in {own}</TooltipContent>
 				</HoverTooltip>
 			) : null}
 			{outside ? (
 				<HoverTooltip>
 					<TooltipTrigger render={<span className="flex-none text-warn" />}>
-						<TriangleAlertIcon className="size-3" aria-label="read outside content" />
+						<TriangleAlertIcon className="size-3 shrink-0" aria-label="read outside content" />
 					</TooltipTrigger>
-					<TooltipContent>The conversation read outside content ({outside}): sending something out asks you</TooltipContent>
+					<TooltipContent>The conversation read outside content ({outside}), so the agent asks before sending anything out</TooltipContent>
 				</HoverTooltip>
 			) : null}
 		</>
@@ -297,11 +324,11 @@ function ModeBadge({ mode }: { mode: string }) {
 	const open = mode === "auto" || mode === "bypass";
 	return (
 		<HoverTooltip>
-			<TooltipTrigger render={<Badge variant="outline" className={cn("h-4.5 px-1.5", mode === "bypass" && "text-destructive")} />}>
+			<TooltipTrigger render={<Badge variant={mode === "bypass" ? "destructive" : "outline"} />}>
 				{open ? <ShieldOffIcon data-icon="inline-start" /> : <ShieldIcon data-icon="inline-start" />}
 				{mode}
 			</TooltipTrigger>
-			<TooltipContent>{open ? "Works with your account, without a sandbox" : mode === "plan" ? "Plans: looks and changes nothing" : "Works in a sandbox"}{mode === "bypass" ? ", and asks nothing" : mode === "manual" ? ", and asks before each action" : ""}</TooltipContent>
+			<TooltipContent>{open ? "Works with your account, without a sandbox" : mode === "plan" ? "Plan mode: read-only" : "Works in a sandbox"}{mode === "bypass" ? ", and never asks" : mode === "manual" ? ", and asks before each action" : ""}</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -320,21 +347,17 @@ export function ViewAside() {
 	const id = s.view ?? "";
 	return (
 		<SideSheet
-			id="view-panel"
 			slot="view-aside"
 			title="View"
 			sheet={sheet}
-			widthKey={VIEW_KEY}
-			savedWidth={s.widthOf("view")}
-			defaultWidth={560}
 			barClassName="pl-3 text-sm font-medium"
-			onClose={() => void store.command("view")}
+			onClose={() => store.close("view")}
 			bar={
 				<>
-					<RadarIcon className="size-3.5 text-muted-foreground" />
+					<RadarIcon className="size-3.5 shrink-0 text-muted-foreground" />
 					<ViewSelect id={id} />
 					<span className="min-w-0 flex-1" />
-					<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void store.command("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip>
+					{sheet ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => store.close("view")} aria-label="Close the view"><XIcon /></Button>} /><TooltipContent>Close the view<Kbd>{shortcut("⇧⌘O")}</Kbd></TooltipContent></HoverTooltip> : null}
 				</>
 			}
 		>
@@ -354,20 +377,49 @@ function ViewSelect({ id }: { id: string }) {
 	const items = s.views.map((v) => ({ value: v.id, label: v.id }));
 	return (
 		<Select items={items} value={id} onValueChange={(v) => v && v !== id && void s.setView(String(v))} onOpenChange={(open) => open && void s.refreshViews()}>
-			<SelectTrigger size="sm" aria-label="Which view" data-slot="view-select" className="h-7 min-w-0 border-transparent bg-transparent px-1.5 font-medium shadow-none hover:bg-accent dark:bg-transparent">
+			<SelectTrigger size="sm" aria-label="Which view" data-slot="view-select" className="min-w-0">
 				<SelectValue />
 			</SelectTrigger>
 			<SelectContent alignItemWithTrigger={false} align="start" className="min-w-56">
-				{s.views.map((v) => (
-					<SelectItem key={v.id} value={v.id} disabled={Boolean(v.problem)} title={v.problem}>
-						<span className="truncate">{v.id}</span>
-						{v.problem ? <span className="truncate text-xs text-muted-foreground">{v.problem}</span> : null}
-					</SelectItem>
-				))}
+				<SelectGroup>
+					{s.views.map((v) => (
+						<SelectItem key={v.id} value={v.id} disabled={Boolean(v.problem)} title={v.problem}>
+							<span className="truncate">{v.id}</span>
+							{v.problem ? <span className="truncate text-xs text-muted-foreground">{v.problem}</span> : null}
+						</SelectItem>
+					))}
+				</SelectGroup>
 			</SelectContent>
 		</Select>
 	);
 }
+
+/** How tall what happened is, in pixels, until the owner drags the line above it: remembered in this browser alone. */
+const INSPECTOR_KEY = "pine.view.inspector";
+const INSPECTOR_HEIGHT = 208;
+const kept = () => {
+	try {
+		const px = Number(localStorage.getItem(INSPECTOR_KEY));
+		return px >= 96 ? px : undefined;
+	} catch {
+		return undefined;
+	}
+};
+const keep = (px: number) => {
+	try {
+		localStorage.setItem(INSPECTOR_KEY, String(Math.round(px)));
+	} catch {
+		// Storage can be closed (a private window): the line then starts where it always does.
+	}
+};
+/** Keeps what the owner dragged to. The layout is told in shares of the room both panels have, before they are drawn anew. */
+const keepHeight = (layout: Layout) => {
+	const panel = document.getElementById("view-inspector-panel");
+	const share = layout["view-inspector-panel"];
+	if (!panel?.parentElement || share === undefined) return;
+	const room = [...panel.parentElement.children].filter((el) => el.hasAttribute("data-panel")).reduce((sum, el) => sum + el.getBoundingClientRect().height, 0);
+	keep((share * room) / 100);
+};
 
 export function ViewPanel({ id }: { id: string }) {
 	useSeed();
@@ -376,15 +428,21 @@ export function ViewPanel({ id }: { id: string }) {
 	// What was chosen and is gone (an agent removed, work forgotten) is no longer chosen.
 	const gone = sel && (sel.k === "agent" ? !w.places.has(sel.id) : sel.k === "job" ? !w.jobs.has(sel.id) : !w.boards.some((b) => b.id === sel.id));
 	const chosen = gone ? undefined : sel;
+	const inspector = usePanelRef();
 	const pick = (next: Sel) => setSel((was) => (was && next && was.k === next.k && was.id === next.id && (was.k !== "board" || next.k !== "board" || was.task === next.task) ? undefined : next));
 	return (
-		<div data-slot="view" data-view={id} className="flex min-h-0 flex-1 flex-col">
+		<div data-slot="view" data-view={id} className="flex min-h-0 flex-1 flex-col text-sm">
 			<NeedsYou pick={pick} />
-			<div className="relative min-h-0 flex-1">
-				<ViewFrame key={id} id={id} sel={chosen} pick={(t) => setSel(t)} />
-			</div>
-			<Separator />
-			<Inspector sel={chosen} pick={pick} />
+			{/* While the line is dragged, the view's frame lets the pointer through: a frame keeps every move over it to itself, and the drag would stop at its edge. */}
+			<ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1 [&:has([data-separator=active])_iframe]:pointer-events-none" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepHeight(layout)}>
+				<ResizablePanel id="view-stage" className="relative" minSize={120}>
+					<ViewFrame key={id} id={id} sel={chosen} pick={(t) => setSel(t)} />
+				</ResizablePanel>
+				<ResizableHandle disableDoubleClick onDoubleClick={() => (inspector.current?.resize(INSPECTOR_HEIGHT), keep(INSPECTOR_HEIGHT))} title="Drag to resize the view and the activity list" />
+				<ResizablePanel id="view-inspector-panel" panelRef={inspector} defaultSize={kept() ?? INSPECTOR_HEIGHT} minSize={96} groupResizeBehavior="preserve-pixel-size">
+					<Inspector sel={chosen} pick={pick} />
+				</ResizablePanel>
+			</ResizablePanelGroup>
 		</div>
 	);
 }
@@ -478,7 +536,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 			<Empty data-slot="view-problem" className="absolute inset-0">
 				<EmptyHeader>
 					<EmptyMedia variant="icon"><TriangleAlertIcon /></EmptyMedia>
-					<EmptyTitle>The view {id} cannot be shown</EmptyTitle>
+					<EmptyTitle>Could not show the view {id}</EmptyTitle>
 					<EmptyDescription>{code.problem}</EmptyDescription>
 				</EmptyHeader>
 			</Empty>
@@ -488,9 +546,10 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 			{code ? <iframe ref={frame} src="view.html" sandbox="allow-scripts" title={`The view ${id}`} data-slot="view-frame" data-ready={ready || undefined} className="absolute inset-0 size-full border-0" /> : null}
 			{ready || error ? null : <ViewFrameSkeleton className="absolute inset-0" />}
 			{error ? (
-				<div data-slot="view-error" className="absolute inset-x-2 bottom-2 rounded-md border border-destructive/40 bg-background/95 px-2 py-1.5 text-xs text-destructive">
-					The view {id} stopped: {error}
-				</div>
+				<Alert variant="destructive" data-slot="view-error" className="absolute inset-x-2 bottom-2 w-auto">
+					<TriangleAlertIcon />
+					<AlertDescription>The view {id} stopped: {error}</AlertDescription>
+				</Alert>
 			) : null}
 		</>
 	);
@@ -514,7 +573,9 @@ export function ViewFrameSkeleton({ className }: { className?: string }) {
 function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const asks = w.asks();
-	if (!asks.length) return null;
+	// A turn's questions are answered in its conversation: Answer opens it, where their card is.
+	const questions = w.questionsOpen();
+	if (!asks.length && !questions.length) return null;
 	return (
 		<div data-slot="needs-you" className="flex flex-none flex-col gap-1 border-b border-line-soft bg-warn-soft px-2 py-1.5">
 			{asks.slice(0, 3).map((j) => (
@@ -532,7 +593,22 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 					</ItemActions>
 				</Item>
 			))}
-			{asks.length > 3 ? <span className="px-3 text-xs text-muted-foreground">and {asks.length - 3} more</span> : null}
+			{questions.slice(0, Math.max(0, 3 - asks.length)).map((j) => (
+				<Item key={j.id} size="xs" className="py-1">
+					<ItemContent className="min-w-0">
+						<ItemTitle className="w-full min-w-0">
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), main: store.agent(j.agent)?.main }} size="sm" className="size-4" />
+							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
+								<b>{j.agent}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
+							</button>
+						</ItemTitle>
+					</ItemContent>
+					<ItemActions>
+						<Button size="xs" onClick={() => void store.openTab(j.agent, j.session)}>Answer</Button>
+					</ItemActions>
+				</Item>
+			))}
+			{asks.length + questions.length > 3 ? <span className="px-3 text-xs text-muted-foreground">and {asks.length + questions.length - 3} more</span> : null}
 		</div>
 	);
 }
@@ -543,7 +619,7 @@ function Inspector({ sel, pick }: { sel: Sel; pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const now = useNow(1000);
 	return (
-		<ScrollArea data-slot="view-inspector" className="h-44 flex-none sm:h-52">
+		<ScrollArea data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full *:data-[slot=scroll-area-viewport]:scroll-fade">
 			<div className="flex flex-col gap-1.5 p-3 text-xs">
 				{sel?.k === "board" ? <BoardDetail key={`${sel.id}:${sel.task ?? ""}`} id={sel.id} task={sel.task} pick={pick} /> : sel?.k === "job" && w.jobs.get(sel.id) ? <JobDetail j={w.jobs.get(sel.id)!} now={now} pick={pick} /> : sel?.k === "agent" && w.places.get(sel.id) ? (isSeeded() ? <AgentDetail id={sel.id} now={now} pick={pick} /> : <AgentDetail skeleton />) : <Feed now={now} pick={pick} />}
 			</div>
@@ -557,20 +633,20 @@ function Feed({ now, pick }: { now: number; pick: (s: Sel) => void }) {
 	return (
 		<>
 			<div className="flex items-baseline gap-2">
-				<span className="font-medium text-muted-foreground">What happened</span>
-				<span className="min-w-0 flex-1 truncate text-end text-faint">click anything to look closer · double-click to open it</span>
+				<span className="font-medium text-muted-foreground">Activity</span>
+				<span className="min-w-0 flex-1 truncate text-end text-faint">click anything for details · double-click to open it</span>
 			</div>
 			{!lines.length && !isSeeded() ? (
 				[0, 1, 2].map((i) => <JobLine key={i} skeleton />)
 			) : lines.length ? (
 				lines.map((l, i) => (
-					<button key={`${l.at}:${i}`} type="button" disabled={l.job === undefined || !w.jobs.has(l.job)} onClick={() => l.job !== undefined && pick({ k: "job", id: l.job })} className="flex items-baseline gap-2 rounded-sm text-start hover:enabled:bg-accent">
+					<button key={`${l.at}:${i}`} type="button" data-slot="view-line" data-job={l.job} data-tone={l.tone} disabled={l.job === undefined || !w.jobs.has(l.job)} onClick={() => l.job !== undefined && pick({ k: "job", id: l.job })} onDoubleClick={() => l.job !== undefined && w.jobs.has(l.job) && openJob(w.jobs.get(l.job)!)} className="flex items-baseline gap-2 rounded-sm text-start hover:enabled:bg-accent">
 						<span className="w-8 flex-none text-end text-faint tabular-nums">{ago(now + w.skew - l.at)}</span>
 						<span className={cn("min-w-0 flex-1 truncate", l.tone === "ask" && "text-warn", l.tone === "bad" && "text-destructive")}>{l.text}</span>
 					</button>
 				))
 			) : (
-				<span className="text-faint">Nothing yet. Ask an agent something, and watch it here. Click an agent or a piece of work to see more of it.</span>
+				<span className="text-faint">Nothing yet. Ask an agent something and watch it work here. Click an agent or a task for details.</span>
 			)}
 		</>
 	);
@@ -608,21 +684,21 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 			<div className="flex items-center gap-2">
 				<AgentAvatar agent={{ id, color: colorOf(id), main: store.agent(id)?.main }} size="sm" />
 				<span className="truncate text-sm font-medium">{id}</span>
-				{a.main ? <Badge variant="secondary" className="h-4.5">main</Badge> : null}
+				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
 				<span className="min-w-0 flex-1" />
-				<Button variant="outline" size="xs" onClick={() => void store.openTab(id, "main")}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
-				<Button variant="ghost" size="icon-xs" aria-label="Back to what happened" onClick={() => pick(undefined)}><XIcon /></Button>
+				<Button variant="outline" size="xs" data-action="open" onClick={() => void store.openTab(id, "main")}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
+				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
 			</div>
 			{a.description ? <p className="text-muted-foreground">{a.description}</p> : null}
-			<span className="mt-1 font-medium text-muted-foreground">{working.length ? `At work: ${working.length}` : "Idle"}</span>
+			<span className="mt-1 font-medium text-muted-foreground">{working.length ? `Working: ${working.length}` : "Idle"}</span>
 			{working.map((j) => <JobLine key={j.id} j={j} now={now} pick={pick} />)}
 			{rooms.length ? <span className="mt-1 font-medium text-muted-foreground">Conversations pine has open</span> : null}
 			{rooms.map((r) => (
 				<button key={r.session} type="button" className="flex items-center gap-2 rounded-sm text-start hover:bg-accent" onClick={() => !r.session.endsWith("~u") && void store.openTab(id, r.session)}>
 					{r.busy ? <Pulse className="size-1.5" /> : <span className="size-1.5 flex-none" />}
 					<span className="min-w-0 flex-1 truncate">{r.session.endsWith("~u") ? `${r.session.slice(0, -2)} (started from outside)` : r.session}</span>
-					{r.outside ? <TriangleAlertIcon className="size-3 text-warn" aria-label="read outside content" /> : null}
+					{r.outside ? <TriangleAlertIcon className="size-3 shrink-0 text-warn" aria-label="read outside content" /> : null}
 					<span className="text-faint">{r.mode}</span>
 				</button>
 			))}
@@ -677,24 +753,38 @@ function BoardDetail({ id, task, pick }: { id: number; task?: number; pick: (s: 
 			<ClipboardListIcon className="size-4 flex-none text-muted-foreground" />
 			<span className="min-w-0 flex-1 truncate text-sm font-medium">{v ? boardLabel(v.board) : "Board"}{t ? ` · task #${t.id}` : ""}</span>
 			{t ? <Button variant="outline" size="xs" onClick={() => pick({ k: "board", id })}>The whole board</Button> : null}
-			<Button variant="ghost" size="icon-xs" aria-label="Back to what happened" onClick={() => pick(undefined)}><XIcon /></Button>
+			<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
 		</div>
 	);
-	if (!v) return <>{head}<span className="text-muted-foreground">{view.error ?? "Loading"}</span></>;
+	if (!v)
+		return (
+			<>
+				{head}
+				{view.error ? (
+					<span className="text-muted-foreground">{view.error}</span>
+				) : (
+					<div data-slot="board-detail-skeleton" className="flex flex-col gap-1.5">
+						<Skeleton className="h-3.5 w-2/3" />
+						<Skeleton className="h-3.5 w-1/2" />
+						<Skeleton className="h-3.5 w-3/4" />
+					</div>
+				)}
+			</>
+		);
 	if (t)
 		return (
 			<>
 				{head}
 				<p data-slot="view-task-text" className="whitespace-pre-wrap break-words">{t.text}</p>
-				<dl className="grid grid-cols-[6rem_1fr] gap-x-2 gap-y-1">
+				<dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
 					<dt className="text-muted-foreground">Now</dt>
 					<dd className={cn(t.state === "blocked" && "text-warn", t.state === "failed" && "text-destructive")}>{taskLine(t)}</dd>
 					<dt className="text-muted-foreground">Posted by</dt>
 					<dd>{t.by === "owner" ? "you" : t.by}{t.outside ? " · after reading outside content" : ""}</dd>
 					{t.after.length ? <><dt className="text-muted-foreground">Comes after</dt><dd>{t.after.map((a) => <button key={a} type="button" className="mr-1.5 hover:underline" onClick={() => pick({ k: "board", id, task: a })}>#{a}</button>)}</dd></> : null}
-					{t.result ? <><dt className="text-muted-foreground">{t.state === "blocked" ? "It asks" : t.state === "failed" ? "Why" : "Result"}</dt><dd className="whitespace-pre-wrap break-words">{t.result}</dd></> : null}
+					{t.result ? <><dt className="text-muted-foreground">{t.state === "blocked" ? "Question" : t.state === "failed" ? "Why" : "Result"}</dt><dd className="whitespace-pre-wrap break-words">{t.result}</dd></> : null}
 				</dl>
-				{notes.length ? <span className="mt-1 font-medium text-muted-foreground">Notes about it</span> : null}
+				{notes.length ? <span className="mt-1 font-medium text-muted-foreground">Notes on this task</span> : null}
 				{notes.map((n) => <p key={n.id} className="whitespace-pre-wrap break-words"><span className="text-muted-foreground">{n.by === "owner" ? "you" : n.by}: </span>{n.text}</p>)}
 			</>
 		);
@@ -728,27 +818,60 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 			<div className="flex items-center gap-2">
 				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), main: store.agent(j.agent)?.main }} size="sm" />
 				<span className="min-w-0 flex-1 truncate text-sm font-medium">{j.label || "(no text)"}</span>
-				<Button variant="outline" size="xs" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
-				<Button variant="ghost" size="icon-xs" aria-label="Back to what happened" onClick={() => pick(undefined)}><XIcon /></Button>
+				<Button variant="outline" size="xs" data-action="open" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
+				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
 			</div>
-			<dl className="grid grid-cols-[6rem_1fr] gap-x-2 gap-y-1">
+			<dl className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
 				<dt className="text-muted-foreground">Agent</dt>
-				<dd><button type="button" className="hover:underline" onClick={() => pick({ k: "agent", id: j.agent })}>{j.agent}</button>{j.kind === "subagent" ? ", a copy (sub-agent)" : ""}</dd>
+				<dd><button type="button" className="hover:underline" onClick={() => pick({ k: "agent", id: j.agent })}>{j.agent}</button>{j.kind === "subagent" ? ", a sub-agent" : ""}</dd>
 				<dt className="text-muted-foreground">Came from</dt>
 				<dd className="flex items-center gap-1.5"><FromIcon from={j.from} />{fromText(j.from)}{parent ? <> · <button type="button" className="hover:underline" onClick={() => pick({ k: "job", id: parent.id })}>{parent.agent}'s work</button></> : null}</dd>
 				<dt className="text-muted-foreground">Now</dt>
 				<dd className={cn("flex items-center gap-1.5", j.doing === "asking" && "text-warn")}><DoingIcon j={j} />{doingText(j, w)}{j.subject ? <span className="truncate text-muted-foreground">{j.subject}</span> : null}</dd>
-				{j.ask ? <><dt className="text-muted-foreground">Asks you</dt><dd className="flex items-center gap-2"><span className="truncate">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
+				{j.ask ? <><dt className="text-muted-foreground">Question for you</dt><dd className="flex items-center gap-2"><span className="truncate">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
 				<dt className="text-muted-foreground">Mode</dt>
-				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (held to it: ${j.agent} works in ${own} by itself)` : ""}</dd>
-				{outside ? <><dt className="text-muted-foreground">Outside content</dt><dd className="text-warn">{outside}: sending something out asks you</dd></> : null}
+				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (limited: ${j.agent} works in ${own} by default)` : ""}</dd>
+				{outside ? <><dt className="text-muted-foreground">Outside content</dt><dd className="text-warn">{outside}: the agent asks before sending anything out</dd></> : null}
 				<dt className="text-muted-foreground">Time</dt>
 				<dd className="tabular-nums">{ago(end - j.started)}{j.tools ? ` · ${j.tools} tool call${j.tools === 1 ? "" : "s"}` : ""}</dd>
 				{j.error ? <><dt className="text-muted-foreground">Error</dt><dd className="text-destructive">{j.error}</dd></> : null}
 			</dl>
-			{children.length ? <span className="mt-1 font-medium text-muted-foreground">It handed on</span> : null}
+			{children.length ? <span className="mt-1 font-medium text-muted-foreground">Delegated</span> : null}
 			{children.map((c) => <JobLine key={c.id} j={c} now={now} pick={pick} />)}
+			<JobRecord j={j} />
 		</>
+	);
+}
+
+/**
+ * What the piece of work was given and did, as pine keeps it: the task's text, each thought and tool
+ * call with what it returned, and what it wrote, drawn as the conversation draws them. This is the
+ * app's own panel, which shows the owner everything; the view above it is told none of it. Read again
+ * as the work moves on.
+ */
+function JobRecord({ j }: { j: Job }) {
+	const got = useLoad(() => api.transcript(j.id, true), [j.id, j.doing, j.tools, j.finished]);
+	const stats = got.data?.task.meta.stats;
+	if (!got.data)
+		return got.error ? (
+			<span className="mt-1 text-muted-foreground">Could not load the record: {got.error}</span>
+		) : (
+			<div data-slot="job-record-skeleton" className="mt-1 flex flex-col gap-1.5">
+				<Skeleton className="h-3.5 w-24" />
+				<Skeleton className="h-3.5 w-3/4" />
+				<Skeleton className="h-3.5 w-1/2" />
+			</div>
+		);
+	const entries = got.data.entries;
+	return (
+		<section data-slot="job-record" className="mt-1 flex flex-col gap-1.5">
+			<div className="flex items-baseline gap-2">
+				<span className="font-medium text-muted-foreground">Steps</span>
+				{stats ? <span data-slot="job-stats" className="min-w-0 flex-1 truncate text-end text-faint tabular-nums">{count(stats.input)} tokens read · {count(stats.output)} written · {stats.turns} turn{stats.turns === 1 ? "" : "s"}</span> : null}
+			</div>
+			{entries.length ? entries.map((e, i) => <Entry key={i} entry={e} agent={j.agent} />) : <span className="text-faint">Nothing yet.</span>}
+			{got.data.task.error && !entries.some((e) => e.kind === "text") ? <span className="text-destructive">{got.data.task.error}</span> : null}
+		</section>
 	);
 }
 

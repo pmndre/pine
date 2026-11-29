@@ -9,7 +9,7 @@ export class ApiError extends Error {
 	data: any;
 	constructor(status: number, data: any) {
 		// An address the daemon does not have at all is one a newer pine has: the app attached to an older one.
-		super(status === 404 && (data?.error === "not found" || typeof data?.error !== "string") ? "This pine does not know that yet: it is older than the app. Update pine and restart it." : typeof data?.error === "string" ? data.error : `HTTP ${status}`);
+		super(status === 404 && (data?.error === "not found" || typeof data?.error !== "string") ? "This pine is older than the app and does not support that yet. Update pine and restart it." : typeof data?.error === "string" ? data.error : `HTTP ${status}`);
 		this.status = status;
 		this.data = data;
 	}
@@ -69,7 +69,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; chain?: string[]; stats?: Stats; trust?: string; quotes?: SentQuote[]; body?: string };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; chain?: string[]; stats?: Stats; trust?: string; quotes?: SentQuote[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -90,6 +90,8 @@ export interface AgentInfo {
 	description: string;
 	/** Its own color (`#rrggbb`), where it has one: the source of its avatar's scheme. */
 	color?: string;
+	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
+	scroll?: Scroll;
 	workspace: string;
 	model: string;
 	mode: Mode;
@@ -100,6 +102,8 @@ export interface AgentInfo {
 }
 
 export type Mode = "manual" | "safe" | "auto" | "bypass" | "plan";
+/** Where a conversation goes when the owner sends a message: move the message to the top, or follow the answer at the end (`SCROLLS` in src/config.ts). */
+export type Scroll = "follow" | "top";
 
 export interface Conversation {
 	session: string;
@@ -183,7 +187,22 @@ export interface GoalInfo {
 	event?: string;
 }
 
+/** A question an agent asked its owner, as pine cleaned it (src/types.ts): a header of a few words, two to six options or none. */
+export interface AskedQuestion {
+	question: string;
+	header?: string;
+	/** The answers it offers, the recommended one first; none: the owner answers by typing. */
+	options?: Array<{ label: string; description?: string }>;
+	/** Several of `options` may be picked. */
+	multiSelect?: true;
+	/** When it was asked (the daemon's clock, ms): a message steered into the turn before this does not answer it. */
+	when?: number;
+}
+
 export interface Approval {
+	/** What `why` warns of, as values: the list of several requests marks each with them. */
+	critical?: boolean;
+	tainted?: boolean;
 	id: string;
 	agent: string;
 	task: number;
@@ -191,7 +210,8 @@ export interface Approval {
 	tool: string;
 	summary: string;
 	why: string;
-	expires: number;
+	/** When an unanswered request counts as no. */
+	expires?: number;
 	remember?: string;
 	holds?: string;
 	inputs?: Array<{ name: string; label: string; secret?: boolean }>;
@@ -259,6 +279,13 @@ export interface Change {
 	removed?: number;
 }
 
+/** What the owner does to files of a conversation's folder from the file tree (src/workspace-view.ts, `changeFiles`). Paths from the top of the folder; "" for `into` is the top. */
+export type FileChange =
+	| { op: "folder" | "file"; path: string }
+	| { op: "rename"; path: string; to: string }
+	| { op: "copy" | "move"; paths: string[]; into: string }
+	| { op: "delete"; paths: string[] };
+
 export interface UndoResult {
 	task: number;
 	prompt: string;
@@ -270,6 +297,8 @@ export interface UndoResult {
 	note?: string;
 	redo: number;
 	more: boolean;
+	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
+	taken?: number;
 }
 
 export interface SourceInfo {
@@ -285,6 +314,12 @@ export interface SourceInfo {
 	topic: string;
 	last?: { ts: number; topic: string };
 	events: number;
+}
+
+/** Decision models (src/decisions.ts): by name, where each is, and which routes ask it; whether pine is signed in to TypeSafe. */
+export interface Decisions {
+	typesafe: { signedIn: boolean; console: string };
+	models: Array<{ name: string; model: string; server?: string; host?: string; where: string; routes: string[] }>;
 }
 
 export interface McpServer {
@@ -314,6 +349,7 @@ export interface AgentDetail {
 	main: boolean;
 	description: string;
 	color?: string;
+	scroll?: Scroll;
 	workspace: string;
 	dir: string;
 	model?: string;
@@ -328,6 +364,42 @@ export interface AgentDetail {
 	write: string[];
 	holdings: { conversations: string[]; sources: string[]; servers: string[]; schedules: string[]; skills: string[]; routes: string[]; files: number; outside: boolean };
 	files: { instructions?: string; soul?: string; tooling?: string; memory?: string; rules?: string };
+}
+
+/** An extension installed in pine: a pi extension or a pi package that carries some. */
+export interface Extension {
+	source: string;
+	kind: "npm" | "git" | "local" | "file";
+	name: string;
+	version?: string;
+	description?: string;
+	scope: "global" | "agent";
+	agent?: string;
+	path: string;
+	/** False: you put it there by hand; pine lists it and leaves it alone. */
+	managed: boolean;
+	extensions: string[];
+	skills: string[];
+	unused: string[];
+	problem?: string;
+}
+/** What a source turned out to be, pinned to a version: what an installation would install. */
+export interface ExtensionProposal {
+	source: string;
+	kind: "npm" | "git" | "local";
+	name: string;
+	version?: string;
+	description?: string;
+	from?: string;
+}
+/** An extension pi itself has on this computer, to bring over. */
+export interface PiExtension {
+	source: string;
+	name: string;
+	version?: string;
+	description?: string;
+	kind: "npm" | "git" | "local";
+	installed: boolean;
 }
 
 export interface Skill {
@@ -349,6 +421,17 @@ export interface Schedule {
 	task?: string;
 	next?: number;
 	topic: string;
+	/** Its times as the form takes them: one of the three. */
+	cron?: string;
+	every?: string;
+	at?: string;
+}
+
+export interface AskQuestion {
+	type: "yesno" | "choice" | "score";
+	question: string;
+	options?: Record<string, string>;
+	levels?: string[];
 }
 
 export interface Route {
@@ -363,7 +446,13 @@ export interface Route {
 	set?: Record<string, unknown>;
 	publish?: { topic: string; payload?: unknown };
 	call?: { prompt: string; system?: string; model?: string };
+	/** Typed questions (src/ask.ts): answered by `model`, a decision model by its name or a chat model. */
+	ask?: { questions: Record<string, AskQuestion>; model?: string; data?: unknown };
+	/** A command run in an agent's sandbox with no model, given the event as JSON on stdin. */
+	run?: { command: string; agent?: string };
 	trust?: string;
+	/** The agent the route belongs to, when that agent made it for itself: it goes when the agent goes. */
+	of?: string;
 }
 
 export interface SourceType {
@@ -383,10 +472,25 @@ export interface ModelServer {
 	runs?: number;
 }
 
+/** A model server that answered on one of the usual ports of this computer (`GET /models/local`). */
+export interface LocalServer {
+	/** The name it is added under. */
+	id: string;
+	title: string;
+	url: string;
+	/** It wants a key. */
+	locked: boolean;
+	models: string[];
+	/** Pinecone's MCP server, which answered beside it. */
+	mcp?: string;
+}
+
 export interface Provider {
 	id: string;
 	name?: string;
 	signedIn: boolean;
+	/** How it is signed in now: in the browser, or with a key. None while it is not. */
+	via?: "oauth" | "api_key";
 	models: number;
 	oauth: boolean;
 }
@@ -403,6 +507,19 @@ export interface LoginState {
 	chosen?: string;
 }
 
+/** The owner's own browser as the agents' browser (src/chrome.ts): whether pine is connected to the browsers there, and whether its extension answers. */
+export interface OwnBrowser {
+	/** pine was connected to the browsers of its computer. */
+	set: boolean;
+	browsers: Array<{ name: string; registered: boolean }>;
+	/** The extension is running in a browser. */
+	connected?: { browser: string; version: string };
+	/** The extension as a folder, for a browser that loads it from one. */
+	folder: string;
+	/** The extension's page in a store, when it is in one. */
+	store?: string;
+}
+
 export interface Overview {
 	version: string;
 	home: string;
@@ -416,6 +533,14 @@ export interface Overview {
 	log: string;
 }
 
+export interface UnreadSkill {
+	file: string;
+	why: string;
+	scope: "local" | "agent" | "global";
+	agent?: string;
+	session?: string;
+}
+
 export interface Status {
 	limiter: Record<string, unknown>;
 	running: Array<{ task: number; agent: string; session: string; kind: string }>;
@@ -423,6 +548,8 @@ export interface Status {
 	modes: Record<string, Mode>;
 	agents: string[];
 	approvals: number;
+	/** The questions of conversations whose latest turn asked and that nobody wrote to since. */
+	questions: number;
 	bypassWhenTainted: boolean;
 }
 
@@ -431,7 +558,34 @@ export interface Status {
 const a = (agent: string) => `/agents/${e(agent)}`;
 const s = (session: string) => `?session=${e(session)}`;
 
+// ---- pine's manual (src/manual.ts: chapters, lookUp) --------------------------------------------------
+
+export interface ManualChapter {
+	id: string;
+	title: string;
+	/** The part of the manual it is in ("Start here"), as the index names it. */
+	group?: string;
+	sections: Array<{ id: string; title: string; sections: Array<{ id: string; title: string }> }>;
+}
+export interface ManualText {
+	id: string;
+	title: string;
+	sections: Array<{ id: string; title: string; level: number; text: string }>;
+}
+export interface ManualHit {
+	id: string;
+	chapter: string;
+	section: string;
+	title: string;
+	where: string;
+	line: string;
+	row: boolean;
+}
+
 export const api = {
+	manual: () => get<ManualChapter[]>("/manual"),
+	manualChapter: (id: string) => get<ManualText>(`/manual/chapter${qs({ id })}`),
+	manualSearch: (q: string) => get<ManualHit[]>(`/manual/search${qs({ q })}`),
 	get,
 	post,
 	agents: () => get<AgentInfo[]>("/agents"),
@@ -498,7 +652,8 @@ export const api = {
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
 	reset: (agent: string, session: string) => post<{ reset: boolean }>(`${a(agent)}/reset`, { session }),
 	compact: (agent: string, session: string) => post<{ task: number }>(`${a(agent)}/compact`, { session }),
-	undo: (agent: string, session: string) => post<UndoResult>(`${a(agent)}/undo`, { session }),
+	/** Take back the last message of the owner's; with `to`, that message of theirs and every later one. */
+	undo: (agent: string, session: string, to?: number) => post<UndoResult>(`${a(agent)}/undo`, { session, ...(to !== undefined ? { to } : {}) }),
 	redo: (agent: string, session: string) => post<UndoResult>(`${a(agent)}/redo`, { session }),
 	/** A new conversation that goes on from message `at` of this one (without it: from all of it). */
 	branch: (agent: string, session: string, at?: number, worktree = false) => post<{ session: string; tasks: number; outside?: string; worktree?: WorktreeMade }>(`${a(agent)}/branch`, { session, ...(at !== undefined ? { at } : {}), ...(worktree ? { worktree } : {}) }),
@@ -521,12 +676,16 @@ export const api = {
 	setState: (key: string, value: unknown) => post<{ ok: boolean }>("/state", { key, value }),
 
 	// the folder a conversation works in
-	changes: (agent: string, session: string) => get<{ root: string; repo: boolean; branch?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; files: Change[]; more: boolean }>(`${a(agent)}/view/changes${s(session)}`),
+	changes: (agent: string, session: string) => get<{ root: string; repo: boolean; branch?: string; /** The repository's top folder: `files` are paths from there. */ top?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; files: Change[]; more: boolean }>(`${a(agent)}/view/changes${s(session)}`),
 	diff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/diff${s(session)}&path=${e(file)}`),
 	tree: (agent: string, session: string, dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${s(session)}&path=${e(dir)}`),
 	file: (agent: string, session: string, file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${s(session)}&path=${e(file)}&max=2000000`),
 	writeFile: (agent: string, session: string, file: string, text: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, path: file, text }),
 	find: (agent: string, session: string, q: string) => get<{ files: string[] }>(`${a(agent)}/view/find${s(session)}&q=${e(q)}`),
+	/** Files whose text holds `q`, ignoring case, each with its first line that does. */
+	grep: (agent: string, session: string, q: string) => get<{ files: Array<{ path: string; line: number; text: string }> }>(`${a(agent)}/view/grep${s(session)}&q=${e(q)}`),
+	/** Makes, renames, copies, moves or deletes files of the conversation's folder; answers with the names as they are now. */
+	changeFiles: (agent: string, session: string, change: FileChange) => post<{ paths: string[]; kept?: string[] }>(`${a(agent)}/view/files`, { session, ...change }),
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
@@ -546,7 +705,7 @@ export const api = {
 	subscribeAll: (source: string, details: Record<string, unknown> = {}) => post<any>("/subscribe", { source, ...details }),
 	unsubscribeAll: (source: string) => post<{ unsubscribed: boolean }>("/unsubscribe", { source }),
 	schedules: () => get<Schedule[]>("/schedules"),
-	addSchedule: (body: { name: string; task: string; cron?: string; every?: string; at?: string; agent?: string; session?: string }) => post<Schedule>("/schedules", body),
+	addSchedule: (body: { name: string; task: string; cron?: string; every?: string; at?: string; agent?: string; session?: string; replace?: string }) => post<Schedule>("/schedules", body),
 	removeSchedule: (name: string, agent?: string) => post<{ removed: boolean }>("/schedules/remove", { name, agent }),
 	routes: () => get<Route[]>("/routes"),
 	addRoute: (body: Record<string, string | undefined>) => post<{ name: string; lines: string[]; wider?: string }>("/routes", body),
@@ -554,6 +713,10 @@ export const api = {
 
 	// what the settings pages change
 	overview: () => get<Overview>("/overview"),
+	/** The skill files pine cannot read, so that no agent has those skills. An older pine has no such call. */
+	unreadSkills: () => get<UnreadSkill[]>("/skills/unread"),
+	ownBrowser: () => get<OwnBrowser>("/chrome"),
+	connectOwnBrowser: (connect: boolean) => post<OwnBrowser>("/chrome", { connect }),
 	settings: () => get<Setting[]>("/settings"),
 	setSetting: (key: string, value: unknown) => post<{ key: string; now: string; live: boolean }>("/settings", { key, value }),
 	// The themes of pine's home, as colors (theme.ts), and the one in force. A pine older than themes has none: an empty list.
@@ -571,6 +734,12 @@ export const api = {
 	eraseAgent: (agent: string, keepFiles: boolean) => post<{ kept?: string; problem?: string }>(`${a(agent)}/erase`, { agent, keepFiles }),
 	shared: () => get<Array<{ name: string; about: string; text: string }>>("/shared"),
 	setShared: (name: string, text: string) => post<{ ok: boolean }>("/shared", { name, text }),
+	extensions: () => get<Extension[]>("/extensions"),
+	piExtensions: () => get<PiExtension[]>("/extensions/pi"),
+	proposeExtension: (source: string) => post<ExtensionProposal>("/extensions/propose", { source }),
+	installExtension: (body: { source: string; agent?: string; scripts?: boolean }) => post<Extension>("/extensions", body),
+	removeExtension: (source: string, agent?: string) => post<{ removed: boolean }>("/extensions/remove", { source, agent }),
+	updateExtension: (source: string, agent?: string, check?: boolean) => post<{ from: string | null; to: string | null; source: string | null; updated: boolean }>("/extensions/update", { source, agent, check }),
 	skills: () => get<Skill[]>("/skills"),
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
 	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean }>("/skills/remove", { name, agent, session }),
@@ -580,11 +749,18 @@ export const api = {
 	removeMcp: (name: string, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, remove: true }),
 	mcpLogin: (name: string, agent?: string) => post<{ code: number; out: string }>("/mcp/login", { name, agent }),
 	modelServers: () => get<ModelServer[]>("/models/servers"),
+	/** The model servers on the usual ports of this computer, asked by the daemon. */
+	localServers: () => get<{ found: LocalServer[] }>("/models/local"),
 	addModelServer: (body: { name: string; url: string; key?: string; context?: number }) => post<{ models: string[]; chosen?: string }>("/models/servers", body),
 	/** How many runs a model takes at a time: a number, or `null` for pine's own limit. */
 	limitModel: (name: string, model: string, limit: number | null) => post<{ name: string; model: string; limit?: number; runs: number }>("/models/servers/limit", { name, model, limit }),
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),
 	providers: () => get<Provider[]>("/models/providers"),
+	decisions: () => get<Decisions>("/decisions"),
+	addDecision: (body: { name: string; server?: string; url?: string; model?: string; local?: boolean; key?: string }) => post<{ name: string; model: string; where: string; lines: string[] }>("/decisions", body),
+	removeDecision: (name: string) => post<{ removed: boolean }>("/decisions/remove", { name }),
+	typesafeSignIn: (key: string) => post<{ signedIn: boolean }>("/decisions/typesafe", { key }),
+	typesafeSignOut: () => post<{ signedIn: boolean }>("/decisions/typesafe/remove", {}),
 	login: (provider: string, type?: "api_key" | "oauth") => post<{ id: string }>("/models/login", { provider, type }),
 	loginState: (id: string) => get<LoginState>(`/models/login/${e(id)}`),
 	loginAnswer: (id: string, body: { answer: string } | { cancel: true }) => post<{ ok: boolean }>(`/models/login/${e(id)}`, body),

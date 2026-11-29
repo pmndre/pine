@@ -93,6 +93,8 @@ interface Prefs {
 	/** The one of them the app uses; none: the pine of this computer. */
 	use?: string;
 	notify: boolean;
+	/** Whether an agent's open questions get their card above the composer (Settings > General); off: the thread shows them in full. */
+	questionCards: boolean;
 	/** Whether GitHub is asked for a newer app when this one starts. */
 	updates: boolean;
 	/** Whether a newer app is downloaded and installed when the app restarts or quits; off: the owner gets the link to its page. */
@@ -114,7 +116,7 @@ interface Prefs {
 }
 
 const prefsFile = () => path.join(app.getPath("userData"), "prefs.json");
-let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, autoUpdate: true, commandTried: false, access: readAccessPrefs(undefined) };
+let prefs: Prefs = { keepRunning: false, hosts: [], notify: true, questionCards: true, updates: true, autoUpdate: true, commandTried: false, access: readAccessPrefs(undefined) };
 
 /** Preferences shape exposed to renderer pages (omits main-process window geometry and snapshots). */
 const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, windows: undefined });
@@ -142,6 +144,7 @@ function loadPrefs(): void {
 			hosts,
 			use: undefined,
 			notify: raw.notify !== false,
+			questionCards: raw.questionCards !== false,
 			updates: raw.updates !== false,
 			autoUpdate: raw.autoUpdate !== false,
 			commandTried: raw.commandTried === true,
@@ -168,11 +171,11 @@ function windowBackground(look?: Look): string {
 }
 
 /**
- * How tall the bar along the top of the page is in the page's pixels (h-11 at the page's 15px, index.css): off a
+ * How tall the bar along the top of the page is in the page's pixels (h-11: 2.75rem at the stock 16px root): off a
  * Mac the system draws its window controls over the page at its top right (titleBarOverlay), as tall as it. The
  * window counts in its own pixels, which are the page's times its zoom.
  */
-const TITLE_BAR = 41.25;
+const TITLE_BAR = 44;
 
 /** The system's window controls off a Mac, in the theme's colors: on the bar's background (the page's `sunk`), drawn in its quieter text. */
 function windowControls(zoom = 1, look?: Look): { color: string; symbolColor: string; height: number } {
@@ -450,7 +453,7 @@ async function letGo(s: Service | undefined): Promise<void> {
 
 /** Changes which environment a single window views without affecting any other open window. */
 async function useInWindow(w: ManagedWindow, host: string | undefined): Promise<void> {
-	if (host !== undefined && !prefs.hosts.includes(host)) throw new Error("That machine is not in the list: add it in Settings > Environments.");
+	if (host !== undefined && !prefs.hosts.includes(host)) throw new Error("That machine is not in the list. Add it in Settings > Environments.");
 	if (host === w.host && w.service) return;
 	const wasLocal = !w.host;
 	w.host = host;
@@ -596,7 +599,7 @@ async function syncDaemonTabs(host: string | undefined, preferred: ManagedWindow
 	await callDaemon(s, "POST", "/ui/tabs", { tabs: union, active, code: preferred.layout?.code === true }).catch(() => {});
 }
 
-/** Recomputes OS Dock/taskbar badges from distinct open approvals across all connected environments. */
+/** Recomputes OS Dock/taskbar badges from what waits for the owner (approvals, open questions) across all connected environments. */
 function refreshBadges(): void {
 	const envCounts = new Map<string, number>();
 	for (const w of windows.values()) {
@@ -604,7 +607,8 @@ function refreshBadges(): void {
 		const envKey = w.host ?? "";
 		const streamCount = streams.get(envKey)?.approvals.size ?? 0;
 		const prev = envCounts.get(envKey) ?? 0;
-		envCounts.set(envKey, Math.max(prev, streamCount, streamCount > 0 ? 0 : w.badgeCount));
+		// A window counts its conversations that wait (approvals and open questions); the stream, the approvals of windows not told yet.
+		envCounts.set(envKey, Math.max(prev, streamCount, w.badgeCount));
 	}
 	let total = 0;
 	for (const n of envCounts.values()) total += n;
@@ -962,9 +966,9 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 
 /** Opens a new window interactively (New Window menu/shortcut/palette, or with explicit host/tab/draft); `bounds` places it (a tab torn off). */
 function openNewWindow(options?: NewWindowOptions, caller?: ManagedWindow, bounds?: WindowBounds): ManagedWindow {
-	if (windows.size >= MAX_WINDOWS) throw new Error(`There are ${MAX_WINDOWS} windows open already: close one first.`);
+	if (windows.size >= MAX_WINDOWS) throw new Error(`${MAX_WINDOWS} windows are already open. Close one first.`);
 	const host = options?.host === null ? undefined : typeof options?.host === "string" ? options.host : (caller?.host ?? prefs.use);
-	if (host !== undefined && !prefs.hosts.includes(host)) throw new Error("That machine is not in the list: add it in Settings > Environments.");
+	if (host !== undefined && !prefs.hosts.includes(host)) throw new Error("That machine is not in the list. Add it in Settings > Environments.");
 	const envAlreadyOpen = windowsForHost(host).length > 0;
 	const hasTab = Boolean(options?.tab);
 	const chrome = caller?.layout ? chromeOf(caller.layout) : caller?.chromeLayout ?? prefs.layout;
@@ -1206,6 +1210,8 @@ function menuTarget(bw?: Electron.BaseWindow): ManagedWindow {
 
 /** A menu item that asks the focused window's page to do something: the page knows which conversation is in front. */
 const item = (label: string, command: string, accelerator?: string, more: MenuItemConstructorOptions = {}): MenuItemConstructorOptions => ({
+	// The command is the item's id: what it does can be found whatever its label says.
+	id: command,
 	label,
 	accelerator,
 	click: (_m, bw) => {
@@ -1304,8 +1310,8 @@ function buildMenu(): void {
 			submenu: [
 				item("Stop", "stop", "CmdOrCtrl+."),
 				{ type: "separator" },
-				item("Take Back Last Message", "undo", "CmdOrCtrl+Shift+Z"),
-				item("Bring It Back", "redo", "CmdOrCtrl+Shift+Y"),
+				item("Undo Last Message", "undo", "CmdOrCtrl+Shift+Z"),
+				item("Redo Last Message", "redo", "CmdOrCtrl+Shift+Y"),
 				item("Shorten (Compact)", "compact"),
 				item("Start Over (Reset)…", "reset"),
 				{ type: "separator" },
@@ -1326,7 +1332,7 @@ function buildMenu(): void {
 		// The Mac's Window menu has no Close, and ⌘W closes the tab. Electron's elsewhere has Close on Ctrl+W, Close Tab's key:
 		// there it is the Mac's, and the window closes with its own button, as with the red one.
 		isMac ? { role: "windowMenu" } : { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }] },
-		{ role: "help", submenu: [item("Keys and Commands", "help"), ...(RELEASE_API && !isMac ? [item("Check for Updates…", "updates")] : []), { label: "pine on GitHub", click: () => openOutside("https://github.com/pmndre/pine") }] },
+		{ role: "help", submenu: [item("Pine Manual", "manual"), item("Keys and Commands", "help"), ...(RELEASE_API && !isMac ? [item("Check for Updates…", "updates")] : []), { label: "pine on GitHub", click: () => openOutside("https://github.com/pmndre/pine") }] },
 	];
 	Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 	// The Dock's menu: open a new window or add a device while Pine is in the background.
@@ -1499,9 +1505,9 @@ function wire(): void {
 	handle("pine:hosts-add", (_w, value: string) => {
 		const host = hostOf(String(value ?? ""));
 		if (!host) throw new Error("Write the machine as you would after ssh: host or user@host.");
-		if (host.startsWith("wsl:") && process.platform !== "win32") throw new Error("WSL is Windows': this computer has none.");
+		if (host.startsWith("wsl:") && process.platform !== "win32") throw new Error("WSL exists only on Windows. This computer has none.");
 		if (!prefs.hosts.includes(host)) {
-			if (prefs.hosts.length >= 20) throw new Error("There are 20 machines in the list already: forget one first.");
+			if (prefs.hosts.length >= 20) throw new Error("The list already has 20 machines. Forget one first.");
 			prefs.hosts.push(host);
 			savePrefs();
 			broadcastPrefs();
@@ -1510,8 +1516,8 @@ function wire(): void {
 	});
 	handle("pine:hosts-forget", (w, host: string, options?: { closeWindows?: boolean }) => {
 		const using = windowsForHost(host);
-		if (using.includes(w)) throw new Error("The app uses this machine now. Use another one first.");
-		if (using.length && !options?.closeWindows) throw new Error("Another window uses this machine now.");
+		if (using.includes(w)) throw new Error("The app is using this machine. Switch to another one first.");
+		if (using.length && !options?.closeWindows) throw new Error("Another window is using this machine.");
 		if (prefs.hosts.includes(host)) notePrefs(prefsFile(), `machine ${host} left the list: forgotten in Settings > Environments`);
 		prefs.hosts = prefs.hosts.filter((h) => h !== host);
 		if (prefs.use === host) prefs.use = undefined;
@@ -1529,6 +1535,10 @@ function wire(): void {
 		let globalChanged = false;
 		if (typeof change.notify === "boolean") {
 			prefs.notify = change.notify;
+			globalChanged = true;
+		}
+		if (typeof change.questionCards === "boolean") {
+			prefs.questionCards = change.questionCards;
 			globalChanged = true;
 		}
 		if (typeof change.updates === "boolean") {
@@ -1591,19 +1601,19 @@ function wire(): void {
 	// The link of the open pairing, put on the clipboard here: the page is never told the link, so it cannot copy it itself.
 	handle("pine:access-copy", async () => {
 		const { pairing } = await accessOn().state();
-		if (!pairing) throw new Error("No pairing is open now: press Add a device.");
+		if (!pairing) throw new Error("No pairing is open. Press Add a device.");
 		clipboard.writeText(pairing.link);
 	});
 	handle("pine:access-answer", (_w, yes: unknown, id: unknown) => accessOn().answer(yes === true, typeof id === "string" ? id.slice(0, 64) : undefined));
 	handle("pine:access-remove", (_w, id: unknown) => {
-		if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("That is not a device of the list.");
+		if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("That device is not in the list.");
 		return accessOn().remove(id);
 	});
 	handle("pine:pick-folder", async (w, title?: string) => {
 		const r = await dialog.showOpenDialog(w.win, { title: typeof title === "string" ? title.slice(0, 80) : "Choose a folder", properties: ["openDirectory", "createDirectory"] });
 		if (r.canceled) return undefined;
 		const p = forDaemon(w.host, r.filePaths[0]);
-		if (!p) throw new Error(`${r.filePaths[0]} cannot be reached from ${wslOf(w.host)}: pick a folder on a drive of this computer, or one in the distribution.`);
+		if (!p) throw new Error(`${r.filePaths[0]} cannot be reached from ${wslOf(w.host)}. Pick a folder on one of this computer's drives, or one inside the distribution.`);
 		return p;
 	});
 	// A file dropped on the page, by the path the daemon knows it under.
@@ -1618,7 +1628,7 @@ function wire(): void {
 	// WSL on this Windows computer: its distributions, and the pine this app carries brought into one.
 	handle("pine:wsl-distros", async () => (process.platform === "win32" ? await wslDistros() : []));
 	handle("pine:wsl-install", async (_w, distro: string) => {
-		if (process.platform !== "win32" || !app.isPackaged) throw new Error("Only the Pine app for Windows brings pine into WSL.");
+		if (process.platform !== "win32" || !app.isPackaged) throw new Error("Only the Pine app for Windows installs pine into WSL.");
 		const d = hostOf(`wsl:${String(distro)}`)?.slice(4);
 		if (!d) throw new Error("There is no such distribution.");
 		await installIntoWsl(d, app.getVersion(), process.resourcesPath);
@@ -1682,19 +1692,19 @@ function wire(): void {
 				if (!isMac && !isWindows && process.platform !== "linux") throw new Error(NOT_HERE);
 				if (isWindows) {
 					const source = [...(app.isPackaged ? [path.join(process.resourcesPath, "pine")] : []), path.join(APP_ROOT, "..")].map((root) => path.join(root, "src", "tui", "voice.cs")).find((f) => fs.existsSync(f));
-					if (!source) throw new Error("this app has no voice input on Windows: its helper's source was not found. Update the app.");
+					if (!source) throw new Error("this app has no voice input on Windows because the voice helper's source was not found. Update the app.");
 					if (!csc()) throw new Error(NO_CSC);
 					command = [buildVoiceWindows(path.join(app.getPath("userData"), "voice"), { source })];
 				} else if (isMac) {
 					launch ??= await findPine(APP_ROOT, app.isPackaged ? process.resourcesPath : undefined);
 					const source = path.join(pineRoot(launch) ?? "", "src", "tui", "voice.swift");
-					if (!fs.existsSync(source)) throw new Error("this pine has no voice input: the source of the voice helper was not found. Update pine.");
+					if (!fs.existsSync(source)) throw new Error("this pine has no voice input because the voice helper's source was not found. Update pine.");
 					command = [await buildVoice(path.join(app.getPath("userData"), "voice"), source)];
 				} else {
 					launch ??= await findPine(APP_ROOT, app.isPackaged ? process.resourcesPath : undefined);
 					const root = pineRoot(launch) ?? "";
 					const helper = [".js", ".ts"].map((ext) => path.join(root, "src", "tui", `voice-whisper${ext}`)).find((f) => fs.existsSync(f));
-					if (!helper) throw new Error("this pine has no voice input on Linux: its helper was not found. Update pine.");
+					if (!helper) throw new Error("this pine has no voice input on Linux because the voice helper was not found. Update pine.");
 					const node = launch.argv.length > 1 ? launch.argv[0] : onPath("node", launch.env);
 					if (!node) throw new Error("voice input on Linux runs on Node, and no node was found on this computer. Install Node 24 or newer from https://nodejs.org, then try again.");
 					const tools = voiceTools("linux", undefined, { node, helper });
@@ -1739,13 +1749,25 @@ function wire(): void {
 		Menu.getApplicationMenu()?.popup({ window: w.win, x: Math.round((Number(x) || 0) * zoom), y: Math.round((Number(y) || 0) * zoom) });
 	});
 	// An item with `checked` is one of a set of choices (the side bar's "Sort by"), drawn with the system's mark.
-	handle("pine:context-menu", (w, items: Array<{ id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean }>) => {
+	handle("pine:context-menu", (w, items: Array<{ id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string }>) => {
 		return new Promise<string | undefined>((resolve) => {
 			let picked: string | undefined;
-			const menu = Menu.buildFromTemplate(items.slice(0, 30).map((i) => (i.separator ? { type: "separator" as const } : { label: String(i.label).slice(0, 80), enabled: i.enabled !== false, ...(typeof i.checked === "boolean" ? { type: "radio" as const, checked: i.checked } : {}), click: () => (picked = String(i.id)) })));
+			const menu = Menu.buildFromTemplate(items.slice(0, 30).map((i) => (i.separator ? { type: "separator" as const } : { label: String(i.label).slice(0, 80), enabled: i.enabled !== false, ...accelerator(i.keys), ...(typeof i.checked === "boolean" ? { type: "radio" as const, checked: i.checked } : {}), click: () => (picked = String(i.id)) })));
 			menu.popup({ window: w.win, callback: () => resolve(picked) });
 		});
 	});
+}
+
+/**
+ * A context menu entry's shortcut as the system's menu shows it, from the page's way of writing one
+ * ("⌥⌘C", "F2", "⌦"). Shown only: the page handles the keys itself, so the menu does not take them.
+ */
+function accelerator(keys: unknown): { accelerator: string; registerAccelerator: false } | object {
+	const m = typeof keys === "string" ? /^([⌃⌥⇧⌘]{0,4})([A-Z0-9]|F[0-9]{1,2}|↩|⌫|⌦)$/.exec(keys) : null;
+	if (!m) return {};
+	const held = { "⌃": "Ctrl", "⌥": "Alt", "⇧": "Shift", "⌘": "CmdOrCtrl" } as Record<string, string>;
+	const key = ({ "↩": "Enter", "⌫": "Backspace", "⌦": "Delete" } as Record<string, string>)[m[2]] ?? m[2];
+	return { accelerator: [...[...m[1]].map((c) => held[c]), key].join("+"), registerAccelerator: false };
 }
 
 /** A dot for the taskbar button on Windows, drawn here: 16 pixels, in the theme's color for what is wrong or waits. */
