@@ -135,7 +135,7 @@ const SYNONYMS: string[][] = [
 	["http", "url", "website", "web", "page", "site", "address", "poll", "scrape"],
 	["command", "shell", "bash", "script", "terminal", "cli"],
 	["run", "play", "execute", "launch"],
-	["background", "detach", "async", "asynchronous", "nohup", "meanwhile", "wait", "await", "blocking"],
+	["background", "detach", "async", "asynchronous", "nohup", "meanwhile", "wait", "await", "blocking", "nonblocking", "unawaited", "concurrently"],
 	["folder", "directory", "dir", "path", "file"],
 	["mqtt", "broker", "iot", "device", "topic", "publish", "homeassistant", "hass"],
 	["send", "message", "notify", "reply", "answer", "push", "output"],

@@ -354,6 +354,17 @@ export class TaskStore {
 		}
 	}
 
+	batchesOf(agent: string, sessions: string[]): number[] {
+		if (!sessions.length) return [];
+		const sql = `SELECT c.id FROM tasks c JOIN tasks p ON p.id = c.parent WHERE c.status IN ('pending', 'running') AND instr(c.meta, '"batch":') > 0 AND p.agent = ? AND p.session IN (${sessions.map(() => "?").join(", ")})`;
+		return (this.db.prepare(sql).all(agent, ...sessions) as any[]).map((r) => r.id);
+	}
+
+	recentBatches(limit: number): Task[] {
+		const sql = `SELECT * FROM (SELECT * FROM tasks ORDER BY id DESC LIMIT ?) WHERE status NOT IN ('pending', 'running') AND instr(meta, '"batch":') > 0 AND instr(meta, '"told":true') = 0`;
+		return this.db.prepare(sql).all(limit).map((r) => this.fromRow(r));
+	}
+
 	byStatus(status: TaskStatus): Task[] {
 		return this.db.prepare("SELECT * FROM tasks WHERE status = ? ORDER BY id ASC").all(status).map((r) => this.fromRow(r));
 	}

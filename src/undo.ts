@@ -412,6 +412,7 @@ export interface UndoHost {
 	setRights(perm: string, rights: unknown): void;
 	/** A task is gone from the list: nothing kept in memory about it is of use any more. */
 	forgetTask(id: number): void;
+	hush(roots: number[]): () => void;
 }
 
 const NOTHING_TO_REDO = "there is nothing to bring back: /redo takes back the last /undo, until a new message is sent";
@@ -439,6 +440,7 @@ export async function undoMessage(h: UndoHost, agentId: string, key: string): Pr
 	// Its own run, what came after it in the conversation, and the work those started anywhere.
 	const later = new Set(mine().filter((t) => t.id >= msg.id).map((t) => t.id));
 	const active = [...h.tasks.byStatus("running"), ...h.tasks.byStatus("pending")].filter((t) => later.has(t.id) || later.has(t.meta.root ?? t.id));
+	const unhush = h.hush([...later]);
 	for (const t of active) h.cancel(t.id);
 	return h.quiet(agentId, key, async () => {
 		await Promise.all(active.map((t) => h.wait(t.id).catch(() => undefined)));
@@ -469,6 +471,9 @@ export async function undoMessage(h: UndoHost, agentId: string, key: string): Pr
 		h.log.info(`conversation ${perm}: the owner took back message #${msg.id}${stopped ? `, ${stopped} running task${stopped === 1 ? "" : "s"} stopped` : ""}${files.restored ? `, ${files.restored.changed + files.restored.removed + files.restored.back} files restored in ${files.restored.root}` : ""}${files.note ? ` (${files.note})` : ""}`);
 		h.bus.publish(`agent/${agentId}/undone`, { agent: agentId, session: key, message: msg.id, tasks: taken.length, files: files.restored ? files.restored.changed + files.restored.removed + files.restored.back : undefined }, { source: "pine" });
 		return { task: msg.id, prompt: wrote(now), ...quotesOf(now), stopped, restored: files.restored, note: files.note, redo, more: mine().some(ownerMessage) };
+	}).finally(async () => {
+		await Promise.all(active.map((t) => h.wait(t.id).catch(() => undefined)));
+		unhush();
 	});
 }
 

@@ -78,6 +78,8 @@ export const browserSession = (owner: boolean, localFile: string, viewFile?: str
 		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome) }
 		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false };
 
+export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
+
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 const contextOf = (session: any): ContextUse | undefined => {
@@ -460,6 +462,7 @@ export class AgentManager {
 	private waiters = new Map<number, Array<(r: TaskResult) => void>>();
 	private taints = new Map<number, string>();
 	private stopping = false;
+	private hushed = new Set<number>();
 	private warnedNoSandbox = new Set<string>();
 	/** Conversations ("agent:session") where the owner chose bypass although they have read outside content. */
 	private bypassAnyway = new Set<string>();
@@ -810,6 +813,7 @@ export class AgentManager {
 		// Whatever was running when the daemon stopped is not resumed: its tool calls may have had effects.
 		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
 		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
+		this.batchesLeft();
 		// A task of a board that a run of the last start still held is open again: no run survived.
 		this.boards.releaseStale(() => false);
 		this.goals.restore();
@@ -1358,8 +1362,10 @@ export class AgentManager {
 			// What the conversation left running goes with it.
 			this.programs.stopAll(`${agentId}:${key}`);
 		}
+		const detached = this.detachedOf(agentId, [sessionKey(session), `${sessionKey(session)}~u`]);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
 		if (this.tasks.clear(agentId, [sessionKey(session), `${sessionKey(session)}~u`])) found = true;
+		for (const id of detached) this.cancel(id);
 		// A conversation that is forgotten no longer listens to anything on its own.
 		await this.sources?.closeSession(agentId, sessionKey(session));
 		return found;
@@ -1403,6 +1409,12 @@ export class AgentManager {
 			rights: (perm) => this.rightsOf(perm),
 			setRights: (perm, rights) => this.setRights(perm, rights as ReturnType<AgentManager["rightsOf"]> | undefined),
 			forgetTask: (id) => void this.taints.delete(id),
+			hush: (roots) => {
+				for (const id of roots) this.hushed.add(id);
+				return () => {
+					for (const id of roots) this.hushed.delete(id);
+				};
+			},
 		};
 	}
 
@@ -2099,7 +2111,9 @@ export class AgentManager {
 			// What the conversation left running goes with it.
 			this.programs.stopAll(`${agentId}:${key}`);
 		}
+		const detached = this.detachedOf(agentId, keys);
 		if (this.tasks.forget(agentId, keys)) removed = true;
+		for (const id of detached) this.cancel(id);
 		// (Its pin goes with it, without a word of its own: that it is gone is said below.)
 		this.kv.set("conversations:pinned", this.pinned().filter((x) => x !== `${agentId}:${session}`));
 		const ui = this.uiTabs();
@@ -2879,6 +2893,63 @@ export class AgentManager {
 		return true;
 	}
 
+	batch(children: Task[]): void {
+		const ids = children.map((c) => c.id);
+		for (const child of children) {
+			child.meta.batch = { ids };
+			this.tasks.update(child.id, { meta: child.meta });
+		}
+	}
+
+	private batchAfter(done: Task): void {
+		const ids = done.meta.batch?.ids;
+		if (!ids?.length || done.parent === undefined || this.stopping) return;
+		const rows = ids.map((id) => (id === done.id ? done : this.tasks.get(id)));
+		if (rows.some((t) => t && (t.status === "pending" || t.status === "running" || t.meta.batch?.told))) return;
+		this.tasks.update(done.id, { meta: { ...done.meta, batch: { ids, told: true } } });
+		if (this.hushed.has(done.meta.root ?? done.parent)) return;
+		if (rows.every((t) => !t || t.status === "cancelled")) return;
+		const parent = this.tasks.get(done.parent);
+		if (!parent || !this.cfg.agents[parent.agent]) return;
+		const res: TaskResult[] = rows.map((t, i) => (t ? this.resultOf(t) : { id: ids[i], agent: done.agent, status: "cancelled", text: "", error: "removed" }));
+		const trust = parent.meta.trust ?? "untrusted";
+		try {
+			this.submit({
+				agent: parent.agent,
+				session: parent.session.startsWith("_t") ? "main" : parent.session.replace(/~u$/, ""),
+				kind: "notify",
+				prompt: `[answer of the sub-agents you started without waiting (tasks ${ids.map((id) => `#${id}`).join(", ")})]\n${subtaskReport(res)}`,
+				trust,
+				reply: parent.reply,
+				tainted: res.find((x) => x.tainted)?.tainted,
+				event: { id: done.event ?? 0, hops: done.hops + 1, trust } as PineEvent,
+			});
+		} catch (e) {
+			this.log.warn(`could not deliver the answers of the sub-agents ${ids.map((id) => `#${id}`).join(", ")} to ${parent.agent}/${parent.session}`, errText(e));
+		}
+	}
+
+	private detachedOf(agentId: string, keys: string[]): number[] {
+		return this.tasks.batchesOf(agentId, keys);
+	}
+
+	private batchesLeft(): void {
+		const last = new Map<string, Task>();
+		for (const t of this.tasks.recentBatches(500)) {
+			if (!t.meta.batch?.ids?.length) continue;
+			const key = t.meta.batch.ids.join(",");
+			const seen = last.get(key);
+			if (!seen || (t.finished ?? 0) > (seen.finished ?? 0)) last.set(key, t);
+		}
+		for (const t of last.values()) {
+			try {
+				this.batchAfter(t);
+			} catch (e) {
+				this.log.warn(`the sub-agents of task #${t.id}'s call could not be looked at`, errText(e));
+			}
+		}
+	}
+
 	private finish(task: Task, status: TaskStatus, text: string, error: string | undefined, stats: Task["meta"]["stats"]): void {
 		const meta = { ...task.meta, stats };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
@@ -2915,6 +2986,11 @@ export class AgentManager {
 			} catch (e) {
 				this.log.warn(`could not deliver result of task #${task.id} to ${n.agent}`, errText(e));
 			}
+		}
+		try {
+			this.batchAfter(done);
+		} catch (e) {
+			this.log.warn(`the sub-agents of task #${task.id}'s call could not be looked at`, errText(e));
 		}
 		// A run that was still at work when pine stopped (its end did not come within the grace of
 		// `stop`) ended with that stop, as far as a goal or a swarm is concerned.
@@ -4498,6 +4574,8 @@ export class AgentManager {
 		// What its commands left running, so that it knows without looking and can stop it.
 		const running = live.trust === "owner" ? this.programs.list(live.perm) : [];
 		if (running.length) lines.push(`Programs your commands left running in this conversation (your owner sees them too and can stop them):\n${running.map((p) => `- ${programName(p.command)}${p.ports.length ? `, port ${p.ports.join(", ")}` : ""}, for ${since(p.seconds)} (id ${p.id})${p.background ? `, in the background: you are told when it ends, its output is in ${p.output}` : ""}`).join("\n")}\nStop one with stop_program when it is no longer needed.`);
+		const away = live.trust === "owner" && !live.leaf && !live.ephemeral ? this.detachedOf(agent.id, [live.key]).length : 0;
+		if (away) lines.push(`${away} sub-agent${away === 1 ? "" : "s"} you started without waiting ${away === 1 ? "is" : "are"} still at work; their answers come as a message, do not do their tasks yourself.`);
 		// A browser on the owner's screen is shared: a model that is not told goes on as if it were alone in it.
 		const browser = live.trust === "owner" ? Object.values(this.serversOf(agent, live)).find((s) => s.pine === "browser" && s.enabled !== false) : undefined;
 		if (browser && (live.window ?? (browser.options as { headed?: boolean } | undefined)?.headed === true)) lines.push("Your browser is a window on your owner's screen right now, and they use it too. When they ask you to find, open or do something on the web, do it in that window with your browser tools, not with a web search. They may have opened a page or a tab since you last looked: take a browser_snapshot first and work on the page they are on. For something else, open a new tab instead of leaving their page.");

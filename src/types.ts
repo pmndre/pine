@@ -80,6 +80,7 @@ export interface TaskMeta {
 	images?: ImageRef[];
 	/** Deliver the result to this agent session as a new message when the task ends. */
 	notify?: { agent: string; session: string };
+	batch?: { ids: number[]; told?: boolean };
 	/** Agents above this task in the delegation chain, outermost first. */
 	chain?: string[];
 	/** The task at the top of this task's delegation tree (its own id for a top-level task). */
