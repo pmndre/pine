@@ -1,9 +1,11 @@
-import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon } from "lucide-react";
+import { ChevronDownIcon, ClockIcon, FolderIcon, type LucideIcon, MailIcon, PlusIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
 import { cn } from "cn";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { StatusMark } from "@/components/status-mark";
 import { api, type Route, type Schedule, type SourceInfo } from "../api.ts";
-import { type Automation, automationKey, EVERY, KIND_LABEL, subscriber } from "../lenses.ts";
+import { type Automation, automationKey, automationSections, EVERY, KIND_LABEL, subscriber } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { goTo, LISTS, openThing, routeSaid, whenShort } from "../things.ts";
@@ -28,15 +30,54 @@ const SOURCE_ICON: Record<string, LucideIcon> = {
 /** Last loaded automations snapshot per host/LISTS version, so switching lenses back is instant. */
 let cached: { key: string; sources: SourceInfo[]; schedules: Schedule[]; routes: Route[] } | undefined;
 
+const currentAutomations = () => (cached?.key === `${store.service.host ?? ""}:${LISTS.v}` ? cached : undefined);
+
 /** How many automations each filter keeps, from what the list last loaded (the filter menu opens over a loaded list). */
-export const automationCounts = () => store.filterCounts("automations", cached);
+export const automationCounts = () => store.filterCounts("automations", currentAutomations());
+
+/** Whether the Automations lens has nothing to filter or group in the toolbar. */
+export function automationsEmpty() {
+	const lists = currentAutomations();
+	if (!lists) return { empty: true, unfilteredEmpty: true };
+	const view = store.lensViews.automations;
+	const order = store.scopedAgents().map((a) => a.id);
+	const main = store.agents.find((a) => a.main)?.id ?? "main";
+	const empty = store.automationSections(lists).sections.length === 0;
+	const unfilteredEmpty = view.filters.length === 0 ? empty : automationSections("none", lists, { scope: store.scope, order, filters: [], main }).length === 0;
+	return { empty, unfilteredEmpty };
+}
+
+function AutomationItems() {
+	return (
+		<>
+			<ForAgent action="source" icon={RadarIcon} label="New source for" asks every onPick={(agent) => openThing({ kind: "source", agent })} />
+			<ForAgent action="schedule" icon={ClockIcon} label="New schedule for" asks every onPick={(agent) => openThing({ kind: "schedule", agent })} />
+			<ForAgent action="route" icon={WaypointsIcon} label="New route for" asks onPick={(agent) => openThing({ kind: "route", agent })} />
+		</>
+	);
+}
+
+function NewAutomationButton() {
+	return (
+		<DropdownMenu>
+			<DropdownMenuTrigger render={<Button size="sm" data-empty-action="new-automation" />}>
+				<PlusIcon data-icon="inline-start" />
+				New automation
+				<ChevronDownIcon data-icon="inline-end" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="center" className="w-fit min-w-56">
+				<DropdownMenuGroup>
+					<AutomationItems />
+				</DropdownMenuGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+}
 
 export function AutomationsAdd() {
 	return (
 		<AddMenu label="New source, schedule or route">
-			<ForAgent action="source" icon={RadarIcon} label="New source for" asks every onPick={(agent) => openThing({ kind: "source", agent })} />
-			<ForAgent action="schedule" icon={ClockIcon} label="New schedule for" asks every onPick={(agent) => openThing({ kind: "schedule", agent })} />
-			<ForAgent action="route" icon={WaypointsIcon} label="New route for" asks onPick={(agent) => openThing({ kind: "route", agent })} />
+			<AutomationItems />
 		</AddMenu>
 	);
 }
@@ -61,6 +102,7 @@ export function AutomationsBody() {
 	const loaded = useLoad(async () => {
 		const [sources, schedules, routes] = await Promise.all([api.sources(), api.schedules(), api.routes()]);
 		cached = { key: cacheKey, sources, schedules, routes };
+		s.touch();
 		return cached;
 	}, [cacheKey]);
 	const data = loaded.data ?? (cached?.key === cacheKey ? cached : undefined);
@@ -85,9 +127,37 @@ export function AutomationsBody() {
 		return <AutomationRow key={automationKey(a)} kind="route" name={r.name} icon={WaypointsIcon} to={r.agent ?? r.run?.agent} about={`when ${said.when}: ${said.then}`} onOpen={() => openThing({ kind: "route", route: r })} />;
 	};
 	const nothing = !lists.sources.length && !lists.schedules.length && !lists.routes.length;
+	const view = s.lensViews.automations;
+	const sole = s.soleAgent();
+	const filtered = view.filters.length > 0;
+	const scoped = s.scope.length > 0;
 	return (
 		<div data-slot="lens-list" data-lens="automations" className="flex flex-col">
-			{nothing ? <LensEmpty title="Nothing runs by itself">Add one above, or ask an agent to watch something or to do something at a time: “watch ~/Scans”, “every morning at 7, read my mail”.</LensEmpty> : null}
+			{nothing ? (
+				<LensEmpty icon={ZapIcon} title="Nothing runs by itself" actions={<NewAutomationButton />}>
+					Ask an agent to watch something or to do something at a time: “watch ~/Scans”, “every morning at 7, read my mail”.
+				</LensEmpty>
+			) : sections.length ? null : (
+				<LensEmpty
+					icon={ZapIcon}
+					title="No automations"
+					actions={
+						filtered ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("automations")}>Clear filters</Button>
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : (
+							<>
+								<NewAutomationButton />
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						)
+					}
+				>
+					{filtered ? "No source has an error right now." : sole ? `${sole.id} has no sources, schedules or routes yet.` : "None of the picked agents has sources, schedules or routes yet."}
+				</LensEmpty>
+			)}
 			{sections.map((section) => (
 				<LensSection key={section.key} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined}>
 					<SidebarMenu>{section.items.map(row)}</SidebarMenu>

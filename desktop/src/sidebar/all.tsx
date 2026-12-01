@@ -1,4 +1,5 @@
-import { FolderPlusIcon, MessageSquarePlusIcon } from "lucide-react";
+import { FolderPlusIcon, MessageSquareIcon, MessageSquarePlusIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { SidebarGroup } from "@/components/ui/sidebar";
 import { store } from "../model.ts";
 import { AddMenu, ForAgent } from "./add-menu.tsx";
@@ -22,10 +23,35 @@ export function AllBody() {
 	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1"><ConversationsSkeleton /></SidebarGroup>;
 	const sections = s.conversationSections();
 	// One agent's own list needs no header: the picker names the agent.
-	const sole = Boolean(s.soleAgent());
+	const sole = s.soleAgent();
+	const view = s.lensViews.all;
+	const filtered = view.filters.length > 0;
+	const scoped = s.scope.length > 0;
+	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	return (
 		<div data-slot="lens-list" data-lens="all" className="flex flex-col">
-			{sections.length ? null : <LensEmpty title="No conversations">{s.lensViews.all.filters.length ? "None matches the filters." : "What you say to an agent shows here, the newest first."}</LensEmpty>}
+			{sections.length ? null : (
+				<LensEmpty
+					icon={MessageSquareIcon}
+					title="No conversations"
+					actions={
+						filtered ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button>
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : (
+							<>
+								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(sole?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
+								{openable ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
+								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						)
+					}
+				>
+					{filtered ? "None matches the filters." : sole ? `What you say to ${sole.id} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
+				</LensEmpty>
+			)}
 			{sections.map((section) => {
 				if ("agent" in section) {
 					const a = s.agent(section.agent);

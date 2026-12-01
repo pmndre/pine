@@ -10,12 +10,12 @@ type Option<T extends string> = { value: T; label: string };
  * A lens's filters, as shadcn's faceted filter: a button in the side bar's toolbar that shows how many are on, and a
  * menu of checkboxes, each with how many rows it keeps (`count`, asked when the menu opens), and a way to clear them.
  */
-export function FilterMenu<T extends string>({ options, active, count, onToggle, onClear }: { options: Option<T>[]; active: readonly T[]; count: () => Partial<Record<T, number>>; onToggle: (value: T) => void; onClear: () => void }) {
+export function FilterMenu<T extends string>({ options, active, count, disabled = false, onToggle, onClear }: { options: Option<T>[]; active: readonly T[]; count: () => Partial<Record<T, number>>; disabled?: boolean; onToggle: (value: T) => void; onClear: () => void }) {
 	const label = active.length ? `Filter, ${active.length} on` : "Filter";
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="filter-menu" isActive={active.length > 0} className="w-auto min-w-8 flex-none" aria-label={label} />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="filter-menu" isActive={active.length > 0} disabled={disabled} className="w-auto min-w-8 flex-none" aria-label={label} />} />}>
 					<FilterIcon />
 					{active.length ? <span className="tabular-nums">{active.length}</span> : null}
 				</TooltipTrigger>

@@ -443,6 +443,80 @@ export const AddAutomations: Story = {
 	},
 };
 
+/** Conversations when nothing was said yet: icon, foreground title, description, direct actions, and disabled Filter/Group-by. */
+export const LensAllEmpty: Story = {
+	...side,
+	render: () => <Side conversations={{}} view={{ scope: [], filters: [] }} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-empty] [data-slot=empty-icon]")).not.toBeNull());
+		await expect(document.querySelector("[data-slot=lens-empty] [data-empty-action=new-conversation]")).not.toBeNull();
+		await expect(document.querySelector("[data-slot=lens-empty] [data-empty-action=open-agent]")).not.toBeNull();
+		await expect(document.querySelector("[data-slot=filter-menu]")).toBeDisabled();
+		await expect(document.querySelector("[data-slot=group-by-menu]")).toBeDisabled();
+	},
+};
+
+/** Conversations when active filters match nothing: Filter stays enabled while Group-by is disabled, and Clear filters resets them. */
+export const LensAllFilteredEmpty: Story = {
+	...side,
+	render: () => <Side conversations={MANY} view={{ scope: ["scout"], filters: ["pinned"] }} />,
+	play: async ({ userEvent }) => {
+		const clear = await waitFor(() => document.querySelector("[data-slot=lens-empty] [data-empty-action=clear-filters]")!);
+		await expect(document.querySelector("[data-slot=filter-menu]")).toBeEnabled();
+		await expect(document.querySelector("[data-slot=group-by-menu]")).toBeDisabled();
+		await expect(document.querySelector("[data-slot=lens-empty] [data-empty-action=all-agents]")).not.toBeNull();
+		await userEvent.click(clear);
+		await waitFor(() => expect(store.lensViews.all.filters).toEqual([]));
+	},
+};
+
+/** Projects when no conversation works in a folder yet: Open a folder directly from the empty state, toolbar menus disabled. */
+export const LensProjectsEmpty: Story = {
+	...side,
+	render: () => <Side lens="projects" conversations={{ main: [said("main", 2)] }} view={{ scope: [], filters: [] }} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-empty] [data-empty-action=open-folder]")).not.toBeNull());
+		await expect(document.querySelector("[data-slot=filter-menu]")).toBeDisabled();
+		await expect(document.querySelector("[data-slot=group-by-menu]")).toBeDisabled();
+	},
+};
+
+/** Automations when nothing runs by itself yet: one New automation menu button, toolbar menus disabled. */
+export const LensAutomationsEmpty: Story = {
+	...side,
+	beforeEach: () => {
+		const call = window.pine.call;
+		const empty: Record<string, unknown> = { "/sources": [], "/schedules": [], "/routes": [] };
+		window.pine.call = async (_method, url) => (url in empty ? { ok: true, status: 200, data: empty[url] } : call(_method, url));
+		return () => void (window.pine.call = call);
+	},
+	render: () => <Side lens="automations" conversations={{}} view={{ scope: [], filters: [] }} />,
+	play: async ({ userEvent }) => {
+		const btn = await waitFor(() => document.querySelector("[data-slot=lens-empty] [data-empty-action=new-automation]")!);
+		await expect(document.querySelector("[data-slot=filter-menu]")).toBeDisabled();
+		await expect(document.querySelector("[data-slot=group-by-menu]")).toBeDisabled();
+		await userEvent.click(btn);
+		await waitFor(() => expect(document.querySelectorAll("[role=menu] [data-lens-action]")).toHaveLength(3));
+	},
+};
+
+/** Automations when With errors finds no failing source: Filter stays enabled, Group-by is disabled, and Clear filters resets it. */
+export const LensAutomationsFilteredEmpty: Story = {
+	...side,
+	beforeEach: () => {
+		const call = window.pine.call;
+		const okOnly: Record<string, unknown> = { "/sources": [SOURCES[0]], "/schedules": SCHEDULES, "/routes": ROUTES };
+		window.pine.call = async (_method, url) => (url in okOnly ? { ok: true, status: 200, data: okOnly[url] } : call(_method, url));
+		return () => void (window.pine.call = call);
+	},
+	render: () => <Side lens="automations" conversations={MANY} view={{ scope: [], filters: ["errors"] }} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-empty] [data-empty-action=clear-filters]")).not.toBeNull());
+		await expect(document.querySelector("[data-slot=filter-menu]")).toBeEnabled();
+		await expect(document.querySelector("[data-slot=group-by-menu]")).toBeDisabled();
+	},
+};
+
 /** A conversation's row in the side bar while the conversations load. */
 export const ConversationRowSkeleton: Story = {
 	args: { local: true },

@@ -1,10 +1,10 @@
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { GitBranchIcon, MessageSquareIcon, StarIcon, Trash2Icon } from "lucide-react";
+import { GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon, Trash2Icon } from "lucide-react";
 import { type CSSProperties, type DragEvent, type ReactNode, useState } from "react";
 import { cn } from "cn";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -220,13 +220,16 @@ export function EntryRows({ label, entries, inset = 0 }: { label: string; entrie
 	);
 }
 
-export function LensEmpty({ title, children }: { title: string; children: ReactNode }) {
+/** What a lens draws when it has no rows: stock `Empty`, with its icon, a foreground title, its description, and direct actions. */
+export function LensEmpty({ icon: Icon, title, actions, children }: { icon: LucideIcon; title: string; actions?: ReactNode; children: ReactNode }) {
 	return (
 		<Empty data-slot="lens-empty">
 			<EmptyHeader>
-				<EmptyTitle>{title}</EmptyTitle>
+				<EmptyMedia variant="icon"><Icon /></EmptyMedia>
+				<EmptyTitle className="text-foreground">{title}</EmptyTitle>
 				<EmptyDescription>{children}</EmptyDescription>
 			</EmptyHeader>
+			{actions ? <EmptyContent className="flex-row flex-wrap justify-center [-webkit-app-region:no-drag]">{actions}</EmptyContent> : null}
 		</Empty>
 	);
 }

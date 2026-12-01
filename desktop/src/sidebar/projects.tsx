@@ -1,5 +1,6 @@
-import { FolderClosedIcon, FolderInputIcon, FolderOpenIcon, GitBranchIcon, MessageSquarePlusIcon, PlusIcon, StarIcon } from "lucide-react";
+import { FolderClosedIcon, FolderIcon, FolderInputIcon, FolderOpenIcon, GitBranchIcon, MessageSquarePlusIcon, PlusIcon, StarIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenuGroup, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarGroupAction, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
@@ -12,16 +13,17 @@ import { AddMenu, ForAgent } from "./add-menu.tsx";
 import { ConversationsSkeleton, EntryRows, INDENT, LensEmpty, pinMenu } from "./rows.tsx";
 import { AgentLabel, LensSection, SHOW_ON_SECTION } from "./section.tsx";
 
+const pickProjectFolder = async (agent?: string) => {
+	const dir = await store.chooseFolder(agent ? `Choose a folder for a conversation with ${agent}` : "Choose a folder for a conversation");
+	if (dir) await store.openFolder(dir, agent);
+};
+
 export function ProjectsAdd() {
 	const s = store;
 	const list = s.projectSections().flatMap((section) => section.projects);
-	const pickFolder = async (agent?: string) => {
-		const dir = await s.chooseFolder(agent ? `Choose a folder for a conversation with ${agent}` : "Choose a folder for a conversation");
-		if (dir) await s.openFolder(dir, agent);
-	};
 	return (
 		<AddMenu label="Open a folder, or a new conversation in a project">
-			<ForAgent action="folder" icon={FolderInputIcon} label="Open a folder with" asks onPick={(agent) => void pickFolder(agent)} />
+			<ForAgent action="folder" icon={FolderInputIcon} label="Open a folder with" asks onPick={(agent) => void pickProjectFolder(agent)} />
 			{list.length ? (
 				<DropdownMenuSub>
 					<DropdownMenuSubTrigger data-lens-action="in-project"><MessageSquarePlusIcon />New conversation in…</DropdownMenuSubTrigger>
@@ -157,9 +159,33 @@ export function ProjectsBody() {
 
 	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1"><ConversationsSkeleton /></SidebarGroup>;
 	const sections = s.projectSections();
+	const view = s.lensViews.projects;
+	const sole = s.soleAgent();
+	const filtered = view.filters.length > 0;
+	const scoped = s.scope.length > 0;
 	return (
 		<div ref={listRef} data-slot="lens-list" data-lens="projects" className="flex flex-col">
-			{sections.length ? null : <LensEmpty title="No projects">{s.lensViews.projects.filters.length ? "No project matches the filters." : "Open a folder with an agent, and its conversations show here by folder."}</LensEmpty>}
+			{sections.length ? null : (
+				<LensEmpty
+					icon={FolderIcon}
+					title="No projects"
+					actions={
+						filtered ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("projects")}>Clear filters</Button>
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : (
+							<>
+								<Button size="sm" data-empty-action="open-folder" onClick={() => void pickProjectFolder(sole?.id)}><FolderInputIcon data-icon="inline-start" />Open a folder…</Button>
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						)
+					}
+				>
+					{filtered ? "No project matches the filters." : sole ? `${sole.id} has no conversation working in a folder yet.` : scoped ? "None of the picked agents works in a folder yet." : "Open a folder with an agent, and its conversations show here by folder."}
+				</LensEmpty>
+			)}
 			{sections.map((section) =>
 				section.agent ? (
 					<LensSection key={section.key} name={section.key} label={<AgentLabel id={section.agent} />}>

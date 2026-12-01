@@ -226,9 +226,12 @@ test("Conversations lists the agents in scope, by agent with each one's own list
 
 	p.store.toggleLensFilter("pinned");
 	assert.deepEqual(p.store.conversationSections(), [], "nothing is pinned");
+	assert.deepEqual(p.store.lensEmpty("all"), { empty: true, unfilteredEmpty: false }, "empty only because of the filter");
+	assert.deepEqual(p.store.lensEmpty("projects"), { empty: true, unfilteredEmpty: true }, "no conversation works in a folder yet");
 	await p.store.pin({ agent: "scout", session: tab.session }, true);
 	await p.store.refreshConversations("scout");
 	assert.deepEqual(p.store.conversationSections().map((s) => s.key), ["agent:scout"]);
+	assert.deepEqual(p.store.lensEmpty("all"), { empty: false, unfilteredEmpty: false });
 	// What the filter menu counts: each filter on its own, in the lens's scope.
 	assert.equal(p.store.filterCounts().pinned, 1);
 	p.store.setScope(["main"]);

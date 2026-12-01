@@ -86,20 +86,21 @@ function AgentActions({ a, close, onAction }: { a: AgentInfo; close: () => void;
 	);
 }
 
-/** The lens's "+" on the left; its filters and its group-by on the right. */
+/** The lens's "+" on the left; its filters and its group-by on the right (disabled when there is nothing to filter or group). */
 function LensToolbar() {
 	const s = store;
 	const lens = s.lens;
 	const view = s.lensViews[lens];
-	const { Add, counts } = LENS_VIEW[lens];
+	const { Add, counts, state } = LENS_VIEW[lens];
+	const { empty, unfilteredEmpty } = state();
 	const group = s.groupBy(lens);
 	return (
 		<SidebarMenu>
 			<SidebarMenuItem data-slot="lens-toolbar" className="flex items-center justify-between gap-1 [-webkit-app-region:no-drag]">
 				<Add />
 				<div className="flex items-center gap-1">
-					<FilterMenu options={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))} active={view.filters} count={counts} onToggle={(f) => s.toggleLensFilter(f)} onClear={() => s.clearLensFilters()} />
-					<GroupByMenu options={groupByOptions(lens, s.scope)} value={group} changed={group !== defaultGroupBy(lens, s.scope)} onChange={(g) => s.setGroupBy(g)} />
+					<FilterMenu options={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))} active={view.filters} count={counts} disabled={unfilteredEmpty && view.filters.length === 0} onToggle={(f) => s.toggleLensFilter(f)} onClear={() => s.clearLensFilters()} />
+					<GroupByMenu options={groupByOptions(lens, s.scope)} value={group} changed={group !== defaultGroupBy(lens, s.scope)} disabled={empty && group === defaultGroupBy(lens, s.scope)} onChange={(g) => s.setGroupBy(g)} />
 				</div>
 			</SidebarMenuItem>
 		</SidebarMenu>

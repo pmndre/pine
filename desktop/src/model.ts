@@ -19,7 +19,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isPaired, machi
 import { applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, type AutomationLists, type AutomationSection, automationSections, type ConversationSection, conversationSections, DEFAULT_LENS, type Entry, FILTERS, type Filter, freshLensViews, GROUP_BY, type GroupBy, groupByOf, inScope, isLens, type Lens, type LensView, passes, projectKey, type ProjectSection, projectSections, toggledIn, WOKE_SHOWN, wokeTargets, woken } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, type AutomationLists, type AutomationSection, automationSections, type ConversationSection, conversationSections, DEFAULT_LENS, type Entry, FILTERS, type Filter, freshLensViews, GROUP_BY, type GroupBy, groupByOf, inScope, isLens, type Lens, type LensView, passes, projectKey, type ProjectSection, projectSections, projects, toggledIn, WOKE_SHOWN, wokeTargets, woken } from "./lenses.ts";
 
 /** The reasoning levels, each with what it means for the answer. */
 export const REASONING_ABOUT: Record<string, string> = { off: "answers at once", minimal: "a moment of thought", low: "thinks briefly", medium: "thinks it through", high: "thinks long", xhigh: "thinks very long", max: "as long as the model can" };
@@ -1726,6 +1726,24 @@ export class Store extends Model {
 	projectSections(): ProjectSection[] {
 		const view = this.lensViews.projects;
 		return projectSections(this.groupBy("projects"), { entries: this.scopedEntries(), order: this.scopedAgents().map((a) => a.id), filters: view.filters, standing: (e) => this.entryStanding(e), pins: this.lensPins });
+	}
+
+	/** Whether the Conversations or Projects lens has no rows in scope before filters, and no sections after filters. */
+	lensEmpty(lens: "all" | "projects"): { empty: boolean; unfilteredEmpty: boolean } {
+		if (this.agents.length > 0 && this.conversations.size === 0) return { empty: true, unfilteredEmpty: true };
+		if (lens === "projects") {
+			const empty = this.projectSections().length === 0;
+			const unfilteredEmpty = this.lensViews.projects.filters.length === 0 ? empty : projects(this.scopedEntries()).length === 0;
+			return { empty, unfilteredEmpty };
+		}
+		const empty = this.conversationSections().length === 0;
+		const unfilteredEmpty =
+			this.lensViews.all.filters.length === 0
+				? empty
+				: this.groupBy("all") === "agent"
+					? this.scopedAgents().length === 0
+					: this.scopedEntries().length === 0;
+		return { empty, unfilteredEmpty };
 	}
 
 	/** The Automations lens's sections for the scope, its group-by and its filters, and the conversations they woke last (in scope). */
