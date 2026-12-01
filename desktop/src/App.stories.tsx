@@ -3,8 +3,9 @@ import { expect, fn, waitFor, within } from "storybook/test";
 import { useEffect } from "react";
 import { SidebarFooter, SidebarMenu, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation, GroupList } from "./api.ts";
+import type { Lens } from "./lenses.ts";
 import { AgentConversations, ConversationRow, Machines, Sidebar, TitleBar } from "./App.tsx";
-import { store, Tab } from "./model.ts";
+import { defaultLensFilters, type LensFilters, store, Tab } from "./model.ts";
 
 // The foot of the side bar, open on its list of machines, without a daemon: the store is set as
 // the bridge's state would set it. `local` stands for what the bridge's `state()` says: false
@@ -31,8 +32,8 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, sidebarAgent } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, sidebarAgent });
+		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, sidebarAgent, lens, lensFilters, lensPins } = store;
+		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, sidebarAgent, lens, lensFilters, lensPins });
 	},
 	// Opened, so that the snapshot shows the list of machines.
 	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: /The pine this app uses/ })),
@@ -192,6 +193,7 @@ const agent = (id: string, description: string, main = false): AgentInfo => ({ i
 const AGENTS = [agent("main", "Administers pine and is the one to ask", true), agent("scout", "Looks things up on the web"), agent("books", "Keeps the books")];
 const HOUR = 3_600_000;
 const said = (session: string, hoursAgo: number, more: Partial<Conversation> = {}): Conversation => ({ session, tasks: 4, last: Date.now() - hoursAgo * HOUR, pinned: false, open: false, ...more });
+const tree = (name: string, repo: string) => ({ branch: `pine/${name}`, base: "main", path: `${repo}/.pine/worktrees/${name}`, repo });
 
 /** In a phone-wide window the side bar is a sheet, closed until it is asked for: opened here, so that the snapshot shows it. */
 function Opened() {
@@ -200,7 +202,7 @@ function Opened() {
 	return null;
 }
 
-function Side({ conversations, working = [], shown = "main", groups }: { conversations: Record<string, Conversation[]>; working?: string[]; shown?: string; groups?: Record<string, GroupList> }) {
+function Side({ conversations, working = [], shown = "main", groups, lens = "agents", filters }: { conversations: Record<string, Conversation[]>; working?: string[]; shown?: string; groups?: Record<string, GroupList>; lens?: Lens; filters?: Partial<LensFilters> }) {
 	store.local = true;
 	store.service = { status: "ready", mode: "started here", started: true, home: "~/.pine", version: "0.23.0" } as typeof store.service;
 	store.connected = true;
@@ -212,6 +214,9 @@ function Side({ conversations, working = [], shown = "main", groups }: { convers
 	store.busy = new Map(working.map((key) => [key, new Set([1])]));
 	store.folded = new Set();
 	store.sidebarAgent = shown;
+	store.lens = lens;
+	store.lensFilters = { ...defaultLensFilters(), ...filters };
+	store.lensPins = new Set();
 	return (
 		<SidebarProvider className="h-140 min-h-0 w-72 rounded-lg border bg-sidebar">
 			<Opened />
@@ -298,6 +303,42 @@ export const CustomOrder: Story = {
 			}}
 		/>
 	),
+};
+
+const MANY = {
+	main: [said("main", 2), said("release notes", 5, { folder: "/home/me/dev/pine" }), said("lens switcher", 1, { folder: "/home/me/dev/pine", worktree: tree("lens-proto", "/home/me/dev/pine") }), said("the okapi invoice", 30, { pinned: true })],
+	scout: [said("main", 1), said("manifest v3 perms", 28, { folder: "/home/me/dev/zen-ext", worktree: tree("mv3-perms", "/home/me/dev/zen-ext") }), said("tauri spike", 400, { folder: "/home/me/dev/pine", worktree: tree("tauri-spike", "/home/me/dev/pine") })],
+	books: [said("main", 50), said("vat 2026", 3, { group: "Taxes" }), said("receipts", 26, { group: "Taxes" }), said("payroll", 8, { folder: "/home/me/Documents/finance" })],
+};
+
+export const LensAll: Story = {
+	...side,
+	render: () => <Side lens="all" conversations={MANY} working={["books:vat 2026"]} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-section][data-section=pinned]")).not.toBeNull());
+		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(11);
+		await expect(document.querySelectorAll("[data-slot=lens-chips] [data-chip]")).toHaveLength(3);
+		await expect(document.querySelector("[data-slot=agent-switcher]")).toBeNull();
+	},
+};
+
+export const LensAllWorking: Story = {
+	...side,
+	render: () => <Side lens="all" conversations={MANY} working={["books:vat 2026"]} filters={{ all: { unread: false, working: true, pinned: false } }} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(1));
+		await expect(document.querySelector("[data-slot=lens-chips] [data-chip=working]")).toHaveAttribute("aria-pressed", "true");
+	},
+};
+
+export const LensProjects: Story = {
+	...side,
+	render: () => <Side lens="projects" conversations={MANY} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelectorAll("[data-slot=project]")).toHaveLength(3));
+		await expect(document.querySelector('[data-slot=project][data-folder=""]')).toBeNull();
+		await expect(document.querySelectorAll('[data-slot=project][data-folder="/home/me/dev/pine"] [data-slot=worktree-line]')).toHaveLength(2);
+	},
 };
 
 /** A conversation's row in the side bar while the conversations load. */

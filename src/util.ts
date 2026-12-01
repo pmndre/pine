@@ -49,6 +49,21 @@ export function topicMatches(pattern: string, topic: string): boolean {
 
 export const matchesAny = (patterns: readonly string[], topic: string) => patterns.some((p) => topicMatches(p, topic));
 
+/**
+ * Whether everything one topic pattern matches is matched by another: `house/door/+` lies within
+ * `house/#`, and `house/#` does not lie within `house/door/+`. A topic without wildcards is a pattern too.
+ */
+export function patternWithin(inner: string, outer: string): boolean {
+	const a = inner.split("/");
+	const b = outer.split("/");
+	for (let i = 0; i < b.length; i++) {
+		if (b[i] === "#") return i === b.length - 1;
+		if (i >= a.length || a[i] === "#") return false;
+		if (b[i] !== "+" && a[i] !== b[i]) return false;
+	}
+	return a.length === b.length;
+}
+
 export function getPath(obj: unknown, dotted: string): unknown {
 	let cur: any = obj;
 	for (const key of dotted.split(".")) {

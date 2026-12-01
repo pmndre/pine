@@ -62,6 +62,7 @@ function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined;
 		announce: (what) => void calls.announced.push(what),
 		nonceMs: more.nonceMs,
 		asked: (request) => void calls.asked.push(request),
+		testReturnMs: 20,
 	});
 	controls.push(control);
 	return { control, folder, calls, hosts, prefs: () => prefs };
@@ -432,4 +433,129 @@ test("access control: the announcement's nonce changes every few minutes, each c
 	const first = calls.announced.at(-1)!.nonce;
 	await until("announced with a new nonce", () => calls.announced.at(-1) !== undefined && calls.announced.at(-1)!.nonce !== first);
 	await control.set({ enabled: false });
+});
+
+// ---- Test services: pine://pair?service= from a preview of the web client (ADR 0005) ----
+
+const PREVIEW = "https://pine-pr-134.drcmda.workers.dev";
+
+test("access control: Test services off by default; with it off a preview's address is not used, and turning it on is kept in the preferences", async () => {
+	const { control, prefs, calls } = make();
+	assert.equal(readAccessPrefs({}).testServices, undefined);
+	assert.equal(readAccessPrefs({ testServices: "yes" }).testServices, undefined);
+	assert.equal(readAccessPrefs({ testServices: true }).testServices, true);
+	await control.set({ enabled: true });
+	await until("the host waits", async () => (await control.state()).status === "waiting");
+	assert.equal((await control.state()).testServices, undefined);
+	assert.equal(await control.testPairing(PREVIEW), undefined, "off: the address is not used");
+	const after = await control.state();
+	assert.equal(after.testService, undefined);
+	assert.equal(after.pairing, undefined, "nor any pairing opened");
+	assert.equal(calls.starts, 1, "the host stayed where it was");
+	await control.set({ testServices: true });
+	assert.equal(prefs().testServices, true);
+	assert.equal((await control.state()).testServices, true);
+	await control.set({ testServices: false });
+	assert.equal(prefs().testServices, undefined);
+});
+
+test("access control: with Test services on, only a test service's exact origin is used, and never the owner's own service", async () => {
+	const { control, calls } = make({ prefs: { enabled: true, openAtLogin: false, testServices: true } });
+	await control.start();
+	await until("the host waits", async () => (await control.state()).status === "waiting");
+	for (const no of [
+		"https://pine-pr-1.drcmda.workers.dev.evil.com",
+		"https://evil.com/?https://pine-pr-1.drcmda.workers.dev",
+		"https://user@pine-pr-1.drcmda.workers.dev",
+		"https://pine-pr-1.drcmda.workers.dev/path",
+		"https://pine-pr-1.drcmda.workers.dev/",
+		"http://pine-pr-1.drcmda.workers.dev",
+		"https://pine-pr-x.drcmda.workers.dev",
+		"https://pine-main.drcmda.workers.dev",
+		"https://localhost:8787",
+		"http://localhost",
+		"http://192.168.1.2:8787",
+		"javascript:alert(1)",
+		SERVICE,
+	]) {
+		assert.equal(await control.testPairing(no), undefined, no);
+		assert.equal((await control.state()).testService, undefined, no);
+	}
+	assert.equal(calls.starts, 1, "the host never moved");
+});
+
+test("access control: a preview's pairing is opened at the test service; the host waits there for it, then goes back to the owner's service, which never changed", async () => {
+	const { control, prefs, calls, hosts } = make({ waitMs: 60_000, prefs: { enabled: true, openAtLogin: false, testServices: true } });
+	await control.start();
+	await until("the host waits", async () => (await control.state()).status === "waiting");
+	const opened = await control.testPairing(PREVIEW);
+	assert.ok(opened?.link.startsWith(`${PREVIEW}/#pair=`), "the link is the test service's");
+	assert.equal(calls.hostOptions.at(-1)?.service, PREVIEW, "the host waits at the test service");
+	assert.equal(hosts.at(-1)?.service, PREVIEW);
+	const during = await control.state();
+	assert.equal(during.testService, PREVIEW);
+	assert.equal(during.pairing?.link, opened!.link);
+	assert.equal(during.service, SERVICE, "the owner's service is still the one shown");
+	assert.equal(prefs().service, undefined, "and the one kept");
+	assert.ok(!calls.announced.some((a) => a?.service === PREVIEW), "nothing announces the test service on the network");
+	assert.equal(await control.testPairing("https://pine-next.drcmda.workers.dev"), undefined, "one test pairing at a time");
+
+	await control.cancelPairing();
+	await until("the host is back at the owner's service", async () => calls.hostOptions.at(-1)?.service === SERVICE && (await control.state()).testService === undefined);
+	assert.equal(prefs().service, undefined, "the owner's preference never changed");
+	assert.equal(prefs().testServices, true);
+});
+
+test("access control: through a test service a yes needs the device's four digits typed; others, or none, allow nothing and the question stands", async () => {
+	const { control, calls } = make({ waitMs: 50, prefs: { enabled: true, openAtLogin: false, testServices: true } });
+	await control.start();
+	await until("the host waits", async () => (await control.state()).status === "waiting");
+	await control.testPairing(PREVIEW);
+	await until("the owner is asked", async () => (await control.state()).request !== undefined);
+	const { request } = await control.state();
+	const other = String((Number(request!.code) + 1) % 10_000).padStart(4, "0");
+	await assert.rejects(control.answer(true, request!.id), /digits/, "a yes without the digits");
+	await assert.rejects(control.answer(true, request!.id, other), /digits/, "a yes with other digits");
+	await assert.rejects(control.answer(true, request!.id, `${request!.code}0`), /digits/, "a yes with more digits");
+	assert.equal((await control.state()).request?.id, request!.id, "the question stands");
+	assert.deepEqual((await control.state()).devices, [], "and nobody was let in");
+	await control.answer(true, request!.id, request!.code);
+	await until("the device is added", async () => (await control.state()).devices.length === 1);
+	assert.equal(calls.paired.length, 1);
+	await until("back at the owner's service after the pairing", async () => calls.hostOptions.at(-1)?.service === SERVICE && (await control.state()).testService === undefined);
+
+	// At the owner's own service the digits are compared by eye, as before: Allow alone allows.
+	await control.openPairing();
+	await until("the owner is asked again", async () => (await control.state()).request !== undefined);
+	await control.answer(true, (await control.state()).request!.id);
+	await until("the second device is added", async () => (await control.state()).devices.length === 2);
+});
+
+test("access control: a test pairing that ends any other way (refused, Add a device, Test services turned off) leaves the owner's service as it was", async () => {
+	const { control, prefs, calls } = make({ waitMs: 50, prefs: { enabled: true, openAtLogin: false, testServices: true } });
+	await control.start();
+	await until("the host waits", async () => (await control.state()).status === "waiting");
+
+	// Refused.
+	await control.testPairing(PREVIEW);
+	await until("the owner is asked", async () => (await control.state()).request !== undefined);
+	await control.answer(false, (await control.state()).request!.id);
+	await until("back after a no", async () => calls.hostOptions.at(-1)?.service === SERVICE && (await control.state()).testService === undefined);
+	assert.deepEqual((await control.state()).devices, []);
+
+	// Add a device while a test pairing is open: it is the owner's own service's.
+	await control.testPairing("http://localhost:8787");
+	assert.equal(calls.hostOptions.at(-1)?.service, "http://localhost:8787");
+	const own = await control.openPairing();
+	assert.ok(own.link.startsWith(`${SERVICE}/#pair=`));
+	assert.equal(calls.hostOptions.at(-1)?.service, SERVICE);
+	await control.cancelPairing();
+
+	// Test services turned off while one is open: dropped, and the host is the owner's.
+	await control.testPairing("https://pine-next.drcmda.workers.dev");
+	assert.equal(calls.hostOptions.at(-1)?.service, "https://pine-next.drcmda.workers.dev");
+	await control.set({ testServices: false });
+	assert.equal(calls.hostOptions.at(-1)?.service, SERVICE);
+	assert.equal((await control.state()).testService, undefined);
+	assert.equal(prefs().service, undefined);
 });

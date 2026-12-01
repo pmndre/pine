@@ -65,7 +65,16 @@ export function learnHome(p: string | undefined): void {
 	if (m && !home) home = m[1];
 }
 export const tilde = (p: string) => (home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p);
-export const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+/** The last part of a path. A path of Windows (a drive letter, or a share's two backslashes) is cut at either separator: the page shows folders of whatever system its pine runs on. */
+/** What was typed into a field that takes several things separated by commas: each once, in the order given, without the blanks. */
+export const commaList = (text: string): string[] => [...new Set(text.split(",").map((x) => x.trim()).filter(Boolean))];
+/** Whether two lists hold the same things in the same order. */
+export const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+export const baseName = (p: string) => {
+	const cut = /^[A-Za-z]:[\\/]|^\\\\/.test(p) ? /[\\/]+/ : /\/+/;
+	return p.split(cut).filter(Boolean).pop() || p;
+};
 
 export const took = (ms: number | undefined) => (ms === undefined ? "" : ms < 1000 ? `${Math.round(ms)} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
 export const clock = (secs: number) => (secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${Math.floor(secs / 3600)}h ${String(Math.floor((secs % 3600) / 60)).padStart(2, "0")}m`);

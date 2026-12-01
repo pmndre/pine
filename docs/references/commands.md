@@ -11,7 +11,7 @@ Every `pine` command, and which ones need a running daemon. Installing and start
 | `pine --ssh <host> [folder]` | The terminal UI on another machine's pine, over SSH. See [tui.md](tui.md#the-pine-of-another-machine) |
 | `pine <folder> --worktree [name]` | A new conversation in a worktree of the folder's repository, on branch `pine/<name>`. See [coding.md](coding.md#a-worktree-for-a-conversation) |
 | `pine init [dir] [--yes]` | Sets up a home, the browser and, on Linux, the sandbox. Safe to run again |
-| `pine login <provider>`, `pine logout <provider>` | Signs in to a model provider (`--api-key` or `--oauth`), or out. `pine login typesafe` is for decision models. See [configuration.md](configuration.md), "Decision models" |
+| `pine login <provider>`, `pine logout <provider>` | Signs in to a model provider (`--api-key` or `--oauth`), or out. `pine login typesafe` is for decision models. `pine login brave` and `pine login keenable` give the agents' web search a key ([mcp.md](mcp.md), "A key for Brave or Keenable"). See [configuration.md](configuration.md), "Decision models" |
 | `pine model add <name> <address>`, `pine model list`, `pine model remove <name>` | Your own model servers. `--context <tokens>`, `--reasoning`, `--no-reasoning`. See [operations.md](operations.md), "With a model server of your own" |
 | `pine update [--check] [--next \| --release]` | Updates pine. `--check` only looks; `--next` and `--release` pick what it follows. See [operations.md](operations.md), "Updating" |
 | `pine version`, `pine --version` | The version and how pine is installed |
@@ -29,7 +29,7 @@ Every `pine` command, and which ones need a running daemon. Installing and start
 | `pine agents` | The agents as the daemon has them (JSON) |
 | `pine agent list` | The agents, readable: purpose, model, reasoning, mode, reach, what each has. Needs no daemon |
 | `pine agent add <id> [--description "..."] [--instructions "..." \| --instructions-file <file>] [--model provider/model] [--tools read,bash,...]` | Creates an agent like `create_agent`. `--description` becomes the first paragraph of its instructions |
-| `pine agent update <id> [--color #rrggbb\|none] [--scroll top\|follow\|default] [--instructions ... \| --instructions-file <file>] [--soul ... \| --soul-file <file>] [--tooling ... \| --tooling-file <file>] [--model ...\|default] [--thinking ...] [--mode auto\|safe\|manual\|bypass\|plan\|default] [--tools read,bash,...] [--delegates id,id\|*] [--network \| --no-network] [--read /p,/p] [--write /p] [--forget /p]` | Updates an agent's settings, like `update_agent`; give only what changes. Without a daemon it edits the files; the model needs the daemon |
+| `pine agent update <id> [--color #rrggbb\|none] [--scroll top\|follow\|default] [--instructions ... \| --instructions-file <file>] [--soul ... \| --soul-file <file>] [--tooling ... \| --tooling-file <file>] [--model ...\|default] [--thinking ...] [--mode auto\|safe\|manual\|bypass\|plan\|default] [--tools read,bash,...] [--delegates id,id\|*] [--network \| --no-network] [--read /p,/p] [--write /p] [--forget /p] [--listen topic,topic\|none]` | Updates an agent's settings, like `update_agent`; give only what changes. Without a daemon it edits the files; the model needs the daemon |
 | `pine agent rename <id> <new-id>` | Gives an agent another id; everything that names it follows. Not while it works. See [setup.md](setup.md), "Renaming an agent" |
 | `pine agent remove <id> [--keep-files] [--yes]` | Removes an agent and everything it has, after listing it and asking (`--yes` skips that). `--keep-files` moves its folder to `removed/`. See [setup.md](setup.md), "Changing and removing an agent" |
 | `pine send <agent> <text...>` | Gives an agent a task as you and prints the answer. `--session <key>`, `--no-wait` |
@@ -40,7 +40,7 @@ Every `pine` command, and which ones need a running daemon. Installing and start
 | `pine cancel <id>` | Stops a task |
 | `pine state [pattern]` | Shared state |
 | `pine sources` | Event sources: running or idle, subscribers, last event, last look of a polling source |
-| `pine subscribe <agent> <source> [--session name \| --fresh] [--note text] [--throttle 5m] [--when json] [--separate]`, `pine unsubscribe <agent> <source> [--session name]` | Wakes an agent on a source's events, or stops. `--session`: one conversation; `--fresh`: a new one per event. See [sources.md](sources.md) |
+| `pine subscribe <agent> <source> [--session name \| --fresh] [--note text] [--throttle 5m \| --debounce 5s] [--when json] [--separate]`, `pine unsubscribe <agent> <source> [--session name]` | Wakes an agent on a source's events, or stops. `--session`: one conversation; `--fresh`: a new one per event; `--throttle`: the first event, then a pause; `--debounce`: the last event, once the source is quiet. See [sources.md](sources.md) |
 | `pine subscribe --global <source> ...`, `pine unsubscribe --global <source>` | The same for every agent that can use the source |
 | `pine approvals`, `pine approve <id> [--always]`, `pine deny <id>` | Answers approval requests; `--always` stops the question for that conversation |
 | `pine reset <agent> [session]` | Starts a conversation over and clears its taint |

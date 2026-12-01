@@ -20,7 +20,23 @@ It runs where the agent's commands run (`"sandboxed": true`): in the sandbox in 
 mode (not at all without a sandbox), with your rights in `auto` and `bypass`, and without the
 daemon's environment. A key it reads from its environment goes in `secrets` (`EXAMPLE_API_KEY`):
 you type the value into the dialog, and pine keeps it in `.env`. To sign in, the agent uses the
-server's `login` action or login command and gives you the link.
+server's `login` action or login command, and the sign-in page opens in your browser (below).
+
+### A page a sandboxed program opens
+
+A server's login page, or any page a program in the sandbox opens, would never open there: the
+sandbox cannot start your browser. So pine gives programs in it (a server, a command) its own `open`
+and `xdg-open`, first on their PATH and as `BROWSER`: a web address goes to pine, which opens it in
+your browser and tells the program and the agent whether it did. After outside content, and
+in `manual` mode, you are asked first, with the address. Only `http` and `https` addresses, without
+a name and password in them, are opened; at most five a minute for each program. A run started from
+outside opens nothing. A command needs the network (`sandbox.network`) to reach pine; without it
+`open` says to give you the link. In `auto` and `bypass` there is no sandbox, and the system's own
+`open` is used.
+
+| Name | What it is |
+|---|---|
+| `open_link` | The question pine asks before it opens a page for a program in the sandbox, after outside content or in manual mode. |
 
 An agent's server gets `"approve": "tainted"` and doesn't mark the conversation. Add
 `"taints": true` if it returns other people's text (mail, tickets, search).
@@ -103,26 +119,77 @@ through a source").
 
 ## Bundled: web
 
+Search the web and read pages. `pine init` gives it to all agents; a list of agents keeps it to them:
+
 ```json
-"web": { "pine": "web", "options": { "braveApiKey": "${BRAVE_API_KEY:-}" }, "agents": ["scout"] }
+"web": { "pine": "web", "agents": ["scout"] }
 ```
 
 | Tool | What it does |
 |---|---|
-| `mcp__web__search(query, count?)` | Brave Search with `braveApiKey`, else Keenable with `keenable` or `keenableApiKey`, else DuckDuckGo (may rate-limit). |
+| `mcp__web__search(query, count?, engine?, freshness?)` | Searches with one of three engines (below). `engine` left out: the one your owner chose. `freshness`: `day`, `week`, `month` or `year`, only pages that recent. Every engine takes `"exact words"`, `site:example.com` and `-word` in the query. The answer begins with a line of pine's: which engine searched, and the others there are. |
 | `mcp__web__fetch(url, max_chars?, start?)` | A page's text; `start` continues a long one. |
+
+### Search engines: Brave, Keenable, DuckDuckGo
+
+Three engines, all in the one search tool. Brave and Keenable are search services with an index of
+their own, made to be asked by programs. DuckDuckGo is its results page for browsers without
+scripts, read as HTML: the plain search that needs nothing.
+
+| Engine | Needs | What a result has | Best for |
+|---|---|---|---|
+| `brave` | A key of your owner's (Brave Search API: each search is billed, with a free credit each month) | Title, address, Brave's snippet and up to two more passages of the page, the page's age. From Brave's own index of the whole web, not Google's or Bing's | News and what happened in the last days (with `freshness`), exact names (people, products, companies, error messages), rare pages, many languages: what a big search engine finds best |
+| `keenable` | Nothing: up to 1000 searches an hour from one address. A key of your owner's lifts the hourly limit | Title, address, the passage of the page that answers the query (up to 500 characters) and the date the page was published. Keenable's own index, searched by meaning | Questions in plain words ("how does X handle Y", "what is the difference between A and B"), research where the passage often answers without a fetch, finding how recent a page is |
+| `duckduckgo` | Nothing | Title, address and a sentence. No dates | A quick lookup when nothing else is set up. It turns away many searches in a row: then search with `keenable` |
+
+Which one a search uses when it names none: the setting `defaults.search`, chosen by your owner
+(`set_setting`, or Settings > MCP servers > Web search). Not set: Brave where pine has a Brave
+key, else Keenable where it has a Keenable key, else DuckDuckGo. `mcp_servers` says which it is.
+
+Choosing one for a search:
+
+- Name `engine` for a reason: your owner asked for one, the default found nothing useful, or the
+  question suits another one better (something recent or an exact name: `brave`; a question in
+  plain words: `keenable`).
+- An engine that does not search (no key, too many searches, its credit used up) says why and
+  names the others: search again with one of them.
+- A snippet is a hint, not the page. Read what you rely on with `fetch`.
+
+### A key for Brave or Keenable
+
+Your owner says "here is my Brave key" (or Keenable). The main agent calls `sign_in` with provider
+`brave` or `keenable`; pine's own dialog asks your owner for the key, so it never goes through a
+conversation. pine tries it with one search, keeps it in `.env` (`BRAVE_API_KEY`,
+`KEENABLE_API_KEY`) and hands it to the web tool of every agent: no file to edit, no restart,
+agents search with it from their next message. `sign_out` with `brave` or `keenable` takes it
+away. Your owner can do the same under Settings > MCP servers > Web search, or with
+`pine login brave` and `pine logout brave`.
+
+- A key your owner pasted into the conversation is not used: call `sign_in` all the same and tell
+  them to paste it into pine's dialog. It was in a conversation, so they may want to make a new one.
+- Do not add an MCP server for Brave or Keenable search (`add_mcp_server`): the web tool searches
+  both once pine has the key, and a second server only doubles the search tools.
+- Where keys are made: Brave at `https://api-dashboard.search.brave.com`, Keenable at
+  `https://app.keenable.ai/console/api-keys`.
+- Only the main agent takes a key. Another agent tells its owner to give it to the main agent.
+
+### Options of web
 
 | Option | Default | Meaning |
 |---|---|---|
-| `braveApiKey` | none | Brave Search API key. |
-| `keenable` | `false` | Search with Keenable (`"keenable": true`), no key needed: 1000 searches an hour per address. |
-| `keenableApiKey` | none | Keenable API key, for higher limits; searches with Keenable without `keenable`. |
-| `allowHosts`, `denyHosts` | all, none | Only these hosts, or never these (subdomains included). Without `braveApiKey` or Keenable allow `duckduckgo.com`. |
+| `engine` | the setting `defaults.search` | `brave`, `keenable` or `duckduckgo`: the engine of this entry when a search names none. |
+| `braveApiKey` | the key pine keeps | A Brave key for this entry alone. Left out: the key given with `sign_in brave`. |
+| `keenableApiKey` | the key pine keeps | A Keenable key for this entry alone. Left out: the key given with `sign_in keenable`. |
+| `keenable` | `false` | `true`: Keenable when a search names no engine and `defaults.search` is not set. |
+| `allowHosts`, `denyHosts` | all, none | Only these hosts, or never these (subdomains included), for `fetch` and for DuckDuckGo's page (`html.duckduckgo.com`). |
 | `allowPrivate` | `false` | Local and private addresses without asking. Leave it off. |
 | `maxBytes`, `maxUrlLength`, `timeoutMs` | 2 MB, 2000, 20000 | Limits per response, URL length (longer is refused), time per request. |
 | `userAgent` | a desktop Safari | What it says it is. |
 
-Only http and https; every redirect is checked; loopback, private and link-local addresses are
+A key goes to its own API and nowhere else: the addresses are fixed in pine, and no redirect is
+followed with it.
+
+`fetch` takes only http and https; every redirect is checked; loopback, private and link-local addresses are
 refused. Give `web` and `browser` to an agent with nothing private, and let the others delegate
 ([security.md](security.md)).
 
@@ -156,11 +223,14 @@ Mark the server `"approve": "tainted"` if a command changes something.
 ## Bundled: browser
 
 A real browser for JavaScript, clicks, forms and logins: Playwright's MCP server behind a guard.
-`pine init` downloads it; `pine browser-install` fetches it again. Its sixteen core tools:
+`pine init` downloads it; `pine browser-install` fetches it again. Its twenty-two core tools:
 `mcp__browser__browser_navigate`, `..._snapshot`, `..._click`, `..._type`, `..._fill_form`,
 `..._press_key`, `..._select_option`, `..._hover`, `..._wait_for`, `..._find`, `..._tabs`,
 `..._navigate_back`, `..._handle_dialog`, `..._close`, `..._take_screenshot`,
-`..._console_messages`. A snapshot is a text outline (cut at 24,000 characters; `browser_find`
+`..._console_messages`, and the pointer at a free position, for what has no element to name (a
+canvas, a map, a drawing): `..._mouse_move_xy`, `..._mouse_click_xy`, `..._mouse_drag_xy`,
+`..._mouse_down`, `..._mouse_up`, `..._mouse_wheel`, with positions in the page's points as a
+screenshot shows them. A snapshot is a text outline (cut at 24,000 characters; `browser_find`
 searches longer pages) whose references the click and type tools take.
 
 | Option | Default | Meaning |
@@ -168,7 +238,7 @@ searches longer pages) whose references the click and type tools take.
 | `headed` | `false` | A window from the start, in every conversation. |
 | `profile` | none | A folder that keeps cookies and logins. Treat it like a password. |
 | `images` | `true` | `false`: screenshots without the picture. |
-| `tools` | `"core"` | The sixteen tools; `"all"`: everything not blocked; or a list. |
+| `tools` | `"core"` | The twenty-two tools; `"all"`: everything not blocked; or a list. |
 | `block` | `[]` | Further tools to withhold. |
 | `allowHosts`, `denyHosts` | none | Where it may go, subdomains included. |
 | `allowPrivate` | `false` | Every local address without asking. Leave it off. |
@@ -206,7 +276,7 @@ own browser instead: Chrome, Brave, Edge, Chromium, Vivaldi or Arc, with pine's 
 
 | What | How |
 |---|---|
-| Connect, once | Settings > General > **Your own browser** > Connect in the Pine app, or `pine chrome install`. Then add the extension to the browser: open `chrome://extensions`, turn on Developer mode, and drag the folder pine names onto that page (or "Load unpacked"). Restart the browser if it ran before |
+| Connect, once | Settings > General > **Your own browser** > Connect in the Pine app, or `pine chrome install`. Then add the extension to the browser: **Pine** in the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`; the app's **Get the extension** and `pine chrome` name it), which Brave, Edge, Vivaldi and Arc install from too. Restart the browser if it ran before. The Pine app asks once at its start whether to get it |
 | `pine chrome` | Says whether pine is connected to the browsers on this computer and whether the extension answers. `pine chrome install` connects, `pine chrome remove` takes it back |
 | `mcp__browser__browser_to_chrome` | The agent moves its browser into yours, for this conversation. Say "use my browser" or "do this in Chrome" |
 | `mcp__browser__browser_to_pine` | Back to pine's own browser. The tabs the agent opened in yours are closed, yours stay |
@@ -218,6 +288,10 @@ own browser instead: Chrome, Brave, Edge, Chromium, Vivaldi or Arc, with pine's 
   told when a tab came, and looks before it acts.
 - The agent works in the background: its tab does not come to the front, and you see a pointer
   labelled pine where it clicks.
+- That pointer is the agent's own mouse in the page, and has nothing to do with yours: your cursor
+  never moves. The agent moves it over an element (`browser_hover`) and clicks one (`browser_click`),
+  by the element's reference in the page text, or moves it to a free position and clicks there
+  (`browser_mouse_move_xy`, `browser_mouse_click_xy`) where a page has no elements to name.
 - The browser shows "Pine started debugging this browser" while an agent is attached. Cancel
   there takes every tab back from the agents at once.
 - Closing a conversation's browser or moving back closes the tabs the agent opened. A conversation

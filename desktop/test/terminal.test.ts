@@ -236,13 +236,16 @@ test("terminal: off a Mac the shell's Ctrl keys are the shell's while it has the
 });
 
 test("terminal: the owner's own shell, for each system: $SHELL as a login shell, else the system's own, PowerShell on Windows", () => {
-	assert.deepEqual(ownShell({ SHELL: "/bin/sh" }, "linux"), ["/bin/sh", "-l"]);
-	assert.deepEqual(ownShell({ SHELL: "/bin/sh" }, "darwin"), ["/bin/sh", "-l"]);
-	assert.deepEqual(ownShell({ SHELL: "/nowhere/fish" }, "darwin"), ["/bin/zsh", "-l"]);
-	// Off a Mac with no $SHELL: the account's shell, which is a shell this computer has.
-	const [linux, login] = ownShell({}, "linux");
-	assert.equal(login, "-l");
-	assert.ok(path.isAbsolute(linux));
+	// A shell is taken only when this computer has it, so what is said of /bin/sh can be asked where there is one.
+	if (process.platform !== "win32") {
+		assert.deepEqual(ownShell({ SHELL: "/bin/sh" }, "linux"), ["/bin/sh", "-l"]);
+		assert.deepEqual(ownShell({ SHELL: "/bin/sh" }, "darwin"), ["/bin/sh", "-l"]);
+		assert.deepEqual(ownShell({ SHELL: "/nowhere/fish" }, "darwin"), ["/bin/zsh", "-l"]);
+		// Off a Mac with no $SHELL: the account's shell, which is a shell this computer has.
+		const [linux, login] = ownShell({}, "linux");
+		assert.equal(login, "-l");
+		assert.ok(path.isAbsolute(linux));
+	}
 	// Windows: PowerShell 7 where it is on the PATH (named in any case), else the PowerShell every Windows has.
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-shell-")));
 	try {
@@ -280,7 +283,9 @@ test("terminal: the hooks go to bash however it is named (Git Bash's bash.exe) a
 // PowerShell on Windows, and PowerShell 7 wherever it is installed (GitHub's Linux runners have it).
 const pwsh = process.env.PATH?.split(path.delimiter).map((d) => path.join(d, "pwsh")).find((f) => fs.existsSync(f));
 for (const shell of process.platform === "win32" ? ["powershell.exe"] : pwsh ? [pwsh] : []) {
-	test(`terminal (${path.basename(shell)}): a block run with its button says when it has ended, how, and what it printed`, async () => {
+	// On Windows under plain Node the pseudo-terminal blocks the whole process on GitHub's runner (the job stood still
+	// until it was cancelled). The terminal there is tried in the packed app, which the pack job starts (scripts/smoke.mjs).
+	test(`terminal (${path.basename(shell)}): a block run with its button says when it has ended, how, and what it printed`, { skip: process.platform === "win32" && "Windows' pseudo-terminal blocks a plain Node process on a runner; the packed app's smoke run tries the terminal there" }, async () => {
 		// PowerShell's first commands take a while on a busy machine (each cmdlet is compiled the first time
 		// it runs): what is tested here is the report at the end, so the notice of a block that runs on comes late.
 		const w = world(shell, 15_000);

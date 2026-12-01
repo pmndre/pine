@@ -1,0 +1,3 @@
+#!/bin/sh
+# The same as `open` beside it: Linux programs open a page with xdg-open.
+exec "$(dirname "$0")/open" "$@"

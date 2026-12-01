@@ -1,7 +1,7 @@
 // The top-level document of the web client: the web bridge, and the page in an iframe sandboxed
 // with scripts only. The bridge holds the browser's key, the SSH connection and the daemon's token;
 // the page, under an opaque origin, reaches none of them and asks by message (serve.ts).
-import { chooseApp, choiceView, onIosDevice } from "./app-choice.ts";
+import { chooseApp, choiceView, computerAddress, onIosDevice } from "./app-choice.ts";
 import { isDesktopBrowser } from "../../desktop/src/machines.ts";
 import { webBridge } from "./host.ts";
 import { idbStore } from "./idb-store.ts";
@@ -63,7 +63,7 @@ async function main() {
 		// A new tab that gets no handle on this document, and is not told where it was opened from.
 		open: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 		// From this document, the top one: the browser asks the owner before it hands the address to the app.
-		openApp: isDesktopBrowser(navigator.userAgent, navigator.maxTouchPoints) ? () => location.assign("pine://pair") : undefined,
+		openApp: isDesktopBrowser(navigator.userAgent, navigator.maxTouchPoints) ? () => location.assign(computerAddress(location.origin)) : undefined,
 		save: (name, text) => {
 			const a = document.createElement("a");
 			a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));

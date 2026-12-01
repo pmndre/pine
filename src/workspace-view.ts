@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bin, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
+import { bin, findTools, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
 
 // What a UI shows beside a conversation: the files of the folder it works in, and what changed
 // there according to git. Everything here only reads. None of it reaches a model.
@@ -32,7 +32,8 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 	if (!jail) return Promise.resolve({ code: 127, ...none, err: "there is no sandbox on this system to run git in" });
 	const safe = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "safe.directory=*", "-c", "color.ui=false", "-c", "core.quotePath=false"];
 	const max = opts.maxBytes ?? MAX_OUT;
-	return new Promise((resolve) => {
+	// On a Mac git is found once, outside the sandbox, before the first call (`findTools`).
+	return findTools().then(() => new Promise((resolve) => {
 		const child = spawn(jail[0], [...jail.slice(1), bin("git"), "-C", cwd, ...safe, ...args], { stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...helperBase(), PATH: helperPath(), HOME: process.env.HOME ?? os.homedir(), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...opts.env } });
 		const chunks: Buffer[] = [];
 		let size = 0;
@@ -54,7 +55,7 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 			const raw = Buffer.concat(chunks);
 			resolve({ code: code ?? 1, out: raw.toString("utf8"), raw, err });
 		});
-	});
+	}));
 }
 
 /**

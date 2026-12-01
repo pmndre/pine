@@ -17,6 +17,8 @@ scopes as sources, MCP servers and skills ([setup.md](setup.md), "Three scopes")
 
 > In twenty minutes, look whether the build is through.
 
+> Every time pine starts, check that the backup of last night is there.
+
 The agent calls `add_schedule` with a name, the task in its own words, and one of:
 
 | Option | When |
@@ -25,6 +27,7 @@ The agent calls `add_schedule` with a name, the task in its own words, and one o
 | `every` | An interval, at least a minute (`15m`, `2h`) |
 | `at` | Once, at a local time (`2026-12-24 17:00`), not in the past |
 | `in` | Once, after this long (`10s`, `20m`) |
+| `start` | `true`: each time pine has started, once its agents, sources and routes are up ("When pine starts") |
 
 When it is time, pine wakes the agent with the task, even when you are away. The task counts as
 your wish: the agent has its usual tools, and nothing is marked as outside content.
@@ -44,12 +47,29 @@ itself after it fires. If pine was not running when a one-off or a `cron` schedu
 due, pine runs it once at the next start and tells the agent it is late (`cron` up to seven days
 back). An `every` schedule starts counting again.
 
+### When pine starts
+
+A schedule with `"start": true` runs its task each time pine has started: after the computer was
+restarted, after an update, after `pine` was stopped and started again. It is how an agent does
+something at startup: look whether a backup is there, open what it works with, say that it is
+back. Any agent can add one for itself, like any schedule, and it runs with that agent's usual
+tools, as your wish.
+
+It does not run when it is added: the first time is the next start. It has no time, so `schedules`
+lists it without a next run, and nothing is caught up. A pine that is started often (a laptop that
+restarts it with every wake, a developer's) runs it each time.
+
+A route can listen to `pine/started` too, for what needs no agent: a script, a value in shared
+state ("Topics"). An agent that is woken by such a route has only the few tools of a run from
+outside, since pine's start is not your word. To wake an agent at the start, use the schedule.
+
 ### In the files
 
 ```json
 "schedules": [
   { "name": "brief", "cron": "30 7 * * 1-5", "task": "Prepare the morning brief and send it to me on Telegram." },
   { "name": "dentist", "at": "2026-11-12T17:00", "task": "Remind me to call the dentist." },
+  { "name": "back", "start": true, "task": "Tell me on Telegram that pine is running again." },
   { "name": "printer-check", "every": "10m" }
 ]
 ```
@@ -61,7 +81,7 @@ publishes an event.
 | Key | Meaning |
 |---|---|
 | `name` | Required. A lowercase letter, then lowercase letters, digits, `-` and `_`. 40 characters at most. |
-| `cron`, `every`, `at` | As above. In `cron`, day of week 0 or 7 is Sunday, and lists, ranges and steps work: `*/15 8-18 * * 1-5`. |
+| `cron`, `every`, `at`, `start` | As above, exactly one. In `cron`, day of week 0 or 7 is Sunday, and lists, ranges and steps work: `*/15 8-18 * * 1-5`. `start` is `true`. |
 | `task` | What the agent is to do. Required in an `agent.json`. |
 | `topic` | The event's topic instead of `timer/<name>` (`timer/<name>@<agent>` for an agent's own). |
 | `session` | In an `agent.json`: the conversation that is woken. Default: the main one. |
@@ -99,7 +119,8 @@ exactly one level (`cam/+/motion` matches `cam/front/motion`), and `#` matches t
 | `agent/<id>/goal`, `agent/<id>/swarm` | A goal or swarm changed ([agents.md](agents.md), "Goal mode"; [boards.md](boards.md), "A swarm") | untrusted |
 | `approval/requested`, `approval/decided` | pine asked you something, or you answered | untrusted |
 | `question/asked` | An agent asked you with `question` (`agent`, `session`, `task`, `at` its place in the turn, `question`, `header`, `options`, `multiSelect`, `outside`: the turn began with an event, not in a UI). Your answer is your next message | untrusted |
-| `pine/started`, `pine/route-failed` | The daemon started, or a route failed | untrusted |
+| `pine/started` | pine has started (payload `agents`: their ids). For an agent's task at the start, a schedule with `start` is the way ("When pine starts") | untrusted |
+| `pine/route-failed` | A route failed (payload `route`, `topic`, `error`) | untrusted |
 | `out/source/<name>` | An answer going out. A running source that can send sends it | as published |
 
 Agents cannot publish on `agent/`, `approval/`, `board/`, `pine/`, `question/`, `state/` or `timer/`, and
@@ -114,7 +135,7 @@ and use a schedule for set times. Examples are in "The cheapest handler that is 
 
 Write a route yourself, or ask an agent (`routes`, `add_route`, `remove_route`). The tools check
 the route, and it works without a restart ([setup.md](setup.md), "Routes"). Every agent can add
-routes on its own sources and its own state ("An agent's own routes"). Any other route is the
+routes on what is its own to hear ("An agent's own routes"). Any other route is the
 main agent's to add. In the Pine app, Settings >
 Events > Routes has a form: When (topic, `when`, throttle or debounce) and Then (Wake an agent,
 Set shared state, Publish an event, Ask a model, Make a decision).
@@ -285,12 +306,46 @@ do. You are told where the decision model runs, and so where `data` goes, when y
 
 ### An agent's own routes
 
-Any agent can `add_route` on its own sources' events (`source/<name>@<agent>/...`) or shared
-state (`state/agent/<agent>/...`), acting only within itself: ask a decision model (the main agent
-adds those), run a script in its sandbox, answer through its own source
-(`out/source/<name>@<agent>`), write its own state (`agent/<agent>/...`) or wake itself. Never
-with `trust`. You confirm each. `of` ties the route to the agent, so it goes along when the agent
-is removed or renamed. A chat that answers on its own:
+Any agent can `add_route`, not only the main one. A route of an agent's own listens to what that
+agent can see by another road already, and to nothing of another agent's work or of pine's
+questions to you:
+
+| It listens to | Topic | For example |
+|---|---|---|
+| Its sources: its own, and those for all agents it may use | `source/<name>@<agent>/...`, `source/<name>/...` | Answer a chat with a decision model, with no turn of the agent's |
+| Shared state it may read (`state.read`; its own is `state/agent/<agent>/...`) | `state/<key>` | Run a script when `house/mode` changes |
+| Its own tasks: started, ended, failed, and its goal and swarm | `agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm` | After every turn, run a script that publishes its notes; when a turn failed, send you a message |
+| Its own schedules | `timer/<name>@<agent>` | Run a script beside the task, with no model |
+| pine's start | `pine/started` | Run a script when pine is up |
+| Boards for all agents, and its own | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | Be woken when somebody posts a task on the board `bugs` |
+| What you listed for it (`listen` in its `agent.json`) | your own topics, a webhook's (`hook/<name>`) | React to `house/door`, which a script of yours publishes with `pine emit` |
+
+It acts only within itself: ask a decision model (the main agent adds those), run a script in its
+sandbox, answer through its own source (`out/source/<name>@<agent>`), write its own state
+(`agent/<agent>/...`) or wake itself. Never with `trust`: an event keeps the trust it came with,
+so an agent woken by something that is not your word has the few tools of a run from outside.
+You confirm each route. `of` ties the route to the agent, so it goes along when the agent is
+removed or renamed.
+
+Two of these do not wake the agent, and the tool says so:
+
+- A route on its own tasks (`agent/<agent>/done`) acts without a turn (`run_command`, `set`,
+  `publish_topic`). Woken by the end of a turn, the agent would end another one, and so on.
+  The payload has `depth`, 0 for the conversation's own turn and more for a sub-agent's:
+  `"when": { "payload.depth": 0 }` leaves the sub-agents out.
+- A route on `pine/started` likewise. To be woken at the start, the agent adds a schedule with
+  `start` ("When pine starts").
+
+pine asks again for each event whether the route may hear it. So when you take a source away
+from an agent, narrow its `state.read` or shorten its `listen` list, its routes on those go
+quiet without being removed. Of boards with one name, a route hears the one for all agents and
+its own agent's, never another agent's.
+
+Everything else stays the main agent's to route: what another agent does (`agent/<other>/...`),
+pine's questions to you (`approval/...`, `question/...`), what goes out through a source
+(`out/source/...`), and any topic you did not list for the agent.
+
+A chat that answers on its own:
 
 ```json
 { "name": "eightball", "on": "source/telegram@eightball/message", "of": "eightball",
@@ -302,6 +357,22 @@ is removed or renamed. A chat that answers on its own:
 
 The answer is the option exactly as written. Subscribe the agent only to the messages it should
 answer itself, if any.
+
+### The `listen` list
+
+Your own topics (`pine emit house/door`, `POST /events`) and a webhook's (`hook/<name>`) belong
+to no agent. `listen` in an `agent.json` names the ones an agent's own routes may hear, as
+patterns:
+
+```json
+{ "listen": ["house/#", "hook/door"] }
+```
+
+You write it into the file, set it on the agent's page in the Pine app (Settings > Agents,
+**Events its routes can react to**), pass `--listen house/#,hook/door` to `pine agent update`
+(`none` clears it), or ask the main agent, which sets it with `update_agent` after your yes. It takes no topic of pine's own (`agent/`, `approval/`, `question/`, `pine/`, `state/`,
+`timer/`, `board/`, `source/`, `out/`): what an agent hears of those is the table above, and a
+list is no way around it.
 
 ### Trying a route
 

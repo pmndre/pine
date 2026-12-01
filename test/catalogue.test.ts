@@ -36,7 +36,7 @@ test("families: a group of tools is one declared tool, and a call is carried out
 	assert.deepEqual(fam.parameters.properties.scope.enum, ["local", "agent", "global"]);
 	assert.deepEqual(tool(first, "pine_sources").parameters.properties.type.enum, SOURCE_TYPES);
 	assert.deepEqual(tool(first, "pine_agents").parameters.properties.mode.enum, ["auto", "safe", "manual", "bypass", "plan", "default"]);
-	assert.match(fam.description, /- add_schedule\(name, task, cron\?, every\?, at\?, in\?, scope\?\)/);
+	assert.match(fam.description, /- add_schedule\(name, task, cron\?, every\?, at\?, in\?, start\?, scope\?\)/);
 	// The call was the real tool's: it is in pine's schedules, under the name the tool keeps.
 	assert.match(h.toolResults().join("\n"), /check-mail/);
 	assert.ok(h.pine.schedules.list().some((s: any) => s.name === "check-mail" || s.id?.includes?.("check-mail")), JSON.stringify(h.pine.schedules.list()));

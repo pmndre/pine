@@ -435,7 +435,7 @@ test("where user@host machines cannot be added, the first screen is told to pair
 	on.stop();
 });
 
-test("'Open Pine on this computer' is offered where the bridge can open pine://pair and pair; asking for it opens it, and nothing else", async () => {
+test("'Open Pine on this computer' is offered where the bridge can open pine://pair and pair; asking for it opens it (app-choice.test.ts has its address), and nothing else", async () => {
 	const opened: string[] = [];
 	const meeting = async () => ({ ice: [], relay: true });
 	const here = client(computer(), { config: meeting, openApp: () => void opened.push("pine://pair") });

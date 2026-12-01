@@ -93,7 +93,7 @@ Reports each new or changed file once it has stopped growing.
 | `mask` | | File names, as in a shell: `*.pdf`, `*.{png,jpg}`, `report-??.csv`, several with commas. Case doesn't matter. |
 | `pattern` | | Full paths matching this regular expression. |
 | `ignore` | version control, dependencies, editor leftovers | Paths to skip, as a regular expression. The default skips `.git`, `.hg`, `.svn`, `node_modules`, `.build`, `DerivedData`, `__pycache__`, `.venv`, `.DS_Store`, and names ending in `~`, `.swp`, `.tmp`, `.part`, `.crdownload`. |
-| `settle` | `"1.5s"` | How long a file must stay unchanged to count as complete. |
+| `settle` | `"1.5s"` | How long a file must stay unchanged to count as complete. One save is one event, however many writes it took. To act once after several files changed, give the subscription a `debounce` ([sources.md](sources.md), "How often the agent is woken"). |
 | `recursive` | `true` | Include subfolders. |
 
 Event `added`: `{ path, file, size, images? }`. A jpg, png, webp or gif under 10 MB is shown to a

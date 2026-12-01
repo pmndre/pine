@@ -188,13 +188,13 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const command = String(input?.command ?? "");
 		const critical = criticalCommand(command) ?? (readOnlyCommand(command) ? undefined : ctx.names?.(command));
 		if (critical) return { cls: "critical", note: critical };
-		if (ctx.ownWrites?.(command)) return { cls: "own", note: "the agent's own memory or instructions" };
+		if (ctx.ownWrites?.(command)) return { cls: "own", note: "the agent's own memory, instructions or skills" };
 		if (readOnlyCommand(command)) return { cls: "look" };
 		return { cls: ctx.shellReaches ? "reach" : "local" };
 	}
 	if (tool === "write" || tool === "edit") {
 		const given = typeof input?.path === "string" && input.path ? input.path : ".";
-		if (ownFileOf(ctx.roots, given, ctx.cwd)) return { cls: "own", note: "the agent's own memory or instructions" };
+		if (ownFileOf(ctx.roots, given, ctx.cwd)) return { cls: "own", note: "the agent's own memory, instructions or skills" };
 		const target = tilde(given);
 		const p = realish(path.isAbsolute(target) ? target : path.join(ctx.cwd, target));
 		if (isProtectedPath(p)) return { cls: "critical", note: "a file that makes other programs run or holds the keys to the account" };
@@ -205,6 +205,8 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	// What another agent hands back can carry its files into this conversation, and one that read
 	// outside content could send them on: after outside content every delegation is put to the owner.
 	if (tool === "delegate") return { cls: "send", note: "hands a task to another agent, whose answer can bring that agent's files back" };
+	// Files for the agent whose task this is: copies, made by pine, into that agent's workspace. Nothing leaves pine.
+	if (tool === "give_files") return { cls: "local", note: "gives copies of files to the agent that handed this task on" };
 	return { cls: "local" };
 }
 

@@ -544,7 +544,9 @@ export class SourceHost {
 			on: [`source/${key}/#`],
 			when: sub.when,
 			debounceMs: sub.debounceMs,
-			throttleMs: type?.talks && sub.throttleDefault ? undefined : sub.throttleMs || undefined,
+			// A subscription that waits for quiet is not held back by the default as well: the throttle comes first and
+			// drops what follows an event, so the wait would end with the first event of a burst and never see the last.
+			throttleMs: (type?.talks || sub.debounceMs) && sub.throttleDefault ? undefined : sub.throttleMs || undefined,
 			// One bucket per subscription, whatever the event is called.
 			key: "subscription",
 			agent: agentId,
@@ -1124,7 +1126,7 @@ export class SourceHost {
 	 * agent as such), note, when, debounce, throttle, separate, prompt. Subscribing the same
 	 * conversation again replaces its entry.
 	 */
-	async subscribe(agentId: string, name: string, raw: Record<string, unknown> = {}): Promise<SourceInfo & { session: string; pauseMs?: number }> {
+	async subscribe(agentId: string, name: string, raw: Record<string, unknown> = {}): Promise<SourceInfo & { session: string; pauseMs?: number; quietMs?: number }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const found = sourceFor(this.cfg, agentId, name);
@@ -1146,8 +1148,9 @@ export class SourceHost {
 		this.wireGlobal();
 		await this.ensure(found.key);
 		this.log.info(`${agentId} subscribed the conversation "${sub.session}" to ${found.key}`);
-		// How long events are ignored after one that woke the agent (the subscription's throttle), for the agent to be told.
-		return { ...this.started(found.key), session: sub.session, pauseMs: route.throttleMs };
+		// How long events are ignored after one that woke the agent (the subscription's throttle), or how long the source
+		// has to be quiet before the agent is woken at all (its debounce), for the agent to be told.
+		return { ...this.started(found.key), session: sub.session, pauseMs: route.throttleMs, quietMs: route.debounceMs || undefined };
 	}
 
 	/** Subscribe every agent that can use a source of pine.json: each is woken in its main conversation. Kept in pine.json. */

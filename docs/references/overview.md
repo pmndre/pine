@@ -64,7 +64,7 @@ The answer goes back where the task came from. An answer of exactly `NO_REPLY` s
 
 | Way | What it does |
 |---|---|
-| `delegate` | Hands work to another agent, held to the stricter of the two modes ([agents.md](agents.md)) |
+| `delegate` | Hands work to another agent, held to the stricter of the two modes; files go along and come back as copies (`files`, `give_files`) ([agents.md](agents.md)) |
 | `subagent` | Runs copies of the agent in parallel, each with an empty context ([agents.md](agents.md)) |
 | Boards, `/swarm` | Shared work and notes; a swarm is a job an agent leads until it is done and checked ([boards.md](boards.md)) |
 | `/goal` | An agent keeps working until a judge says the goal is met ([agents.md](agents.md)) |

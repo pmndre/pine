@@ -43,7 +43,7 @@ export interface Jail {
 	network: boolean;
 	variant: "normal" | "restricted";
 	/** For a run that has read outside content: what exists and may not be changed, and repositories whose folder may not be moved aside. */
-	frozen?: { paths: string[]; repositories: string[] };
+	frozen?: { paths: string[]; repositories: string[]; pins?: string[] };
 	/** What exists and is never written, in any variant: a worktree's pointers to its git folder, other conversations' worktrees. */
 	fixed?: string[];
 }
@@ -186,6 +186,14 @@ export function bwrapArgs(jail: Jail): string[] {
 	for (const p of shallowFirst(jail.read)) ro(p);
 	for (const p of shallowFirst(jail.write)) rw(p);
 	owned();
+	// The folders above a closed skill folder become mounts of their own, so that none can be moved
+	// aside and another put in its place. Here, right after what the agent writes was opened and
+	// before anything in it is closed: a mount made later would open that again. Only inside what
+	// the agent writes, and never a folder that pine's home lies in.
+	if (jail.variant === "restricted") {
+		const mine = (p: string) => (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
+		for (const p of shallowFirst(jail.frozen?.pins ?? [])) if (mine(p) && !isInside(p, jail.pineHome)) rw(p);
+	}
 	// What must stay closed although it lies inside something that was just opened. Whatever lies
 	// in a closed folder (pine's home, the owner's home) and was not put back is closed already.
 	// pine's home was closed last, so in it only the agent's own folders count as opened.
@@ -233,14 +241,16 @@ export function helperArgs(write: string[], shared = SHARED, sessions = SESSIONS
 export interface Protected {
 	/** The agent's folders in which these rules hold: its workspace, and a folder opened for the conversation. */
 	roots: string[];
-	/** Single files that may not change, wherever they lie (the files for all agents in pine's home, the files at the top of the workspace). */
+	/** Single files that may not change, wherever they lie (the files for all agents in pine's home, the files at the top of the workspace), and whole folders: the agent's skill folders. */
 	files: string[];
 	/** File names that may not change anywhere under a root (AGENTS.md, CLAUDE.md, ...). */
 	names: string[];
 	/** Folders at the top of a root that may not change (.pi, .agents). */
 	dirs: string[];
-	/** Single files that may change all the same: the agent's own files, once the owner has said so for the conversation. */
+	/** Single files and folders that may change all the same: the agent's own files and skill folders, once the owner has said so for the conversation. */
 	open?: string[];
+	/** Folders that must stay where they are: the ones above a closed skill folder. */
+	pinned?: string[];
 }
 
 /** How far down the look goes. Exported because it is a limit of the protection, and the manual states it. */
@@ -263,7 +273,7 @@ const SKIP = new Set(["node_modules", ".venv", "venv", "__pycache__", ".cache", 
  * `cutShort` says whether the look stopped at `maxDirs` folders before it had seen them all: what it
  * found is then a part of what is protected, and whoever took it must not act as if it were all.
  */
-export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[]; repositories: string[]; cutShort: boolean } {
+export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[]; repositories: string[]; pins: string[]; cutShort: boolean } {
 	const paths = new Set<string>(p.files.filter(exists));
 	const repositories = new Set<string>();
 	let seen = 0;
@@ -298,7 +308,7 @@ export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[
 	};
 	for (const root of p.roots) if (isDir(root)) visit(root, 0, true);
 	for (const file of p.open ?? []) paths.delete(file);
-	return { paths: [...paths], repositories: [...repositories], cutShort };
+	return { paths: [...paths], repositories: [...repositories], pins: (p.pinned ?? []).filter(isDir), cutShort };
 }
 
 function readDir(dir: string): fs.Dirent[] {

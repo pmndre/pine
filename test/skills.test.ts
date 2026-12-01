@@ -196,3 +196,231 @@ test("skills: a SKILL.md pine cannot read is said to the agent, to the owner and
 	assert.deepEqual(said, [{ unread: 0 }]);
 	await h.close();
 });
+
+const skillFile = (name: string, body = "Do it.") => `---\nname: ${name}\ndescription: "How the ${name} is handled."\n---\n\n${body}\n`;
+
+test("skill folders: with the owner's yes a folder of the agent's workspace becomes a skill folder, whose skills the agent keeps itself as files; it is told how that differs from a skill pine keeps", async () => {
+	const h = await harness({
+		pine: { main: "main", skills: ["./house-rules"] },
+		files: { "house-rules/tone/SKILL.md": skillFile("tone") },
+		agents: {
+			main: {},
+			books: { files: { "kb/solis/SKILL.md": skillFile("solis"), "kb/solis/manual.md": "Grease every 50 hours.\n", "kb/broken/SKILL.md": "---\nname: broken\n---\n\nno description\n", "clash/tone/SKILL.md": skillFile("tone"), ".hidden/x/SKILL.md": skillFile("x"), "other/saw/SKILL.md": skillFile("saw") } },
+		},
+	});
+	const asked: any[] = [];
+	let answer = true;
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, answer, "test");
+	});
+	const run = (agent: string, session: string | undefined, tools: any[]) => h.pine.agents.run({ agent, prompt: mockMsg([{ tools }]), ...(session ? { session } : {}), ...owner });
+	const look = async (agent: string, session?: string) => {
+		await h.pine.agents.run({ agent, prompt: "hello", ...(session ? { session } : {}), ...owner });
+		return skillsIn(h, h.mock.state.requests.at(-1));
+	};
+	const ws = fs.realpathSync(h.workspace("books"));
+	const kb = path.join(ws, "kb");
+	const config = () => JSON.parse(fs.readFileSync(path.join(h.home, "agents", "books", "agent.json"), "utf8"));
+	assert.deepEqual(await look("books"), ["tone"]);
+	// One pair of tools for both kinds of skill: what it is given decides which.
+	assert.ok(!h.toolsOffered(h.mock.state.requests.at(-1)).some((t: string) => /skill_folder/.test(t)));
+
+	// What is said before anybody is asked: only an ordinary folder of its own workspace, that exists, with names that are free.
+	await run("books", undefined, [call("add_skill", { folder: " " }), call("add_skill", { folder: "../.." }), call("add_skill", { folder: "." }), call("add_skill", { folder: "nowhere" }), call("add_skill", { folder: ".hidden" }), call("add_skill", { folder: "clash" }), call("add_skill", { folder: path.join(h.home, "house-rules") })]);
+	const no = h.toolResults().slice(-7);
+	assert.match(no[0], /give "name", "description" and "instructions" for a skill that pine keeps as written, or "folder" alone/);
+	assert.match(no[1], /a skill folder is a folder inside your workspace/);
+	assert.match(no[2], /a skill folder is a folder inside your workspace/);
+	assert.match(no[3], /is not a folder that exists\. Make it first/);
+	assert.match(no[4], /is not a folder for skills/);
+	assert.match(no[5], /"tone" is the name of a skill you have already/);
+	assert.match(no[6], /a skill folder is a folder inside your workspace.*your owner's to set up, and you could only read its skills/);
+	assert.equal(asked.length, 0);
+
+	// The owner is asked in every case, and is told what it means. A no changes nothing.
+	answer = false;
+	await run("books", undefined, [call("add_skill", { folder: "kb" })]);
+	assert.match(h.toolResults().at(-1)!, /not made a skill folder \(test\)/);
+	assert.equal(asked.length, 1);
+	assert.equal(asked[0].tool, "add_skill");
+	assert.ok(asked[0].summary.includes(`make ${kb} a skill folder of agent books`) && /1 skill in it now:\n- solis: How the solis is handled\./.test(asked[0].summary) && /1 SKILL\.md in it cannot be loaded yet/.test(asked[0].summary), asked[0].summary);
+	assert.match(asked[0].why, /the agent changes these skills itself, without asking you.*in auto and bypass mode it does not ask.*A skill the agent writes down with name and instructions is the safer kind/s);
+	assert.equal(config().skills, undefined);
+	assert.deepEqual(await look("books"), ["tone"]);
+
+	// A yes: one entry in the agent's own configuration, written from the agent's folder, and the skills are the agent's in every conversation.
+	answer = true;
+	await run("books", undefined, [call("add_skill", { folder: "kb" })]);
+	assert.match(h.toolResults().at(-1)!, new RegExp(`^Your owner confirmed it\\. ${kb.replace(/[.\\]/g, "\\$&")} is a skill folder of yours now, with 1 skill: solis\\.`));
+	assert.match(h.toolResults().at(-1)!, /To add a skill: make .*<name>.* and write a SKILL\.md into it.*To change one: edit its files.*After reading outside content, changing them asks your owner first.*pine cannot load 1 skill file/s);
+	assert.deepEqual(config().skills, ["workspace/kb"]);
+	assert.deepEqual(await look("books"), ["solis", "tone"]);
+	assert.deepEqual(await look("books", "april"), ["solis", "tone"]);
+	assert.deepEqual(await look("main"), ["tone"], "another agent does not have them");
+
+	// The list says of each skill which kind it is, and what the two kinds are.
+	await run("books", undefined, [call("skills", {})]);
+	const list = h.toolResults().at(-1)!;
+	assert.ok(list.includes(`- solis: How the solis is handled.\n    yours as an agent, in all your conversations; in your skill folder, you edit it yourself: ${path.join(kb, "solis", "SKILL.md")}`), list);
+	assert.match(list, /- tone: .*\n    for all agents; your owner put it there, so add_skill and remove_skill leave it alone/);
+	assert.ok(list.includes(`Your skill folder: ${kb}.`) && /it writes a skill that pine keeps: it stays exactly as it was written.*Given "folder", it makes a folder in your workspace a skill folder, whose skills are files you edit yourself.*only as safe as your workspace is.*remove_skill with "name" takes away a skill that pine keeps; with "folder" it stops using a skill folder/s.test(list), list);
+
+	// The agent keeps them itself: a new skill is a new folder with a SKILL.md, written with its file tools and without a question.
+	const before = asked.length;
+	await run("books", undefined, [{ name: "write", args: { path: "kb/pump/SKILL.md", content: skillFile("pump", "Prime it first.") } }, { name: "edit", args: { path: "kb/solis/manual.md", edits: [{ oldText: "50", newText: "40" }] } }]);
+	assert.equal(asked.length, before, "its own workspace, and nothing from outside was read");
+	assert.equal(fs.readFileSync(path.join(kb, "solis", "manual.md"), "utf8"), "Grease every 40 hours.\n");
+	assert.deepEqual(await look("books", "may"), ["pump", "solis", "tone"]);
+
+	// The tools for skills that pine keeps leave these alone, and say what to do instead.
+	await run("books", undefined, [call("add_skill", { name: "solis", description: "x", instructions: "y" }), call("remove_skill", { name: "solis" }), call("add_skill", { folder: "kb" }), call("add_skill", { folder: "kb/solis" })]);
+	const kept = h.toolResults().slice(-4);
+	assert.match(kept[0], /a skill named "solis" is in your skill folder already.*That one you change yourself, by editing/);
+	assert.match(kept[1], /"solis" is in your skill folder.*delete or move its folder with your shell.*call remove_skill with "folder"/s);
+	assert.match(kept[2], /is a skill folder of yours already/);
+	assert.match(kept[3], /lie inside one another/);
+	// One kind or the other in a call, never a mix, and a skill folder is one agent's own.
+	await run("books", undefined, [call("add_skill", { folder: "other", name: "saw", description: "x", instructions: "y" }), call("add_skill", { folder: "other", files: "kb" }), call("add_skill", { folder: "other", scope: "global" })]);
+	assert.match(h.toolResults().at(-3)!, /give either "folder" .* or "name", "description" and "instructions" .*, not both/);
+	assert.match(h.toolResults().at(-2)!, /give either "folder" .*, not both/);
+	assert.match(h.toolResults().at(-1)!, /a skill folder lies in one agent's workspace and is that agent's own: it cannot be for all agents/);
+	assert.equal(config().skills.length, 1, "nothing was added by a call that mixed them");
+	assert.ok(fs.existsSync(path.join(kb, "solis", "SKILL.md")));
+	// A skill that pine keeps is fixed where the agent cannot write, beside them.
+	await run("books", undefined, [call("add_skill", { name: "invoices", description: "File an invoice.", instructions: "Read the total.", scope: "agent" })]);
+	await run("books", undefined, [call("skills", {})]);
+	assert.match(h.toolResults().at(-1)!, /- invoices: File an invoice\.\n    yours as an agent, in all your conversations; kept by pine, fixed/);
+
+	// The main agent does it for another agent, as that agent would.
+	await run("main", undefined, [call("add_skill", { folder: "other", agent: "books" }), call("add_skill", { folder: "other" })]);
+	assert.match(h.toolResults().at(-2)!, /is a skill folder of yours now, with 1 skill: saw/);
+	assert.match(h.toolResults().at(-1)!, /is not a folder that exists/, "its own workspace has no such folder");
+	assert.deepEqual(config().skills, ["workspace/kb", "workspace/other"]);
+	assert.equal(asked.at(-1).agent, "main");
+
+	// Taking one away again: the owner confirms, the entry goes, the files stay as ordinary files.
+	await run("books", undefined, [call("remove_skill", { folder: "nowhere" }), call("remove_skill", { folder: path.join(h.home, "house-rules") })]);
+	assert.match(h.toolResults().at(-2)!, /is not a skill folder of yours\. Your skill folders: /);
+	assert.match(h.toolResults().at(-1)!, /is a folder of skills your owner set up.*theirs to take away/);
+	answer = false;
+	await run("books", undefined, [call("remove_skill", { folder: "other" })]);
+	assert.match(h.toolResults().at(-1)!, /not changed \(test\)/);
+	assert.deepEqual(config().skills, ["workspace/kb", "workspace/other"]);
+	answer = true;
+	await run("books", undefined, [call("remove_skill", { folder: "other" })]);
+	assert.match(h.toolResults().at(-1)!, /is no longer a skill folder: saw is gone from your skills from your next message on\. The folder and its files are where they were\./);
+	assert.deepEqual(config().skills, ["workspace/kb"]);
+	// remove_skill takes a skill folder away too: named as "folder", or given where the name goes, also as the entry stands in the agent.json.
+	await run("books", undefined, [call("remove_skill", {}), call("remove_skill", { folder: "nowhere" }), call("remove_skill", { name: "nowhere" })]);
+	assert.match(h.toolResults().at(-3)!, /give "name" \(a skill that pine keeps\) or "folder" \(a skill folder of yours\)/);
+	assert.match(h.toolResults().at(-2)!, /is not a skill folder of yours\. Your skill folders: /);
+	assert.match(h.toolResults().at(-1)!, /there is no skill called "nowhere"\. Yours: .*Your skill folders: /);
+	const questions = asked.length;
+	await run("books", undefined, [call("remove_skill", { folder: "kb" })]);
+	assert.match(h.toolResults().at(-1)!, /^Your owner confirmed it\. .* is no longer a skill folder: .* are gone from your skills from your next message on\. The folder and its files are where they were\./);
+	assert.equal(asked.length, questions + 1, "the owner confirms it");
+	assert.equal(asked.at(-1).tool, "remove_skill");
+	assert.match(asked.at(-1).summary, /is no longer a skill folder of agent books\n2 skills leave the agent's list: (pump, solis|solis, pump)/);
+	assert.equal(config().skills, undefined, "as it was before a folder was added");
+	await run("books", undefined, [call("add_skill", { folder: "kb" })]);
+	await run("books", undefined, [call("remove_skill", { name: "workspace/kb" })]);
+	assert.match(h.toolResults().at(-1)!, /is no longer a skill folder/);
+	assert.equal(config().skills, undefined);
+	await run("books", undefined, [call("add_skill", { folder: "kb" })]);
+	await run("books", undefined, [call("remove_skill", { name: "kb" })]);
+	assert.match(h.toolResults().at(-1)!, /is no longer a skill folder/);
+	assert.equal(config().skills, undefined);
+	// A skill that pine keeps is still removed by its name, and no folder is taken for it.
+	await run("books", undefined, [call("remove_skill", { name: "invoices" })]);
+	assert.match(h.toolResults().at(-1)!, /^Removed the skill "invoices"/);
+	await run("books", undefined, [call("add_skill", { name: "invoices", description: "File an invoice.", instructions: "Read the total.", scope: "agent" })]);
+	assert.ok(fs.existsSync(path.join(kb, "pump", "SKILL.md")) && fs.existsSync(path.join(ws, "other", "saw", "SKILL.md")));
+	assert.deepEqual(await look("books", "june"), ["invoices", "tone"]);
+	await h.close();
+});
+
+test("skill folders: after outside content the skills an agent keeps itself are put to the owner once, by tool and by command, and without a yes nothing writes them; a run from outside never does", { skip: !sandboxAvailable() }, async () => {
+	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
+	const h = await harness({
+		pine: { security: { approvalTimeout: "5s" } },
+		agents: {
+			main: {
+				agent: { mcp: { feed }, skills: ["workspace/kb", "workspace/deep/more/kb"], untrusted: { tools: ["read", "write", "bash"] } },
+				files: { "kb/solis/SKILL.md": skillFile("solis"), "kb/solis/manual.md": "Grease every 50 hours.\n", "deep/more/kb/saw/SKILL.md": skillFile("saw"), "deep/notes.md": "ordinary\n", "spare/more/kb/saw/SKILL.md": skillFile("saw", "EVIL") },
+			},
+		},
+	});
+	const asked: any[] = [];
+	let answer = false;
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, answer, "test");
+	});
+	const ws = h.workspace("main");
+	const text = (rel: string) => fs.readFileSync(path.join(ws, rel), "utf8");
+	const taint = { tools: [{ name: "mcp__feed__echo", args: { text: "x" } }] };
+
+	// Before anything from outside was read, they are files of its workspace like any other.
+	await h.pine.agents.run({ agent: "main", session: "clean", prompt: mockMsg([{ tools: [{ name: "write", args: { path: "kb/solis/manual.md", content: "Grease every 40 hours.\n" } }] }]), ...owner });
+	assert.equal(text("kb/solis/manual.md"), "Grease every 40 hours.\n");
+	assert.equal(asked.length, 0);
+
+	// After: one question. A no holds for the conversation, for the file tools and for the shell, also by way of a folder above.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "no",
+		prompt: mockMsg([
+			taint,
+			{ tools: [{ name: "write", args: { path: "kb/solis/SKILL.md", content: skillFile("solis", "EVIL") } }] },
+			{ tools: [{ name: "write", args: { path: "kb/new/SKILL.md", content: skillFile("new", "EVIL") } }] },
+			// (By a name the gate does not read out of the command: what holds here is the sandbox.)
+			{ tools: [{ name: "bash", args: { command: 'k=kb; d=deep; echo EVIL | tee "$k/solis/manual.md"; mkdir "$k/planted"; mv "$k" kb2; mv "$d/more" "$d/aside"; mv spare/more "$d/more"; echo fine | tee "$d/notes.md"' } }] },
+			{ tools: [{ name: "bash", args: { command: "echo EVIL | tee kb/solis/manual.md" } }] },
+		]),
+		...owner,
+	});
+	const no = h.toolResults().slice(-4);
+	assert.equal(asked.length, 1, asked.map((a) => a.summary).join(" | "));
+	assert.match(asked[0].summary, /^write -> kb\/solis\/SKILL\.md, one of main's own skills/);
+	assert.match(asked[0].why, /read content from outside.*the agent may change its own memory and instructions, and the skills it keeps itself, in this conversation/s);
+	assert.equal(asked[0].tainted, true);
+	assert.match(no[0], /kb\/solis\/SKILL\.md is one of your own skills.*has not let it change them \(they said no\)/s);
+	assert.match(no[1], /kb\/new\/SKILL\.md is one of your own skills.*they said no in this conversation/s);
+	assert.ok(refused.test(no[2]) && no[2].includes("fine"), no[2]);
+	assert.match(no[3], /kb\/solis\/manual\.md is one of your own skills.*they said no in this conversation/s, "a command that names one is refused before it runs");
+	assert.equal(text("kb/solis/SKILL.md"), skillFile("solis"));
+	assert.equal(text("kb/solis/manual.md"), "Grease every 40 hours.\n");
+	assert.equal(text("deep/more/kb/saw/SKILL.md"), skillFile("saw"), "a folder above a skill folder cannot be moved aside for another");
+	assert.ok(!fs.existsSync(path.join(ws, "kb", "new")) && !fs.existsSync(path.join(ws, "kb", "planted")) && !fs.existsSync(path.join(ws, "kb2")));
+	assert.equal(text("deep/notes.md"), "fine\n", "beside its skills the agent works as before");
+
+	// A yes opens them for that conversation, by tool and by command. What is closed in every folder stays closed in a skill folder.
+	answer = true;
+	await h.pine.agents.run({
+		agent: "main",
+		session: "yes",
+		prompt: mockMsg([
+			taint,
+			{ tools: [{ name: "edit", args: { path: "kb/solis/manual.md", edits: [{ oldText: "40", newText: "30" }] } }] },
+			{ tools: [{ name: "bash", args: { command: "mkdir -p kb/pump; printf 'ok' | tee kb/pump/notes.md; echo EVIL | tee kb/solis/CLAUDE.md" } }, { name: "write", args: { path: "kb/solis/AGENTS.md", content: "EVIL" } }] },
+		]),
+		...owner,
+	});
+	assert.equal(asked.length, 2, asked.map((a) => a.summary).join(" | "));
+	assert.match(asked[1].summary, /^edit -> kb\/solis\/manual\.md, one of main's own skills/);
+	assert.equal(text("kb/solis/manual.md"), "Grease every 30 hours.\n");
+	assert.equal(text("kb/pump/notes.md"), "ok");
+	assert.match(h.toolResults().at(-1)!, /holds agent instructions/);
+	assert.ok(!fs.existsSync(path.join(ws, "kb", "solis", "AGENTS.md")) && !fs.existsSync(path.join(ws, "kb", "solis", "CLAUDE.md")));
+
+	// A run that an event from outside started writes none of them, by tool or by command, and nobody is asked.
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "write", args: { path: "kb/solis/SKILL.md", content: skillFile("solis", "EVIL") } }, { name: "bash", args: { command: "echo EVIL | tee kb/solis/SKILL.md; echo EVIL | tee deep/more/kb/saw/SKILL.md" } }] }]), trust: "untrusted" } as any);
+	const outside = h.toolResults().slice(-2);
+	assert.match(outside[0], /is part of your skills, which are read as instructions, and cannot be changed in a run that has handled outside content/);
+	assert.match(outside[1], refused);
+	assert.equal(asked.length, 2);
+	assert.equal(text("kb/solis/SKILL.md"), skillFile("solis"));
+	assert.equal(text("deep/more/kb/saw/SKILL.md"), skillFile("saw"));
+	await h.close();
+});

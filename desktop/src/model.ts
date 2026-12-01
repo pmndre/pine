@@ -6,9 +6,10 @@
 // (`touch`). A conversation gets a hundred events a second while a model writes; copying its
 // list for each would be the slowest thing the app does.
 import type { Arrangement, OrderItem } from "../../src/conversation-order.ts";
+import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentInfo, api, type Approval, type AskedQuestion, type Conversation, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type ChromeLayout, type Prefs, type ServiceState, type Update, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { addPrinted, baseName, childKind, errText, eventBody, isGoalRound, learnHome, localAddress, MODES, oneLine, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
@@ -19,6 +20,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isPaired, machi
 import { applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
+import { type AutomationKind, DEFAULT_LENS, type Entry, isLens, type Lens, projectKey } from "./lenses.ts";
 
 /** The reasoning levels, each with what it means for the answer. */
 export const REASONING_ABOUT: Record<string, string> = { off: "answers at once", minimal: "a moment of thought", low: "thinks briefly", medium: "thinks it through", high: "thinks long", xhigh: "thinks very long", max: "as long as the model can" };
@@ -64,7 +66,7 @@ export type Item = Base &
 	(
 		| { t: "user"; text: string; from?: string; files?: string[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
-		| { t: "work"; parts: Part[]; done: boolean; open: boolean; startedAt: number; ms?: number }
+		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
@@ -121,6 +123,16 @@ let quoteIds = 0;
 
 /** A number for a quote in a composer, which its badge is keyed by. */
 export const quoteId = () => ++quoteIds;
+
+export interface Stash {
+	id: number;
+	at: number;
+	draft: string;
+	attachments: Attachment[];
+	quotes: Quote[];
+}
+
+let stashIds = 0;
 
 /**
  * What the owner wrote, as it is shown: quotes apart from what was typed after them, and where pine put a
@@ -185,6 +197,7 @@ export const isPlain = (req: Approval): boolean => !isPick(req) && !req.inputs?.
 /** One tab: a conversation, the work of one task, or the event log. */
 export class Tab extends Model {
 	id = uid();
+	readonly createdAt = Date.now();
 	kind: "chat" | "task" | "events" | "settings" | "manual";
 	agent: string;
 	session: string;
@@ -195,6 +208,8 @@ export class Tab extends Model {
 	baseDepth = 0;
 	items: Item[] = [];
 	loaded = false;
+	/** For a conversation that is still being read: what happened in it meanwhile, taken once its history stands (`Store.fill`). */
+	held?: PineEvent[];
 
 	roots = new Set<number>();
 	running = new Set<number>();
@@ -244,6 +259,7 @@ export class Tab extends Model {
 	quotes: Quote[] = [];
 	replying?: number;
 	bookmarks: Bookmark[] = [];
+	stashes: Stash[] = [];
 	inputs: string[] = [];
 	files = new Set<string>();
 
@@ -279,6 +295,37 @@ export class Tab extends Model {
 		return this.running.size > 0;
 	}
 
+	get drafted(): boolean {
+		return !!(this.draft.trim() || this.attachments.length || this.quotes.length);
+	}
+
+	stash(): boolean {
+		if (!this.drafted) return false;
+		this.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: this.draft, attachments: this.attachments, quotes: this.quotes });
+		this.draft = "";
+		this.attachments = [];
+		this.quotes = [];
+		this.replying = undefined;
+		this.touch();
+		return true;
+	}
+
+	unstash(id: number): void {
+		const i = this.stashes.findIndex((s) => s.id === id);
+		if (i < 0) return;
+		const [taken] = this.stashes.splice(i, 1);
+		this.stash();
+		this.draft = taken.draft;
+		this.attachments = taken.attachments;
+		this.quotes = taken.quotes;
+		this.touch();
+	}
+
+	dropStash(id: number): void {
+		this.stashes = this.stashes.filter((s) => s.id !== id);
+		this.touch();
+	}
+
 	add<T extends Item["t"]>(item: Omit<Of<T>, "id" | "v"> & { t: T }): Of<T> {
 		const made = { ...item, id: uid(), v: 0 } as unknown as Of<T>;
 		this.items.push(made);
@@ -311,7 +358,9 @@ const NO_AGENTS = "This pine has no agents.";
 export const SETUP = "setup";
 /** Kept once the home-screen suggestion was made, so that it is never made again. */
 const HOME_SCREEN_KEY = "pine.homeScreen";
-const sessionName = () => `s${Date.now().toString(36)}`;
+let named = 0;
+/** A name for a new conversation: when it was made, and never the same twice (two asked for in one millisecond are two). */
+const sessionName = () => `s${(named = Math.max(Date.now(), named + 1)).toString(36)}`;
 /** What a tab has not sent yet, to go with it into another window; nothing when it has nothing. */
 const draftOf = (tab: Tab): WindowDraft | undefined =>
 	tab.draft.trim() || tab.attachments.length || tab.quotes.length
@@ -331,6 +380,20 @@ export type UpdatePhase = { phase: "waiting" | "ready" | "downloading" | "link";
 /** `loading`: the dialog is open while what it lists is still asked for, and draws skeleton lines. */
 export type Picker = { title: string; loading?: boolean; items: Array<{ value: string; label: string; about?: string; tone?: Tone; /** Not shown: more it is found by in the search (`narrow`). */ words?: string }>; current?: string; done: (value: string | undefined) => void; placeholder?: string; free?: boolean; /** With `free`: the text it starts with, and how much of it is selected (a file's name without its extension). */ initial?: string; selected?: number };
 
+export interface LensFilters {
+	all: { agent?: string; unread: boolean; working: boolean; pinned: boolean };
+	projects: { agent?: string; pinned: boolean };
+	automations: { kind: AutomationKind };
+}
+
+export const defaultLensFilters = (): LensFilters => ({
+	all: { unread: false, working: false, pinned: false },
+	projects: { pinned: false },
+	automations: { kind: "all" },
+});
+
+const storedLens = (value: string | null | undefined): Lens => (isLens(value) ? value : DEFAULT_LENS);
+
 /** The app as a whole. */
 export class Store extends Model {
 	service: ServiceState = { status: "starting" };
@@ -348,6 +411,8 @@ export class Store extends Model {
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
 	themesRead = false;
 	theme = "pmndre";
+	/** How a running turn's tool calls show (`ui.toolCalls`, `workShown`). */
+	toolCalls: ToolCallsMode = "standard";
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -424,6 +489,14 @@ export class Store extends Model {
 	 * agent than the conversation in front.
 	 */
 	sidebarAgent?: string;
+	lens: Lens = storedLens(localStorage.getItem("pine.lens"));
+	lensFilters: LensFilters = defaultLensFilters();
+	/** Pinned projects and worktrees in the Projects lens ("project:<folder>", "worktree:<path>"). */
+	lensPins = new Set<string>(JSON.parse(localStorage.getItem("pine.lensPins") ?? "[]"));
+	/** Project folder waiting to be scrolled into view in the Projects lens. */
+	pendingProjectReveal?: string;
+	/** True while the native folder picker is open. */
+	choosingFolder = false;
 	/** Conversations in which an agent is at work right now, whether a tab shows them or not: "agent:session". */
 	busy = new Map<string, Set<number>>();
 	/**
@@ -485,7 +558,7 @@ export class Store extends Model {
 	/** The tabs of last time are open (there may be none): until then the window shows that pine is starting. */
 	opened = false;
 	/** What was typed into a conversation's input and not sent when its tab closed, given back when it opens again. */
-	private drafts = new Map<string, { draft: string; attachments: Attachment[]; quotes: Quote[] }>();
+	private drafts = new Map<string, { draft: string; attachments: Attachment[]; quotes: Quote[]; stashes?: Stash[] }>();
 	asked = new Set<string>();
 	initLines: string[] = [];
 	initRunning = false;
@@ -495,14 +568,13 @@ export class Store extends Model {
 	browser?: boolean;
 	/** Whether `checkBrowser` has answered once, read or not (at once for another machine's pine, which has nothing to check here). */
 	browserChecked = false;
-	/** The question at the start, when it is not: fetch it now, or later. */
-	browserAsk = false;
 	browserFetching = false;
 	/**
-	 * The question at the start, once: let agents work in your own browser, by getting pine's extension from its
-	 * store. Only while the extension has a store page (`api.ownBrowser().store`) and does not answer yet.
+	 * What pine has to tell or ask at a start, as pine last said (src/notices.ts): something this version needs
+	 * (the browser build), something it offers (its extension for the owner's browser), news (a new view). pine
+	 * keeps the list and the answers, so every UI asks the same and an answer holds in all of them.
 	 */
-	ownBrowserAsk?: { store: string };
+	notices: Notice[] = [];
 	/** Something a menu asked for that only a part of the page can do (save the file in the editor, focus the input). */
 	signal = new Model();
 	/** The name of what was asked for last. Read with `useSignal`, which several parts can do for the same asking. */
@@ -608,6 +680,8 @@ export class Store extends Model {
 			this.sidebar = chrome.sidebar !== false;
 			this.widths = { ...chrome.widths };
 			this.folded = new Set(chrome.folded);
+			this.lensPins = new Set(chrome.pinned ?? []);
+			this.lens = storedLens(chrome.lens);
 		}
 		// Whether the event stream is up: a page loaded anew is not told it by an event.
 		this.connected = first.connected === true;
@@ -712,6 +786,8 @@ export class Store extends Model {
 		if (this.active?.agent === id) this.active = this.tabs[0];
 		// The side bar showed it: it shows the agent of the conversation now in front, else the main agent.
 		if (this.sidebarAgent === id) this.sidebarAgent = this.active?.kind === "chat" ? this.active.agent : this.agents.find((a) => a.main)?.id;
+		if (this.lensFilters.all.agent === id) this.lensFilters.all.agent = undefined;
+		if (this.lensFilters.projects.agent === id) this.lensFilters.projects.agent = undefined;
 		this.syncDock();
 		if (!this.tabs.length && this.agents[0]) await this.openTab((this.agents.find((a) => a.main) ?? this.agents[0]).id, "main", false);
 		this.conversations.delete(id);
@@ -744,6 +820,8 @@ export class Store extends Model {
 		// Renamed here first, so that the side bar finds the agent it shows under its new name before the daemon's list comes.
 		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
 		if (this.sidebarAgent === from) this.sidebarAgent = to;
+		if (this.lensFilters.all.agent === from) this.lensFilters.all.agent = to;
+		if (this.lensFilters.projects.agent === from) this.lensFilters.projects.agent = to;
 		this.saveTabs();
 		this.agents = await this.askAgents().catch(() => this.agents);
 		void this.refreshConversations(to);
@@ -1066,6 +1144,8 @@ export class Store extends Model {
 		this.focus = undefined;
 		this.chatLast = undefined;
 		this.sidebarAgent = undefined;
+		this.lensFilters = defaultLensFilters();
+		this.pendingProjectReveal = undefined;
 		this.conversations = new Map();
 		// What was typed in that pine's tabs was for its conversations: another pine's of the same name never gets it.
 		this.drafts.clear();
@@ -1087,8 +1167,7 @@ export class Store extends Model {
 		this.pendingFind = undefined;
 		this.settingsAgent = undefined;
 		this.browser = undefined;
-		this.browserAsk = false;
-		this.ownBrowserAsk = undefined;
+		this.notices = [];
 		for (const t of this.timers) clearInterval(t);
 		this.timers = [];
 	}
@@ -1158,7 +1237,16 @@ export class Store extends Model {
 	 */
 	async chooseFolder(title: string): Promise<string | undefined> {
 		const on = this.remote;
-		if (!on) return bridge.pickFolder(title);
+		if (!on) {
+			this.choosingFolder = true;
+			this.touch();
+			try {
+				return await bridge.pickFolder(title);
+			} finally {
+				this.choosingFolder = false;
+				this.touch();
+			}
+		}
 		const typed = await this.pick({ title: `${title} (on ${on})`, items: [], free: true, placeholder: `The folder's full path on ${on}, such as ~/projects/site` });
 		return typed?.trim() || undefined;
 	}
@@ -1188,9 +1276,9 @@ export class Store extends Model {
 		for (const a of this.agents) learnHome(a.workspace);
 		void this.checkSkills();
 		// The browser build is fetched onto this computer: another machine's pine is not asked about it here.
-		if (!this.remote) void this.checkBrowser(true);
-		if (!this.remote && this.local) void this.checkOwnBrowser();
+		if (!this.remote) void this.checkBrowser();
 		else ((this.browserChecked = true), this.touch());
+		void this.checkNotices();
 		for (const t of this.timers) clearInterval(t);
 		// The app shows an agent's browser itself, in its aside: the daemon is told so while the app runs, and the browser opens no window.
 		const embedded = () => void api.browserEmbedded().catch(() => {});
@@ -1213,7 +1301,7 @@ export class Store extends Model {
 
 		// A daemon that was started again: what the tabs showed is asked for anew. What was typed in them is not
 		// the daemon's to give back, so it is kept as a closed tab keeps it (`shut`), and `openTab` takes it up again.
-		for (const tab of this.tabs) if (tab.kind === "chat" && (tab.draft.trim() || tab.attachments.length || tab.quotes.length)) this.drafts.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes });
+		for (const tab of this.tabs) if (tab.kind === "chat" && (tab.drafted || tab.stashes.length)) this.drafts.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, stashes: tab.stashes });
 		this.tabs = [];
 		this.active = undefined;
 		this.dock = dock.group();
@@ -1286,6 +1374,7 @@ export class Store extends Model {
 		void this.pending();
 		void this.refreshThemes();
 		void this.refreshViews();
+		void this.refreshToolCalls();
 		this.touch();
 		// A pine whose agents cannot answer is set up first (a window opened for one conversation is left to it).
 		if (!this.hasModel && !initialTab && !startNoTab) await this.openSetup();
@@ -1308,6 +1397,14 @@ export class Store extends Model {
 			this.sentLook = serialized;
 			this.prefs = await bridge.prefs({ look }).catch(() => this.prefs);
 		}
+		this.touch();
+	}
+
+	async refreshToolCalls(): Promise<void> {
+		const now = (await api.settings().catch(() => [])).find((s) => s.key === "ui.toolCalls")?.now;
+		const mode = now === "compact" || now === "extended" ? now : "standard";
+		if (mode === this.toolCalls) return;
+		this.toolCalls = mode;
 		this.touch();
 	}
 
@@ -1460,12 +1557,86 @@ export class Store extends Model {
 		this.ask_("find");
 	}
 
-	private toggleFold(key: string): void {
+	toggleFold(key: string): void {
 		if (this.folded.has(key)) this.folded.delete(key);
 		else this.folded.add(key);
 		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
 		this.reportLayout();
 		this.touch();
+	}
+
+	/** All conversations across agents that have activity or are currently open in a tab. */
+	allEntries(): Entry[] {
+		return this.agents.flatMap((a) => {
+			const all = this.conversations.get(a.id) ?? [];
+			const bySession = new Map(all.map((c) => [c.session, c]));
+			const said = all.filter((c) => c.tasks > 0);
+			const seen = new Set(said.map((c) => c.session));
+			const unsaid: Conversation[] = [];
+			for (const t of this.tabs) {
+				if (t.kind !== "chat" || t.agent !== a.id || seen.has(t.session)) continue;
+				seen.add(t.session);
+				const known = bySession.get(t.session);
+				unsaid.push(known ? { ...known, last: known.last || t.createdAt, pinned: known.pinned || this.pins.has(t.key), open: true } : { session: t.session, tasks: 0, last: t.createdAt, pinned: this.pins.has(t.key), open: true, ...(t.folder ? { folder: t.folder } : {}) });
+			}
+			return [...said, ...unsaid].map((c) => ({ agent: a.id, c }));
+		});
+	}
+
+	setLens(lens: Lens): void {
+		if (lens === this.lens) return;
+		this.lens = lens;
+		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.lens", lens);
+		this.reportLayout();
+		this.touch();
+	}
+
+	updateAllFilter(patch: Partial<LensFilters["all"]>): void {
+		this.lensFilters = { ...this.lensFilters, all: { ...this.lensFilters.all, ...patch } };
+		this.touch();
+	}
+
+	updateProjectsFilter(patch: Partial<LensFilters["projects"]>): void {
+		this.lensFilters = { ...this.lensFilters, projects: { ...this.lensFilters.projects, ...patch } };
+		this.touch();
+	}
+
+	setAutomationsKind(kind: AutomationKind): void {
+		if (this.lensFilters.automations.kind === kind) return;
+		this.lensFilters = { ...this.lensFilters, automations: { kind } };
+		this.touch();
+	}
+
+	toggleLensPin(key: string): void {
+		if (this.lensPins.has(key)) this.lensPins.delete(key);
+		else this.lensPins.add(key);
+		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.lensPins", JSON.stringify([...this.lensPins]));
+		this.reportLayout();
+		this.touch();
+	}
+
+	showProject(folder: string): void {
+		this.sidebar = true;
+		this.lensFilters = { ...this.lensFilters, projects: { agent: undefined, pinned: false } };
+		if (this.folded.delete(projectKey(folder)) && typeof bridge.windowLayout !== "function") localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
+		this.pendingProjectReveal = folder;
+		if (this.lens === "projects") {
+			this.reportLayout();
+			this.touch();
+		} else {
+			this.setLens("projects");
+		}
+	}
+
+	consumeProjectReveal(): string | undefined {
+		const folder = this.pendingProjectReveal;
+		this.pendingProjectReveal = undefined;
+		return folder;
+	}
+
+	async openWorktree(agent: string, session: string): Promise<void> {
+		const [read] = await Promise.all([this.attempt(() => api.worktree(agent, session)), this.openTab(agent, session)]);
+		if (read && this.active?.kind === "chat" && this.active.agent === agent && this.active.session === session) await this.worktreeMenu(this.active, read);
 	}
 
 	/**
@@ -1615,71 +1786,69 @@ export class Store extends Model {
 		}
 	}
 
-	/**
-	 * Ask whether the browser the web tools drive is there. A home that another pine set up, or a
-	 * new app in place of an old one, has a browser on disk and not the build this pine needs:
-	 * with `ask` that is put to the owner once for each version of pine, at the start.
-	 */
-	async checkBrowser(ask = false): Promise<void> {
+	/** Ask whether the browser the web tools drive is there, for Settings > General. What is asked at the start is pine's (`checkNotices`). */
+	async checkBrowser(): Promise<void> {
 		// The build is fetched onto this computer, for this computer's pine.
 		if (this.remote) return void ((this.browser = undefined), (this.browserChecked = true), this.touch());
 		const over = await api.overview().catch(() => undefined);
 		this.browserChecked = true;
-		if (!over) return this.touch();
-		this.browser = over.browser;
-		let later: string | null = null;
-		try {
-			later = localStorage.getItem("pine.browser.later");
-		} catch {
-			// No storage: it is asked again next time.
-		}
-		if (ask && over.browser === false && later !== over.version) this.browserAsk = true;
-		if (over.browser !== false) this.browserAsk = this.browserFetching;
+		if (over) this.browser = over.browser;
 		this.touch();
 	}
 
 	/**
-	 * Whether to ask, at the start, about the owner's own browser: once, on this computer's pine, while pine's
-	 * extension can be had from a store, a browser for it is here, and it does not answer already.
+	 * The notice in front, if any: the first one this page can do something about. One that is about pine's own
+	 * computer is another UI's to ask when this page is not on it, and a view is news only where views are drawn.
 	 */
-	async checkOwnBrowser(): Promise<void> {
-		try {
-			if (localStorage.getItem("pine.ownBrowser.asked")) return;
-		} catch {
-			// No storage to remember the answer in: it is not asked, rather than at every start.
-			return;
-		}
-		const b = await api.ownBrowser().catch(() => undefined);
-		if (!b?.store || b.connected || !b.browsers.length) return;
-		this.ownBrowserAsk = { store: b.store };
-		this.touch();
+	get notice(): Notice | undefined {
+		const here = !this.remote && this.local;
+		return this.notices.find((n) => (!n.here || here) && (n.action?.do !== "views" || this.viewsHere));
 	}
 
-	/** The owner answered the question about their own browser: it is not asked again. Settings > General still offers it. */
-	async ownBrowserAnswer(get: boolean): Promise<void> {
-		const asked = this.ownBrowserAsk;
-		this.ownBrowserAsk = undefined;
+	/** Asks pine what it has to tell or ask. An older pine has no such list, and then nothing is asked. */
+	async checkNotices(): Promise<void> {
+		const got = await api.notices().catch(() => undefined);
+		if (!got) return;
+		this.notices = got.notices;
 		this.touch();
-		try {
-			localStorage.setItem("pine.ownBrowser.asked", "1");
-		} catch {
-			// Then it was the last time for this window all the same.
+		// What this page kept of an answer before pine kept them: handed to pine once, so that it is not asked again.
+		for (const [key, id] of [["pine.browser.later", "browser"], ["pine.ownBrowser.asked", "own-browser"]] as const) {
+			let kept: string | null = null;
+			try {
+				kept = localStorage.getItem(key);
+				if (kept !== null) localStorage.removeItem(key);
+			} catch {
+				// No storage: nothing was kept there.
+			}
+			if (kept === null || !this.notices.some((n) => n.id === id)) continue;
+			if (id === "browser" && kept !== (await api.overview().catch(() => undefined))?.version) continue;
+			await this.noticeLater(id);
 		}
-		if (!get || !asked) return;
-		// pine is made known to the browsers here, and the extension's page opens in the owner's browser.
-		if (await this.attempt(() => api.connectOwnBrowser(true))) await bridge.open(asked.store);
 	}
 
-	/** Not now: it is not asked again until pine is another version. Settings > General still offers it. */
-	async browserLater(): Promise<void> {
-		this.browserAsk = false;
+	/** Not now (or, for news, seen): pine keeps the answer, and no UI asks again. Settings still offers what was offered. */
+	async noticeLater(id: string): Promise<void> {
+		const n = this.notices.find((x) => x.id === id);
+		if (!n) return;
+		this.notices = this.notices.filter((x) => x !== n);
 		this.touch();
-		const over = await api.overview().catch(() => undefined);
-		try {
-			if (over) localStorage.setItem("pine.browser.later", over.version);
-		} catch {
-			// Then it is asked again next time.
+		await api.answerNotice(id, n.kind === "news" ? "seen" : "later").catch(() => undefined);
+	}
+
+	/** The owner's yes to a notice: what its action names, done with the calls this page has anyway. */
+	async noticeAct(id: string): Promise<void> {
+		const n = this.notices.find((x) => x.id === id);
+		if (!n) return;
+		if (n.action?.do === "fetch-browser") {
+			// The notice stays in front while the build is fetched, and goes when pine says the browser is there.
+			await this.fetchBrowser();
+			return this.checkNotices();
 		}
+		await this.noticeLater(id);
+		if (n.action?.do === "own-browser") {
+			// pine is made known to the browsers here, and the extension's page opens in the owner's browser.
+			if ((await this.attempt(() => api.connectOwnBrowser(true))) && n.action.url) await bridge.open(n.action.url);
+		} else if (n.action?.do === "views" && this.hasView) this.open("view");
 	}
 
 	/** Fetch the browser build with the pine this app runs; what it prints is shown as it comes. */
@@ -1974,6 +2143,8 @@ export class Store extends Model {
 				dock: arranged,
 				widths: { ...this.widths },
 				folded: [...this.folded],
+				lens: this.lens,
+				...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
 		} else {
@@ -2135,8 +2306,9 @@ export class Store extends Model {
 		if (!this.agent(agent)) this.agents = await this.askAgents().catch(() => this.agents);
 		if (!this.agent(agent)) return this.flash(`There is no agent called ${agent}.`, "bad");
 		const tab = new Tab("chat", agent, session);
+		tab.held = [];
 		const kept = this.drafts.get(tab.key);
-		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), this.drafts.delete(tab.key));
+		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.stashes = kept.stashes ?? []), this.drafts.delete(tab.key));
 		this.tabs.push(tab);
 		if (front) this.activate(tab);
 		else {
@@ -2160,39 +2332,74 @@ export class Store extends Model {
 		tab.goal = goal?.goal;
 		tab.swarm = (await api.swarm(agent, session).catch(() => undefined))?.swarm;
 		tab.bookmarks = await api.bookmarks(agent, session).catch(() => []);
-		// The tab can be used before it is filled (the window shows first): what came live meanwhile (a message
-		// the owner sent, the work it started, a question) goes after the history, and once only.
-		const early = tab.items;
-		tab.items = [];
+		// The tab can be used before it is filled (the window shows first). What the owner did in it meanwhile (a
+		// message, a question answered) goes after the history, and once only: a message the history shows already
+		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
+		const done = new Set<number>();
 		try {
 			const history = (await api.history(agent, session)).filter((t) => t.depth === 0).reverse();
+			// Nothing waits from here to the end of the loop: no message can come between the history and what was there before it.
+			const early = tab.items;
+			tab.items = [];
 			for (const t of history) this.past(tab, t);
 			const told = new Set(history.map((t) => t.id));
-			const done = new Set(history.filter((t) => t.status !== "running" && t.status !== "pending").map((t) => t.id));
-			// The owner's message is in the history once it is a task; the rest of a task that is over is too.
-			// A turn's questions are in its record from the moment they were asked.
-			for (const item of early) if (!("task" in item && item.task !== undefined && (done.has(item.task) || ((item.t === "user" || item.t === "questions") && told.has(item.task))))) tab.items.push(item);
+			for (const t of history) if (t.status !== "running" && t.status !== "pending") done.add(t.id);
+			for (const item of early) if (!this.inHistory(item, told, done)) tab.items.push(item);
 			this.takeStats(tab, history.at(-1)?.meta?.stats);
 			// What is still at work goes on live from here.
 			for (const t of history) {
-				if (t.status === "running" || t.status === "pending") {
-					tab.roots.add(t.id);
-					if (t.status === "running") tab.running.add(t.id);
-				} else tab.roots.add(t.id);
+				tab.roots.add(t.id);
+				if (t.status === "running") tab.running.add(t.id);
 			}
 			if (tab.running.size) tab.startedAt = history.find((t) => t.status === "running")?.started ?? Date.now();
 			const steps = await api.todos(agent, session).catch(() => [] as Todo[]);
 			if (steps.some((t) => t.status !== "done")) this.showSteps(tab, -1, steps);
-			if (tab.goal) tab.add({ t: "goal", goal: tab.goal, full: true });
-			if (tab.swarm && tab.swarm.status !== "done") tab.add({ t: "swarm", swarm: tab.swarm, full: true });
+			// (A goal or a swarm set while the tab was read has said so itself.)
+			if (tab.goal && !tab.items.some((i) => i.t === "goal")) tab.add({ t: "goal", goal: tab.goal, full: true });
+			if (tab.swarm && tab.swarm.status !== "done" && !tab.items.some((i) => i.t === "swarm")) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
 		} catch (e) {
-			tab.items.push(...early.filter((item) => !tab.items.includes(item)));
 			tab.note(`Could not load the conversation: ${errText(e)}`, "bad");
 		}
+		// What happened meanwhile, in the order it happened. A turn the history shows whole is not told again;
+		// one that was still at work goes on from where the history left it.
+		const held = tab.held ?? [];
+		tab.held = undefined;
+		for (const e of held) {
+			const p = (e.payload ?? {}) as any;
+			const kind = e.topic.split("/")[2];
+			if (!done.has(Number(p.root ?? p.task))) this.turnEvent(kind, p, e);
+			// Its message is not waited for any more.
+			else if (kind === "started" && p.depth === 0) tab.awaiting = tab.awaiting.filter((x) => !ownMessage(p.prompt, x));
+		}
+		for (const m of this.dirty) m.touch();
+		this.dirty.clear();
 		tab.loaded = true;
 		this.rehome(tab);
 		tab.touch();
 	}
+
+	/** Whether the history shows this item of a tab already: the owner's message once it is a task, a turn's questions, the rest of a turn that is over. */
+	private inHistory(item: Item, told: Set<number>, done: Set<number>): boolean {
+		// A picture that went with a message is shown with the message's task.
+		const of = this.sentWith.get(item) ?? item;
+		if (of.t === "user" && of.steer && told.has(of.steer.task)) return true;
+		const task = "task" in of ? of.task : undefined;
+		if (task === undefined) return false;
+		return done.has(task) || ((of.t === "user" || of.t === "questions") && told.has(task));
+	}
+
+	/**
+	 * The owner's message is a task now. Where the history showed that task first (the tab was still being read
+	 * when the message was sent), the history's stands and this one goes, with the pictures sent along.
+	 */
+	private sentAs(tab: Tab, mine: Of<"user">, task: number, steered?: number): boolean {
+		if (!tab.items.some((x) => x !== mine && x.t === "user" && (steered === undefined ? x.task === task : x.steer?.task === task))) return false;
+		tab.items = tab.items.filter((x) => x !== mine && this.sentWith.get(x) !== mine);
+		return true;
+	}
+
+	/** A picture shown with a message of the owner's, until the history shows both. */
+	private sentWith = new WeakMap<Item, Of<"user">>();
 
 	/**
 	 * Questions shown in another tab before this one knew its tasks (the window shows before the tabs are
@@ -2480,7 +2687,7 @@ export class Store extends Model {
 		for (const tab of tabs) {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
-				if (tab.draft.trim() || tab.attachments.length || tab.quotes.length) this.drafts.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes });
+				if (tab.drafted || tab.stashes.length) this.drafts.set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, stashes: tab.stashes });
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
 				// What a conversation was subscribed to on its own ends when its tab closes (not for an agent's main one).
@@ -2666,11 +2873,12 @@ export class Store extends Model {
 	}
 
 	/** A conversation that works in a folder of the owner's: the one that already does, or a new one named after it. */
-	async openFolder(dir: string, named?: string, worktree = false): Promise<void> {
+	async openFolder(dir: string, named?: string, worktree: boolean | string = false): Promise<void> {
 		const agent = await this.whichAgent(`Which agent works in ${worktree ? "a worktree of " : ""}${baseName(dir)}?`, named);
 		if (!agent) return;
 		const used = await api.folders(agent).catch(() => [] as Array<{ session: string; folder: string }>);
-		const have = used.find((u) => u.folder === dir);
+		// Asked of pine, which knows a folder by more than how its path was written.
+		const have = (await api.folders(agent, dir).catch(() => [] as Array<{ session: string; folder: string }>))[0];
 		// In a worktree it is always a new conversation: one of its own, beside the others in that folder.
 		if (have && !worktree) return this.openTab(agent, have.session);
 		const taken = new Set(["main", ...used.map((u) => u.session), ...(await api.sessions(agent).catch(() => [] as Conversation[])).map((x) => x.session)]);
@@ -2679,7 +2887,7 @@ export class Store extends Model {
 		for (let n = 2; taken.has(name); n++) name = `${base}-${n}`;
 		const done = await this.attempt(() => api.setFolder(agent, name, dir));
 		if (!done) return;
-		const made = worktree ? await this.attempt(() => api.makeWorktree(agent, name)) : undefined;
+		const made = worktree ? await this.attempt(() => api.makeWorktree(agent, name, typeof worktree === "string" ? worktree : undefined)) : undefined;
 		await this.openTab(agent, name);
 		if (made && this.active?.kind === "chat") this.active.note(worktreeNote(made));
 	}
@@ -2710,9 +2918,9 @@ export class Store extends Model {
 	}
 
 	/** What can be done with a conversation's worktree: merge it, bring its base in, discard it; or make one. */
-	async worktreeMenu(tab: Tab): Promise<void> {
+	async worktreeMenu(tab: Tab, read?: { worktree: WorktreeInfo | null }): Promise<void> {
 		if (tab.kind !== "chat") return;
-		const w = (await this.loadPick(`Worktree of ${tab.agent} · ${tab.session}`, () => api.worktree(tab.agent, tab.session)))?.worktree;
+		const w = (read ?? (await this.loadPick(`Worktree of ${tab.agent} · ${tab.session}`, () => api.worktree(tab.agent, tab.session))))?.worktree;
 		if (w === undefined) return;
 		if (!w) {
 			const make = await this.pick({ title: "Work in a worktree?", items: [{ value: "make", label: "Make a worktree of this folder", about: "A separate checkout of the repository on a branch pine/<name>. Files of other conversations are not touched, and you merge it back when the work is done." }, { value: "no", label: "Cancel" }] });
@@ -2845,7 +3053,7 @@ export class Store extends Model {
 		const files = alone ? [] : tab.attachments.splice(0);
 		if (!alone) tab.draft = "";
 		const mine = tab.add({ t: "user", text: typed, files: files.map((f) => f.name), quotes: sent, at: Date.now() });
-		for (const f of files) if (f.preview) tab.add({ t: "media", kind: "image", name: f.name, url: f.preview });
+		for (const f of files) if (f.preview) this.sentWith.set(tab.add({ t: "media", kind: "image", name: f.name, url: f.preview }), mine);
 		tab.awaiting.push(text);
 		tab.touch();
 		// What it answered is no longer open: the tab's mark and the app's icon say so at once.
@@ -2866,6 +3074,9 @@ export class Store extends Model {
 				mine.steer ??= { task, into: steered, at: Date.now() };
 				mine.v++;
 				tab.awaiting = tab.awaiting.filter((p) => p !== text);
+			}
+			if (this.sentAs(tab, mine, task, steered)) tab.touch();
+			if (steered !== undefined) {
 				this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
 			} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
 		} catch (e) {
@@ -3079,13 +3290,23 @@ export class Store extends Model {
 		tab.awaiting.push(arg.trim());
 		tab.touch();
 		try {
-			await api.setGoal(tab.agent, tab.session, { objective: arg.trim() });
+			this.firstRound(tab, mine, (await api.setGoal(tab.agent, tab.session, { objective: arg.trim() })).goal?.task);
 		} catch (e) {
 			tab.awaiting = tab.awaiting.filter((x) => x !== arg.trim());
 			tab.remove(mine);
 			tab.note(`No goal set: ${errText(e)}`, "bad");
 			tab.touch();
 		}
+	}
+
+	/** The objective of a goal or the job of a swarm is a message of the owner's and a task, like one that was typed. */
+	private firstRound(tab: Tab, mine: Of<"user">, task?: number): void {
+		if (task === undefined) return;
+		tab.roots.add(task);
+		mine.task = task;
+		mine.v++;
+		this.sentAs(tab, mine, task);
+		tab.touch();
 	}
 
 	/** /swarm: show it, start one on a job, or pause, resume or clear it. The daemon keeps it and decides everything about it. */
@@ -3108,7 +3329,7 @@ export class Store extends Model {
 		tab.awaiting.push(arg.trim());
 		tab.touch();
 		try {
-			await api.setSwarm(tab.agent, tab.session, { objective: arg.trim() });
+			this.firstRound(tab, mine, (await api.setSwarm(tab.agent, tab.session, { objective: arg.trim() })).swarm?.task);
 		} catch (e) {
 			tab.awaiting = tab.awaiting.filter((x) => x !== arg.trim());
 			tab.remove(mine);
@@ -3633,6 +3854,8 @@ export class Store extends Model {
 		}
 		if (!chat) return name === "stop" && tab?.kind === "task" ? this.stop(tab) : undefined;
 		switch (name) {
+			case "stash":
+				return void chat.stash();
 			case "stop":
 				return this.stop(chat);
 			case "undo":
@@ -3760,7 +3983,7 @@ export class Store extends Model {
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
 		if (e.topic === "pine/skills") return void this.checkSkills();
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (ns !== "agent") return;
 		if (kind === "goal") return this.goalEvent(p);
 		if (kind === "swarm") return this.swarmEvent(p);
@@ -3793,6 +4016,15 @@ export class Store extends Model {
 			if (t.roots.has(p.task)) this.live(t, kind, p, (p.depth ?? 0) - t.baseDepth);
 		}
 
+		// A conversation that is still being read takes what happens in it once its history stands (fill):
+		// until then nothing says which of it the history shows already.
+		const filling = this.tabs.find((t) => t.kind === "chat" && t.held && (t.roots.has(p.root) || (t.agent === p.agent && t.session === p.session)));
+		if (filling) return void filling.held!.push(e);
+		this.turnEvent(kind, p, e);
+	}
+
+	/** What happened in a turn of a conversation, for the tab that shows it. */
+	private turnEvent(kind: string, p: any, e: PineEvent): void {
 		if (kind === "read") {
 			// The work read a message that was steered into it.
 			for (const tab of this.tabs) {
@@ -3931,7 +4163,7 @@ export class Store extends Model {
 	private workOf(tab: Tab): Of<"work"> {
 		if (tab.work && tab.items.at(-1) === tab.work) return tab.work;
 		this.endWork(tab);
-		tab.work = tab.add({ t: "work", parts: [], done: false, open: false, startedAt: Date.now() });
+		tab.work = tab.add({ t: "work", parts: [], done: false, startedAt: Date.now() });
 		return tab.work;
 	}
 

@@ -78,7 +78,7 @@ and pine undoes a change that its own loader cannot read back.
 | Tool | Does |
 |---|---|
 | `agents` [`id`] | Lists the agents with purpose, model, mode, reach and what each has. With `id`, one in full |
-| `update_agent` `id` [`color`] [`scroll`] [`instructions`] [`soul`] [`tooling`] [`model`] [`thinking`] [`mode`] [`tools`] [`delegates`] [`network`] [`read`] [`write`] [`forget`] | Changes only what is given, after you confirm. See "Changing and removing an agent" |
+| `update_agent` `id` [`color`] [`scroll`] [`instructions`] [`soul`] [`tooling`] [`model`] [`thinking`] [`mode`] [`tools`] [`delegates`] [`network`] [`read`] [`write`] [`forget`] [`listen`] | Changes only what is given, after you confirm. `listen`: the topics of your own that the agent's routes may hear ([events.md](events.md), "The `listen` list"). See "Changing and removing an agent" |
 | `rename_agent` `id` `to` | Gives an agent another id ("Renaming an agent") |
 | `remove_agent` `id` [`keep_files`] | Deletes an agent for good; `keep_files` keeps its folder |
 | `settings` | Lists what `set_setting` can change, with current values |
@@ -158,6 +158,7 @@ The keys `set_setting` takes (`settings` lists them with current values):
 | `defaults.introduce` | Agents introduce themselves once, in their first answer to you |
 | `defaults.judge` | Model of goal mode's judge; not set: the agent's own |
 | `defaults.checker` | Model of the sub-agent that checks a swarm's answer; not set: the agent's own |
+| `defaults.search` | The engine of web search when a search names none: `brave`, `keenable`, `duckduckgo`; not set: Brave with a key, else Keenable with a key, else DuckDuckGo ([mcp.md](mcp.md), "Search engines") |
 | `defaults.bashTimeoutSec` | Longest shell command, in seconds (from the next start) |
 | `defaults.taskTimeoutSec` | Longest task, in seconds (from the next start) |
 | `limits.maxConcurrentRuns` | Agents and sub-agents at work at once, all conversations together; 8 (from the next start) |
@@ -170,6 +171,7 @@ The keys `set_setting` takes (`settings` lists them with current values):
 | `security.bypassWhenTainted` | Whether bypass mode stays after outside content |
 | `ui.theme` | The Pine app's theme, by name (`dracula`) |
 | `ui.view` | The view the Pine app draws beside a conversation, by name (`office`), or `off` |
+| `ui.toolCalls` | How a turn's tool calls show while an agent works: `compact`, `standard`, `extended` |
 
 You see old and new value; where the new one gives something up, the question says so. Other
 settings hold at once. No agent can set the control API or secrets. Other keys of `pine.json`
@@ -242,8 +244,10 @@ subscription.
 something to do, no topic only pine publishes on, typed questions without `{{...}}`.
 
 Other agents have `routes`, `add_route` and `remove_route` in your conversations for routes of
-their own: on their own sources' events or shared state, acting only within themselves, never with
-`trust`. They can ask existing decision models; only the main agent adds and removes them.
+their own: on their sources, shared state they may read, their own tasks and schedules, boards,
+pine's start and the topics you listed for them (`listen`), acting only within themselves, never
+with `trust` ([events.md](events.md), "An agent's own routes"). They can ask existing decision
+models; only the main agent adds and removes them.
 
 `trust: "owner"` makes every event on the route count as your words, giving whoever causes one the
 agent's full tools; the question says so. `reply`, `whenBusy`, `priority`, `key` and `label` are
@@ -290,8 +294,8 @@ and conversations are in the sections above.
 |---|---|
 | **Events** | |
 | `sources` | Lists the event sources this conversation can use and who is subscribed |
-| `add_source` `name` `type` `description` [`options`] [`scope`] [`note`] [`throttle`] [`own`] [`ask`] | Sets up a source ([source-types.md](source-types.md)); with `note` it also subscribes. `own: true`: your own device or folder, whose events are trusted. `ask`: secrets you type into the dialog |
-| `subscribe` `source` [`scope`] [`note`] [`when`] [`throttle`] [`fresh`] | Starts being woken by a source; `fresh` gives each event a new conversation ([sources.md](sources.md)) |
+| `add_source` `name` `type` `description` [`options`] [`scope`] [`note`] [`when`] [`throttle` \| `debounce`] [`fresh`] [`own`] [`ask`] | Sets up a source ([source-types.md](source-types.md)); with `note` it also subscribes, with `when`, `throttle` or `debounce`, and `fresh` as `subscribe` takes them. `own: true`: your own device or folder, whose events are trusted. `ask`: secrets you type into the dialog |
+| `subscribe` `source` [`scope`] [`note`] [`when`] [`throttle` \| `debounce`] [`fresh`] | Starts being woken by a source. `throttle`: act on the first event, then ignore the source for a while (default 10 seconds; `"0s"` for every event). `debounce`: wait until the source is quiet, then act once on the last event, for bursts such as files saved into a folder. One of the two. `when`: only matching events. `fresh`: each event in a new conversation ([sources.md](sources.md), "How often the agent is woken") |
 | `unsubscribe` `source` [`scope`] | Ends it; scope `all` ends all of the agent's on that source |
 | `send` `source` [`text`] [`file`] [`data`] | Sends through a source that can (Telegram, MQTT); `file` attaches a workspace picture, video or sound. A message to you on Telegram is never held for approval |
 | `read_source` `source` [`data`] | Reads earlier messages through a source that can be asked (a Slack channel or thread: `data` is `{"channel": "C0123", "thread": "..."}`). Not asked about; the result is outside content |
@@ -302,7 +306,7 @@ and conversations are in the sections above.
 | `add_extension` `source` [`agent`] [`scripts`], `update_extension` `source` [`agent`], `remove_extension` `source` [`agent`] | Main agent only. Installs, updates or removes a pi extension or package; you confirm each ([extensions.md](extensions.md)) |
 | **Schedules** | |
 | `schedules` | Lists the agent's schedules and when each is next due |
-| `add_schedule` `name` `task` + one of `cron`, `every`, `at`, `in` [`scope`] | Runs the task at set times, repeatedly, or once ([events.md](events.md), "Schedules") |
+| `add_schedule` `name` `task` + one of `cron`, `every`, `at`, `in`, `start` [`scope`] | Runs the task at set times, repeatedly, once, or with `start: true` each time pine starts ([events.md](events.md), "Schedules") |
 | `remove_schedule` `name` | Ends a schedule |
 | **MCP servers** | |
 | `mcp_servers` | Lists this conversation's servers, whom each is for, and whether its tools are there or missing (it did not start, or needs a sign-in) |
@@ -310,8 +314,8 @@ and conversations are in the sections above.
 | `remove_mcp_server` `name` | Removes a server, also from the conversation it belongs to |
 | **Skills** | |
 | `skills` | Lists this conversation's skills and whom each is for |
-| `add_skill` `name` `description` `instructions` [`files`] [`scope`] | Writes or replaces a skill; `files` is a workspace folder to copy along ([agents.md](agents.md), "Skills") |
-| `remove_skill` `name` | Deletes a skill from pine's skill folders (not one you listed under `skills`) |
+| `add_skill` `name` `description` `instructions` [`files`] [`scope`], or `folder` | With a name: writes or replaces a skill that pine keeps; `files` is a workspace folder to copy along. With `folder` alone: makes that folder of the agent's workspace a skill folder, whose skills the agent edits itself as files; you are asked in every mode ([agents.md](agents.md), "Two kinds of skills") |
+| `remove_skill` `name` or `folder` | With a name: deletes a skill that pine keeps (not one you listed under `skills`). With `folder`: stops using a skill folder; you confirm, the files stay |
 | **Agents** | |
 | `create_agent` `id` `instructions` [`model`] [`tools`] [`color`] | Main agent only. See "Creating an agent" |
 | **Model servers and models** | |
@@ -322,7 +326,7 @@ and conversations are in the sections above.
 | `remove_model` `model` | Main agent only. Removes a model from pine; refused while used, or for a server's last model |
 | `models` | Lists models (`provider/model`), what each can do, and the agent's own. For the main agent, also what your servers serve that pine lacks or no longer finds |
 | **Signing in** | |
-| `sign_in` `provider` [`way`] | Main agent only. Logs pine in to a provider, such as a Claude or ChatGPT subscription (`way`: `browser`) or an API key (`key`); `typesafe` for Jev. After you confirm, pine's own dialog takes the page, key or code, which never reaches the agent; it is kept in `auth.json`. Same as `pine login` |
+| `sign_in` `provider` [`way`] | Main agent only. Logs pine in to a provider, such as a Claude or ChatGPT subscription (`way`: `browser`) or an API key (`key`); `typesafe` for Jev. `brave` or `keenable`: a key for the agents' web search, kept in `.env` ([mcp.md](mcp.md), "A key for Brave or Keenable"). After you confirm, pine's own dialog takes the page, key or code, which never reaches the agent; it is kept in `auth.json`. Same as `pine login` |
 | `sign_out` `provider` | Main agent only. Removes a sign-in and names the agents that use it |
 | `sign_in_mcp_server` `name` [`agent`] | Main agent only. After you confirm, signs in to a remote MCP server in the browser of pine's computer; pine keeps the token. Same as `pine mcp login <name>` |
 | **Asking, and keeping track** | |
@@ -331,7 +335,8 @@ and conversations are in the sections above.
 | **Other tools** | |
 | `stop_program` [`id`] | Stops a program the conversation's commands left running or started with `background: true`; without `id`, lists them. Never asks. Only with `bash` ([coding.md](coding.md)) |
 | `request_access` [`path`] [`write`] [`network`] `reason` | Asks you for a path outside the workspace (`write: true` to change it) or the network, until reset or restart ([security.md](security.md), "When a call needs something outside: pine asks you") |
-| `delegate` `agent` `task` [`wait`] [`thread`] [`worktree`] | Hands a task to another agent ([agents.md](agents.md), "Handing work to another agent") |
+| `delegate` `agent` `task` [`wait`] [`thread`] [`worktree`] [`files`] | Hands a task to another agent; `files` are files of the caller's that go along as copies ([agents.md](agents.md), "Handing work to another agent") |
+| `give_files` `files` | In a task another agent handed on: gives that agent copies of files, in its own workspace. How a picture or a document gets from one agent to another ([agents.md](agents.md), "Files between agents") |
 | `subagent` `tasks` [`stages`] [`model`] [`thinking`] [`worktree`] [`pool`] [`ids`] [`note`] [`check`] [`verify`] | Runs copies of the agent side by side ([agents.md](agents.md), "Sub-agents"; [boards.md](boards.md)) |
 | `download` `url` `path` | Fetches a file from the web into the workspace ([mcp.md](mcp.md), "Files and pictures from a remote server") |
 | `boards`, `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` | Tasks and notes of a job several agents share ([boards.md](boards.md)) |
@@ -361,8 +366,10 @@ which tells pine whose it is.
 
 Removing "taxes" removes its source, subscription and read access; the server and schedule stay.
 
-A skill needs no entry: its folder, holding a `SKILL.md` and its files, says whom it is for. Agents
-read these folders but cannot write them, and `pine skills` lists them.
+A skill that pine keeps needs no entry: its folder, holding a `SKILL.md` and its files, says whom
+it is for. Agents read these folders but cannot write them, and `pine skills` lists them. A skill
+folder in an agent's workspace, which the agent writes itself, is the one kind with an entry:
+`skills` in its `agent.json`.
 
 ```
 ~/.pine/

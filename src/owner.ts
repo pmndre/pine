@@ -9,19 +9,20 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { addRoute, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
+import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
 import { type AgentConfig, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { findServer, piMcp, serverStates } from "./mcp-config.ts";
+import { isKeyed, KEYED, searchState, signInSearch, signOutSearch } from "./search.ts";
 import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
 import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, removeModelServer, serverUrl } from "./models.ts";
 import type { Router } from "./router.ts";
-import { audit, isInside, realish, sandboxAvailable } from "./security.ts";
+import { audit, isInside, realish, sandboxAvailable, skillFolders } from "./security.ts";
 import { inPi, install as installExtension, listExtensions, newer as newerExtension, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
-import { allSkills, allUnreadSkills, checkSkill, deleteSkill, skillDir, skillsBeside, writeSkill } from "./skills.ts";
+import { allSkills, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
 import type { SourceHost } from "./sources.ts";
 import { localTime, type Scheduler } from "./timers.ts";
 import { errText, type Logger, parseDuration } from "./util.ts";
@@ -324,7 +325,7 @@ export class OwnerApi {
 			return {
 				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), scroll: a.scroll, workspace: a.workspace, dir: a.dir,
 				...(a.model ? { model: a.model } : {}), defaultModel: cfg.defaults.model, thinking: a.thinking, mode: a.mode,
-				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
+				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
 				holdings: { ...this.manager.holdings(a.id), routes: cfg.routes.filter((r) => r.agent === a.id).map((r) => r.name) },
 				files: Object.fromEntries(Object.entries(files).filter(([, text]) => text !== undefined)),
 			};
@@ -352,6 +353,13 @@ export class OwnerApi {
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
 		if (at === "shared") return SHARED_FILES.map((name) => ({ name, about: SHARED_ABOUT[name] ?? "", text: ownText(textOf(path.join(cfg.home, name)) ?? "") }));
 		if (at === "skills") return allSkills(cfg).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
+		// The skill folders agents keep themselves: folders in their workspaces, whose skills are files they edit.
+		// `listed` says whether it is the agent's own entry, which can be taken out here (one in pine.json is not).
+		if (at === "skills/folders") {
+			return Object.values(cfg.agents).flatMap((a) =>
+				skillFolders(cfg, a).map((dir) => ({ agent: a.id, dir, folder: path.relative(realish(a.workspace), dir).split(path.sep).join("/"), skills: allSkills(cfg).filter((s) => s.agent === a.id && s.folder !== undefined && realish(s.folder) === dir).map((s) => s.name), listed: a.skills.some((x) => realish(x) === dir) })),
+			);
+		}
 		if (at === "skills/unread") return allUnreadSkills(cfg).map((s) => ({ ...s, file: s.file.split(path.sep).join("/") }));
 		// Extensions installed into pine's home, and what pi itself has for the owner to bring over (never loaded from there).
 		if (at === "extensions") return (await listExtensions(cfg)).map(({ load: _load, ...x }) => x);
@@ -382,6 +390,7 @@ export class OwnerApi {
 			return rt.getProviders().map((p: any) => ({ id: p.id, name: p.name, signedIn: rt.hasConfiguredAuth(p.id), via: via(p.id), models: safe(() => p.getModels().length, 0), oauth: Boolean(p.auth?.oauth) })).sort((a: any, b: any) => Number(b.signedIn) - Number(a.signedIn) || a.id.localeCompare(b.id));
 		}
 		if (at === "mcp/states") return serverStates(cfg);
+		if (at === "search") return searchState(cfg);
 		if (parts[0] === "models" && parts[1] === "login" && parts.length === 3) {
 			const view = this.logins.view(parts[2]);
 			if (!view) throw new Refusal(404, "there is no such sign-in (it ended a while ago, or pine was restarted). Start it again");
@@ -393,7 +402,7 @@ export class OwnerApi {
 	/** A POST request. Undefined: not one of these. `long` is called by a request that takes as long as a person does. */
 	async post(parts: string[], body: any, long: () => void = () => {}): Promise<unknown | undefined> {
 		const at = parts.join("/");
-		const mine = ["settings", "shared", "skills", "skills/remove", "extensions", "extensions/propose", "extensions/remove", "extensions/update", "schedules", "schedules/remove", "routes", "routes/remove", "decisions", "decisions/remove", "decisions/typesafe", "decisions/typesafe/remove", "sources", "sources/propose", "sources/remove", "models/servers", "models/servers/remove", "models/servers/limit", "models/model", "models/model/set", "models/model/remove", "models/login", "models/logout", "mcp/login"].includes(at) || (parts[0] === "models" && parts[1] === "login" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files") && parts.length === 4);
+		const mine = ["settings", "shared", "skills", "skills/remove", "skills/folder", "skills/folder/remove", "extensions", "extensions/propose", "extensions/remove", "extensions/update", "schedules", "schedules/remove", "routes", "routes/remove", "decisions", "decisions/remove", "decisions/typesafe", "decisions/typesafe/remove", "sources", "sources/propose", "sources/remove", "models/servers", "models/servers/remove", "models/servers/limit", "models/model", "models/model/set", "models/model/remove", "models/login", "models/logout", "mcp/login", "search/key", "search/key/remove"].includes(at) || (parts[0] === "models" && parts[1] === "login" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "write" || parts[3] === "files") && parts.length === 4);
 		if (!mine) return undefined;
 		try {
 			return await this.change(at, parts, body ?? {}, long);
@@ -439,6 +448,7 @@ export class OwnerApi {
 			const dir = skillDir(cfg, holder, scope, "main", skill.name);
 			const seen = skillsBeside(cfg, holder, scope, "main");
 			const there = seen.find((x) => x.name === skill.name && realish(x.dir) !== realish(dir));
+			if (there?.own) throw new Refusal(409, `a skill named "${skill.name}" is in a skill folder of ${holder.id} already (${there.dir}), where the agent keeps it itself; pick another name`);
 			if (there) throw new Refusal(409, `a skill named "${skill.name}" exists already (${there.managed ? (there.scope === "global" ? "for all agents" : there.scope === "agent" ? "an agent's own" : "one conversation's own") : `yours, in ${there.dir}`}); pick another name${there.managed ? ", or remove that one first" : ""}`);
 			const replaced = fs.existsSync(dir);
 			writeSkill(dir, skill);
@@ -450,10 +460,29 @@ export class OwnerApi {
 			const session = str(body.session);
 			const found = allSkills(cfg).find((s) => s.name === body.name && (agent ? s.agent === agent.id && (session ? s.session === session : s.scope === "agent") : s.scope === "global"));
 			if (!found) throw new Refusal(404, `there is no skill "${String(body.name)}" ${agent ? `of ${agent.id}${session ? ` in the conversation ${session}` : ""}` : "for all agents"}`);
+			if (found.own) throw new Refusal(409, `"${found.name}" is in a skill folder of ${found.agent} (${found.dir}), which the agent keeps itself as files: delete its folder there, or take the whole skill folder away`);
 			if (!found.managed) throw new Refusal(409, `"${found.name}" lies in a folder you named in the configuration (${found.dir}), and stays yours: take it out there`);
 			deleteSkill(found.dir, agent ? agent.dir : cfg.home);
 			await manager.refreshSessions(agent ? [agent.id] : undefined);
 			return { removed: true };
+		}
+		// A skill folder: a folder in an agent's workspace becomes one whose skills the agent keeps itself.
+		// The same check and the same entry as the agent's add_skill with a folder, without the question.
+		if (at === "skills/folder") {
+			const agent = this.agent(String(body.agent ?? ""));
+			const found = checkSkillFolder(cfg, agent, String(body.folder ?? ""));
+			applyAgentChange(cfg, agent, { json: skillFolderChange(agent, found.dir, found.entry) });
+			await manager.refreshSessions([agent.id]);
+			this.log.info(`${found.dir} is a skill folder of ${agent.id} now, through the control API`);
+			return { agent: agent.id, dir: found.dir, skills: found.skills.map((s) => s.name), unread: found.unread.length };
+		}
+		if (at === "skills/folder/remove") {
+			const agent = this.agent(String(body.agent ?? ""));
+			const found = findSkillFolder(cfg, agent, String(body.folder ?? ""));
+			applyAgentChange(cfg, agent, { json: skillFolderChange(agent, found.dir) });
+			await manager.refreshSessions([agent.id]);
+			this.log.info(`${found.dir} is no longer a skill folder of ${agent.id}, through the control API`);
+			return { removed: true, skills: found.skills.map((s) => s.name) };
 		}
 
 		// An extension is a program inside the daemon. Here it is the owner who installs it: the page shows
@@ -497,8 +526,8 @@ export class OwnerApi {
 		if (at === "schedules") {
 			const sched = this.need(this.schedules, "a scheduler");
 			const agent = this.maybeAgent(body.agent);
-			const given = [body.cron, body.every, body.at, body.in].filter((x) => x !== undefined && x !== null && x !== "");
-			if (given.length !== 1) throw new Refusal(400, 'give exactly one of "cron" (set times), "every" (an interval), "at" (once, at a time) or "in" (once, after this long)');
+			const given = [body.cron, body.every, body.at, body.in, body.start === true ? true : undefined].filter((x) => x !== undefined && x !== null && x !== "");
+			if (given.length !== 1) throw new Refusal(400, 'give exactly one of "cron" (set times), "every" (an interval), "at" (once, at a time), "in" (once, after this long) or "start": true (each time pine starts)');
 			if (str(body.every) && parseDuration(body.every) < 60_000) throw new Refusal(400, '"every" must be at least "1m"');
 			let when: number | undefined;
 			if (str(body.in)) when = Date.now() + parseDuration(body.in);
@@ -508,7 +537,7 @@ export class OwnerApi {
 				if (when! < Date.now() - 60_000) throw new Refusal(400, `${body.at} is in the past: it is ${localTime(Date.now()).replace("T", " ")} now`);
 			}
 			if (str(body.session) && !agent) throw new Refusal(400, '"session" names a conversation of an agent: give "agent" too');
-			const raw = { name: body.name, task: body.task, cron: str(body.cron), every: str(body.every), at: when, session: agent ? str(body.session) : undefined };
+			const raw = { name: body.name, task: body.task, cron: str(body.cron), every: str(body.every), at: when, start: body.start === true, session: agent ? str(body.session) : undefined };
 			// `replace` names the schedule of the same agent (or of all agents) this one takes the place of.
 			if (str(body.replace)) return sched.replace(agent?.id, String(body.replace), raw);
 			return sched.add(agent?.id, sched.check(raw));
@@ -617,6 +646,24 @@ export class OwnerApi {
 				throw new Refusal(409, errText(e));
 			}
 			return { signedIn: true };
+		}
+		// A web search engine's key (src/search.ts): the same functions as the main agent's sign_in and sign_out.
+		if (at === "search/key" || at === "search/key/remove") {
+			const engine = String(body.engine ?? "");
+			if (!isKeyed(engine)) throw new Refusal(400, `engine is one of: ${KEYED.join(", ")}`);
+			if (at === "search/key/remove") signOutSearch(cfg, engine);
+			else {
+				const key = String(body.key ?? "").trim();
+				if (!key) throw new Refusal(400, "the key is empty");
+				manager.sources?.keepOut([key]);
+				try {
+					await signInSearch(cfg, engine, key);
+				} catch (e) {
+					throw new Refusal(409, errText(e));
+				}
+			}
+			await manager.refreshSessions();
+			return searchState(cfg);
 		}
 		if (at === "decisions/typesafe/remove") {
 			signOutTypesafe(cfg);

@@ -374,3 +374,24 @@ test("cleanWindowLayout keeps the arrangement of tabs, checked: conversations by
 	assert.equal(cleanWindowLayout({ tabs: [], dock: { kind: "split", dir: "row", sizes: [], children: [] } })?.dock, undefined);
 	assert.equal(cleanWindowLayout({ tabs: [], dock: "row" })?.dock, undefined);
 });
+
+test("a window's lens is kept when it is one of the four, in its layout and in what the next window starts from", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	assert.equal(cleanWindowLayout({ tabs, lens: "automations" })?.lens, "automations");
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "worktrees" }) ?? {}, "lens"), false);
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "bogus" }) ?? {}, "lens"), false);
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: 3 }) ?? {}, "lens"), false);
+	assert.equal(cleanChromeLayout({ lens: "all" })?.lens, "all");
+	const layout = cleanWindowLayout({ tabs, lens: "projects" });
+	assert.ok(layout);
+	assert.equal(chromeOf(layout).lens, "projects");
+});
+
+test("what is pinned in the lenses is kept with a window's layout and in what the next window starts from, and left out when nothing is", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs }) ?? {}, "pinned"), false);
+	assert.deepEqual(cleanChromeLayout({ pinned: ["project:/dev/pine", "", "project:/dev/pine"] })?.pinned, ["project:/dev/pine"]);
+	const layout = cleanWindowLayout({ tabs, pinned: ["worktree:/dev/pine/.pine/worktrees/x"] });
+	assert.ok(layout);
+	assert.deepEqual(chromeOf(layout).pinned, ["worktree:/dev/pine/.pine/worktrees/x"]);
+});

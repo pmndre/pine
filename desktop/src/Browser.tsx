@@ -108,7 +108,10 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	}, [tab.agent, tab.session, tab.codeTick, hosted]);
 
 	// The picture: one after another while a page is open, each drawn when it is whole.
-	const open = state?.open === true;
+	// In the owner's own browser the page is a tab there, which they look at and use themselves: nothing of it is drawn
+	// or driven from here. (A picture asked for again and again made that tab flash in front of them.)
+	const own = state?.own === true;
+	const open = state?.open === true && !own;
 	useEffect(() => {
 		if (!open || inApp) return void setDrawn(false);
 		let over = false;
@@ -326,6 +329,16 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				</ScrollArea>
 			) : !state ? (
 				lookError ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
+			) : own ? (
+				<Empty data-state="own-browser">
+					<EmptyHeader>
+						<EmptyMedia variant="icon">
+							<EyeIcon />
+						</EmptyMedia>
+						<EmptyTitle>This conversation works in your own browser</EmptyTitle>
+						<EmptyDescription>Its pages are tabs in your browser, in the tab group named pine. Look at them there and use them yourself. To have the agent work in pine's own browser again, tell it so.</EmptyDescription>
+					</EmptyHeader>
+				</Empty>
 			) : (
 				<Empty data-state="no-page">
 					<EmptyHeader>

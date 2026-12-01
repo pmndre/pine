@@ -16,7 +16,7 @@ does with it is in [references/desktop.md](../references/desktop.md). Before you
 | `npm run dev:preview` | The page in an ordinary browser on a throwaway pine. `-- --home <dir>` uses that home instead. See "The page in a browser" |
 | `npm run dev:preview:home` | The same on `~/.pine`, at the next port. Its agents are your real ones |
 | `npm run check` | Type check |
-| `npm test` | The app from end to end (`scripts/test.mjs`): see "Tests" |
+| `npm test` | Both kinds of tests, one after the other: `npm run test:unit` (no app, nothing built) and `npm run test:app` (the real app). See "Tests" |
 | `npm run pack` | The app for this system, with pine, Node and the helpers inside. See "Packing and signing" |
 | `npm run dist` | The same, and what is handed out: a disk image, an AppImage and a .deb, an installer |
 | `node scripts/smoke.mjs` | Starts a packed app from a folder of its own on a home of its own, and checks that it answers with the pine and Node it carries, that the terminal runs and a Run block reports, that `pine` works through its link (`pine.cmd` on Windows), and on a Mac that pine finds the helpers in the app. Run it on the system the app was packed for |
@@ -382,11 +382,18 @@ dark or phone twin is written.
 
 ## Tests
 
-`npm test` in `desktop/` (`scripts/test.mjs`) builds the app once into a temp folder of the run's
-own and starts the real app from it on a pine home of its own with the scripted model, drawn and
-never shown (`PINE_DESKTOP_HEADLESS`; `PINE_DESKTOP_SHOW=1` shows it). Files run side by side (one
-per two idle processors, two to six), two minutes at most a test; a file that failed is run again
-alone. A file run alone with `node --test` builds for itself. `command.test.ts`, `updates.test.ts`,
-`daemon.test.ts`, `preview.test.ts` and `fds.test.ts` need no window; `setup.test.ts` starts the
-app on a stand-in pine without a home. With `PINE_LIVE=1` on a Mac it also dictates with the real
-voice helper from a recording. The repository's `AGENTS.md`, "Tests", has the rest.
+The tests are of two kinds, told apart by where a file lies (the repository's `TESTS.md` says what
+goes where and why):
+
+| Command | Files | What they are |
+|---|---|---|
+| `npm run test:unit` | `test/*.test.ts`, `test/page/*.test.ts` | No app. Modules of the main process and of the page under plain Node, and in `test/page/` the page's real store on a real pine of the test's own (`openPage()` in `test/support/page.ts`): what the page does, without a window. Nothing is built; it runs on every system, in about twenty seconds |
+| `npm run test:app` | `test/app/*.test.ts` | The real app, for the few things that exist nowhere else: the start from end to end, what the main process does with a pine, the security boundaries of the real renderer. Each test starts an app, a home and a pine of its own (`startApp()` in `test/support/app.ts`) |
+
+`scripts/test.mjs` runs both. For a file of `test/app` it builds the app once into a temp folder of
+the run's own, and the tests start that build, drawn and never shown (`PINE_DESKTOP_HEADLESS`;
+`PINE_DESKTOP_SHOW=1` shows it), as many apps side by side as the computer has room for (one per
+two idle processors, two to six), two minutes at most a test. A file that failed is run again
+alone. A file run alone with `node --test` builds for itself if it needs the app. With `PINE_LIVE=1`
+on a Mac `test/app/voice-live.test.ts` dictates with the real voice helper from a recording. The
+repository's `AGENTS.md`, "Tests", has the rest.

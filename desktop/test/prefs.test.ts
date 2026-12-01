@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "../electron/prefs-file.ts";
-import { launchApp } from "./support/app.ts";
 
 const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), "pine-prefs-"));
 
@@ -66,24 +65,4 @@ test("prefs.json: an unreadable one is set aside whole, and its notes are kept s
 test("prefs.json: the machines it named that the list does not keep are named", () => {
 	assert.deepEqual(droppedHosts(["build-box", "not a host", " you@elsewhere ", 7], ["build-box", "you@elsewhere"]), ["not a host", "7"]);
 	assert.deepEqual(droppedHosts(undefined, []), []);
-});
-
-test("the app: a prefs.json it cannot read is set aside and noted, never written over, and what it saves on quitting is whole", async () => {
-	const home = folder();
-	const data = path.join(home, "desktop-data");
-	fs.mkdirSync(data, { recursive: true });
-	fs.writeFileSync(path.join(data, "prefs.json"), HALF);
-	const app = await launchApp({ ...process.env, PINE_HOME: home, PINE_DESKTOP_DATA: data, PINE_SKIP_DOWNLOADS: "1", PINE_DESKTOP_DEV_URL: "", PINE_DESKTOP_RELEASES: "" });
-	try {
-		const page = await app.firstWindow();
-		await page.waitForFunction(() => Boolean((window as any).pine?.state));
-		assert.deepEqual((await page.evaluate(() => (window as any).pine.state())).prefs.hosts, []);
-		assert.equal(fs.readFileSync(path.join(data, "prefs.json.unreadable"), "utf8"), HALF);
-		assert.match(fs.readFileSync(path.join(data, "prefs.log"), "utf8"), /prefs\.json\.unreadable/, "the log names the file it was set aside as");
-	} finally {
-		await app.close();
-	}
-	JSON.parse(fs.readFileSync(path.join(data, "prefs.json"), "utf8"));
-	assert.equal(fs.readFileSync(path.join(data, "prefs.json.unreadable"), "utf8"), HALF);
-	assert.deepEqual(fs.readdirSync(data).filter((f) => f.endsWith(".tmp")), []);
 });

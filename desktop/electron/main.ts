@@ -11,7 +11,7 @@ import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools 
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
 import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "./access/control.ts";
 import type { Cipher } from "./access/host.ts";
-import { createAnnouncer, isPairAddress } from "./access/nearby.ts";
+import { createAnnouncer, pairAddress } from "./access/nearby.ts";
 import { startStandIn } from "./access/stand-in.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
 import { callDaemon, followEvents, mediaFromDaemon, pageCsp, VIEW_CSP } from "./daemon.ts";
@@ -721,16 +721,23 @@ let accessStarted: Promise<void> | undefined;
  * the one that asked; the page shows the Add a device dialog too, for a browser that is not the
  * default one. Nothing while browser access is off. Any site can send the owner here: the browser asks
  * first, the link goes to this computer's browser only, and nothing is kept without Allow.
+ * With the address of the web client that asked (`?service=`), "Test services" on and a test
+ * service's address, the pairing is that service's (`testPairing`): the dialog and the question say
+ * so, and Allow takes the device's digits typed. Any other address is not used.
  */
 async function pairFromAddress(url: string): Promise<void> {
-	if (!isPairAddress(url)) return;
+	const asked = pairAddress(url);
+	if (!asked) return;
 	await accessStarted;
 	if (!access) return;
 	const now = await access.state();
 	if (!now.enabled || now.status === "off") return;
-	// A pairing open or a device asking stays as it is: opening one would cancel it, and any site may send this address.
-	if (now.pairing || now.request) return;
-	const opened = await access.openPairing().catch(() => undefined);
+	// A pairing open, a device asking or a test pairing under way stays as it is: opening one would cancel it, and any site may send this address.
+	if (now.pairing || now.request || now.testService) return;
+	const atTest = asked.service ? await access.testPairing(asked.service).catch(() => null) : undefined;
+	// A test service that could not be waited at opens nothing: the owner asked for that one.
+	if (atTest === null) return;
+	const opened = atTest ?? (await access.openPairing().catch(() => undefined));
 	if (!opened) return;
 	openOutside(opened.link);
 	const target = ensureLocalWindow();
@@ -757,6 +764,7 @@ function accessChange(raw: unknown): AccessChange {
 		...(typeof said.enabled === "boolean" ? { enabled: said.enabled } : {}),
 		...(typeof said.openAtLogin === "boolean" ? { openAtLogin: said.openAtLogin } : {}),
 		...(typeof said.service === "string" ? { service: said.service.slice(0, 400) } : {}),
+		...(typeof said.testServices === "boolean" ? { testServices: said.testServices } : {}),
 		// The relay's password passes here once, to the sealed file, and is never sent back to the page.
 		...(relay && typeof relay.address === "string" ? { relay: { address: relay.address.slice(0, 400), username: text(relay.username), password: text(relay.password) } } : {}),
 	};
@@ -1273,7 +1281,7 @@ function buildMenu(): void {
 				...(isMac ? [] : [{ type: "separator" as const }, item("Settings…", "settings", "Ctrl+,"), item("Add a Device…", "add-device", "Ctrl+Shift+D"), { role: "quit" as const }]),
 			],
 		},
-		{ label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "pasteAndMatchStyle" }, { role: "selectAll" }, { type: "separator" }, item("Find in Conversation", "find", "CmdOrCtrl+F"), item("Copy Last Answer", "copy", "CmdOrCtrl+Shift+C"), ...(isMac || !voiceTools().unavailable ? [item("Dictate Message", "voice", "Ctrl+R")] : [])] },
+		{ label: "Edit", submenu: [{ role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "pasteAndMatchStyle" }, { role: "selectAll" }, { type: "separator" }, item("Find in Conversation", "find", "CmdOrCtrl+F"), item("Copy Last Answer", "copy", "CmdOrCtrl+Shift+C"), item("Stash Message", "stash", "CmdOrCtrl+Shift+S"), ...(isMac || !voiceTools().unavailable ? [item("Dictate Message", "voice", "Ctrl+R")] : [])] },
 		{
 			label: "View",
 			submenu: [
@@ -1604,7 +1612,7 @@ function wire(): void {
 		if (!pairing) throw new Error("No pairing is open. Press Add a device.");
 		clipboard.writeText(pairing.link);
 	});
-	handle("pine:access-answer", (_w, yes: unknown, id: unknown) => accessOn().answer(yes === true, typeof id === "string" ? id.slice(0, 64) : undefined));
+	handle("pine:access-answer", (_w, yes: unknown, id: unknown, digits: unknown) => accessOn().answer(yes === true, typeof id === "string" ? id.slice(0, 64) : undefined, typeof digits === "string" ? digits.slice(0, 8) : undefined));
 	handle("pine:access-remove", (_w, id: unknown) => {
 		if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error("That device is not in the list.");
 		return accessOn().remove(id);

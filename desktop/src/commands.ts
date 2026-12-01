@@ -142,6 +142,7 @@ export const COMMANDS: Command[] = [
 			return store.command("voice");
 		},
 	},
+	{ name: "stash", title: "Stash the message", about: "Put the message aside, with its quotes and files, to bring it back later", keys: "⇧⌘S", chat: true, run: menu("stash") },
 	{ name: "attach", title: "Attach files", about: "Attach files to your next message", keys: "⇧⌘A", chat: true, run: menu("attach") },
 	{ name: "detach", title: "Remove attached files", about: "Remove the files attached to the next message", hint: "[n]", chat: true, run: (args, tab) => {
 		if (!tab) return;

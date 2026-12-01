@@ -81,6 +81,8 @@ export interface PairingOptions {
 	computerName?: () => string;
 	/** A device was paired (the app's notification). */
 	paired?: (device: Device) => void;
+	/** A pairing opened with `open()` is over: a device was paired with it, or it was refused, expired, left or cancelled. Once for each. */
+	ended?: (why: Ended | "paired") => void;
 	pairingMs?: number;
 	answerMs?: number;
 	/** The least time between two codeless sessions (`NEARBY_GAP_MS`; the native cores' helper sets none, its tests ask in a row). */
@@ -137,6 +139,8 @@ interface Open {
 	decided?: boolean;
 	/** Withdraws the question to the owner. */
 	abort: AbortController;
+	/** `ended` was called for it. */
+	over?: boolean;
 	timer: ReturnType<typeof setTimeout>;
 }
 
@@ -195,8 +199,16 @@ export function createPairing(options: PairingOptions): Pairing {
 		options.suspended?.(new Date(suspendedUntil));
 	};
 
+	/** An opened pairing is over, said once. */
+	const over = (which: Open, why: Ended | "paired") => {
+		if (which.kind !== "code" || which.over) return;
+		which.over = true;
+		options.ended?.(why);
+	};
+
 	const close = (which: Open, why: Ended) => {
 		clearTimeout(which.timer);
+		over(which, why);
 		if (open === which) open = undefined;
 		if (nearby === which) {
 			nearby = undefined;
@@ -253,6 +265,7 @@ export function createPairing(options: PairingOptions): Pairing {
 				if (open === which) open = undefined;
 				if (nearby === which) nearby = undefined;
 				options.paired?.(device);
+				over(which, "paired");
 			})
 			.catch(() => {
 				which.decided = true;

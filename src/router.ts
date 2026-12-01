@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { AgentManager } from "./agents.ts";
-import { mainAgentId, type PineConfig, type RouteConfig } from "./config.ts";
+import { mainAgentId, ownBoardEvent, ownListens, type PineConfig, type RouteConfig } from "./config.ts";
 /** One model call without tools or history, as a route's "call" makes it. */
 export interface CompleteOptions {
 	prompt: string;
@@ -84,6 +84,10 @@ export class Router {
 			this.log.warn(`route ${route.name}: dropped ${e.topic} #${e.id} after ${e.hops} hops (loop?)`);
 			return;
 		}
+		// A route of an agent's own hears what that agent may hear now, asked for each event: what it rested on
+		// (a source for all agents, a key it may read, its owner's list) can be taken away after it was added,
+		// and a board of another agent's can have the name of one of its own.
+		if (route.of && (!ownListens(this.cfg, route.of, e.topic) || (e.topic.startsWith("board/") && !ownBoardEvent(route.of, e.payload)))) return;
 		const ctx = this.context(e);
 		if (!matchWhen(route.when, ctx)) return;
 		const key = `${route.name}|${render(route.key ?? "{{topic}}", ctx)}`;

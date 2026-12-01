@@ -36,6 +36,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { TranscriptEntry } from "../types.ts";
 import type { AskedQuestion, PineEvent, Task } from "../types.ts";
+import { TOOL_CALLS, type ToolCalls } from "../config.ts";
 import { silent } from "../silent.ts";
 import { errText, expandHome, openInSystem, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
@@ -626,14 +627,17 @@ type WorkRow = { part: WorkPart; y: number; height: number } | "toggle" | undefi
 class Work implements Component {
 	open = false;
 	done = false;
+	private closed = false;
 	private parts: WorkPart[] = [];
 	private started = Date.now();
 	private ms = 0;
-	private toggled: (work: Work) => void;
+	private toggled: (work: Work, auto: boolean) => void;
+	private mode: () => ToolCalls;
 	private rows: WorkRow[] = [];
 
-	constructor(toggled: (work: Work) => void) {
+	constructor(toggled: (work: Work, auto: boolean) => void, mode: () => ToolCalls) {
 		this.toggled = toggled;
+		this.mode = mode;
 	}
 
 	add(part: WorkPart): WorkPart {
@@ -644,8 +648,10 @@ class Work implements Component {
 	/** The turn is over, or something else came after this work. */
 	finish(): void {
 		if (this.done) return;
+		const shown = this.shown();
 		this.done = true;
 		this.ms = Date.now() - this.started;
+		if (shown && !this.shown()) this.toggled(this, true);
 	}
 
 	invalidate(): void {
@@ -654,14 +660,15 @@ class Work implements Component {
 
 	/** All of it is shown: somebody opened it, or opened a thought in it, which a few last lines would cut off. */
 	private shown(): boolean {
-		return this.open || this.parts.some((p) => p.thought?.open);
+		return this.open || this.parts.some((p) => p.thought?.open) || (!this.done && !this.closed && this.mode() === "extended");
 	}
 
 	/** Open it, or close it and with it what was opened inside. */
 	private toggle(): void {
 		this.open = !this.shown();
+		this.closed = !this.open;
 		if (!this.open) for (const p of this.parts) if (p.thought) p.thought.open = false;
-		this.toggled(this);
+		this.toggled(this, false);
 	}
 
 	/** The first line: how many tool calls, of which tools, how many thoughts, what failed, how long it took. */
@@ -691,7 +698,7 @@ class Work implements Component {
 		const put = (line: string, row: WorkRow) => (out.push(line), rows.push(row));
 		const all = (part: WorkPart): Array<{ line: string; row: WorkRow }> => part.component.render(width).map((line, y, lines) => ({ line, row: { part, y, height: lines.length } }));
 		this.rows = rows;
-		if (this.parts.length < 2) {
+		if (this.parts.length < 2 && (this.done || !this.parts.length || this.mode() === "standard")) {
 			for (const l of this.parts.flatMap(all)) put(l.line, l.row);
 			return out;
 		}
@@ -705,7 +712,7 @@ class Work implements Component {
 			if (out.length > TAIL + 1) put(` ${c.gray("▴ close")}`, "toggle");
 		} else if (!this.done) {
 			const lines = this.parts.flatMap((part) => (part.brief ? [{ line: truncateToWidth(` ${c.gray(part.brief())}`, width), row: "toggle" as WorkRow }] : all(part)));
-			const tail = lines.slice(-TAIL);
+			const tail = this.mode() === "standard" ? lines.slice(-TAIL) : [];
 			// Not from the middle of something: a failed call's error without the call says little.
 			const whole = tail.findIndex((l) => l.row === "toggle" || !l.row || l.row.y === 0);
 			for (const l of tail.slice(Math.max(0, whole))) put(l.line, l.row);
@@ -1492,6 +1499,7 @@ export class PineTui {
 	private focused = true;
 	/** Whether to call for attention when something ends or waits while the window is not in front. */
 	private notify = true;
+	private toolCalls: ToolCalls = "standard";
 
 	constructor(opts: TuiOptions) {
 		this.opts = opts;
@@ -1592,6 +1600,32 @@ export class PineTui {
 		this.saveTabs();
 		void this.refreshTaints();
 		void this.refreshPins();
+		void this.refreshToolCalls();
+		// Waited for: it is said before the owner writes, so that it never lands in the middle of a turn's work.
+		await this.tellNotices();
+	}
+
+	/**
+	 * What pine has to tell or ask at a start (src/notices.ts), said in the conversation in front in a terminal's
+	 * words: pine's own text, and the command that does it. What pine needs is said at every start until it is
+	 * there. An offer is said once, and saying it is its answer. What only the Pine app shows (a view) is left to it.
+	 */
+	private async tellNotices(): Promise<void> {
+		const got = await this.client.notices().catch(() => undefined);
+		for (const n of got?.notices ?? []) {
+			if ((n.here && this.opts.remote) || n.action?.do === "views") continue;
+			this.say(this.active, `${c.yellow(c.bold(n.title))}\n${n.text}${n.terminal ? `\n${c.gray("In a terminal:")} ${c.cyan(n.terminal)}` : ""}`);
+			if (n.kind !== "needed") void this.client.answerNotice(n.id, n.kind === "news" ? "seen" : "later").catch(() => {});
+		}
+		this.tui.requestRender();
+	}
+
+	private async refreshToolCalls(): Promise<void> {
+		const now = (await this.client.settings().catch(() => [])).find((s) => s.key === "ui.toolCalls")?.now;
+		const mode = TOOL_CALLS.find((m) => m === now) ?? "standard";
+		if (mode === this.toolCalls) return;
+		this.toolCalls = mode;
+		this.tui.requestRender();
 	}
 
 	/** Remember which conversations are open, so that the next start opens the same tabs. */
@@ -1969,13 +2003,13 @@ export class PineTui {
 	}
 
 	/** Something in the conversation was opened or closed with a click: it stays in the window. */
-	private keepInView(tab: Tab, what: object, open: boolean): void {
+	private keepInView(tab: Tab, what: object, open: boolean, auto = false): void {
 		const scroll = tab.scroll;
 		if (open) {
 			// It grows downwards from its first line. A window that follows the end would run after
 			// the end and take that line out of sight, so it stays where it is.
 			if (scroll.isFollowingEnd && this.rowOf(tab) - scroll.viewportHeight > this.rowOf(tab, what)) scroll.scrollTo(scroll.scrollTop, { disableFollow: true });
-		} else {
+		} else if (!auto || !scroll.isFollowingEnd) {
 			// Closed from far down in it: the one line that is left must not end up above the window.
 			const top = this.rowOf(tab, what);
 			if (top < scroll.scrollTop) scroll.scrollTo(top);
@@ -2006,7 +2040,7 @@ export class PineTui {
 	private work(tab: Tab): Work {
 		if (tab.work && tab.doc.children.at(-1) === tab.work) return tab.work;
 		tab.work?.finish();
-		tab.work = new Work((w) => this.keepInView(tab, w, w.open));
+		tab.work = new Work((w, auto) => this.keepInView(tab, w, w.open, auto), () => this.toolCalls);
 		if (tab.doc.children.length) tab.doc.addChild(new Spacer(1));
 		tab.doc.addChild(tab.work);
 		if (tab !== this.active) tab.unread = true;
@@ -2622,19 +2656,22 @@ export class PineTui {
 			},
 			remove: async (conv) => {
 				let gone: { unsubscribed: string[]; sources: string[]; servers: string[] };
+				const inFront = this.active.kind === "chat" && this.active.agent === agent && this.active.session === conv.session;
 				try {
 					gone = await this.client.removeSession(agent, conv.session);
 				} catch (e) {
 					this.flash(errText(e), 6000);
 					return false;
 				}
-				// A tab that showed it has nothing left to show.
+				// A tab that showed it has nothing left to show. (pine says so to every UI, this one too: the tabs
+				// may have followed that already.)
 				const showing = this.tabs.filter((x) => x.kind === "chat" && x.agent === agent && x.session === conv.session);
 				for (const tab of showing) this.tabs.splice(this.tabs.indexOf(tab), 1);
-				if (showing.includes(this.active)) {
+				if (inFront) {
 					close();
-					if (this.tabs.length) this.activate(this.tabs[0]);
-					else await this.openTab(agent, "main");
+					const moved = this.tabs.includes(this.active);
+					if (!moved && this.tabs.length) this.activate(this.tabs[0]);
+					else if (!moved) await this.openTab(agent, "main");
 				}
 				this.saveTabs();
 				// What was set up for it alone went with it; say so, since it is gone for good.
@@ -3468,6 +3505,7 @@ export class PineTui {
 			return;
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
+		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
 		if (ns !== "agent") return;

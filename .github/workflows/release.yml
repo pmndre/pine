@@ -511,11 +511,14 @@ jobs:
       # expects Pine.exe at the top of each processor's folder.
       - if: steps.signing.outputs.ready == 'true'
         run: mv desktop/release/win-*unpacked desktop/release/app
+      # With its hidden files: upload-artifact leaves them out by default, and the app needs some
+      # (pi-ai imports its data/.manifest.json at start; without it the app said "pine did not start").
       - if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pine-windows-${{ matrix.arch }}
           path: desktop/release/app/
+          include-hidden-files: true
           retention-days: 3
 
   app-windows-sign:
@@ -591,6 +594,7 @@ jobs:
         with:
           name: pine-windows-unsigned
           path: desktop/release/unsigned/
+          include-hidden-files: true
           retention-days: 3
       - if: steps.signing.outputs.sign == 'true'
         name: Sign both folders (waits for the approval at signpath.io)
@@ -607,6 +611,14 @@ jobs:
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 7200
           output-artifact-directory: desktop/release/signed
+      # The folder the installers are made of has been through artifacts (and SignPath) since
+      # app-windows started it: started again here, so that what was lost on the way is found
+      # before a release goes out. Only x64: this runner cannot start the arm64 app.
+      - if: steps.signing.outputs.ready == 'true'
+        name: Start the x64 folder the installer is made of once
+        run: node desktop/scripts/smoke.mjs desktop/release/$FOLDERS/x64
+        env:
+          FOLDERS: ${{ steps.signing.outputs.sign == 'true' && 'signed' || 'unsigned' }}
       - if: steps.signing.outputs.ready == 'true'
         name: The installers, from the signed folders (unsigned ones without the secrets)
         run: |

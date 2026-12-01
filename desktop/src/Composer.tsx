@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArrowUpIcon, ChevronDownIcon, ClockIcon, CpuIcon, EyeIcon, FileIcon, FolderIcon, MicIcon, PlusIcon, ShieldIcon, SparkleIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CpuIcon, EyeIcon, FileIcon, FolderIcon, MicIcon, PlusIcon, ShieldIcon, SparkleIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Kbd } from "@/components/ui/kbd";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
+import { StashChip } from "@/components/stash-chip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
@@ -157,6 +158,19 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	useSignal("focus-input", () => area.current?.focus());
 	useSignal("focus-reply", () => replyArea.current?.focus());
 
+	const stash = () => {
+		if (!tab.stash()) return;
+		recall.current = -1;
+		close();
+		area.current?.focus();
+	};
+	const unstash = (id: number) => {
+		tab.unstash(id);
+		recall.current = -1;
+		close();
+		area.current?.focus();
+	};
+
 	const replying = tab.quotes.find((q) => q.id === tab.replying);
 	const openReply = (id: number) => {
 		if (tab.replying === id) return replyArea.current?.focus();
@@ -260,6 +274,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			if (!whole && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Escape" || (e.key === "Enter" && !e.shiftKey))) return;
 		}
 		e.preventBaseUIHandler();
+		if (e.code === "KeyS" && e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey) {
+			e.preventDefault();
+			return stash();
+		}
 		if (e.key === "Enter" && !e.shiftKey) {
 			e.preventDefault();
 			return void send(e.altKey ? "queue" : "steer");
@@ -370,6 +388,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				onDragLeave={() => setOver(false)}
 				onDrop={(e) => void onDrop(e)}
 			>
+				{tab.stashes.length ? (
+					<div data-slot="stashes" className="mb-2 flex flex-wrap gap-1.5">
+						{tab.stashes.map((s) => (
+							<StashChip key={s.id} stash={s} swaps={tab.drafted} onRestore={() => unstash(s.id)} onRemove={() => tab.dropStash(s.id)} />
+						))}
+					</div>
+				) : null}
 				<InputGroup className="has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read">
 					{tab.attachments.length || tab.quotes.length || over ? (
 						<InputGroupAddon align="block-start" className="flex-col items-stretch">
@@ -555,6 +580,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							</HoverTooltip>
 						) : null}
 						<span className="ml-auto" />
+						<HoverTooltip>
+							<TooltipTrigger render={<InputGroupButton size="icon-sm" className="aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
+							<TooltipContent>
+								Stash the message to bring it back later
+								<Kbd>{shortcut("⇧⌘S")}</Kbd>
+							</TooltipContent>
+						</HoverTooltip>
 						{DICTATES.includes(store.platform) ? (
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>

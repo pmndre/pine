@@ -11,6 +11,7 @@ import { short } from "./text.ts";
 export type Thing =
 	| { kind: "route"; route?: Route; agent?: string }
 	| { kind: "schedule"; schedule?: Schedule; agent?: string }
+	| { kind: "source"; agent?: string }
 	| { kind: "skill"; skill?: Skill; agent?: string }
 	/** An installed extension, or (without one) a new one to install: from `source` when it is known already. */
 	| { kind: "extension"; extension?: Extension; agent?: string; source?: string };

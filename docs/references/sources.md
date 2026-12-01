@@ -78,8 +78,8 @@ remember in workspace files. Events run side by side, up to `limits.maxConcurren
 | Tool | |
 |---|---|
 | `sources` | Lists what the agent can subscribe to and what is subscribed, in every scope. |
-| `subscribe`, `unsubscribe` | For an existing source, with `scope`, `note`, `when`, `throttle`, `fresh`. |
-| `add_source` | Sets up a new source. With a `note`, it subscribes too. |
+| `subscribe`, `unsubscribe` | For an existing source, with `scope`, `note`, `when`, `throttle` or `debounce`, `fresh`. |
+| `add_source` | Sets up a new source. With a `note`, it subscribes too, and takes `when`, `throttle` or `debounce`, and `fresh` as `subscribe` does. |
 | `remove_source` | Deletes a source with its subscriptions, read access and secrets. |
 | `add_source_type`, `remove_source_type` | Main agent only ("A source type of your own"). |
 
@@ -96,7 +96,8 @@ subscribes or ends a source or watcher for all agents, and it asks you ([setup.m
   "options": { "dir": "~/Scans", "mask": "*.pdf" }, "note": "File it and tell me what it was." }
 ```
 
-Also `scope`, `throttle`, `ask` (optional secret options pine asks you for) and `own` (`true` only
+Also `scope`, what the subscription takes (`when`, `throttle` or `debounce`, `fresh`: "How often
+the agent is woken"), `ask` (optional secret options pine asks you for) and `own` (`true` only
 when you said it is your own device or folder: its events count as your messages, and pine asks
 you). The agent may leave out the name, the description, and a type implied by `dir`, `run`,
 `topics` or an `http(s)` `url`. It knows `folder`, `mqtt`, `webhook`, `ftp`, `telegram`, `http`
@@ -123,6 +124,7 @@ them ([configuration.md](configuration.md), "Secrets").
 ```bash
 pine subscribe main door --note "Say who is at the door. Ignore the cat." --throttle 1m
 pine subscribe main camera --fresh           # a new conversation for every event
+pine subscribe main project --debounce 5s    # once a burst of events is over, with the last one
 pine unsubscribe main door
 ```
 
@@ -147,11 +149,47 @@ In an `agent.json` (in `pine.json` it is the global scope):
 |---|---|---|
 | `note` | | What to do when woken, shown with every event. |
 | `when` | | Only matching events ("Being woken only for what counts"). |
-| `throttle` | `"10s"` | After an event, ignore the source this long. Those events are lost. `"0s"` where every event counts. No default for types where somebody writes to the agent (`talks`). |
-| `debounce` | | Wait this long without a new event, then handle only the last. |
+| `throttle` | `"10s"` | Act on one event, then ignore the source this long. Those events are lost. `"0s"` where every event counts. No default for types where somebody writes to the agent (`talks`), nor with `debounce`. |
+| `debounce` | | Wait until the source has reported nothing new for this long, then wake once, with the last event. For bursts ("How often the agent is woken"). Not together with `throttle`. |
 | `session` | `main` | The conversation that listens. `"new"`: a fresh one per event. |
 | `separate` | `false` | Deliver into a conversation of its own (`on-<source>`, "Trust"). |
 | `prompt` | | Replaces the event's standard text, with templates as in routes (`{{payload.file}}`). |
+
+### How often the agent is woken
+
+A source may report once a week or ten times a second. A subscription says what of that becomes
+a turn of the agent's. There are three ways, and a subscription has one of them:
+
+| What the source does | What to set | What happens |
+|---|---|---|
+| Reports now and then, and each report matters by itself (a scan arrives, a price drops, a door opens) | nothing | The first event wakes the agent, and the source is ignored for the next 10 seconds. |
+| Each event counts, however fast they come (a message, a click on a page, a move in a game) | `"throttle": "0s"` | Every event wakes the agent. |
+| Reports all the time, and one look in a while is enough (a sensor, a log, a camera that sees motion all evening) | `"throttle": "5m"` | The first event wakes the agent; what the source reports in the next five minutes is lost. |
+| Reports in bursts, and the agent is to act once, when the burst is over (files saved by an editor or copied into a folder, a sync, a build that writes many files, a value that flickers before it settles) | `"debounce": "5s"` | Nothing happens while events keep coming. Once the source has been quiet for five seconds, the agent is woken once, with the last event. |
+
+`throttle` acts on the **first** event and drops what follows. `debounce` waits and acts on the
+**last**. They answer the same question, so a subscription takes one of them: the tools refuse
+both, and a subscription with `debounce` has no throttle unless a file sets one.
+
+With `debounce` the agent sees one event of several. The others are not kept for it. So its note
+should tell it to look at the whole, not at the one event: list the folder, read the value, run
+`git status`. A source that is never quiet for as long as the debounce never wakes the agent:
+for one that reports all the time, `throttle` is the right one.
+
+Three more things decide what wakes the agent, and they combine with either:
+
+- `when` lets only matching events through ("Being woken only for what counts"). It is looked at
+  first: an event that does not match neither wakes the agent nor counts for the pace.
+- `fresh` gives every event a conversation of its own ("A fresh conversation for every event").
+- Many types hold back at the source: `settle` of a folder (a file is reported once it has
+  stopped growing, so one save is one event), `every` of what is looked at again and again,
+  `perMinute` of what is told ([source-types.md](source-types.md)).
+
+> Watch my notes folder. When I have saved a few files, wait until I am done and then file them.
+
+```json
+{ "source": "notes", "debounce": "20s", "note": "List the folder and file what is new. The event names only the last file that changed." }
+```
 
 ### Being woken only for what counts
 

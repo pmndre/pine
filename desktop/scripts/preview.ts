@@ -18,6 +18,7 @@
 // every call for the page (electron/daemon.ts, the same module as the app), and the page holds no
 // token. The page gets a stand-in for the preload's bridge (src/preview-bridge.ts) that calls the
 // routes below, all under /__pine/.
+import { execFileSync, execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -91,7 +92,30 @@ function throwawayHome(modelServer: string, bare: boolean): string {
 		write(path.join(home, "agents", a.id, "agent.json"), JSON.stringify(bare ? config : { ...config, color: a.color, approve: a.approve }));
 		write(path.join(home, "agents", a.id, "workspace", "AGENTS.md"), `${a.purpose}\n\nYou are ${a.id}.\n`);
 	}
+	if (!bare) for (const name of PROJECTS) makeRepository(path.join(projectsOf(home), name), name);
 	return home;
+}
+
+const PROJECTS = ["pine-site", "dotagents", "office-view"];
+
+const projectsOf = (home: string) => `${home}-projects`;
+
+const git = (dir: string, ...args: string[]) => void execFileSync("git", ["-c", "user.name=Preview", "-c", "user.email=preview@pine.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
+
+function makeRepository(dir: string, name: string): void {
+	write(path.join(dir, "README.md"), `# ${name}\n`);
+	write(path.join(dir, "src", "index.ts"), `export const name = "${name}";\n`);
+	git(dir, "init", "-b", "main");
+	git(dir, "add", ".");
+	git(dir, "commit", "-m", `Start ${name}`);
+}
+
+function leaveWorktree(dir: string, state: WorktreeSeed): void {
+	if (state === "gone") return fs.rmSync(dir, { recursive: true, force: true });
+	write(path.join(dir, "src", "change.ts"), `export const changed = "${state}";\n`);
+	if (state === "dirty") return;
+	git(dir, "add", ".");
+	git(dir, "commit", "-m", "A change made in the worktree");
 }
 
 /**
@@ -99,7 +123,8 @@ function throwawayHome(modelServer: string, bare: boolean): string {
  * Each is the owner's messages in it; the first is its title, as for a conversation the owner starts
  * in the app. `name` gives one a name of its own instead, as a renamed one has.
  */
-type Seeded = { said: string[]; group?: string; pinned?: boolean; name?: string };
+type WorktreeSeed = "dirty" | "ahead" | "gone";
+type Seeded = { said: string[]; group?: string; pinned?: boolean; name?: string; project?: string; worktree?: { branch: string; left: WorktreeSeed } };
 const CONVERSATIONS: Record<string, Seeded[]> = {
 	main: [
 		{ name: "main", said: ["Good morning: what is on today?"] },
@@ -114,13 +139,16 @@ const CONVERSATIONS: Record<string, Seeded[]> = {
 	coder: [
 		{ said: ["Fix the flaky login test on CI", "It fails on Windows only, look at the timeout"], group: "pine", pinned: true },
 		{ said: ["Review PR #133: undo to any message"], group: "pine" },
+		{ said: ["Sync the agent skills with the team's"], project: "dotagents" },
+		{ said: ["A lint rule for skills without a description"], project: "dotagents", worktree: { branch: "skill-lint", left: "ahead" } },
 		{ said: ["Why does the side bar draw again on every event?", "Measure it first"], group: "pine" },
 		{ said: ["Build the Swift helpers with Xcode 27"], group: "pine" },
 		{ name: "nightly-bench", said: [], group: "pine" },
-		{ said: ["Move the docs site to Vite 7"], group: "website" },
-		{ said: ["The dark mode toggle flickers on load", "Only in Safari"], group: "website" },
-		{ said: ["Write the changelog page"], group: "website" },
-		{ said: ["Try WebGPU for the office view"], group: "experiments" },
+		{ said: ["Move the docs site to Vite 7"], group: "website", project: "pine-site" },
+		{ said: ["The dark mode toggle flickers on load", "Only in Safari"], group: "website", project: "pine-site", worktree: { branch: "dark-mode", left: "dirty" } },
+		{ said: ["Write the changelog page"], group: "website", project: "pine-site", worktree: { branch: "changelog", left: "ahead" } },
+		{ said: ["Try WebGPU for the office view"], group: "experiments", project: "office-view", worktree: { branch: "webgpu", left: "dirty" } },
+		{ said: ["Draw the office view's desks with instancing"], project: "office-view", worktree: { branch: "instancing", left: "gone" } },
 		{ said: ["Bench llama.cpp slots against Ollama"], group: "experiments" },
 		{ said: ["Clean up the old branches in dotagents"] },
 		{ said: ["A good name for the --keep flag?"] },
@@ -149,10 +177,24 @@ const CONVERSATIONS: Record<string, Seeded[]> = {
 		{ said: ["What do I need for the tax return?"], group: "taxes" },
 	],
 	writer: [
-		{ said: ["Blog post: a year with an agent daemon at home", "Shorter intro, and no jargon"], group: "blog" },
+		{ said: ["Blog post: a year with an agent daemon at home", "Shorter intro, and no jargon"], group: "blog", project: "pine-site" },
+		{ said: ["Proofread the docs' first page"], project: "pine-site", worktree: { branch: "proofread", left: "ahead" } },
 		{ said: ["Tighten the opening of the meetup talk"] },
 	],
 };
+
+const SOURCES: Array<{ name: string; type: string; description: string; options: { dir: string; mask?: string } | { run: string; every: string }; agent: string }> = [
+	{ name: "site-drafts", type: "folder", description: "New drafts for the docs site", options: { dir: "pine-site", mask: "*.md" }, agent: "writer" },
+	{ name: "skill-changes", type: "folder", description: "Skills that change in dotagents", options: { dir: "dotagents" }, agent: "coder" },
+	{ name: "disk-space", type: "command", description: "How full the disk is", options: { run: "df -h /", every: "6h" }, agent: "ops" },
+];
+
+const SCHEDULES: Array<{ name: string; task: string; cron?: string; every?: string; agent?: string }> = [
+	{ name: "morning-mail", task: "Read the mail that came overnight and say what needs me today.", cron: "0 7 * * 1-5", agent: "mail" },
+	{ name: "deps-audit", task: "Check the repositories for dependencies with known problems.", cron: "0 2 * * *", agent: "coder" },
+	{ name: "weekly-review", task: "Sum up what every agent did this week.", cron: "0 17 * * 5", agent: "main" },
+	{ name: "plants", task: "Remind me to water the plants.", every: "72h", agent: "home" },
+];
 
 /**
  * Fills the throwaway pine through the control API, as the owner's own hand would in the app: the
@@ -171,7 +213,17 @@ async function seedThrowaway(daemon: Service, model: { state: { scripts: Record<
 	// a little apart, so that each is called by its first message.
 	let stamp = Date.now() - 60_000;
 	const named = Object.entries(CONVERSATIONS).flatMap(([agent, list]) => list.map((c) => ({ agent, ...c, session: c.name ?? `s${(stamp -= 1000).toString(36)}` })));
+	const projects = projectsOf(daemon.home);
+	const automations = { sources: 0, schedules: 0 };
 	try {
+		const worktrees: Array<{ path: string; state: WorktreeSeed }> = [];
+		for (const c of named) {
+			if (!c.project) continue;
+			await call(`/agents/${c.agent}/folder`, { session: c.session, folder: path.join(projects, c.project) });
+			if (!c.worktree) continue;
+			const made = await call(`/agents/${c.agent}/worktree`, { session: c.session, name: c.worktree.branch });
+			if (typeof made?.path === "string") worktrees.push({ path: made.path, state: c.worktree.left });
+		}
 		// Each conversation's messages in order (a second one waits behind the first anyway); the conversations side by side.
 		await Promise.all(named.map(async (c) => {
 			for (const prompt of c.said) await call(`/agents/${c.agent}/prompt`, { prompt, session: c.session, wait: false });
@@ -201,7 +253,10 @@ async function seedThrowaway(daemon: Service, model: { state: { scripts: Record<
 			if (c.group) await call(`/agents/${c.agent}/group`, { session: c.session, group: c.group });
 			if (c.pinned) await call(`/agents/${c.agent}/pin`, { session: c.session, pinned: true });
 		}
-		return `${named.length} conversations of ${Object.keys(CONVERSATIONS).length} agents, ${groups.length} groups`;
+		for (const w of worktrees) leaveWorktree(w.path, w.state);
+		for (const x of SOURCES) await call("/sources", { ...x, options: "dir" in x.options ? { ...x.options, dir: path.join(projects, x.options.dir) } : x.options }).then(() => call(`/agents/${x.agent}/subscribe`, { source: x.name })).then(() => automations.sources++);
+		for (const x of SCHEDULES) await call("/schedules", x).then(() => automations.schedules++);
+		return `${named.length} conversations of ${Object.keys(CONVERSATIONS).length} agents, ${groups.length} groups, ${PROJECTS.length} repositories with ${worktrees.length} worktrees, ${automations.sources} sources, ${automations.schedules} schedules`;
 	} catch (e) {
 		// A preview without its conversations is still a preview.
 		return `only in part: ${e instanceof Error ? e.message : e}`;
@@ -297,6 +352,12 @@ function previewServer(service: Service, nonce: string): Plugin {
 					});
 					return;
 				}
+				if (route === "/pick-folder") {
+					if (process.platform !== "darwin") return json(res, 501, { error: "no folder dialog here" });
+					const prompt = (url.searchParams.get("title") ?? "Choose a folder").replace(/[\\"]/g, " ");
+					const folder = await new Promise<string | undefined>((done) => execFile("osascript", ["-e", "activate", "-e", `POSIX path of (choose folder with prompt "${prompt}")`], (failed, out) => done(failed ? undefined : out.trim().replace(/\/$/, "") || undefined)));
+					return json(res, 200, { folder });
+				}
 				if (route.startsWith("/media/")) {
 					const media = await mediaFromDaemon(service, req.method ?? "GET", route.slice("/media".length), url.search);
 					res.writeHead(media.status, Object.fromEntries(media.headers));
@@ -344,7 +405,7 @@ async function stop(code = 0): Promise<never> {
 		await service?.stop().catch(() => {});
 		await mock?.close?.().catch(() => {});
 		// A chosen home is the developer's: it is never removed.
-		if (!chosen) fs.rmSync(home, { recursive: true, force: true });
+		if (!chosen) for (const dir of [home, projectsOf(home)]) fs.rmSync(dir, { recursive: true, force: true });
 	}
 	process.exit(code);
 }

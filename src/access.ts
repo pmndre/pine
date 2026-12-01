@@ -404,6 +404,7 @@ const FAILED = /\b(error|failed|failure|fatal|cannot|can't|could not|couldn't|un
 export const looksFailed = (output: string) => FAILED.test(output);
 
 const NOT_PERMITTED = /Operation not permitted|Permission denied|Read-only file system/;
+const NOT_THERE = /No such file or directory/;
 /** What a program says when it has no network: it cannot look a name up, or cannot reach an address. */
 const NO_NETWORK =
 	/Could not resolve host|Couldn't resolve host|Temporary failure in name resolution|Name or service not known|nodename nor servname provided|No address associated with hostname|Network is unreachable|getaddrinfo (ENOTFOUND|EAI_AGAIN)|failed to lookup address|unable to resolve host|dial tcp: lookup |NameResolutionError|Failed to establish a new connection|ENETUNREACH/i;
@@ -412,13 +413,17 @@ const NO_NETWORK =
  * Where the system reports nothing (Linux, or the reader is not running): what the output of a
  * failed command says. Weaker than a report: a program that keeps quiet tells nothing.
  */
-export function fromOutput(output: string): { paths: string[]; network: boolean } {
+export function fromOutput(output: string): { paths: string[]; missing: string[]; network: boolean } {
 	const paths = new Set<string>();
+	const missing = new Set<string>();
 	for (const line of output.split("\n")) {
-		if (!NOT_PERMITTED.test(line)) continue;
-		for (const m of line.matchAll(/(?:^|[\s'"`:=(])(\/[^\s'"`:,;()]+)/g)) paths.add(m[1].replace(/[.]+$/, ""));
+		// In a sandbox made of mounts (Linux) what is closed is not there: "No such file" may be a refusal.
+		// Whether it is one, only who knows what is closed can say (`missing`).
+		const into = NOT_PERMITTED.test(line) ? paths : NOT_THERE.test(line) ? missing : undefined;
+		if (!into) continue;
+		for (const m of line.matchAll(/(?:^|[\s'"`:=(])(\/[^\s'"`:,;()]+)/g)) into.add(m[1].replace(/[.]+$/, ""));
 	}
-	return { paths: [...paths].slice(0, 20), network: NO_NETWORK.test(output) };
+	return { paths: [...paths].slice(0, 20), missing: [...missing].filter((p) => !paths.has(p)).slice(0, 20), network: NO_NETWORK.test(output) };
 }
 
 /** Refusals every command meets and none needs: the system's tracing and logging, asked for by its libraries. */

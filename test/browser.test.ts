@@ -402,7 +402,7 @@ test("browser: with a window the owner uses it too: the agent is moved to the pa
 test("browser: in the owner's conversation the agent puts the browser on the screen and takes it off, on the same page with the same login", async (t) => {
 	const b = await fakeBrowser(t, { window: true, tools: [...CORE_TOOLS, "login"] });
 	const names = (await b.rpc("tools/list")).result.tools.map((x: any) => x.name);
-	assert.deepEqual(names, ["browser_navigate", "browser_take_screenshot", "browser_show", "browser_hide"], "the window tools are offered; what reads cookies or runs code is not");
+	assert.deepEqual(names, ["browser_navigate", "browser_take_screenshot", "browser_mouse_wheel", "browser_mouse_click_xy", "browser_show", "browser_hide"], "the window tools and the pointer at a free position are offered; what reads cookies or runs code is not");
 
 	// Nothing open yet: showing it still opens a window, on an empty page.
 	assert.match((await b.call("browser_hide")).text, /has no window/);
@@ -429,7 +429,7 @@ test("browser: in the owner's conversation the agent puts the browser on the scr
 test("browser: no window for a run started from outside; a machine without a screen says so and carries on; a screenshot that timed out is taken again", async (t) => {
 	// What pine passes for a run that the owner did not start.
 	const outside = await fakeBrowser(t, { window: false });
-	assert.deepEqual((await outside.rpc("tools/list")).result.tools.map((x: any) => x.name), ["browser_navigate", "browser_take_screenshot"]);
+	assert.deepEqual((await outside.rpc("tools/list")).result.tools.map((x: any) => x.name), ["browser_navigate", "browser_take_screenshot", "browser_mouse_wheel", "browser_mouse_click_xy"]);
 	assert.match((await outside.call("browser_show")).text, /browser_show is not available/);
 	assert.deepEqual(outside.log(), ["start hidden"], "nothing was started for it");
 	assert.ok(!toolAllowed("browser_show", {}) && !toolAllowed("browser_show", { tools: "all" }) && toolAllowed("browser_show", { window: true }) && !toolAllowed("browser_show", { window: true, block: ["browser_show"] }));
@@ -708,8 +708,13 @@ test("browser: the agent moves into the owner's own browser and back; no login i
 	b.owner("newtab https://mail.example/inbox");
 	const looked = await b.call("browser_snapshot");
 	assert.ok(looked.text.startsWith("The browser has changed since you last looked") && looked.text.includes("https://mail.example/inbox"), looked.text);
-	// What the owner's own window (the Pine app) shows of it is a picture in the page's points, and it is not the app's own browser.
-	assert.deepEqual(((s) => ({ hosted: s.hosted, scale: s.scale }))(await b.view.state()), { hosted: undefined, scale: 1 });
+	// A UI of pine's is told that the page is in the owner's own browser, and mirrors nothing of it: no picture is taken there
+	// (one after another made the page flash in front of the owner), and no hand reaches it through pine.
+	assert.deepEqual(((s) => ({ hosted: s.hosted, own: s.own, open: s.open }))(await b.view.state()), { hosted: undefined, own: true, open: true });
+	const before = b.log().length;
+	assert.equal(await b.view.frame(), undefined);
+	assert.equal((await b.view.input([{ do: "click", x: 10, y: 10, button: "left", count: 1 }])).own, true);
+	assert.deepEqual(b.log().slice(before).filter((l) => /screenshot|mouse|run_code/.test(l)), []);
 	assert.match((await b.call("browser_show")).text, /^Your owner sees the browser in their own browser/);
 	assert.ok(!b.log().includes("start headed"), "no window of pine's");
 
@@ -771,9 +776,11 @@ test("browser view: where the owner's own window shows the browser, showing it o
 	b.view.embed(false);
 	assert.match((await b.call("browser_show")).text, /now a window on your owner's screen/);
 	assert.deepEqual(b.log().filter((l) => l.startsWith("start")), ["start hidden", "start headed"]);
-	// The tools this server uses for the owner's hand stay closed to the agent.
-	for (const name of ["browser_mouse_wheel", "browser_mouse_move_xy", "browser_mouse_click_xy", "browser_run_code_unsafe"]) assert.match((await b.call(name, { x: 1, y: 1, code: "1" })).text, /is not available/);
-	assert.ok(!toolAllowed("browser_mouse_click_xy", { tools: "all" }) && toolAllowed("browser_mouse_click_xy", { tools: "all", caps: "vision" }), "tools that act at a place in the picture only where the owner asked for them");
+	// The pointer at a free position is the agent's too, unless the owner took it away. What runs code in this server never is.
+	assert.ok(!(await b.call("browser_mouse_move_xy", { x: 31, y: 41 })).failed);
+	assert.equal(b.log().at(-1), "browser_mouse_move_xy 31,41");
+	assert.match((await b.call("browser_run_code_unsafe", { code: "1" })).text, /is not available/);
+	assert.ok(toolAllowed("browser_mouse_click_xy", {}) && toolAllowed("browser_mouse_wheel", { tools: "all" }) && !toolAllowed("browser_mouse_click_xy", { block: ["browser_mouse_click_xy"] }) && !toolAllowed("browser_run_code_unsafe", { tools: "all", caps: "vision" }));
 });
 
 test("browser view: the door answers the daemon and nobody else", async (t) => {

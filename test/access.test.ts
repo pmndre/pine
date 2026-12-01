@@ -84,11 +84,13 @@ test("access: the system's reports and a failed command's words are sorted into 
 	assert.equal(sortDenials([d("network-outbound", "remote:1.1.1.1:80")]).network, true);
 	assert.equal(sortDenials([d("network-bind", "local:*:8000")]).network, true, "a port it wanted to listen on is");
 
-	assert.deepEqual(fromOutput("ls: /Users/o/dev/test: Operation not permitted\nok /Users/o/other"), { paths: ["/Users/o/dev/test"], network: false });
+	assert.deepEqual(fromOutput("ls: /Users/o/dev/test: Operation not permitted\nok /Users/o/other"), { paths: ["/Users/o/dev/test"], missing: [], network: false });
+	// In a sandbox made of mounts what is closed is not there. That is kept apart: only who knows what is closed can say whether it was a refusal.
+	assert.deepEqual(fromOutput("cat: /home/o/pine/agents/main/workspace/a.txt: No such file or directory\ncat: /home/o/b: Permission denied"), { paths: ["/home/o/b"], missing: ["/home/o/pine/agents/main/workspace/a.txt"], network: false });
 	assert.deepEqual(fromOutput("touch: cannot touch '/home/o/x.txt': Read-only file system").paths, ["/home/o/x.txt"]);
 	assert.equal(fromOutput("curl: (6) Could not resolve host: example.com").network, true);
 	assert.equal(fromOutput("fatal: unable to access 'https://x/': Temporary failure in name resolution").network, true);
-	assert.deepEqual(fromOutput("nothing matched"), { paths: [], network: false });
+	assert.deepEqual(fromOutput("nothing matched"), { paths: [], missing: [], network: false });
 
 	// Few questions for many refusals.
 	assert.deepEqual(gather(["/Users/o/scans/a.pdf", "/Users/o/scans/b.pdf"], ["/Users/o/scans"]), ["/Users/o/scans"], "what lies in something the command named is that thing");
@@ -301,12 +303,20 @@ test("access: where the system reports nothing, a failed command's own words are
 	out = await run(call("bash", { command: "grep -c nothing-like-this /etc/hosts" }));
 	assert.ok(!out[0].includes("[pine:"));
 	assert.equal(asked.length, 2);
+	// Where the sandbox is made of mounts (Linux) what is closed is not there. Of another agent's files that is a
+	// refusal, said with how files do get from one agent to another; of a file of the agent's own it is a missing file.
+	const theirs = path.join(fs.realpathSync(h.workspace("main")), "notes.txt");
+	out = await run(call("bash", { command: `echo "cat: ${theirs}: No such file or directory"; exit 1` }));
+	assert.ok(out[0].includes("another agent's files") && out[0].includes("delegate"), out[0]);
+	out = await run(call("bash", { command: `echo "cat: ${path.join(fs.realpathSync(h.workspace("banks")), "nothing.txt")}: No such file or directory"; exit 1` }));
+	assert.ok(!out[0].includes("[pine:") && !out[0].includes("another agent"), out[0]);
+	assert.equal(asked.length, 2, "and nobody is asked for what no answer opens");
 	await h.close();
 });
 
 test("access: on macOS the system's own log says what a command was refused", { skip: process.platform !== "darwin" || !sandboxAvailable() }, async (t) => {
 	put("real/a.txt", "REAL\n");
-	const h = await harness(spec());
+	const h = await harness({ ...spec(), systemLog: true });
 	t.after(() => h.close());
 	if (!(await h.pine.agents.denials.ready())) return t.skip("the system's log cannot be read by this account");
 	const asked = answering(h, () => true);

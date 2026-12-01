@@ -254,7 +254,10 @@ board publish none.
 | `board/<name>/done`, `board/<name>/failed`, `board/<name>/blocked` | What became of a task |
 
 The payload has `board`, `scope`, `owner`, `id`, `by`, `holder`, and `text` (what happened, then
-the post). A route that wakes an agent ([events.md](events.md)):
+the post). The main agent routes any of them. Every other agent can add a route of its own on a
+board for all agents or on one of its own, to be woken when a task is posted; it never hears
+another agent's board, also not one of the same name ([events.md](events.md), "An agent's own
+routes"). A route that wakes an agent:
 
 ```json
 { "name": "bugs", "on": "board/bugs/task", "agent": "fixer",

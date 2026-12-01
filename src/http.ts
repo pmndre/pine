@@ -3,8 +3,9 @@ import http from "node:http";
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
+import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
-import { mainAgentId, type PineConfig, purposeOf } from "./config.ts";
+import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
 import { type Approvals, timingSafeEqual } from "./security.ts";
 import type { Bus, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
@@ -15,7 +16,7 @@ import type { SourceHost } from "./sources.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
 import type { Scheduler } from "./timers.ts";
-import { errText, type Logger, topicMatches } from "./util.ts";
+import { errText, type Logger, matchesAny, topicMatches } from "./util.ts";
 
 const MAX_BODY = 1024 * 1024;
 
@@ -68,10 +69,12 @@ export class HttpServer {
 	port = 0;
 
 	private sources?: SourceHost;
+	private notices?: Notices;
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; log: Logger; token: string; loginRunner?: LoginRunner }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices }) {
+		this.notices = deps.notices;
 		this.sources = deps.sources;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner });
 		this.cfg = deps.cfg;
@@ -138,6 +141,27 @@ export class HttpServer {
 
 			if (method === "GET" && url.pathname === "/health") return send(200, { ok: true });
 			if (parts[0] === "hook" && parts.length === 2 && method === "POST") return send(202, await this.hook(parts[1], req));
+			// pine's `open` in an agent's sandbox (sandbox-bin/): a web page for the owner's browser. The word in the
+			// address is the conversation's and is the key. A browser never sends one: a page that names an origin is refused.
+			if (parts[0] === "open" && parts.length === 2 && method === "POST") {
+				const plain = (status: number, text: string) => {
+					if (res.headersSent) return;
+					res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+					res.end(`${text}\n`);
+				};
+				if (req.headers.origin !== undefined) return plain(403, "pine: refused");
+				const chunks: Buffer[] = [];
+				let size = 0;
+				for await (const c of req) {
+					size += (c as Buffer).length;
+					if (size > 8192) return plain(413, "pine: not opened: that is too long for a web address.");
+					chunks.push(c as Buffer);
+				}
+				const gone = new AbortController();
+				res.once("close", () => res.writableEnded || gone.abort());
+				const r = await this.manager.openFromSandbox(parts[1], Buffer.concat(chunks).toString("utf8"), gone.signal);
+				return plain(r.status, r.text);
+			}
 
 			this.guardBrowser(req);
 			const auth = req.headers.authorization ?? "";
@@ -149,6 +173,8 @@ export class HttpServer {
 				if (url.pathname === "/status") return send(200, { ...this.manager.status(), agents: Object.keys(this.cfg.agents), approvals: this.approvals.pending().length, questions: this.manager.openQuestions().reduce((n, q) => n + q.asked.length, 0), bypassWhenTainted: this.cfg.security.bypassWhenTainted, version: pineVersion() });
 				// The owner's own browser as the agents' browser: whether pine is connected to the browsers here, and whether one answers.
 				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
+				// What pine has to tell or ask at a start, for every UI the same list (src/notices.ts).
+				if (url.pathname === "/notices") return send(200, { notices: (await this.notices?.open()) ?? [] });
 				if (url.pathname === "/agents") {
 					// (`modelProblem` only where there is one: why that agent's model cannot answer.)
 					const problems = await this.manager.modelProblems();
@@ -235,7 +261,7 @@ export class HttpServer {
 				}
 				if (parts[0] === "agents" && parts[2] === "folders" && parts.length === 3) {
 					if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
-					return send(200, this.manager.folders(parts[1]));
+					return send(200, this.manager.folders(parts[1], q.get("in") || undefined));
 				}
 				// What the owner's last message in a conversation changed in its folder (src/undo.ts).
 				if (parts[0] === "agents" && parts[2] === "view" && (parts[3] === "turn" || parts[3] === "turndiff") && parts.length === 4) {
@@ -283,7 +309,9 @@ export class HttpServer {
 				}
 			}
 			if (url.pathname === "/events") {
-				if (typeof body.topic !== "string") throw new HttpError(400, "topic required");
+				if (typeof body.topic !== "string" || !body.topic) throw new HttpError(400, "topic required");
+				// What pine says itself (a turn's events, a question, a changed conversation) nobody else says: a UI goes by it.
+				if (/[+#]/.test(body.topic) || matchesAny(RESERVED_TOPICS, body.topic)) throw new HttpError(400, `"${body.topic}" is a topic only pine itself publishes on. Pick one of your own, for example cam/seen`);
 				const e = this.bus.publish(body.topic, body.payload ?? null, { source: "api", trust: body.trust === "untrusted" ? "untrusted" : "owner" });
 				return send(202, { id: e.id });
 			}
@@ -527,6 +555,15 @@ export class HttpServer {
 			if (url.pathname === "/browser/embedded") return this.manager.browserEmbedded(body.host), send(200, { ok: true });
 			// The owner connects pine to the browsers of this computer (so that pine's extension finds it), or takes that back.
 			// Only here and in `pine chrome`: no agent has a tool for it.
+			// The owner's answer to a notice: not now, or seen.
+			if (parts[0] === "notices" && parts.length === 2) {
+				if (!this.notices) throw new HttpError(404, "no notices here");
+				try {
+					return send(200, { notices: await this.notices.answer(parts[1], String(body.answer ?? "")) });
+				} catch (e) {
+					throw new HttpError(400, (e as Error).message);
+				}
+			}
 			if (url.pathname === "/chrome") {
 				if (typeof body.connect !== "boolean") throw new HttpError(400, "connect required: true or false");
 				if (body.connect) connectChrome(this.cfg);

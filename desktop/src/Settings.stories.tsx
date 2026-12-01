@@ -64,6 +64,7 @@ const scout: AgentDetail = {
 	tools: ["read", "bash", "grep"],
 	allTools: ["read", "bash", "edit", "write", "grep", "find", "ls"],
 	delegates: [],
+	listen: [],
 	network: true,
 	read: [],
 	write: [],

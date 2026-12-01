@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { eraseAgent, renameAgent } from "../src/admin.ts";
+import { checkAgentChange, eraseAgent, renameAgent } from "../src/admin.ts";
+import { ownListens } from "../src/config.ts";
+import { patternWithin } from "../src/util.ts";
 import { deciderAt, decisionServer } from "./support/decision-server.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 
@@ -59,7 +61,7 @@ test("agent routes: an agent wires its own chat to a decision model and answers 
 	});
 	const [made, spy, wake, trusted, elsewhere, state, script, removed, ownTopic] = h.toolResults().slice(-9);
 	assert.match(made, /^Your owner confirmed it\. The route "eightball" is added/);
-	assert.match(spy, /"source\/#" is not an event of yours\. A route of yours listens to your own sources \(source\/<name>@eightball\/\.\.\., the sources tool lists them: ball@eightball\)/);
+	assert.match(spy, /"source\/#" is not for a route of yours\. A route of yours listens to: your sources \(source\/ball@eightball\/\.\.\.\)/);
 	assert.match(wake, /wakes only you \(eightball\)/);
 	assert.match(trusted, /takes no "trust"/);
 	assert.match(elsewhere, /publishes only through your own sources/);
@@ -93,4 +95,87 @@ test("agent routes: an agent wires its own chat to a decision model and answers 
 	eraseAgent(h.pine.cfg, store, "oracle");
 	assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8")).routes.map((r: any) => r.name), ["mains"], "a removed agent's routes go with it");
 	await h.close();
+});
+
+/** A source that says nothing by itself: the test says what it reports. */
+const SILENT = `export default function () {}\n`;
+
+test("agent routes: one pattern lies within another when everything it matches the other matches too", () => {
+	const within: Array<[string, string]> = [["house/door", "house/door"], ["house/door", "house/#"], ["house", "house/#"], ["house/door/open", "house/#"], ["house/door", "house/+"], ["house/+", "house/+"], ["house/+/open", "house/#"], ["house/door", "#"]];
+	const not: Array<[string, string]> = [["house/#", "house/+"], ["house/#", "house/door"], ["house/+", "house/door"], ["garden/gate", "house/#"], ["house/door/open", "house/+"], ["house", "house/+"], ["#", "house/#"]];
+	for (const [inner, outer] of within) assert.equal(patternWithin(inner, outer), true, `${inner} lies within ${outer}`);
+	for (const [inner, outer] of not) assert.equal(patternWithin(inner, outer), false, `${inner} does not lie within ${outer}`);
+});
+
+test("agent routes: a route of an agent's own hears what is that agent's to hear, and nothing of another agent's or of what the owner is asked", async () => {
+	const h = await harness({
+		pine: { main: "main", sources: { bell: { use: "./sources/silent.ts", description: "rings" }, vault: { use: "./sources/silent.ts", description: "for main alone", agents: ["main"] } } },
+		files: { "sources/silent.ts": SILENT },
+		agents: { main: {}, other: {}, helper: { agent: { listen: ["house/#"], state: { read: ["house/#"] }, schedules: [{ name: "tick", every: "1h", task: "look" }] } } },
+	});
+	h.pine.bus.subscribe("approval/requested", (e) => void h.pine.approvals.decide((e.payload as any).id, true, "test"));
+	const call = (name: string, args: Record<string, unknown>) => ({ name, args });
+	const keep = (name: string, on: string, value = "{{payload.n}}") => call("add_route", { name, on, set: JSON.stringify({ [`agent/helper/${name}`]: value }) });
+	const tools = async (agent: string, ...calls: any[]) => {
+		await h.pine.agents.run({ agent, prompt: mockMsg([{ tools: calls }]), trust: "owner" });
+		return h.toolResults().slice(-calls.length);
+	};
+	const state = (name: string) => h.pine.state.get(`agent/helper/${name}`);
+	try {
+		// What is its own to hear: a source for all agents, state it may read, its own tasks and schedules, pine's
+		// start, a board, and what its owner listed for it.
+		const mine: Array<[string, string]> = [["bell", "source/bell/rang"], ["mode", "state/house/mode"], ["ended", "agent/helper/done"], ["tick", "timer/tick@helper"], ["up", "pine/started"], ["bugs", "board/bugs/task"], ["door", "house/door"]];
+		const made = await tools("helper", ...mine.map(([name, on]) => keep(name, on, name === "ended" ? "{{payload.status}}" : name === "bugs" ? "{{payload.id}}" : name === "mode" ? "{{payload.value}}" : "{{payload.n}}")));
+		for (const [i, [name]] of mine.entries()) assert.match(made[i], new RegExp(`The route "${name}" is added`), name);
+
+		// What is not: another agent's work, what the owner is asked, a source or a key that is not for it, the
+		// events of pine's that are for the UIs, a topic nobody listed.
+		const others = ["source/vault/x", "state/secret/key", "agent/other/done", "agent/helper/tool", "agent/+/done", "timer/tick@other", "timer/#", "approval/requested", "question/asked", "pine/conversation", "pine/#", "board/#", "hook/door", "#"];
+		const refused = await tools("helper", ...others.map((on, i) => keep(`no${i}`, on)));
+		for (const [i, on] of others.entries()) assert.match(refused[i], /is not for a route of yours/, on);
+		assert.ok(refused[0].includes("source/bell/...") && refused[0].includes("timer/tick@helper") && refused[0].includes("house/#"), "the refusal names what it may listen to, by its own names");
+		// It is not woken by the end of its own task, nor by pine's start: the one would never end, the other is a schedule.
+		const woken = await tools("helper", call("add_route", { name: "again", on: "agent/helper/done", agent: "helper", prompt: "go on" }), call("add_route", { name: "wake-up", on: "pine/started", agent: "helper", prompt: "check" }));
+		assert.match(woken[0], /does not wake you/);
+		assert.match(woken[1], /add_schedule with "start": true/);
+		assert.deepEqual(h.pine.cfg.routes.map((r: any) => [r.name, r.of]), mine.map(([name]) => [name, "helper"]));
+
+		// Each acts on its event. (The turns above ended, so the route on its own tasks has acted already.)
+		await until(() => state("ended") === "done", 4000, "the route on the agent's own tasks");
+		h.pine.bus.publish("source/bell/rang", { n: 1 }, { source: "source:bell" });
+		h.pine.bus.publish("house/door", { n: 2 }, { source: "api", trust: "owner" });
+		h.pine.state.set("house/mode", "away");
+		h.pine.bus.publish("timer/tick@helper", { n: 4 }, { source: "timer", trust: "owner" });
+		await until(() => state("bell") === 1 && state("door") === 2 && state("mode") === "away" && state("tick") === 4, 4000, "the routes to act");
+
+		// A board for all agents and one of its own are heard; another agent's board of the same name is not.
+		const post = (id: number, scope: string, owner?: string) => h.pine.bus.publish("board/bugs/task", { board: "bugs", scope, ...(owner ? { owner } : {}), id, text: "x" }, { source: "owner", trust: "owner" });
+		post(1, "global");
+		post(2, "agent", "other");
+		post(3, "agent", "helper");
+		await until(() => state("bugs") === 3, 4000, "the board's events");
+		assert.deepEqual(h.pine.bus.query({ topic: "state/agent/helper/bugs" }).map((e: any) => e.payload.value).sort(), [1, 3], "the other agent's board was never heard");
+
+		// What a route rested on can be taken away: from then on it hears nothing, without being removed.
+		const main = h.pine.cfg.agents.main;
+		const helper = h.pine.cfg.agents.helper;
+		assert.throws(() => checkAgentChange(h.pine.cfg, helper, { listen: ["agent/other/done"] }, []), /topic of pine's own/);
+		assert.throws(() => checkAgentChange(h.pine.cfg, helper, { listen: ["#"] }, []), /every topic/);
+		const [changed] = await tools("main", call("update_agent", { id: "helper", listen: "garden/#" }));
+		assert.match(changed, /topics its own routes may listen to: house\/# -> garden\/#/);
+		assert.deepEqual([helper.listen, JSON.parse(fs.readFileSync(path.join(h.home, "agents", "helper", "agent.json"), "utf8")).listen, main.listen], [["garden/#"], ["garden/#"], []]);
+		assert.equal(ownListens(h.pine.cfg, "helper", "house/door"), undefined);
+		h.pine.bus.publish("house/door", { n: 20 }, { source: "api", trust: "owner" });
+		h.pine.bus.publish("source/bell/rang", { n: 10 }, { source: "source:bell" });
+		await until(() => state("bell") === 10, 4000, "a later event of a route that still hears");
+		assert.equal(state("door"), 2, "the door's route heard nothing more");
+
+		// Renamed, its routes hear the same things under the new name.
+		const store = { kv: h.pine.agents.kv, tasks: h.pine.tasks };
+		renameAgent(h.pine.cfg, store, "helper", "aide");
+		const on = (name: string) => JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8")).routes.find((r: any) => r.name === name).on;
+		assert.deepEqual([on("ended"), on("tick"), on("bell")], ["agent/aide/done", "timer/tick@aide", "source/bell/rang"]);
+	} finally {
+		await h.close();
+	}
 });

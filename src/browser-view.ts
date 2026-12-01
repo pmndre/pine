@@ -21,6 +21,8 @@ export interface BrowserState {
 	 * lays the page over its panel instead of drawing pictures. Said by the daemon, not by the door.
 	 */
 	room?: string;
+	/** The browser is the owner's own (Chrome, Brave, Edge): its pages are tabs there, and no picture of them is handed on. */
+	own?: boolean;
 	/** How many pixels of the picture make one point of the page (2 for a picture as sharp as a Retina display draws). */
 	scale: number;
 	error?: string;
@@ -57,7 +59,7 @@ function stateOf(raw: any, perm?: string): BrowserState {
 	const tabs = Array.isArray(raw?.tabs) ? raw.tabs.slice(0, 100).map((t: any) => ({ title: line(t?.title, 200), url: line(t?.url, 2000) })) : [];
 	const error = line(raw?.error, 300);
 	const scale = Number.isInteger(raw?.scale) && raw.scale >= 1 && raw.scale <= 4 ? raw.scale : 1;
-	return { open: raw?.open === true, tabs, current: Number.isInteger(raw?.current) && raw.current >= 0 && raw.current < Math.max(1, tabs.length) ? raw.current : 0, window: raw?.window === true, scale, ...(raw?.hosted === true && perm ? { room: perm } : {}), ...(error ? { error } : {}) };
+	return { open: raw?.open === true, tabs, current: Number.isInteger(raw?.current) && raw.current >= 0 && raw.current < Math.max(1, tabs.length) ? raw.current : 0, window: raw?.window === true, scale, ...(raw?.hosted === true && perm ? { room: perm } : {}), ...(raw?.own === true ? { own: true } : {}), ...(error ? { error } : {}) };
 }
 
 export class BrowserViews {

@@ -16,7 +16,7 @@ to change the code.
 | `npm run baseline` | The 59 pi SDK checks in `baseline/`. Run it after upgrading pi. |
 | `node src/cli.ts <command>` | The CLI without installing it. |
 | `npm run desktop` | The desktop app (`desktop/`, Electron), built and opened. It has its own `package.json` and `node_modules`: `npm install` in `desktop/` once. `npm run dev` there reloads the page as you edit. On a Mac both start a copy of Electron's app named Pine, with Pine's icon and signed again for this Mac, so that the menu bar and the Dock say Pine (`desktop/scripts/dev-electron.mjs`, made once per Electron version in `desktop/node_modules/.cache/pine-dev`). |
-| `npm run desktop:test` | The desktop app from end to end: the real app, through its real window, on a pine home of its own with the scripted model server. It builds the app once for the run into a temp folder of its own and every test starts that build (`desktop/scripts/test.mjs`, `desktop/test/support/app.ts`), so runs of several checkouts at once never test each other's build. The app's window is drawn and never shown, so a run takes no place on the screen and the owner's pointer and keys never reach a test (`PINE_DESKTOP_SHOW=1` shows the windows, to watch a test). As many files side by side as the computer has room for (one for every two idle processors, six at most, two at least), two minutes at most a test; a file with a failure is run again alone, and one that passes then is named and does not fail the run. Under a minute. The Test workflow runs it on Linux under `xvfb-run` when those change, and on macOS too for a push to `next`. Run it when you change `desktop/`, the control API the app uses (`src/http.ts`, `src/owner.ts`) or `pine service`. `npm run check` in `desktop/` is its type check. |
+| `npm run desktop:test` | The Pine app's tests, both kinds, one after the other (`npm test` in `desktop/`). `npm run test:unit` there: the modules of the app's main process and the page's store under plain Node (`desktop/test/*.test.ts`, `desktop/test/page/*.test.ts`), on a pine of the test's own with the scripted model server. Nothing is built and no window is opened; about twenty seconds, on every system. `npm run test:app` there: the few tests that need the real app (`desktop/test/app/*.test.ts`; TESTS.md says which those are), each with an app, a home and a pine of its own. The app is built once for the run into a temp folder of its own (`desktop/scripts/test.mjs`, `desktop/test/support/app.ts`), so runs of several checkouts at once never test each other's build, and its window is drawn and never shown (`PINE_DESKTOP_SHOW=1` shows the windows, to watch a test); under a minute. A file with a failure is run again alone, and one that passes then is named and does not fail the run. The Test workflow runs the first kind on Linux, macOS and Windows for every push to `next` (job `desktop`), and the second on Linux under `xvfb-run` and on macOS when the app or what it talks to changed (job `app`). Run `test:unit` when you change `desktop/` or the control API the app uses (`src/http.ts`, `src/owner.ts`), and `test:app` also when you change `desktop/electron/`, `pine service` or how the page draws an answer. `npm run check` in `desktop/` is its type check. |
 | `npm run dev:preview` (in `desktop/`) | The app's page in an ordinary browser on a throwaway pine; `dev:preview:home` on `~/.pine`, whose daemon it never stops. Each checkout has ports of its own, from its path (`desktop/scripts/launch-json.mjs`), and `.claude/launch.json` is written with them by `npm install` in `desktop/` (it is not in git). After pulling, or when the preview pane lists no `desktop-preview`, run `node desktop/scripts/launch-json.mjs` (or `npm install` in `desktop/`). A preview and `npm run dev` end with whatever started them (`desktop/scripts/leash.mjs`). |
 | `npm run storybook` (in `desktop/`) | Storybook for the parts of the app's page, at port 6006: a story sits beside the file of what it shows (`desktop/src/<File>.stories.tsx`, `desktop/src/components/<name>.stories.tsx`: `desktop/src/ApprovalDialog.stories.tsx`, `desktop/src/components/printed.stories.tsx`, `desktop/src/components/logo.stories.tsx`); `npm run build-storybook` builds it. Storybook is for looking at the parts, not a test: nothing publishes it and no check comes from it. Its toolbar draws a story in any of pine's themes and at a phone's width (360) and the window's (1280) (`desktop/.storybook/modes.ts`), so no dark or phone twin of a story is written. Add or update a story when you change a part in `desktop/src/components/` (outside `ui/`, which is stock). |
 | `npm run desktop:pack` | On a Mac `desktop/release/mac-arm64/Pine.app` (`mac/` on Intel); on Linux and Windows the app's folder (`linux-unpacked`, `win-unpacked`), and with `--dist` an AppImage and a deb, or an NSIS installer (`desktop/scripts/pack.mjs`). On a Mac: with the package of `npm run build` and its dependencies, the Node it runs on, pine's helpers built (`scripts/helpers.mjs`) and `pine` for a terminal inside, signed with the hardened runtime. `node desktop/scripts/smoke.mjs` starts that app from a folder of its own and checks that it runs on the pine and the Node it carries. Run both when you change `desktop/scripts/`, a helper's build function, `src/prebuilt.ts`, a native module of browser access (`ssh2`, `node-datachannel`) or `desktop/electron/service.ts`, and the smoke test also after a change to the page's markup that it finds the page by (`data-slot` names): no workflow runs it. |
@@ -102,8 +102,14 @@ src/
   browser-build.ts  whether the browser build pine's Playwright drives is on this computer: Playwright's installer is asked where
                     it would put it, and told to fetch nothing. For `pine check`, the control API's overview and the Pine app
   net.ts            address guard (no private ranges) and fetchToFile, used by the download tool and mcp/web.ts
+  notices.ts        what pine tells or asks its owner at a start, one list for every UI (`GET /notices`, `POST /notices/<id>`):
+                    something this pine needs (the browser build), something it offers (its extension for the owner's
+                    browser), news (new views). pine keeps the answers, so a not-now in one UI holds in all
+  open-link.ts      a web page a program in a sandbox asks to open (sandbox-bin/open): the address checked, opened in the owner's browser
   router.ts         routes: filter, debounce, set / publish / call / agent
   timers.ts         the scheduler: cron, intervals and one-offs; a schedule with a task wakes an agent
+  handover.ts       files from one agent to another, as copies pine makes: along with a task (`files` of delegate) and back with
+                    its answer (`give_files`). Read as the giver reads, written inside the receiver's sandbox, into its inbox
   goals.ts          goal mode (`/goal`): a conversation's objective, the judge that says whether it is met, the task that calls the agent again
   swarm.ts          a swarm (`/swarm`): a job the conversation's agent leads. What the lead is told, and what pine does each time
                     the lead ends a turn, going by the conversation's board alone: call it again while tasks are not done, put a
@@ -174,6 +180,7 @@ extension/          pine's extension for Chrome, Brave and Edge (manifest v3, pl
                     protocol, its id and key, how it is tried and how it is published (`scripts/extension.mjs` packs
                     it for a store); PRIVACY.md is the privacy policy its store listing names
 examples/home/      what `pine init` copies
+sandbox-bin/        pine's `open` and `xdg-open` for programs in a sandbox (sh, curl): a web page goes to pine (src/open-link.ts)
 test/               node:test files; support/harness.ts builds a temp home and a daemon
 baseline/           pi SDK behaviour checks and their results; the mock model server lives here
 docs/               SKILL.md index and references/ (the manual: what owners and agents read); dev/ (what only a
@@ -295,10 +302,22 @@ These are invariants. A change that breaks one needs a test that shows why it is
    `bypass`, which the owner's dialog says. Never a program with the daemon's environment,
    and never through a shell. Global scope, agent creation and new source types are
    refused to every agent but the main one. Routes are the main agent's too, but for an agent's
-   own (`of` on the route, `checkRoute` with `own`): on its own sources' events or its own state,
-   acting only within itself (its own source to answer through, its own state, its own sandbox,
-   waking only itself, never `trust`), put to the owner, and taken along by `eraseAgent` and
-   `renameAgent`. Such a route asks the decision models there are; adding and removing one
+   own (`of` on the route, `checkRoute` with `own`): on what that agent can see by another road
+   already, and nothing of another agent's work or of what the owner is asked and answers.
+   `ownListens` in `src/config.ts` is the one place that says what that is (its own sources and
+   those for all agents it may use, state it may read, the start and end of its own tasks, its
+   own schedules, `pine/started`, named boards, and the topics its `listen` list names), and the
+   router asks it again for every event, so that a route goes quiet when what it rested on is
+   taken away; of boards with one name it hears the one for all agents and its own agent's
+   (`ownBoardEvent`), never another agent's. A new topic of pine's is closed to such routes until
+   it is added there, with a test. The `listen` list (`agent.json`, `update_agent`, put to the
+   owner) is for topics that are nobody's and takes none of pine's own (`listenProblem`): it is
+   no way around `ownListens`. Such a route acts only within its agent (its own source to answer
+   through, its own state, its own sandbox, waking only itself, never `trust`), is put to the
+   owner, and is taken along by `eraseAgent` and `renameAgent`. It does not wake its agent on that
+   agent's own tasks (a turn that ends would start the next) nor on `pine/started` (an event that
+   is not the owner's word: the agent's task at the start is a schedule with `start`, rule 3).
+   `test/agent-routes.test.ts` fails without each of these. Such a route asks the decision models there are; adding and removing one
    (`add_decision_model`, `remove_decision_model`) is the main agent's alone. Removing something must leave things as they were
    before it was added.
    The main agent is pine's administrator: besides `create_agent` it has `agents`,
@@ -350,6 +369,20 @@ These are invariants. A change that breaks one needs a test that shows why it is
    whom it is for (`src/skills.ts`). They are written by `add_skill` into pine's home, which
    the agent reads and cannot write. In a tainted conversation `add_skill` is put to the
    owner with its instructions, as `add_schedule` does with a task.
+   The one kind an agent writes itself is a skill folder: a folder in its own workspace, listed
+   under `skills` in its `agent.json` (`add_skill` and `remove_skill` given `folder` in place of
+   a name, `addSkillFolder` and `dropSkillFolder` in `src/tools.ts`; or the owner's own entry).
+   There is one pair of tools for both kinds, and what it is given decides which: do not add a
+   second pair. Where a folder lies decides the kind, not who listed it (`skillFolders` in
+   `src/security.ts`). With `folder` the tools take only a folder inside the agent's workspace
+   and are put to the owner in every mode, with what a skill folder costs said in the dialog. What lies in one
+   is guarded as the agent's own files are (`Roots.ownDirs`, `isOwn`): a tainted conversation
+   asks once in `safe` and `manual` mode (`ownAsks`), both sandboxes close the folder until the
+   yes and hold the folders above it in place (`pinned`), an `AGENTS.md` or a repository's hooks
+   stay closed inside it after the yes, and a run started from outside never writes it. The
+   tool descriptions, the `skills` list and the manual tell an agent how the two kinds differ
+   (`SKILL_KINDS` in `src/skills.ts`): keep them true to each other. `test/skills.test.ts` fails
+   without the deny and without the pins.
 2. **The mode says whether there is a sandbox, and where there is one the OS enforces file
    access, not a path check.** One setting says how much an agent asks and how far it reaches
    (`Level` in `src/config.ts`): `safe` and `manual` work in the sandbox, `auto` and `bypass`
@@ -402,6 +435,15 @@ These are invariants. A change that breaks one needs a test that shows why it is
    (`AgentManager.refused`). Nothing they find allows or refuses a call by itself, a run
    started from outside is never asked about, and what no answer can open (pine's home, pine's
    code, another agent's files: `grantable`) is never put to the owner.
+   A web page a program in the sandbox opens (a server's sign-in, a command's `open`) goes through
+   pine: `sandbox-bin/open` and `xdg-open` (`SANDBOX_BIN`, read and never written in the sandbox)
+   are first on the PATH and the BROWSER of sandboxed MCP servers and the sandboxed shell
+   (`openerEnv`), and hand the address to the control port with the conversation's word
+   (`POST /open/<word>`, no token, refused with an `Origin`). The daemon opens a checked `http(s)`
+   address and nothing else (`webLink`, `openInBrowser` in `src/open-link.ts`), for an owner's
+   conversation only, after the owner's yes where outside content or manual mode would ask about a
+   `send`, and tells the program and the agent what came of it (`openFromSandbox`). Do not let it
+   open a file, an app or another scheme. `test/open-link.test.ts` fails without each of these.
 3. **Trust comes from where an event entered, never from what it says.** Out of the box three
    things publish `trust: "owner"`: a Telegram account the owner paired in pine (or listed), the
    authenticated control API, and a schedule. Everything else is `untrusted`
@@ -410,7 +452,10 @@ These are invariants. A change that breaks one needs a test that shows why it is
    reports the opt-ins on routes and on sources other than Telegram. A schedule acts in the
    owner's name, so one made from a tainted conversation is always put to the owner with its
    task (`add_schedule`). Time is the scheduler's business (`src/timers.ts`): there is no timer
-   source, and nothing else should fire on a clock of its own. Children
+   source, and nothing else should fire on a clock of its own. pine's start is a moment of that
+   kind: a schedule with `start` fires each time pine is up (`Scheduler.started`, called once by
+   `startPine`), with the owner's trust like every schedule and under the same questions, and
+   it is how an agent acts at the start. `pine/started` itself stays untrusted. Children
    inherit the weaker trust (`AgentManager.submit`).
    A goal (`src/goals.ts`) calls an agent again in the owner's name too. Only the owner sets,
    resumes or clears one, through the control API; there is no tool for it, and a run started
@@ -608,9 +653,9 @@ These are invariants. A change that breaks one needs a test that shows why it is
    address, a title) is handed on as one line of text each. What the owner did is checked piece
    by piece by the browser's server (`cleanOps`, `webAddress`) and goes into code of the server's
    own as values (`OWNER_HAND`), or, for a single click, a key and plain letters, to Playwright's
-   own input tools as values: `browser_run_code_unsafe` and the tools that act at a place in
-   the picture are used by the server for this and stay closed to the agent (`ALWAYS_BLOCKED`,
-   `VISION_TOOLS`). Never put text from a page, an agent or the owner into that code as code,
+   own input tools as values: `browser_run_code_unsafe` is used by the server for this and
+   stays closed to the agent (`ALWAYS_BLOCKED`); the tools that act at a place in the picture
+   (`browser_mouse_*`) are the agent's as well, among its core tools, for what has no element to name. Never put text from a page, an agent or the owner into that code as code,
    and never give the door a road that does more than look and act in the page. An address on
    this computer that the owner types there is allowed for the conversation by it
    (`browserOpen`: the control API is the owner); pine's control port is refused there too.
@@ -671,10 +716,14 @@ These are invariants. A change that breaks one needs a test that shows why it is
    link's target is printed next to its text, and `Linked` makes only printed `http(s)`
    addresses clickable. Do not render agent output in a way that hides a link's target.
 10. **The terminal UI is only a client.** It uses the control API like the CLI; it must not reach
-   into the daemon, so that attached and embedded modes behave the same. What the main agent
-   changes about a conversation reaches it as an event (`pine/conversation`, a topic only pine
-   publishes on), and its tabs follow (`followed`): a tab opened that way never takes the place
-   of the one the owner is in. The same event says that the owner gave a conversation another
+   into the daemon, so that attached and embedded modes behave the same. What is changed about a
+   conversation, by the main agent or by the owner in any UI, reaches it as an event
+   (`pine/conversation`), and its tabs follow (`followed`): a tab opened that way never takes the
+   place of the one the owner is in. The functions that make the change say it themselves
+   (`pinSession`, `renameNow`, `removeSession` in `src/agents.ts`), so no caller has to remember
+   to, and a UI hears of its own change too and has to take that. The topic is one only pine
+   publishes on: the control API refuses it like every topic of pine's own (`RESERVED_TOPICS`,
+   `POST /events`), since a UI acts on it. The same event says that the owner gave a conversation another
    folder or a worktree in another UI (`folder`, from `setFolder` in `src/agents.ts`). It names
    the conversation and nothing else; where it works now, each UI asks the control API.
    The desktop app (`desktop/`) is a client in the same way, and a stricter one: it does not
@@ -695,7 +744,7 @@ These are invariants. A change that breaks one needs a test that shows why it is
    It renders with Streamdown, whose defaults are not safe here, and replaces three of them:
    its cleaning rules (`CLEAN`), its link component and its image component. On every upgrade
    of Streamdown read its defaults again and run `npm run desktop:test`.
-   `desktop/test/app.test.ts` has a test for it; keep it failing without each of the three.
+   `desktop/test/app/outside-content.test.ts` is the test for it, in the real window; keep it failing without each of the three.
    A view of the owner's (<home>/views, `src/views.ts`, docs/references/views.md) is the one script
    the page runs that is not the app's, and it runs in the page's one frame (`desktop/view.html`,
    `desktop/src/view-frame.ts`): sandboxed with `allow-scripts` and nothing else, so its origin is
@@ -705,7 +754,7 @@ These are invariants. A change that breaks one needs a test that shows why it is
    prompt, an answer, a path, a tool's arguments, an event's text), and what it asks the panel to show or
    open is checked against what the panel knows (`knownTarget`). Never add `allow-same-origin` or another
    permission to the frame, never hand it the bridge, the token or text, and never let it import more
-   than `pine/view`. `desktop/test/view-app.test.ts` has a view that tries to reach the bridge, the top
+   than `pine/view`. `desktop/test/app/view-frame.test.ts` has a view that tries to reach the bridge, the top
    window, storage and an address on this computer, and looks for a word from a prompt and a path; it
    fails without the sandbox. Only the desktop app's bridge says it can run a view (`AppState.views`);
    the mobile app and the web client build no frame and show no view.
@@ -811,7 +860,11 @@ These are invariants. A change that breaks one needs a test that shows why it is
    shows why it is still safe. A key is paired only by the owner's Allow at the computer, after a
    one-time code from the QR code (compared in constant time, consumed on first use) and four
    digits shown on both sides; refused or expired, nothing is stored, and a removed device's
-   sessions are cut at once. The host key is kept encrypted with the keychain (Electron's safe
+   sessions are cut at once. The host waits at the owner's service only: `pine://pair?service=` moves it for
+   one pairing to a preview of the web client alone, with Test services on (off by default, the owner's
+   switch) and the origin exactly one of `testServiceOf`'s; Allow there takes the device's four digits
+   typed (compared in constant time), and the host goes back
+   when that pairing ends, the owner's service unchanged (`desktop/test/access-control.test.ts`). The host key is kept encrypted with the keychain (Electron's safe
    storage), and a device's name is plain text of 60 characters at most. A relay (TURN) server the
    owner names in the app is the computer's alone, beside the service's STUN servers (a TURN entry
    from the service is dropped): its password is kept like the host key, in that encrypted file and
@@ -946,6 +999,26 @@ These are invariants. A change that breaks one needs a test that shows why it is
    view when the view names a board and a task by their numbers (`knownTarget`, `BoardDetail` in
    `desktop/src/View.tsx`): the app reads it from pine and draws it as text, and the view is told none of it. `test/boards.test.ts` and
    `desktop/test/view-state.test.ts` fail without each of these.
+
+15. **A file gets from one agent to another only as a copy that pine makes.** Agents' workspaces
+   are closed to each other in both directions (`Roots.others`), and nothing the owner answers
+   opens one (`grantable`). A file crosses with a task (`files` of `delegate`) or with its answer
+   (`give_files`, which works only in a task another agent handed on), through `src/handover.ts`
+   and nowhere else. What is given is read as the giver's own read tool reads it (`Live.readFile`:
+   `checkPath`, then through the giver's sandbox), never by the daemon with its own rights on a
+   path an agent named. The copy is written inside the receiver's sandbox in the restricted
+   variant (`placeFiles`), into `inbox/from-<giver>-…/` of its workspace, so that a link there
+   leads nowhere the receiver could not write and nothing that is read as instructions is
+   written; a name that would be read as instructions gets another one (`copyNames`). Both are
+   for the owner's own conversations: a run started from outside has neither (`files` is not
+   declared to it and is refused, `give_files` is not registered), and a sub-agent gives no files.
+   What comes back follows the mark of the run that gave it, as its answer does (`absorb`), and
+   after outside content the task that asks for files is put to the owner like every delegation.
+   Do not give an agent a path into another agent's folders instead, do not open a workspace to
+   another agent, and do not add a second road for files. Every word an agent is told about
+   another agent's files says how files do cross (`BETWEEN_AGENTS` in `src/security.ts`): keep
+   that, the tool descriptions and the manual true to each other. `test/handover.test.ts` fails
+   without each of these.
 
 ## pi behaviours pine depends on
 
@@ -1085,10 +1158,12 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
 
 ## Tests
 
-- [`TESTS.md`](TESTS.md) is the ground rules for every test: stable over fragile, assert on
-  behaviour and state (`data-slot`, `data-state`, routes, tool calls, data the test supplied) and
-  on established invariants, never on pixels, layout or exact UI copy. Fragile pixel/copy tests are
-  forbidden, and every new test must meet it. Read it before writing or reviewing a test.
+- [`TESTS.md`](TESTS.md) is the ground rules for every test. Read it before writing or reviewing one.
+  In short: test at the lowest place that holds the behaviour (a function; pine through `harness()`;
+  the app's page through its store with `openPage()`, without a window), and start the real app only
+  for the short list of things that exist nowhere else. Assert on state the code owns, on data the
+  test supplied and on established invariants, never on pixels, layout or UI copy. No test needs
+  another test, none assumes one system, none waits for the computer.
 - Every test builds its own home in a temp folder with `harness()` and talks to the scripted
   model server from `baseline/tests/mock.mjs`. A prompt containing `<<MOCK {"steps":[...]}>>`
   scripts the model's next replies; `@@REF:name@@` refers to `mock.state.scripts[name]` (use it
@@ -1109,12 +1184,12 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
 - A browser sign-in to a model provider cannot happen in a test. The daemon of one of the app's
   tests is given `PINE_LOGIN_STAND_IN=<file>` instead (`browserStandIn` in `src/owner.ts`, for tests
   only, not a user option): it shows a page and a device code, and once the test writes a key into
-  that file it stores it through pi's own sign-in with a key (`desktop/test/setup-conversation.test.ts`).
+  that file it stores it through pi's own sign-in with a key (`desktop/test/page/setup.test.ts`).
 - What answers on the usual ports of this computer (`GET /models/local`, `lookAround` in
   `src/models.ts`) is asked of stand-ins on port 0: `PINE_LOCAL_PORTS=8080=<port>,8090=<port>,...`
   (for tests only, not a user option) moves each usual port it names, and a usual port it does not
   name is not asked, so a test never reaches a model server of the developer's
-  (`test/local-models.test.ts`, `desktop/test/setup-local.test.ts`).
+  (`test/local-models.test.ts`, `desktop/test/page/setup.test.ts`).
 - `npm test` passes `--test-force-exit`, so a leaked handle cannot hang the run; a test that
   fails must still not leave a daemon behind (see the `after` hooks in `test/support/harness.ts`).
 - The source types are tested on stand-ins that run on any system and need no network: a web
@@ -1139,6 +1214,11 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
   the same script, is told apart by how its task begins: see `swarm()` in `test/swarm.test.ts`. The
   same way a check and the work it checks are told apart in `test/boards.test.ts` (the check's
   own words name a script of their own, which comes first in its task).
+- What pine tells or asks at a start (`src/notices.ts`) goes by the computer it runs on: is the browser build
+  here, is there a browser for the extension. So a pine in `harness()` has nothing to ask (`notices` of the
+  spec turns the real facts on, for a test about exactly that), and looks for the owner's browsers in an account
+  that has none. A test about a notice hands the list its own facts (`pine.notices.facts`), as
+  `test/notices.test.ts` and the notice test in `test/tui.test.ts` do.
 - pine's own question for what a call needs outside the sandbox (`security.askAccess`) is off in
   `harness()`, so that a test about the sandbox meets the sandbox and not a question. The tests
   about it (`test/access.test.ts`) turn it on, set `HOME` to a folder of their own for "the
@@ -1149,56 +1229,59 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
   (`state.slotActions`). The `live:` test at the end of `test/live.test.ts` asserts the same on a real
   server (`PINE_LIVE_URL`), by the tokens the server says it read and kept.
 - The desktop app has its own tests in `desktop/test/`, run by `npm run desktop:test` and not
-  by `npm test`: they start the real app (Electron, driven by Playwright through its window)
-  on a temp home with the mock model server, and a daemon of its own on port 0, so a pine the
-  developer has running is left alone. They start the build of the run (`launchApp` in
-  `desktop/test/support/app.ts`), never `desktop/dist`. `launchApp` starts the app without a
-  screen (`PINE_DESKTOP_HEADLESS`, for tests only: `electron/main.ts` makes the window and never
-  shows it, and the page goes on drawing as in a window in front), so a run can be left alone
-  on a computer that is being used, and nothing the owner does there reaches a test. It also
-  notes what the app would do in the owner's own session instead of doing it (`quiet`: a
-  notification, the clipboard, an address opened in the browser, a file shown in the Finder,
-  open at login, a dialog of the system's), in `globalThis.quiet` of the main process; a test
-  about one of them replaces it again. A new thing the main process does outside its window
-  goes into `quiet`. Start the app only with `launchApp`. The runner (`desktop/scripts/test.mjs`)
-  gives a run a temp folder of its own (`TMPDIR`), ends what a test left running and removes
-  the folder, and runs a file with a failure again, alone: a wait that ran out on a busy
-  computer passes then and is named, a broken test fails twice. A test never waits for what
-  may not come with Playwright's default of 30 seconds (`page.textContent(...).catch()` on a
-  part that is not there): ask for what is there (`$`, `$$eval`). A test that reads a file the
-  daemon writes reads it so that an empty one is "not yet" (`json()` in `desktop/test/support/window.ts`).
-  The tests of the app's one window are two files, `app.test.ts` (the start, a conversation, the
-  panel beside it, the settings) and `app-around.test.ts` (the side bar, the palette, tabs, a
-  narrow window, another machine), which run side by side, each with an app and a home of its
-  own made by `desktop/test/support/window.ts`; what both use to look at the window and drive it
-  is there too. Within a file the tests follow each other in the one window; nothing in one
-  file may need what the other set up. A file of these that grows past half a minute is split
-  the same way: the longest file is how long a run takes. A test that waits for a daemon, or for one
-  to be gone, asks `/overview` with the test home's token (`desktop/test/support/daemon.ts`), never
-  `/health`, which any daemon answers: runs of several checkouts start daemons side by side. `sees()` there waits for something on screen and says
-  what is there instead when it does not come. What a menu item does is sent as the menu
-  sends it (`menu()`): keys typed into the page do not reach the system's menus. Voice input
-  is tested with a stand-in for the helper (`PINE_DESKTOP_VOICE`, for tests only); the `live:`
-  test in `desktop/test/voice-live.test.ts` (`PINE_LIVE=1`) puts the real helper behind it,
-  listening to a recording. No test shows the app's real window with its title bar (only
-  `view-perf.test.ts` puts a window on the screen, to measure it in front): after a
-  change to the frame (`[-webkit-app-region:drag]` and `[-webkit-app-region:no-drag]`, written on
-  the parts of `src/App.tsx` that carry them: `TitleBar`, `Sidebar` and `Gate`; the side panel's sheet in a
-  narrow window, in `src/CodePanel.tsx`, whose header lies under the Mac window buttons and over
-  the title bar's drag area; the window's options in `electron/main.ts`: `titleBarStyle`,
-  `trafficLightPosition`, `vibrancy`), look at it once in light and dark, with the side panel
-  open in a window narrower than 1024 pixels too.
-- What the view costs is measured by `desktop/test/view-perf.test.ts`, skipped unless `PINE_PERF=1`: the app's
+  by `npm test`, in two kinds that are told apart by where a file lies (TESTS.md, "Where a test goes").
+  - `desktop/test/*.test.ts` and `desktop/test/page/*.test.ts` start no app. The first are modules of
+    the main process and of the page under plain Node. The second are the page's behaviour: its real
+    store (`desktop/src/model.ts`) and what it drives, on a real pine of the test's own, through
+    `openPage()` in `desktop/test/support/page.ts`. The bridge there is made of the module the main
+    process makes its calls with (`desktop/electron/daemon.ts`); what Vite would build in is stood in
+    for by `desktop/test/support/page-hooks.mjs` (the one component the store imports, `import.meta.env`),
+    which also gives every page a copy of the page's modules of its own, so that no test shares a store
+    with another. A test calls the store method a click would call and reads the store. What the page
+    does belongs here, whatever it looks like: a new behaviour of the page gets a test of this kind, and
+    where the behaviour sits in a component it is moved into the store first.
+  - `desktop/test/app/*.test.ts` start the real app (Electron, driven by Playwright through its
+    window), and are few on purpose: the app from end to end once (`start.test.ts`), what the main
+    process does with a pine (`attach.test.ts`, `restart.test.ts`, `prefs.test.ts`, `self-update.test.ts`)
+    and the security boundaries only the real renderer has (`outside-content.test.ts`,
+    `view-frame.test.ts`). Each test starts an app, a home and a pine of its own with `startApp()` in
+    `desktop/test/support/app.ts` and closes them: no test follows another in one window. A new file
+    there says at its top why the real app is needed.
+  The app is started only through `launchApp` (which `startApp` uses): the build of the run, never
+  `desktop/dist`, and without a screen (`PINE_DESKTOP_HEADLESS`, for tests only: `electron/main.ts`
+  makes the window and never shows it, and the page goes on drawing as in a window in front), so a
+  run can be left alone on a computer that is being used, and nothing the owner does there reaches a
+  test. It also notes what the app would do in the owner's own session instead of doing it (`quiet`:
+  a notification, the clipboard, an address opened in the browser, a file shown in the Finder, open
+  at login, a dialog of the system's), in `globalThis.quiet` of the main process; a test about one of
+  them replaces it again. A new thing the main process does outside its window goes into `quiet`.
+  The runner (`desktop/scripts/test.mjs`) builds the app only when a file of `test/app` is asked for,
+  gives a run a temp folder of its own (`TMPDIR`), ends what a test left running and removes the
+  folder, and runs a file with a failure again, alone: a wait that ran out on a busy computer passes
+  then and is named, a broken test fails twice. A test that waits for a daemon, or for one to be
+  gone, asks `/overview` with the test home's token (`desktop/test/support/daemon.ts`), never
+  `/health`, which any daemon answers: runs of several checkouts start daemons side by side. What a
+  menu item does is sent as the menu sends it (`menu()` of what `startApp` returns): keys typed into
+  the page do not reach the system's menus. The `live:` test in `desktop/test/app/voice-live.test.ts`
+  (`PINE_LIVE=1`) puts the real voice helper behind the app, listening to a recording.
+  Nothing tests how the window looks. After a change to the page, look at it (the app, or the
+  preview and Storybook); after a change to the frame (`[-webkit-app-region:drag]` and
+  `[-webkit-app-region:no-drag]`, written on the parts of `src/App.tsx` that carry them: `TitleBar`,
+  `Sidebar` and `Gate`; the side panel's sheet in a narrow window, in `src/CodePanel.tsx`, whose
+  header lies under the Mac window buttons and over the title bar's drag area; the window's options
+  in `electron/main.ts`: `titleBarStyle`, `trafficLightPosition`, `vibrancy`), look at it once in
+  light and dark, with the side panel open in a window narrower than 1024 pixels too.
+- What the view costs is measured by `desktop/test/app/view-perf.test.ts`, skipped unless `PINE_PERF=1`: the app's
   CPU as the system counts it (`top`, its own processes, not its pine) with the view's panel closed, open
   at rest, open while three agents work and open with the window behind, and the frames the view draws.
   The window has to be in front to measure the view as it draws in front. Run it after a change to how a
   view is drawn or fed (`desktop/src/View.tsx`, `view-state.ts`, `examples/home/views/office.ts`, `workshop.ts`, `overview.ts`).
 - Whether there is a newer app (`desktop/electron/updates.ts`) is asked of a stand-in for GitHub
-  on a loopback port, without a window in `desktop/test/updates.test.ts` and through the app in
-  `app.test.ts` (`PINE_DESKTOP_RELEASES`, for tests only: an app from a checkout asks nobody).
+  on a loopback port, without a window, in `desktop/test/updates.test.ts` (the app is told where to
+  ask by `PINE_DESKTOP_RELEASES`, for tests only: an app from a checkout asks nobody).
   No test reaches GitHub, and what would open in a browser is noted instead (`shell.openExternal`).
   The app's own update (`desktop/electron/updater.ts`) runs on a stand-in for macOS's updater in
-  `desktop/test/self-update.test.ts` (`PINE_DESKTOP_UPDATER`, for tests only: a folder with what it
+  `desktop/test/app/self-update.test.ts` (`PINE_DESKTOP_UPDATER`, for tests only: a folder with what it
   is to do and the calls it was given); a real install is tried by hand, from release N to N+1,
   with the feed and the zip on a stand-in for the release's downloads (`PINE_DESKTOP_DOWNLOADS`,
   for tests only, beside `PINE_DESKTOP_RELEASES`).
@@ -1212,19 +1295,20 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
   extension's own worker. Run it (`npm run test:live`) when you change `extension/`, `mcp/chrome.ts` or
   upgrade Playwright MCP. A real Chrome or Brave with the extension from a store is tried by hand.
   The app's tests start it with an account that has no browsers (`launchApp`), so that none finds or asks about
-  the developer's. The app's question at the start, which is only asked once the extension has a store page, is
-  tested with a page the test names (`PINE_CHROME_STORE`, for tests only: `desktop/test/own-browser.test.ts`).
+  the developer's. The question at the start about the extension is one of pine's notices (`src/notices.ts`): what
+  the page's store does with the answer is tested in `desktop/test/page/notices.test.ts`, on an account of the
+  test's own in which a Chrome lies (`PINE_CHROME_STORE`, for tests only, names another store page).
 - The browser in the app's panel is tested without a browser: the relay on its stand-in for
   Playwright's server (`FAKE_BROWSER` in `test/browser.test.ts`, which also plays the owner's
   hand), the control API and the app on a stand-in for the browser's door (a file in the test
   home's `data/browser-view/` that names a server of the test's own). The `live:` test in
-  `desktop/test/browser-live.test.ts` (`PINE_LIVE=1`) puts the real browser behind the real
+  `desktop/test/app/browser-live.test.ts` (`PINE_LIVE=1`) puts the real browser behind the real
   app, on a page of its own on the loopback.
 - The terminal beside a conversation is tested without a window on a real pseudo-terminal with
   `/bin/sh`, `/bin/bash` and `/bin/zsh` (`desktop/test/terminal.test.ts`: the shell hooks of
-  `desktop/electron/shell-hooks.ts`, what a run reports, what a Run button refuses), and in the app
-  with `PINE_DESKTOP_SHELL=/bin/bash` (for tests only, like `PINE_DESKTOP_STILL_RUNNING_MS`). A shell
-  named that way reads none of the developer's startup files.
+  `desktop/electron/shell-hooks.ts`, what a run reports, what a Run button refuses).
+  `PINE_DESKTOP_SHELL` names the shell an app in a test starts (for tests only, like
+  `PINE_DESKTOP_STILL_RUNNING_MS`); a shell named that way reads none of the developer's startup files.
 - `pine` for a terminal (`desktop/electron/command.ts`) is tested without a window
   (`desktop/test/command.test.ts`), on folders of the test's own as the PATH and the home:
   no test writes into a folder of the real PATH, and none runs what asks for a password.
@@ -1234,9 +1318,9 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
   STUN server. The owner's relay is tested on a TURN server in the test (`node-turn` on a loopback
   UDP port, `desktop/test/support/turn.ts`), with which two peers that offer nothing but relay
   candidates reserve addresses and pass bytes (which pair the library picks between two peers on one
-  computer is its own choice: how a relay pair is named is tested on its own, `pathOfPair`). The app's tests put the stand-in host behind the app (`PINE_DESKTOP_ACCESS_STAND_IN`,
+  computer is its own choice: how a relay pair is named is tested on its own, `pathOfPair`). An app in a test can be given a stand-in host (`PINE_DESKTOP_ACCESS_STAND_IN`,
   for tests only, `desktop/electron/access/stand-in.ts`), which also switches the app to Chromium's
-  mock keychain. `web/test/peer.test.ts` pairs the web bridge with the real access host. Real
+  mock keychain; Settings > Browser access in the real window has no test for now, its parts have theirs. `web/test/peer.test.ts` pairs the web bridge with the real access host. Real
   networks (cellular, carrier NAT) are tried by hand.
 - The Android app has its own suites in `mobile/`, not run by `npm test` at the root. `npm run
   check` and `npm test` there are run by the `android` job of the Release workflow before it
@@ -1350,6 +1434,15 @@ Publishing needs no stored secret: on npmjs.com the package names this repositor
   is written into a file of the server and read back when it returns (`page()`, `limits.slotPages`):
   a few files with fixed names that pine chooses, never a name from a conversation, and never for a
   server whose loaded model is another one.
+- What pine has to tell or ask its owner at a start is one list, `src/notices.ts`: something this version needs
+  that is not here, something it offers, something that changed in pine's home (a new view, a file of the
+  owner's that was moved aside). A new matter of that kind is one more entry in `Notices.open()` with a test,
+  never a dialog or a remembered answer of one UI's own: the daemon keeps the answers (kv `notice:`), so every UI
+  asks the same and a not-now holds in all of them. A notice is fixed text of pine's with values pine itself
+  made, never a word from an agent, an event or a page; it starts nothing, and what a yes does is a call the UI
+  has anyway, named by `action.do`. What only pine's own computer can do carries `here`. Whatever seeds or
+  replaces something in pine's home at a start says so through it when the owner would want to know
+  (`seedViews` returns its news).
 - Permissions belong to a conversation, not to a session object: `Live.perm` is the key
   ("agent:session"), a sub-agent has its conversation's key, and `AgentManager.grants` and
   `.allowed` are looked up by it. Anything new that the owner can allow "for this conversation"

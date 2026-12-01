@@ -128,6 +128,53 @@ test("the owner changes a setting and a file for all agents", async () => {
 	await h.close();
 });
 
+test("the owner makes a folder of an agent's workspace a skill folder and takes it away again, by the checks the agent's own tool has", async () => {
+	const skill = (name: string) => `---\nname: ${name}\ndescription: "How the ${name} is handled."\n---\n\nDo it.\n`;
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, books: { files: { "kb/solis/SKILL.md": skill("solis"), "kb/pump/SKILL.md": skill("pump"), "empty/readme.md": "nothing yet\n" } } } });
+	const a = api(h);
+	const kb = path.join(fs.realpathSync(h.workspace("books")), "kb");
+	const config = () => JSON.parse(fs.readFileSync(path.join(h.home, "agents", "books", "agent.json"), "utf8"));
+	assert.deepEqual((await a.get("/skills/folders")).body, []);
+
+	// Only a folder that exists, inside that agent's workspace.
+	for (const [folder, why] of [["", /"folder" is missing/], ["../..", /inside your workspace/], ["nowhere", /is not a folder that exists/], [h.home, /inside your workspace/]] as const) {
+		const no = await a.post("/skills/folder", { agent: "books", folder });
+		assert.equal(no.status, 400);
+		assert.match(no.body.error, why);
+	}
+	assert.equal((await a.post("/skills/folder", { agent: "nobody", folder: "kb" })).status, 404);
+	assert.equal(config().skills, undefined);
+
+	const made = (await a.post("/skills/folder", { agent: "books", folder: "kb" })).body;
+	assert.deepEqual({ ...made, skills: [...made.skills].sort() }, { agent: "books", dir: kb, skills: ["pump", "solis"], unread: 0 });
+	assert.deepEqual(config().skills, ["workspace/kb"]);
+	const folders = (await a.get("/skills/folders")).body as any[];
+	assert.deepEqual(folders.map((f) => ({ ...f, skills: [...f.skills].sort() })), [{ agent: "books", dir: kb, folder: "kb", skills: ["pump", "solis"], listed: true }]);
+	// Its skills are the agent's, marked as ones it keeps itself; pine's own tools for skills leave them alone.
+	const skills = (await a.get("/skills")).body as any[];
+	assert.deepEqual(skills.map((s) => `${s.name}:${s.agent}:${s.managed}:${s.own}`).sort(), ["pump:books:false:true", "solis:books:false:true"]);
+	const taken = await a.post("/skills", { name: "solis", description: "x", instructions: "y", agent: "books" });
+	assert.equal(taken.status, 409);
+	assert.match(taken.body.error, /is in a skill folder of books already/);
+	const kept = await a.post("/skills/remove", { name: "solis", agent: "books" });
+	assert.equal(kept.status, 409);
+	assert.match(kept.body.error, /which the agent keeps itself as files/);
+	assert.match((await a.post("/skills/folder", { agent: "books", folder: "kb" })).body.error, /is a skill folder of yours already/);
+	// A second one, empty so far, is listed too.
+	assert.deepEqual((await a.post("/skills/folder", { agent: "books", folder: "empty" })).body.skills, []);
+	assert.equal(((await a.get("/skills/folders")).body as any[]).length, 2);
+
+	// Taken away: the entry goes, the files stay.
+	assert.match((await a.post("/skills/folder/remove", { agent: "books", folder: "nowhere" })).body.error, /is not a skill folder of yours/);
+	assert.deepEqual((await a.post("/skills/folder/remove", { agent: "books", folder: "empty" })).body, { removed: true, skills: [] });
+	const gone = (await a.post("/skills/folder/remove", { agent: "books", folder: kb })).body;
+	assert.deepEqual({ ...gone, skills: [...gone.skills].sort() }, { removed: true, skills: ["pump", "solis"] });
+	assert.equal(config().skills, undefined, "as it was before");
+	assert.ok(fs.existsSync(path.join(kb, "solis", "SKILL.md")));
+	assert.deepEqual((await a.get("/skills")).body, []);
+	await h.close();
+});
+
 test("the owner adds, replaces and removes skills, schedules and routes", async (t) => {
 	const mine = tmp(t, "pine-own-skills-");
 	fs.mkdirSync(path.join(mine, "kept"));
@@ -217,11 +264,11 @@ test("the owner adds, replaces and removes skills, schedules and routes", async 
 	const own = (await a.post("/routes", { name: "flagged", of: "books", on: "state/agent/books/flag", set: '{"agent/books/seen": "yes"}' })).body;
 	assert.ok(own.lines.some((l: string) => l.includes("of books")));
 	assert.equal(((await a.get("/routes")).body as any[]).find((r) => r.name === "flagged").of, "books");
-	assert.match((await a.post("/routes", { name: "wide", of: "books", on: "test/door", agent: "books" })).body.error, /not an event of yours/);
+	assert.match((await a.post("/routes", { name: "wide", of: "books", on: "test/door", agent: "books" })).body.error, /not for a route of yours/);
 	assert.equal((await a.post("/routes", { name: "admin", of: "main", on: "x/y", agent: "main" })).status, 400);
 	await a.post("/routes", { replace: "flagged", name: "flagged", on: "state/agent/books/flag", set: '{"agent/books/seen": "twice"}' });
 	assert.equal(((await a.get("/routes")).body as any[]).find((r) => r.name === "flagged").of, "books");
-	assert.match((await a.post("/routes", { replace: "flagged", name: "flagged", on: "test/door", agent: "books" })).body.error, /not an event of yours/);
+	assert.match((await a.post("/routes", { replace: "flagged", name: "flagged", on: "test/door", agent: "books" })).body.error, /not for a route of yours/);
 	await a.post("/routes/remove", { name: "flagged" });
 	assert.deepEqual((await a.post("/routes/remove", { name: "door" })).body, { removed: true });
 	assert.equal((await a.post("/routes/remove", { name: "door" })).status, 404);
@@ -696,4 +743,70 @@ test("the owner gives an agent a color of its own: kept in its agent.json, read 
 	const bad = await harness({ agents: { main: {}, books: { agent: { description: "Keeps the books", color: "coral" } } }, start: false } as any);
 	assert.throws(() => loadConfig(bad.home), /agents\/books\/agent\.json: color must be written #rrggbb, for example #e0805a \(got "coral"\)/);
 	await bad.close();
+});
+
+test("the owner asks which conversation works in a folder, and pine says so however the folder's path is written", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const a = api(h);
+	// As a system hands a folder out: not resolved (macOS's temp folder is a link).
+	const project = fs.mkdtempSync(path.join(os.tmpdir(), "pine-folder-of-"));
+	const other = fs.mkdtempSync(path.join(os.tmpdir(), "pine-folder-other-"));
+	try {
+		fs.mkdirSync(path.join(project, "sub"));
+		assert.equal((await a.post("/agents/main/folder", { session: "proj", folder: project })).status, 200);
+		assert.equal((await a.post("/agents/main/folder", { session: "else", folder: other })).status, 200);
+		const of = async (dir: string) => ((await a.get(`/agents/main/folders?in=${encodeURIComponent(dir)}`)).body as Array<{ session: string }>).map((f) => f.session);
+		assert.deepEqual(((await a.get("/agents/main/folders")).body as Array<{ session: string }>).map((f) => f.session).sort(), ["else", "proj"]);
+		assert.deepEqual(await of(project), ["proj"]);
+		assert.deepEqual(await of(fs.realpathSync(project)), ["proj"], "resolved, as pine keeps it");
+		assert.deepEqual(await of(path.join(project, "sub", "..")), ["proj"], "by a detour");
+		if (process.platform === "win32") assert.deepEqual(await of(project.split(path.sep).join("/").toUpperCase()), ["proj"], "with the other separator and in another case");
+		// A folder inside it, or one nothing works in, is another folder.
+		assert.deepEqual(await of(path.join(project, "sub")), []);
+		assert.deepEqual(await of(path.join(os.tmpdir(), "pine-folder-nowhere")), []);
+	} finally {
+		await h.close();
+		for (const dir of [project, other]) fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a conversation the owner pins, renames or removes in one UI is told to every UI that is running", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const a = api(h);
+	try {
+		await h.pine.agents.run({ agent: "main", session: "notes", prompt: "something to keep", trust: "owner" });
+		const told: any[] = [];
+		h.pine.bus.subscribe("pine/conversation", (e) => void told.push(e.payload));
+		assert.equal((await a.post("/agents/main/pin", { session: "notes", pinned: true })).status, 200);
+		// Pinned again, nothing changed: nothing is said.
+		assert.equal((await a.post("/agents/main/pin", { session: "notes", pinned: true })).status, 200);
+		assert.deepEqual((await a.post("/agents/main/rename", { session: "notes", to: "kept" })).body, { session: "kept" });
+		assert.equal((await a.post("/agents/main/remove", { session: "kept" })).status, 200);
+		await until(() => told.some((p) => p.change === "remove"), 2000, "the removal to be told");
+		const said = told.filter((p) => p.change !== "group").map((p) => [p.change, p.agent, p.session, p.to]);
+		assert.deepEqual(said.filter(([change]) => change !== "pin"), [["rename", "main", "notes", "kept"], ["remove", "main", "kept", undefined]]);
+		assert.deepEqual(said[0], ["pin", "main", "notes", undefined], "the pin first, and once");
+		assert.equal(said.filter(([change, , session]) => change === "pin" && session === "notes").length, 1);
+	} finally {
+		await h.close();
+	}
+});
+
+test("an event published through the control API is on a topic of the owner's, never on one that pine itself speaks on", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const a = api(h);
+	try {
+		const told: string[] = [];
+		h.pine.bus.subscribe("#", (e) => void told.push(e.topic));
+		for (const topic of ["pine/conversation", "agent/main/done", "approval/decided", "question/asked", "board/bugs/task", "state/house/mode", "timer/tick", "house/#", "house/+/door", ""]) {
+			const res = await a.post("/events", { topic, payload: { change: "remove", agent: "main", session: "main" } });
+			assert.equal(res.status, 400, `"${topic}" is refused`);
+		}
+		assert.deepEqual(told, [], "and nothing was published");
+		assert.equal((await a.post("/events", { topic: "house/door", payload: { open: true } })).status, 202);
+		await until(() => told.length > 0, 2000, "the owner's own event");
+		assert.deepEqual(told, ["house/door"]);
+	} finally {
+		await h.close();
+	}
 });

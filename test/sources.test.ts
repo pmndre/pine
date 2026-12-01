@@ -732,3 +732,77 @@ test("sources: a type says what it takes, add_source works from that; a file mas
 	assert.deepEqual(h.pine.sources.list(), []);
 	await h.close();
 });
+
+/** A source that says nothing by itself: the test says what it reports. */
+const SILENT = `export default function () {}\n`;
+
+test("sources: a subscription that waits for quiet wakes the agent once for a burst, with the last event, and again for the next burst", async () => {
+	const h = await harness({
+		pine: { sources: { bell: { use: "./sources/bell.ts", trust: "owner", description: "rings" } } },
+		files: { "sources/bell.ts": SILENT },
+		agents: { main: {} },
+	});
+	try {
+		const r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("subscribe", { source: "bell", note: "say which ring was the last", debounce: "150ms" })] }]), ...owner });
+		// The agent is told how it will be woken: late, once, and with one event of several.
+		assert.match(r.text, /Subscribed to bell \(agent\)/);
+		assert.match(r.text, /nothing new for 150 ms \(the debounce\), with the last event only/);
+		assert.ok(!/are ignored for/.test(r.text), "nothing is said of a throttle: there is none");
+		assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).subscribe, [{ source: "bell", note: "say which ring was the last", debounce: "150ms" }]);
+		const ring = (...numbers: number[]) => numbers.forEach((n) => h.pine.bus.publish("source/bell/rang", { ring: `ring-${n}` }, { source: "source:bell", trust: "owner" }));
+		const handled = () => eventTasks(h).filter((t: any) => t.status === "done");
+		// Five at once: none of them wakes the agent until the source has been quiet.
+		ring(1, 2, 3, 4, 5);
+		assert.equal(eventTasks(h).length, 0, "nothing starts with the first");
+		await until(() => handled().length >= 1, 6000, "the burst to be handled");
+		assert.equal(eventTasks(h).length, 1, "once for all five");
+		assert.ok(handled()[0].prompt.includes("ring-5") && !handled()[0].prompt.includes("ring-1"), "with the last of them");
+		// The next burst is handled too, right after the first: no pause follows a subscription that waits for quiet.
+		ring(6, 7);
+		await until(() => handled().length >= 2, 6000, "the second burst to be handled");
+		assert.equal(eventTasks(h).length, 2);
+		assert.ok(handled().some((t: any) => t.prompt.includes("ring-7")));
+	} finally {
+		await h.close();
+	}
+});
+
+test("sources: add_source takes what subscribe takes (a filter, a pace, a fresh conversation for every event), and both refuse a throttle and a debounce together", async () => {
+	const h = await harness({
+		pine: { sources: { bell: { use: "./sources/bell.ts", trust: "owner", description: "rings" } } },
+		files: { "sources/bell.ts": SILENT },
+		agents: { main: { files: { "drops/.keep": "", "clips/.keep": "", "later/.keep": "" } } },
+	});
+	h.pine.bus.subscribe("approval/requested", (e) => void h.pine.approvals.decide((e.payload as any).id, true, "test"));
+	const config = () => JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8"));
+	const tools = async (...calls: any[]) => {
+		await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: calls }]), ...owner });
+		return h.toolResults().slice(-calls.length);
+	};
+	try {
+		const folder = (name: string) => ({ name, type: "folder", description: `what lands in ${name}`, options: { dir: `./${name}` } });
+		// Both at once is no pace: nothing is set up, and the refusal says what each one is for.
+		let out = await tools(call("add_source", { ...folder("drops"), note: "file it", throttle: "1m", debounce: "5s" }), call("subscribe", { source: "bell", note: "listen", throttle: "1m", debounce: "5s" }), call("subscribe", { source: "bell", note: "listen", debounce: "soon" }));
+		for (const refused of out.slice(0, 2)) assert.match(refused, /"throttle" or "debounce", not both/);
+		assert.match(out[2], /"debounce" is a duration/);
+		assert.deepEqual([config().sources, config().subscribe], [undefined, undefined], "nothing was written");
+
+		// With a note the subscription is made at once, as subscribe would make it.
+		out = await tools(call("add_source", { ...folder("drops"), note: "file the pdf", when: '{"payload.file":{"regex":"\\\\.pdf$"}}', debounce: "5s" }));
+		assert.match(out[0], /Added the event source "drops" \(folder\)/);
+		assert.match(out[0], /nothing new for 5 seconds \(the debounce\)/);
+		assert.deepEqual(config().subscribe, [{ source: "drops", note: "file the pdf", when: { "payload.file": { regex: "\\.pdf$" } }, debounce: "5s" }]);
+
+		// A fresh conversation for every event is the agent's way of listening.
+		out = await tools(call("add_source", { ...folder("clips"), note: "judge each clip", throttle: "0s", fresh: true }));
+		assert.match(out[0], /will start a separate conversation/);
+		assert.deepEqual(config().subscribe[1], { source: "clips", note: "judge each clip", throttle: "0s", session: "new" });
+
+		// Without a note nobody is subscribed, and what was said about a subscription is said to be unused.
+		out = await tools(call("add_source", { ...folder("later"), debounce: "5s" }));
+		assert.match(out[0], /Nobody is subscribed yet, and "debounce" was not used/);
+		assert.equal(config().subscribe.length, 2);
+	} finally {
+		await h.close();
+	}
+});

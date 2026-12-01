@@ -10,6 +10,10 @@ import { type Pine, startPine } from "../../src/pine.ts";
 import { sandboxAvailable } from "../../src/security.ts";
 import { createLogger } from "../../src/util.ts";
 
+// A pine in a test looks for the owner's browsers in an account that has none (src/chrome.ts), so that what a
+// test sees does not depend on the browsers of whoever runs it. A test about them names an account of its own.
+process.env.PINE_CHROME_ACCOUNT ??= path.join(os.tmpdir(), "pine-test-no-browsers");
+
 /** The notes pine puts in front of a message when the mode, the state or the day has changed. */
 const NOTE = /<pine-note>[\s\S]*?<\/pine-note>\s*/g;
 
@@ -121,7 +125,7 @@ const write = (file: string, content: string) => {
 	fs.writeFileSync(file, content);
 };
 
-export async function harness(spec: { pine?: Record<string, unknown>; agents: Record<string, AgentSpec>; files?: Record<string, string>; model?: Record<string, unknown>; /** More models of the scripted server, beside "m". */ models?: Array<Record<string, unknown>>; mock?: any; mockOptions?: Record<string, unknown>; start?: boolean }): Promise<Harness> {
+export async function harness(spec: { pine?: Record<string, unknown>; agents: Record<string, AgentSpec>; files?: Record<string, string>; model?: Record<string, unknown>; /** More models of the scripted server, beside "m". */ models?: Array<Record<string, unknown>>; mock?: any; mockOptions?: Record<string, unknown>; start?: boolean; /** Read the system's own log for what a sandbox refused (macOS). Off unless a test is about exactly that: see `begin`. */ systemLog?: boolean; /** Let pine ask at a start what this computer gives rise to (src/notices.ts). Off unless a test is about exactly that. */ notices?: boolean }): Promise<Harness> {
 	const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-test-")));
 	const mock =
 		spec.mock ??
@@ -165,6 +169,22 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 		logs.push(l);
 		if (process.env.PINE_TEST_LOG) process.stderr.write(`${l}\n`);
 	});
+	/**
+	 * A daemon for the test. It does not read the system's log for what a sandbox refused (macOS's
+	 * `log stream`): that is a service of the computer's own, shared with everything else on it and
+	 * as slow as it likes, and a test that waits for it is as slow and as unsure. On a runner it
+	 * cost seconds for every command. Without it macOS tells an agent what Linux tells it, so a
+	 * test reads the same on both. What pine does with the system's reports is tested on a
+	 * stand-in for them (test/access.test.ts), and the real log by the one test that asks for it.
+	 */
+	const begin = async (): Promise<Pine> => {
+		const pine = await startPine({ home, log });
+		if (!spec.systemLog) pine.agents.denials.stop();
+		// What pine asks at a start goes by the computer it runs on (is the browser of the web tools here?). A test's pine
+		// has nothing to ask, wherever it runs, unless the test is about exactly that.
+		if (!spec.notices) pine.notices.facts = async () => ({ version: "test", browser: true, chrome: { browsers: [] } });
+		return pine;
+	};
 	const h: Harness = {
 		home,
 		mock,
@@ -191,7 +211,7 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 		},
 		restart: async () => {
 			await h.pine?.stop();
-			h.pine = await startPine({ home, log });
+			h.pine = await begin();
 			return h.pine;
 		},
 		close: async () => {
@@ -202,7 +222,7 @@ export async function harness(spec: { pine?: Record<string, unknown>; agents: Re
 		},
 	};
 	open.add(h);
-	if (spec.start !== false) h.pine = await startPine({ home, log });
+	if (spec.start !== false) h.pine = await begin();
 	return h;
 }
 
