@@ -293,7 +293,6 @@ export const LEVELS: Level[] = ["auto", "safe", "manual", "bypass"];
 export const MODES: Mode[] = [...LEVELS, "plan"];
 export type ToolCalls = "compact" | "standard" | "extended";
 export const TOOL_CALLS: ToolCalls[] = ["compact", "standard", "extended"];
-/** Whether an agent waits for its sub-agents: it chooses with "wait" (agent), always, or never where the call can go on without them. */
 export type SubagentWait = "agent" | "always" | "never";
 export const SUBAGENT_WAITS: SubagentWait[] = ["agent", "always", "never"];
 /** Whether a level leaves the sandbox off: the owner's whole account and the network. */
@@ -387,7 +386,7 @@ export interface PineConfig {
 	logLevel: LogLevel;
 	main?: string;
 	/** `mode`: for every agent that names none. Not set: auto for the main agent, safe for the others. */
-	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; /** Whether agents wait for their sub-agents: the default of `subagents.wait` for an agent that names none. */ subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
+	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
 	limits: {
 		maxConcurrentRuns: number;
 		/**

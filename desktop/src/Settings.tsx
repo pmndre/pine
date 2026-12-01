@@ -584,7 +584,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const ownWait = change.subagentWait === "default" ? "" : ((change.subagentWait as string | undefined) ?? d.subagentWait ?? "");
 	const waitItems = [{ value: "", label: `Use the global setting (${globalWait?.label})` }, ...SUBAGENT_WAITS.map((x) => ({ value: x.value, label: x.label }))];
 	const setWait = (v: string) => {
-		const { subagentWait: _was, ...rest } = change;
+		const { subagentWait: omit, ...rest } = change;
 		setChange((v || undefined) === d.subagentWait ? rest : { ...rest, subagentWait: v || "default" });
 	};
 	const modeItems = MODES.map((m) => ({ value: m.value, label: m.label }));
@@ -597,7 +597,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const listen = (text: string) => {
 		setListening(text);
 		const topics = commaList(text);
-		const { listen: _was, ...rest } = change;
+		const { listen: omit, ...rest } = change;
 		setChange(sameList(topics, d.listen) ? rest : { ...rest, listen: topics });
 	};
 	// The folders it has, and those added since the last save: one list, each saying which it is.

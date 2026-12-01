@@ -861,7 +861,6 @@ interface Setting {
 	about: string;
 	/** What a value has to be. */
 	kind: "model" | "theme" | "view" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
-	/** How a UI names each value of a setting that takes one of a few words, where the word alone says too little. */
 	labels?: Record<string, string>;
 	/** What is in force now, in the words the setting is written in. */
 	now(cfg: PineConfig): string;

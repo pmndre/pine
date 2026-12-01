@@ -444,7 +444,6 @@ function guideOf(text: unknown): string | undefined {
 	return `${(at > SERVER_GUIDE / 2 ? head.slice(0, at) : head.replace(/\s+\S*$/, "")).trim()} …`;
 }
 
-/** What the subagent tool says where its sub-agents always answer later (`subagents.wait` "never"). */
 export const SUBAGENTS_LATER = ' The call returns at once and their answers come later as one message: go on with other work meanwhile, and do not do their tasks yourself. With "pool" or "worktree" it waits for them.';
 
 /** One declaration, short. */
