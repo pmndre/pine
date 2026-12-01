@@ -517,6 +517,55 @@ export const LensAutomationsFilteredEmpty: Story = {
 	},
 };
 
+/** Folding sections or switching from a scrollable lens to an empty one hides the vertical scrollbar without breaking horizontal row truncation. */
+export const SidebarScrollbarHidesOnShrink: Story = {
+	...side,
+	beforeEach: () => {
+		const call = window.pine.call;
+		const empty: Record<string, unknown> = { "/sources": [], "/schedules": [], "/routes": [] };
+		window.pine.call = async (_method, url) => (url in empty ? { ok: true, status: 200, data: empty[url] } : call(_method, url));
+		return () => void (window.pine.call = call);
+	},
+	render: () => (
+		<Side
+			conversations={{
+				...MANY,
+				main: [...MANY.main, said("a conversation whose title is far too long to fit inside the sidebar without truncating", 4)],
+			}}
+			view={{ scope: [], filters: [] }}
+		/>
+	),
+	play: async ({ userEvent }) => {
+		const viewport = await waitFor(() => document.querySelector<HTMLElement>("[data-slot=sidebar-content] [data-slot=scroll-area-viewport]")!);
+		const scrollbar = () => document.querySelector("[data-slot=sidebar-content] [data-slot=scroll-area-scrollbar][data-orientation=vertical]");
+		await waitFor(() => expect(scrollbar()).not.toBeNull());
+		await expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+		// A long title truncates inside the sidebar rather than widening the viewport.
+		await expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+
+		// Folding every section shrinks content below viewport height and hides the scrollbar.
+		for (const trigger of [...document.querySelectorAll("[data-slot=lens-section][data-state=open] [aria-expanded]")]) {
+			await userEvent.click(trigger);
+		}
+		await waitFor(() => expect(viewport.scrollHeight).toBeLessThanOrEqual(viewport.clientHeight));
+		await waitFor(() => expect(scrollbar()).toBeNull());
+
+		// Unfolding restores scrolling, Projects is scrollable too, and switching to empty Automations hides the scrollbar again.
+		for (const trigger of [...document.querySelectorAll("[data-slot=lens-section][data-state=closed] [aria-expanded]")]) {
+			await userEvent.click(trigger);
+		}
+		await waitFor(() => expect(scrollbar()).not.toBeNull());
+		await userEvent.click(document.querySelector("[data-slot=lens-bar] [data-lens=projects]")!);
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-list][data-lens=projects]")).not.toBeNull());
+		await waitFor(() => expect(scrollbar()).not.toBeNull());
+		await expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.clientWidth);
+		await userEvent.click(document.querySelector("[data-slot=lens-bar] [data-lens=automations]")!);
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-empty]")).not.toBeNull());
+		await waitFor(() => expect(viewport.scrollHeight).toBeLessThanOrEqual(viewport.clientHeight));
+		await waitFor(() => expect(scrollbar()).toBeNull());
+	},
+};
+
 /** A conversation's row in the side bar while the conversations load. */
 export const ConversationRowSkeleton: Story = {
 	args: { local: true },

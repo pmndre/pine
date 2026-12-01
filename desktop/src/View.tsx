@@ -16,6 +16,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -619,10 +620,10 @@ function Inspector({ sel, pick }: { sel: Sel; pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const now = useNow(1000);
 	return (
-		<ScrollArea data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<div className="flex flex-col gap-1.5 p-3 text-xs">
+		<ScrollArea data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full min-w-0 *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollContent className="flex flex-col gap-1.5 p-3 text-xs">
 				{sel?.k === "board" ? <BoardDetail key={`${sel.id}:${sel.task ?? ""}`} id={sel.id} task={sel.task} pick={pick} /> : sel?.k === "job" && w.jobs.get(sel.id) ? <JobDetail j={w.jobs.get(sel.id)!} now={now} pick={pick} /> : sel?.k === "agent" && w.places.get(sel.id) ? (isSeeded() ? <AgentDetail id={sel.id} now={now} pick={pick} /> : <AgentDetail skeleton />) : <Feed now={now} pick={pick} />}
-			</div>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }

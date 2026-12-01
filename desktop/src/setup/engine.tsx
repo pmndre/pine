@@ -12,6 +12,7 @@ import { CpuIcon } from "lucide-react";
 import { Fragment, useEffect } from "react";
 import { COMPOSER_QUESTION, type HostedCard, QuestionCard, QuestionCardHost, type QuestionCardHostValue, QuestionTrace, useHostedCard } from "@/components/question-card";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
+import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Message, MessageContent } from "@/components/ui/message";
@@ -320,8 +321,10 @@ export function SetupCard({ tab }: { tab: Tab }) {
 	} else return null;
 	return (
 		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
-			<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
+			<ScrollContent>
+				{/* Whichever step drew the card, what the owner types is matched against it (`setup.type`) while no model answers. */}
+				<QuestionCardHost.Provider value={setup.host}>{card}</QuestionCardHost.Provider>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }

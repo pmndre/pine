@@ -11,6 +11,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarMenuSkeleton, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -158,8 +159,8 @@ export function Manual() {
 						<Search field={wide} query={query} setQuery={setQuery} keys={keys} />
 					</SidebarHeader>
 					<SidebarContent>
-						<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-							<div ref={nav} role="navigation" aria-label="Chapters">
+						<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+							<ScrollContent ref={nav} role="navigation" aria-label="Chapters">
 								{chapters ? (
 									partsOf(chapters).map((part) => (
 										<SidebarGroup key={part.title ?? ""}>
@@ -202,7 +203,7 @@ export function Manual() {
 										</SidebarGroupContent>
 									</SidebarGroup>
 								)}
-							</div>
+							</ScrollContent>
 						</ScrollArea>
 					</SidebarContent>
 				</SidebarRoot>
@@ -226,65 +227,69 @@ export function Manual() {
 					</div>
 					<div className="flex min-h-0 min-w-0 flex-1">
 						<ScrollArea ref={page} className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade" key={searching ? "search" : "text"}>
-							{searching ? (
-								<Found query={query} hits={hits} titleOf={titleOf} pick={pick} back={() => field()?.focus()} />
-							) : book.error || text.error ? (
-								<Empty className="h-full">
-									<EmptyHeader>
-										<EmptyMedia variant="icon"><BookOpenIcon /></EmptyMedia>
-										<EmptyTitle>Could not load the manual</EmptyTitle>
-										<EmptyDescription>{book.error ?? text.error}</EmptyDescription>
-									</EmptyHeader>
-								</Empty>
-							) : shown ? (
-								// An answer may break a word anywhere, to stay in a narrow column; the manual's tables keep a word whole ("token", not "toke n").
-								<article data-slot="manual-chapter" className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 pt-8 pb-10 text-read select-text @lg/manual:px-10 [&_table]:wrap-break-word [&_table_:is(a,code)]:wrap-break-word">
-									{shown.sections.map((x) => (
-										<section key={x.id} data-part={x.id} className="scroll-mt-4">
-											<Markdown text={`${"#".repeat(Math.min(x.level, 3))} ${x.title}\n\n${x.text}`} follow={follow} />
-										</section>
-									))}
-									<nav aria-label="Other chapters" className="mt-8 flex flex-wrap justify-between gap-2">
-										{before ? <Button variant="outline" onClick={() => go({ chapter: before.id })}><ChevronLeftIcon data-icon="inline-start" /><span className="truncate">{before.title}</span></Button> : <span />}
-										{after ? <Button variant="outline" onClick={() => go({ chapter: after.id })}><span className="truncate">{after.title}</span><ChevronRightIcon data-icon="inline-end" /></Button> : null}
-									</nav>
-								</article>
-							) : (
-								<div aria-busy="true" aria-label="Loading the chapter" className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-8 @lg/manual:px-10">
-									<Skeleton className="h-8 w-2/3" />
-									{["w-full", "w-11/12", "w-4/5", "w-full", "w-3/5"].map((w, i) => <Skeleton key={i} className={cn("h-4", w)} />)}
-								</div>
-							)}
+							<ScrollContent className="flex min-h-full flex-col">
+								{searching ? (
+									<Found query={query} hits={hits} titleOf={titleOf} pick={pick} back={() => field()?.focus()} />
+								) : book.error || text.error ? (
+									<Empty className="h-full">
+										<EmptyHeader>
+											<EmptyMedia variant="icon"><BookOpenIcon /></EmptyMedia>
+											<EmptyTitle>Could not load the manual</EmptyTitle>
+											<EmptyDescription>{book.error ?? text.error}</EmptyDescription>
+										</EmptyHeader>
+									</Empty>
+								) : shown ? (
+									// An answer may break a word anywhere, to stay in a narrow column; the manual's tables keep a word whole ("token", not "toke n").
+									<article data-slot="manual-chapter" className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-6 pt-8 pb-10 text-read select-text @lg/manual:px-10 [&_table]:wrap-break-word [&_table_:is(a,code)]:wrap-break-word">
+										{shown.sections.map((x) => (
+											<section key={x.id} data-part={x.id} className="scroll-mt-4">
+												<Markdown text={`${"#".repeat(Math.min(x.level, 3))} ${x.title}\n\n${x.text}`} follow={follow} />
+											</section>
+										))}
+										<nav aria-label="Other chapters" className="mt-8 flex flex-wrap justify-between gap-2">
+											{before ? <Button variant="outline" onClick={() => go({ chapter: before.id })}><ChevronLeftIcon data-icon="inline-start" /><span className="truncate">{before.title}</span></Button> : <span />}
+											{after ? <Button variant="outline" onClick={() => go({ chapter: after.id })}><span className="truncate">{after.title}</span><ChevronRightIcon data-icon="inline-end" /></Button> : null}
+										</nav>
+									</article>
+								) : (
+									<div aria-busy="true" aria-label="Loading the chapter" className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-6 pt-8 @lg/manual:px-10">
+										<Skeleton className="h-8 w-2/3" />
+										{["w-full", "w-11/12", "w-4/5", "w-full", "w-3/5"].map((w, i) => <Skeleton key={i} className={cn("h-4", w)} />)}
+									</div>
+								)}
+							</ScrollContent>
 						</ScrollArea>
 						{/* What is on this page, where there is room for it beside the text. */}
 						{!searching && shown && shown.sections.length > 1 ? (
 							<nav aria-label="On this page" className="hidden w-56 flex-none flex-col border-l @5xl/manual:flex">
-								<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-									<SidebarGroup className="pt-6">
-										<SidebarGroupLabel>On this page</SidebarGroupLabel>
-										<SidebarGroupContent>
-											<SidebarMenu>
-												{(chapters?.find((c) => c.id === chapterId)?.sections ?? []).map((x) => (
-													<SidebarMenuItem key={x.id}>
-														<SidebarMenuButton size="sm" isActive={current === x.id} title={x.title} onClick={() => go({ chapter: chapterId, section: x.id })}>
-															<span className="truncate">{x.title}</span>
-														</SidebarMenuButton>
-														{x.sections.length ? (
-															<SidebarMenuSub>
-																{x.sections.map((y) => (
-																	<SidebarMenuSubItem key={y.id}>
-																		<SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={current === y.id} title={y.title} onClick={() => go({ chapter: chapterId, section: y.id })}>
-																			<span className="truncate">{y.title}</span>
-																		</SidebarMenuSubButton>
-																	</SidebarMenuSubItem>
-																))}
-															</SidebarMenuSub>
-														) : null}
-													</SidebarMenuItem>
-												))}
-											</SidebarMenu>
-										</SidebarGroupContent>
-									</SidebarGroup>
+								<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+									<ScrollContent>
+										<SidebarGroup className="pt-6">
+											<SidebarGroupLabel>On this page</SidebarGroupLabel>
+											<SidebarGroupContent>
+												<SidebarMenu>
+													{(chapters?.find((c) => c.id === chapterId)?.sections ?? []).map((x) => (
+														<SidebarMenuItem key={x.id}>
+															<SidebarMenuButton size="sm" isActive={current === x.id} title={x.title} onClick={() => go({ chapter: chapterId, section: x.id })}>
+																<span className="truncate">{x.title}</span>
+															</SidebarMenuButton>
+															{x.sections.length ? (
+																<SidebarMenuSub>
+																	{x.sections.map((y) => (
+																		<SidebarMenuSubItem key={y.id}>
+																			<SidebarMenuSubButton render={<button type="button" />} size="sm" isActive={current === y.id} title={y.title} onClick={() => go({ chapter: chapterId, section: y.id })}>
+																				<span className="truncate">{y.title}</span>
+																			</SidebarMenuSubButton>
+																		</SidebarMenuSubItem>
+																	))}
+																</SidebarMenuSub>
+															) : null}
+														</SidebarMenuItem>
+													))}
+												</SidebarMenu>
+											</SidebarGroupContent>
+										</SidebarGroup>
+									</ScrollContent>
 								</ScrollArea>
 							</nav>
 						) : null}

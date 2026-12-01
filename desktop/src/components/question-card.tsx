@@ -56,7 +56,7 @@ export function QuestionTrace({ question, answer, answered, by, ...props }: Reac
  * too: it is padded by the ring's width (stock `ring-3`), and the slot reaches out by as much, so
  * that the card keeps the column's edges and its ring is whole.
  */
-export const COMPOSER_QUESTION = "-m-[3px] flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
+export const COMPOSER_QUESTION = "-m-[3px] flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-y";
 
 /** One answer a question offers: a label, and a line that says what it means. */
 export interface QuestionCardOption {

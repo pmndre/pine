@@ -4,6 +4,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
+import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -105,8 +106,8 @@ export function QuoteReply({ text, value, onChange, onDone, inputRef, autoFocus,
 /** The whole of a quote, in its tooltip: up to a height, past which the rest is cut where the box ends. */
 function QuoteText({ text }: { text: string }) {
 	return (
-		<ScrollArea className="flex max-h-60 min-h-0 flex-col">
-			<div className="whitespace-pre-wrap break-words">{text}</div>
+		<ScrollArea className="flex max-h-60 min-h-0 min-w-0 flex-col">
+			<ScrollContent className="whitespace-pre-wrap break-words">{text}</ScrollContent>
 		</ScrollArea>
 	);
 }

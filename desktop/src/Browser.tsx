@@ -17,6 +17,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Pulse } from "@/components/pulse";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -227,7 +228,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					{/* The row scrolls sideways only. The padding is the room for the line under the tab in front, which stock draws
 					    below the list: without it the row is taller than its room, and a vertical bar shows with nothing to scroll. */}
 					<ScrollArea className="flex min-h-0 min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-						<div className="pb-1.5">
+						<ScrollContent className="min-w-fit pb-1.5">
 						<Tabs value={state.current} onValueChange={(i) => i !== state.current && act({ do: "tab", index: i as number })}>
 							<TabsList variant="line">
 					{state.tabs.map((t, i) => (
@@ -241,7 +242,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					))}
 							</TabsList>
 						</Tabs>
-						</div>
+						</ScrollContent>
 					</ScrollArea>
 					<HoverTooltip>
 						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="newtab" aria-label="New tab" onClick={() => (act({ do: "newtab" }), line.current?.focus())} />}><PlusIcon /></TooltipTrigger>
@@ -287,45 +288,47 @@ export function BrowserView({ tab }: { tab: Tab }) {
 			{inApp ? (
 				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={() => setNoPage(true)} />
 			) : open ? (
-				<ScrollArea ref={room} className="flex min-h-0 flex-1 flex-col bg-accent *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea ref={room} className="flex min-h-0 min-w-0 flex-1 flex-col bg-accent *:data-[slot=scroll-area-viewport]:scroll-fade">
 					{/* The page keeps its shape: as wide as the panel, and scrolled down to when it is taller than the room. White under
 					    it, as a web page is where it says no color of its own. Reached by the keyboard, it shows the stock focus ring. */}
-					<canvas
-						ref={canvas}
-						tabIndex={0}
-						data-drawn={drawn || undefined}
-						className={cn("block h-auto w-full cursor-default bg-white ring-ring/50 ring-inset outline-none focus-visible:ring-3", !drawn && "invisible")}
-						title={front?.title}
-						onMouseDown={(e) => {
-							e.currentTarget.focus();
-							down.current = at(e);
-						}}
-						onMouseUp={(e) => {
-							const from = down.current;
-							down.current = undefined;
-							if (!from) return;
-							const to = at(e);
-							// The button held down over a way is a drag (a slider, a selection); let go where it went down, a click.
-							if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y) > 8) act({ do: "drag", ...from, x2: to.x, y2: to.y });
-							else act({ do: "click", ...to, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left", count: Math.min(3, Math.max(1, e.detail)) });
-						}}
-						onMouseMove={(e) => !down.current && act({ do: "move", ...at(e) }, 120)}
-						onContextMenu={(e) => e.preventDefault()}
-						onWheel={(e) => act({ do: "wheel", dx: e.deltaX, dy: e.deltaY }, 60)}
-						onPaste={(e) => {
-							e.preventDefault();
-							const text = e.clipboardData.getData("text/plain");
-							if (text) act({ do: "text", text });
-						}}
-						onKeyDown={(e) => {
-							// Pasting is the window's own business: what is in the clipboard arrives as text (onPaste).
-							if ((e.metaKey || e.ctrlKey) && e.code === "KeyV") return;
-							const key = keyOf(e);
-							if (key) (e.preventDefault(), act({ do: "key", key }));
-							else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) (e.preventDefault(), act({ do: "text", text: e.key }, 90));
-						}}
-					/>
-					{drawn ? null : <BrowserSkeleton className="absolute inset-0" />}
+					<ScrollContent>
+						<canvas
+							ref={canvas}
+							tabIndex={0}
+							data-drawn={drawn || undefined}
+							className={cn("block h-auto w-full cursor-default bg-white ring-ring/50 ring-inset outline-none focus-visible:ring-3", !drawn && "invisible")}
+							title={front?.title}
+							onMouseDown={(e) => {
+								e.currentTarget.focus();
+								down.current = at(e);
+							}}
+							onMouseUp={(e) => {
+								const from = down.current;
+								down.current = undefined;
+								if (!from) return;
+								const to = at(e);
+								// The button held down over a way is a drag (a slider, a selection); let go where it went down, a click.
+								if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y) > 8) act({ do: "drag", ...from, x2: to.x, y2: to.y });
+								else act({ do: "click", ...to, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left", count: Math.min(3, Math.max(1, e.detail)) });
+							}}
+							onMouseMove={(e) => !down.current && act({ do: "move", ...at(e) }, 120)}
+							onContextMenu={(e) => e.preventDefault()}
+							onWheel={(e) => act({ do: "wheel", dx: e.deltaX, dy: e.deltaY }, 60)}
+							onPaste={(e) => {
+								e.preventDefault();
+								const text = e.clipboardData.getData("text/plain");
+								if (text) act({ do: "text", text });
+							}}
+							onKeyDown={(e) => {
+								// Pasting is the window's own business: what is in the clipboard arrives as text (onPaste).
+								if ((e.metaKey || e.ctrlKey) && e.code === "KeyV") return;
+								const key = keyOf(e);
+								if (key) (e.preventDefault(), act({ do: "key", key }));
+								else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) (e.preventDefault(), act({ do: "text", text: e.key }, 90));
+							}}
+						/>
+						{drawn ? null : <BrowserSkeleton className="absolute inset-0" />}
+					</ScrollContent>
 				</ScrollArea>
 			) : !state ? (
 				lookError ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />

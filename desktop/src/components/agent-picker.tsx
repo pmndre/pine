@@ -4,6 +4,7 @@ import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/compone
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -55,14 +56,16 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onNewAg
 					<CommandList className="max-h-none">
 						<CommandEmpty>No agent found.</CommandEmpty>
 						{/* The agents scroll on their own; the bar shows while the pointer is over it or the list moves, the edges fade. */}
-						<ScrollArea data-slot="agent-list" className="*:data-[slot=scroll-area-viewport]:max-h-72 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-							<CommandGroup heading="Agents">
-								<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
-									<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
-									<span className="min-w-0 flex-1 truncate">All agents</span>
-								</CommandItem>
-								{agents.map((a) => <AgentRow key={a.id} agent={a} standing={standing(a.id)} picked={scope.includes(a.id)} onPick={() => (close(), onPick([a.id]))} onToggle={() => onToggle(a.id)} />)}
-							</CommandGroup>
+						<ScrollArea data-slot="agent-list" className="min-w-0 *:data-[slot=scroll-area-viewport]:max-h-72 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+							<ScrollContent>
+								<CommandGroup heading="Agents">
+									<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
+										<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+										<span className="min-w-0 flex-1 truncate">All agents</span>
+									</CommandItem>
+									{agents.map((a) => <AgentRow key={a.id} agent={a} standing={standing(a.id)} picked={scope.includes(a.id)} onPick={() => (close(), onPick([a.id]))} onToggle={() => onToggle(a.id)} />)}
+								</CommandGroup>
+							</ScrollContent>
 						</ScrollArea>
 						{children ? (
 							<>

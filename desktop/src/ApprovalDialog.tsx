@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Item, ItemContent, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Printed } from "@/components/printed";
 import type { Approval } from "./api.ts";
 import { store } from "./model.ts";
@@ -72,7 +73,7 @@ export function ApprovalDialog({ req }: { req: Approval }) {
 					<DialogTitle className="flex items-center gap-2"><TriangleAlertIcon className="text-warn" /> {fields.length ? "Approval needed, plus something only you can provide" : "Approval needed"}</DialogTitle>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<div className="flex flex-col gap-3 px-4 select-text">
+					<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					<div className="flex items-center gap-2 text-muted-foreground">
 						<span>{req.agent}</span>
 						{req.task ? <span className="text-faint">task #{req.task}</span> : null}
@@ -99,7 +100,7 @@ export function ApprovalDialog({ req }: { req: Approval }) {
 							})}
 						</FieldGroup>
 					) : null}
-				</div>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
 					<Button variant="ghost" data-action="later" onClick={() => s.closeAsking()}>Later <Kbd>esc</Kbd></Button>
@@ -156,9 +157,11 @@ export function ApprovalsDialog({ reqs }: { reqs: Approval[] }) {
 					<DialogDescription>Open a row to read it in full, or to answer it by itself. “Allow all” allows every row once.</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<ItemGroup className="px-4">
-						{reqs.map((req) => <Row key={req.id} req={req} showAgent={agents} />)}
-					</ItemGroup>
+					<ScrollContent>
+						<ItemGroup className="px-4">
+							{reqs.map((req) => <Row key={req.id} req={req} showAgent={agents} />)}
+						</ItemGroup>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
 					<Button variant="ghost" data-action="later" onClick={() => s.closeAsking()}>Later <Kbd>esc</Kbd></Button>

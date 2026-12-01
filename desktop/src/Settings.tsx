@@ -33,6 +33,7 @@ import { ago, commaList, errText, MODES, newApp, plural, REASONING, sameList, SC
 import type { DialogRootActions } from "@base-ui/react/dialog";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block";
+import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
@@ -857,24 +858,26 @@ export function NewAgent({ close, made }: { close: () => void; made: (id: string
 					<DialogTitle>New agent</DialogTitle>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<FieldGroup className="px-4 select-text">
-						<Field>
-							<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-							<Input id={`${field}-name`} ref={name} className="font-mono" value={f.id} onChange={(e) => setF({ ...f, id: e.target.value.toLowerCase() })} />
-							<FieldDescription>Lowercase letters, digits, - and _ (for example research, home, books).</FieldDescription>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor={`${field}-instructions`}>Instructions</FieldLabel>
-							<Textarea id={`${field}-instructions`} className="min-h-24 max-h-64" value={f.instructions} onChange={(e) => setF({ ...f, instructions: e.target.value })} placeholder={`You are ${f.id || "books"}. You keep the household's accounts.\n\nHow you work: …`} />
-							<FieldDescription>What the new agent is for and how it should work. This becomes the agent's AGENTS.md, which the agent keeps up to date afterwards. Other agents read the first paragraph when deciding who to delegate to.</FieldDescription>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
-							{models.data || models.error ? (
-								<Choose id={`${field}-model`} items={modelItems} value={f.model} onChange={(model) => setF({ ...f, model })} />
-							) : <SelectPending id={`${field}-model`} />}
-						</Field>
-					</FieldGroup>
+					<ScrollContent>
+						<FieldGroup className="px-4 select-text">
+							<Field>
+								<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+								<Input id={`${field}-name`} ref={name} className="font-mono" value={f.id} onChange={(e) => setF({ ...f, id: e.target.value.toLowerCase() })} />
+								<FieldDescription>Lowercase letters, digits, - and _ (for example research, home, books).</FieldDescription>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-instructions`}>Instructions</FieldLabel>
+								<Textarea id={`${field}-instructions`} className="min-h-24 max-h-64" value={f.instructions} onChange={(e) => setF({ ...f, instructions: e.target.value })} placeholder={`You are ${f.id || "books"}. You keep the household's accounts.\n\nHow you work: …`} />
+								<FieldDescription>What the new agent is for and how it should work. This becomes the agent's AGENTS.md, which the agent keeps up to date afterwards. Other agents read the first paragraph when deciding who to delegate to.</FieldDescription>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
+								{models.data || models.error ? (
+									<Choose id={`${field}-model`} items={modelItems} value={f.model} onChange={(model) => setF({ ...f, model })} />
+								) : <SelectPending id={`${field}-model`} />}
+							</Field>
+						</FieldGroup>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter><Button variant="outline" onClick={close}>Cancel</Button><Button disabled={!f.id.trim() || !f.instructions.trim()} data-action="submit" onClick={() => void create()}>Create agent</Button></DialogFooter>
 			</DialogContent>
@@ -948,7 +951,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 				<DialogTitle>Sign in to {provider}</DialogTitle>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<div className="flex flex-col gap-3 px-4 select-text">
+				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					{error || state?.error ? <Alert id={`${field}-error`} variant="destructive"><TriangleAlertIcon /><AlertDescription>{error ?? state?.error}</AlertDescription></Alert> : null}
 					{state?.lines.length ? (
 						<CodeBlock size="sm">
@@ -990,7 +993,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 					{/* Where the agents' model could not answer, pine took one of the new ones (src/owner.ts, settleModel), and says so; else the choice is offered here, where they were just made available. */}
 					{state?.done && !state.error && state.chosen ? <div className="flex items-center gap-2"><span>Your agents now run on <b className="font-mono">{state.chosen}</b>.</span><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Another one…</DialogClose></div> : null}
 					{state?.done && !state.error && !state.chosen && state.models?.length ? <div className="flex items-center gap-2"><DialogClose render={<Button variant="outline" data-action="choose-model" />} onClick={() => void store.chooseDefaultModel(state.models).then(reload)}>Choose the model your agents run on…</DialogClose><span className="text-muted-foreground">Or do it later with Change on the Models page.</span></div> : null}
-				</div>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter><DialogClose render={<Button variant={state?.done ? "default" : "outline"} />}>{state?.done ? "Done" : "Cancel"}</DialogClose></DialogFooter>
 		</>
@@ -1064,30 +1067,32 @@ function NewModelServer({ made }: { made: () => void }) {
 				<DialogDescription>A model you run yourself with LM Studio, Ollama or llama.cpp. Start the server first, then pine asks it which models it has.</DialogDescription>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<FieldGroup className="px-4 select-text">
-					<Field>
-						<FieldLabel htmlFor={`${field}-url`}>Address</FieldLabel>
-						<Input id={`${field}-url`} autoFocus className="font-mono" placeholder="http://127.0.0.1:1234/v1" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
-						<FieldDescription>LM Studio: http://127.0.0.1:1234/v1. Ollama: http://127.0.0.1:11434/v1.</FieldDescription>
-					</Field>
-					<Field>
-						<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-						<Input id={`${field}-name`} className="font-mono" placeholder="studio" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
-						<FieldDescription>A short name you choose. The server's models are then called {f.name.trim() || "studio"}/model.</FieldDescription>
-					</Field>
-					{locked || f.key ? (
+				<ScrollContent>
+					<FieldGroup className="px-4 select-text">
 						<Field>
-							<FieldLabel htmlFor={`${field}-key`}>API key</FieldLabel>
-							<Input id={`${field}-key`} className="font-mono" type="password" autoComplete="off" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} />
-							<FieldDescription>This server requires a key. pine keeps it in the .env file in pine's home.</FieldDescription>
+							<FieldLabel htmlFor={`${field}-url`}>Address</FieldLabel>
+							<Input id={`${field}-url`} autoFocus className="font-mono" placeholder="http://127.0.0.1:1234/v1" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} />
+							<FieldDescription>LM Studio: http://127.0.0.1:1234/v1. Ollama: http://127.0.0.1:11434/v1.</FieldDescription>
 						</Field>
-					) : null}
-					<Field>
-						<FieldLabel htmlFor={`${field}-context`}>Context size (tokens)</FieldLabel>
-						<Input id={`${field}-context`} className="font-mono" placeholder="ask the server" value={f.context} onChange={(e) => setF({ ...f, context: e.target.value.replace(/\D/g, "") })} />
-						<FieldDescription>Optional. Leave it empty and pine asks the server. Fill it in only if the server cannot tell.</FieldDescription>
-					</Field>
-				</FieldGroup>
+						<Field>
+							<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+							<Input id={`${field}-name`} className="font-mono" placeholder="studio" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
+							<FieldDescription>A short name you choose. The server's models are then called {f.name.trim() || "studio"}/model.</FieldDescription>
+						</Field>
+						{locked || f.key ? (
+							<Field>
+								<FieldLabel htmlFor={`${field}-key`}>API key</FieldLabel>
+								<Input id={`${field}-key`} className="font-mono" type="password" autoComplete="off" value={f.key} onChange={(e) => setF({ ...f, key: e.target.value })} />
+								<FieldDescription>This server requires a key. pine keeps it in the .env file in pine's home.</FieldDescription>
+							</Field>
+						) : null}
+						<Field>
+							<FieldLabel htmlFor={`${field}-context`}>Context size (tokens)</FieldLabel>
+							<Input id={`${field}-context`} className="font-mono" placeholder="ask the server" value={f.context} onChange={(e) => setF({ ...f, context: e.target.value.replace(/\D/g, "") })} />
+							<FieldDescription>Optional. Leave it empty and pine asks the server. Fill it in only if the server cannot tell.</FieldDescription>
+						</Field>
+					</FieldGroup>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
@@ -1482,37 +1487,39 @@ function NewMcpServer({ agent, made }: { agent?: string; made: () => void }) {
 				<DialogDescription>Paste the address or command from the server's documentation.</DialogDescription>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<FieldGroup className="px-4 select-text">
-					<Field>
-						<FieldLabel htmlFor={`${field}-kind`}>Kind</FieldLabel>
-						<Choose id={`${field}-kind`} items={[{ value: "remote" as const, label: "On the internet (an https address)" }, { value: "local" as const, label: "A program on this computer" }]} value={f.kind} onChange={(kind) => setF({ ...f, kind, target: "" })} />
-					</Field>
-					<Field>
-						<FieldLabel htmlFor={`${field}-target`}>{f.kind === "remote" ? "Address" : "Command"}</FieldLabel>
-						<Input id={`${field}-target`} className="font-mono" placeholder={f.kind === "remote" ? "https://mcp.example.com/mcp" : "npx -y @example/mcp@latest"} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />
-						<FieldDescription>{f.kind === "remote" ? "The server's https address." : "The program and arguments. Use a single program, without shell operators such as | or &&. It runs where the agent's commands run, which is in the sandbox in safe and manual mode."}</FieldDescription>
-					</Field>
-					<FieldGroup className={FORM_GRID}>
+				<ScrollContent>
+					<FieldGroup className="px-4 select-text">
 						<Field>
-							<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-							<Input id={`${field}-name`} className="font-mono" placeholder="home_link" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
-							<FieldDescription>Lowercase letters, digits and _.</FieldDescription>
+							<FieldLabel htmlFor={`${field}-kind`}>Kind</FieldLabel>
+							<Choose id={`${field}-kind`} items={[{ value: "remote" as const, label: "On the internet (an https address)" }, { value: "local" as const, label: "A program on this computer" }]} value={f.kind} onChange={(kind) => setF({ ...f, kind, target: "" })} />
 						</Field>
-						{agent ? null : <ForField id={`${field}-for`} items={forItems} value={f.agent} onChange={(v) => setF({ ...f, agent: v })} />}
+						<Field>
+							<FieldLabel htmlFor={`${field}-target`}>{f.kind === "remote" ? "Address" : "Command"}</FieldLabel>
+							<Input id={`${field}-target`} className="font-mono" placeholder={f.kind === "remote" ? "https://mcp.example.com/mcp" : "npx -y @example/mcp@latest"} value={f.target} onChange={(e) => setF({ ...f, target: e.target.value })} />
+							<FieldDescription>{f.kind === "remote" ? "The server's https address." : "The program and arguments. Use a single program, without shell operators such as | or &&. It runs where the agent's commands run, which is in the sandbox in safe and manual mode."}</FieldDescription>
+						</Field>
+						<FieldGroup className={FORM_GRID}>
+							<Field>
+								<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+								<Input id={`${field}-name`} className="font-mono" placeholder="home_link" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+								<FieldDescription>Lowercase letters, digits and _.</FieldDescription>
+							</Field>
+							{agent ? null : <ForField id={`${field}-for`} items={forItems} value={f.agent} onChange={(v) => setF({ ...f, agent: v })} />}
+						</FieldGroup>
+						<Field>
+							<FieldLabel htmlFor={`${field}-description`}>Description</FieldLabel>
+							<Input id={`${field}-description`} placeholder="Reads and writes my notes" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
+							<FieldDescription>Optional. One sentence that tells the agents when to use it.</FieldDescription>
+						</Field>
+						<Field orientation="horizontal">
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-taints`}>Brings in outside content</FieldLabel>
+								<FieldDescription>Turn this on for a server that reads the web, mail or other people's messages. pine then treats the results like a web page and asks before the agent sends anything out.</FieldDescription>
+							</FieldContent>
+							<Switch id={`${field}-taints`} checked={f.taints} onCheckedChange={(taints) => setF({ ...f, taints })} />
+						</Field>
 					</FieldGroup>
-					<Field>
-						<FieldLabel htmlFor={`${field}-description`}>Description</FieldLabel>
-						<Input id={`${field}-description`} placeholder="Reads and writes my notes" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
-						<FieldDescription>Optional. One sentence that tells the agents when to use it.</FieldDescription>
-					</Field>
-					<Field orientation="horizontal">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-taints`}>Brings in outside content</FieldLabel>
-							<FieldDescription>Turn this on for a server that reads the web, mail or other people's messages. pine then treats the results like a web page and asks before the agent sends anything out.</FieldDescription>
-						</FieldContent>
-						<Switch id={`${field}-taints`} checked={f.taints} onCheckedChange={(taints) => setF({ ...f, taints })} />
-					</Field>
-				</FieldGroup>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>
 				<DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
@@ -1731,30 +1738,32 @@ function SkillDialog({ draft, close, lockAgent }: { draft: SkillDraft; close: ()
 					<DialogDescription>{managed ? "Steps an agent follows for one kind of task. The agent always sees the “when to use it” line and reads the steps only when that applies." : was?.own ? `This skill is a file in ${was.agent}'s skill folder. ${was.agent} writes and edits it itself, in ${tilde(was.dir)}.` : was?.scope === "local" ? `This skill exists only in ${was.agent}'s conversation “${was.session}”. Ask the agent there to change it.` : "This skill is in one of your folders, listed in pine.json. Change it there."}</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex max-h-[65vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<FieldGroup className="px-4 select-text">
-						<FieldGroup className={FORM_GRID}>
-							<Field>
-								<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-								<Input id={`${field}-name`} className="font-mono" disabled={!!was} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value.toLowerCase() })} placeholder="invoices" />
-								{was ? null : <FieldDescription>Lowercase letters, digits and single hyphens.</FieldDescription>}
-							</Field>
-							{was || lockAgent ? (
+					<ScrollContent>
+						<FieldGroup className="px-4 select-text">
+							<FieldGroup className={FORM_GRID}>
 								<Field>
-									<FieldLabel htmlFor={`${field}-for`}>For</FieldLabel>
-									<Input id={`${field}-for`} disabled value={edit.agent ? (was?.session ? `${edit.agent}, in “${was.session}”` : edit.agent) : "all agents"} />
+									<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+									<Input id={`${field}-name`} className="font-mono" disabled={!!was} value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value.toLowerCase() })} placeholder="invoices" />
+									{was ? null : <FieldDescription>Lowercase letters, digits and single hyphens.</FieldDescription>}
 								</Field>
-							) : (
-								<ForField id={`${field}-for`} items={whom(s.agents)} value={edit.agent} onChange={(agent) => setEdit({ ...edit, agent })} />
-							)}
-							<Field className="col-span-full">
-								<FieldLabel htmlFor={`${field}-description`}>When to use it</FieldLabel>
-								<Textarea id={`${field}-description`} className="min-h-14 max-h-30" value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} readOnly={!managed} />
-							</Field>
+								{was || lockAgent ? (
+									<Field>
+										<FieldLabel htmlFor={`${field}-for`}>For</FieldLabel>
+										<Input id={`${field}-for`} disabled value={edit.agent ? (was?.session ? `${edit.agent}, in “${was.session}”` : edit.agent) : "all agents"} />
+									</Field>
+								) : (
+									<ForField id={`${field}-for`} items={whom(s.agents)} value={edit.agent} onChange={(agent) => setEdit({ ...edit, agent })} />
+								)}
+								<Field className="col-span-full">
+									<FieldLabel htmlFor={`${field}-description`}>When to use it</FieldLabel>
+									<Textarea id={`${field}-description`} className="min-h-14 max-h-30" value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} readOnly={!managed} />
+								</Field>
+							</FieldGroup>
+							<div className="flex h-80 overflow-hidden rounded-lg border">
+								<Editor file="SKILL.md" text={edit.instructions} readOnly={!managed} onChange={(instructions) => setEdit((x) => ({ ...x, instructions }))} onSave={() => void save()} />
+							</div>
 						</FieldGroup>
-						<div className="flex h-80 overflow-hidden rounded-lg border">
-							<Editor file="SKILL.md" text={edit.instructions} readOnly={!managed} onChange={(instructions) => setEdit((x) => ({ ...x, instructions }))} onSave={() => void save()} />
-						</div>
-					</FieldGroup>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
 					{was?.managed ? <RemoveButton what={`the skill ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
@@ -2014,19 +2023,21 @@ function ExtensionDialog({ x, close }: { x: Extension; close: () => void }) {
 					<DialogDescription>{x.description ?? "This extension says nothing about itself."}</DialogDescription>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 flex max-h-[65vh] min-h-0 min-w-0 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<FieldGroup className="px-4 select-text">
-						{x.problem ? <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription>{x.problem}</AlertDescription></Alert> : null}
-						<ItemGroup>
-							<SettingsItem title="Version" description={x.version ?? "not said"} />
-							<SettingsItem title="For" description={x.agent ?? "all agents"} />
-							<SettingsItem title="From" description={cameFrom(x)} />
-							{x.kind === "npm" || x.kind === "git" ? <SettingsItem title="Source" description={<code>{x.source}</code>} /> : null}
-							<SettingsItem title="Brings" description={brings(x)} />
-							{x.unused.length ? <SettingsItem title="Not used by pine" description={x.unused.join(", ")} /> : null}
-						</ItemGroup>
-						{x.managed ? null : <FieldDescription>You placed this one yourself, in {x.path}. pine loads it and leaves it alone: take it out there.</FieldDescription>}
-						{next === null ? <FieldDescription>This is the newest version.</FieldDescription> : null}
-					</FieldGroup>
+					<ScrollContent>
+						<FieldGroup className="px-4 select-text">
+							{x.problem ? <Alert variant="destructive"><TriangleAlertIcon /><AlertDescription>{x.problem}</AlertDescription></Alert> : null}
+							<ItemGroup>
+								<SettingsItem title="Version" description={x.version ?? "not said"} />
+								<SettingsItem title="For" description={x.agent ?? "all agents"} />
+								<SettingsItem title="From" description={cameFrom(x)} />
+								{x.kind === "npm" || x.kind === "git" ? <SettingsItem title="Source" description={<code>{x.source}</code>} /> : null}
+								<SettingsItem title="Brings" description={brings(x)} />
+								{x.unused.length ? <SettingsItem title="Not used by pine" description={x.unused.join(", ")} /> : null}
+							</ItemGroup>
+							{x.managed ? null : <FieldDescription>You placed this one yourself, in {x.path}. pine loads it and leaves it alone: take it out there.</FieldDescription>}
+							{next === null ? <FieldDescription>This is the newest version.</FieldDescription> : null}
+						</FieldGroup>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
 					{x.managed ? <RemoveButton what={`the extension ${x.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
@@ -2227,7 +2238,7 @@ function NewSource({ types, agent, made }: { types: SourceType[]; agent?: string
 				<DialogTitle>New source</DialogTitle>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<div className="flex flex-col gap-3 px-4 select-text">
+				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					{plan ? (
 						<>
 							<div><b>{f.name}</b> ({f.type}) for {f.agent || "all agents"} will:</div>
@@ -2288,7 +2299,7 @@ function NewSource({ types, agent, made }: { types: SourceType[]; agent?: string
 							{type ? <FieldDescription className="col-span-full">The next step asks for any password or token the source needs.</FieldDescription> : null}
 						</FieldGroup>
 					)}
-				</div>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>{plan ? <><Button variant="outline" onClick={() => setPlan(undefined)}>Back</Button><Button disabled={busy || plan.needs.some((n) => !values[n.name]?.trim())} data-action="submit" onClick={() => void add()}>Add source</Button></> : <><DialogClose render={<Button variant="outline" />}>Cancel</DialogClose><Button data-action="continue" disabled={busy || !f.name.trim() || !f.type} onClick={() => void check()}>Continue</Button></>}</DialogFooter>
 		</>
@@ -2458,47 +2469,49 @@ export function ScheduleForm({ schedule: was, agent, made }: { schedule?: Schedu
 				<DialogDescription>At the time you set, or when pine starts, an agent gets the task as if you had sent it.</DialogDescription>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<FieldGroup className="px-4">
-					<FieldSet>
-						<FieldLegend>When</FieldLegend>
-						<FieldGroup>
-							<Field>
-								<FieldLabel htmlFor={`${field}-kind`}>Runs</FieldLabel>
-								<Choose id={`${field}-kind`} items={Object.entries(WHEN).map(([value, w]) => ({ value: value as keyof typeof WHEN, label: w.label }))} value={f.kind} onChange={(kind) => setF({ ...f, kind, when: "" })} />
-								{f.kind === "start" ? <FieldDescription>{WHEN.start.hint}</FieldDescription> : null}
-							</Field>
-							{f.kind === "start" ? null : (
+				<ScrollContent>
+					<FieldGroup className="px-4">
+						<FieldSet>
+							<FieldLegend>When</FieldLegend>
+							<FieldGroup>
 								<Field>
-									<FieldLabel htmlFor={`${field}-when`}>{WHEN[f.kind].name}</FieldLabel>
-									<Input id={`${field}-when`} className="font-mono" placeholder={WHEN[f.kind].example} value={f.when} onChange={(e) => setF({ ...f, when: e.target.value })} />
-									<FieldDescription>{WHEN[f.kind].hint}</FieldDescription>
+									<FieldLabel htmlFor={`${field}-kind`}>Runs</FieldLabel>
+									<Choose id={`${field}-kind`} items={Object.entries(WHEN).map(([value, w]) => ({ value: value as keyof typeof WHEN, label: w.label }))} value={f.kind} onChange={(kind) => setF({ ...f, kind, when: "" })} />
+									{f.kind === "start" ? <FieldDescription>{WHEN.start.hint}</FieldDescription> : null}
 								</Field>
-							)}
-						</FieldGroup>
-					</FieldSet>
-					<FieldSeparator />
-					<FieldSet>
-						<FieldLegend>Then</FieldLegend>
-						<FieldGroup>
-							<Field>
-								<FieldLabel htmlFor={`${field}-for`}>Wake</FieldLabel>
-								<Choose id={`${field}-for`} items={forItems} value={f.agent} onChange={(agent) => setF({ ...f, agent })} disabled={fixed} />
-								{fixed ? null : <FieldDescription>{f.agent ? `The schedule appears on ${f.agent}'s page.` : "All agents get the task, which is rarely what you want. For most schedules, pick one agent."}</FieldDescription>}
-							</Field>
-							<Field>
-								<FieldLabel htmlFor={`${field}-task`}>Task</FieldLabel>
-								<Textarea id={`${field}-task`} className="min-h-14 max-h-44" placeholder="Look at my calendar for today and tell me what is coming." value={f.task} onChange={(e) => setF({ ...f, task: e.target.value })} />
-								<FieldDescription>The agent reads only this, so say everything it needs.</FieldDescription>
-							</Field>
-						</FieldGroup>
-					</FieldSet>
-					<FieldSeparator />
-					<Field>
-						<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-						<Input id={`${field}-name`} className="font-mono" placeholder="morning" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
-						<FieldDescription>Lowercase letters, digits, - and _.</FieldDescription>
-					</Field>
-				</FieldGroup>
+								{f.kind === "start" ? null : (
+									<Field>
+										<FieldLabel htmlFor={`${field}-when`}>{WHEN[f.kind].name}</FieldLabel>
+										<Input id={`${field}-when`} className="font-mono" placeholder={WHEN[f.kind].example} value={f.when} onChange={(e) => setF({ ...f, when: e.target.value })} />
+										<FieldDescription>{WHEN[f.kind].hint}</FieldDescription>
+									</Field>
+								)}
+							</FieldGroup>
+						</FieldSet>
+						<FieldSeparator />
+						<FieldSet>
+							<FieldLegend>Then</FieldLegend>
+							<FieldGroup>
+								<Field>
+									<FieldLabel htmlFor={`${field}-for`}>Wake</FieldLabel>
+									<Choose id={`${field}-for`} items={forItems} value={f.agent} onChange={(agent) => setF({ ...f, agent })} disabled={fixed} />
+									{fixed ? null : <FieldDescription>{f.agent ? `The schedule appears on ${f.agent}'s page.` : "All agents get the task, which is rarely what you want. For most schedules, pick one agent."}</FieldDescription>}
+								</Field>
+								<Field>
+									<FieldLabel htmlFor={`${field}-task`}>Task</FieldLabel>
+									<Textarea id={`${field}-task`} className="min-h-14 max-h-44" placeholder="Look at my calendar for today and tell me what is coming." value={f.task} onChange={(e) => setF({ ...f, task: e.target.value })} />
+									<FieldDescription>The agent reads only this, so say everything it needs.</FieldDescription>
+								</Field>
+							</FieldGroup>
+						</FieldSet>
+						<FieldSeparator />
+						<Field>
+							<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+							<Input id={`${field}-name`} className="font-mono" placeholder="morning" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
+							<FieldDescription>Lowercase letters, digits, - and _.</FieldDescription>
+						</Field>
+					</FieldGroup>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>
 				{was ? <RemoveButton what={`the schedule ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
@@ -2629,154 +2642,156 @@ export function RouteForm({ route: was, agent, made, does: first = "wake" }: { r
 				<DialogDescription>When an event arrives, one thing happens.{was?.of ? ` ${was.of} made this route for itself. It listens only to ${was.of}'s own sources and state.` : ""}</DialogDescription>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<FieldGroup className="px-4">
-					<FieldSet>
-						<FieldLegend>When</FieldLegend>
-						<FieldGroup>
-							<Field>
-								<FieldLabel htmlFor={`${field}-on`}>An event arrives on</FieldLabel>
-								<Input id={`${field}-on`} className="font-mono" placeholder="source/door/message" value={f.on} onChange={(e) => setF({ ...f, on: e.target.value })} />
-								<FieldDescription>The event's topic, as shown in the event log. Separate several with commas. + matches one part (cam/+/motion), and # matches everything below (source/door/#).</FieldDescription>
-							</Field>
-							<Field>
-								<FieldLabel htmlFor={`${field}-when`}>Only if</FieldLabel>
-								<Input id={`${field}-when`} className="font-mono" placeholder={'{"payload.value.open": true}'} value={f.when} onChange={(e) => setF({ ...f, when: e.target.value })} />
-								<FieldDescription>{'Optional, as JSON: a value, or a condition such as {"payload.value.temperature": {"gt": 30}}.'}</FieldDescription>
-							</Field>
-							<Field>
-								<FieldLabel htmlFor={`${field}-pace`}>How often</FieldLabel>
-								<Choose id={`${field}-pace`} items={Object.entries(ROUTE_PACE).map(([value, p]) => ({ value: value as keyof typeof ROUTE_PACE, label: p.label }))} value={f.pace} onChange={(pace) => setF({ ...f, pace })} />
-							</Field>
-							{f.pace === "every" ? null : (
+				<ScrollContent>
+					<FieldGroup className="px-4">
+						<FieldSet>
+							<FieldLegend>When</FieldLegend>
+							<FieldGroup>
 								<Field>
-									<FieldLabel htmlFor={`${field}-time`}>{pace.time}</FieldLabel>
-									<Input id={`${field}-time`} className="font-mono" placeholder="5m" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} />
-									<FieldDescription>{pace.about}</FieldDescription>
+									<FieldLabel htmlFor={`${field}-on`}>An event arrives on</FieldLabel>
+									<Input id={`${field}-on`} className="font-mono" placeholder="source/door/message" value={f.on} onChange={(e) => setF({ ...f, on: e.target.value })} />
+									<FieldDescription>The event's topic, as shown in the event log. Separate several with commas. + matches one part (cam/+/motion), and # matches everything below (source/door/#).</FieldDescription>
 								</Field>
-							)}
-						</FieldGroup>
-					</FieldSet>
-					<FieldSeparator />
-					<FieldSet>
-						<FieldLegend>Then</FieldLegend>
-						<FieldGroup>
-							<Field>
-								<FieldLabel htmlFor={`${field}-does`}>What happens</FieldLabel>
-								<Choose id={`${field}-does`} items={Object.entries(ROUTE_DOES).map(([value, d]) => ({ value: value as keyof typeof ROUTE_DOES, label: d.label }))} value={f.does} onChange={(does) => setF({ ...f, does })} />
-								<FieldDescription>{does.about}</FieldDescription>
-							</Field>
-							{f.does === "wake" ? (
-								<>
-									<Field>
-										<FieldLabel htmlFor={`${field}-agent`}>Agent</FieldLabel>
-										<Choose id={`${field}-agent`} items={agentItems} value={f.agent} onChange={(agent) => setF({ ...f, agent })} placeholder="Choose an agent…" />
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-session`}>In the conversation</FieldLabel>
-										<Input id={`${field}-session`} className="font-mono" placeholder="main" value={f.session} onChange={(e) => setF({ ...f, session: e.target.value })} />
-										<FieldDescription>Leave empty for the agent's main conversation, enter “new” for a fresh one per event, or enter any name you like.</FieldDescription>
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-prompt`}>Telling it</FieldLabel>
-										<Textarea id={`${field}-prompt`} className="min-h-14 max-h-44" placeholder="The front door opened at {{time}}." value={f.prompt} onChange={(e) => setF({ ...f, prompt: e.target.value })} />
-										<FieldDescription>{"Optional. Without it, the agent gets the event itself. {{payload.field}} stands for a value from the event, and {{time}} for when it arrived."}</FieldDescription>
-									</Field>
-								</>
-							) : f.does === "set" ? (
 								<Field>
-									<FieldLabel htmlFor={`${field}-set`}>Shared state</FieldLabel>
-									<Input id={`${field}-set`} className="font-mono" placeholder={'{"house/mode": "{{payload.value}}"}'} value={f.set} onChange={(e) => setF({ ...f, set: e.target.value })} />
-									<FieldDescription>{"JSON with each key and the value to set. {{payload.field}} stands for a value from the event, and null deletes the key."}</FieldDescription>
+									<FieldLabel htmlFor={`${field}-when`}>Only if</FieldLabel>
+									<Input id={`${field}-when`} className="font-mono" placeholder={'{"payload.value.open": true}'} value={f.when} onChange={(e) => setF({ ...f, when: e.target.value })} />
+									<FieldDescription>{'Optional, as JSON: a value, or a condition such as {"payload.value.temperature": {"gt": 30}}.'}</FieldDescription>
 								</Field>
-							) : f.does === "publish" ? (
-								<>
+								<Field>
+									<FieldLabel htmlFor={`${field}-pace`}>How often</FieldLabel>
+									<Choose id={`${field}-pace`} items={Object.entries(ROUTE_PACE).map(([value, p]) => ({ value: value as keyof typeof ROUTE_PACE, label: p.label }))} value={f.pace} onChange={(pace) => setF({ ...f, pace })} />
+								</Field>
+								{f.pace === "every" ? null : (
 									<Field>
-										<FieldLabel htmlFor={`${field}-topic`}>Topic</FieldLabel>
-										<Input id={`${field}-topic`} className="font-mono" placeholder="house/door" value={f.publish_topic} onChange={(e) => setF({ ...f, publish_topic: e.target.value })} />
-										<FieldDescription>A topic you choose. out/source/&lt;name&gt; sends through that source.</FieldDescription>
+										<FieldLabel htmlFor={`${field}-time`}>{pace.time}</FieldLabel>
+										<Input id={`${field}-time`} className="font-mono" placeholder="5m" value={f.time} onChange={(e) => setF({ ...f, time: e.target.value })} />
+										<FieldDescription>{pace.about}</FieldDescription>
 									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-payload`}>Payload</FieldLabel>
-										<Input id={`${field}-payload`} className="font-mono" placeholder={'{"open": "{{payload.value.open}}"}'} value={f.publish_payload} onChange={(e) => setF({ ...f, publish_payload: e.target.value })} />
-										<FieldDescription>Optional, JSON or text. Without it the event's own payload is passed on.</FieldDescription>
-									</Field>
-								</>
-							) : f.does === "decide" ? (
-								<>
-									<Field>
-										<FieldLabel htmlFor={`${field}-decide-question`}>The question</FieldLabel>
-										<Textarea id={`${field}-decide-question`} className="min-h-14 max-h-44" placeholder="Does this need an answer today?" value={f.decide_question} onChange={(e) => setF({ ...f, decide_question: e.target.value })} />
-										<FieldDescription>{"A question about the event, in your own words. The text is fixed, so {{…}} is not filled in here. Choose below which part of the event the model looks at."}</FieldDescription>
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-decide-type`}>Answered with</FieldLabel>
-										<Choose id={`${field}-decide-type`} items={Object.entries(DECIDE_ANSWERS).map(([value, a]) => ({ value: value as keyof typeof DECIDE_ANSWERS, label: a.label }))} value={f.decide_type} onChange={(decide_type) => setF({ ...f, decide_type })} />
-										<FieldDescription>{DECIDE_ANSWERS[f.decide_type].about}</FieldDescription>
-									</Field>
-									{f.decide_type === "yesno" ? null : (
+								)}
+							</FieldGroup>
+						</FieldSet>
+						<FieldSeparator />
+						<FieldSet>
+							<FieldLegend>Then</FieldLegend>
+							<FieldGroup>
+								<Field>
+									<FieldLabel htmlFor={`${field}-does`}>What happens</FieldLabel>
+									<Choose id={`${field}-does`} items={Object.entries(ROUTE_DOES).map(([value, d]) => ({ value: value as keyof typeof ROUTE_DOES, label: d.label }))} value={f.does} onChange={(does) => setF({ ...f, does })} />
+									<FieldDescription>{does.about}</FieldDescription>
+								</Field>
+								{f.does === "wake" ? (
+									<>
 										<Field>
-											<FieldLabel htmlFor={`${field}-decide-choices`}>{f.decide_type === "choice" ? "Options" : "Levels"}</FieldLabel>
-											<Textarea id={`${field}-decide-choices`} className="min-h-20 max-h-44 font-mono" placeholder={f.decide_type === "choice" ? "invoice: A bill to pay\nnewsletter: Sent to many, nothing to do\nother: Anything else" : "Can wait\nThis week\nToday"} value={f.decide_choices} onChange={(e) => setF({ ...f, decide_choices: e.target.value })} />
-											<FieldDescription>{f.decide_type === "choice" ? "One per line, at least two. Write a short name, then a colon and when the option applies." : "One per line, lowest first, two to ten."}</FieldDescription>
+											<FieldLabel htmlFor={`${field}-agent`}>Agent</FieldLabel>
+											<Choose id={`${field}-agent`} items={agentItems} value={f.agent} onChange={(agent) => setF({ ...f, agent })} placeholder="Choose an agent…" />
 										</Field>
-									)}
+										<Field>
+											<FieldLabel htmlFor={`${field}-session`}>In the conversation</FieldLabel>
+											<Input id={`${field}-session`} className="font-mono" placeholder="main" value={f.session} onChange={(e) => setF({ ...f, session: e.target.value })} />
+											<FieldDescription>Leave empty for the agent's main conversation, enter “new” for a fresh one per event, or enter any name you like.</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-prompt`}>Telling it</FieldLabel>
+											<Textarea id={`${field}-prompt`} className="min-h-14 max-h-44" placeholder="The front door opened at {{time}}." value={f.prompt} onChange={(e) => setF({ ...f, prompt: e.target.value })} />
+											<FieldDescription>{"Optional. Without it, the agent gets the event itself. {{payload.field}} stands for a value from the event, and {{time}} for when it arrived."}</FieldDescription>
+										</Field>
+									</>
+								) : f.does === "set" ? (
 									<Field>
-										<FieldLabel htmlFor={`${field}-decide-data`}>Looking at</FieldLabel>
-										<Input id={`${field}-decide-data`} className="font-mono" placeholder="{{payload.subject}} {{payload.text}}" value={f.decide_data} onChange={(e) => setF({ ...f, decide_data: e.target.value })} />
-										<FieldDescription>{"Optional. The part of the event to judge. Without it, the whole event is judged."}</FieldDescription>
+										<FieldLabel htmlFor={`${field}-set`}>Shared state</FieldLabel>
+										<Input id={`${field}-set`} className="font-mono" placeholder={'{"house/mode": "{{payload.value}}"}'} value={f.set} onChange={(e) => setF({ ...f, set: e.target.value })} />
+										<FieldDescription>{"JSON with each key and the value to set. {{payload.field}} stands for a value from the event, and null deletes the key."}</FieldDescription>
 									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-decide-by`}>Decided by</FieldLabel>
-										{decisions.data || decisions.error ? (
-											<Choose id={`${field}-decide-by`} items={decideItems} value={f.decide_by} onChange={(by) => setF({ ...f, decide_by: by })} placeholder={decideItems.length ? "Choose a decision model…" : "No decision model yet"} disabled={!decideItems.length} />
-										) : <SelectPending id={`${field}-decide-by`} />}
-										<FieldDescription>{decider ? `The event's contents are sent to ${decider.where}.` : decideItems.length ? "A decision model answers in a fraction of a second." : "Add one first, under Models: Decision models."}</FieldDescription>
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-decide-name`}>Call the answer</FieldLabel>
-										<Input id={`${field}-decide-name`} className="font-mono" placeholder="answer" value={f.decide_name} onChange={(e) => setF({ ...f, decide_name: e.target.value.replace(/[^A-Za-z0-9_-]/g, "") })} />
-										<FieldDescription>A short name you choose, such as urgent. Filters read the answer by this name.</FieldDescription>
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-decide-answer`}>Publish the answer as</FieldLabel>
-										<Input id={`${field}-decide-answer`} className="font-mono" placeholder="mail/judged" value={f.publish_topic} onChange={(e) => setF({ ...f, publish_topic: e.target.value })} />
-										<FieldDescription>A topic you choose. A second route on that topic can wake an agent, with “Only if” set on the answer: {`{"payload.answers.${decideName}.${DECIDE_ANSWERS[f.decide_type].field}": ${DECIDE_ANSWERS[f.decide_type].filter}}`}. The original event is in payload.of.</FieldDescription>
-									</Field>
-								</>
-							) : (
-								<>
-									<Field>
-										<FieldLabel htmlFor={`${field}-call`}>Asking it</FieldLabel>
-										<Textarea id={`${field}-call`} className="min-h-14 max-h-44" placeholder="Is this message urgent? Answer YES or NO. {{payload.text}}" value={f.call_prompt} onChange={(e) => setF({ ...f, call_prompt: e.target.value })} />
-										<FieldDescription>{"{{payload.field}} stands for a value from the event. A picture in the event is sent along if the model accepts pictures."}</FieldDescription>
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-system`}>Instructions</FieldLabel>
-										<Input id={`${field}-system`} placeholder="Answer in one line." value={f.call_system} onChange={(e) => setF({ ...f, call_system: e.target.value })} />
-										<FieldDescription>Optional. The system prompt for the call.</FieldDescription>
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
-										{models.data || models.error ? (
-											<Choose id={`${field}-model`} items={modelItems} value={f.call_model} onChange={(m) => setF({ ...f, call_model: m })} />
-							) : <SelectPending id={`${field}-model`} />}
-									</Field>
-									<Field>
-										<FieldLabel htmlFor={`${field}-answer`}>Publish the answer as</FieldLabel>
-										<Input id={`${field}-answer`} className="font-mono" placeholder="mail/urgent" value={f.publish_topic} onChange={(e) => setF({ ...f, publish_topic: e.target.value })} />
-										<FieldDescription>A topic you choose. A second route on that topic can wake an agent, with “Only if” set on the answer: {'{"payload.text": {"regex": "^YES"}}'}.</FieldDescription>
-									</Field>
-								</>
-							)}
-						</FieldGroup>
-					</FieldSet>
-					<FieldSeparator />
-					<Field>
-						<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
-						<Input id={`${field}-name`} className="font-mono" placeholder="front-door" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
-						<FieldDescription>Lowercase letters, digits, - and _.</FieldDescription>
-					</Field>
-				</FieldGroup>
+								) : f.does === "publish" ? (
+									<>
+										<Field>
+											<FieldLabel htmlFor={`${field}-topic`}>Topic</FieldLabel>
+											<Input id={`${field}-topic`} className="font-mono" placeholder="house/door" value={f.publish_topic} onChange={(e) => setF({ ...f, publish_topic: e.target.value })} />
+											<FieldDescription>A topic you choose. out/source/&lt;name&gt; sends through that source.</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-payload`}>Payload</FieldLabel>
+											<Input id={`${field}-payload`} className="font-mono" placeholder={'{"open": "{{payload.value.open}}"}'} value={f.publish_payload} onChange={(e) => setF({ ...f, publish_payload: e.target.value })} />
+											<FieldDescription>Optional, JSON or text. Without it the event's own payload is passed on.</FieldDescription>
+										</Field>
+									</>
+								) : f.does === "decide" ? (
+									<>
+										<Field>
+											<FieldLabel htmlFor={`${field}-decide-question`}>The question</FieldLabel>
+											<Textarea id={`${field}-decide-question`} className="min-h-14 max-h-44" placeholder="Does this need an answer today?" value={f.decide_question} onChange={(e) => setF({ ...f, decide_question: e.target.value })} />
+											<FieldDescription>{"A question about the event, in your own words. The text is fixed, so {{…}} is not filled in here. Choose below which part of the event the model looks at."}</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-decide-type`}>Answered with</FieldLabel>
+											<Choose id={`${field}-decide-type`} items={Object.entries(DECIDE_ANSWERS).map(([value, a]) => ({ value: value as keyof typeof DECIDE_ANSWERS, label: a.label }))} value={f.decide_type} onChange={(decide_type) => setF({ ...f, decide_type })} />
+											<FieldDescription>{DECIDE_ANSWERS[f.decide_type].about}</FieldDescription>
+										</Field>
+										{f.decide_type === "yesno" ? null : (
+											<Field>
+												<FieldLabel htmlFor={`${field}-decide-choices`}>{f.decide_type === "choice" ? "Options" : "Levels"}</FieldLabel>
+												<Textarea id={`${field}-decide-choices`} className="min-h-20 max-h-44 font-mono" placeholder={f.decide_type === "choice" ? "invoice: A bill to pay\nnewsletter: Sent to many, nothing to do\nother: Anything else" : "Can wait\nThis week\nToday"} value={f.decide_choices} onChange={(e) => setF({ ...f, decide_choices: e.target.value })} />
+												<FieldDescription>{f.decide_type === "choice" ? "One per line, at least two. Write a short name, then a colon and when the option applies." : "One per line, lowest first, two to ten."}</FieldDescription>
+											</Field>
+										)}
+										<Field>
+											<FieldLabel htmlFor={`${field}-decide-data`}>Looking at</FieldLabel>
+											<Input id={`${field}-decide-data`} className="font-mono" placeholder="{{payload.subject}} {{payload.text}}" value={f.decide_data} onChange={(e) => setF({ ...f, decide_data: e.target.value })} />
+											<FieldDescription>{"Optional. The part of the event to judge. Without it, the whole event is judged."}</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-decide-by`}>Decided by</FieldLabel>
+											{decisions.data || decisions.error ? (
+												<Choose id={`${field}-decide-by`} items={decideItems} value={f.decide_by} onChange={(by) => setF({ ...f, decide_by: by })} placeholder={decideItems.length ? "Choose a decision model…" : "No decision model yet"} disabled={!decideItems.length} />
+											) : <SelectPending id={`${field}-decide-by`} />}
+											<FieldDescription>{decider ? `The event's contents are sent to ${decider.where}.` : decideItems.length ? "A decision model answers in a fraction of a second." : "Add one first, under Models: Decision models."}</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-decide-name`}>Call the answer</FieldLabel>
+											<Input id={`${field}-decide-name`} className="font-mono" placeholder="answer" value={f.decide_name} onChange={(e) => setF({ ...f, decide_name: e.target.value.replace(/[^A-Za-z0-9_-]/g, "") })} />
+											<FieldDescription>A short name you choose, such as urgent. Filters read the answer by this name.</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-decide-answer`}>Publish the answer as</FieldLabel>
+											<Input id={`${field}-decide-answer`} className="font-mono" placeholder="mail/judged" value={f.publish_topic} onChange={(e) => setF({ ...f, publish_topic: e.target.value })} />
+											<FieldDescription>A topic you choose. A second route on that topic can wake an agent, with “Only if” set on the answer: {`{"payload.answers.${decideName}.${DECIDE_ANSWERS[f.decide_type].field}": ${DECIDE_ANSWERS[f.decide_type].filter}}`}. The original event is in payload.of.</FieldDescription>
+										</Field>
+									</>
+								) : (
+									<>
+										<Field>
+											<FieldLabel htmlFor={`${field}-call`}>Asking it</FieldLabel>
+											<Textarea id={`${field}-call`} className="min-h-14 max-h-44" placeholder="Is this message urgent? Answer YES or NO. {{payload.text}}" value={f.call_prompt} onChange={(e) => setF({ ...f, call_prompt: e.target.value })} />
+											<FieldDescription>{"{{payload.field}} stands for a value from the event. A picture in the event is sent along if the model accepts pictures."}</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-system`}>Instructions</FieldLabel>
+											<Input id={`${field}-system`} placeholder="Answer in one line." value={f.call_system} onChange={(e) => setF({ ...f, call_system: e.target.value })} />
+											<FieldDescription>Optional. The system prompt for the call.</FieldDescription>
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-model`}>Model</FieldLabel>
+											{models.data || models.error ? (
+												<Choose id={`${field}-model`} items={modelItems} value={f.call_model} onChange={(m) => setF({ ...f, call_model: m })} />
+								) : <SelectPending id={`${field}-model`} />}
+										</Field>
+										<Field>
+											<FieldLabel htmlFor={`${field}-answer`}>Publish the answer as</FieldLabel>
+											<Input id={`${field}-answer`} className="font-mono" placeholder="mail/urgent" value={f.publish_topic} onChange={(e) => setF({ ...f, publish_topic: e.target.value })} />
+											<FieldDescription>A topic you choose. A second route on that topic can wake an agent, with “Only if” set on the answer: {'{"payload.text": {"regex": "^YES"}}'}.</FieldDescription>
+										</Field>
+									</>
+								)}
+							</FieldGroup>
+						</FieldSet>
+						<FieldSeparator />
+						<Field>
+							<FieldLabel htmlFor={`${field}-name`}>Name</FieldLabel>
+							<Input id={`${field}-name`} className="font-mono" placeholder="front-door" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value.toLowerCase() })} />
+							<FieldDescription>Lowercase letters, digits, - and _.</FieldDescription>
+						</Field>
+					</FieldGroup>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>
 				{was ? <RemoveButton what={`the route ${was.name}`} size="default" className="sm:mr-auto" onRemove={remove} /> : null}
@@ -2801,13 +2816,13 @@ function RouteAsIs({ route: r, made }: { route: Route; made: () => void }) {
 				<DialogDescription>This route does more than the form can show. To change it, ask the main agent.</DialogDescription>
 			</DialogHeader>
 			<ScrollArea className="-mx-4 flex max-h-[50vh] min-w-0 wrap-break-word min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<div className="flex flex-col gap-3 px-4 select-text">
+				<ScrollContent className="flex flex-col gap-3 px-4 select-text">
 					<p><span className="font-medium">When</span> {said.when}</p>
 					<p><span className="font-medium">Then</span> {said.then}</p>
 					<CodeBlock size="sm">
 						<CodeBlockContent wrap>{JSON.stringify(rest, null, 2)}</CodeBlockContent>
 					</CodeBlock>
-				</div>
+				</ScrollContent>
 			</ScrollArea>
 			<DialogFooter>
 				<RemoveButton what={`the route ${r.name}`} size="default" className="sm:mr-auto" onRemove={() => store.attempt(() => api.removeRoute(r.name)).then((x) => x && (changed(), made()))} />
@@ -3754,19 +3769,21 @@ export function Settings() {
 							</InputGroup>
 						</SidebarHeader>
 						<SidebarContent>
-							<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x @3xl/settings:*:data-[slot=scroll-area-viewport]:scroll-fade">
-								<SidebarGroup role="navigation" className="py-2">
-									<SidebarGroupContent>
-										<SidebarMenu className="flex-row gap-1 @3xl/settings:flex-col">
-											{sections.map((x) => (
-												<SidebarMenuItem key={x.id} className="flex-none @3xl/settings:flex-initial">
-													{/* While searching, a section with nothing that fits fades, as in the system's settings; a click on one ends the search. */}
-													<SidebarMenuButton data-section={x.id} data-dimmed={(searching && !hits.has(x.id)) || undefined} isActive={!searching && section === x.id} aria-current={!searching && section === x.id ? "page" : undefined} className={cn(searching && !hits.has(x.id) && "opacity-50")} onClick={() => (setQuery(""), (s.section = x.id), (s.settingsAgent = undefined), s.touch())}><x.icon />{x.label}</SidebarMenuButton>
-												</SidebarMenuItem>
-											))}
-										</SidebarMenu>
-									</SidebarGroupContent>
-								</SidebarGroup>
+							<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x @3xl/settings:*:data-[slot=scroll-area-viewport]:scroll-fade">
+								<ScrollContent className="min-w-fit @3xl/settings:min-w-0">
+									<SidebarGroup role="navigation" className="py-2">
+										<SidebarGroupContent>
+											<SidebarMenu className="flex-row gap-1 @3xl/settings:flex-col">
+												{sections.map((x) => (
+													<SidebarMenuItem key={x.id} className="flex-none @3xl/settings:flex-initial">
+														{/* While searching, a section with nothing that fits fades, as in the system's settings; a click on one ends the search. */}
+														<SidebarMenuButton data-section={x.id} data-dimmed={(searching && !hits.has(x.id)) || undefined} isActive={!searching && section === x.id} aria-current={!searching && section === x.id ? "page" : undefined} className={cn(searching && !hits.has(x.id) && "opacity-50")} onClick={() => (setQuery(""), (s.section = x.id), (s.settingsAgent = undefined), s.touch())}><x.icon />{x.label}</SidebarMenuButton>
+													</SidebarMenuItem>
+												))}
+											</SidebarMenu>
+										</SidebarGroupContent>
+									</SidebarGroup>
+								</ScrollContent>
 							</ScrollArea>
 						</SidebarContent>
 					</SidebarRoot>
@@ -3776,12 +3793,14 @@ export function Settings() {
 				    so that what looks for a part of the page finds it there and not in a hidden one. */}
 				{searching ? (
 					<ScrollArea className={PAGE_SCROLL} key="search">
-						<Found query={query} list={found} pick={pick} back={() => field.current?.focus()} />
+						<ScrollContent>
+							<Found query={query} list={found} pick={pick} back={() => field.current?.focus()} />
+						</ScrollContent>
 					</ScrollArea>
 				) : null}
 				{[section, ...visited.filter((x) => x !== section)].map((id) => (
 					<Activity key={id} mode={!searching && id === section ? "visible" : "hidden"}>
-						<ScrollArea className={PAGE_SCROLL}>{page(id)}</ScrollArea>
+						<ScrollArea className={PAGE_SCROLL}><ScrollContent>{page(id)}</ScrollContent></ScrollArea>
 					</Activity>
 				))}
 			</div>

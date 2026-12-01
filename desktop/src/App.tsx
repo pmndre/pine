@@ -56,6 +56,7 @@ import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, S
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Printed } from "@/components/printed";
 
 // Pieces of the frame drawn the same in several places.
@@ -67,9 +68,11 @@ const DOT = "size-2 flex-none rounded-full";
 function GateFrame({ children, ...props }: { children: React.ReactNode; "data-slot"?: string }) {
 	return (
 		<ScrollArea className="m-1.5 min-h-0 min-w-0 flex-1 rounded-xl border bg-background text-sm [-webkit-app-region:drag] *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<Empty className="min-h-full [-webkit-app-region:no-drag]" {...props}>
-				{children}
-			</Empty>
+			<ScrollContent className="flex min-h-full flex-col">
+				<Empty className="min-h-full [-webkit-app-region:no-drag]" {...props}>
+					{children}
+				</Empty>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }
@@ -275,8 +278,8 @@ export function Sidebar() {
 				<LensHeader />
 			</SidebarHeader>
 			<SidebarContent>
-				<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-					<Body />
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+					<ScrollContent><Body /></ScrollContent>
 				</ScrollArea>
 			</SidebarContent>
 			<SidebarFooter className="gap-0">
@@ -688,11 +691,13 @@ function TabRow({ items, group, front }: { items: string[]; group?: string; fron
 	return (
 		<div data-slot="tab-row" className="flex min-w-0 items-center">
 			<ScrollArea className="flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-				<Tabs className="py-0.5" value={front ?? null} onValueChange={(item) => typeof item === "string" && store.front(item)}>
-					<TabsList aria-label="Tabs" className="gap-1">
-						{items.map((item, i) => <DockTab key={item} item={item} row={items} index={i} end={end && i === items.length - 1} />)}
-					</TabsList>
-				</Tabs>
+				<ScrollContent className="min-w-fit">
+					<Tabs className="py-0.5" value={front ?? null} onValueChange={(item) => typeof item === "string" && store.front(item)}>
+						<TabsList aria-label="Tabs" className="gap-1">
+							{items.map((item, i) => <DockTab key={item} item={item} row={items} index={i} end={end && i === items.length - 1} />)}
+						</TabsList>
+					</Tabs>
+				</ScrollContent>
 			</ScrollArea>
 			{/* The end of the row takes no room: while a tab is dragged it reaches over the gap and the new conversation's
 			button, and the last tab draws its own line after itself, so that one place shows one line. An empty row draws it here. */}
@@ -1109,20 +1114,22 @@ function Help({ close }: { close: () => void }) {
 					<DialogTitle>Keys and commands</DialogTitle>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<dl className="flex flex-col gap-1.5 px-4 text-xs select-text">
-						{keys.map(([k, about]) => (
-							<div key={k} className="flex items-baseline gap-3">
-								<dt className="w-24 flex-none"><Kbd>{shortcut(k)}</Kbd></dt>
-								<dd className="text-muted-foreground">{about}</dd>
-							</div>
-						))}
-						{COMMANDS.map((c) => (
-							<div key={c.name} className="flex items-baseline gap-3">
-								<dt className="w-24 flex-none font-mono">/{c.name}</dt>
-								<dd className="text-muted-foreground">{c.about}{c.keys ? <> <Kbd>{shortcut(c.keys)}</Kbd></> : null}</dd>
-							</div>
-						))}
-					</dl>
+					<ScrollContent>
+						<dl className="flex flex-col gap-1.5 px-4 text-xs select-text">
+							{keys.map(([k, about]) => (
+								<div key={k} className="flex items-baseline gap-3">
+									<dt className="w-24 flex-none"><Kbd>{shortcut(k)}</Kbd></dt>
+									<dd className="text-muted-foreground">{about}</dd>
+								</div>
+							))}
+							{COMMANDS.map((c) => (
+								<div key={c.name} className="flex items-baseline gap-3">
+									<dt className="w-24 flex-none font-mono">/{c.name}</dt>
+									<dd className="text-muted-foreground">{c.about}{c.keys ? <> <Kbd>{shortcut(c.keys)}</Kbd></> : null}</dd>
+								</div>
+							))}
+						</dl>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
 					<Button variant="outline" onClick={close}>Close</Button>

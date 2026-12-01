@@ -14,6 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Pulse } from "@/components/pulse";
@@ -111,8 +112,8 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 	const notesOf = (task: number) => view.notes.filter((n) => n.about === task);
 	const loose = view.notes.filter((n) => n.about === undefined || !view.tasks.some((t) => t.id === n.about));
 	return (
-		<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<div className="flex min-h-full flex-col gap-3 p-2">
+		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollContent className="flex min-h-full flex-col gap-3 p-2">
 				{view.tasks.length ? (
 					<ItemGroup data-slot="board-tasks">
 						{view.tasks.map((t) => {
@@ -182,7 +183,7 @@ export function BoardList({ view, actions }: { view: BoardView; actions: BoardAc
 					</div>
 				) : null}
 				{!view.tasks.length && !loose.length ? <Empty><EmptyHeader><EmptyMedia variant="icon"><ClipboardListIcon /></EmptyMedia><EmptyTitle>Nothing on this board yet</EmptyTitle><EmptyDescription>Add a task below, or ask the agent to split a job among sub-agents.</EmptyDescription></EmptyHeader></Empty> : null}
-			</div>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }

@@ -99,10 +99,14 @@ export const AgentPickerToggle: Story = {
 export const AgentPickerMany: Story = {
 	args: { agents: MANY, standing: STANDING },
 	play: async ({ canvas, userEvent }) => {
+		const scrollbar = () => document.querySelector("[data-slot=agent-list] [data-slot=scroll-area-scrollbar]");
 		await userEvent.click(canvas.getByRole("button", { name: /Pick others/ }));
 		await within(document.body).findByRole("combobox");
+		await waitFor(() => expect(scrollbar()).not.toBeNull());
 		await userEvent.keyboard("agent-4");
 		await expect(document.querySelector("[data-slot=agent-option][data-agent=main]")).toBeNull();
 		await expect(document.querySelector("[data-action=new-agent]")).not.toBeNull();
+		await userEvent.keyboard("5");
+		await waitFor(() => expect(scrollbar()).toBeNull());
 	},
 };

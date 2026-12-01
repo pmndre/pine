@@ -30,6 +30,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { MessageScroller, MessageScrollerButton, MessageScrollerContent, MessageScrollerItem, MessageScrollerProvider, MessageScrollerViewport, useMessageScroller } from "@/components/ui/message-scroller";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
+import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Toggle } from "@/components/ui/toggle";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -550,16 +551,18 @@ function ComposerQuestions({ tab }: { tab: Tab }) {
 	const turn = tab.items.findLast((it) => it.t === "questions" && it.task === item.task);
 	return (
 		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			<QuestionsCard
-				key={item.task}
-				questions={questions}
-				numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
-				from={`${item.agent} asks`}
-				outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-				autoFocus={keyboardFree() && Boolean(questions[0]?.options?.length)}
-				fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
-				onSend={(text) => void store.answerQuestions(tab, text)}
-			/>
+			<ScrollContent>
+				<QuestionsCard
+					key={item.task}
+					questions={questions}
+					numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
+					from={`${item.agent} asks`}
+					outside={store.taints.has(`${tab.agent}:${tab.session}`)}
+					autoFocus={keyboardFree() && Boolean(questions[0]?.options?.length)}
+					fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
+					onSend={(text) => void store.answerQuestions(tab, text)}
+				/>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }
@@ -613,16 +616,18 @@ function ComposerChoice({ tab }: { tab: Tab }) {
 	const options = (req.choices ?? []).map((label) => ({ label }));
 	return (
 		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			<QuestionCard
-				key={req.id}
-				question={req.summary}
-				from={`${req.agent} asks`}
-				options={options}
-				autoFocus={keyboardFree() && options.length > 0}
-				fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => store.putOff(req.id)} />}
-				onAnswer={(picked) => void store.answer(req, picked)}
-				onNoAnswer={() => void store.decide(req.id, false)}
-			/>
+			<ScrollContent>
+				<QuestionCard
+					key={req.id}
+					question={req.summary}
+					from={`${req.agent} asks`}
+					options={options}
+					autoFocus={keyboardFree() && options.length > 0}
+					fold={<FoldButton label={`Hide ${req.agent}'s question`} onClick={() => store.putOff(req.id)} />}
+					onAnswer={(picked) => void store.answer(req, picked)}
+					onNoAnswer={() => void store.decide(req.id, false)}
+				/>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }
