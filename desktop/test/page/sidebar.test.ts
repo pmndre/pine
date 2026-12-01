@@ -343,3 +343,16 @@ test("the side bar hidden is still hidden when the page is loaded again, and sho
 	p = await p.reload();
 	assert.equal(p.store.sidebar, true);
 });
+
+test("the activity row hidden by its bell stays hidden when the page is loaded again, and shown it comes back", async (t) => {
+	let p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	assert.equal(p.store.activityOpen, true);
+	p.store.toggleActivity();
+	assert.equal(p.store.activityOpen, false);
+	p = await p.reload();
+	assert.equal(p.store.activityOpen, false);
+	p.store.toggleActivity();
+	p = await p.reload();
+	assert.equal(p.store.activityOpen, true);
+});

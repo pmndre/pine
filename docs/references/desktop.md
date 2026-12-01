@@ -157,10 +157,14 @@ On Linux and Windows the menu button (☰) at the right of the tab bar replaces 
 type `Pine <folder>` in a terminal, for a conversation that works in it. The icon's badge counts
 conversations that wait for you.
 
-**The side bar.** Its top line: the button that hides it (`⌘B`), Search (`⌘K`) and the lens bar.
-Under it, every lens has the same head: the agent picker, the activity row, and a toolbar with `+`
-at the left and Filter and Group by at the right. Events, Settings, the Manual and the machine at
-the foot are the same in every lens. Drag the edge to resize.
+**The side bar.** In a wide window, an icon rail stands at the left: Home at the top hides and
+shows the list beside it (`⌘B`, with a dot when an agent calls for something while the list is
+hidden), Search (`⌘K`) under it, and Events, Settings (`⌘,`), the Manual and the machine at its
+foot. Beside the rail, the list panel has the lens bar and the lens's `+` on its top line, and
+under it the agent picker, the activity bell, Filter and Group by, with the activity row below them
+when open. When an app update or an older-pine notice is present, it appears at the bottom of the
+open panel (and as an icon above Events on the rail when the panel is hidden). Drag the panel's
+edge to resize. In a phone-wide window, the side bar opens as a full-width sheet over the page.
 
 **Lenses.** The lens bar picks what the side bar lists. A window starts in `Conversations` and keeps
 its lens. The agents shown in the picker hold across every lens; each lens keeps its own filters and
@@ -194,7 +198,8 @@ Agent). Under the pointer, the button that removes it takes the last place.
 | **Remove…** | Same place, not the main agent; asks whether to keep its folder |
 | New agent… | Name, instructions, model; its conversation opens in a tab |
 
-**Activity.** Under the picker, a line of avatars: every agent that needs you, then those that
+**Activity.** Under the picker, a line of avatars (toggled by the bell button beside the picker,
+which carries a count badge while the line is hidden): every agent that needs you, then those that
 work, failed or have a new answer, each with a dot (red for needs you and failed). The one agent
 shown alone is left out. A click opens its conversation that calls for it, and changes no agent
 shown. As many as fit, then `+N`, which opens the picker. With nothing going on there is no line.
@@ -225,9 +230,10 @@ Move to New Window, Pin or Unpin. Closing a tab keeps the conversation and your 
 side bar. With no tab open, `⌘W` closes the window. Close Others and the like keep a tab that waits
 for your answer, and an approval with no tab open opens the agent's main conversation.
 
-**With the keyboard.** In the side bar, Tab moves through the top line (in the lens bar arrows move,
-Enter or Space picks a lens), the agent picker, the activity row, `+`, Filter and Group by, then
-the list: each section's title, then its rows. Arrows move and Enter opens. A row of tabs is one Tab stop (arrows, then Enter or Space). A row's
+**With the keyboard.** In the side bar, Tab moves through the rail (Home, Search, and the foot),
+then the panel's top line (in the lens bar arrows move, Enter or Space picks a lens, then `+`), the
+agent picker, the activity bell, Filter and Group by, the activity row when open, then the list:
+each section's title, then its rows. Arrows move and Enter opens. A row of tabs is one Tab stop (arrows, then Enter or Space). A row's
 buttons (a group's `+`, remove) show on hover or keyboard focus, always in a narrow window, and are
 Tab stops after their row. The toolbar always shows.
 

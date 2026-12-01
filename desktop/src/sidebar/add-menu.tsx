@@ -9,17 +9,17 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { EVERY } from "../lenses.ts";
 import { store } from "../model.ts";
 
-/** A lens's "+" at the left of its toolbar: a menu of what can be made in the lens. */
+/** A lens's "+" beside the lens bar: a menu of what can be made in the lens. */
 export function AddMenu({ label, children }: { label: string; children: ReactNode }) {
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-actions="lens" className="w-8 flex-none" aria-label={label} />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-actions="lens" className="w-8 flex-none [-webkit-app-region:no-drag]" aria-label={label} />} />}>
 					<PlusIcon />
 				</TooltipTrigger>
 				<TooltipContent>{label}</TooltipContent>
 			</HoverTooltip>
-			<DropdownMenuContent align="start" className="w-fit min-w-56">
+			<DropdownMenuContent align="end" className="w-fit min-w-56">
 				<DropdownMenuGroup>{children}</DropdownMenuGroup>
 			</DropdownMenuContent>
 		</DropdownMenu>

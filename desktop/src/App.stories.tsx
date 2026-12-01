@@ -32,8 +32,8 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, scope, lens, lensViews, lensPins, foldedSections } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, scope, lens, lensViews, lensPins, foldedSections });
+		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, activityOpen, scope, lens, lensViews, lensPins, foldedSections } = store;
+		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, activityOpen, scope, lens, lensViews, lensPins, foldedSections });
 	},
 	// Opened, so that the snapshot shows the list of machines.
 	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: /The pine this app uses/ })),
@@ -203,7 +203,7 @@ function Opened() {
 }
 
 /** The side bar on a lens; `view` sets the side bar's scope (one agent, main, by default) and that lens's group-by and filters, `folded` its folded sections ("<lens>:<key>"). */
-function Side({ conversations, working = [], lens = "all", view = { scope: ["main"], filters: [] }, folded = [] }: { conversations: Record<string, Conversation[]>; working?: string[]; lens?: Lens; view?: LensView & { scope: string[] }; folded?: string[] }) {
+function Side({ conversations, working = [], lens = "all", view = { scope: ["main"], filters: [] }, folded = [], collapsed = false, activityOpen = true }: { conversations: Record<string, Conversation[]>; working?: string[]; lens?: Lens; view?: LensView & { scope: string[] }; folded?: string[]; collapsed?: boolean; activityOpen?: boolean }) {
 	const { scope, ...lensView } = view;
 	store.local = true;
 	store.service = { status: "ready", mode: "started here", started: true, home: "~/.pine", version: "0.23.0" } as typeof store.service;
@@ -216,12 +216,14 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 	store.busy = new Map(working.map((key) => [key, new Set([1])]));
 	store.folded = new Set();
 	store.scope = scope;
+	store.sidebar = !collapsed;
+	store.activityOpen = activityOpen;
 	store.lens = lens;
 	store.lensViews = { ...freshLensViews(), [lens]: lensView };
 	store.lensPins = new Set();
 	store.foldedSections = new Set(folded);
 	return (
-		<SidebarProvider className="h-140 min-h-0 w-72 rounded-lg border bg-sidebar">
+		<SidebarProvider open={!collapsed} onOpenChange={(open) => store.showSidebar(open)} className={collapsed ? "h-140 min-h-0 w-12 rounded-lg border bg-sidebar" : "h-140 min-h-0 w-80 rounded-lg border bg-sidebar"}>
 			<Opened />
 			<Sidebar />
 		</SidebarProvider>
@@ -230,14 +232,31 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 
 const side = { args: { local: true }, parameters: { layout: "centered" } } as const;
 
-/** The main agent, with one conversation: the picker names it, and the activity row says that another agent is at work. */
+/** The main agent, with one conversation: the picker names it, the activity row says another agent is at work, and clicking the bell hides the row and badges the bell. */
 export const OneAgentShown: Story = {
 	...side,
 	render: () => <Side conversations={{ main: [said("main", 2)], scout: [said("main", 0)] }} working={["scout:main"]} />,
-	play: async () => {
+	play: async ({ userEvent }) => {
 		await waitFor(() => expect(document.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "main"));
 		await expect(document.querySelector("[data-slot=activity-row] [data-activity=scout]")).toHaveAttribute("data-standing", "working");
+		await expect(document.querySelector("[data-slot=activity-badge]")).toBeNull();
 		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(1);
+		await userEvent.click(document.querySelector("[data-slot=activity-toggle]")!);
+		await waitFor(() => expect(document.querySelector("[data-slot=activity-row]")).toBeNull());
+		await expect(document.querySelector("[data-slot=activity-badge]")).toHaveTextContent("1");
+		await userEvent.click(document.querySelector("[data-slot=activity-toggle]")!);
+		await waitFor(() => expect(document.querySelector("[data-slot=activity-row]")).not.toBeNull());
+	},
+};
+
+/** The sidebar collapsed to its 3rem icon rail: Home carries an activity dot, Search and the foot stay one click away. */
+export const RailCollapsed: Story = {
+	...side,
+	render: () => <Side collapsed conversations={{ main: [said("main", 2)], scout: [said("main", 0)] }} working={["scout:main"]} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelector("[data-slot=sidebar-rail-nav]")).not.toBeNull());
+		await expect(document.querySelector("[data-slot=lens-list]")).toBeNull();
+		await expect(document.querySelector("[data-slot=home-activity-dot]")).not.toBeNull();
 	},
 };
 

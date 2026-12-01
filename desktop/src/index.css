@@ -122,12 +122,14 @@
 	--font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
-/* Room for the Mac's window buttons at the start of a bar along the top (`pl-window-buttons`). The window says
-   where they end (main.ts sets titleBarOverlay, which gives the page Chromium's titlebar-area variables), so the
-   room follows the buttons themselves: none in full screen, none in an ordinary browser or on another system,
-   where the bar keeps the scale's 2 of its own. */
+/* Room for the Mac's window buttons at the start of a bar along the top (`pl-window-buttons`), what still reaches
+   past the 3rem icon rail beside it (`pl-after-rail`), and the vertical clearance at the top of the rail itself
+   (`pt-rail-top`, which uses `env(titlebar-area-height)` on a Mac window where `titlebar-area-x > 0`, and falls back
+   to `6px` so the 32px Home icon centers on the 44px `h-11` header in full screen, in an ordinary browser, or off Mac). */
 @theme inline {
 	--spacing-window-buttons: max(env(titlebar-area-x, 0px), calc(var(--spacing) * 2));
+	--spacing-after-rail: max(calc(env(titlebar-area-x, 0px) - 3rem), 0px);
+	--spacing-rail-top: max(min(calc(env(titlebar-area-x, 0px) * 999), env(titlebar-area-height, 0px)), calc(var(--spacing) * 1.5));
 }
 
 /* Room for the system's window controls at the end of a bar along the top (`pr-window-controls`): on Windows and

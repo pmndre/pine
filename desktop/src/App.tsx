@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { ArrowUpIcon, AudioLinesIcon, BookOpenIcon, DownloadIcon, HourglassIcon, RotateCwIcon, CheckIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, AudioLinesIcon, BookOpenIcon, DownloadIcon, HourglassIcon, HouseIcon, RotateCwIcon, CheckIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery } from "usehooks-ts";
 import { Toggle } from "@/components/ui/toggle";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -56,7 +56,9 @@ import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, S
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Spinner } from "@/components/ui/spinner";
 import { Printed } from "@/components/printed";
+import type { Standing } from "@/standing";
 
 // Pieces of the frame drawn the same in several places.
 const DOT = "size-2 flex-none rounded-full";
@@ -253,25 +255,118 @@ export function Gate() {
 // ---- the side ----------------------------------------------------------------------------------------
 export { AgentConversations, ConversationRow } from "./sidebar/index.tsx";
 
-export function Sidebar() {
+const HOME_DOT: Record<Standing, string> = {
+	waits: "bg-destructive",
+	failed: "bg-destructive",
+	working: "bg-muted-foreground",
+	unread: "bg-primary",
+};
+
+/**
+ * The permanent 3rem icon rail on a wide window (`sidebar-09`): Home at the top toggles the collapsible panel (`⌘B`),
+ * Search under it opens the command palette (`⌘K`), and Events, Settings, Manual and Environments sit at the foot
+ * (joined by the update or older-pine icon when the panel is collapsed).
+ */
+function SidebarRailNav() {
+	const s = useModel(store);
+	const front = s.active;
+	const update = s.updatePhase;
+	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
+	const { toggleSidebar } = useSidebar();
+	const calling = s.activity()[0]?.standing;
+	const homeLabel = s.sidebar ? "Hide the sidebar" : "Show the sidebar";
+	return (
+		<aside data-slot="sidebar-rail-nav" className="flex h-full w-12 flex-none flex-col items-center justify-between bg-transparent pt-rail-top pb-2 text-sm [-webkit-app-region:drag]">
+			<div className="flex w-full flex-col items-center gap-1">
+				<SidebarMenu className="w-auto items-center gap-1 [-webkit-app-region:no-drag]">
+					<SidebarMenuItem>
+						<HoverTooltip>
+							<TooltipTrigger render={<SidebarMenuButton data-slot="sidebar-home" data-sidebar="trigger" isActive={s.sidebar} className="relative size-8 justify-center p-0 overflow-visible" aria-label={homeLabel} onClick={toggleSidebar} />}>
+								<HouseIcon />
+								{!s.sidebar && calling ? <span data-slot="home-activity-dot" className={cn("pointer-events-none absolute top-1 right-1 size-2 rounded-full ring-2 ring-sidebar", HOME_DOT[calling])} /> : null}
+							</TooltipTrigger>
+							<TooltipContent>{homeLabel}<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent>
+						</HoverTooltip>
+					</SidebarMenuItem>
+					<SidebarMenuItem>
+						<HoverTooltip>
+							<TooltipTrigger render={<SidebarMenuButton data-slot="sidebar-search" className="size-8 justify-center p-0" aria-label="Search" onClick={() => void s.command("palette")} />}>
+								<SearchIcon />
+							</TooltipTrigger>
+							<TooltipContent>Search<Kbd>{shortcut("⌘K")}</Kbd></TooltipContent>
+						</HoverTooltip>
+					</SidebarMenuItem>
+				</SidebarMenu>
+			</div>
+			<SidebarFooter className="w-full items-center gap-0 p-0">
+				<SidebarMenu className="w-auto items-center gap-1 [-webkit-app-region:no-drag]">
+					{!s.sidebar && update ? <SidebarMenuItem><UpdateButton update={update} iconOnly /></SidebarMenuItem> : null}
+					{!s.sidebar && older ? (
+						<SidebarMenuItem data-notice="older-pine">
+							<HoverTooltip>
+								<TooltipTrigger render={<SidebarMenuButton className="size-8 justify-center p-0 text-warn" aria-label="An older pine is running" onClick={() => s.openSettings("general")} />}>
+									<TriangleAlertIcon />
+								</TooltipTrigger>
+								<TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent>
+							</HoverTooltip>
+						</SidebarMenuItem>
+					) : null}
+					<SidebarMenuItem>
+						<HoverTooltip>
+							<TooltipTrigger render={<SidebarMenuButton isActive={front?.kind === "events"} className="size-8 justify-center p-0" aria-label="Events" onClick={() => void s.openEvents()} />}>
+								<AudioLinesIcon />
+							</TooltipTrigger>
+							<TooltipContent>Events</TooltipContent>
+						</HoverTooltip>
+					</SidebarMenuItem>
+					<SidebarMenuItem>
+						<HoverTooltip>
+							<TooltipTrigger render={<SidebarMenuButton isActive={front?.kind === "settings"} className="size-8 justify-center p-0" aria-label="Settings" onClick={() => s.openSettings()} />}>
+								<SettingsIcon />
+							</TooltipTrigger>
+							<TooltipContent>Settings<Kbd>{shortcut("⌘,")}</Kbd></TooltipContent>
+						</HoverTooltip>
+					</SidebarMenuItem>
+					<SidebarMenuItem>
+						<HoverTooltip>
+							<TooltipTrigger render={<SidebarMenuButton isActive={front?.kind === "manual"} className="size-8 justify-center p-0" aria-label="Manual" onClick={() => s.openManual()} />}>
+								<BookOpenIcon />
+							</TooltipTrigger>
+							<TooltipContent>Manual</TooltipContent>
+						</HoverTooltip>
+					</SidebarMenuItem>
+					<Machines iconOnly />
+				</SidebarMenu>
+			</SidebarFooter>
+		</aside>
+	);
+}
+
+/**
+ * The collapsible list panel: on a wide window it sits beside `SidebarRailNav` inside `sidebar-panel` (with a footer
+ * only while an update or older-pine notice is there); on a phone-wide window (`isMobile`) it opens as stock's
+ * full-width `offcanvas` sheet, with Hide, Search and one compact footer bar of its own.
+ */
+export function SidebarPanel() {
 	const s = useModel(store);
 	const front = s.active;
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
 	const { isMobile } = useSidebar();
-	const { Body } = LENS_VIEW[s.lens];
-	// shadcn's stock Sidebar. In a wide window it is fixed in its place (the panel around it sets its width),
-	// its background left to the window behind it, which is the system's material on a Mac, and where nothing
-	// is to click it moves the window, like the bar along the top. In a narrow one it is stock's own sheet over
-	// the page (`offcanvas` on a phone-wide window), opened by the same button and key.
+	const { Add, Body } = LENS_VIEW[s.lens];
 	return (
 		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm [-webkit-app-region:drag]">
-			<SidebarHeader className="h-11 flex-none flex-row items-center gap-1 py-0 pr-2 pl-window-buttons [-webkit-app-region:drag]">
-				<HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="ml-1.5 flex-none [-webkit-app-region:no-drag]" aria-label="Hide the sidebar" />} /><TooltipContent>Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
-				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon" data-slot="sidebar-search" className="flex-none [-webkit-app-region:no-drag]" aria-label="Search" onClick={() => void s.command("palette")} />}><SearchIcon /></TooltipTrigger><TooltipContent>{`Search ${shortcut("⌘K")}`}</TooltipContent></HoverTooltip>
+			<SidebarHeader className={cn("h-11 flex-none flex-row items-center gap-1 py-0 pr-2 [-webkit-app-region:drag]", isMobile ? "pl-window-buttons" : "pl-[max(var(--spacing-after-rail),calc(var(--spacing)*2))]")}>
+				{isMobile ? (
+					<>
+						<HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="ml-1.5 flex-none [-webkit-app-region:no-drag]" aria-label="Hide the sidebar" />} /><TooltipContent>Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
+						<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon" data-slot="sidebar-search" className="flex-none [-webkit-app-region:no-drag]" aria-label="Search" onClick={() => void s.command("palette")} />}><SearchIcon /></TooltipTrigger><TooltipContent>{`Search ${shortcut("⌘K")}`}</TooltipContent></HoverTooltip>
+					</>
+				) : null}
 				<LensBar lens={s.lens} onChange={(lens) => s.setLens(lens)} />
+				<Add />
 			</SidebarHeader>
-			<SidebarHeader className="pt-0">
+			<SidebarHeader className="gap-1 pt-0 pb-1.5">
 				<LensHeader />
 			</SidebarHeader>
 			<SidebarContent>
@@ -279,27 +374,51 @@ export function Sidebar() {
 					<Body />
 				</ScrollArea>
 			</SidebarContent>
-			<SidebarFooter className="gap-0">
-				<SidebarMenu>
-					{update ? <SidebarMenuItem className="[-webkit-app-region:no-drag]"><UpdateButton update={update} /></SidebarMenuItem> : null}
-					{older ? (
-						<SidebarMenuItem className="[-webkit-app-region:no-drag]" data-notice="older-pine">
-							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
+			{update || older ? (
+				<SidebarFooter className="gap-1 border-t border-sidebar-border pt-2">
+					<SidebarMenu>
+						{update ? <SidebarMenuItem className="[-webkit-app-region:no-drag]"><UpdateButton update={update} /></SidebarMenuItem> : null}
+						{older ? (
+							<SidebarMenuItem className="[-webkit-app-region:no-drag]" data-notice="older-pine">
+								<HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" onClick={() => s.openSettings("general")} />}><TriangleAlertIcon className="text-warn" /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
+							</SidebarMenuItem>
+						) : null}
+					</SidebarMenu>
+				</SidebarFooter>
+			) : null}
+			{isMobile ? (
+				<SidebarFooter className="border-t border-sidebar-border py-1.5">
+					<SidebarMenu className="flex-row items-center gap-1 [-webkit-app-region:no-drag]">
+						<Machines className="min-w-0 flex-1" />
+						<SidebarMenuItem className="flex-none">
+							<SidebarMenuButton isActive={front?.kind === "events"} className="size-8 justify-center p-0" aria-label="Events" onClick={() => void s.openEvents()}><AudioLinesIcon /></SidebarMenuButton>
 						</SidebarMenuItem>
-					) : null}
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-						<SidebarMenuButton isActive={front?.kind === "events"} onClick={() => void s.openEvents()}><AudioLinesIcon /><span className="min-w-0 flex-1">Events</span></SidebarMenuButton>
-					</SidebarMenuItem>
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-						<SidebarMenuButton isActive={front?.kind === "settings"} onClick={() => s.openSettings()}><SettingsIcon /><span className="min-w-0 flex-1">Settings</span><Kbd>{shortcut("⌘,")}</Kbd></SidebarMenuButton>
-					</SidebarMenuItem>
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-						<SidebarMenuButton isActive={front?.kind === "manual"} onClick={() => s.openManual()}><BookOpenIcon /><span className="min-w-0 flex-1">Manual</span></SidebarMenuButton>
-					</SidebarMenuItem>
-					<Machines />
-				</SidebarMenu>
-			</SidebarFooter>
+						<SidebarMenuItem className="flex-none">
+							<SidebarMenuButton isActive={front?.kind === "settings"} className="size-8 justify-center p-0" aria-label="Settings" onClick={() => s.openSettings()}><SettingsIcon /></SidebarMenuButton>
+						</SidebarMenuItem>
+						<SidebarMenuItem className="flex-none">
+							<SidebarMenuButton isActive={front?.kind === "manual"} className="size-8 justify-center p-0" aria-label="Manual" onClick={() => s.openManual()}><BookOpenIcon /></SidebarMenuButton>
+						</SidebarMenuItem>
+					</SidebarMenu>
+				</SidebarFooter>
+			) : null}
 		</SidebarRoot>
+	);
+}
+
+/** The whole side bar (rail + collapsible panel on desktop, sheet on mobile), for standalone rendering (Storybook). */
+export function Sidebar() {
+	const { isMobile, open } = useSidebar();
+	if (isMobile) return <SidebarPanel />;
+	return (
+		<div className="flex h-full w-full min-w-0">
+			<SidebarRailNav />
+			{open ? (
+				<div className="flex min-w-0 flex-1">
+					<SidebarPanel />
+				</div>
+			) : null}
+		</div>
 	);
 }
 
@@ -307,7 +426,7 @@ export function Sidebar() {
  * The side bar foot's list of machines (`Machines`): switch this window's environment, or open any
  * environment in a new window (CmdOrCtrl-click or the row's own button).
  */
-function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; align?: "start" | "end"; close: () => void }) {
+function MachineMenuContent({ side, align, close }: { side: "top" | "bottom" | "right"; align?: "start" | "end"; close: () => void }) {
 	const s = useModel(store);
 	const state = s.service;
 	const here = `This ${computerWord(s.platform)}`;
@@ -388,7 +507,7 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
  * Settings > Environments) to use another or open one in a new window, and leads to those settings.
  * Under a bridge with no local machine (`store.local`), only the machines added.
  */
-export function Machines() {
+export function Machines({ iconOnly = false, className }: { /** Icon-only button in the 3rem desktop rail, with status badge and sr-only text. */ iconOnly?: boolean; className?: string } = {}) {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
 	const state = s.service;
@@ -406,12 +525,32 @@ export function Machines() {
 				? "pine is not responding"
 				: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
 	const about = state.status === "ready" ? `${state.home} · ${state.host ? (isPaired(state.host) ? `paired with this ${s.device}` : `over SSH (${state.host})`) : state.started ? "started by this app" : "already running when the app started"}` : "";
+	const dotTone = state.status === "error" ? "bg-destructive" : state.status !== "ready" ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive";
+	const hostIcon = state.host?.startsWith("wsl:") ? <TerminalSquareIcon /> : state.host && !isPaired(state.host) ? <ServerIcon /> : <LaptopIcon />;
+	const label = `The pine this app uses: ${text}. Switch to another`;
+	if (iconOnly) {
+		return (
+			<SidebarMenuItem className={cn("[-webkit-app-region:no-drag]", className)}>
+				<DropdownMenu open={open} onOpenChange={setOpen}>
+					<HoverTooltip>
+						<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host ? "remote" : state.started ? "started" : "attached"} className="relative size-8 justify-center p-0 overflow-visible" aria-label={label} />} />}>
+							{hostIcon}
+							<span className={cn("pointer-events-none absolute right-0.5 bottom-0.5 size-2 rounded-full ring-2 ring-sidebar", dotTone)} />
+							<span className="sr-only">{text}</span>
+						</TooltipTrigger>
+						<TooltipContent>{about ? `${text} (${about})` : text}</TooltipContent>
+					</HoverTooltip>
+					<MachineMenuContent side="right" align="end" close={() => setOpen(false)} />
+				</DropdownMenu>
+			</SidebarMenuItem>
+		);
+	}
 	return (
-		<SidebarMenuItem className="[-webkit-app-region:no-drag]">
+		<SidebarMenuItem className={cn("[-webkit-app-region:no-drag]", className)}>
 			<DropdownMenu open={open} onOpenChange={setOpen}>
-				<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host ? "remote" : state.started ? "started" : "attached"} title={about} aria-label={`The pine this app uses: ${text}. Switch to another`} />}>
+				<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host ? "remote" : state.started ? "started" : "attached"} title={about} aria-label={label} />}>
 					{/* The dot stands in the place of the icons in the rows above it: its middle under theirs, and what is written beside it under their names. */}
-					<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
+					<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, dotTone)} /></span>
 					<span className="min-w-0 flex-1 truncate">{text}</span>
 					<ChevronsUpDownIcon className="text-faint" />
 				</DropdownMenuTrigger>
@@ -725,14 +864,14 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 	// holds a conversation: a row of the panes alone (two tabs at most) has neither, an empty row only the new conversation's.
 	const talks = items.some((i) => !paneOf(i));
 	// The bar has no padding: the last control ends on the edge of the pane's frame below, and the first tab starts the
-	// tab list's own 3px inside the other, room for its focus ring.
+	// tab list's own 3px inside the other, room for its focus ring. When the side panel is collapsed, the 3rem icon rail
+	// still sits at the left, so `pl-after-rail` clears whatever of a Mac's window buttons reaches past it.
 	return (
 		<header
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-11 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && "pr-window-controls")}
+			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-11 [-webkit-app-region:drag]" : "h-9", lead && "pl-after-rail", tail && s.platform !== "darwin" && "pr-window-controls")}
 		>
-			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent>Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			<TabRow items={items} group={g.id} front={g.front} />
 			{talks || !items.length ? (
 				<div className="flex shrink-0 items-center">
@@ -746,7 +885,7 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 	);
 }
 
-/** A narrow window's one row: the side bar's button, every tab of the window, and the window's controls. */
+/** A narrow window's one row: the side bar's button on a phone-wide window, every tab of the window, and the window's controls. */
 export function TitleBar() {
 	const s = useModel(store);
 	// Drawn again when the window crosses the width where the panes become sheets: what the icons say depends on it.
@@ -756,8 +895,8 @@ export function TitleBar() {
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
-		<header className={cn("flex h-11 flex-none items-center gap-1 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
-			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent>Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
+		<header className={cn("flex h-11 flex-none items-center gap-1 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", isMobile ? "pl-window-buttons" : !column && "pl-after-rail")}>
+			{isMobile ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent>Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			<TabRow items={s.ordered.map((t) => t.item)} front={s.active?.item} />
 			<div className="flex shrink-0 items-center">
 				{s.ordered.length > 1 ? <TabListButton items={s.ordered.map((t) => t.item)} front={s.active?.item} /> : null}
@@ -965,9 +1104,10 @@ function DockArea({ column }: { column: boolean }) {
 	}, []);
 	const dragging = s.dragging !== undefined || s.tabDragIn;
 	// With no tab open the window says so, whatever panes were open: they come back with the next tab.
+	// The 3rem icon rail always sits at the left of a wide window, so `x` starts at `0` (flush with the rail or the side panel).
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
-	const area = room ? { x: column ? 0 : GAP, y: 0, width: room.width - GAP - (column ? 0 : GAP), height: room.height - GAP } : undefined;
+	const area = room ? { x: 0, y: 0, width: room.width - GAP, height: room.height - GAP } : undefined;
 	const at = area ? dock.layout(tree, area, GAP, least()) : undefined;
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
@@ -1133,17 +1273,29 @@ function Help({ close }: { close: () => void }) {
 }
 
 /** The foot of the side bar for a newer app (`Store.updatePhase`): the wait and its call-off, Restart to update, the download, or the release's page. */
-function UpdateButton({ update: u }: { update: UpdatePhase }) {
+function UpdateButton({ update: u, iconOnly = false }: { update: UpdatePhase; iconOnly?: boolean }) {
 	const s = useModel(store);
+	if (iconOnly) {
+		switch (u.phase) {
+			case "waiting":
+				return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton data-update={u.phase} data-version={u.version} className="size-8 justify-center p-0 text-warn" aria-label="Restarts when the work is done" onClick={() => s.cancelUpdateWait()} />}><HourglassIcon /></TooltipTrigger><TooltipContent>{`Pine ${u.version} will be installed once no conversation is working. Click to cancel the wait. The update stays ready for the next restart or quit.`}</TooltipContent></HoverTooltip>;
+			case "ready":
+				return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} className="size-8 justify-center p-0 text-primary" aria-label="Restart to update" onClick={() => void s.restartToUpdate()} />}><RotateCwIcon /></TooltipTrigger><TooltipContent>{`Pine ${u.version} is downloaded. Click to restart and update (${u.mine} → ${u.version}).`}</TooltipContent></HoverTooltip>;
+			case "downloading":
+				return <HoverTooltip><TooltipTrigger render={<span className="inline-flex" />}><SidebarMenuButton disabled data-update={u.phase} data-version={u.version} className="size-8 justify-center p-0" aria-label={`Downloading Pine ${u.version}…`}><Spinner /></SidebarMenuButton></TooltipTrigger><TooltipContent>{`Downloading Pine ${u.version}…`}</TooltipContent></HoverTooltip>;
+			case "link":
+				return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} className="size-8 justify-center p-0 text-primary" aria-label={`Pine ${u.version} is available`} onClick={() => void bridge.open(u.url)} />}><ArrowUpIcon /></TooltipTrigger><TooltipContent>{`${u.reason ? `${u.reason} ` : ""}This is Pine ${u.mine}. Click to open the release page on GitHub in your browser.`}</TooltipContent></HoverTooltip>;
+		}
+	}
 	switch (u.phase) {
 		case "waiting":
-			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton data-update={u.phase} data-version={u.version} onClick={() => s.cancelUpdateWait()} />}><HourglassIcon /><span className="min-w-0 flex-1 truncate">Restarts when the work is done</span><XIcon /></TooltipTrigger><TooltipContent>{`Pine ${u.version} will be installed once no conversation is working. Click to cancel the wait. The update stays ready for the next restart or quit.`}</TooltipContent></HoverTooltip>;
+			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => s.cancelUpdateWait()} />}><HourglassIcon /><span className="min-w-0 flex-1 truncate">Restarts when the work is done</span><XIcon /></TooltipTrigger><TooltipContent>{`Pine ${u.version} will be installed once no conversation is working. Click to cancel the wait. The update stays ready for the next restart or quit.`}</TooltipContent></HoverTooltip>;
 		case "ready":
-			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => void s.restartToUpdate()} />}><RotateCwIcon /><span className="min-w-0 flex-1 truncate">Restart to update</span></TooltipTrigger><TooltipContent>{`Pine ${u.version} is downloaded. Pine will quit, replace this app (${u.mine}) with the new one and reopen, along with the pine it started.`}</TooltipContent></HoverTooltip>;
+			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => void s.restartToUpdate()} />}><RotateCwIcon className="text-primary" /><span className="min-w-0 flex-1 truncate">Restart to update</span><span className="text-xs text-muted-foreground tabular-nums">{u.version}</span></TooltipTrigger><TooltipContent>{`Pine ${u.version} is downloaded. Pine will quit, replace this app (${u.mine}) with the new one and reopen, along with the pine it started.`}</TooltipContent></HoverTooltip>;
 		case "downloading":
-			return <SidebarMenuButton disabled data-update={u.phase} data-version={u.version}><DownloadIcon /><span className="min-w-0 flex-1 truncate">Downloading Pine {u.version}…</span></SidebarMenuButton>;
+			return <SidebarMenuButton variant="outline" disabled data-update={u.phase} data-version={u.version}><Spinner /><span className="min-w-0 flex-1 truncate">Downloading Pine {u.version}…</span></SidebarMenuButton>;
 		case "link":
-			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => void bridge.open(u.url)} />}><ArrowUpIcon /><span className="min-w-0 flex-1 truncate">Pine {u.version} is available</span><ExternalLinkIcon /></TooltipTrigger><TooltipContent>{`${u.reason ? `${u.reason} ` : ""}This is Pine ${u.mine}. Click to open the release page on GitHub in your browser. The new app is ${newApp().what} there: ${newApp().how}.`}</TooltipContent></HoverTooltip>;
+			return <HoverTooltip><TooltipTrigger render={<SidebarMenuButton variant="outline" data-update={u.phase} data-version={u.version} onClick={() => void bridge.open(u.url)} />}><ArrowUpIcon className="text-primary" /><span className="min-w-0 flex-1 truncate">Pine {u.version} is available</span><ExternalLinkIcon /></TooltipTrigger><TooltipContent>{`${u.reason ? `${u.reason} ` : ""}This is Pine ${u.mine}. Click to open the release page on GitHub in your browser. The new app is ${newApp().what} there: ${newApp().how}.`}</TooltipContent></HoverTooltip>;
 	}
 }
 
@@ -1252,10 +1404,10 @@ function StartNotice({ notice }: { notice: Notice }) {
 }
 
 const SIDE_KEY = "pine.sidebar.width";
-const SIDE_WIDTH = 280;
-// What the sidebar's top bar needs: the Mac's window buttons (about 90 pixels), the sidebar and search buttons,
-// and the lens bar's three tabs at their least (LensBar). Narrower, the tabs' icons would lie over each other.
-const SIDE_MIN = 272;
+const SIDE_WIDTH = 256;
+// What the collapsible panel's top bar needs beside the 3rem rail: the remainder of the Mac's window buttons
+// (`pl-after-rail`, about 40 pixels), the lens bar's three tabs at their least, and "+".
+const SIDE_MIN = 216;
 
 const PANEL_WIDTH_KEYS = { "sidebar-panel": "sidebar" } as const;
 
@@ -1308,12 +1460,12 @@ export function App() {
 				// setting in a wide window, and its sheet in a narrow one. Its height is the window's (h-full), not the stock
 				// min-h-svh: on a phone the page ends above the home indicator and the keyboard, short of the screen.
 				<SidebarProvider className="min-h-0" open={s.sidebar} onOpenChange={(open) => s.showSidebar(open)}>
-					{narrow ? <Sidebar /> : null}
+					{narrow ? <SidebarPanel /> : <SidebarRailNav />}
 					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepWidth(layout, "sidebar-panel", SIDE_KEY)}>
 						{column ? (
 							<>
 								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)} minSize={SIDE_MIN} maxSize={460} groupResizeBehavior="preserve-pixel-size">
-									<Sidebar />
+									<SidebarPanel />
 								</ResizablePanel>
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
@@ -1324,7 +1476,7 @@ export function App() {
 								// A narrow window: one row of all the tabs, the one in front under it, and a pane as a sheet over it.
 								<div className="flex min-w-0 flex-1 flex-col">
 									<TitleBar />
-									<div data-slot="room" className={cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && "pl-1.5")}>
+									<div data-slot="room" className={cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", narrow && "pl-1.5")}>
 										{tab ? <Body item={tab.item} /> : <NoTab />}
 										{s.shown("code") ? <Body item={PANE.code} /> : null}
 										{s.shown("view") ? <ViewAside /> : null}

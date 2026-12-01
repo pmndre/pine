@@ -509,6 +509,8 @@ export class Store extends Model {
 	folded = new Set<string>(JSON.parse(localStorage.getItem("pine.folded") ?? "[]"));
 	/** Whether the side bar shows as a column in a wide window. Kept like its width, so that it is after a restart as it was left. */
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
+	/** Whether the activity row under the agent picker is open (its bell button toggles it, kept like `sidebar`). */
+	activityOpen = localStorage.getItem("pine.activity") !== "hidden";
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
 	/**
@@ -3785,6 +3787,18 @@ export class Store extends Model {
 		this.sidebar = open;
 		if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.sidebar", open ? "shown" : "hidden");
 		this.reportLayout();
+		this.touch();
+	}
+
+	/** Shows or hides the activity row under the agent picker (`pine.activity`), kept across restarts. */
+	toggleActivity(open = !this.activityOpen): void {
+		if (open === this.activityOpen) return;
+		this.activityOpen = open;
+		try {
+			localStorage.setItem("pine.activity", open ? "shown" : "hidden");
+		} catch {
+			// no storage here: kept in memory for this window
+		}
 		this.touch();
 	}
 

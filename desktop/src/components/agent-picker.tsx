@@ -27,7 +27,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * of the activity row). `onClosed` comes once it is gone, for an action that opens something of its own in its place;
  * such an action sets `returnFocus` to false, so that the focus given back does not take it from that thing.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onNewAgent, onClosed, returnFocus = true, open, onOpenChange, children }: { agents: Agent[]; scope: string[]; standing: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle: (id: string) => void; onNewAgent: () => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, scope, standing, onPick, onToggle, onNewAgent, onClosed, returnFocus = true, open, onOpenChange, compact = false, children }: { agents: Agent[]; scope: string[]; standing: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle: (id: string) => void; onNewAgent: () => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; /** Single-line trigger (`size="default"`, small avatars) when placed inline beside toolbar buttons. */ compact?: boolean; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -44,8 +44,8 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onNewAg
 	};
 	return (
 		<Popover open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
-			<PopoverTrigger render={<SidebarMenuButton size="lg" data-slot="agent-picker" data-scope={scope.join(" ")} aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} />}>
-				<Shown agents={agents} picked={picked} />
+			<PopoverTrigger render={<SidebarMenuButton size={compact ? "default" : "lg"} className={compact ? "min-w-0 flex-1 px-1.5" : undefined} data-slot="agent-picker" data-scope={scope.join(" ")} aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} />}>
+				<Shown agents={agents} picked={picked} compact={compact} />
 				<ChevronsUpDownIcon className="text-muted-foreground" />
 			</PopoverTrigger>
 			<PopoverContent align="start" className="w-(--anchor-width) min-w-56 p-0" initialFocus={find} finalFocus={returnFocus} data-agent-menu="">
@@ -85,13 +85,15 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onNewAg
 }
 
 /** What the trigger says: all agents, the one picked, or the several picked. */
-function Shown({ agents, picked }: { agents: Agent[]; picked: Agent[] }) {
+function Shown({ agents, picked, compact }: { agents: Agent[]; picked: Agent[]; compact: boolean }) {
+	const avatarSize = compact ? "sm" : "default";
+	const avatarClass = compact ? "data-[size=sm]:size-5" : undefined;
 	if (picked.length === 1) {
 		const a = picked[0];
-		const about = a.description || a.model;
+		const about = compact ? undefined : a.description || a.model;
 		return (
 			<>
-				<AgentAvatar agent={a} />
+				<AgentAvatar agent={a} size={avatarSize} className={avatarClass} />
 				<span className="grid min-w-0 flex-1 leading-tight">
 					<span data-slot="agent-name" className="truncate font-medium">{a.id}</span>
 					{about ? <span className="truncate text-xs text-muted-foreground">{about}</span> : null}
@@ -104,15 +106,15 @@ function Shown({ agents, picked }: { agents: Agent[]; picked: Agent[] }) {
 		<>
 			{several ? (
 				<AvatarGroup>
-					{picked.slice(0, 3).map((a) => <AgentAvatar key={a.id} agent={a} />)}
-					{picked.length > 3 ? <AvatarGroupCount>{`+${picked.length - 3}`}</AvatarGroupCount> : null}
+					{picked.slice(0, compact ? 2 : 3).map((a) => <AgentAvatar key={a.id} agent={a} size={avatarSize} className={avatarClass} />)}
+					{picked.length > (compact ? 2 : 3) ? <AvatarGroupCount className={compact ? "size-5 text-xs" : undefined}>{`+${picked.length - (compact ? 2 : 3)}`}</AvatarGroupCount> : null}
 				</AvatarGroup>
 			) : (
-				<Avatar><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+				<Avatar size={avatarSize} className={avatarClass}><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
 			)}
 			<span className="grid min-w-0 flex-1 leading-tight">
 				<span data-slot="agent-name" className="truncate font-medium">{several ? plural(picked.length, "agent") : "All agents"}</span>
-				<span className="truncate text-xs text-muted-foreground">{several ? picked.map((a) => a.id).join(", ") : plural(agents.length, "agent")}</span>
+				{compact ? null : <span className="truncate text-xs text-muted-foreground">{several ? picked.map((a) => a.id).join(", ") : plural(agents.length, "agent")}</span>}
 			</span>
 		</>
 	);
