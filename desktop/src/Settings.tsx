@@ -3262,7 +3262,7 @@ export function MachineList() {
 						<Field data-invalid={refused ? true : undefined}>
 							<FieldLabel htmlFor={`${field}-host`}>Host</FieldLabel>
 							<InputGroup>
-								<InputGroupInput id={`${field}-host`} data-field="host" className="font-mono" placeholder="you@server" aria-invalid={refused ? true : undefined} value={host} onChange={(e) => (setHost(e.target.value), setRefused(undefined))} onKeyDown={(e) => e.key === "Enter" && host.trim() && void add()} />
+								<InputGroupInput id={`${field}-host`} data-field="host" className="font-mono" placeholder="you@server" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-invalid={refused ? true : undefined} value={host} onChange={(e) => (setHost(e.target.value), setRefused(undefined))} onKeyDown={(e) => e.key === "Enter" && host.trim() && void add()} />
 								<InputGroupAddon align="inline-end">
 									<InputGroupButton data-action="add" disabled={!host.trim()} onClick={() => void add()}><PlusIcon data-icon="inline-start" />Add</InputGroupButton>
 								</InputGroupAddon>
