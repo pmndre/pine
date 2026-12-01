@@ -12,11 +12,15 @@
 // X.Y.Z-next.N to `next` (the internal group); --channel, if given, must agree. "What to Test" is
 // --notes, or else the subject of the commit checked out (the release's).
 //
-// Signing is xcodebuild's automatic signing with the API key: Apple's cloud-managed distribution
-// certificate, a profile made on the spot, nothing stored. The team and the bundle id are given
-// here, on the command line, and nowhere in the project, so the unsigned IPA (scripts/ipa.ts) and the simulator builds
-// are unchanged. The archive is exported with destination `upload`, which uploads it; a build App
-// Store Connect already has is reported as such and the distribution goes on (a rebuild of a tag).
+// Signing happens once, at the export: xcodebuild's automatic signing with the API key, Apple's
+// cloud-managed distribution certificate, a profile made on the spot, nothing stored. The archive is
+// not signed at all. Signed automatically, it would be signed for development first, and on a runner
+// whose keychain starts empty that made a new "Apple Development: Created via API" certificate in the
+// team's account at every run (ad hoc signing, which needs none, is refused for iOS devices). The
+// team and the bundle id are given here, on the command line, and nowhere in the project, so the
+// unsigned IPA (scripts/ipa.ts) and the simulator builds are unchanged. The archive is exported with
+// destination `upload`, which signs and uploads it; a build App Store Connect already has is reported
+// as such and the distribution goes on (a rebuild of a tag).
 // Then `distribute` of scripts/testflight.ts, called here, waits for the build and distributes it.
 // The key is read once and checked to be a private key before anything is built; xcodebuild is
 // given a file (the one of --key, or the content of ASC_KEY written to one of its own, removed
@@ -124,8 +128,11 @@ export function exportOptions(team: string): string {
 
 const authArgs = (key: KeyFile) => ["-allowProvisioningUpdates", "-authenticationKeyPath", key.path, "-authenticationKeyID", key.keyId, "-authenticationKeyIssuerID", key.issuerId];
 
-/** xcodebuild's arguments for the signed archive. */
-export function archiveArgs(o: { archive: string; derivedData: string; short: string; build: number; team: string; bundleId: string; key: KeyFile }): string[] {
+/**
+ * xcodebuild's arguments for the archive, not signed (no team, no profile, no key): the export signs
+ * it for distribution.
+ */
+export function archiveArgs(o: { archive: string; derivedData: string; short: string; build: number; bundleId: string }): string[] {
 	return [
 		"-project", "ios/App/App.xcodeproj",
 		"-scheme", "App",
@@ -135,11 +142,12 @@ export function archiveArgs(o: { archive: string; derivedData: string; short: st
 		"-derivedDataPath", o.derivedData,
 		// The packages at their committed versions, as for the unsigned IPA.
 		"-onlyUsePackageVersionsFromResolvedFile",
-		...authArgs(o.key),
 		"archive",
-		`DEVELOPMENT_TEAM=${o.team}`,
 		`PRODUCT_BUNDLE_IDENTIFIER=${o.bundleId}`,
-		"CODE_SIGN_STYLE=Automatic",
+		"CODE_SIGNING_ALLOWED=NO",
+		"CODE_SIGNING_REQUIRED=NO",
+		"CODE_SIGN_IDENTITY=",
+		"DEVELOPMENT_TEAM=",
 		`MARKETING_VERSION=${o.short}`,
 		`CURRENT_PROJECT_VERSION=${o.build}`,
 	];
@@ -250,7 +258,7 @@ async function main() {
 	run("npm run sync:ios", "npm", ["run", "sync:ios"]);
 	fs.rmSync(work, { recursive: true, force: true });
 	fs.mkdirSync(work, { recursive: true });
-	run("xcodebuild archive", "xcodebuild", archiveArgs({ archive, derivedData: path.join(work, "DerivedData"), short, build, team, bundleId, key }));
+	run("xcodebuild archive", "xcodebuild", archiveArgs({ archive, derivedData: path.join(work, "DerivedData"), short, build, bundleId }));
 
 	const options = path.join(work, "ExportOptions.plist");
 	fs.writeFileSync(options, exportOptions(team));

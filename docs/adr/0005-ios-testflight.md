@@ -31,7 +31,9 @@ image. The job `testflight` runs on the same image and does not run `swift test`
 **One App Store Connect API key, cloud-managed signing.** The key (role Admin: cloud-managed
 signing needs it, App Manager is not enough) is the only Apple secret. `xcodebuild` signs automatically with it (`-allowProvisioningUpdates`), with Apple's
 cloud-managed distribution certificate: no `.p12`, no provisioning profile, no fastlane, nothing
-to rotate by hand. The team and the bundle id are given on the command line of the signed
+to rotate by hand. The archive is built unsigned and signed only at the export: an archive signed
+automatically is signed for development first, and a runner whose keychain starts empty made a new
+"Apple Development: Created via API" certificate in the account at every run. The team and the bundle id are given on the command line of the signed
 build only (`DEVELOPMENT_TEAM`, `PRODUCT_BUNDLE_IDENTIFIER`), never committed into the project, so the unsigned and simulator builds are
 unchanged. The archive is exported for App Store Connect with destination `upload`. A small Node
 script with no dependency then talks to the App Store Connect API: it waits for processing, sets

@@ -104,14 +104,15 @@ test("the export options upload to App Store Connect for the team, and keep pine
 
 const auth = { path: "/tmp/x/AuthKey_ABC123DEFG.p8", keyId: "ABC123DEFG", issuerId: "issuer" };
 
-test("the archive is signed automatically for the team, on the command line only, with the API key", () => {
-	const args = archiveArgs({ archive: "/b/App.xcarchive", derivedData: "/b/DD", short: "0.39.0", build: 39000999, team: TEAM, bundleId: "org.example.pine", key: auth });
-	assert.deepEqual(args.slice(args.indexOf("-authenticationKeyPath"), args.indexOf("-authenticationKeyPath") + 6), ["-authenticationKeyPath", auth.path, "-authenticationKeyID", "ABC123DEFG", "-authenticationKeyIssuerID", "issuer"]);
-	for (const a of ["archive", "-allowProvisioningUpdates", "-onlyUsePackageVersionsFromResolvedFile", "DEVELOPMENT_TEAM=A1B2C3D4E5", "PRODUCT_BUNDLE_IDENTIFIER=org.example.pine", "CODE_SIGN_STYLE=Automatic", "MARKETING_VERSION=0.39.0", "CURRENT_PROJECT_VERSION=39000999"]) {
+test("the archive is not signed, has no team and no key, and only the export signs for the team", () => {
+	// An archive signed automatically is signed for development first, and a runner with an empty
+	// keychain then makes a new development certificate in the team's account at every run.
+	const args = archiveArgs({ archive: "/b/App.xcarchive", derivedData: "/b/DD", short: "0.39.0", build: 39000999, bundleId: "org.example.pine" });
+	for (const a of ["archive", "-onlyUsePackageVersionsFromResolvedFile", "PRODUCT_BUNDLE_IDENTIFIER=org.example.pine", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "DEVELOPMENT_TEAM=", "MARKETING_VERSION=0.39.0", "CURRENT_PROJECT_VERSION=39000999"]) {
 		assert.ok(args.includes(a), a);
 	}
 	assert.deepEqual(args.slice(args.indexOf("-archivePath"), args.indexOf("-archivePath") + 2), ["-archivePath", "/b/App.xcarchive"]);
-	assert.ok(!args.some((a) => a.startsWith("CODE_SIGNING_ALLOWED")), "this build is signed");
+	for (const a of ["-allowProvisioningUpdates", "-authenticationKeyPath", "CODE_SIGN_STYLE=Automatic"]) assert.ok(!args.includes(a), `${a} would sign for development`);
 });
 
 test("the export uploads the archive with the same key", () => {
