@@ -17,10 +17,13 @@ import {
 	groupByOptions,
 	isEmptyBody,
 	isLens,
+	mostStanding,
 	oneList,
+	projectEntries,
 	projectKey,
 	projects,
 	projectSections,
+	sectionStanding,
 	timeSections,
 	toggledIn,
 	wokeTargets,
@@ -76,9 +79,10 @@ test("Conversations group by agent for one agent and by time otherwise, until th
 	assert.equal(groupByOf("all", ["scout"]), "agent");
 	assert.equal(groupByOf("all", ["scout"], "none"), "none");
 	assert.equal(groupByOf("all", [], "agent"), "agent");
-	// For one agent, the Agent mode shows its groups, and is called so.
+	// The default mode is always the first offered; for one agent, the Agent mode shows its groups and is called so.
 	assert.deepEqual(groupByOptions("all", ["scout"]), [{ value: "agent", label: "Groups" }, { value: "time", label: "Time" }, { value: "none", label: "None" }]);
-	assert.deepEqual(groupByOptions("all", []).map((o) => o.label), ["Agent", "Time", "None"]);
+	assert.deepEqual(groupByOptions("all", []).map((o) => o.label), ["Time", "Agent", "None"]);
+	assert.deepEqual(groupByOptions("all", ["scout", "main"]).map((o) => o.label), ["Time", "Agent", "None"]);
 });
 
 test("Projects and Automations offer no Agent mode for one agent, draw as Folder and Kind then, and keep the choice for a wider scope", () => {
@@ -101,6 +105,25 @@ test("the activity lists the agents that call for something, the weightiest firs
 	assert.deepEqual(activity(ids, of, "books").map((c) => c.agent), ["ops", "main", "web", "scout"]);
 	// What a "+" menu offers: the agents in scope, those in the activity first.
 	assert.deepEqual(activityFirst(["scout", "main", "idle", "books"], of), ["books", "main", "scout", "idle"]);
+});
+
+test("a section or a group shows what its rows call for when folded, and when open only that one waits", () => {
+	assert.equal(mostStanding([undefined, "unread", "failed", "working"]), "working");
+	assert.equal(mostStanding([undefined, "failed", "waits", "working"]), "waits");
+	assert.equal(mostStanding([undefined, undefined]), undefined);
+
+	assert.equal(sectionStanding("unread", false), "unread", "folded: shows unread");
+	assert.equal(sectionStanding("working", false), "working", "folded: shows working");
+	assert.equal(sectionStanding("failed", false), "failed", "folded: shows failed");
+	assert.equal(sectionStanding("waits", false), "waits", "folded: shows waits");
+	assert.equal(sectionStanding("unread", true), undefined, "open: rows show unread");
+	assert.equal(sectionStanding("working", true), undefined, "open: rows show working");
+	assert.equal(sectionStanding("failed", true), undefined, "open: rows show failed");
+	assert.equal(sectionStanding("waits", true), "waits", "open: waits still shows on the header");
+	assert.equal(sectionStanding(undefined, false), undefined);
+
+	const list = projects([said("main", "root", 2, { folder: "/repo/pine" }), said("scout", "wt", 1, { worktree: tree("fix", "/repo/pine") })]);
+	assert.deepEqual(keys(projectEntries(list[0])), ["main:root", "scout:wt"], "a project's entries include its worktrees'");
 });
 
 test("an agent's body is its own conversation with its branches, its groups, then the rest; filtered, a group left empty is not drawn", () => {

@@ -6,7 +6,8 @@ import { DropdownMenuGroup, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubCo
 import { SidebarGroup, SidebarGroupAction, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { type Project, projectKey, type WorktreeGroup, worktreeKey } from "../lenses.ts";
+import { StatusMark } from "@/components/status-mark";
+import { type Project, projectEntries, projectKey, sectionStanding, type WorktreeGroup, worktreeKey } from "../lenses.ts";
 import { store } from "../model.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { AddMenu, ForAgent } from "./add-menu.tsx";
@@ -87,15 +88,16 @@ function projectFacts(project: Project) {
 		const worktree = await s.pick({ title: `Name of the new worktree in ${name}`, items: [], free: true, placeholder: "A short name, such as dark-mode" });
 		if (worktree?.trim()) await s.openFolder(project.folder, s.soleAgent()?.id, worktree.trim());
 	};
-	return { key, open, name, pinned, within: tilde(project.folder).slice(0, -name.length).replace(/\/+$/, ""), Icon: pinned ? StarIcon : open ? FolderOpenIcon : FolderClosedIcon, inWorktree };
+	return { key, open, name, pinned, standing: s.entriesStanding(projectEntries(project)), within: tilde(project.folder).slice(0, -name.length).replace(/\/+$/, ""), Icon: pinned ? StarIcon : open ? FolderOpenIcon : FolderClosedIcon, inWorktree };
 }
 
 /** A project as a section of its own: the Folder mode. */
 function ProjectSection({ project }: { project: Project }) {
-	const { key, name, pinned, within, Icon, inWorktree } = projectFacts(project);
+	const { key, name, pinned, standing, within, Icon, inWorktree } = projectFacts(project);
 	return (
 		<LensSection
 			name={key}
+			standing={standing}
 			data-folder={project.folder}
 			data-pinned={pinned || undefined}
 			onLabelMenu={() => void pinMenu(key)}
@@ -123,14 +125,15 @@ function ProjectSection({ project }: { project: Project }) {
 /** A project as a group inside an agent's section: the Agent mode. */
 function ProjectGroup({ project }: { project: Project }) {
 	const s = store;
-	const { key, open, name, pinned, within, Icon, inWorktree } = projectFacts(project);
+	const { key, open, name, pinned, standing, within, Icon, inWorktree } = projectFacts(project);
+	const mark = sectionStanding(standing, open);
 	return (
 		<div data-slot="project" data-folder={project.folder} data-state={open ? "open" : "closed"} data-pinned={pinned || undefined} className="flex flex-col gap-1">
 			<Collapsible open={open} onOpenChange={() => s.toggleSection(key)}>
 				<SidebarMenu>
 					<SidebarMenuItem className="[-webkit-app-region:no-drag]" onContextMenu={(e) => (e.preventDefault(), void pinMenu(key))}>
 						<CollapsibleTrigger render={<SidebarMenuButton title={`${project.folder}: ${plural(project.count, "conversation")}`} />}>
-							<Icon className="text-faint" />
+							<span className="grid size-4 flex-none place-items-center">{mark ? <StatusMark standing={mark} /> : <Icon className="text-faint" />}</span>
 							<span data-slot="project-name" className="truncate">{name}</span>
 							<span className="min-w-0 flex-1 truncate text-muted-foreground">{within}</span>
 						</CollapsibleTrigger>
@@ -188,7 +191,7 @@ export function ProjectsBody() {
 			)}
 			{sections.map((section) =>
 				section.agent ? (
-					<LensSection key={section.key} name={section.key} label={<AgentLabel id={section.agent} />}>
+					<LensSection key={section.key} name={section.key} label={<AgentLabel id={section.agent} />} standing={s.entriesStanding(section.projects.flatMap(projectEntries))}>
 						{section.projects.map((p) => <ProjectGroup key={p.folder} project={p} />)}
 					</LensSection>
 				) : (

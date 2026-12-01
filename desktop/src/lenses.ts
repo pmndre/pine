@@ -16,9 +16,9 @@ export const LENS_ABOUT: Record<Lens, string> = {
 	automations: "Sources, schedules and routes, and the conversations they wake",
 };
 
-/** How each lens can cut its list into sections, the first being the default (but see `defaultGroupBy`). */
+/** How each lens can cut its list into sections, the first being the default (for one agent in Conversations, see `defaultGroupBy`). */
 export const GROUP_BY = {
-	all: ["agent", "time", "none"],
+	all: ["time", "agent", "none"],
 	projects: ["folder", "agent"],
 	automations: ["kind", "agent", "none"],
 } as const satisfies Record<Lens, readonly string[]>;
@@ -83,12 +83,32 @@ export function groupByOf(lens: Lens, scope: string[], group?: GroupBy): GroupBy
 	return chosen === "agent" && !agentOffered(lens, scope) ? GROUP_BY[lens][0] : chosen;
 }
 
-/** The modes the group-by menu offers. For one agent, Conversations' Agent mode shows its groups and is named so. */
+/** The modes the group-by menu offers, the default first. For one agent, Conversations' Agent mode shows its groups and is named so. */
 export function groupByOptions(lens: Lens, scope: string[]): Array<{ value: GroupBy; label: string }> {
-	return GROUP_BY[lens].filter((g) => g !== "agent" || agentOffered(lens, scope)).map((g) => ({ value: g, label: g === "agent" && lens === "all" && scope.length === 1 ? "Groups" : GROUP_BY_LABEL[g] }));
+	const first = defaultGroupBy(lens, scope);
+	const offered = GROUP_BY[lens].filter((g) => g !== "agent" || agentOffered(lens, scope));
+	const ordered = [first, ...offered.filter((g) => g !== first)];
+	return ordered.map((g) => ({ value: g, label: g === "agent" && lens === "all" && scope.length === 1 ? "Groups" : GROUP_BY_LABEL[g] }));
 }
 
 // ---- activity -------------------------------------------------------------------------------------------
+
+/** The weightiest standing in a list (`STANDING_WEIGHT`); `undefined` when nothing calls for anything. */
+export function mostStanding(standings: Iterable<Standing | undefined>): Standing | undefined {
+	let most: Standing | undefined;
+	for (const s of standings) {
+		if (s && (!most || STANDING_WEIGHT[s] > STANDING_WEIGHT[most])) most = s;
+	}
+	return most;
+}
+
+/**
+ * What a collapsible section or group shows on its header: folded, whatever its rows call for; open, only that one
+ * waits, since its rows show the rest.
+ */
+export function sectionStanding(standing: Standing | undefined, open: boolean): Standing | undefined {
+	return !open || standing === "waits" ? standing : undefined;
+}
 
 /** An agent that calls for something: it needs the owner (a question or an approval waits), works, failed its last run, or has a new answer. */
 export interface Calling {
@@ -296,6 +316,11 @@ export interface Project {
 	worktrees: WorktreeGroup[];
 	count: number;
 	last: number;
+}
+
+/** Every conversation in a project: those in the repository itself and those in its worktrees. */
+export function projectEntries(project: Project): Entry[] {
+	return [...project.entries, ...project.worktrees.flatMap((w) => w.entries)];
 }
 
 export function projects(entries: Entry[]): Project[] {

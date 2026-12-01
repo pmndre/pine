@@ -19,7 +19,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isPaired, machi
 import { applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, type AutomationLists, type AutomationSection, automationSections, type ConversationSection, conversationSections, DEFAULT_LENS, type Entry, FILTERS, type Filter, freshLensViews, GROUP_BY, type GroupBy, groupByOf, inScope, isLens, type Lens, type LensView, passes, projectKey, type ProjectSection, projectSections, projects, toggledIn, WOKE_SHOWN, wokeTargets, woken } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, type AutomationLists, type AutomationSection, automationSections, type ConversationSection, conversationSections, DEFAULT_LENS, type Entry, FILTERS, type Filter, freshLensViews, GROUP_BY, type GroupBy, groupByOf, inScope, isLens, type Lens, type LensView, mostStanding, passes, projectKey, type ProjectSection, projectSections, projects, toggledIn, WOKE_SHOWN, wokeTargets, woken } from "./lenses.ts";
 
 /** The reasoning levels, each with what it means for the answer. */
 export const REASONING_ABOUT: Record<string, string> = { off: "answers at once", minimal: "a moment of thought", low: "thinks briefly", medium: "thinks it through", high: "thinks long", xhigh: "thinks very long", max: "as long as the model can" };
@@ -1692,6 +1692,11 @@ export class Store extends Model {
 	/** What a lens's row calls for. */
 	private entryStanding(e: Entry): Standing | undefined {
 		return this.standing(e.agent, [e.c.session]);
+	}
+
+	/** What a list of lens entries calls for: the weightiest standing among them. */
+	entriesStanding(entries: Entry[]): Standing | undefined {
+		return mostStanding(entries.map((e) => this.entryStanding(e)));
 	}
 
 	/** The main agent's id, which a route without `of` belongs to. */

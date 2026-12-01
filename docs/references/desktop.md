@@ -168,14 +168,15 @@ group-by while the window is open.
 
 | Lens | What it shows | Group by | Filter | Its `+` |
 |---|---|---|---|---|
-| `Conversations` | The conversations of the agents shown that something was said in | `Agent`: each agent's own conversation, its groups, then the rest, an agent a section (`Groups` with one agent shown, and the default then). `Time`: Pinned, Today, Yesterday, This week, Earlier (the default otherwise). `None`: one list, the newest first | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | New conversation with…, New Group… |
+| `Conversations` | The conversations of the agents shown that something was said in | `Time`: Pinned, Today, Yesterday, This week, Earlier (the default with more than one agent shown). `Agent`: each agent's own conversation, its groups, then the rest, an agent a section (`Groups` with one agent shown, and the default then). `None`: one list, the newest first | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | New conversation with…, New Group… |
 | `Projects` | Conversations by folder, each project a section. A repository's worktrees are under it, each with its conversations; a click on a worktree offers to merge, update or discard it. Conversations in no folder are not listed here | `Folder` (the default), `Agent`: each agent's projects (not offered with one agent shown) | `Unread`, `Working`, `Pinned`: a project shows while one of its conversations matches; `Pinned` keeps all of a pinned project or worktree | Open a folder with…, New conversation in… (a project). The `+` on a project's line starts a conversation in a new worktree of it, which you name |
 | `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | New source for…, New schedule for… (both also for All agents), New route for… |
 
 With one agent shown, an item of `+` names it; otherwise it opens a list of the agents shown, those
 that call for something first. Group by and Filter are lit when not at their default; the button of
 Filter counts what is on, its menu says how many each keeps and has Clear filters. A section folds
-by its title. A right click on a project or a worktree pins it: it goes first in its list and has a
+by its title; folded, its title shows the mark of what is inside (and `!` even when open). A right
+click on a project or a worktree pins it: it goes first in its list and has a
 star. Folds and pins are kept with the window.
 
 A conversation's row: its mark (else a star for the agent's own one or a pinned one, a branch for a

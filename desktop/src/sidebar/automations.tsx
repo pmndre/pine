@@ -159,11 +159,11 @@ export function AutomationsBody() {
 				</LensEmpty>
 			)}
 			{sections.map((section) => (
-				<LensSection key={section.key} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined}>
+				<LensSection key={section.key} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && Boolean(a.source.error)) ? "failed" : undefined}>
 					<SidebarMenu>{section.items.map(row)}</SidebarMenu>
 				</LensSection>
 			))}
-			{woke.length ? <LensSection name="woke" label="Recently woke"><EntryRows label="Conversations that sources, schedules and routes wake" entries={woke} /></LensSection> : null}
+			{woke.length ? <LensSection name="woke" label="Recently woke" standing={s.entriesStanding(woke)}><EntryRows label="Conversations that sources, schedules and routes wake" entries={woke} /></LensSection> : null}
 		</div>
 	);
 }

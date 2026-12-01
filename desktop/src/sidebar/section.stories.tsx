@@ -27,8 +27,8 @@ function Sections() {
 	useModel(store);
 	return (
 		<SidebarProvider className="min-h-0 w-64 flex-col">
-			<LensSection name="today" label="Today"><Rows /></LensSection>
-			<LensSection name="agent:books" label={<AgentLabel id="books" />}><Rows /></LensSection>
+			<LensSection name="today" label="Today" standing="unread"><Rows /></LensSection>
+			<LensSection name="agent:books" label={<AgentLabel id="books" />} standing="waits"><Rows /></LensSection>
 			<LensSection name={`agent:${EVERY}`} label={<AgentLabel id={EVERY} />}><Rows /></LensSection>
 			<LensSection
 				name="project:/home/me/dev/pine"
@@ -37,7 +37,7 @@ function Sections() {
 			>
 				<Rows />
 			</LensSection>
-			<LensSection name="earlier" label="Earlier"><Rows /></LensSection>
+			<LensSection name="earlier" label="Earlier" standing="unread"><Rows /></LensSection>
 			<LensSection name="older" label="Older"><Rows /></LensSection>
 			<LensSection name="all"><Rows /></LensSection>
 		</SidebarProvider>
@@ -65,13 +65,18 @@ export const Kinds: Story = {
 	play: async ({ canvasElement, userEvent }) => {
 		const section = (name: string) => canvasElement.querySelector(`[data-slot=lens-section][data-section="${name}"]`)!;
 		await expect(section("earlier")).toHaveAttribute("data-state", "closed");
+		await expect(section("earlier").querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "unread");
 		await expect(section("today")).toHaveAttribute("data-state", "open");
+		await expect(section("today").querySelector("[data-slot=status-mark]")).toBeNull();
+		await expect(section("agent:books").querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "waits");
 		await expect(section("all")).not.toHaveAttribute("data-state");
 		// The label folds its section, and the fold is the store's.
 		await userEvent.click(section("today").querySelector("[aria-expanded]")!);
 		await waitFor(() => expect(section("today")).toHaveAttribute("data-state", "closed"));
+		await expect(section("today").querySelector("[data-slot=status-mark]")).toHaveAttribute("data-standing", "unread");
 		await expect(store.sectionOpen("today")).toBe(false);
 		await userEvent.click(section("today").querySelector("[aria-expanded]")!);
 		await waitFor(() => expect(section("today")).toHaveAttribute("data-state", "open"));
+		await expect(section("today").querySelector("[data-slot=status-mark]")).toBeNull();
 	},
 };

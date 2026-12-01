@@ -264,3 +264,18 @@ test("an agent that waits for an approval is in the activity as needing the owne
 	await p.until(() => !tab.busy, "the turn to end");
 	assert.deepEqual(p.store.activity(), []);
 });
+
+test("entriesStanding picks the weightiest standing across entries of different agents", async (t) => {
+	const p = await openPage({ agents: { main: {}, scout: SCOUT } });
+	t.after(() => p.close());
+	await p.call("POST", "/agents/scout/prompt", { prompt: mockMsg([{ text: "quiet" }], "Q "), session: "quiet" });
+	await p.until(() => p.store.standing("scout") === "unread", "scout unread");
+	await p.store.refreshConversations();
+	const entries = p.store.allEntries();
+	assert.equal(p.store.entriesStanding(entries), "unread");
+	p.h.mock.state.failNext.push({ status: 400, body: { error: { message: "boom" } } });
+	await p.call("POST", "/agents/main/prompt", { prompt: "fail", session: "broken" });
+	await p.until(() => p.store.standing("main", ["broken"]) === "failed", "main broken failed");
+	await p.store.refreshConversations();
+	assert.equal(p.store.entriesStanding(p.store.allEntries()), "failed");
+});

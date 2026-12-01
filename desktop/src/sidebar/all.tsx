@@ -17,7 +17,7 @@ export function AllAdd() {
 	);
 }
 
-/** Conversations: by agent (each agent's own list, with its groups), by time, or in one list. */
+/** Conversations: by time, by agent (each agent's own list, with its groups), or in one list. */
 export function AllBody() {
 	const s = store;
 	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
@@ -55,10 +55,12 @@ export function AllBody() {
 			{sections.map((section) => {
 				if ("agent" in section) {
 					const a = s.agent(section.agent);
-					return a ? <LensSection key={section.key} name={section.key} label={sole ? undefined : <AgentLabel id={a.id} />}><AgentConversations a={a} /></LensSection> : null;
+					if (!a) return null;
+					const sessions = filtered ? [...section.body.head, ...section.body.groups.flatMap((g) => g.rows), ...section.body.rest].map((r) => r.c.session) : undefined;
+					return <LensSection key={section.key} name={section.key} label={sole ? undefined : <AgentLabel id={a.id} />} standing={s.standing(a.id, sessions)}><AgentConversations a={a} /></LensSection>;
 				}
 				return (
-					<LensSection key={section.key} name={section.key} label={section.label}>
+					<LensSection key={section.key} name={section.key} label={section.label} standing={s.entriesStanding(section.entries)}>
 						<EntryRows label={section.label ? `Conversations, ${section.label.toLowerCase()}` : "Conversations"} entries={section.entries} />
 					</LensSection>
 				);

@@ -6,8 +6,8 @@ import { GroupByMenu as Menu } from "./group-by-menu.tsx";
 
 // How a lens cuts its list into sections, in the side bar's toolbar.
 const OPTIONS = [
-	{ value: "agent", label: "Agent" },
 	{ value: "time", label: "Time" },
+	{ value: "agent", label: "Agent" },
 	{ value: "none", label: "None" },
 ];
 

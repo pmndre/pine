@@ -7,7 +7,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { AgentInfo } from "../api.ts";
-import type { Threaded } from "../lenses.ts";
+import { sectionStanding, type Threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { ConversationRow, ConversationsSkeleton, rowsPick, UNDER_ACTIONS, useDrop } from "./rows.tsx";
@@ -21,8 +21,7 @@ function ConversationGroup({ agent, name, rows }: { agent: string; name: string;
 	const s = store;
 	const folded = s.folded.has(`${agent}:group:${name}`);
 	const drop = useDrop(agent, name);
-	const all = s.standing(agent, rows.map((r) => r.c.session));
-	const standing = folded || all === "waits" ? all : undefined;
+	const standing = sectionStanding(s.standing(agent, rows.map((r) => r.c.session)), !folded);
 	const count = rows.filter((r) => r.c.session !== "main" || r.c.tasks).length;
 	const menu = async () => {
 		const picked = await contextMenu([
