@@ -96,6 +96,7 @@ settings").
 | `defaults.introduce` | `true` | Each agent introduces itself in its answer to your first message ([agents.md](agents.md), "Meeting an agent"). |
 | `defaults.browser` | `pine` | `chrome`: the agents' browser in your own conversations is your own (Chrome, Brave, Edge) whenever it runs with pine's extension ([mcp.md](mcp.md), "Your own browser"). |
 | `defaults.search` | not set | The engine of web search when a search names none: `brave`, `keenable` or `duckduckgo`. Not set: Brave where pine has a Brave key, else Keenable where it has a Keenable key, else DuckDuckGo ([mcp.md](mcp.md), "Search engines"). |
+| `defaults.subagentWait` | `agent` | Whether agents wait for the sub-agents they start: `agent` (each call chooses with `wait`), `always` (every call waits; `wait` is not offered), `never` (a call of plain `tasks` returns at once and the answers come later as one message; a pool, `worktree`, a swarm, a goal or a run without a conversation of yours waits). An agent's `subagents.wait` overrides it ([agents.md](agents.md), "Sub-agents"). Settings > General. |
 | `defaults.thinking` | `medium` | Reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ignored by a model that cannot reason. |
 | `defaults.mode` | not set | Mode of agents that name none: `auto`, `safe`, `manual`, `bypass`, `plan`. Not set: `auto` for the main agent, `safe` (in the sandbox) for others ([security.md](security.md), "Modes: how much an agent does without asking"). |
 | `defaults.bashTimeoutSec` | `900` | Longest a shell command may run (15 minutes); the model cannot raise it. Longer work goes in the background ([coding.md](coding.md), "Commands in the background"). |
@@ -182,7 +183,7 @@ The main agent changes them with `update_agent`, you with `pine agent update`
 | Key | Default | Meaning |
 |---|---|---|
 | `delegates` | `["*"]` | Agents it may hand tasks to; `*` is all but the main one, which you name to include. `[]`: no `delegate` tool. The task runs in the stricter of the two modes. |
-| `subagents` | on, `limits.maxSubagents` (4) at a time | `false`, or `{ "maxParallel": 4, "tools": [...], "mcp": true }`: `tools` narrows theirs, `mcp: false` takes MCP servers away. |
+| `subagents` | on, `limits.maxSubagents` (4) at a time, `defaults.subagentWait` | `false`, or `{ "maxParallel": 4, "tools": [...], "mcp": true, "wait": "agent" }`: `tools` narrows theirs, `mcp: false` takes MCP servers away, `wait` (`agent`, `always`, `never`) is this agent's own `defaults.subagentWait`. |
 | `publish` | `[]` | Topic patterns `publish_event` may publish on; empty: no such tool. |
 | `listen` | `[]` | Topic patterns of events that are nobody's (your own, a webhook's `hook/<name>`) which routes of this agent's own may listen to. No topic of pine's own ([events.md](events.md), "The `listen` list"). |
 | `state.read` | `["#"]` | State keys the agent may read. |

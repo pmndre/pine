@@ -293,6 +293,9 @@ export const LEVELS: Level[] = ["auto", "safe", "manual", "bypass"];
 export const MODES: Mode[] = [...LEVELS, "plan"];
 export type ToolCalls = "compact" | "standard" | "extended";
 export const TOOL_CALLS: ToolCalls[] = ["compact", "standard", "extended"];
+/** Whether an agent waits for its sub-agents: it chooses with "wait" (agent), always, or never where the call can go on without them. */
+export type SubagentWait = "agent" | "always" | "never";
+export const SUBAGENT_WAITS: SubagentWait[] = ["agent", "always", "never"];
 /** Whether a level leaves the sandbox off: the owner's whole account and the network. */
 export const unsandboxed = (level: Level) => level === "auto" || level === "bypass";
 /** The levels from the one that asks most and reaches least to the one that asks nothing and reaches everything. */
@@ -352,7 +355,7 @@ export interface AgentConfig {
 	context: string[];
 	/** Agents this one may hand tasks to. "*" means every other agent. */
 	delegates: string[];
-	subagents: { enabled: boolean; maxParallel: number; tools?: string[]; mcp: boolean };
+	subagents: { enabled: boolean; maxParallel: number; tools?: string[]; mcp: boolean; wait: SubagentWait };
 	/** Topics the publish_event tool may publish to. */
 	publish: string[];
 	/** Topics of events that are nobody's (the owner's own, a webhook's) which a route of this agent's may listen to (`ownListens`). */
@@ -384,7 +387,7 @@ export interface PineConfig {
 	logLevel: LogLevel;
 	main?: string;
 	/** `mode`: for every agent that names none. Not set: auto for the main agent, safe for the others. */
-	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
+	defaults: { model?: string; /** The model that judges whether a goal is met, as "provider/id". Not set: the agent's own. */ judge?: string; /** The model that checks a swarm's answer, as "provider/id". Not set: the agent's own. */ checker?: string; /** Agents introduce themselves in their answer to the first message their owner writes to them. */ introduce: boolean; /** Which browser the agents use in the owner's conversations: pine's own, or the owner's own (Chrome, Brave, Edge) whenever it runs with pine's extension. Not set: pine's own. */ browser?: "chrome"; /** The engine web search uses when an agent names none (src/search.ts). Not set: Brave where pine has its key, else Keenable where it has its key, else DuckDuckGo. */ search?: "brave" | "keenable" | "duckduckgo"; /** Whether agents wait for their sub-agents: the default of `subagents.wait` for an agent that names none. */ subagentWait: SubagentWait; thinking: string; mode?: Mode; bashTimeoutSec: number; taskTimeoutSec: number; idleMs: number; settings: Record<string, unknown> };
 	limits: {
 		maxConcurrentRuns: number;
 		/**
@@ -557,6 +560,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	const state = raw.state ?? {};
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
 	if (raw.scroll !== undefined && !isScroll(raw.scroll)) problems.push(`${where}: scroll is one of ${SCROLLS.join(", ")} (got ${JSON.stringify(raw.scroll)})`);
+	if (sub.wait !== undefined && !SUBAGENT_WAITS.includes(sub.wait)) problems.push(`${where}: subagents.wait is one of ${SUBAGENT_WAITS.join(", ")} (got ${JSON.stringify(sub.wait)})`);
 	return {
 		id,
 		dir,
@@ -577,7 +581,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		skills: paths(raw.skills, dir),
 		context: paths(raw.context, dir),
 		delegates: strings(raw.delegates, ["*"]),
-		subagents: { enabled: sub.enabled ?? true, maxParallel: sub.maxParallel ?? cfg.limits.maxSubagents, tools: sub.tools, mcp: sub.mcp ?? true },
+		subagents: { enabled: sub.enabled ?? true, maxParallel: sub.maxParallel ?? cfg.limits.maxSubagents, tools: sub.tools, mcp: sub.mcp ?? true, wait: SUBAGENT_WAITS.includes(sub.wait) ? sub.wait : cfg.defaults.subagentWait },
 		publish: strings(raw.publish, []),
 		listen: strings(raw.listen, []).filter((t) => {
 			const wrong = listenProblem(t);
@@ -741,6 +745,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			introduce: d.introduce !== false,
 			browser: d.browser === "chrome" ? "chrome" : undefined,
 			search: ["brave", "keenable", "duckduckgo"].includes(d.search) ? d.search : undefined,
+			subagentWait: SUBAGENT_WAITS.includes(d.subagentWait) ? d.subagentWait : "agent",
 			thinking: d.thinking ?? "medium",
 			mode: d.mode,
 			bashTimeoutSec: d.bashTimeoutSec ?? 900,
@@ -799,6 +804,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (raw.ui?.theme !== undefined && !(typeof raw.ui.theme === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.theme))) problems.push('pine.json: ui.theme names a theme by the file name in the themes folder, without .json, for example "pmndre"');
 	if (raw.ui?.view !== undefined && !(typeof raw.ui.view === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.view))) problems.push('pine.json: ui.view names a view by the file name in the views folder, without .ts, for example "house", or is "off"');
 	if (raw.ui?.toolCalls !== undefined && !TOOL_CALLS.includes(raw.ui.toolCalls)) problems.push(`pine.json: ui.toolCalls is one of ${TOOL_CALLS.join(", ")}`);
+	if (d.subagentWait !== undefined && !SUBAGENT_WAITS.includes(d.subagentWait)) problems.push(`pine.json: defaults.subagentWait is one of ${SUBAGENT_WAITS.join(", ")}`);
 	if (d.judge !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.judge))) problems.push("pine.json: defaults.judge names a model as provider/model-id");
 	if (l.models !== undefined && (typeof l.models !== "object" || !l.models || Array.isArray(l.models) || Object.entries(l.models).some(([name, n]) => !MODEL_KEY.test(name) || !modelLimit(n)))) problems.push(`pine.json: limits.models gives a model (as provider/model-id) the number of runs it takes at a time, a whole number from 1 to ${MAX_MODEL_RUNS}: { "local/qwen3-coder": 2 }`);
 	if (d.checker !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.checker))) problems.push("pine.json: defaults.checker names a model as provider/model-id");

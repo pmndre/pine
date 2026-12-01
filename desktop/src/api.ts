@@ -350,6 +350,8 @@ export interface Setting {
 	title?: string;
 	about: string;
 	kind: "model" | "theme" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	/** How each value of a setting that takes one of a few words is named, where pine names them. */
+	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
 }

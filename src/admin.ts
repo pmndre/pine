@@ -9,7 +9,7 @@ import path from "node:path";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
-import { listenProblem, ownListens, type AgentConfig, delegatesText, isColor, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, TOOL_CALLS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, type AgentConfig, delegatesText, isColor, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, TOOL_CALLS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
@@ -843,6 +843,8 @@ interface Setting {
 	about: string;
 	/** What a value has to be. */
 	kind: "model" | "theme" | "view" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	/** How a UI names each value of a setting that takes one of a few words, where the word alone says too little. */
+	labels?: Record<string, string>;
 	/** What is in force now, in the words the setting is written in. */
 	now(cfg: PineConfig): string;
 	/** Whether a new value holds at once. Otherwise it is saved and holds from the next start of pine. */
@@ -892,6 +894,14 @@ export const SETTINGS: Record<string, Setting> = {
 		about: "The engine web search uses when an agent names none; an agent can name another for one search.\nbrave: Brave's own big index, with a key (sign_in brave).\nkeenable: an index for agents, good with questions; 1000 searches an hour without a key.\nduckduckgo: no key, short snippets.\nNot set: Brave with a key, else Keenable with a key, else DuckDuckGo.",
 		kind: { one: ["brave", "keenable", "duckduckgo"] },
 		now: (c) => c.defaults.search ?? `not set (${c.search.brave ? "brave" : c.search.keenable ? "keenable" : "duckduckgo"})`,
+		live: true,
+	},
+	"defaults.subagentWait": {
+		title: "Wait for sub-agents",
+		about: "Whether an agent waits for the sub-agents it starts, for all agents that do not set their own.\nagent: the agent decides for each call.\nalways: it always waits for their answers.\nnever: it goes on at once and their answers come later as one message; where that cannot be (a pool, worktrees, a swarm, a goal), it waits.",
+		kind: { one: SUBAGENT_WAITS },
+		labels: { agent: "Agent decides", always: "Always wait", never: "Never wait" },
+		now: (c) => c.defaults.subagentWait,
 		live: true,
 	},
 	"defaults.bashTimeoutSec": { title: "Longest shell command", about: "Seconds a shell command may run before it is ended. 900 is 15 minutes. A command started in the background is not held to it.", kind: { from: 5, to: 86_400 }, now: (c) => String(c.defaults.bashTimeoutSec), live: false },
@@ -1027,6 +1037,7 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	Object.assign(cfg.security, { ...fresh.security, approvalTimeoutMs: cfg.security.approvalTimeoutMs });
 	// What an agent takes from the defaults when it does not say.
 	if (checked.key === "defaults.thinking") for (const a of Object.values(cfg.agents)) a.thinking = fresh.agents[a.id]?.thinking ?? a.thinking;
+	if (checked.key === "defaults.subagentWait") for (const a of Object.values(cfg.agents)) a.subagents.wait = fresh.agents[a.id]?.subagents.wait ?? a.subagents.wait;
 	if (checked.key === "limits.maxSubagents") for (const a of Object.values(cfg.agents)) a.subagents.maxParallel = fresh.agents[a.id]?.subagents.maxParallel ?? a.subagents.maxParallel;
 	if (checked.key === "defaults.mode") for (const a of Object.values(cfg.agents)) Object.assign(a, { mode: fresh.agents[a.id]?.mode ?? a.mode, level: fresh.agents[a.id]?.level ?? a.level, modeSet: fresh.agents[a.id]?.modeSet ?? a.modeSet });
 }

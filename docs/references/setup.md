@@ -159,6 +159,7 @@ The keys `set_setting` takes (`settings` lists them with current values):
 | `defaults.judge` | Model of goal mode's judge; not set: the agent's own |
 | `defaults.checker` | Model of the sub-agent that checks a swarm's answer; not set: the agent's own |
 | `defaults.search` | The engine of web search when a search names none: `brave`, `keenable`, `duckduckgo`; not set: Brave with a key, else Keenable with a key, else DuckDuckGo ([mcp.md](mcp.md), "Search engines") |
+| `defaults.subagentWait` | Whether agents wait for their sub-agents: `agent` (the agent decides), `always`, `never` (their answers come later as one message); an agent's `subagents.wait` overrides it |
 | `defaults.bashTimeoutSec` | Longest shell command, in seconds (from the next start) |
 | `defaults.taskTimeoutSec` | Longest task, in seconds (from the next start) |
 | `limits.maxConcurrentRuns` | Agents and sub-agents at work at once, all conversations together; 8 (from the next start) |
