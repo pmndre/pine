@@ -45,13 +45,14 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { LensBar } from "@/components/lens-bar";
+import { LensHeader } from "./sidebar/header.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
-import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -258,7 +259,7 @@ export function Sidebar() {
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
 	const { isMobile } = useSidebar();
-	const { Header, Add, Body } = LENS_VIEW[s.lens];
+	const { Body } = LENS_VIEW[s.lens];
 	// shadcn's stock Sidebar. In a wide window it is fixed in its place (the panel around it sets its width),
 	// its background left to the window behind it, which is the system's material on a Mac, and where nothing
 	// is to click it moves the window, like the bar along the top. In a narrow one it is stock's own sheet over
@@ -267,21 +268,14 @@ export function Sidebar() {
 		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm [-webkit-app-region:drag]">
 			<SidebarHeader className="h-11 flex-none flex-row items-center gap-1 py-0 pr-2 pl-window-buttons [-webkit-app-region:drag]">
 				<HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="ml-1.5 flex-none [-webkit-app-region:no-drag]" aria-label="Hide the sidebar" />} /><TooltipContent>Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
+				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon" data-slot="sidebar-search" className="flex-none [-webkit-app-region:no-drag]" aria-label="Search" onClick={() => void s.command("palette")} />}><SearchIcon /></TooltipTrigger><TooltipContent>{`Search ${shortcut("⌘K")}`}</TooltipContent></HoverTooltip>
 				<LensBar lens={s.lens} onChange={(lens) => s.setLens(lens)} />
 			</SidebarHeader>
 			<SidebarHeader className="pt-0">
-				<Header />
+				<LensHeader />
 			</SidebarHeader>
 			<SidebarContent>
 				<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-					<SidebarGroup className="pt-1 pb-0">
-						<SidebarMenu>
-							<SidebarMenuItem className="flex items-center gap-1 [-webkit-app-region:no-drag]">
-								<Add />
-								<HoverTooltip><TooltipTrigger render={<SidebarMenuButton data-slot="sidebar-search" className="min-w-0" onClick={() => void s.command("palette")} />}><SearchIcon /><span className="min-w-0 flex-1">Search</span><Kbd>{shortcut("⌘K")}</Kbd></TooltipTrigger><TooltipContent>Find a conversation by name or content, or a command, an agent or a settings page</TooltipContent></HoverTooltip>
-							</SidebarMenuItem>
-						</SidebarMenu>
-					</SidebarGroup>
 					<Body />
 				</ScrollArea>
 			</SidebarContent>
@@ -1258,7 +1252,10 @@ function StartNotice({ notice }: { notice: Notice }) {
 }
 
 const SIDE_KEY = "pine.sidebar.width";
-const SIDE_WIDTH = 248;
+const SIDE_WIDTH = 280;
+// What the sidebar's top bar needs: the Mac's window buttons (about 90 pixels), the sidebar and search buttons,
+// and the lens bar's three tabs at their least (LensBar). Narrower, the tabs' icons would lie over each other.
+const SIDE_MIN = 272;
 
 const PANEL_WIDTH_KEYS = { "sidebar-panel": "sidebar" } as const;
 
@@ -1315,7 +1312,7 @@ export function App() {
 					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepWidth(layout, "sidebar-panel", SIDE_KEY)}>
 						{column ? (
 							<>
-								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)} minSize={190} maxSize={460} groupResizeBehavior="preserve-pixel-size">
+								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)} minSize={SIDE_MIN} maxSize={460} groupResizeBehavior="preserve-pixel-size">
 									<Sidebar />
 								</ResizablePanel>
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />

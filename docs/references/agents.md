@@ -261,7 +261,7 @@ by name, main and pinned first.
 
 | Where | Groups |
 |---|---|
-| Pine app | Drag onto a group in the side bar, or Move to Group…; New Group… and sorting in the `+` at the head of the conversations; Rename… and Remove Group… in the group's ([desktop.md](desktop.md)) |
+| Pine app | Drag onto a group (Conversations grouped by Agent), or Move to Group…; New Group… in the lens's `+`; Rename… and Remove Group… in the group's ([desktop.md](desktop.md)) |
 | Terminal UI | `/group <name>` (made if new), `/group -` takes it out ([tui.md](tui.md)) |
 | Main agent | `set_conversation` with `group`, `rename_group`, `remove_group` ([setup.md](setup.md#conversations-and-tabs)) |
 | Control API | `GET /agents/<id>/groups`, `POST /agents/<id>/group`, `POST /agents/<id>/groups` ([api.md](api.md)) |

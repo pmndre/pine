@@ -375,10 +375,12 @@ test("cleanWindowLayout keeps the arrangement of tabs, checked: conversations by
 	assert.equal(cleanWindowLayout({ tabs: [], dock: "row" })?.dock, undefined);
 });
 
-test("a window's lens is kept when it is one of the four, in its layout and in what the next window starts from", () => {
+test("a window's lens is kept when it is one of the three, in its layout and in what the next window starts from", () => {
 	const tabs = [{ agent: "main", session: "main" }];
 	assert.equal(cleanWindowLayout({ tabs, lens: "automations" })?.lens, "automations");
 	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "worktrees" }) ?? {}, "lens"), false);
+	// The Agents lens is gone: a layout saved with it starts on the default one.
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "agents" }) ?? {}, "lens"), false);
 	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "bogus" }) ?? {}, "lens"), false);
 	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: 3 }) ?? {}, "lens"), false);
 	assert.equal(cleanChromeLayout({ lens: "all" })?.lens, "all");

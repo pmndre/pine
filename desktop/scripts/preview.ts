@@ -56,7 +56,7 @@ const AGENTS: Array<{ id: string; purpose: string; color?: string; approve?: str
 	{ id: "home", purpose: "Runs the house: heating, lights, the plants and the alarms.", color: "#4ac0b0" },
 	{ id: "finance", purpose: "Keeps track of bills, subscriptions and the tax paperwork.", color: "#a77ce0" },
 	{ id: "writer", purpose: "Drafts and edits posts, talks and longer texts with me.", color: "#e06a9b" },
-	// More than the switcher's list shows at once, some without a color: its scroll and its search have something to work on.
+	// More than the agent picker's list shows at once, some without a color: its scroll and its search have something to work on.
 	{ id: "research", purpose: "Reads papers and long reports and sums them up.", color: "#5ab0e0" },
 	{ id: "ops", purpose: "Watches the servers and asks before it touches one.", color: "#e05a5a", approve: ["bash"] },
 	{ id: "legal", purpose: "Reads contracts and terms before I sign anything." },
@@ -231,7 +231,7 @@ async function seedThrowaway(daemon: Service, model: { state: { scripts: Record<
 		// The one that works on: a long answer that comes 24 letters every two seconds.
 		model.state.scripts.bench = [{ text: "Running the bench on mm against next. ".repeat(160), chunkDelayMs: 2000 }];
 		await call("/agents/coder/prompt", { prompt: "Run the whole bench on mm and tell me if anything got slower @@REF:bench@@", session: "nightly-bench", wait: false });
-		// Other agents that call for something, one state each, for the lines under the switcher: one more at work,
+		// Other agents that call for something, one state each, for the activity row under the agent picker: one more at work,
 		// one waiting for a yes, one whose run failed, one with an answer.
 		model.state.scripts.digest = [{ text: "Reading the reports one by one. ".repeat(160), chunkDelayMs: 2000 }];
 		await call("/agents/research/prompt", { prompt: "Sum up this quarter's reports @@REF:digest@@", session: "quarter", wait: false });

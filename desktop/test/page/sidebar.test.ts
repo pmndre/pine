@@ -1,4 +1,4 @@
-// The side bar without a window: the agents it lists and the one it shows, what an agent calls for,
+// The side bar without a window: the agents it lists and the one a lens shows, what an agent calls for,
 // and conversations opened, found, renamed and removed. What is asked is what the store holds for
 // the side bar to draw, and what the daemon kept (test/support/page.ts).
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ async function elsewhere(p: Page, agent: string, session: string, prompt: string
 	await p.until(async () => ((await p.call("GET", `/tasks?agent=${agent}&limit=50`)) as Array<{ session: string; status: string }>).some((t) => t.session === session && (t.status === "done" || t.status === "failed")), `the run in ${agent}/${session} to end`);
 }
 
-test("an agent made elsewhere is listed once the agents are asked for again, and picked it is the one the side bar shows", async (t) => {
+test("an agent made elsewhere is listed once the agents are asked for again, and picked it is the one the lens shows", async (t) => {
 	const p = await openPage({ agents: { main: {} } });
 	t.after(() => p.close());
 	// Another hand makes it (the main agent, a `pine agent add`): asked of the daemon, not through the page.
@@ -39,44 +39,13 @@ test("an agent made elsewhere is listed once the agents are asked for again, and
 	assert.equal(made.description, "Made outside the app");
 	assert.equal(made.main, false);
 	await p.until(() => p.store.conversations.has("made-elsewhere"), "its conversations to be asked for");
-	await p.store.showAgent("made-elsewhere");
-	assert.equal(p.store.scopedAgent?.id, "made-elsewhere");
-	assert.equal(p.tab().key, "made-elsewhere:main", "its main conversation is in front");
+	p.store.setScope(["made-elsewhere"]);
+	assert.equal(p.store.soleAgent()?.id, "made-elsewhere");
 });
 
-test("the side bar shows the agent picked in its switcher, and then the agent of whichever tab comes to the front", async (t) => {
+test("a new conversation is with the agent it is asked for, and one closed before anything was said in it is gone", async (t) => {
 	const p = await openPage({ agents: { main: {}, scout: SCOUT } });
 	t.after(() => p.close());
-	const main = p.tab();
-	assert.equal(p.store.scopedAgent?.id, "main");
-	await p.store.showAgent("scout");
-	assert.equal(p.store.scopedAgent?.id, "scout");
-	const scout = p.tab();
-	assert.equal(scout.key, "scout:main", "an agent nothing was said to yet shows its main conversation");
-	p.store.activate(main);
-	assert.equal(p.store.scopedAgent?.id, "main");
-	p.store.activate(scout);
-	assert.equal(p.store.scopedAgent?.id, "scout");
-});
-
-test("an agent picked for its list alone is the one the side bar shows, and the conversation in front stays", async (t) => {
-	// What the switcher does in a phone-wide window, where the list lies over the conversation.
-	const p = await openPage({ agents: { main: {}, scout: SCOUT } });
-	t.after(() => p.close());
-	const front = p.tab();
-	p.store.listAgent("scout");
-	assert.equal(p.store.scopedAgent?.id, "scout");
-	assert.equal(p.store.active, front);
-	assert.equal(p.store.tabs.length, 1, "no tab was opened for it");
-	// One of its conversations picked there comes to the front.
-	await p.store.openTab("scout", "main");
-	assert.equal(p.tab().key, "scout:main");
-});
-
-test("a new conversation is with the agent the side bar shows, and one closed before anything was said in it is gone", async (t) => {
-	const p = await openPage({ agents: { main: {}, scout: SCOUT } });
-	t.after(() => p.close());
-	await p.store.showAgent("scout");
 	await p.store.newConversation("scout");
 	const fresh = p.tab();
 	assert.equal(fresh.agent, "scout");
@@ -126,7 +95,6 @@ test("a conversation no tab shows is among its agent's, and opens in front with 
 	assert.ok(!p.store.tabs.some((x) => x.session === "heron-count"));
 	await p.store.openTab("scout", "heron-count");
 	assert.equal(p.tab().key, "scout:heron-count");
-	assert.equal(p.store.scopedAgent?.id, "scout");
 	assert.deepEqual(p.answers(), ["seven herons"]);
 });
 
@@ -177,10 +145,9 @@ test("an answer or a failure in a conversation no tab shows stays marked until i
 	assert.deepEqual(p.store.calling("scout"), { agent: "scout", session: "broken", standing: "failed" });
 	// The agent in front calls for nothing by that.
 	assert.equal(p.store.standing("main"), undefined);
-	// The line leads there: scout is the agent shown, with the conversation that failed in front.
+	// The line leads there: the conversation that failed in front.
 	const at = p.store.calling("scout")!;
-	await p.store.showAgent(at.agent, at.session);
-	assert.equal(p.store.scopedAgent?.id, "scout");
+	await p.store.openTab(at.agent, at.session);
 	assert.equal(p.tab().key, "scout:broken");
 	// Looked at, the failure is gone; the answer no tab showed is still marked, until it is opened.
 	assert.equal(p.store.standing("scout", ["broken"]), undefined);
@@ -202,10 +169,11 @@ test("an answer that arrives in the conversation in front leaves nothing marked"
 	assert.equal(p.store.ended.size, 0);
 });
 
-test("an agent is renamed and everything of it follows: its tab, the side bar, its folder", async (t) => {
+test("an agent is renamed and everything of it follows: its tab, the lens that shows it, its folder", async (t) => {
 	const p = await openPage({ agents: { main: {}, spare: {} } });
 	t.after(() => p.close());
-	await p.store.showAgent("spare");
+	await p.store.openTab("spare", "main");
+	p.store.setScope(["spare"]);
 	const tab = p.tab();
 	// The name as it was: nothing is renamed, and nothing is said.
 	const told = p.toasts.length;
@@ -218,7 +186,7 @@ test("an agent is renamed and everything of it follows: its tab, the side bar, i
 	assert.ok(p.store.agent("spare"), "refused, it keeps its name");
 	assert.equal(await p.store.renameAgent("spare", "spare-hands"), true);
 	assert.equal(tab.agent, "spare-hands");
-	assert.equal(p.store.scopedAgent?.id, "spare-hands");
+	assert.equal(p.store.soleAgent()?.id, "spare-hands");
 	assert.ok(p.store.agent("spare-hands"));
 	assert.equal(p.store.agent("spare"), undefined);
 	assert.ok(fs.existsSync(path.join(p.h.home, "agents", "spare-hands", "agent.json")), "the agent's folder follows its new name");
@@ -239,10 +207,11 @@ test("an agent's color is kept at once, in its settings and for the page", async
 	assert.equal(p.store.agent("main")?.color, "#cc6633");
 });
 
-test("removing an agent asks first and how, and removed it is gone with its folder, the side bar showing another", async (t) => {
+test("removing an agent asks first and how, and removed it is gone with its folder and from the lens that showed it", async (t) => {
 	const p = await openPage({ agents: { main: {}, spare: {} } });
 	t.after(() => p.close());
-	await p.store.showAgent("spare");
+	await p.store.openTab("spare", "main");
+	p.store.setScope(["spare"]);
 	const folder = path.join(p.h.home, "agents", "spare");
 	// It asks first: nothing is removed by the menu alone, and there is a way back.
 	const backedOut = p.store.removeAgent("spare");
@@ -264,7 +233,7 @@ test("removing an agent asks first and how, and removed it is gone with its fold
 	assert.equal(await removed, true);
 	assert.equal(p.store.agent("spare"), undefined);
 	assert.ok(!p.store.tabs.some((x) => x.agent === "spare"), "its tabs are gone");
-	assert.equal(p.store.scopedAgent?.id, "main", "the side bar shows the agent of the conversation now in front");
+	assert.deepEqual(p.store.lensViews.all.scope, [], "the lens shows all agents again");
 	assert.ok(!fs.existsSync(folder), "the removed agent's folder is gone");
 	assert.ok(!((await p.call("GET", "/agents")) as Array<{ id: string }>).some((a) => a.id === "spare"));
 });

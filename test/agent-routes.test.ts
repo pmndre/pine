@@ -130,7 +130,7 @@ test("agent routes: a route of an agent's own hears what is that agent's to hear
 
 		// What is not: another agent's work, what the owner is asked, a source or a key that is not for it, the
 		// events of pine's that are for the UIs, a topic nobody listed.
-		const others = ["source/vault/x", "state/secret/key", "agent/other/done", "agent/helper/tool", "agent/+/done", "timer/tick@other", "timer/#", "approval/requested", "question/asked", "pine/conversation", "pine/#", "board/#", "hook/door", "#"];
+		const others = ["source/vault/x", "state/secret/key", "agent/other/done", "agent/helper/tool", "agent/+/done", "timer/tick@other", "timer/#", "approval/requested", "question/asked", "pine/conversation", "pine/automations", "pine/#", "board/#", "hook/door", "#"];
 		const refused = await tools("helper", ...others.map((on, i) => keep(`no${i}`, on)));
 		for (const [i, on] of others.entries()) assert.match(refused[i], /is not for a route of yours/, on);
 		assert.ok(refused[0].includes("source/bell/...") && refused[0].includes("timer/tick@helper") && refused[0].includes("house/#"), "the refusal names what it may listen to, by its own names");

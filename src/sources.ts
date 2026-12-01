@@ -12,7 +12,7 @@ import { secretName, setEnv, unsetEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import type { SourcePlan, SourceType } from "./source-types.ts";
 import type { AgentManager } from "./agents.ts";
-import type { Router } from "./router.ts";
+import { automationsChanged, type Router } from "./router.ts";
 import { type Approvals, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
 import type { Bus, Kv } from "./store.ts";
 import type { PineEvent } from "./types.ts";
@@ -1014,6 +1014,7 @@ export class SourceHost {
 		else this.cfg.sources[name] = parsed;
 		if (reader) reader.sandbox.read = fresh.agents[reader.id].sandbox.read;
 		this.log.info(`source ${name} added ${agent ? `for ${agent.id}` : "for all agents"} (${parsed.type ?? "custom"})`);
+		automationsChanged(this.bus);
 		return parsed;
 	}
 
@@ -1064,6 +1065,7 @@ export class SourceHost {
 		else delete this.cfg.sources[name];
 		if (reader && dir && !stillWatched(reader)) reader.sandbox.read = reader.sandbox.read.filter((x) => x !== dir);
 		this.log.info(`source ${name} removed ${agent ? `from ${agent.id}` : "for all agents"}`);
+		automationsChanged(this.bus);
 		return { removed: true, unsubscribed };
 	}
 

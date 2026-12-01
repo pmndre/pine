@@ -164,22 +164,6 @@ test("a new conversation started in a group is in it at once, and the daemon lis
 	assert.equal(p.store.placed.has(tab.key), false, "what the daemon lists, the page no longer keeps by itself");
 });
 
-test("how an agent's conversations are sorted is kept by the daemon: by name, and by when they were last used again", async (t) => {
-	const p = await withConversations(["llama"]);
-	t.after(() => p.close());
-	const order = async () => ((await p.call("GET", "/agents/scout/groups")) as { order: string }).order;
-	assert.equal(p.store.groups.get("scout")?.order, "recent");
-	await p.store.sortConversations("scout", "name");
-	assert.equal(p.store.groups.get("scout")?.order, "name");
-	assert.equal(await order(), "name");
-	// It is the agent's, not every agent's.
-	await p.store.refreshConversations("main");
-	assert.equal(p.store.groups.get("main")?.order, "recent");
-	await p.store.sortConversations("scout", "recent");
-	assert.equal(p.store.groups.get("scout")?.order, "recent");
-	assert.equal(await order(), "recent");
-});
-
 test("a group is renamed with what is in it, and stays folded if it was", async (t) => {
 	let p = await withConversations(["okapi-api", "llama"]);
 	t.after(() => p.close());

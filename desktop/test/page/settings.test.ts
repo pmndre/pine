@@ -29,8 +29,8 @@ test("the page lists pine's agents, the main one first, each with what it is for
 	assert.deepEqual(p.store.agents.map((a) => a.description), ["The main agent: it administers pine.", "Looks things up on the web."]);
 	const main = p.store.agent("main")!;
 	assert.deepEqual([main.model, main.delegates], ["mock/m", ["alpha"]]);
-	// The conversation in front is the main agent's own, and the side bar shows that agent.
-	assert.deepEqual([p.tab().agent, p.tab().session, p.store.scopedAgent?.id], ["main", "main", "main"]);
+	// The conversation in front is the main agent's own.
+	assert.deepEqual([p.tab().agent, p.tab().session], ["main", "main"]);
 });
 
 test("the topics an agent's own routes can react to are read with the agent and changed like its other settings, and a topic of pine's own is refused", async (t) => {
@@ -50,7 +50,7 @@ test("the topics an agent's own routes can react to are read with the agent and 
 	assert.equal("listen" in read(p, "agents", "scout", "agent.json"), false);
 });
 
-test("an agent that was made is in the page's list once it is asked again, and its conversation opens in a tab the side bar follows", async (t) => {
+test("an agent that was made is in the page's list once it is asked again, and its conversation opens in a tab", async (t) => {
 	const p = await openPage({ agents: { main: {}, scout: {} } });
 	t.after(() => p.close());
 	const made = await p.api.createAgent({ id: "books", instructions: "You are books. You keep the books.\n\nYou answer in one line." });
@@ -62,10 +62,9 @@ test("an agent that was made is in the page's list once it is asked again, and i
 	// What it is for is kept nowhere but in its instructions.
 	assert.equal("description" in read(p, "agents", "books", "agent.json"), false);
 	await p.until(() => p.store.conversations.has("books"), "the new agent's conversations to be asked for");
-	// Picked in the side bar's switcher: its own conversation comes to the front.
-	await p.store.showAgent("books");
+	// Its own conversation opens in front.
+	await p.store.openTab("books", "main");
 	assert.deepEqual([p.tab().kind, p.tab().agent, p.tab().session], ["chat", "books", "main"]);
-	assert.equal(p.store.scopedAgent?.id, "books");
 	assert.equal(p.store.tabs.filter((x) => x.kind === "chat").length, 2, "the conversation that was open stays open");
 });
 

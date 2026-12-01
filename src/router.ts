@@ -20,6 +20,15 @@ import { errText, type Logger, matchWhen, render, renderDeep, truncate } from ".
  * Turns events into work. Each route picks the cheapest handler that is enough:
  * a rule (set state, publish another event), one model call, or a full agent turn.
  */
+/**
+ * Tells every UI that the sources, schedules or routes changed (a route or a subscription added or
+ * taken away, a source set up or removed), by whatever hand: a UI asks the control API for the lists
+ * again. Nothing of what changed is in it.
+ */
+export function automationsChanged(bus: Bus): void {
+	bus.publish("pine/automations", {}, { persist: false, source: "pine" });
+}
+
 export class Router {
 	private cfg: PineConfig;
 	private bus: Bus;
@@ -50,18 +59,25 @@ export class Router {
 	private added = new Map<string, () => void>();
 
 	add(route: RouteConfig): void {
-		this.remove(route.name);
+		this.drop(route.name);
 		this.added.set(route.name, this.bus.subscribe(route.on, (e) => this.onEvent(route, e), `route:${route.name}`));
+		automationsChanged(this.bus);
 	}
 
 	remove(name: string): void {
-		this.added.get(name)?.();
+		if (this.drop(name)) automationsChanged(this.bus);
+	}
+
+	private drop(name: string): boolean {
+		const off = this.added.get(name);
+		off?.();
 		this.added.delete(name);
 		for (const key of [...this.debounce.keys()]) {
 			if (!key.startsWith(`${name}|`)) continue;
 			clearTimeout(this.debounce.get(key));
 			this.debounce.delete(key);
 		}
+		return off !== undefined;
 	}
 
 	stop(): void {

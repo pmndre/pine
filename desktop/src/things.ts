@@ -3,7 +3,7 @@
 // changed, and the one dialog a route, a schedule or a skill opens in, wherever its row was clicked.
 // No React and no page: Settings.tsx draws the dialog (`ThingDialog`), App.tsx holds it over whatever is in front.
 import type { AskQuestion, Route, Schedule, Skill, Extension } from "./api.ts";
-import { Model, store } from "./model.ts";
+import { LISTS, Model, store } from "./model.ts";
 import type { Place } from "./settings-index.ts";
 import { short } from "./text.ts";
 
@@ -26,15 +26,9 @@ export const openThing = (thing: Thing | undefined) => ((OPENED.thing = thing), 
 /** A schedule's times in a few words, for a row with little room: "every 6h", "once, 2026-12-24 17:00", or its cron line. */
 export const whenShort = (x: Schedule) => (x.every ? `every ${x.every}` : x.at ? `once, ${x.at}` : (x.cron ?? x.when));
 
-/** Says that one of the lists changed, so that every list on screen asks again: a page and its "Agents' own". */
-export const LISTS = new Model();
+export { LISTS };
+/** Says that one of the lists changed, so that every list on screen asks again (`LISTS`). */
 export const changed = () => LISTS.touch();
-
-/** A line of a source's subscribers ("books", "books/side", "books (a fresh conversation …)") as the agent and conversation it is. */
-export const subscriber = (who: string) => {
-	const agent = who.split(/[/ ]/)[0];
-	return { agent, session: who.includes("/") ? who.slice(agent.length + 1) : who.includes("(") ? "new" : "main" };
-};
 
 // A time in milliseconds as pine.json writes it: 5m, 30s, 2h.
 export const span = (ms: number) => (ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : ms % 60_000 === 0 ? `${ms / 60_000}m` : ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`);

@@ -1,11 +1,11 @@
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
-import { FolderIcon, GitBranchIcon, MessageSquareIcon, StarIcon, Trash2Icon } from "lucide-react";
+import { GitBranchIcon, MessageSquareIcon, StarIcon, Trash2Icon } from "lucide-react";
 import { type CSSProperties, type DragEvent, type ReactNode, useState } from "react";
 import { cn } from "cn";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { SidebarGroup, SidebarGroupLabel, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -14,16 +14,16 @@ import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
 import { bridge } from "../bridge.ts";
-import { type Entry, entryKey } from "../lenses.ts";
+import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { store } from "../model.ts";
-import { ago, until } from "../text.ts";
+import { shortAgo, until } from "../text.ts";
 
 /** How far a conversation's row stands in: a branch one step under the one it was made from, four steps at most. */
 export const INDENT = ["pl-2", "pl-8", "pl-14", "pl-20", "pl-26"];
 
-/** Hides a row's trailing badge when its hover/focus action button takes that space. */
-export const UNDER_ACTIONS = "group-hover/menu-item:hidden group-focus-within/menu-item:hidden max-md:hidden";
+/** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
+export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
 
 /** The conversation being dragged in the side bar. One window, one drag: nothing of it rides on the event, which other pages could read. */
 let dragging: { agent: string; session: string; group?: string } | undefined;
@@ -166,12 +166,16 @@ function Row({ agent, c, depth = 0, inset = 0, showAgent = false }: { agent: str
 			onDragStart={movable ? (e) => ((dragging = { agent, session: c.session, group: c.group }), (e.dataTransfer.effectAllowed = "move"), e.dataTransfer.setData("text/plain", s.titleOf(agent, c.session))) : undefined}
 			onDragEnd={() => (dragging = undefined)}
 		>
-			<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} onClick={() => setOpenMobile(false)} className={cn(INDENT[Math.min(depth + inset, INDENT.length - 1)], c.tasks && "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16")} render={<ListboxItem value={showAgent ? `${agent}:${c.session}` : c.session} label={s.titleOf(agent, c.session)} title={`${agent} · ${c.session} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-				{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="sm" className="data-[size=sm]:size-5" /> : <span className="grid size-4 flex-none place-items-center">{standing ? <StatusMark standing={standing} /> : main || c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : c.folder ? <FolderIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>}
-				<span className="min-w-0 flex-1"><Title agent={agent} session={c.session} /></span>
+			{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action alone; the same selector as stock, so it takes the place of its pr-8). */}
+			<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} onClick={() => setOpenMobile(false)} className={cn(INDENT[Math.min(depth + inset, INDENT.length - 1)], showAgent ? "pr-22 group-has-data-[sidebar=menu-action]/menu-item:pr-22" : "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16")} render={<ListboxItem value={conversationKey(agent, c.session)} label={s.titleOf(agent, c.session)} title={`${agent} · ${c.session} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<span className="grid size-4 flex-none place-items-center">{standing ? <StatusMark standing={standing} /> : main || c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
+				<span className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
 			</SidebarMenuButton>
-			{/* The badge is drawn over the button, so the button keeps the room for the time (stock pr-8 fits an action alone; the same selector as stock, so it takes the place of its pr-8). */}
-			{showAgent && standing ? <SidebarMenuBadge className={cn(!main && UNDER_ACTIONS)}><StatusMark standing={standing} /></SidebarMenuBadge> : c.tasks ? <SidebarMenuBadge className={cn(!main && UNDER_ACTIONS)}>{ago(c.last).replace(" ago", "")}</SidebarMenuBadge> : null}
+			{/* The time keeps its column when there is none, so that the avatars stand in one column; the remove button takes its place. */}
+			<SidebarMenuBadge className="gap-2">
+				{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="sm" className="data-[size=sm]:size-4" aria-label={agent} /> : null}
+				<span data-slot="row-time" className={cn("w-11 text-left whitespace-nowrap tabular-nums", !main && UNDER_ACTIONS)}>{c.tasks ? shortAgo(c.last) : null}</span>
+			</SidebarMenuBadge>
 			{main ? null : (
 				// A stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's.
 				<AlertDialog>
@@ -194,30 +198,25 @@ function Row({ agent, c, depth = 0, inset = 0, showAgent = false }: { agent: str
 	);
 }
 
-/** A cross-agent list of conversation rows with arrow-key navigation. */
-export function EntryRows({ label, entries, inset = 0 }: { label: string; entries: Entry[]; inset?: number }) {
+/** What a list of rows has picked (the conversation in front) and does with a pick (opens it): the same for every list. */
+export function rowsPick() {
 	const s = store;
-	const front = s.active?.kind === "chat" ? `${s.active.agent}:${s.active.session}` : null;
-	const open = onPick((key) => {
-		const at = key.indexOf(":");
-		void s.openTab(key.slice(0, at), key.slice(at + 1));
-	});
-	return (
-		<Listbox aria-label={label} className="outline-none" {...LISTBOX} value={front} onValueChange={open} render={<SidebarMenu />}>
-			{entries.map((e) => <ConversationRow key={entryKey(e)} agent={e.agent} c={e.c} inset={inset} showAgent />)}
-		</Listbox>
-	);
+	return {
+		value: s.active?.kind === "chat" ? conversationKey(s.active.agent, s.active.session) : null,
+		onValueChange: onPick((key) => {
+			const at = key.indexOf(":");
+			void s.openTab(key.slice(0, at), key.slice(at + 1));
+		}),
+	};
 }
 
-export function LensSection({ name, label, count, children }: { name: string; label: string; count?: number; children: ReactNode }) {
+/** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list. */
+export function EntryRows({ label, entries, inset = 0 }: { label: string; entries: Entry[]; inset?: number }) {
+	const showAgent = store.rowShowsAgent();
 	return (
-		<SidebarGroup className="gap-1" data-slot="lens-section" data-section={name}>
-			<SidebarGroupLabel>
-				<span className="min-w-0 flex-1 truncate">{label}</span>
-				{count === undefined ? null : <span className="tabular-nums">{count}</span>}
-			</SidebarGroupLabel>
-			{children}
-		</SidebarGroup>
+		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} inset={inset} showAgent={showAgent} />)}
+		</Listbox>
 	);
 }
 
@@ -235,8 +234,4 @@ export function LensEmpty({ title, children }: { title: string; children: ReactN
 export async function pinMenu(key: string): Promise<void> {
 	const picked = await contextMenu([{ id: "pin", label: store.lensPins.has(key) ? "Unpin" : "Pin" }]);
 	if (picked === "pin") store.toggleLensPin(key);
-}
-
-export function pinnedFirst<T>(rows: T[], key: (row: T) => string): T[] {
-	return [...rows].sort((x, y) => Number(store.lensPins.has(key(y))) - Number(store.lensPins.has(key(x))));
 }

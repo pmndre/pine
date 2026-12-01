@@ -1,0 +1,49 @@
+import { ChevronRightIcon } from "lucide-react";
+import type { ComponentProps, ReactNode } from "react";
+import { cn } from "cn";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel } from "@/components/ui/sidebar";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { BotsIcon } from "@/components/bots-icon";
+import { EVERY } from "../lenses.ts";
+import { store } from "../model.ts";
+
+/**
+ * A section of a lens, the same in every lens and mode: the stock side-bar group in a collapsible, its label the
+ * trigger with a chevron that turns, open until it is folded (`store.sectionOpen`, by the lens and `name`). `action`
+ * is the section's own button, a `SidebarGroupAction`, shown with the pointer or the keyboard on the section. Without
+ * a label (one list, one agent's own) it is the group alone, which nothing folds.
+ */
+export function LensSection({ name, label, onLabelMenu, action, children, className, ...props }: { name: string; label?: ReactNode; onLabelMenu?: () => void; action?: ReactNode; children: ReactNode } & ComponentProps<"div">) {
+	const s = store;
+	if (!label) return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1", className)} {...props}>{children}</SidebarGroup>;
+	const open = s.sectionOpen(name);
+	return (
+		<Collapsible open={open} onOpenChange={() => s.toggleSection(name)}>
+			<SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("group/section", className)} {...props}>
+				<SidebarGroupLabel render={<CollapsibleTrigger />} className={cn("group/section-label gap-2 [-webkit-app-region:no-drag]", action && "pr-8")} onContextMenu={onLabelMenu && ((e) => (e.preventDefault(), onLabelMenu()))}>
+					{label}
+					<ChevronRightIcon className="ml-auto transition-transform group-data-panel-open/section-label:rotate-90" />
+				</SidebarGroupLabel>
+				{action}
+				<CollapsibleContent>
+					<SidebarGroupContent className="flex flex-col gap-1">{children}</SidebarGroupContent>
+				</CollapsibleContent>
+			</SidebarGroup>
+		</Collapsible>
+	);
+}
+
+/** What a section of an agent's is labelled with: its avatar and its id; for what is for all agents, the bots and "All agents". */
+export function AgentLabel({ id }: { id: string }) {
+	if (id === EVERY) return <><BotsIcon />All agents</>;
+	return (
+		<>
+			<AgentAvatar agent={store.agent(id) ?? { id }} size="sm" className="data-[size=sm]:size-4" />
+			<span className="truncate">{id}</span>
+		</>
+	);
+}
+
+/** How a section's own button shows: with the pointer or the keyboard on the section, and always where there is no hover. */
+export const SHOW_ON_SECTION = "md:opacity-0 group-hover/section:opacity-100 group-focus-within/section:opacity-100 aria-expanded:opacity-100";
