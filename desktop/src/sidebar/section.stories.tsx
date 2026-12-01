@@ -38,6 +38,7 @@ function Sections() {
 				<Rows />
 			</LensSection>
 			<LensSection name="earlier" label="Earlier"><Rows /></LensSection>
+			<LensSection name="older" label="Older"><Rows /></LensSection>
 			<LensSection name="all"><Rows /></LensSection>
 		</SidebarProvider>
 	);
@@ -51,8 +52,8 @@ const meta = {
 		const { lens, agents, foldedSections } = store;
 		store.lens = "all";
 		store.agents = AGENTS;
-		// Earlier is folded, the others open.
-		store.foldedSections = new Set(["all:earlier"]);
+		// Earlier and Older are folded back to back, the others open.
+		store.foldedSections = new Set(["all:earlier", "all:older"]);
 		return () => void Object.assign(store, { lens, agents, foldedSections });
 	},
 } satisfies Meta<typeof Sections>;

@@ -16,20 +16,22 @@ import { store } from "../model.ts";
  */
 export function LensSection({ name, label, onLabelMenu, action, children, className, ...props }: { name: string; label?: ReactNode; onLabelMenu?: () => void; action?: ReactNode; children: ReactNode } & ComponentProps<"div">) {
 	const s = store;
-	if (!label) return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1", className)} {...props}>{children}</SidebarGroup>;
+	if (!label) return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
 	const open = s.sectionOpen(name);
 	return (
-		<Collapsible open={open} onOpenChange={() => s.toggleSection(name)}>
-			<SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("group/section", className)} {...props}>
-				<SidebarGroupLabel render={<CollapsibleTrigger />} className={cn("group/section-label gap-2 [-webkit-app-region:no-drag]", action && "pr-8")} onContextMenu={onLabelMenu && ((e) => (e.preventDefault(), onLabelMenu()))}>
-					{label}
-					<ChevronRightIcon className="ml-auto transition-transform group-data-panel-open/section-label:rotate-90" />
-				</SidebarGroupLabel>
-				{action}
-				<CollapsibleContent>
-					<SidebarGroupContent className="flex flex-col gap-1">{children}</SidebarGroupContent>
-				</CollapsibleContent>
-			</SidebarGroup>
+		<Collapsible
+			open={open}
+			onOpenChange={() => s.toggleSection(name)}
+			render={<SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("group/section py-0 *:data-[slot=sidebar-group-action]:top-1.5 data-[state=open]:pb-3", className)} {...props} />}
+		>
+			<SidebarGroupLabel render={<CollapsibleTrigger />} className={cn("group/section-label gap-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground [-webkit-app-region:no-drag]", action && "pr-8")} onContextMenu={onLabelMenu && ((e) => (e.preventDefault(), onLabelMenu()))}>
+				{label}
+				<ChevronRightIcon className="ml-auto transition-transform group-data-panel-open/section-label:rotate-90" />
+			</SidebarGroupLabel>
+			{action}
+			<CollapsibleContent>
+				<SidebarGroupContent className="flex flex-col gap-1">{children}</SidebarGroupContent>
+			</CollapsibleContent>
 		</Collapsible>
 	);
 }

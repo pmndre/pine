@@ -19,7 +19,7 @@ export function AllAdd() {
 /** Conversations: by agent (each agent's own list, with its groups), by time, or in one list. */
 export function AllBody() {
 	const s = store;
-	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1"><ConversationsSkeleton /></SidebarGroup>;
+	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const sections = s.conversationSections();
 	// One agent's own list needs no header: the picker names the agent.
 	const sole = Boolean(s.soleAgent());

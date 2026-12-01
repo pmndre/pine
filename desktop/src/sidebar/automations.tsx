@@ -64,7 +64,7 @@ export function AutomationsBody() {
 		return cached;
 	}, [cacheKey]);
 	const data = loaded.data ?? (cached?.key === cacheKey ? cached : undefined);
-	if (!data && loaded.loading) return <SidebarGroup className="gap-1"><ConversationsSkeleton /></SidebarGroup>;
+	if (!data && loaded.loading) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const lists = data ?? { sources: [], schedules: [], routes: [] };
 	const { sections, woke } = s.automationSections(lists);
 	const openSource = (x: SourceInfo) => {

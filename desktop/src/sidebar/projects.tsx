@@ -155,7 +155,7 @@ export function ProjectsBody() {
 		listRef.current?.querySelector(`[data-folder="${CSS.escape(folder)}"]`)?.scrollIntoView({ block: "nearest" });
 	}, [reveal]);
 
-	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1"><ConversationsSkeleton /></SidebarGroup>;
+	if (s.agents.length > 0 && s.conversations.size === 0) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const sections = s.projectSections();
 	return (
 		<div ref={listRef} data-slot="lens-list" data-lens="projects" className="flex flex-col">

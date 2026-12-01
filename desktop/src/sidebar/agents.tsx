@@ -80,11 +80,13 @@ function Conversations({ a }: { a: AgentInfo }) {
 				</div>
 			) : null}
 			{groups.map((g) => <ConversationGroup key={g.name} agent={a.id} name={g.name} rows={g.rows} />)}
-			<div data-slot="loose-conversations" {...looseDrop} className="rounded-md data-[drop]:bg-accent">
-				<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-					{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
-				</Listbox>
-			</div>
+			{rest.length ? (
+				<div data-slot="loose-conversations" {...looseDrop} className="rounded-md data-[drop]:bg-accent">
+					<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
+						{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
+					</Listbox>
+				</div>
+			) : null}
 		</>
 	);
 }
