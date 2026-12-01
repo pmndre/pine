@@ -104,6 +104,7 @@ export interface AgentInfo {
 export type Mode = "manual" | "safe" | "auto" | "bypass" | "plan";
 /** Where a conversation goes when the owner sends a message: move the message to the top, or follow the answer at the end (`SCROLLS` in src/config.ts). */
 export type Scroll = "follow" | "top";
+export type SubagentWait = "agent" | "always" | "never";
 
 export interface Conversation {
 	session: string;
@@ -373,6 +374,9 @@ export interface AgentDetail {
 	delegates: string[];
 	/** The topics of the owner's own events that routes of the agent's own may listen to. */
 	listen: string[];
+	subagents?: boolean;
+	subagentWait?: SubagentWait;
+	defaultSubagentWait?: SubagentWait;
 	network: boolean;
 	read: string[];
 	write: string[];

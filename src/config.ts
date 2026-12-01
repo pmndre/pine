@@ -355,7 +355,7 @@ export interface AgentConfig {
 	context: string[];
 	/** Agents this one may hand tasks to. "*" means every other agent. */
 	delegates: string[];
-	subagents: { enabled: boolean; maxParallel: number; tools?: string[]; mcp: boolean; wait: SubagentWait };
+	subagents: { enabled: boolean; maxParallel: number; tools?: string[]; mcp: boolean; wait: SubagentWait; ownWait?: SubagentWait };
 	/** Topics the publish_event tool may publish to. */
 	publish: string[];
 	/** Topics of events that are nobody's (the owner's own, a webhook's) which a route of this agent's may listen to (`ownListens`). */
@@ -581,7 +581,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		skills: paths(raw.skills, dir),
 		context: paths(raw.context, dir),
 		delegates: strings(raw.delegates, ["*"]),
-		subagents: { enabled: sub.enabled ?? true, maxParallel: sub.maxParallel ?? cfg.limits.maxSubagents, tools: sub.tools, mcp: sub.mcp ?? true, wait: SUBAGENT_WAITS.includes(sub.wait) ? sub.wait : cfg.defaults.subagentWait },
+		subagents: { enabled: sub.enabled ?? true, maxParallel: sub.maxParallel ?? cfg.limits.maxSubagents, tools: sub.tools, mcp: sub.mcp ?? true, wait: SUBAGENT_WAITS.includes(sub.wait) ? sub.wait : cfg.defaults.subagentWait, ...(SUBAGENT_WAITS.includes(sub.wait) ? { ownWait: sub.wait } : {}) },
 		publish: strings(raw.publish, []),
 		listen: strings(raw.listen, []).filter((t) => {
 			const wrong = listenProblem(t);

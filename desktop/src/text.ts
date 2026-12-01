@@ -203,6 +203,12 @@ export const MODES: Array<{ value: string; label: string; about: string }> = [
 	{ value: "bypass", label: "Bypass", about: "No sandbox and no questions. Nothing is checked. Lasts until pine restarts." },
 ];
 
+export const SUBAGENT_WAITS: Array<{ value: "agent" | "always" | "never"; label: string; about: string }> = [
+	{ value: "agent", label: "Agent decides", about: "The agent decides for each task whether it waits for its sub-agents or goes on meanwhile." },
+	{ value: "always", label: "Always wait", about: "The agent always waits for its sub-agents' answers." },
+	{ value: "never", label: "Never wait", about: "The agent goes on at once, and its sub-agents' answers come later as one message. Where that cannot be, it waits." },
+];
+
 export const REASONING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Where a conversation goes when you send a message (an agent's `scroll`), the default first. */

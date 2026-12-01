@@ -183,7 +183,7 @@ The main agent changes them with `update_agent`, you with `pine agent update`
 | Key | Default | Meaning |
 |---|---|---|
 | `delegates` | `["*"]` | Agents it may hand tasks to; `*` is all but the main one, which you name to include. `[]`: no `delegate` tool. The task runs in the stricter of the two modes. |
-| `subagents` | on, `limits.maxSubagents` (4) at a time, `defaults.subagentWait` | `false`, or `{ "maxParallel": 4, "tools": [...], "mcp": true, "wait": "agent" }`: `tools` narrows theirs, `mcp: false` takes MCP servers away, `wait` (`agent`, `always`, `never`) is this agent's own `defaults.subagentWait`. |
+| `subagents` | on, `limits.maxSubagents` (4) at a time, `defaults.subagentWait` | `false`, or `{ "maxParallel": 4, "tools": [...], "mcp": true, "wait": "agent" }`: `tools` narrows theirs, `mcp: false` takes MCP servers away, `wait` (`agent`, `always`, `never`) is this agent's own `defaults.subagentWait`, left out to follow it: in the app, the agent's page, **Wait for sub-agents** (**Use the global setting** leaves it out), `update_agent` with `subagentWait`, or `pine agent update <id> --subagent-wait agent\|always\|never\|default`. It holds from the agent's next message on. |
 | `publish` | `[]` | Topic patterns `publish_event` may publish on; empty: no such tool. |
 | `listen` | `[]` | Topic patterns of events that are nobody's (your own, a webhook's `hook/<name>`) which routes of this agent's own may listen to. No topic of pine's own ([events.md](events.md), "The `listen` list"). |
 | `state.read` | `["#"]` | State keys the agent may read. |

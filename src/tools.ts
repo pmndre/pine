@@ -2214,7 +2214,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 				defineTool({
 					name: "update_agent",
 					label: "Change agent",
-					description: `Change an agent's settings, when your owner asks for it: the agent's color in the Pine app, where its conversations scroll when your owner sends a message, instructions (whose first paragraph says what the agent is for), model, how much it reasons, mode, built-in tools, whom it may hand work to, how far the agent's shell and file tools reach, folders outside the agent's workspace that it may use, and which topics of your owner's own the agent's routes may listen to. Give only what changes; the rest stays. Your owner sees the change and confirms it, and it holds from the agent's next message on. What an agent has (event sources, MCP servers, schedules, skills) is not changed here: use those tools with "agent".`,
+					description: `Change an agent's settings, when your owner asks for it: the agent's color in the Pine app, where its conversations scroll when your owner sends a message, instructions (whose first paragraph says what the agent is for), model, how much it reasons, mode, built-in tools, whom it may hand work to, how far the agent's shell and file tools reach, folders outside the agent's workspace that it may use, which topics of your owner's own the agent's routes may listen to, and whether it waits for its sub-agents. Give only what changes; the rest stays. Your owner sees the change and confirms it, and it holds from the agent's next message on. What an agent has (event sources, MCP servers, schedules, skills) is not changed here: use those tools with "agent".`,
 					parameters: Type.Object({
 						id: Type.String({ description: `The agent. Agents: ${Object.keys(cfg.agents).join(", ")}` }),
 						color: Type.Optional(Type.String({ description: 'The agent\'s color in the Pine app, as #rrggbb (for example #3366cc for blue). "none" takes it away' })),
@@ -2232,13 +2232,14 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						write: Type.Optional(Type.Array(Type.String(), { description: "Folders outside the agent's workspace that it may read and change from now on, each as a full path" })),
 						forget: Type.Optional(Type.Array(Type.String(), { description: "Folders to take away from it again, each as a full path" })),
 						listen: Type.Optional(Type.String({ description: 'Topics of events that are nobody\'s (your owner\'s own, such as house/door, or a webhook\'s, hook/<name>) which routes of the agent\'s own may listen to, all of them, separated by commas; + and # are wildcards. "none" takes them all away. What an agent\'s own routes hear of pine\'s topics (its sources, schedules, tasks, boards, shared state) is fixed and not set here' })),
+						subagentWait: Type.Optional(Type.String({ description: 'Whether the agent waits for the sub-agents it starts: agent (it decides for each call), always (it waits), never (it goes on at once and their answers come later as one message). "default" goes back to the setting defaults.subagentWait' })),
 					}),
 					execute: async (_id, p, signal) => {
 						run();
 						notHere("changing an agent");
 						const target = cfg.agents[p.id];
 						if (!target) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
-						const change: AgentChange = { color: p.color, scroll: p.scroll, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen) };
+						const change: AgentChange = { color: p.color, scroll: p.scroll, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), subagentWait: p.subagentWait };
 						const checked = checkAgentChange(cfg, target, change, p.model && p.model !== "default" ? await manager.availableModels() : []);
 						const decision = await confirm("update_agent", `change the agent "${target.id}"\n${checked.lines.join("\n")}`, `this changes an agent in pine's configuration${checked.warnings.length ? `. Note: ${checked.warnings.join("; ")}` : ""}`, signal);
 						if (!decision.allow) throw new Error(`not changed (${decision.by}). Do not retry; tell your owner what you proposed.`);
