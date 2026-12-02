@@ -455,6 +455,7 @@ test("manual: questions in an agent's own words find the part of pine's manual t
 		["web address watch failed checks unreachable down up", /^source-types#http/],
 		["pine schedules list scheduled command", /^(commands|events#ask-the-agent)/],
 		["shell command list every skill list scheduled tasks", /^commands/],
+		["rename a conversation to a name with spaces and an emoji in it", /^(agents#sessions|setup#conversations-and-tabs|tui#commands\/rename)/],
 		["conversation removed renamed sources set up for one conversation", /^setup#(three-scopes|what-is-written|conversations-and-tabs)/],
 		["sub-agents helpers run at the same time default concurrency", /^(agents#sub-agents|configuration#working-with-other-agents)/],
 		["model runs agent no model named default model", /^(configuration#|setup#setting-up-a-model)/],

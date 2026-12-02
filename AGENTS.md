@@ -1037,7 +1037,7 @@ These are invariants. A change that breaks one needs a test that shows why it is
    there is no tool for it, and it is how the owner hands a conversation on, never a way for one agent
    to reach another's. It is `branchFile` and `tasks.copy` into the other agent, then `removeSession`
    of the original: no third road. So what goes along is what a branch takes (what was said, the
-   folder the owner opened where `folderProblem` lets the other agent work there, the pin) and the
+   folder the owner opened where `folderProblem` lets the other agent work there, the pin, the name) and the
    outside-content mark, never less. What does not go along is whatever was the first agent's or
    given to it there: what the owner allowed in the conversation, the yes to change that agent's own
    files (`keep:`), its frozen instruction files (`prefix:`: the other agent begins with its own), its

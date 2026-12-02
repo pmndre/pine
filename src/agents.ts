@@ -1952,7 +1952,11 @@ export class AgentManager {
 		return { order };
 	}
 
-	/** A conversation's key from its name: the one of the agent's conversations called that, else the key the name is kept under ("~u" ends the one outside content is handled in). */
+	/**
+	 * A conversation's key from what somebody calls it: its key, or the name it was given (a
+	 * conversation's before a delegated thread's), else the key a new one of that name would get.
+	 * "~u" at the end is the one outside content is handled in.
+	 */
 	conversationKey(name: string, agentId?: string): string {
 		const text = cleanName(name);
 		const outside = text.endsWith("~u");
@@ -1960,24 +1964,37 @@ export class AgentManager {
 		const end = outside ? "~u" : "";
 		if (!agentId || !this.cfg.agents[agentId]) return `${sessionKey(base)}${end}`;
 		if (base === sessionKey(base) && this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === base)) return `${base}${end}`;
-		return `${this.keyForName(agentId, base)}${end}`;
+		const keys = this.namedKeys(agentId, base);
+		return `${keys.find((k) => !k.startsWith("thread-")) ?? keys[0] ?? this.keyForName(agentId, base)}${end}`;
 	}
 
+	/** The keys of an agent's conversations that were given exactly this name. */
+	private namedKeys(agentId: string, text: string): string[] {
+		const own = `name:${agentId}:`;
+		return this.kv.keys(own).filter((k) => this.kv.get(k) === text).map((k) => k.slice(own.length));
+	}
+
+	/**
+	 * The key a conversation called `name` is kept under: the one that already has that name, else
+	 * the name made safe for a folder, with a short hash of the name when another name has that key.
+	 * Delegated threads (`prefix` "thread-") and the owner's conversations never take each other's.
+	 */
 	keyForName(agentId: string, name: string, prefix = ""): string {
 		const text = cleanName(name);
-		const own = `name:${agentId}:`;
-		const named = this.kv.keys(own).find((k) => k.slice(own.length).startsWith(prefix) && this.kv.get(k) === text);
-		if (named) return named.slice(own.length);
+		const named = this.namedKeys(agentId, text).find((k) => (prefix ? k.startsWith(prefix) : !k.startsWith("thread-")));
+		if (named) return named;
 		const plain = sessionKey(`${prefix}${text}`);
 		const had = this.nameOf(agentId, plain);
 		return had === undefined || had === text ? plain : sessionKey(hashedKey(`${prefix}${text}`));
 	}
 
+	/** The name a conversation was given, where it differs from its key. */
 	nameOf(agentId: string, session: string): string | undefined {
 		const name = this.kv.get<string>(`name:${agentId}:${sessionKey(session.replace(/~u$/, ""))}`);
 		return typeof name === "string" && name ? name : undefined;
 	}
 
+	/** Keep a conversation's name as it was written; one that is its key is not kept. */
 	nameSession(agentId: string, session: string, name: string): void {
 		const key = sessionKey(session.replace(/~u$/, ""));
 		const text = cleanName(name);
@@ -2315,10 +2332,17 @@ export class AgentManager {
 		const a = sessionKey(from);
 		const name = cleanName(wanted);
 		if (!name) throw new Error("a conversation needs a name");
-		const b = this.keyForName(agentId, name);
+		// A name that another conversation has already is refused below, under that one's key. A new name that comes to
+		// this conversation's own key keeps it ("Login fix 🔐" to "Login fix 🔓" stays Login_fix), never a hashed one.
+		const other = this.namedKeys(agentId, name).find((k) => k !== a && !k.startsWith("thread-"));
+		const b = other ?? (sessionKey(name) === a ? a : this.keyForName(agentId, name));
 		const named = () => (this.nameSession(agentId, b, name), { session: b, ...(this.nameOf(agentId, b) ? { name } : {}) });
 		if (a === "main" || from.endsWith("~u")) throw new Error(a === "main" ? "the main conversation cannot be renamed" : "this conversation holds what came from outside and cannot be renamed");
-		if (a === b) return named();
+		if (a === b) {
+			const done = named();
+			this.conversationChanged("rename", agentId, from, b);
+			return done;
+		}
 		const root = path.join(agent.dir, "sessions");
 		const busy = (key: string) => this.lanes.has(key) || [...this.running.values()].some((r) => `${r.task.agent}:${r.task.session}` === key);
 		for (;;) {
@@ -2331,7 +2355,7 @@ export class AgentManager {
 			if (!waits.length) break;
 			await Promise.allSettled(waits);
 		}
-		if (b === "main" || b === "new" || fs.existsSync(path.join(root, b)) || fs.existsSync(path.join(root, `${b}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === b)) throw new Error(`${agentId} already has a conversation called ${b}`);
+		if (b === "main" || b === "new" || fs.existsSync(path.join(root, b)) || fs.existsSync(path.join(root, `${b}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === b)) throw new Error(`${agentId} already has a conversation called ${this.nameOf(agentId, b) ?? b}`);
 		for (const end of ["", "~u"]) {
 			const was = `${agentId}:${a}${end}`;
 			const now = `${agentId}:${b}${end}`;
@@ -2459,7 +2483,7 @@ export class AgentManager {
 		const taken = (k: string) => k === "main" || k === "new" || fs.existsSync(path.join(root, k)) || fs.existsSync(path.join(root, `${k}~u`)) || this.tasks.sessions(agentId).some((s) => s.session.replace(/~u$/, "") === k);
 		const called = wanted ? cleanName(wanted) : "";
 		let to = called ? this.keyForName(agentId, called) : `${from}-branch`;
-		if (called && taken(to)) throw new Error(`${agentId} already has a conversation called ${to}`);
+		if (called && taken(to)) throw new Error(`${agentId} already has a conversation called ${this.nameOf(agentId, to) ?? to}`);
 		for (let n = 2; taken(to); n++) to = `${from}-branch-${n}`;
 
 		const copied = branchFile(file, leaf, path.join(root, to));
@@ -2508,7 +2532,7 @@ export class AgentManager {
 	 * It is a copy made for the other agent, and then the original removed, on the paths a branch
 	 * and a removal take. So what goes along is what a branch takes: what was said, the folder the
 	 * owner opened for it (where the other agent may work there) and the outside-content mark,
-	 * never less, with its pin. What does not go along is everything that was the first agent's or
+	 * never less, with its pin and its name. What does not go along is everything that was the first agent's or
 	 * given to it there: what the owner allowed in the conversation (asked again when needed), the
 	 * yes to change that agent's own instructions, its group, and what was set up for the
 	 * conversation alone (event sources, MCP servers, skills, schedules, its goal), which is
@@ -2554,6 +2578,8 @@ export class AgentManager {
 		if (folder) this.kv.set(`folder:${toAgent}:${to}`, folder);
 		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
 		if (bookmarks.length) this.kv.set(`bookmarks:${toAgent}:${to}`, bookmarks);
+		const name = this.nameOf(agentId, from);
+		if (name) this.nameSession(toAgent, to, name);
 		const pinned = this.pinned().includes(`${agentId}:${from}`);
 		let gone: Awaited<ReturnType<AgentManager["removeSession"]>>;
 		try {

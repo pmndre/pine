@@ -272,7 +272,8 @@ or close a tab for your owner on a conversation, the tool is `set_conversation` 
 | `remove_group` `name` [`agent`] | Removes a group and its conversations for good (not an agent's main one). You confirm every time ([agents.md](agents.md), "Groups of conversations") |
 
 - A renamed conversation keeps its history, pin, tab, group and setup; a group takes the
-  conversation's branches along.
+  conversation's branches along. A name can be any text, with spaces and emoji ("Login fix 🔐"),
+  and is shown as written; `conversations` lists it with its key, and `name` takes either.
 - A tab the agent opens appears behind yours. Closing one ends its own subscriptions (you are
   asked) and keeps the conversation.
 - Reading shows no tool results, so it is no way around another agent's sandbox. Reading a

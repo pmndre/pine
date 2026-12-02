@@ -2875,13 +2875,17 @@ export class PineTui {
 				getArgumentCompletions: async (prefix) => {
 					const t = this.active;
 					if (t.kind !== "chat") return null;
-					return (await this.client.sessions(t.agent).catch(() => [])).filter((s) => s.session.startsWith(prefix)).map((s) => ({ value: s.session, label: s.session, description: `${s.tasks} messages` }));
+					return (await this.client.sessions(t.agent).catch(() => [])).filter((s) => s.session.startsWith(prefix) || (s.name ?? "").startsWith(prefix)).map((s) => ({ value: s.name ?? s.session, label: s.name ?? s.session, description: `${s.tasks} messages` }));
 				},
 				run: async (args) => {
 					const t = chat();
 					if (!t) return;
-					if (args.trim()) return this.openTab(t.agent, args.trim());
-					return this.pickSession();
+					const wanted = args.trim();
+					if (!wanted) return this.pickSession();
+					// A conversation is found by its name as well as by its key: a name with other characters is kept under another key.
+					const list = await this.client.sessions(t.agent).catch(() => []);
+					const found = list.find((s) => s.session === wanted) ?? list.find((s) => s.name === wanted);
+					return this.openTab(t.agent, found?.session ?? wanted);
 				},
 			},
 			{ name: "tab", description: "Go to tab number", argumentHint: "<n>", run: (args) => (this.tabs[Number(args) - 1] ? this.activate(this.tabs[Number(args) - 1]) : this.flash("no such tab")) },

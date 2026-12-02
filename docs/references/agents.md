@@ -212,6 +212,10 @@ A session is one conversation with its history.
 | a name (`tg-123456`, `case-okapi`) | A separate named conversation |
 | `new` | A fresh conversation for that one task |
 
+A conversation you rename (`/rename`, Rename in the app) can be called anything, "Login fix 🔐" or
+"修复登录" too, and is shown as you wrote it. Its key stays plain letters for its folder on disk
+(`Login_fix_`); the list of conversations shows both, and either finds it.
+
 Routes pick the session with `"session"`, the CLI with `--session`. Telegram messages arrive in the
 conversation that subscribed to the Telegram source. A run started by an untrusted event uses a
 twin session ending in `~u`, so it never sees or extends your conversation.
@@ -293,8 +297,8 @@ Only you can: no agent has a tool for it.
 | Pine app | Drag it onto the other agent in the side bar, or Move to Agent in its menu; several at once when selected. The app asks first ([desktop.md](desktop.md)) |
 | Control API | `POST /agents/<id>/move` `{ session, to }` ([api.md](api.md)) |
 
-The other agent gets what was said, the folder you opened for it (where it may work there), the pin
-and the outside-content mark. It reads everything, also what the first agent's tools returned. It
+The other agent gets what was said, the folder you opened for it (where it may work there), the pin,
+its name and the outside-content mark. It reads everything, also what the first agent's tools returned. It
 does not get what you allowed the first agent in that conversation (it asks again), the group, or
 what was set up only for that conversation (event sources, MCP servers, skills, schedules, a goal):
 those are removed with the original, as when you remove a conversation. If the other agent has a
