@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { ConfigError, effectiveMcp, loadConfig } from "../src/config.ts";
 import { Limiter } from "../src/limiter.ts";
+import { openDb, TaskStore } from "../src/store.ts";
 import { parseCron } from "../src/timers.ts";
 import { callTiming, matchWhen, parseDuration, render, renderDeep, speedOf, speedText, topicMatches } from "../src/util.ts";
 import { harness, sleep } from "./support/harness.ts";
@@ -56,12 +58,12 @@ test("the limiter orders by priority and lends a slot while a run waits for othe
 
 test("configuration problems are reported together and name the file", async () => {
 	const h = await harness({ agents: { main: {} }, start: false });
-	fs.writeFileSync(path.join(h.home, "pine.json"), JSON.stringify({ main: "nobody", routes: [{ on: "x", agent: "ghost" }, { on: "y" }], mcp: { bad: {} }, http: { hooks: { open: {} } }, plugins: ["pine:telegram"] }));
+	fs.writeFileSync(path.join(h.home, "pine.json"), JSON.stringify({ main: "nobody", routes: [{ on: "x", agent: "ghost" }, { on: "y" }], mcp: { bad: {} }, http: { hooks: { open: {} } }, plugins: ["pine:telegram"], ui: { toolCalls: "all" } }));
 	fs.writeFileSync(path.join(h.home, "agents", "main", "agent.json"), JSON.stringify({ delegates: ["ghost"], token: "${PINE_TEST_UNSET_VAR}" }));
 	assert.throws(() => loadConfig(h.home), (e: any) => {
 		assert.ok(e instanceof ConfigError);
 		const all = e.problems.join("\n");
-		for (const expected of ['main agent "nobody"', 'unknown agent "ghost"', "needs one of agent, call, ask, publish, set, run", 'mcp.bad needs "command", "url" or "pine"', "PINE_TEST_UNSET_VAR is not set", 'needs a "secret"', "pine.json: plugins: plugins are gone. Telegram, MQTT and watched folders are event sources now"]) assert.ok(all.includes(expected), `missing: ${expected}\n${all}`);
+		for (const expected of ['main agent "nobody"', 'unknown agent "ghost"', "needs one of agent, call, ask, publish, set, run", 'mcp.bad needs "command", "url" or "pine"', "PINE_TEST_UNSET_VAR is not set", 'needs a "secret"', "pine.json: plugins: plugins are gone. Telegram, MQTT and watched folders are event sources now", "ui.toolCalls is one of compact, standard, extended"]) assert.ok(all.includes(expected), `missing: ${expected}\n${all}`);
 		assert.ok(!all.includes("no model"), "no model is how a new home starts, not a problem");
 		return true;
 	});
@@ -178,4 +180,37 @@ test("a model call is split at its first token into reading the prompt and writi
 	// Several calls of a task: tokens over time, not the mean of the rates.
 	const sum = { readTokens: 18_000 + 2000, readMs: 12_000 + 8000, writeTokens: 420 + 80, writeMs: 10_000 + 10_000 };
 	assert.deepEqual(speedOf(sum), { read: 1000, write: 25 });
+});
+
+test("renaming a conversation or agent updates meta.board on stored tasks", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-store-"));
+	const db = openDb(dir);
+	t.after(() => {
+		db.close();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	const tasks = new TaskStore(db);
+	const add = (agent: string, session: string, meta: Record<string, unknown>) =>
+		tasks.insert({ agent, session, kind: "delegate", prompt: "do work", status: "pending", priority: 0, created: 1, hops: 0, depth: 1, meta });
+
+	const boardOnly = add("helper", "_t1", { board: "main:work" });
+	const withNotify = add("helper", "_t2", { board: "main:work", notify: { agent: "main", session: "work" } });
+	const otherAgent = add("main", "_t3", { board: "helper:work" });
+	const otherSession = add("helper", "_t4", { board: "main:work2" });
+
+	tasks.rename("main", "work", "renamed");
+	assert.equal(tasks.get(boardOnly.id)!.meta.board, "main:renamed", "meta.board updates even without meta.notify");
+	assert.deepEqual(tasks.get(withNotify.id)!.meta, { board: "main:renamed", notify: { agent: "main", session: "renamed" } });
+	assert.equal(tasks.get(otherAgent.id)!.meta.board, "helper:work", "another agent's board is untouched");
+	assert.equal(tasks.get(otherSession.id)!.meta.board, "main:work2", "another conversation's board is untouched");
+
+	const agentBoardOnly = add("main", "_t5", { board: "helper:notes" });
+	const agentChain = add("main", "_t6", { board: "helper:notes", chain: ["helper", "main"], notify: { agent: "helper", session: "notes" } });
+	const sessionNamedHelper = add("main", "_t7", { board: "main:helper" });
+
+	tasks.renameAgent("helper", "scholar");
+	assert.equal(tasks.get(agentBoardOnly.id)!.meta.board, "scholar:notes", "renameAgent updates meta.board even without chain or notify");
+	assert.deepEqual(tasks.get(agentChain.id)!.meta, { board: "scholar:notes", chain: ["scholar", "main"], notify: { agent: "scholar", session: "notes" } });
+	assert.equal(tasks.get(otherAgent.id)!.meta.board, "scholar:work");
+	assert.equal(tasks.get(sessionNamedHelper.id)!.meta.board, "main:helper", "a session named like the renamed agent is untouched");
 });

@@ -65,7 +65,16 @@ export function learnHome(p: string | undefined): void {
 	if (m && !home) home = m[1];
 }
 export const tilde = (p: string) => (home && (p === home || p.startsWith(`${home}/`)) ? `~${p.slice(home.length)}` : p);
-export const baseName = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
+/** The last part of a path. A path of Windows (a drive letter, or a share's two backslashes) is cut at either separator: the page shows folders of whatever system its pine runs on. */
+/** What was typed into a field that takes several things separated by commas: each once, in the order given, without the blanks. */
+export const commaList = (text: string): string[] => [...new Set(text.split(",").map((x) => x.trim()).filter(Boolean))];
+/** Whether two lists hold the same things in the same order. */
+export const sameList = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+export const baseName = (p: string) => {
+	const cut = /^[A-Za-z]:[\\/]|^\\\\/.test(p) ? /[\\/]+/ : /\/+/;
+	return p.split(cut).filter(Boolean).pop() || p;
+};
 
 export const took = (ms: number | undefined) => (ms === undefined ? "" : ms < 1000 ? `${Math.round(ms)} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
 export const clock = (secs: number) => (secs < 60 ? `${secs}s` : secs < 3600 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${Math.floor(secs / 3600)}h ${String(Math.floor((secs % 3600) / 60)).padStart(2, "0")}m`);
@@ -79,6 +88,16 @@ export function ago(ts: number, now = Date.now()): string {
 	if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;
 	const d = Math.floor(s / 86_400);
 	return d < 30 ? `${d} d ago` : new Date(ts).toLocaleDateString();
+}
+
+/** How long ago, in a side-bar row's narrow column: "now", "5 min", "3 h", "12 d", then the day ("Nov 12"). */
+export function shortAgo(ts: number, now = Date.now()): string {
+	const s = Math.max(0, Math.round((now - ts) / 1000));
+	if (s < 60) return "now";
+	if (s < 3600) return `${Math.floor(s / 60)} min`;
+	if (s < 86_400) return `${Math.floor(s / 3600)} h`;
+	const d = Math.floor(s / 86_400);
+	return d < 30 ? `${d} d` : new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 export function until(ts: number, now = Date.now()): string {
@@ -192,6 +211,12 @@ export const MODES: Array<{ value: string; label: string; about: string }> = [
 	{ value: "plan", label: "Plan", about: "Read-only: looks, reads and asks, but changes nothing. The answer is a plan. Lasts until pine restarts." },
 	{ value: "manual", label: "Manual", about: "Works in a sandbox and waits for your go-ahead before each command, edit and message." },
 	{ value: "bypass", label: "Bypass", about: "No sandbox and no questions. Nothing is checked. Lasts until pine restarts." },
+];
+
+export const SUBAGENT_WAITS: Array<{ value: "agent" | "always" | "never"; label: string; about: string }> = [
+	{ value: "agent", label: "Agent decides", about: "The agent decides for each task whether it waits for its sub-agents or goes on meanwhile." },
+	{ value: "always", label: "Always wait", about: "The agent always waits for its sub-agents' answers." },
+	{ value: "never", label: "Never wait", about: "The agent goes on at once, and its sub-agents' answers come later as one message. Where that cannot be, it waits." },
 ];
 
 export const REASONING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

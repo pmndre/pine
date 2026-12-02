@@ -6,17 +6,71 @@ import os from "node:os";
 import path from "node:path";
 import { Agent, fetch } from "undici";
 
+function isPrivateIPv4(a: number, b: number, c: number): boolean {
+	// Of 192.0.x.x only two blocks are set aside (192.0.0.0/24 for protocols, 192.0.2.0/24 for examples). The rest
+	// is the public internet: iana.org is there, and so is a large hosting network.
+	return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+}
+
+/** Parse an IPv6 address (with optional brackets, zone id, or dotted IPv4 tail) into its eight 16-bit groups. */
+function parseIPv6(raw: string): number[] | undefined {
+	let s = raw.trim();
+	if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+	const zone = s.indexOf("%");
+	if (zone >= 0) s = s.slice(0, zone);
+	if (!s.includes(":")) return undefined;
+	const lastColon = s.lastIndexOf(":");
+	const tail = s.slice(lastColon + 1);
+	if (tail.includes(".")) {
+		if (!net.isIPv4(tail)) return undefined;
+		const [a, b, c, d] = tail.split(".").map(Number);
+		s = `${s.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+	}
+	const halves = s.split("::");
+	if (halves.length > 2) return undefined;
+	const left = halves[0] ? halves[0].split(":") : [];
+	const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+	let parts: string[];
+	if (halves.length === 2) {
+		const missing = 8 - left.length - right.length;
+		if (missing < 1) return undefined;
+		parts = [...left, ...Array<string>(missing).fill("0"), ...right];
+	} else parts = left;
+	if (parts.length !== 8) return undefined;
+	const groups: number[] = [];
+	for (const p of parts) {
+		if (!/^[0-9a-f]{1,4}$/i.test(p)) return undefined;
+		groups.push(Number.parseInt(p, 16));
+	}
+	return groups;
+}
+
 /** Addresses that are not on the public internet: loopback, private ranges, link-local, multicast. */
 export function isPrivateAddress(ip: string): boolean {
 	if (net.isIPv4(ip)) {
 		const [a, b, c] = ip.split(".").map(Number);
-		// Of 192.0.x.x only two blocks are set aside (192.0.0.0/24 for protocols, 192.0.2.0/24 for examples). The rest
-		// is the public internet: iana.org is there, and so is a large hosting network.
-		return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+		return isPrivateIPv4(a, b, c);
 	}
-	const v = ip.toLowerCase();
-	if (v.startsWith("::ffff:")) return isPrivateAddress(v.slice(7));
-	return v === "::" || v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe8") || v.startsWith("fe9") || v.startsWith("fea") || v.startsWith("feb") || v.startsWith("ff") || v.startsWith("64:ff9b:");
+	const g = parseIPv6(ip);
+	if (!g) return false;
+	const [g0, g1, g2, g3, g4, g5, g6, g7] = g;
+	const zeros4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0;
+	// IPv4-mapped (::ffff:0:0/96): judge by the embedded IPv4 address, whether written dotted or as WHATWG hex groups.
+	if (zeros4 && g4 === 0 && g5 === 0xffff) return isPrivateIPv4(g6 >> 8, g6 & 0xff, g7 >> 8);
+	// Unspecified (::), loopback (::1), deprecated IPv4-compatible (::/96), and IPv4-translated (::ffff:0:0:0/96).
+	if (zeros4 && ((g4 === 0 && g5 === 0) || (g4 === 0xffff && g5 === 0))) return true;
+	// 6to4 (2002::/16) carries an IPv4 address in its second and third groups.
+	if (g0 === 0x2002) return isPrivateIPv4(g1 >> 8, g1 & 0xff, g2 >> 8);
+	// Unique local (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10), multicast (ff00::/8),
+	// NAT64 (64:ff9b::/96, 64:ff9b:1::/48), discard-only (100::/64), and Teredo (2001::/32).
+	return (
+		(g0 & 0xfe00) === 0xfc00 ||
+		(g0 & 0xff80) === 0xfe80 ||
+		(g0 & 0xff00) === 0xff00 ||
+		(g0 === 0x0064 && g1 === 0xff9b) ||
+		(g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) ||
+		(g0 === 0x2001 && g1 === 0)
+	);
 }
 
 /**

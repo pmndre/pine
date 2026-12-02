@@ -161,6 +161,7 @@ export class Client {
 	post = <T>(url: string, body: unknown = {}) => this.call<T>("POST", url, body);
 
 	agents = () => this.get<AgentInfo[]>("/agents");
+	settings = () => this.get<Array<{ key: string; now: string }>>("/settings");
 	status = () => this.get<any>("/status");
 	models = () => this.get<string[]>("/models");
 	sessions = (agent: string) => this.get<Conversation[]>(`/agents/${agent}/sessions`);
@@ -203,6 +204,9 @@ export class Client {
 	turn = (agent: string, session: string) => this.get<TurnView>(`/agents/${agent}/view/turn?session=${encodeURIComponent(session)}`);
 	turnDiff = (agent: string, session: string, file: string) => this.get<{ diff: string; truncated: boolean }>(`/agents/${agent}/view/turndiff?session=${encodeURIComponent(session)}&path=${encodeURIComponent(file)}`);
 	output = (task: number) => this.get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript?full=1`);
+	/** What pine has to tell or ask at a start (src/notices.ts). An older pine has no such call. */
+	notices = () => this.get<{ notices: Array<{ id: string; kind: "needed" | "offer" | "news"; title: string; text: string; action?: { do: string }; terminal?: string; here?: boolean }> }>("/notices");
+	answerNotice = (id: string, answer: "later" | "seen") => this.post<{ notices: unknown[] }>(`/notices/${encodeURIComponent(id)}`, { answer });
 	tabs = () => this.get<{ tabs: Array<{ agent: string; session: string }>; active: number; code?: boolean; notify?: boolean }>("/ui/tabs");
 	saveTabs = (tabs: Array<{ agent: string; session: string }>, active: number, code = false, notify = true) => this.post<{ ok: boolean }>("/ui/tabs", { tabs, active, code, notify });
 	history = (agent: string, session: string, limit = 30) => this.get<Task[]>(`/tasks?agent=${encodeURIComponent(agent)}&session=${encodeURIComponent(session)}&limit=${limit}`);

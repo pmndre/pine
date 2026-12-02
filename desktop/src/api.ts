@@ -90,6 +90,8 @@ export interface AgentInfo {
 	description: string;
 	/** Its own color (`#rrggbb`), where it has one: the source of its avatar's scheme. */
 	color?: string;
+	/** What its avatar shows in place of its initial, where it has one: one or two characters, such as initials. */
+	initials?: string;
 	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
 	scroll?: Scroll;
 	workspace: string;
@@ -104,6 +106,7 @@ export interface AgentInfo {
 export type Mode = "manual" | "safe" | "auto" | "bypass" | "plan";
 /** Where a conversation goes when the owner sends a message: move the message to the top, or follow the answer at the end (`SCROLLS` in src/config.ts). */
 export type Scroll = "follow" | "top";
+export type SubagentWait = "agent" | "always" | "never";
 
 export interface Conversation {
 	session: string;
@@ -171,6 +174,8 @@ export interface SwarmInfo {
 	until: number;
 	/** The sub-agent that checks the answer right now. */
 	checking?: number;
+	/** The task of the round it is in: for a swarm that was just started, the owner's job as a message. */
+	task?: number;
 	note: string;
 	event?: string;
 }
@@ -182,6 +187,8 @@ export interface GoalInfo {
 	status: "active" | "paused" | "met" | "blocked" | "limit";
 	round: number;
 	until: number;
+	/** The task of the round it is in: for a goal that was just set, the owner's objective as a message. */
+	task?: number;
 	note: string;
 	reason?: string;
 	event?: string;
@@ -322,6 +329,13 @@ export interface Decisions {
 	models: Array<{ name: string; model: string; server?: string; host?: string; where: string; routes: string[] }>;
 }
 
+/** Web search (src/search.ts): the engine used when an agent names none, and the keys pine keeps. */
+export interface WebSearch {
+	engine: "brave" | "keenable" | "duckduckgo";
+	chosen?: string;
+	keys: Record<"brave" | "keenable", { set: boolean; console: string }>;
+}
+
 export interface McpServer {
 	name: string;
 	scope: string;
@@ -340,6 +354,7 @@ export interface Setting {
 	title?: string;
 	about: string;
 	kind: "model" | "theme" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
 }
@@ -349,6 +364,7 @@ export interface AgentDetail {
 	main: boolean;
 	description: string;
 	color?: string;
+	initials?: string;
 	scroll?: Scroll;
 	workspace: string;
 	dir: string;
@@ -359,6 +375,11 @@ export interface AgentDetail {
 	tools: string[];
 	allTools: string[];
 	delegates: string[];
+	/** The topics of the owner's own events that routes of the agent's own may listen to. */
+	listen: string[];
+	subagents?: boolean;
+	subagentWait?: SubagentWait;
+	defaultSubagentWait?: SubagentWait;
 	network: boolean;
 	read: string[];
 	write: string[];
@@ -408,9 +429,23 @@ export interface Skill {
 	scope: "local" | "agent" | "global";
 	dir: string;
 	managed: boolean;
+	/** In a skill folder of the agent's: a file in the agent's workspace, which the agent edits itself. */
+	own?: boolean;
+	folder?: string;
 	agent?: string;
 	session?: string;
 	instructions?: string;
+}
+
+/** A folder in an agent's workspace whose skills the agent keeps itself, as files. */
+export interface SkillFolder {
+	agent: string;
+	dir: string;
+	/** From the agent's workspace. */
+	folder: string;
+	skills: string[];
+	/** The agent's own entry, which can be taken away here (one for all agents in pine.json cannot). */
+	listed: boolean;
 }
 
 export interface Schedule {
@@ -421,10 +456,12 @@ export interface Schedule {
 	task?: string;
 	next?: number;
 	topic: string;
-	/** Its times as the form takes them: one of the three. */
+	/** Its times as the form takes them: one of the four. */
 	cron?: string;
 	every?: string;
 	at?: string;
+	/** Each time pine has started. */
+	start?: boolean;
 }
 
 export interface AskQuestion {
@@ -508,6 +545,17 @@ export interface LoginState {
 }
 
 /** The owner's own browser as the agents' browser (src/chrome.ts): whether pine is connected to the browsers there, and whether its extension answers. */
+/** Something pine tells or asks at a start (src/notices.ts): text of pine's own, and what a yes does, by name. */
+export interface Notice {
+	id: string;
+	kind: "needed" | "offer" | "news";
+	title: string;
+	text: string;
+	action?: { do: string; label: string; url?: string };
+	/** Only a page on the computer pine runs on can do it. */
+	here?: boolean;
+}
+
 export interface OwnBrowser {
 	/** pine was connected to the browsers of its computer. */
 	set: boolean;
@@ -611,10 +659,12 @@ export const api = {
 	addGroup: (agent: string, name: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "add", name }),
 	renameGroup: (agent: string, name: string, to: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "rename", name, to }),
 	removeGroup: (agent: string, name: string) => post<GroupRemoved>(`${a(agent)}/groups`, { action: "remove", name }),
-	sortConversations: (agent: string, order: "recent" | "name") => post<{ order: string }>(`${a(agent)}/groups`, { action: "order", to: order }),
+	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
+	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),
 	folder: (agent: string, session: string) => get<{ folder?: string; workspace: string }>(`${a(agent)}/folder${s(session)}`),
-	folders: (agent: string) => get<Array<{ session: string; folder: string }>>(`${a(agent)}/folders`),
+	/** The conversations of an agent that have a folder; with `dir`, those that work in that folder (pine says which, whatever way the path is written). */
+	folders: (agent: string, dir?: string) => get<Array<{ session: string; folder: string }>>(`${a(agent)}/folders${dir ? `?in=${encodeURIComponent(dir)}` : ""}`),
 	setFolder: (agent: string, session: string, folder: string | null) => post<{ folder?: string }>(`${a(agent)}/folder`, { session, folder }),
 	programs: (agent: string, session: string) => get<Program[]>(`${a(agent)}/programs${s(session)}`),
 	/** The browser of a conversation, for the panel beside it: where it is, what the owner does in it, an address the owner opens. */
@@ -678,6 +728,11 @@ export const api = {
 	// the folder a conversation works in
 	changes: (agent: string, session: string) => get<{ root: string; repo: boolean; branch?: string; /** The repository's top folder: `files` are paths from there. */ top?: string; worktree?: { branch: string; base: string; ahead: number; behind: number; dirty: number; merged: boolean }; files: Change[]; more: boolean }>(`${a(agent)}/view/changes${s(session)}`),
 	diff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/diff${s(session)}&path=${e(file)}`),
+	/** pine's home, read-only, for the file browser: a file that holds a secret is marked `secret` and comes without its text. */
+	homeTree: (dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number; secret?: true }>; more: boolean }>(`/home/tree?path=${e(dir)}`),
+	homeFile: (file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" }>(`/home/file?path=${e(file)}&max=2000000`),
+	/** Saves a file of pine's home that is the owner's to change by hand; pine refuses the others. */
+	homeWrite: (file: string, text: string) => post<{ size: number }>("/home/write", { path: file, text }),
 	tree: (agent: string, session: string, dir: string) => get<{ entries: Array<{ name: string; dir: boolean; size: number }>; more: boolean }>(`${a(agent)}/view/tree${s(session)}&path=${e(dir)}`),
 	file: (agent: string, session: string, file: string) => get<{ text?: string; size: number; binary: boolean; truncated: boolean }>(`${a(agent)}/view/file${s(session)}&path=${e(file)}&max=2000000`),
 	writeFile: (agent: string, session: string, file: string, text: string) => post<{ size: number }>(`${a(agent)}/view/write`, { session, path: file, text }),
@@ -705,7 +760,7 @@ export const api = {
 	subscribeAll: (source: string, details: Record<string, unknown> = {}) => post<any>("/subscribe", { source, ...details }),
 	unsubscribeAll: (source: string) => post<{ unsubscribed: boolean }>("/unsubscribe", { source }),
 	schedules: () => get<Schedule[]>("/schedules"),
-	addSchedule: (body: { name: string; task: string; cron?: string; every?: string; at?: string; agent?: string; session?: string; replace?: string }) => post<Schedule>("/schedules", body),
+	addSchedule: (body: { name: string; task: string; cron?: string; every?: string; at?: string; start?: boolean; agent?: string; session?: string; replace?: string }) => post<Schedule>("/schedules", body),
 	removeSchedule: (name: string, agent?: string) => post<{ removed: boolean }>("/schedules/remove", { name, agent }),
 	routes: () => get<Route[]>("/routes"),
 	addRoute: (body: Record<string, string | undefined>) => post<{ name: string; lines: string[]; wider?: string }>("/routes", body),
@@ -715,6 +770,9 @@ export const api = {
 	overview: () => get<Overview>("/overview"),
 	/** The skill files pine cannot read, so that no agent has those skills. An older pine has no such call. */
 	unreadSkills: () => get<UnreadSkill[]>("/skills/unread"),
+	/** What pine has to tell or ask at a start. An older pine has no such call. */
+	notices: () => get<{ notices: Notice[] }>("/notices"),
+	answerNotice: (id: string, answer: "later" | "seen") => post<{ notices: Notice[] }>(`/notices/${encodeURIComponent(id)}`, { answer }),
 	ownBrowser: () => get<OwnBrowser>("/chrome"),
 	connectOwnBrowser: (connect: boolean) => post<OwnBrowser>("/chrome", { connect }),
 	settings: () => get<Setting[]>("/settings"),
@@ -743,6 +801,10 @@ export const api = {
 	skills: () => get<Skill[]>("/skills"),
 	addSkill: (body: { name: string; description: string; instructions: string; agent?: string }) => post<{ name: string; dir: string; replaced: boolean }>("/skills", body),
 	removeSkill: (name: string, agent?: string, session?: string) => post<{ removed: boolean }>("/skills/remove", { name, agent, session }),
+	/** The skill folders agents keep themselves. An older pine has no such call. */
+	skillFolders: () => get<SkillFolder[]>("/skills/folders"),
+	addSkillFolder: (agent: string, folder: string) => post<{ agent: string; dir: string; skills: string[]; unread: number }>("/skills/folder", { agent, folder }),
+	removeSkillFolder: (agent: string, folder: string) => post<{ removed: boolean; skills: string[] }>("/skills/folder/remove", { agent, folder }),
 	mcp: () => get<McpServer[]>("/mcp"),
 	mcpStates: () => get<Record<string, string>>("/mcp/states"),
 	addMcp: (name: string, server: Record<string, unknown>, agent?: string) => post<{ ok: boolean }>("/mcp", { name, server, agent }),
@@ -759,6 +821,9 @@ export const api = {
 	decisions: () => get<Decisions>("/decisions"),
 	addDecision: (body: { name: string; server?: string; url?: string; model?: string; local?: boolean; key?: string }) => post<{ name: string; model: string; where: string; lines: string[] }>("/decisions", body),
 	removeDecision: (name: string) => post<{ removed: boolean }>("/decisions/remove", { name }),
+	search: () => get<WebSearch>("/search"),
+	searchKey: (engine: "brave" | "keenable", key: string) => post<WebSearch>("/search/key", { engine, key }),
+	searchKeyRemove: (engine: "brave" | "keenable") => post<WebSearch>("/search/key/remove", { engine }),
 	typesafeSignIn: (key: string) => post<{ signedIn: boolean }>("/decisions/typesafe", { key }),
 	typesafeSignOut: () => post<{ signedIn: boolean }>("/decisions/typesafe/remove", {}),
 	login: (provider: string, type?: "api_key" | "oauth") => post<{ id: string }>("/models/login", { provider, type }),
@@ -778,6 +843,8 @@ export interface BrowserState {
 	scale?: number;
 	/** The browser is the Pine app's own, and these are its tabs there (electron/browser-host.ts): the app lays the page itself over the panel. */
 	room?: string;
+	/** The browser is the owner's own (Chrome, Brave, Edge with pine's extension): its pages are tabs there, and none is drawn here. */
+	own?: boolean;
 	/** Why the last thing asked for was not done. */
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first. */
@@ -790,4 +857,6 @@ export const media = {
 	tool: (id: string) => `${MEDIA_BASE}/media/tool/${e(id)}`,
 	task: (task: number, n: number) => `${MEDIA_BASE}/tasks/${task}/images/${n}`,
 	workspace: (agent: string, file: string, session?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`,
+	/** A picture, a video or a sound in pine's home, for the Files tab. */
+	home: (file: string) => `${MEDIA_BASE}/home/media?path=${e(file)}`,
 };

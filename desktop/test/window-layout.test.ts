@@ -39,6 +39,7 @@ test("cleanWidths keeps finite widths within [120, 2000] and rounds them", () =>
 		{ sidebar: 240, view: 601 },
 	);
 	assert.deepEqual(cleanWidths({ sidebar: 120, code: 2000 }), { sidebar: 120, code: 2000 });
+	assert.deepEqual(cleanWidths({ files: 452.2 }), { files: 452 });
 });
 
 test("cleanTabs drops invalid entries, deduplicates by agent:session, and caps at 50", () => {
@@ -88,7 +89,7 @@ test("cleanWindowLayout sanitizes defaults, active clamping, order, and folded k
 			view: false,
 			order: ["view", "invalid", "code", "view"],
 			widths: { sidebar: 260, code: 10 },
-			folded: ["g1", "", "g1", "x".repeat(201), "g2"],
+			folded: ["g1", "", "g1", "x".repeat(401), "g2"],
 		}),
 		{
 			host: "box",
@@ -373,4 +374,62 @@ test("cleanWindowLayout keeps the arrangement of tabs, checked: conversations by
 	// What is not an arrangement is left out, and the rest of the layout stays.
 	assert.equal(cleanWindowLayout({ tabs: [], dock: { kind: "split", dir: "row", sizes: [], children: [] } })?.dock, undefined);
 	assert.equal(cleanWindowLayout({ tabs: [], dock: "row" })?.dock, undefined);
+});
+
+test("a window's lens is kept when it is one of the two, in its layout and in what the next window starts from", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	assert.equal(cleanWindowLayout({ tabs, lens: "automations" })?.lens, "automations");
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "worktrees" }) ?? {}, "lens"), false);
+	// The Agents lens is gone: a layout saved with it starts on the default one.
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "agents" }) ?? {}, "lens"), false);
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "bogus" }) ?? {}, "lens"), false);
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: 3 }) ?? {}, "lens"), false);
+	// Folders are a way to group the Agents lens now: a layout saved on the Projects lens starts on the default one.
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs, lens: "projects" }) ?? {}, "lens"), false);
+	assert.equal(cleanChromeLayout({ lens: "all" })?.lens, "all");
+	const layout = cleanWindowLayout({ tabs, lens: "automations" });
+	assert.ok(layout);
+	assert.equal(chromeOf(layout).lens, "automations");
+});
+
+test("how each lens is grouped is kept with a window's layout, for the lenses there are, and the page decides whether a lens has that mode", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs }) ?? {}, "grouped"), false);
+	assert.deepEqual(cleanChromeLayout({ grouped: { all: "folder", automations: "none", projects: "agent", bogus: "x" } })?.grouped, { all: "folder", automations: "none" });
+	assert.equal(Object.hasOwn(cleanChromeLayout({ grouped: { all: "Fol der" } }) ?? {}, "grouped"), false);
+	const layout = cleanWindowLayout({ tabs, grouped: { all: "time" } });
+	assert.ok(layout);
+	assert.deepEqual(chromeOf(layout).grouped, { all: "time" });
+});
+
+test("the agents shown, the filters and the order of each lens are kept with a window's layout, as plain short words", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	const none = cleanWindowLayout({ tabs }) ?? {};
+	assert.deepEqual(["shown", "filtered", "sorted"].filter((key) => Object.hasOwn(none, key)), []);
+	assert.deepEqual(cleanChromeLayout({ shown: ["scout", "", "scout", 3, "books"] })?.shown, ["scout", "books"]);
+	assert.deepEqual(cleanChromeLayout({ filtered: { all: ["unread", "unread", "Not A Word", 3], automations: [], projects: ["pinned"] } })?.filtered, { all: ["unread"] });
+	assert.deepEqual(cleanChromeLayout({ sorted: { all: "name:up", automations: "x y", bogus: "last:down" } })?.sorted, { all: "name:up" });
+	const layout = cleanWindowLayout({ tabs, shown: ["scout"], filtered: { all: ["pinned"] }, sorted: { all: "last:up" } });
+	assert.ok(layout);
+	assert.deepEqual([chromeOf(layout).shown, chromeOf(layout).filtered, chromeOf(layout).sorted], [["scout"], { all: ["pinned"] }, { all: "last:up" }]);
+});
+
+test("the names given to folders are kept with a window's layout and in what the next window starts from, as short plain text", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs }) ?? {}, "named"), false);
+	assert.deepEqual(cleanChromeLayout({ named: { "/dev/pine": "  Pine  ", "/dev/x": "", "/dev/y": 3, "": "nameless" } })?.named, { "/dev/pine": "Pine" });
+	assert.equal(Object.hasOwn(cleanChromeLayout({ named: ["/dev/pine"] }) ?? {}, "named"), false);
+	assert.equal(cleanChromeLayout({ named: { "/dev/pine": "x".repeat(200) } })?.named?.["/dev/pine"].length, 60);
+	const layout = cleanWindowLayout({ tabs, named: { "/dev/pine": "Pine" } });
+	assert.ok(layout);
+	assert.deepEqual(chromeOf(layout).named, { "/dev/pine": "Pine" });
+});
+
+test("what is pinned in the lenses is kept with a window's layout and in what the next window starts from, and left out when nothing is", () => {
+	const tabs = [{ agent: "main", session: "main" }];
+	assert.equal(Object.hasOwn(cleanWindowLayout({ tabs }) ?? {}, "pinned"), false);
+	assert.deepEqual(cleanChromeLayout({ pinned: ["project:/dev/pine", "", "project:/dev/pine"] })?.pinned, ["project:/dev/pine"]);
+	const layout = cleanWindowLayout({ tabs, pinned: ["worktree:/dev/pine/.pine/worktrees/x"] });
+	assert.ok(layout);
+	assert.deepEqual(chromeOf(layout).pinned, ["worktree:/dev/pine/.pine/worktrees/x"]);
 });

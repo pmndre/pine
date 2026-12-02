@@ -74,7 +74,10 @@ pine says that the app updates itself.
 | Skills that could not be loaded | One warning in the corner for all of them, with their names. It stays until you close it or the files are right, and comes back when other files fail. The agent is told with your next message ([agents.md](agents.md), "A skill that cannot be loaded") |
 | A sign-in in Settings > Models | Sign in to a Claude, ChatGPT or Copilot subscription in the browser, or any provider with an API key. If the current model cannot answer, pine switches to the provider's usual one and says which (**Another one…**); else it offers **Choose the model your agents run on**. The choice is `defaults.model` |
 | The first message | No agent writes first. Each introduces itself once, in its answer to your first message; `defaults.introduce` turns this off ([agents.md](agents.md), "Meeting an agent") |
-| The browser of the web tools is missing | Each pine version drives its own browser build. When it is not on this computer, the app asks once per version to fetch it (**Download** in Settings > General, `pine browser-install`). Until then the browser tools fail; web search and reading a page work |
+| What pine tells or asks at a start | pine keeps one list of what it has to tell or ask you when it starts, and every UI reads it: the app shows one notice at a time, the terminal UI says them when it opens. Three kinds: something this pine needs and does not have, something it offers, and news. **Not now** is kept by pine, so no UI asks again: what pine needs is asked again by the next version of pine, an offer never (Settings still has it), news goes with **Got it**. A notice about pine's own computer is not shown by an app that uses the pine of another machine |
+| The browser of the web tools is missing | Needed. Each pine version drives its own browser build. When it is not on this computer, pine asks to fetch it (**Download**; also in Settings > General, and `pine browser-install`). Until then the browser tools fail; web search and reading a page work |
+| The extension for your own browser | An offer, made once while a Chrome, Brave or Edge is on this computer and pine's extension does not answer: **Get the extension** connects pine to the browsers here and opens the extension's page in the Chrome Web Store ([mcp.md](mcp.md), "Your own browser") |
+| New views | News. pine has a view this home did not have, or pine updated one of its views that you had changed: yours is kept beside it under another name (`office-mine`), which the notice names ([views.md](views.md)) |
 
 ### Onboarding: getting started
 
@@ -145,8 +148,8 @@ needs something new says so: update pine and restart it.
 
 ## The window
 
-The side bar at the left shows one agent and its conversations, with the event log, Settings, the Manual
-and whether pine answers at its foot. Tabs hold conversations, Settings, the event log, the side
+The side bar at the left lists the agents you pick with their conversations, or their automations, with
+the event log, Files, Settings, the Manual and whether pine answers at its foot. Tabs hold conversations, Settings, the event log, the files of pine's home, the side
 panel (a conversation's files, terminal and browser) and the view.
 
 On Linux and Windows the menu button (☰) at the right of the tab bar replaces the menu bar, and
@@ -154,14 +157,59 @@ On Linux and Windows the menu button (☰) at the right of the tab bar replaces 
 type `Pine <folder>` in a terminal, for a conversation that works in it. The icon's badge counts
 conversations that wait for you.
 
-**The side bar.** It shows one agent at a time: the agent of the conversation in front. Under the
-agent switcher at its top are that agent's own conversation (`main conversation`), in no group, then its groups,
-pinned ones, then the rest by last use or name. Conversations of other agents stay in their tabs.
-Drag the edge to resize; `⌘B` hides it.
+**The side bar.** Its top line: the button that hides it (`⌘B`), Search (`⌘K`) and the lens bar.
+Under it, in every lens: the agent picker, the activity row, and a toolbar: what the lens starts,
+and one menu for how its list is grouped, ordered and filtered (Group by, Sort by, Show, Reset to defaults). The foot is
+one line, the same in every lens: the machine, then icons for Events, Files, the view, Settings and the Manual (rows with their
+names in a phone-wide window). Drag the edge to resize.
 
-**Other agents' activity.** Right under the switcher, a section, Other agents (its title folds it),
-gives each other agent that needs something a line: its name, what it needs and its mark. A click opens its conversation that needs it. Three
-lines at most, then `N more`, which opens the switcher. With nothing going on there are no lines.
+**Lenses.** The lens bar picks what the side bar lists. A window starts in `Agents` and keeps its
+lens. The agents shown in the picker hold in both. The agents shown, each lens's grouping and
+filters, and the order are kept with the window: after a restart the side bar is as you left it.
+
+| Lens | What it shows | Group by | Show only | Its toolbar starts |
+|---|---|---|---|---|
+| `Agents` | The agents shown, with their conversations | Agent (the default), Folder, Time, None | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | New conversation, or one in a folder you choose: with the one agent shown, else from a menu of the agents |
+| `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | New automation: a source or a schedule (both also for All agents), or a route, each a submenu of the agents shown |
+
+| Agents, grouped by | The list |
+|---|---|
+| Agent | A line per agent, and under it its own conversation, its groups, then the rest. An agent with only its own conversation is one line, which opens it. One agent shown alone has none (the picker is its line), and the menu calls this Groups |
+| Folder | A line per folder, like an agent's, with the conversations that work in it, a repository's worktrees under it (a click on one offers to merge, update or discard it), then No folder. The filter Pinned keeps all of a pinned folder or worktree |
+| Time | Today, Yesterday, This week, Earlier, then Not used yet: conversations nothing was said in, such as a new agent's own |
+| None | One list, the newest first |
+
+In every grouping the list starts with Pinned: the pinned conversations of the agents shown. It is
+a way to them; each is still where it belongs in the list below. Sort by (Last used or Name,
+Descending or Ascending) orders the whole list, in every grouping. The menu's button is lit while
+the list is not at its default, and counts the filters that are on. A click on a line or a title folds
+what is under it (the chevron at its start); folded, it shows the mark of what is inside (and `!`
+even when open). Folds, pins and the names you gave folders are kept with the window too.
+
+| On a line | What it does |
+|---|---|
+| The plus | A new conversation there: with that agent, in that group, in that folder |
+| The folder button, the branch button | A conversation with that agent in a folder you choose; one in a new worktree of that folder. On a worktree's line, the merge button: merge, update or discard it |
+| More (⋯) or a right click, on an agent | The agent's menu: New Conversation, Open a Folder…, New Group…, Rename…, Avatar…, Agent Settings…, Remove… (not the main agent). Also on its row in the agent picker, and on the picker while it shows that agent alone |
+| More (⋯) or a right click, on a folder | New Conversation, New Worktree…, Rename… (a name of your own in the side bar; the folder keeps its name), Pin or Unpin: pinned, it goes first and has a star. A worktree is pinned the same way |
+
+More (⋯) on any line or row is its right click's menu. A conversation's row: its mark (else a house
+for the agent's own one, a star for a pinned one, a branch for a branch or a worktree), its name, how long ago it was used (`now`, `5 min`, `3 h`, `2 d`, `Nov 12`,
+none before anything was said) and its agent's avatar (not with one agent shown or grouped by
+Agent). Under the pointer, More takes the last place.
+
+| In the agent picker | What it does |
+|---|---|
+| The picker | The agents the side bar shows: All agents, one agent with what it is for, or several. Opens a list: All agents, then every agent with its mark |
+| `Find an agent` | The field at the top of the agent picker's list: type part of a name. Only the list of agents scrolls; the actions below stay in reach |
+| An agent, All agents | Shows it alone, or all of them, and closes the list |
+| The check box at the end of a row, `⌘`-click, `⌘↩` | Adds the agent to those shown or takes it away; the list stays open. A row shown has a check |
+| New group…, Rename…, Avatar…, Agent settings…, Remove… | With one agent shown: for that agent |
+| New agent… | Name, instructions, model; its conversation opens in a tab |
+
+**Activity.** Under the picker, a line of avatars: every agent that needs you, then those that
+work, failed or have a new answer, each with a dot (red for needs you and failed). The one agent
+shown alone is left out. A click opens its conversation that calls for it. As many as fit, then `+N`, which opens the picker. With nothing going on there is no line.
 
 | Mark | What it means |
 |---|---|
@@ -172,29 +220,32 @@ lines at most, then `N more`, which opens the switcher. With nothing going on th
 
 The marks of a run that ended are kept while the window is open; reloading it clears them.
 
-| In the agent switcher | What it does |
-|---|---|
-| The switcher | The agent shown, with what it is for. Opens a list of every agent with its mark: those that need you first, then working, failed, new answer, then the rest |
-| Find an agent | The field at the top of that list: type part of a name. Only the list of agents scrolls; the actions below stay in reach |
-| An agent | Shows it, and brings its conversation used last to the front (its own when none was). In a phone-wide window the side bar stays open on its conversations, for you to pick one |
-| **Rename…**, **Color…**, Agent settings… | Its name, turned into a field; its color, over its avatar; its page in Settings |
-| **Remove…** | Not the main agent; asks whether to keep its folder |
-| New agent… | Name, instructions, model; its conversation opens in a tab |
-
-| At the head of the conversations (Conversations) | What it does |
-|---|---|
-| `+` New conversation, Open a folder…, New Group… | For the agent shown: a new conversation; one in a folder you pick; an empty group |
-| `+` Sort by Last Used, Name | The order of its conversations and groups |
-
-A conversation's right click: Open, Pin, Rename, Branch, Move to Group…, Open in New Window, Remove
-(Start over for an agent's own). Agents made or removed elsewhere (by the main agent, `pine agent add`, the terminal UI) show up or
+A conversation's right click: Open, Pin, Rename, Branch, Move to Group and Move to Agent (submenus),
+Select, Open in New Window, Remove (Start over for an agent's own). Agents made or removed elsewhere (by the main agent, `pine agent add`, the terminal UI) show up or
 go within seconds.
 
-**Groups of conversations** ([agents.md](agents.md#groups-of-conversations)): New Group… is in the
-`+` menu at the head of the conversations. The agent's own conversation and its branches are in no
-group: they stay at the top. Drag a conversation onto a group, or among the conversations in no group to take it out; its
-branches go along. Without a mouse: Move to Group…, or `Move conversation to group` in the palette
+**Groups of conversations** ([agents.md](agents.md#groups-of-conversations)) show in Agents
+grouped by Agent; New Group… is in the agent's menu. The agent's own conversation and its branches are in no
+group: they stay at the top. Without a mouse: Move to Group, or `Move conversation to group` in the palette
 (`/group`). A group's Remove Group… asks, then removes the group and all its conversations for good.
+
+**Several at once.** `⌘`-click a conversation to select it or take it out; click one, then
+`⇧`-click another, to select all between, as in an editor's file list. The toolbar's place then
+says how many, with Pin, Remove and `✕` (`esc`). The right click of a selected row is for all of
+them: Pin, Move to Group, Move to Agent, and Remove, which asks once and removes them all; what is
+for one conversation is greyed out. An agent's own conversation among them is started over, not
+removed: an agent always has one.
+
+**Dragging.** Drag a conversation, the selection, or a group by its line (it takes its
+conversations): onto a group of the same agent, onto the agent's line to take them out of their
+group, or onto Pinned to pin them. Dropped on another agent (its line, one of its groups), they are
+handed to that agent, after one question ([agents.md](agents.md#moving-a-conversation-to-another-agent)).
+Where it can be dropped shows a ring; near the list's top or bottom the list scrolls along. An
+agent's own conversation is not dragged.
+
+**The tab in front.** The side bar follows it: its agent is shown (in place of the one agent
+shown), whatever holds its row is unfolded, the row is highlighted, and the list scrolls to it if
+it is out of sight. Filters stay as you set them.
 
 **Tabs.** A tab shows the same dot and `!` as the side bar, and `★` for a conversation kept for
 good. `⌄` after a row lists its tabs. Drag a tab to reorder it, into another group or window. Its
@@ -203,24 +254,25 @@ Move to New Window, Pin or Unpin. Closing a tab keeps the conversation and your 
 side bar. With no tab open, `⌘W` closes the window. Close Others and the like keep a tab that waits
 for your answer, and an approval with no tab open opens the agent's main conversation.
 
-**With the keyboard.** In the side bar, Tab moves from the agent switcher to Search, the `+` at the
-head of the conversations, then the conversations: the agent's own one, each group, the rest.
-Arrows move and Enter opens. A row of tabs is one Tab stop (arrows, then Enter or Space). A row's
-buttons (a group's `+`, remove) show on hover or keyboard focus, always in a narrow window, and are
-Tab stops after their row. The `+` at the head of the conversations always shows.
+**With the keyboard.** In the side bar, Tab moves through the top line (in the lens bar arrows move,
+Enter or Space picks a lens), the agent picker, the activity row, the toolbar, then
+the list: each line or title, then its rows. Arrows move and Enter opens. A row of tabs is one Tab stop (arrows, then Enter or Space). A row's
+buttons (`⋯`, the folder button) show on hover or keyboard focus, always in a narrow window, and are
+Tab stops after their row. The toolbar always shows.
 
 **A conversation.** An empty one shows its agent: purpose, model, mode, whom it delegates to, and
 its skills, sources, schedules and MCP servers. Each turn's work (tool calls, thoughts, sub-tasks)
-is one line that a click opens; `↳ … ↗` opens a sub-agent's or delegated task's work in a tab.
+is one line that a click opens; while the agent works, the line shows none, the last six or all of its calls
+(`ui.toolCalls`, [tui.md](tui.md), "The tool calls of a turn"); `↳ … ↗` opens a sub-agent's or delegated task's work in a tab.
 Under each of your messages, when the pointer or the focus is on it (always on a touch screen):
 how long ago you sent it, **Go back to before this message** (it and everything after it are taken back,
 its text returns to the input: [coding.md](coding.md), "Taking a message back"), **Branch from here** (as a
 right click on the message offers it) and **Copy**.
-`⇧⌘Z` undoes your last message. Scrolled up, the view holds still, and a
+A wavy line above your last message always shows **Undo**, and `⇧⌘Z` does the same. Scrolled up, the view holds still, and a
 button brings you back to the end. The top line shows the conversation (`main / notes`), its folder and how full
-its context is (hover: cache share, speed). Your sent message moves to the top with the answer
-below it, unless the agent follows the answer ("When you send a message" in Settings > Agents):
-then your message stays at the bottom, as in a terminal.
+its context is (hover: cache share, speed). When you send a message, the conversation jumps: your
+message goes to the top with the answer below it, unless the agent follows the answer ("When you
+send a message" in Settings > Agents, `scroll`): then your message stays at the bottom, as in a terminal.
 
 **The input.**
 
@@ -230,8 +282,8 @@ then your message stays at the bottom, as in a terminal.
 | `⌥↩` | Sends a message that waits its turn |
 | `⇧↩`, `↑`, `esc` | A new line; earlier inputs; stops the agent |
 | `/`, `@` | Commands; the folder's files |
-| The bar under the input | `+` attaches files (or drop up to 10, 20 MB each; a dropped folder is opened for the conversation), the microphone, model, reasoning, mode and folder. `outside content` shows once the conversation has read something from outside |
-| The top right of the window | The side panel (`⌥⌘B`) and the view (`⇧⌘O`): open, close, or bring to front |
+| The bar under the input | `+` attaches files (or drop up to 10, 20 MB each; a dropped folder is opened for the conversation), stash (puts the message aside: "Stashing a message", below), the microphone, model, reasoning, mode and folder. `outside content` shows once the conversation has read something from outside |
+| The top right of the window, the radar at the side bar's foot | The side panel (`⌥⌘B`) and the view (`⇧⌘O`): open, close, or bring to front |
 
 `⌘T` (or `+` after the tabs) starts a conversation with the agent of the tab in front, `⌘O` one in
 a folder. `⇧⌘T` always asks which agent, as does `⌘T` from a tab without one.
@@ -242,6 +294,26 @@ from the right, one at a time. Below 768 pixels the side bar becomes a sheet fro
 button or `⌘B`). Below 640 pixels a sheet takes the whole width. `esc`, a click beside a sheet, `×`
 or picking a conversation puts it away. Below about 720 pixels Settings shows its pages as a row
 along the top. Zoom with `⌘+`, `⌘-`, `⌘0`.
+
+### The file browser: pine's home folder
+
+Files at the foot of the side bar (or `Files` in the palette) opens pine's home folder in a
+tab: its folders as a tree on the left, the file you pick on the right, in the editor a conversation's
+files have. A picture, a video or a sound is shown or played as what it is. Drag the edge between the
+tree and the file to give either more room (a double click puts it back). **Read the folders again**
+at the top of the tree reads them anew, and the button beside a file's name shows it in Finder.
+In a narrow tab the tree and the file take turns.
+
+| A file in pine's home | In the Files tab |
+|---|---|
+| In an agent's workspace; in `themes`, `views`, `skills`; `AGENTS.md`, `TOOLS.md`, `USER.md`; your rules for an agent (`agents/<id>/AGENTS.md`) | Yours to change: type, then **Save** (`⌘S`) |
+| pine's configuration (`pine.json`, an agent's `agent.json`) | Shown, marked **read-only**: change it in Settings, where pine checks what you set |
+| What pine keeps itself (`data/`, sessions, packages, the log) | Shown, marked **read-only** |
+| What holds secrets (`.env`, `auth.json`, `models.json`, key and token files, the sign-ins under `data/`) | A lock, never its text: change keys and sign-ins in Settings |
+
+A file that is open follows what is written to it: when an agent's tool call or task ends, and when
+you come back to the window, it is read again, here, in the files beside a conversation and in an
+agent's files in Settings. What you typed and did not save stays, with a note that the file changed on disk.
 
 ### Groups of tabs
 
@@ -279,7 +351,7 @@ Each window has its own tabs, groups, side bar and machine.
 ### Finding a conversation
 
 `⌘K` (or Search at the top of the side bar) finds conversations by name and by what was said in
-them, plus open tabs, agents, settings pages, commands and settings (under In Settings). In a
+them, plus open tabs, projects and their worktrees, agents, settings pages, commands and settings (under In Settings). In a
 conversation opened from a match, `↩` and `⇧↩` step through the marked words. It searches the last
 thousand tasks of all agents; for older messages, open the conversation and use `⌘F`. A
 conversation without a name is called by your first words in it; Rename (right click, `/rename`)
@@ -512,7 +584,7 @@ those, have the agent show the browser in the terminal UI, or set `"headed": tru
 
 ## The view
 
-The view (`⇧⌘O`, View > Toggle View, the radar at the top right, "View" in the palette) shows all of
+The view (`⇧⌘O`, View > Toggle View, the radar at the side bar's foot, "View" in the palette) shows all of
 pine at a glance in its own tab: every agent and its current work, who handed what to whom, the
 sub-agents, and what waits for you. A view is a script in the `views` folder of pine's home, picked
 at the top of the panel (`ui.view`). pine has three: `overview` (the default, in words), `office`
@@ -587,6 +659,18 @@ boards ([views.md](views.md) describes the layout).
 | The eye, at the top right | Follow activity (on at first), as does a double click on the empty board; the button beside it shows the whole board |
 | Zooming out; zooming in | Far out, a name and state per box (`working`, `waiting`, `asks you`, `idle`); close in, every piece of work with time and tools, every task with its worker |
 
+### Stashing a message
+
+A message you are writing can be put aside to do something else first: the stash button in the bar
+under the input, **Stash Message** (`⇧⌘S`, `Ctrl+Shift+S` elsewhere) or `/stash` in the palette
+takes the whole message (its text, its quotes with their replies, its files and pictures) out of the
+input and keeps it, at once. A conversation keeps any number of stashes, newest first, as badges
+above the input, each with its beginning, its age and how many quotes and files it holds:
+a click brings one back into the input, and when the input holds a message of its own that message is
+stashed in its place, so nothing is lost. The × beside a stash deletes it. Stashes stay with the
+conversation while the app runs, also when its tab is closed and opened again, as an unsent message
+does; quitting the app ends them.
+
 ## The manual
 
 **Manual** at the foot of the side bar (also **Help › Pine Manual**, `Manual` in the palette) opens
@@ -624,13 +708,13 @@ form shows (a command, two actions) opens read only.
 
 | Page | What you do there | By command or the main agent |
 |---|---|---|
-| General | **This app**: theme, updates, notifications. **pine**: version, started or attached, sandbox, Show log, Restart, Keep pine running after the app quits, the `pine` command, the web tools' browser, your own browser ([mcp.md](mcp.md), "Your own browser"), the home folder. **Worth a look**: what `pine check` says. **Defaults for agents**, **Limits**, **Security**: starting model, reasoning and mode, time limits, how many agents work at once, what pine asks. Hover a name for its key. Model-server tuning goes into `pine.json` by hand ([setup.md](setup.md), "pine's settings") | `set_setting`; `pine check`; `pine browser-install` |
-| Agents | Every agent and **New agent**. An agent's page edits its color, name, model and reasoning, "When you send a message", instructions (`AGENTS.md`, `SOUL.md`, `TOOLS.md`; `MEMORY.md`, and your rules when there are some, shown), permissions (mode, shell network, built-in tools, delegates), folders outside the workspace (read only or read and write); lists its own skills, MCP servers, sources (and the sources for all agents it listens to, with **Listen to**), schedules and routes (its own, and those that wake it); opens its conversations; and removes it. **Instructions for all agents**: `AGENTS.md`, `TOOLS.md`, `USER.md` of pine's home | `create_agent`, `update_agent`, `rename_agent`, `remove_agent`; `pine agent …` |
+| General | **This app**: theme, updates, notifications. **pine**: version, started or attached, sandbox, Show log, Restart, Keep pine running after the app quits, the `pine` command, the web tools' browser, your own browser ([mcp.md](mcp.md), "Your own browser"), the home folder. **Worth a look**: what `pine check` says. **Defaults for agents**, **Limits**, **Security**: starting model, reasoning and mode, whether agents wait for their sub-agents (**Wait for sub-agents**: Agent decides, Always wait, Never wait; `defaults.subagentWait`), time limits, how many agents work at once, what pine asks. **Conversations**: how a turn's tool calls show while an agent works (`ui.toolCalls`: `compact`, `standard`, `extended`; [tui.md](tui.md), "The tool calls of a turn"). Hover a name for its key. Model-server tuning goes into `pine.json` by hand ([setup.md](setup.md), "pine's settings") | `set_setting`; `pine check`; `pine browser-install` |
+| Agents | Every agent and **New agent**. An agent's page edits its avatar (color, and initials in place of its first letter), name, model and reasoning, "When you send a message", **Wait for sub-agents** (`subagents.wait`: **Use the global setting** with what Settings > General has now, or Agent decides, Always wait, Never wait; not shown for an agent without sub-agents), instructions (`AGENTS.md`, `SOUL.md`, `TOOLS.md`; `MEMORY.md`, and your rules when there are some, shown), permissions (mode, shell network, built-in tools, delegates, and for every agent but the main one **Events its routes can react to**: the `listen` list of [events.md](events.md)), folders outside the workspace (read only or read and write); lists its own skills (with **Add skill folder** for a folder of its workspace whose skills it edits itself, and each such folder with **Remove**), MCP servers, sources (and the sources for all agents it listens to, with **Listen to**), schedules and routes (its own, and those that wake it); opens its conversations; and removes it. **Instructions for all agents**: `AGENTS.md`, `TOOLS.md`, `USER.md` of pine's home | `create_agent`, `update_agent`, `rename_agent`, `remove_agent`; `pine agent …` |
 | Models | What is missing and why, **Default model** (`defaults.model`), subscriptions and API keys (sign in by browser or key, sign out), your model servers with how many agents may use each model at once (`limits.models`, else `limits.maxConcurrentRuns`) and **Connect a server**, and **Decision models** for routes' typed questions ([events.md](events.md), "Typed questions") | `add_model_server`, `add_model`, `configure_model`, `remove_model`, `add_decision_model`; `pine model …`, `pine login`, `pine logout` |
-| MCP servers | Servers for all agents, whether each connects. **Add server**: an https address or a program on this computer, for all agents or one; browser sign-in for remote ones | `add_mcp_server`; `pine mcp …` |
-| Skills | Skills for all agents: open one to read, change or remove it; add one for all or one agent. One in a folder your configuration names is read only | `add_skill`, `remove_skill`; `pine skills` |
+| MCP servers | **Web search**: the engine agents search with when they name none (`defaults.search`), and an API key for Brave and for Keenable (**API key**, **Remove key**; pine tries a key with one search before it keeps it). Servers for all agents, whether each connects. **Add server**: an https address or a program on this computer, for all agents or one; browser sign-in for remote ones | `sign_in brave`, `set_setting`, `add_mcp_server`; `pine login brave`, `pine mcp …` |
+| Skills | Skills for all agents: open one to read, change or remove it; add one for all or one agent. One in a folder your configuration names, or in an agent's skill folder, is read only here | `add_skill`, `remove_skill`; `pine skills` |
 | Extensions | Extensions for all agents, with their versions: open one to see where it came from and what it brings, check for an update, or remove it. **Install extension** takes an npm or git source or a path, looks it up, and installs what it showed you, for all agents or one. **In pi** lists what pi has that pine does not ([extensions.md](extensions.md)) | `extensions`, `add_extension`, `update_extension`, `remove_extension`; `pine extensions` |
-| Events | What is for all agents: **Sources** (status, who listens, last event; add by type with a form and a secret in its own field, subscribe, unsubscribe, remove), **Schedules** (at set times, every so often, once at a time, once after a while), **Routes** (often unneeded: subscribe instead, or use a schedule), shown as When and Then. A route has a topic, an optional condition, a pace (each event, limited, after a burst) and an action (wake an agent, set state, publish, ask a model, decide) | `add_source`, `subscribe`, `add_schedule`, `add_route`; `pine sources`, `pine subscribe`, `pine schedules` |
+| Events | What is for all agents: **Sources** (status, who listens, last event; add by type with a form and a secret in its own field, subscribe, unsubscribe, remove), **Schedules** (at set times, every so often, once at a time, once after a while, when pine starts), **Routes** (often unneeded: subscribe instead, or use a schedule), shown as When and Then. A route has a topic, an optional condition, a pace (each event, limited, after a burst) and an action (wake an agent, set state, publish, ask a model, decide) | `add_source`, `subscribe`, `add_schedule`, `add_route`; `pine sources`, `pine subscribe`, `pine schedules` |
 | Environments | This computer and your SSH machines: add, use, forget ("Environments: the pine of another machine") | `ssh` to the machine and `pine` there |
 | Browser access | Paired devices and their switches ([Browser access](#browser-access-a-browser-with-no-ssh-to-set-up)) | None: it is the app's own |
 
@@ -675,21 +759,22 @@ pine's own colors as `#rrggbb` or `#rrggbbaa`:
 | `code-<kind>` | Code: `text`, `comment`, `meta`, `keyword`, `control`, `definition`, `modifier`, `string`, `regexp`, `literal`, `null`, `name`, `attribute`, `function`, `call`, `type`, `namespace`, `tag`, `operator`, `punctuation`, `heading`, `emphasis`, `link`, `inserted`, `deleted`, `gutter`, `gutter-active`, `active-line`, `cursor`, `match`, `match-line`; `code-meta-style` and `code-attribute-style` are `italic` or `normal` |
 | `term-0` … `term-15`, `term-bg`, `term-fg`, `term-cursor`, `term-select` | The terminal's sixteen colors, background, text, cursor and selection |
 
-An agent's own color (its Settings page, Color in the side bar, or "make scout blue" to the main
-agent) colors only its avatar, in every theme.
+An agent's own color (its Settings page, Avatar in the side bar, or "make scout blue" to the main
+agent) colors only its avatar, in every theme. In the same place, **Initials** puts one or
+two characters (`initials`) on the avatar in place of the first letter of its name, which
+stays as it is.
 
 ## Environments: the pine of another machine
 
 The app can use the pine of a machine you reach over SSH, beside or instead of this computer's.
-Each window picks its own pine; the side bar's foot names it
-(`pine 0.23.0 · started here`, `pine 0.23.0 · server`), and a pill in the title bar marks another
-machine. `pine --ssh <host>` does the same for the terminal UI ([tui.md](tui.md#the-pine-of-another-machine));
+Each window picks its own pine; the side bar's foot names it: pine's version on this computer (`0.23.0`), the
+machine's name on another (`server`). Point at it for the whole line (`pine 0.23.0 · started here`, `pine 0.23.0 · server`). `pine --ssh <host>` does the same for the terminal UI ([tui.md](tui.md#the-pine-of-another-machine));
 on Windows, pine in WSL is reached this way ([operations.md](operations.md), "On Windows").
 
 | What | How |
 |---|---|
 | Add a machine | In Settings > Environments, the host as typed after `ssh` (`server`, `user@server`, a name from `~/.ssh/config`), then Add. Options, spaces and `;` are refused |
-| Use another pine | Pick it in the side bar's foot or the pill, Use in Settings > Environments, or "Use the pine on …" in the palette. Only that window switches; **Open in new window** (or `⌘`-click) opens it in its own |
+| Use another pine | Pick it in the side bar's foot, Use in Settings > Environments, or "Use the pine on …" in the palette. Only that window switches; **Open in new window** (or `⌘`-click) opens it in its own |
 | Switch back | The pine you left keeps working; its approvals and notices wait until a window uses it |
 | Connecting, or not reached | "Connecting to <host>", then "Loading the agents…". If unreachable, ssh's reason with Try again and Use this Mac (and Disconnect where offered) |
 | Agents that do not load | "Could not load the agents on <host>", the reason, Try again and the machine list |
@@ -762,7 +847,15 @@ by a link. Either way you compare four digits and press Allow.
 |---|---|
 | `Visible on this network` | On by default. While browser access is on, the app announces this computer on the local network (Bonjour) so a phone app on the same Wi-Fi can ask without a code. The announcement carries the start of the key fingerprint, never the computer's name. Off: nothing announced, such requests refused; Add a device still works |
 | `Requests without a code` | Only from the same network, one at a time. A request that ends without your yes blocks others for 30 seconds; three in ten minutes pause visibility for an hour ("Visibility paused after 3 refusals", **Turn on now**). Refused requests are never shown |
-| `pine://pair` | What "Open Pine on this computer" in the web client opens. With browser access on, the app opens a pairing in your default browser and shows its code in the Add a device dialog; off, nothing happens. Nothing is kept without Allow |
+| `pine://pair` | What "Open Pine on this computer" in the web client opens. With browser access on, the app opens a pairing in your default browser and shows its code in the Add a device dialog; off, nothing happens. Nothing is kept without Allow. It names the web client's address; the app pairs through it only with `Test services` on, for a preview, and through `Service address` otherwise |
+
+### For contributors
+
+At the end of Settings > Browser access, apart and marked sensitive: what only testing pine itself needs.
+
+| What | How |
+|---|---|
+| `Test services` | Off by default, at the end of Settings > Browser access, marked sensitive. On: a preview of pine's web client (a pull request's `https://pine-pr-<number>.drcmda.workers.dev`, `https://pine-next.drcmda.workers.dev`, or `http://localhost:<port>` and `http://127.0.0.1:<port>`) can ask this computer to pair through its own service. Pine waits there for that one pairing, then goes back to `Service address`, which never changes. The Add a device dialog and the device's request name the test service as a warning, and instead of comparing digits you type the four the device shows before Allow. Anyone who can open a pull request on pine's repository can publish such a preview: turn it on only to test pine itself, and off after |
 
 ### What a paired browser can do
 

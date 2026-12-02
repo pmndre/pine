@@ -173,3 +173,23 @@ export const BrowserAccessLoadError: Story = {
 		await expect(within(canvasElement).getByText(/did not answer/)).toBeInTheDocument();
 	},
 };
+
+/** Test services apart at the end, marked sensitive: off, as it is by default. */
+export const TestServicesOff: Story = {
+	args: { state: waiting },
+	play: async ({ canvasElement, args }) => {
+		const setting = canvasElement.querySelector<HTMLElement>('[data-setting="access-test-services"]')!;
+		await expect(within(setting).getByRole("switch")).not.toBeChecked();
+		await userEvent.click(within(setting).getByRole("switch"));
+		await expect(args.actions.set).toHaveBeenCalledWith({ testServices: true });
+	},
+};
+
+/** Test services on: the card shows it checked. */
+export const TestServicesOn: Story = {
+	args: { state: { ...waiting, testServices: true } },
+	play: async ({ canvasElement }) => {
+		const setting = canvasElement.querySelector<HTMLElement>('[data-setting="access-test-services"]')!;
+		await expect(within(setting).getByRole("switch")).toBeChecked();
+	},
+};

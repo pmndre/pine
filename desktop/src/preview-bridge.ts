@@ -68,8 +68,14 @@ function standIn(): Omit<Bridge, "mediaBase" | AccessCalls | UpdateCalls | Brows
 			throw new Error("Other machines are in the Pine app only.");
 		},
 		forgetHost: async () => ({ ...prefs }),
-		// No system dialog in a browser: a folder is named by its path.
-		pickFolder: async (title?: string) => window.prompt(`${title ?? "Choose a folder"}: the folder's path`)?.trim() || undefined,
+		// The preview's server opens the system's folder dialog where it can; elsewhere a folder is named by its path, in the app's own dialog.
+		pickFolder: async (title?: string) => {
+			const asked = await fetch(`/__pine/pick-folder?title=${encodeURIComponent(title ?? "Choose a folder")}`).catch(() => undefined);
+			if (asked?.ok) return ((await asked.json()) as { folder?: string }).folder;
+			const { store } = await import("./model.ts");
+			const typed = await store.pick({ title: title ?? "Choose a folder", items: [], free: true, placeholder: "The folder's full path, such as ~/projects/site" });
+			return typed?.trim() || undefined;
+		},
 		saveText: async (name: string, text: string) => {
 			const a = document.createElement("a");
 			a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));

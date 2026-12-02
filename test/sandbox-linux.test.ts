@@ -370,3 +370,39 @@ test("linux sandbox, for real: file tools and a command source run inside it too
 	assert.ok(events().length === 1 && events()[0].payload.value.endsWith("beta") && !JSON.stringify(events()).includes("do-not-leak-me"), JSON.stringify(events()));
 	await h.close();
 });
+
+test("linux sandbox: a skill folder the agent keeps itself is frozen after outside content, with the folders above it held in place, until the owner opens it", { skip: process.platform === "win32" && "bubblewrap's arguments are paths of Linux" }, (t) => {
+	const m = machine(t);
+	const ws = m.workspace;
+	const top = path.join(ws, "skills");
+	const deep = path.join(ws, "kb", "more", "skills");
+	m.mk("home/me/.pine/agents/main/workspace/skills/pump/SKILL.md", "---\nname: pump\ndescription: \"The pump.\"\n---\n\nPrime it.\n");
+	m.mk("home/me/.pine/agents/main/workspace/skills/pump/CLAUDE.md", "nested\n");
+	m.mk("home/me/.pine/agents/main/workspace/kb/more/skills/saw/SKILL.md", "---\nname: saw\ndescription: \"The saw.\"\n---\n\nOil it.\n");
+	m.mk("home/me/.pine/agents/main/workspace/kb/notes.md", "ordinary\n");
+	const base = { roots: [ws], names: ["AGENTS.md", "CLAUDE.md"], dirs: [".pi"] };
+	const pinned = [path.join(ws, "kb", "more"), path.join(ws, "kb")];
+
+	// Closed: each skill folder is read-only as a whole, and the folders on the way to the deep one are mounts of their own.
+	const closed = protectedNow({ ...base, files: [top, deep], pinned });
+	assert.ok(closed.paths.includes(top) && closed.paths.includes(deep));
+	assert.deepEqual([...closed.pins].sort(), [...pinned].sort());
+	const args = bwrapArgs({ ...m.jail, variant: "restricted", frozen: closed });
+	assert.equal(fate(args, path.join(top, "pump", "SKILL.md")), "ro-bind");
+	assert.equal(fate(args, path.join(top, "new", "SKILL.md")), "ro-bind", "nothing can be put into a closed skill folder");
+	assert.equal(fate(args, path.join(deep, "saw", "SKILL.md")), "ro-bind");
+	assert.equal(fate(args, path.join(ws, "kb", "notes.md")), "bind", "beside the skill folder the agent works as before");
+	for (const p of pinned) assert.ok(mounts(args).some(([kind, at]) => kind === "bind" && at === p), `${p} is a mount of its own, so it cannot be moved aside`);
+	// A pin is made before anything is closed, so that it opens nothing that was closed: pine's home stays as it was.
+	const order = mounts(args).map(([, at]) => at);
+	assert.ok(order.indexOf(pinned[1]) < order.lastIndexOf(m.other), "pinned before what is closed is closed");
+	assert.equal(fate(args, path.join(m.pineHome, "pine.json")), fate(bwrapArgs({ ...m.jail, variant: "restricted", frozen: protectedNow({ ...base, files: [] }) }), path.join(m.pineHome, "pine.json")));
+	assert.ok(!bwrapArgs({ ...m.jail, frozen: closed }).some((a) => a === top), "only in the restricted variant");
+
+	// Open, after the owner's yes: the folders are written again and nothing is pinned. What is closed in every folder stays closed in them.
+	const open = protectedNow({ ...base, files: [top, deep], open: [top, deep], pinned: [] });
+	assert.ok(!open.paths.includes(top) && !open.paths.includes(deep) && open.pins.length === 0);
+	const wide = bwrapArgs({ ...m.jail, variant: "restricted", frozen: open });
+	assert.equal(fate(wide, path.join(top, "pump", "SKILL.md")), "bind");
+	assert.equal(fate(wide, path.join(top, "pump", "CLAUDE.md")), "ro-bind", "another coding agent's instruction file stays closed inside a skill folder");
+});

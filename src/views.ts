@@ -101,7 +101,8 @@ function seedGuide(dir: string, kit: string): void {
  *   hashes pine cannot tell the two apart: the file is replaced and kept once in `.pine/replaced/`.
  * - Something of that name that is no plain file (a link, a folder) is the owner's doing and is left alone.
  */
-function seedOwn(dir: string, fresh: boolean): void {
+function seedOwn(dir: string, fresh: boolean): ViewNews {
+	const news: ViewNews = { added: [], kept: [] };
 	const file = path.join(dir, ".pine", "seeded.json");
 	let given: string[] | undefined;
 	try {
@@ -140,6 +141,7 @@ function seedOwn(dir: string, fresh: boolean): void {
 					let mine = `${base}-mine${ext}`;
 					for (let n = 2; fs.existsSync(path.join(dir, mine)); n++) mine = `${base}-mine-${n}${ext}`;
 					fs.writeFileSync(path.join(dir, mine), there, { mode: 0o600, flag: "wx" });
+					news.kept.push({ view: base, as: mine.replace(/\.(ts|js)$/, "") });
 				} else if (!stamped) {
 					fs.mkdirSync(path.join(dir, ".pine", "replaced"), { recursive: true });
 					fs.writeFileSync(path.join(dir, ".pine", "replaced", name), there, { mode: 0o600 });
@@ -152,6 +154,8 @@ function seedOwn(dir: string, fresh: boolean): void {
 				fs.renameSync(tmp, to);
 			}
 			wrote[name] = hash(now);
+			// A view this home did not have, in a home that was there before: news. (A new home is given all of them.)
+			if (!there && !fresh && had) news.added.push(name.replace(/\.(ts|js)$/, ""));
 		} catch {}
 	}
 	if (add.length || !had) {
@@ -162,6 +166,16 @@ function seedOwn(dir: string, fresh: boolean): void {
 		fs.mkdirSync(path.dirname(stampFile), { recursive: true });
 		fs.writeFileSync(stampFile, `${JSON.stringify(wrote)}\n`, { mode: 0o600 });
 	}
+	return news;
+}
+
+/**
+ * What a start changed among the views that the owner would want to hear of: views of pine's that this home
+ * did not have, and views the owner had changed, whose version was kept under another name (src/notices.ts).
+ */
+export interface ViewNews {
+	added: string[];
+	kept: Array<{ view: string; as: string }>;
 }
 
 export type ViewEntry = { id: string; file: string } | { id: string; file: string; problem: string };
@@ -173,11 +187,11 @@ export type ViewEntry = { id: string; file: string } | { id: string; file: strin
  * guide to writing a view (AGENTS.md, for the owner or a coding agent opened in the folder) if there is
  * none or what it describes has changed (`seedGuide`).
  */
-export function seedViews(home: string): void {
+export function seedViews(home: string): ViewNews {
 	const dir = viewsDir(home);
 	const fresh = !fs.existsSync(dir);
 	if (fresh) fs.mkdirSync(dir, { recursive: true });
-	seedOwn(dir, fresh);
+	const news = seedOwn(dir, fresh);
 	const kit = path.join(dir, ".pine", "view.ts");
 	const text = fs.readFileSync(KIT(), "utf8");
 	if (!fs.existsSync(kit) || fs.readFileSync(kit, "utf8") !== text) {
@@ -187,6 +201,7 @@ export function seedViews(home: string): void {
 	const tsconfig = path.join(dir, "tsconfig.json");
 	if (!fs.existsSync(tsconfig)) fs.writeFileSync(tsconfig, TSCONFIG, { mode: 0o600 });
 	seedGuide(dir, text);
+	return news;
 }
 
 /** Every view in the home's folder, by name: a file pine cannot hand on is listed with what is wrong with it. */

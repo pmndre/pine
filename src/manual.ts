@@ -34,10 +34,20 @@ export interface Part {
 
 /** Words that say the same thing in pine. Each line is one group; a word of a group finds the others, at half weight. */
 const SYNONYMS: string[][] = [
+	["lens", "grouping", "perspective"],
+	// The agent picker at the top of the app's side bar: what somebody calls it who has not read "picker".
+	["picker", "switcher", "chooser", "dropdown"],
 	["schedule", "cron", "timer", "reminder", "remind", "alarm", "recurring", "periodic", "daily", "hourly", "interval", "heartbeat", "clock", "time"],
 	["source", "watch", "monitor", "observe", "listen", "trigger", "event", "sensor", "feed"],
 	["subscribe", "subscription", "listen", "follow", "wake", "notify", "notification"],
 	["unsubscribe", "stop", "mute", "silence"],
+	// What happens when pine starts: what somebody says who has not read "start".
+	["start", "startup", "boot", "reboot", "restart", "launch", "login"],
+	// What an agent's own routes may hear.
+	["listen", "hear", "react", "topic", "topics"],
+	// How often a subscription wakes: what somebody says who has not read "throttle" or "debounce".
+	["debounce", "burst", "bursts", "settle", "quiet", "batch", "coalesce", "aggregate", "storm", "together", "repeatedly", "flood", "spam"],
+	["throttle", "pause", "cooldown", "often", "frequency", "limit", "repeatedly", "flood", "spam"],
 	["introduce", "introduction", "hello", "hatch", "greet", "greeting", "welcome", "onboarding", "meet"],
 	// Onboarding: what a newcomer says who has just installed pine.
 	["setup", "onboarding", "newcomer", "beginner", "installed", "install"],
@@ -46,9 +56,11 @@ const SYNONYMS: string[][] = [
 	["mcp", "server", "connector", "integration", "plugin", "extension", "tool"],
 	["extension", "plugin", "addon", "package", "npm", "module"],
 	// The owner's own browser as the agents' browser: what somebody calls it who has not read "your own browser".
-	["chrome", "brave", "edge", "chromium", "vivaldi", "arc", "real", "logged", "cookies", "tabgroup"],
+	["chrome", "brave", "edge", "chromium", "vivaldi", "arc", "real", "logged", "cookies", "tabgroup", "extension", "mouse", "cursor", "pointer"],
 	["skill", "procedure", "howto", "recipe", "playbook", "instruction", "knowhow"],
 	["secret", "token", "password", "key", "credential", "apikey", "env"],
+	// Web search: what somebody calls the engines and the plain search who has not read "Search engines".
+	["search", "google", "googling", "lookup", "engine", "websearch", "serp", "duckduckgo", "keenable", "brave"],
 	["approve", "approval", "permission", "confirm", "consent", "ask", "allow", "deny", "dialog", "prompt", "question"],
 	["sandbox", "isolation", "confine", "restrict", "jail", "permission", "access", "bubblewrap", "bwrap", "seccomp", "apparmor"],
 	["conversation", "session", "tab", "chat", "thread"],
@@ -125,7 +137,7 @@ const SYNONYMS: string[][] = [
 	["http", "url", "website", "web", "page", "site", "address", "poll", "scrape"],
 	["command", "shell", "bash", "script", "terminal", "cli"],
 	["run", "play", "execute", "launch"],
-	["background", "detach", "async", "asynchronous", "nohup", "meanwhile", "wait", "await", "blocking"],
+	["background", "detach", "async", "asynchronous", "nohup", "meanwhile", "wait", "await", "blocking", "nonblocking", "unawaited", "concurrently"],
 	["folder", "directory", "dir", "path", "file"],
 	["mqtt", "broker", "iot", "device", "topic", "publish", "homeassistant", "hass"],
 	["send", "message", "notify", "reply", "answer", "push", "output"],
@@ -154,6 +166,8 @@ const SYNONYMS: string[][] = [
 	["error", "problem", "fail", "broken", "troubleshoot", "debug", "wrong", "stuck"],
 	["log", "history", "audit", "record", "trace"],
 	["image", "picture", "photo", "screenshot", "video", "media", "clip"],
+	// Files from one agent to another: what somebody says who does not know give_files.
+	["give", "hand", "pass", "share", "transfer", "exchange"],
 	["sound", "audio", "speech", "voice", "music", "hear", "wav", "mp3"],
 	["bars", "waveform", "spectrum", "equalizer", "equaliser", "visualizer", "visualiser", "animation", "animated"],
 	["dictate", "dictating", "dictation", "transcribe", "stt", "microphone", "talk", "talking", "speak", "speaking"],

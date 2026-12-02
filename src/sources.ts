@@ -12,7 +12,7 @@ import { secretName, setEnv, unsetEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import type { SourcePlan, SourceType } from "./source-types.ts";
 import type { AgentManager } from "./agents.ts";
-import type { Router } from "./router.ts";
+import { automationsChanged, type Router } from "./router.ts";
 import { type Approvals, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
 import type { Bus, Kv } from "./store.ts";
 import type { PineEvent } from "./types.ts";
@@ -544,7 +544,9 @@ export class SourceHost {
 			on: [`source/${key}/#`],
 			when: sub.when,
 			debounceMs: sub.debounceMs,
-			throttleMs: type?.talks && sub.throttleDefault ? undefined : sub.throttleMs || undefined,
+			// A subscription that waits for quiet is not held back by the default as well: a burst that ended would
+			// then wait out a pause too before it reached the agent.
+			throttleMs: (type?.talks || sub.debounceMs) && sub.throttleDefault ? undefined : sub.throttleMs || undefined,
 			// One bucket per subscription, whatever the event is called.
 			key: "subscription",
 			agent: agentId,
@@ -552,7 +554,7 @@ export class SourceHost {
 			prompt: sub.prompt,
 			// A report about a message (a mail, a line in a channel) is shown whole: who wrote it and where is not in its text.
 			whole: Boolean(type && !type.talks),
-			preface: `[You are subscribed to the event source "${name}" (${what}), and it has just reported the event below.${sub.note ? ` Your note for this subscription: ${sub.note}` : " Act on it as your instructions say."} If nothing needs doing, say so in one line.]`,
+			preface: `[You are subscribed to the event source "${name}" (${what}), and what it has just reported is below.${sub.note ? ` Your note for this subscription: ${sub.note}` : " Act on it as your instructions say."} If nothing needs doing, say so in one line.]`,
 			label: `${name}: {{topic}}`,
 			...talk,
 			// Where an answer goes is the event's to say: a source that can send asks for it, the others do not.
@@ -1012,6 +1014,7 @@ export class SourceHost {
 		else this.cfg.sources[name] = parsed;
 		if (reader) reader.sandbox.read = fresh.agents[reader.id].sandbox.read;
 		this.log.info(`source ${name} added ${agent ? `for ${agent.id}` : "for all agents"} (${parsed.type ?? "custom"})`);
+		automationsChanged(this.bus);
 		return parsed;
 	}
 
@@ -1062,6 +1065,7 @@ export class SourceHost {
 		else delete this.cfg.sources[name];
 		if (reader && dir && !stillWatched(reader)) reader.sandbox.read = reader.sandbox.read.filter((x) => x !== dir);
 		this.log.info(`source ${name} removed ${agent ? `from ${agent.id}` : "for all agents"}`);
+		automationsChanged(this.bus);
 		return { removed: true, unsubscribed };
 	}
 
@@ -1124,7 +1128,7 @@ export class SourceHost {
 	 * agent as such), note, when, debounce, throttle, separate, prompt. Subscribing the same
 	 * conversation again replaces its entry.
 	 */
-	async subscribe(agentId: string, name: string, raw: Record<string, unknown> = {}): Promise<SourceInfo & { session: string; pauseMs?: number }> {
+	async subscribe(agentId: string, name: string, raw: Record<string, unknown> = {}): Promise<SourceInfo & { session: string; pauseMs?: number; quietMs?: number }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const found = sourceFor(this.cfg, agentId, name);
@@ -1146,8 +1150,9 @@ export class SourceHost {
 		this.wireGlobal();
 		await this.ensure(found.key);
 		this.log.info(`${agentId} subscribed the conversation "${sub.session}" to ${found.key}`);
-		// How long events are ignored after one that woke the agent (the subscription's throttle), for the agent to be told.
-		return { ...this.started(found.key), session: sub.session, pauseMs: route.throttleMs };
+		// How long events are ignored after one that woke the agent (the subscription's throttle), or how long the source
+		// has to be quiet before the agent is woken at all (its debounce), for the agent to be told.
+		return { ...this.started(found.key), session: sub.session, pauseMs: route.throttleMs, quietMs: route.debounceMs || undefined };
 	}
 
 	/** Subscribe every agent that can use a source of pine.json: each is woken in its main conversation. Kept in pine.json. */

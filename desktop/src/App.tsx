@@ -1,7 +1,7 @@
 // The window: the list of agents and conversations at the side, the tabs along the top, one
 // conversation in the middle with its panel, and whatever lies over them for a moment (a list
 // to pick from, a question, the palette).
-import { ArrowUpIcon, AudioLinesIcon, BookOpenIcon, DownloadIcon, HourglassIcon, RotateCwIcon, CheckIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderClosedIcon, FolderIcon, FolderOpenIcon, FolderPlusIcon, GitBranchIcon, ListIcon, MenuIcon, MessageSquareIcon, PaletteIcon, PanelRightIcon, PencilLineIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon, TerminalSquareIcon, Trash2Icon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, AudioLinesIcon, BookOpenIcon, DownloadIcon, HourglassIcon, RotateCwIcon, CheckIcon, RadarIcon, ChevronDownIcon, ChevronLeftIcon, ChevronsUpDownIcon, LaptopIcon, ServerIcon, ExternalLinkIcon, FolderIcon, FolderTreeIcon, ListIcon, MenuIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SearchIcon, SettingsIcon, StarIcon, TerminalSquareIcon, TriangleAlertIcon, UnplugIcon, XIcon } from "lucide-react";
 import { useMediaQuery } from "usehooks-ts";
 import { Toggle } from "@/components/ui/toggle";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -18,7 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { type AgentInfo, api, type Conversation as Conv } from "./api.ts";
+import { type AgentInfo, api, type Conversation as Conv, type Notice } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
@@ -30,6 +30,7 @@ import { type Beside, isPlain, PANE, paneOf, ROOM, store, type Tab, type UpdateP
 import * as dock from "./dock.ts";
 import { ViewAside } from "./View.tsx";
 import { Breakable, MachineList, NewAgent, Settings, ThingDialog } from "./Settings.tsx";
+import { HomeFiles } from "./HomeFiles.tsx";
 import { Manual } from "./Manual.tsx";
 import { computerWord, firstScreen, isPaired, noMachineSaid } from "./machines.ts";
 import { ApprovalDialog, ApprovalsDialog } from "./ApprovalDialog.tsx";
@@ -44,28 +45,23 @@ import { Logo } from "@/components/logo";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { AgentColorPicker, AgentNameInput } from "@/components/agent-identity";
-import { AgentSwitcher, byStanding } from "@/components/agent-switcher";
-import { AgentActivity } from "@/components/agent-activity";
-import { CommandGroup, CommandItem } from "@/components/ui/command";
+import { LensBar } from "@/components/lens-bar";
+import { LensHeader } from "./sidebar/header.tsx";
+import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
-import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Printed } from "@/components/printed";
 
 // Pieces of the frame drawn the same in several places.
 const DOT = "size-2 flex-none rounded-full";
-/**
- * What a side-bar row shows at its right end (a time, a count) makes way for the row's buttons wherever those show: under
- * the pointer, while the keyboard is on the row, and always in a narrow window (stock `showOnHover` shows them there).
- */
-const UNDER_ACTIONS = "group-hover/menu-item:hidden group-focus-within/menu-item:hidden max-md:hidden";
 
 // ---- before pine answers -----------------------------------------------------------------------------
 
@@ -73,9 +69,11 @@ const UNDER_ACTIONS = "group-hover/menu-item:hidden group-focus-within/menu-item
 function GateFrame({ children, ...props }: { children: React.ReactNode; "data-slot"?: string }) {
 	return (
 		<ScrollArea className="m-1.5 min-h-0 min-w-0 flex-1 rounded-xl border bg-background text-sm [-webkit-app-region:drag] *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<Empty className="min-h-full [-webkit-app-region:no-drag]" {...props}>
-				{children}
-			</Empty>
+			<ScrollContent className="flex min-h-full flex-col">
+				<Empty className="min-h-full [-webkit-app-region:no-drag]" {...props}>
+					{children}
+				</Empty>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }
@@ -257,445 +255,43 @@ export function Gate() {
 }
 
 // ---- the side ----------------------------------------------------------------------------------------
-// The side bar shows one agent at a time, the agent of the conversation in front (`store.scopedAgent`): at its
-// top the switcher, with who it is, the way to another agent and what this one can do (so it is never a question
-// whom a new conversation or a folder is for), then its groups of conversations, then its other conversations.
-
-/** How far a conversation's row stands in: a branch one step under the one it was made from (its icon under that one's title), four steps at most. */
-const INDENT = ["pl-2", "pl-8", "pl-14", "pl-20", "pl-26"];
-
-/** The conversation being dragged in the side bar. One window, one drag: nothing of it rides on the event, which other pages could read. */
-let dragging: { agent: string; session: string; group?: string } | undefined;
-
-/**
- * A place in the side bar that a conversation of the agent's is dropped on: a group, or with null the
- * conversations in no group. Shown as a target while one is held over it.
- */
-function useDrop(agent: string, group: string | null) {
-	const [over, setOver] = useState(false);
-	const fits = () => dragging?.agent === agent && (dragging.group ?? null) !== group;
-	return {
-		"data-drop": over ? "" : undefined,
-		onDragOver: (e: React.DragEvent) => {
-			if (!fits()) return;
-			e.preventDefault();
-			e.stopPropagation();
-			e.dataTransfer.dropEffect = "move";
-			setOver(true);
-		},
-		onDragLeave: (e: React.DragEvent) => {
-			if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
-		},
-		onDrop: (e: React.DragEvent) => {
-			setOver(false);
-			if (!fits()) return;
-			e.preventDefault();
-			e.stopPropagation();
-			const held = dragging!;
-			dragging = undefined;
-			void store.moveToGroup(agent, held.session, group);
-		},
-	};
-}
-
-/** What a conversation's right click offers. */
-function conversationItems(c: Conv, movable: boolean) {
-	const main = c.session === "main";
-	return [
-		{ id: "open", label: "Open" },
-		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
-		...(c.tasks ? [{ id: "branch", label: "Branch" }] : []),
-		...(c.tasks && c.folder ? [{ id: "branch-worktree", label: "Branch into a Worktree" }] : []),
-		...(c.worktree ? [{ id: "worktree", label: "Worktree…" }] : []),
-		...(main ? [] : [{ id: "pin", label: c.pinned ? "Unpin" : "Pin" }, { id: "rename", label: "Rename…" }]),
-		...(movable ? [{ id: "move", label: "Move to Group…" }] : []),
-		{ id: "sep", label: "", separator: true },
-		main ? { id: "reset", label: "Start over…" } : { id: "remove", label: "Remove…" },
-	];
-}
-
-/** Does what was picked from a conversation's menu. */
-async function conversationPicked(agent: string, c: Conv, picked: string | undefined | null): Promise<void> {
-	const s = store;
-	if (picked === "open") await s.openTab(agent, c.session);
-	if (picked === "open-in-new-window") await s.openConversationInNewWindow(agent, c.session);
-	if (picked === "move") await s.askMoveToGroup(agent, c.session, c.group);
-	if (picked === "branch" || picked === "branch-worktree") await s.branch(agent, c.session, undefined, picked === "branch-worktree");
-	if (picked === "worktree") {
-		await s.openTab(agent, c.session);
-		if (s.active?.kind === "chat") await s.worktreeMenu(s.active);
-	}
-	if (picked === "pin") await s.pin({ agent, session: c.session }, !c.pinned);
-	if (picked === "rename") {
-		const to = await s.pick({ title: `Rename ${c.session}`, items: [], free: true, placeholder: "New name" });
-		if (to?.trim()) await s.rename(agent, c.session, to.trim());
-	}
-	if (picked === "remove") {
-		const sure = await s.pick({ title: `Remove the conversation ${c.session} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
-		if (sure === "yes") await s.removeConversation(agent, c.session);
-	}
-	if (picked === "reset") {
-		await s.openTab(agent, c.session);
-		if (s.active) await s.reset(s.active);
-	}
-}
-
-/** A title that is not known yet (what was said is not loaded): a bar of a title's size in its place. */
-function Title({ agent, session }: { agent: string; session: string }) {
-	const s = store;
-	return s.titleKnown(agent, session) ? <>{s.titleOf(agent, session)}</> : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />;
-}
-
-type ConversationRowProps = { skeleton?: false; agent: string; c: Conv; depth?: number; inset?: number } | { skeleton: true; agent?: string; c?: Conv; depth?: number; inset?: number };
-
-/**
- * A side-bar row's shape while it loads: an icon and a label, as the stock menu skeleton draws them, but with a set
- * width (the stock one picks it at random, which a visual snapshot would see change at every run).
- */
-function RowSkeleton({ width, className }: { width: string; className?: string }) {
-	return (
-		<div data-slot="row-skeleton" className={cn("flex h-8 items-center gap-2 rounded-md px-2", className)}>
-			<Skeleton className="size-4 rounded-md" />
-			<Skeleton className="h-4 max-w-(--skeleton-width) flex-1" style={{ "--skeleton-width": width } as CSSProperties} />
-		</div>
-	);
-}
-
-/** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. `inset` is the steps in of a group's rows. */
-export function ConversationRow(props: ConversationRowProps) {
-	if (props.skeleton) return <SidebarMenuItem role="none"><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} className={INDENT[Math.min((props.depth ?? 0) + (props.inset ?? 0), INDENT.length - 1)]} /></SidebarMenuItem>;
-	return <Row {...props} />;
-}
-
-function Row({ agent, c, depth = 0, inset = 0 }: { agent: string; c: Conv; depth?: number; inset?: number }) {
-	const s = store;
-	// A conversation is moved with its branches: a branch shown under its original is not moved by itself. The agent's
-	// own conversation stays at the top of the list, in no group.
-	const movable = depth === 0 && c.session !== "main" && !c.session.endsWith("~u");
-	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
-	const main = c.session === "main";
-	const { setOpenMobile } = useSidebar();
-	const menu = async () => conversationPicked(agent, c, await contextMenu(conversationItems(c, movable)));
-	const kept = main ? "the agent's main conversation, always kept" : c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
-	const standing = s.standing(agent, [c.session]);
-	const on = Boolean(tab && tab === s.active);
-	return (
-		// The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows.
-		<SidebarMenuItem
-			role="none"
-			data-session={c.session}
-			data-branch-of={c.branch?.from}
-			data-worktree={c.worktree?.branch}
-			className="[-webkit-app-region:no-drag]"
-			onContextMenu={(e) => (e.preventDefault(), void menu())}
-			draggable={movable}
-			onDragStart={movable ? (e) => ((dragging = { agent, session: c.session, group: c.group }), (e.dataTransfer.effectAllowed = "move"), e.dataTransfer.setData("text/plain", s.titleOf(agent, c.session))) : undefined}
-			onDragEnd={() => (dragging = undefined)}
-		>
-			<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} onClick={() => setOpenMobile(false)} className={cn(INDENT[Math.min(depth + inset, INDENT.length - 1)], c.tasks && "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16")} render={<ListboxItem value={c.session} label={s.titleOf(agent, c.session)} title={`${agent} · ${c.session} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-				<span className="grid size-4 flex-none place-items-center">{standing ? <StatusMark standing={standing} /> : main || c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : c.folder ? <FolderIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
-				<span className="min-w-0 flex-1"><Title agent={agent} session={c.session} /></span>
-			</SidebarMenuButton>
-			{/* The badge is drawn over the button, so the button keeps the room for the time (stock pr-8 fits an action alone; the same selector as stock, so it takes the place of its pr-8). */}
-			{c.tasks ? <SidebarMenuBadge className={cn(!main && UNDER_ACTIONS)}>{ago(c.last).replace(" ago", "")}</SidebarMenuBadge> : null}
-			{main ? null : (
-				// A stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's.
-				<AlertDialog>
-					<HoverTooltip>
-						<TooltipTrigger render={<AlertDialogTrigger render={<SidebarMenuAction showOnHover onKeyDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} />} data-action="remove" aria-label="Remove this conversation permanently"><Trash2Icon /></AlertDialogTrigger>} />
-						<TooltipContent>Remove this conversation permanently</TooltipContent>
-					</HoverTooltip>
-					<AlertDialogContent>
-						<AlertDialogHeader>
-							<AlertDialogTitle>Remove the conversation {s.titleOf(agent, c.session)} permanently?</AlertDialogTitle>
-						</AlertDialogHeader>
-						<AlertDialogFooter>
-							<AlertDialogCancel>Cancel</AlertDialogCancel>
-							<AlertDialogPrimitive.Close render={<AlertDialogAction variant="destructive" />} onClick={() => void s.removeConversation(agent, c.session)}>Remove</AlertDialogPrimitive.Close>
-						</AlertDialogFooter>
-					</AlertDialogContent>
-				</AlertDialog>
-			)}
-		</SidebarMenuItem>
-	);
-}
-
-/** The conversations in their order, with each branch right under the one it was made from, newest first. */
-function threaded(rows: Conv[]): Array<{ c: Conv; depth: number }> {
-	const names = new Set(rows.map((c) => c.session));
-	const kids = new Map<string, Conv[]>();
-	for (const c of rows) if (c.branch && names.has(c.branch.from) && c.branch.from !== c.session) kids.set(c.branch.from, [...(kids.get(c.branch.from) ?? []), c]);
-	const out: Array<{ c: Conv; depth: number }> = [];
-	const seen = new Set<string>();
-	const put = (c: Conv, depth: number) => {
-		if (seen.has(c.session)) return;
-		seen.add(c.session);
-		out.push({ c, depth });
-		for (const k of [...(kids.get(c.session) ?? [])].sort((x, y) => y.last - x.last)) put(k, depth + 1);
-	};
-	for (const c of rows) if (!(c.branch && names.has(c.branch.from))) put(c, 0);
-	// What is left was part of a circle of names (renames can make one): shown as it comes.
-	for (const c of rows) put(c, 0);
-	return out;
-}
-
-/**
- * A group of an agent's conversations: its line folds it (Enter or Space where the keyboard is on it)
- * and is where conversations are dropped, and under it its conversations, one step in, each with its branches.
- * Folded, its line shows what its conversations call for; open, only that one waits, since its rows show the rest.
- */
-function ConversationGroup({ agent, name, rows }: { agent: string; name: string; rows: Conv[] }) {
-	const s = store;
-	const folded = s.folded.has(`${agent}:group:${name}`);
-	const drop = useDrop(agent, name);
-	const all = s.standing(agent, rows.map((c) => c.session));
-	const standing = folded || all === "waits" ? all : undefined;
-	const count = rows.filter((c) => c.session !== "main" || c.tasks).length;
-	const menu = async () => {
-		const picked = await contextMenu([
-			{ id: "new", label: `New Conversation in ${name}` },
-			{ id: "sep", label: "", separator: true },
-			{ id: "rename", label: "Rename…" },
-			{ id: "remove", label: "Remove Group…" },
-		]);
-		if (picked === "new") await s.newConversationIn(agent, name);
-		if (picked === "rename") await s.renameGroup(agent, name);
-		if (picked === "remove") await s.removeGroup(agent, name);
-	};
-	return (
-		<div data-slot="conversation-group" data-state={folded ? "closed" : "open"} {...drop} className="rounded-md data-[drop]:bg-accent">
-			<Collapsible open={!folded} onOpenChange={() => s.toggleGroupFold(agent, name)}>
-				<SidebarMenu>
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]" onContextMenu={(e) => (e.preventDefault(), void menu())}>
-						<CollapsibleTrigger render={<SidebarMenuButton title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`} />}>
-							<span className="grid size-4 flex-none place-items-center">{standing ? <StatusMark standing={standing} /> : folded ? <FolderClosedIcon className="text-faint" /> : <FolderOpenIcon className="text-faint" />}</span>
-							<span data-slot="group-label" className="min-w-0 flex-1 truncate">{name}</span>
-						</CollapsibleTrigger>
-						<SidebarMenuBadge className={UNDER_ACTIONS}>{count}</SidebarMenuBadge>
-						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover onClick={() => void s.newConversationIn(agent, name)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
-					</SidebarMenuItem>
-				</SidebarMenu>
-				<CollapsibleContent>
-					<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} value={s.active?.kind === "chat" && s.active.agent === agent ? s.active.session : null} onValueChange={onPick((session) => void s.openTab(agent, session))} render={<SidebarMenu />}>
-						{threaded(rows).map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} inset={1} />)}
-					</Listbox>
-				</CollapsibleContent>
-			</Collapsible>
-		</div>
-	);
-}
-
-/** The conversations of the agent the side bar shows: its groups, then the others; with `skeleton`, their shape while they load. */
-export function AgentConversations(props: { skeleton?: false; a: AgentInfo } | { skeleton: true; a?: AgentInfo }) {
-	if (props.skeleton)
-		return (
-			<SidebarMenu data-slot="agent-conversations-skeleton">
-				<ConversationRow skeleton />
-				<ConversationRow skeleton depth={1} />
-				<ConversationRow skeleton />
-			</SidebarMenu>
-		);
-	return <Conversations a={props.a} />;
-}
-
-function Conversations({ a }: { a: AgentInfo }) {
-	const s = store;
-	const list = s.conversations.get(a.id) ?? [];
-	const grouping = s.groups.get(a.id) ?? { order: "recent" as const, groups: [] };
-	const rows: Conv[] = list.some((c) => c.session === "main") ? [...list] : [{ session: "main", tasks: 0, last: 0, pinned: false, open: false }, ...list];
-	// A conversation that is open in a tab and has not been said anything in yet is not in the daemon's list.
-	for (const t of s.tabs) if (t.kind === "chat" && t.agent === a.id && !rows.some((c) => c.session === t.session)) rows.push({ session: t.session, tasks: 0, last: Date.now(), pinned: s.pins.has(t.key), open: true, group: s.placed.get(`${a.id}:${t.session}`) });
-	const names = grouping.groups.map((g) => g.name);
-	// The agent's own conversation and what was branched from it are in no group: they head the list, whatever group
-	// they were given (the daemon moves a conversation with its branches, so one group for all of them at most).
-	const from = new Map(rows.map((c) => [c.session, c.branch?.from]));
-	const ownThread = (session: string) => {
-		const seen = new Set<string>();
-		for (let at: string | undefined = session; at !== undefined && !seen.has(at); at = from.get(at)) {
-			if (at === "main") return true;
-			seen.add(at);
-		}
-		return false;
-	};
-	const groupOf = (c: Conv) => (!ownThread(c.session) && c.group && names.includes(c.group) ? c.group : undefined);
-	// In every list the agent's own conversation first, then what is pinned, then by the agent's order.
-	const byName = grouping.order === "name";
-	const sort = (cs: Conv[]) => [...cs].sort((x, y) => Number(y.session === "main") - Number(x.session === "main") || Number(y.pinned) - Number(x.pinned) || (byName ? s.titleOf(a.id, x.session).localeCompare(s.titleOf(a.id, y.session)) : y.last - x.last));
-	const members = (n: string) => sort(rows.filter((c) => groupOf(c) === n));
-	const newest = (n: string) => Math.max(-1, ...rows.filter((c) => groupOf(c) === n).map((c) => c.last));
-	const groups = byName ? [...names].sort((x, y) => x.localeCompare(y)) : [...names].sort((x, y) => newest(y) - newest(x));
-	const loose = threaded(sort(rows.filter((c) => !groupOf(c))));
-	// The agent's own conversation, first in that order, and its branches head the list, above the groups.
-	const next = loose.findIndex((r, i) => i > 0 && r.depth === 0);
-	const own = loose[0]?.c.session !== "main" ? 0 : next < 0 ? loose.length : next;
-	const head = loose.slice(0, own);
-	const rest = loose.slice(own);
-	// Dropped among the conversations in no group, the agent's own one included, a conversation leaves its group.
-	const looseDrop = useDrop(a.id, null);
-	const ownDrop = useDrop(a.id, null);
-	const value = s.active?.kind === "chat" && s.active.agent === a.id ? s.active.session : null;
-	const open = onPick((session) => void s.openTab(a.id, session));
-	return (
-		<>
-			{head.length ? (
-				<div data-slot="own-conversation" {...ownDrop} className="rounded-md data-[drop]:bg-accent">
-					<Listbox aria-label={`${a.id}'s own conversation`} className="outline-none" {...LISTBOX} value={value} onValueChange={open} render={<SidebarMenu />}>
-						{head.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
-					</Listbox>
-				</div>
-			) : null}
-			{groups.map((n) => <ConversationGroup key={n} agent={a.id} name={n} rows={members(n)} />)}
-			<div data-slot="loose-conversations" {...looseDrop} className="rounded-md data-[drop]:bg-accent">
-				<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} value={value} onValueChange={open} render={<SidebarMenu />}>
-					{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
-				</Listbox>
-			</div>
-		</>
-	);
-}
-
-/**
- * The head of the list of conversations, as shadcn labels a group of its sidebar and gives it an action: its label,
- * and a `+` whose menu starts a conversation, one in a folder or a group, and sorts the list.
- */
-function ConversationsHead({ a }: { a: AgentInfo }) {
-	const s = store;
-	const byName = s.groups.get(a.id)?.order === "name";
-	const label = `Conversations with ${a.id}: new, folder, group, sort`;
-	const pickFolder = async () => {
-		const dir = await s.chooseFolder(`Choose a folder for a conversation with ${a.id}`);
-		if (dir) await s.openFolder(dir, a.id);
-	};
-	return (
-		<>
-			<SidebarGroupLabel>Conversations</SidebarGroupLabel>
-			<DropdownMenu>
-				<HoverTooltip>
-					<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarGroupAction data-slot="conversations-actions" className="[-webkit-app-region:no-drag] aria-expanded:bg-sidebar-accent" aria-label={label} />} />}><PlusIcon /></TooltipTrigger>
-					<TooltipContent>{label}</TooltipContent>
-				</HoverTooltip>
-				<DropdownMenuContent align="end" className="w-fit min-w-56">
-					<DropdownMenuGroup>
-						<DropdownMenuItem data-agent-action="new" onClick={() => void s.newConversation(a.id)}><PlusIcon />New conversation with {a.id}</DropdownMenuItem>
-						<DropdownMenuItem data-agent-action="folder" onClick={() => void pickFolder()}><FolderIcon />Open a folder with {a.id}…</DropdownMenuItem>
-						<DropdownMenuItem data-agent-action="group" onClick={() => void s.newGroup(a.id)}><FolderPlusIcon />New Group…</DropdownMenuItem>
-					</DropdownMenuGroup>
-					<DropdownMenuSeparator />
-					<DropdownMenuGroup>
-						<DropdownMenuLabel>Sort by</DropdownMenuLabel>
-						<DropdownMenuRadioGroup value={byName ? "name" : "recent"} onValueChange={(order: string) => void s.sortConversations(a.id, order === "name" ? "name" : "recent")}>
-							<DropdownMenuRadioItem value="recent" closeOnClick data-agent-action="recent">Last Used</DropdownMenuRadioItem>
-							<DropdownMenuRadioItem value="name" closeOnClick data-agent-action="name">Name</DropdownMenuRadioItem>
-						</DropdownMenuRadioGroup>
-					</DropdownMenuGroup>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</>
-	);
-}
-
-/** Until when the switcher takes the keyboard back after its name was edited (a rename draws it anew, under the new name). */
-let focusSwitcherUntil = 0;
-
-/**
- * The switcher at the top of the side bar, with what can be done with the agent it shows. Its name and its color are
- * changed where they are shown: the name turns into a field, the color opens over the avatar, once the menu is closed.
- * On a phone-wide window an agent picked only changes what the side bar lists: the sheet stays, for one of its
- * conversations to be picked, instead of going with the conversation the agent used last brought to the front.
- */
-function SidebarAgent({ a }: { a: AgentInfo }) {
-	const s = store;
-	const { isMobile, setOpenMobile } = useSidebar();
-	const item = useRef<HTMLLIElement>(null);
-	const [picking, setPicking] = useState(false);
-	const [renaming, setRenaming] = useState(false);
-	// The name's field gone, the keyboard goes back to the switcher, also the one drawn anew under the new name, as long
-	// as nothing else took it meanwhile.
-	useEffect(() => {
-		if (renaming || Date.now() > focusSwitcherUntil) return;
-		if (document.activeElement && document.activeElement !== document.body) return;
-		item.current?.querySelector<HTMLElement>("[data-slot=agent-switcher]")?.focus();
-	});
-	const [coloring, setColoring] = useState(false);
-	// Rename and Color wait for the menu to be closed, and the menu gives no focus back for them: the switcher's trigger
-	// is gone by then, and what had the focus before would take it from the field and end it at once.
-	const [next, setNext] = useState<"rename" | "color">();
-	const closed = () => {
-		if (next === "rename") setRenaming(true);
-		if (next === "color") setColoring(true);
-		setNext(undefined);
-	};
-	// The other agents that call for something, the weightiest first: a line each under the switcher, a click goes to
-	// the conversation that calls for it.
-	const calling = byStanding(s.agents.filter((o) => o.id !== a.id), (id) => s.standing(id)).flatMap((o) => {
-		const standing = s.standing(o.id);
-		return standing ? [{ agent: o, standing }] : [];
-	});
-	const go = (id: string) => {
-		setOpenMobile(false);
-		const at = s.calling(id);
-		void (at ? s.showAgent(at.agent, at.session) : s.showAgent(id));
-	};
-	return (
-		<>
-			<SidebarMenu>
-				<SidebarMenuItem ref={item} className="[-webkit-app-region:no-drag]">
-					<AgentColorPicker agent={a} open={coloring} onOpenChange={setColoring} onChange={(c) => void s.colorAgent(a.id, c)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-2 left-2 size-8" />} />
-					{renaming ? (
-						<div className="flex h-12 items-center gap-2 p-2">
-							<AgentAvatar agent={a} />
-							<AgentNameInput id={a.id} className="h-8" onDone={(to) => ((focusSwitcherUntil = Date.now() + 3000), setRenaming(false), to && void s.renameAgent(a.id, to))} />
-						</div>
-					) : (
-						<AgentSwitcher agents={s.agents} current={a} standing={(id) => s.standing(id)} onSelect={(id) => (id === a.id ? undefined : isMobile ? s.listAgent(id) : void s.showAgent(id))} onNewAgent={() => ((s.newAgent = true), s.touch())} onClosed={closed} returnFocus={!next} open={picking} onOpenChange={setPicking}>
-							{(close) => (
-								<CommandGroup forceMount>
-									<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => (setNext("rename"), close())}><PencilLineIcon />Rename…</CommandItem>
-									<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => (setNext("color"), close())}><PaletteIcon />Color…</CommandItem>
-									<CommandItem forceMount value="agent settings" data-agent-action="settings" onSelect={() => (close(), s.openSettings("agents", a.id))}><SettingsIcon />Agent settings…</CommandItem>
-									{/* The main agent administers pine and stays. */}
-									{a.main ? null : <CommandItem forceMount value="remove" data-agent-action="remove" className="text-destructive data-selected:text-destructive" onSelect={() => (close(), void s.removeAgent(a.id))}><Trash2Icon />Remove {a.id}…</CommandItem>}
-								</CommandGroup>
-							)}
-						</AgentSwitcher>
-					)}
-				</SidebarMenuItem>
-			</SidebarMenu>
-			<AgentActivity calling={calling} onOpen={go} onMore={() => setPicking(true)} />
-		</>
-	);
-}
+export { AgentConversations, ConversationRow } from "./sidebar/index.tsx";
 
 export function Sidebar() {
 	const s = useModel(store);
 	const front = s.active;
 	const update = s.updatePhase;
 	const older = s.service.status === "ready" && s.service.olderThan ? s.service : undefined;
-	const scoped = s.scopedAgent;
-	const { isMobile } = useSidebar();
+	const { isMobile, setOpenMobile } = useSidebar();
+	const { Body } = LENS_VIEW[s.lens];
 	// shadcn's stock Sidebar. In a wide window it is fixed in its place (the panel around it sets its width),
 	// its background left to the window behind it, which is the system's material on a Mac, and where nothing
 	// is to click it moves the window, like the bar along the top. In a narrow one it is stock's own sheet over
 	// the page (`offcanvas` on a phone-wide window), opened by the same button and key.
+	// What the foot leads to, the same in every lens. Beside the machine they are icons in its row, each
+	// named by its tooltip, so that the foot is one line and the list has the room; in the sheet of a
+	// phone-wide window, where there is room and no hover, they are rows with their names.
+	const foot: { id: "events" | "files" | "view" | "settings" | "manual"; label: string; hint?: string; keys?: string; icon: ReactNode; on: boolean; open: () => void }[] = [
+		{ id: "events", label: "Events", icon: <AudioLinesIcon />, on: front?.kind === "events", open: () => void s.openEvents() },
+		{ id: "files", label: "Files", hint: "Files: pine's home folder", icon: <FolderTreeIcon />, on: front?.kind === "files", open: () => s.openFiles() },
+		// The view is a pane beside the tabs, not a tab: its button opens and closes it, and is lit while it is open.
+		...(s.hasView ? [{ id: "view" as const, label: "View", hint: `View: all of pine at a glance, drawn by ${s.view}`, keys: shortcut("⇧⌘O"), icon: <RadarIcon />, on: s.isOpen("view"), open: () => (s.toggle("view"), setOpenMobile(false)) }] : []),
+		{ id: "settings", label: "Settings", keys: shortcut("⌘,"), icon: <SettingsIcon />, on: front?.kind === "settings", open: () => s.openSettings() },
+		{ id: "manual", label: "Manual", icon: <BookOpenIcon />, on: front?.kind === "manual", open: () => s.openManual() },
+	];
 	return (
 		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm [-webkit-app-region:drag]">
-			<SidebarHeader className="h-11 flex-none flex-row items-center justify-end gap-0.5 py-0 pr-2 pl-window-buttons [-webkit-app-region:drag]">
-				<HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="[-webkit-app-region:no-drag]" aria-label="Hide the sidebar" />} /><TooltipContent>Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
+			<SidebarHeader className="h-11 flex-none flex-row items-center gap-1 py-0 pr-2 pl-window-buttons [-webkit-app-region:drag]">
+				<HoverTooltip><TooltipTrigger render={<SidebarTrigger size="icon" className="ml-1.5 flex-none [-webkit-app-region:no-drag]" aria-label="Hide the sidebar" />} /><TooltipContent>Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
+				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon" data-slot="sidebar-search" className="flex-none [-webkit-app-region:no-drag]" aria-label="Search" onClick={() => void s.command("palette")} />}><SearchIcon /></TooltipTrigger><TooltipContent>{`Search ${shortcut("⌘K")}`}</TooltipContent></HoverTooltip>
+				<LensBar lens={s.lens} onChange={(lens) => s.setLens(lens)} />
 			</SidebarHeader>
-			{/* Which agent the side bar shows, and the way to another: above what scrolls, as shadcn's sidebar switches teams. */}
 			<SidebarHeader className="pt-0">
-				{scoped ? <SidebarAgent key={scoped.id} a={scoped} /> : <SidebarMenu><SidebarMenuItem><RowSkeleton width="50%" className="h-12" /></SidebarMenuItem></SidebarMenu>}
+				<LensHeader />
 			</SidebarHeader>
 			<SidebarContent>
-				<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
-					<SidebarGroup className="pt-1 pb-0">
-						<SidebarMenu>
-							<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-								<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => void s.command("palette")} />}><SearchIcon /><span className="min-w-0 flex-1">Search</span><Kbd>{shortcut("⌘K")}</Kbd></TooltipTrigger><TooltipContent>Find a conversation by name or content, or a command, an agent or a settings page</TooltipContent></HoverTooltip>
-							</SidebarMenuItem>
-						</SidebarMenu>
-					</SidebarGroup>
-					{scoped ? <SidebarGroup className="gap-1" data-slot="sidebar-agent-conversations" data-agent={scoped.id}><ConversationsHead a={scoped} />{s.conversations.has(scoped.id) ? <AgentConversations a={scoped} /> : <AgentConversations skeleton />}</SidebarGroup> : null}
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+					<ScrollContent><Body /></ScrollContent>
 				</ScrollArea>
 			</SidebarContent>
 			<SidebarFooter className="gap-0">
@@ -706,16 +302,26 @@ export function Sidebar() {
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuButton onClick={() => s.openSettings("general")} />}><TriangleAlertIcon /><span className="min-w-0 flex-1 truncate">An older pine is running</span></TooltipTrigger><TooltipContent>{`This app is attached to pine ${older.version}, which is older than the pine it ships with (${older.olderThan}). Restart pine on the newer version. Settings › General explains how.`}</TooltipContent></HoverTooltip>
 						</SidebarMenuItem>
 					) : null}
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-						<SidebarMenuButton isActive={front?.kind === "events"} onClick={() => void s.openEvents()}><AudioLinesIcon /><span className="min-w-0 flex-1">Events</span></SidebarMenuButton>
-					</SidebarMenuItem>
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-						<SidebarMenuButton isActive={front?.kind === "settings"} onClick={() => s.openSettings()}><SettingsIcon /><span className="min-w-0 flex-1">Settings</span><Kbd>{shortcut("⌘,")}</Kbd></SidebarMenuButton>
-					</SidebarMenuItem>
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-						<SidebarMenuButton isActive={front?.kind === "manual"} onClick={() => s.openManual()}><BookOpenIcon /><span className="min-w-0 flex-1">Manual</span></SidebarMenuButton>
-					</SidebarMenuItem>
-					<Machines />
+					{isMobile ? (
+						<>
+							{foot.map((f) => (
+								<SidebarMenuItem key={f.id} className="[-webkit-app-region:no-drag]">
+									<SidebarMenuButton data-foot={f.id} data-toggle={f.id === "view" ? "view" : undefined} isActive={f.on} onClick={f.open}>{f.icon}<span className="min-w-0 flex-1">{f.label}</span>{f.keys ? <Kbd>{f.keys}</Kbd> : null}</SidebarMenuButton>
+								</SidebarMenuItem>
+							))}
+							<Machines />
+						</>
+					) : (
+						<SidebarMenuItem data-foot="row" className="flex items-center gap-0.5 [-webkit-app-region:no-drag]">
+							<MachineButton compact />
+							{foot.map((f) => (
+								<HoverTooltip key={f.id}>
+									<TooltipTrigger render={<SidebarMenuButton data-foot={f.id} data-toggle={f.id === "view" ? "view" : undefined} aria-label={f.label} aria-pressed={f.id === "view" ? f.on : undefined} isActive={f.on} className="w-8 flex-none" onClick={f.open} />}>{f.icon}</TooltipTrigger>
+									<TooltipContent>{f.hint ?? f.label}{f.keys ? <Kbd>{f.keys}</Kbd> : null}</TooltipContent>
+								</HoverTooltip>
+							))}
+						</SidebarMenuItem>
+					)}
 				</SidebarMenu>
 			</SidebarFooter>
 		</SidebarRoot>
@@ -723,9 +329,8 @@ export function Sidebar() {
 }
 
 /**
- * Shared dropdown content for switching this window's environment or opening any environment in a
- * new window (via CmdOrCtrl-click or the per-row action button). Used by both the side bar footer
- * (`Machines`) and the title bar environment pill (`EnvironmentPill`).
+ * The side bar foot's list of machines (`Machines`): switch this window's environment, or open any
+ * environment in a new window (CmdOrCtrl-click or the row's own button).
  */
 function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; align?: "start" | "end"; close: () => void }) {
 	const s = useModel(store);
@@ -803,18 +408,23 @@ function MachineMenuContent({ side, align, close }: { side: "top" | "bottom"; al
 }
 
 /**
- * The pine the app uses, at the foot of the side bar, as large as the rows above it: its state and
- * version, and on which machine it runs. A click lists the machines (this one, and those added in
- * Settings > Environments) to use another or open one in a new window, and leads to those settings.
- * Under a bridge with no local machine (`store.local`), only the machines added.
+ * The pine the app uses, at the foot of the side bar: its state and version, and on which machine it
+ * runs. A click lists the machines (this one, and those added in Settings > Environments) to use
+ * another or open one in a new window, and leads to those settings. Under a bridge with no local
+ * machine (`store.local`), only the machines added.
+ *
+ * `compact` is the button beside the foot's icons, where there is room for a few words: the machine
+ * when it is another one, else pine's version, and anything that is wrong in full. The whole line is
+ * its tooltip and its label.
  */
-export function Machines() {
+function MachineButton({ compact }: { compact?: boolean }) {
 	const s = useModel(store);
 	const [open, setOpen] = useState(false);
 	const state = s.service;
 	const on = state.status === "ready" ? state.label : state.host;
 	// A paired computer by its name, never its id.
 	const reached = state.host && s.nameOf(state.host);
+	const fine = state.status === "ready" && s.connected;
 	const text =
 		state.status !== "ready"
 			? reached
@@ -825,56 +435,28 @@ export function Machines() {
 			: !s.connected
 				? "pine is not responding"
 				: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
+	const short = fine ? (on ?? `pine${state.version ? ` ${state.version}` : ""}`) : text;
 	const about = state.status === "ready" ? `${state.home} · ${state.host ? (isPaired(state.host) ? `paired with this ${s.device}` : `over SSH (${state.host})`) : state.started ? "started by this app" : "already running when the app started"}` : "";
 	return (
-		<SidebarMenuItem className="[-webkit-app-region:no-drag]">
-			<DropdownMenu open={open} onOpenChange={setOpen}>
-				<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host ? "remote" : state.started ? "started" : "attached"} title={about} aria-label={`The pine this app uses: ${text}. Switch to another`} />}>
-					{/* The dot stands in the place of the icons in the rows above it: its middle under theirs, and what is written beside it under their names. */}
-					<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
-					<span className="min-w-0 flex-1 truncate">{text}</span>
-					<ChevronsUpDownIcon className="text-faint" />
-				</DropdownMenuTrigger>
-				<MachineMenuContent side="top" close={() => setOpen(false)} />
-			</DropdownMenu>
-		</SidebarMenuItem>
+		<DropdownMenu open={open} onOpenChange={setOpen}>
+			<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host ? "remote" : state.started ? "started" : "attached"} title={compact ? [text, about].filter(Boolean).join("\n") : about} aria-label={`The pine this app uses: ${text}. Switch to another`} className={compact ? "@container/machine min-w-0 flex-1" : undefined} />}>
+				{/* The dot stands in the place of the icons in the rows above it: its middle under theirs, and what is written beside it under their names. */}
+				<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
+				{/* Beside the icons there is room for a few letters: "pine" goes first where the row is at its narrowest, the version stays. */}
+				<span className="min-w-0 flex-1 truncate">{compact && fine && !on ? <><span className="hidden @[6.75rem]/machine:inline">pine </span>{state.version}</> : compact ? short : text}</span>
+				{compact ? null : <ChevronsUpDownIcon className="text-faint" />}
+			</DropdownMenuTrigger>
+			<MachineMenuContent side="top" align={compact ? "start" : undefined} close={() => setOpen(false)} />
+		</DropdownMenu>
 	);
 }
 
-/**
- * Clickable environment pill in the title bar: shown whenever viewing a remote environment or when
- * the side bar is collapsed, so every window always shows which machine it targets.
- */
-function EnvironmentPill() {
-	const s = useModel(store);
-	const [open, setOpen] = useState(false);
-	const state = s.service;
-	const here = `This ${computerWord(s.platform)}`;
-	const label = s.remote ?? here;
-	const host = state.host;
-	const icon = host?.startsWith("wsl:") ? <TerminalSquareIcon data-icon="inline-start" /> : host && !isPaired(host) ? <ServerIcon data-icon="inline-start" /> : <LaptopIcon data-icon="inline-start" />;
+/** The machine as a row of its own, as large as the rows above it: the foot of a phone-wide window's sheet. */
+export function Machines() {
 	return (
-		<DropdownMenu open={open} onOpenChange={setOpen}>
-			<DropdownMenuTrigger
-				render={
-					<Button
-						variant="outline"
-						size="sm"
-						data-slot="window-environment"
-						data-host={host ?? "local"}
-						className="max-w-44 shrink-0 [-webkit-app-region:no-drag]"
-						aria-label={`Environment: ${label}. Switch or open in new window`}
-					/>
-				}
-			>
-				<span className={cn("size-1.5 flex-none rounded-full", state.status === "error" ? "bg-destructive" : state.status !== "ready" ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} />
-				{icon}
-				{/* A phone has no room for the name: the dot and the icon say where, the label names it. */}
-				<span className="min-w-0 truncate max-md:hidden">{label}</span>
-				<ChevronsUpDownIcon data-icon="inline-end" className="max-md:hidden" />
-			</DropdownMenuTrigger>
-			<MachineMenuContent side="bottom" align="end" close={() => setOpen(false)} />
-		</DropdownMenu>
+		<SidebarMenuItem className="[-webkit-app-region:no-drag]">
+			<MachineButton />
+		</SidebarMenuItem>
 	);
 }
 
@@ -935,10 +517,10 @@ function TabFace({ item }: { item: string }) {
 	return (
 		<>
 			<span className="grid size-5 flex-none place-items-center">
-				{!tab ? (pane === "code" ? <PanelRightIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : tab.busy ? <StatusMark standing="working" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={{ id: tab.agent, color: s.agent(tab.agent)?.color, main: s.agent(tab.agent)?.main }} size="sm" className="data-[size=sm]:size-5" />}
+				{!tab ? (pane === "code" ? <PanelRightIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : tab.busy ? <StatusMark standing="working" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={{ id: tab.agent, color: s.agent(tab.agent)?.color, initials: s.agent(tab.agent)?.initials, main: s.agent(tab.agent)?.main }} size="sm" className="data-[size=sm]:size-5" />}
 			</span>
 			<span data-slot="tab-name" className="flex-1 truncate">
-				{pane ? <PaneLabel which={pane} /> : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : tab!.session === "main" ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
+				{pane ? <PaneLabel which={pane} /> : tab!.kind === "events" ? "Events" : tab!.kind === "settings" ? "Settings" : tab!.kind === "manual" ? "Manual" : tab!.kind === "files" ? "Files" : tab!.kind === "task" ? <>{tab!.agent} #{tab!.task}</> : tab!.session === "main" ? tab!.agent : <>{tab!.agent} · <Title agent={tab!.agent} session={tab!.session} /></>}
 			</span>
 		</>
 	);
@@ -1063,14 +645,12 @@ function BesideToggle({ which, label, keys, icon }: { which: Beside; label: stri
 	);
 }
 
-/** What lies at the right end of the window's top row: the environment, the panes' icons, and the menu off a Mac. */
-function WindowControls({ column }: { column: boolean }) {
+/** What lies at the right end of the window's top row: the side panel's icon, and the menu off a Mac. The view's is at the foot of the side bar. */
+function WindowControls() {
 	const s = useModel(store);
 	return (
 		<>
-			{s.remote || !column ? <EnvironmentPill /> : null}
 			<BesideToggle which="code" label="Side panel: files, changes, output, terminal and browser for the current conversation" keys="⌥⌘B" icon={<PanelRightIcon />} />
-			{s.hasView ? <BesideToggle which="view" label={`View: all of pine at a glance, drawn by ${s.view}`} keys="⇧⌘O" icon={<RadarIcon />} /> : null}
 			{/* Off a Mac the window shows no menu bar (electron/main.ts): its menus open from here, beside the system's window controls. */}
 			{s.platform !== "darwin" && bridge.appMenu ? (
 				<HoverTooltip>
@@ -1101,6 +681,7 @@ function tabLabel(item: string): string {
 	if (!tab) return item;
 	if (tab.kind === "events") return "Events";
 	if (tab.kind === "manual") return "Manual";
+	if (tab.kind === "files") return "Files";
 	if (tab.kind === "settings") return "Settings";
 	if (tab.kind === "task") return `${tab.agent} #${tab.task}`;
 	return tab.session === "main" ? tab.agent : `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}`;
@@ -1133,7 +714,9 @@ function TabListButton({ items, front }: { items: string[]; front?: string }) {
 
 /**
  * A row of tabs: a group's in a wide window, every tab of the window in a narrow one. Where nothing is to click, a
- * tab let go there goes to its end, and on the window's top row the bar moves the window. The stock tabs, one stop
+ * tab let go there goes to its end, and on the window's top row the bar beyond the tabs moves the window. The row itself
+ * does not: the system takes the wheel over a part that moves the window, so a two-finger scroll would stop on every gap
+ * between two tabs. The stock tabs, one stop
  * for the keyboard: the arrows go from tab to tab, Enter brings one to the front. The row scrolls without a bar; the
  * fade at a cut end says there is more. The padding below is the room for the line stock draws under a tab (hidden in
  * this variant, but there): without it the row is taller than its room. The same above centres the tabs on the bar.
@@ -1145,12 +728,14 @@ function TabRow({ items, group, front }: { items: string[]; group?: string; fron
 	// The row and its end are one box, so that the end, which takes no room, takes no gap of the bar either.
 	return (
 		<div data-slot="tab-row" className="flex min-w-0 items-center">
-			<ScrollArea className="flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-				<Tabs className="py-0.5" value={front ?? null} onValueChange={(item) => typeof item === "string" && store.front(item)}>
-					<TabsList aria-label="Tabs" className="gap-1">
-						{items.map((item, i) => <DockTab key={item} item={item} row={items} index={i} end={end && i === items.length - 1} />)}
-					</TabsList>
-				</Tabs>
+			<ScrollArea className="flex min-h-0 min-w-0 flex-col [-webkit-app-region:no-drag] *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+				<ScrollContent className="min-w-fit">
+					<Tabs className="py-0.5" value={front ?? null} onValueChange={(item) => typeof item === "string" && store.front(item)}>
+						<TabsList aria-label="Tabs" className="gap-1">
+							{items.map((item, i) => <DockTab key={item} item={item} row={items} index={i} end={end && i === items.length - 1} />)}
+						</TabsList>
+					</Tabs>
+				</ScrollContent>
 			</ScrollArea>
 			{/* The end of the row takes no room: while a tab is dragged it reaches over the gap and the new conversation's
 			button, and the last tab draws its own line after itself, so that one place shows one line. An empty row draws it here. */}
@@ -1199,7 +784,7 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 				</div>
 			) : null}
 			{/* Only before the window's controls: at the end of the bar an empty span would still take a gap. */}
-			{tail ? <><span className="min-w-0 flex-1" /><WindowControls column={column} /></> : null}
+			{tail ? <><span className="min-w-0 flex-1" /><WindowControls /></> : null}
 		</header>
 	);
 }
@@ -1222,7 +807,7 @@ export function TitleBar() {
 				<NewConversationButton />
 			</div>
 			<span className="min-w-0 flex-1" />
-			<WindowControls column={column} />
+			<WindowControls />
 		</header>
 	);
 }
@@ -1275,7 +860,7 @@ function Body({ item }: { item: string }) {
 	if (!tab) return <NoTab />;
 	return (
 		<TabBoundary key={tab.id} what={tab.kind === "chat" ? `conversation` : tab.kind} close={() => s.closeTab(tab)}>
-			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "events" ? <Events tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
+			{tab.kind === "settings" ? <Settings /> : tab.kind === "manual" ? <Manual /> : tab.kind === "files" ? <HomeFiles /> : tab.kind === "events" ? <Events tab={tab} /> : <Conversation key={tab.id} tab={tab} />}
 		</TabBoundary>
 	);
 }
@@ -1567,20 +1152,22 @@ function Help({ close }: { close: () => void }) {
 					<DialogTitle>Keys and commands</DialogTitle>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<dl className="flex flex-col gap-1.5 px-4 text-xs select-text">
-						{keys.map(([k, about]) => (
-							<div key={k} className="flex items-baseline gap-3">
-								<dt className="w-24 flex-none"><Kbd>{shortcut(k)}</Kbd></dt>
-								<dd className="text-muted-foreground">{about}</dd>
-							</div>
-						))}
-						{COMMANDS.map((c) => (
-							<div key={c.name} className="flex items-baseline gap-3">
-								<dt className="w-24 flex-none font-mono">/{c.name}</dt>
-								<dd className="text-muted-foreground">{c.about}{c.keys ? <> <Kbd>{shortcut(c.keys)}</Kbd></> : null}</dd>
-							</div>
-						))}
-					</dl>
+					<ScrollContent>
+						<dl className="flex flex-col gap-1.5 px-4 text-xs select-text">
+							{keys.map(([k, about]) => (
+								<div key={k} className="flex items-baseline gap-3">
+									<dt className="w-24 flex-none"><Kbd>{shortcut(k)}</Kbd></dt>
+									<dd className="text-muted-foreground">{about}</dd>
+								</div>
+							))}
+							{COMMANDS.map((c) => (
+								<div key={c.name} className="flex items-baseline gap-3">
+									<dt className="w-24 flex-none font-mono">/{c.name}</dt>
+									<dd className="text-muted-foreground">{c.about}{c.keys ? <> <Kbd>{shortcut(c.keys)}</Kbd></> : null}</dd>
+								</div>
+							))}
+						</dl>
+					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
 					<Button variant="outline" onClick={close}>Close</Button>
@@ -1679,43 +1266,30 @@ function HomeScreenTip() {
 }
 
 /**
- * The browser the web tools drive is not on this computer in the build this pine needs: asked at the
- * start, once for a version of pine. Settings > General offers the same at any time. While it is
- * fetched, the dialog stays.
+ * What pine has to tell or ask at a start, one notice at a time (src/notices.ts): the browser the web tools
+ * drive is not here in the build this pine needs, its extension for the owner's own browser can be had, a new
+ * view came. The words are pine's; what a yes does is the store's. While the browser is fetched, the notice
+ * stays with what the download prints.
  */
-function BrowserAsk() {
+function StartNotice({ notice }: { notice: Notice }) {
 	const s = useModel(store);
-	const later = () => void s.browserLater();
+	const busy = notice.action?.do === "fetch-browser" && s.browserFetching;
+	const later = () => void s.noticeLater(notice.id);
 	return (
-		<Dialog open onOpenChange={(open) => open || s.browserFetching || later()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-xl" data-dialog="browser-ask">
+		<Dialog open onOpenChange={(open) => open || busy || later()}>
+			<DialogContent showCloseButton={false} className="sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
 				<DialogHeader>
-					<DialogTitle>The browser for the web tools is not on this {computerWord(s.platform)}</DialogTitle>
-					<DialogDescription className="select-text">For pages that need a real browser, your agents use one that pine downloads. Each version of pine needs a specific browser build, and the build for this version is not here yet. Either it was never downloaded, or the one here belongs to an older pine. The download is about 600 MB and happens once. Until then the browser tools do not work, but web search and reading a page do.</DialogDescription>
+					<DialogTitle>{notice.title}</DialogTitle>
+					<DialogDescription className="select-text">{notice.text}</DialogDescription>
 				</DialogHeader>
-				{s.initLines.length ? <Printed sm text={s.initLines.slice(-12).join("\n")} /> : null}
+				{busy && s.initLines.length ? <Printed sm text={s.initLines.slice(-12).join("\n")} /> : null}
 				<DialogFooter>
-					<Button variant="outline" data-action="later" disabled={s.browserFetching} onClick={later}>Not now</Button>
-					<Button data-action="download" disabled={s.browserFetching} onClick={() => void s.fetchBrowser()}>{s.browserFetching ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : "Download"}</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
-	);
-}
-
-/** Once, at the start, when pine's extension can be had from a store: let agents work in the owner's own browser. */
-function OwnBrowserAsk() {
-	const s = useModel(store);
-	return (
-		<Dialog open onOpenChange={(open) => open || void s.ownBrowserAnswer(false)}>
-			<DialogContent showCloseButton={false} className="sm:max-w-xl" data-dialog="own-browser-ask">
-				<DialogHeader>
-					<DialogTitle>Let your agents use your browser</DialogTitle>
-					<DialogDescription className="select-text">Agents browse in a browser of pine's own, which has none of your logins and which some sites refuse. With the Pine extension they can also work in your Chrome, Brave or Edge: in a tab group of their own, in the tabs they open and the tabs you drag in. You can set this up later under Settings &gt; General.</DialogDescription>
-				</DialogHeader>
-				<DialogFooter>
-					<Button variant="outline" data-action="later" onClick={() => void s.ownBrowserAnswer(false)}>Not now</Button>
-					<Button data-action="get" onClick={() => void s.ownBrowserAnswer(true)}><ExternalLinkIcon data-icon="inline-start" />Get the extension</Button>
+					<Button variant="outline" data-action="later" disabled={busy} onClick={later}>{notice.kind === "news" ? "Got it" : "Not now"}</Button>
+					{notice.action ? (
+						<Button data-action="act" disabled={busy} onClick={() => void s.noticeAct(notice.id)}>
+							{busy ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : <>{notice.action.url ? <ExternalLinkIcon data-icon="inline-start" /> : null}{notice.action.label}</>}
+						</Button>
+					) : null}
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
@@ -1723,7 +1297,10 @@ function OwnBrowserAsk() {
 }
 
 const SIDE_KEY = "pine.sidebar.width";
-const SIDE_WIDTH = 248;
+const SIDE_WIDTH = 280;
+// What the sidebar's top bar needs: the Mac's window buttons (about 90 pixels), the sidebar and search buttons,
+// and the lens bar's three tabs at their least (LensBar). Narrower, the tabs' icons would lie over each other.
+const SIDE_MIN = 272;
 
 const PANEL_WIDTH_KEYS = { "sidebar-panel": "sidebar" } as const;
 
@@ -1754,7 +1331,7 @@ export function App() {
 	}, []);
 	const ready = s.service.status === "ready" && s.agents.length > 0 && s.opened;
 	const tab = s.active;
-	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.session === "main" ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
+	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : tab.session === "main" ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
 	const windowTitle = [tabLabel, s.remote, "Pine"].filter(Boolean).join(" — ");
 	useEffect(() => {
 		document.title = windowTitle;
@@ -1780,7 +1357,7 @@ export function App() {
 					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepWidth(layout, "sidebar-panel", SIDE_KEY)}>
 						{column ? (
 							<>
-								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)} minSize={190} maxSize={460} groupResizeBehavior="preserve-pixel-size">
+								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)} minSize={SIDE_MIN} maxSize={460} groupResizeBehavior="preserve-pixel-size">
 									<Sidebar />
 								</ResizablePanel>
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
@@ -1805,9 +1382,7 @@ export function App() {
 					</ResizablePanelGroup>
 				</SidebarProvider>
 			)}
-			{s.browserAsk ? <BrowserAsk /> : null}
-			{/* One question at a time: the browser the web tools need comes first. */}
-			{s.ownBrowserAsk && !s.browserAsk ? <OwnBrowserAsk /> : null}
+			{s.notice ? <StartNotice key={s.notice.id} notice={s.notice} /> : null}
 			{s.updateAsk ? <UpdateAsk /> : null}
 			{s.homeScreen ? <HomeScreenTip /> : null}
 			{s.pairAsk ? <PairConfirm key={s.pairAsk.link} link={s.pairAsk} device={s.device} onPair={() => void s.confirmPair()} onCancel={() => s.dropPair()} /> : null}

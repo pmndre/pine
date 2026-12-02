@@ -306,6 +306,16 @@ export const BrowserOnAComputer: Story = {
 		await expect(within(canvasElement).getByRole("button", { name: "Open Pine on this computer" })).toBeInTheDocument();
 		await expect(canvasElement.querySelector('[data-slot="pair-how-to"]')).toHaveTextContent("On your computer: Pine > Add a device.");
 		await expect(canvasElement.querySelector('[data-slot="pair-nearby"]')).toBeNull();
+		// The project's own service is no preview: nothing about Test services.
+		await expect(canvasElement.querySelector('[data-slot="open-app-preview"]')).toBeNull();
+	},
+};
+
+/** The same in a preview of the web client (a pull request's): a line says to turn on Test services in Pine first. */
+export const BrowserOnAComputerPreview: Story = {
+	args: { hosts: [], canPair: true, openApp: true, serviceHost: "pine-pr-134.drcmda.workers.dev", state: { status: "error", kind: "ssh", message: "Add the machine whose pine this browser is to use, as user@host or user@host:port. Put this browser's key into ~/.ssh/authorized_keys there first." } },
+	play: async ({ canvasElement }) => {
+		await expect(canvasElement.querySelector('[data-slot="open-app"] [data-slot="open-app-preview"]')).not.toBeNull();
 	},
 };
 

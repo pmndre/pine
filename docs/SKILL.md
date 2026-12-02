@@ -40,7 +40,8 @@ The manual has six parts. Each chapter is one file in `references/`.
 | [The Pine app](references/desktop.md) | The app on a computer: window, tabs, code panel, settings, Manual tab, browser access |
 | [Views for the Pine app](references/views.md) | A script of yours that draws pine in the app's panel |
 | [The terminal UI](references/tui.md) | Tabs, slash commands, keys, modes, approvals, pictures, dictation |
-| [The phone app](references/mobile.md) | Android and iPhone, over SSH or paired with the Pine app |
+| [The phone app](references/mobile.md) | Android, iPhone and iPad, over SSH or paired with the Pine app; TestFlight or sideloading |
+| [Privacy policy of the phone app](privacy.md) | Pine collects nothing; what it keeps on the device |
 | [The web client](references/web.md) | pine in any browser; what the relay and the meeting service see |
 
 ### Agents

@@ -3,7 +3,8 @@
 // A stand-in for the library: no multicast leaves the test.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAnnouncer, flushed, isPairAddress, type Mdns, type MdnsService, NEARBY_PORT, NEARBY_TYPE, txtOf } from "../electron/access/nearby.ts";
+import { createAnnouncer, flushed, isPairAddress, type Mdns, type MdnsService, NEARBY_PORT, NEARBY_TYPE, pairAddress, txtOf } from "../electron/access/nearby.ts";
+import { isTestServiceHost, testServiceOf } from "../src/machines.ts";
 
 const ID = "A".repeat(43);
 const SERVICE = "https://pine.example.workers.dev";
@@ -93,6 +94,44 @@ test("nearby: nothing is made before an announcement; a stop says goodbye, then 
 });
 
 test("nearby: only pine://pair opens a pairing; the mobile app's links and anything else under pine: do not", () => {
-	for (const ok of ["pine://pair", "pine://pair/", "PINE://pair", " pine://pair "]) assert.equal(isPairAddress(ok), true, ok);
+	for (const ok of ["pine://pair", "pine://pair/", "PINE://pair", " pine://pair ", "pine://pair?service=https%3A%2F%2Fpine-pr-1.drcmda.workers.dev"]) assert.equal(isPairAddress(ok), true, ok);
 	for (const no of ["pine://pair?service=https%3A%2F%2Fx&id=a&code=b", "pine://pair#x", "pine://pairs", "pine://other", "https://pine/pair", "pine:pair", ""]) assert.equal(isPairAddress(no), false, no);
+});
+
+test("nearby: pine://pair?service= hands on the web client's address as written, and nothing more; the mobile app's form is no pair address", () => {
+	assert.deepEqual(pairAddress("pine://pair"), {});
+	assert.deepEqual(pairAddress("pine://pair?service=https%3A%2F%2Fpine-pr-134.drcmda.workers.dev"), { service: "https://pine-pr-134.drcmda.workers.dev" });
+	assert.deepEqual(pairAddress("pine://pair?service=%E0%A4%A"), {}, "an address that cannot be read is none");
+	for (const no of ["pine://pair?service=https%3A%2F%2Fx&id=a&code=b", "pine://pair?id=a", "pine://pair?service=", "pine://pair?service=a&service=b", "pine://pair?service=x#y"]) assert.equal(pairAddress(no), undefined, no);
+});
+
+/** The test services: one allow-list for the Pine app (which pairs there) and the web client's page (which says how). */
+const TEST_SERVICES = ["https://pine-pr-134.drcmda.workers.dev", "https://pine-pr-1.drcmda.workers.dev", "https://pine-next.drcmda.workers.dev", "http://localhost:8787", "http://127.0.0.1:5173"];
+const NOT_TEST_SERVICES = [
+	"https://pine-main.drcmda.workers.dev",
+	"https://pine-pr-1.drcmda.workers.dev.evil.com",
+	"https://pine-pr-01.drcmda.workers.dev",
+	"https://pine-pr-1.drcmda.workers.dev/",
+	"https://pine-pr-1.drcmda.workers.dev/#pair=x",
+	"https://u:p@pine-pr-1.drcmda.workers.dev",
+	"http://pine-next.drcmda.workers.dev",
+	"https://PINE-NEXT.drcmda.workers.dev",
+	"https://localhost:8787",
+	"http://localhost",
+	"http://localhost:0",
+	"http://localhost:70000",
+	"http://localhost.evil.com:8787",
+	"http://[::1]:8787",
+	"pine-pr-1.drcmda.workers.dev",
+	"",
+];
+
+test("test services: exactly a pull request's, next's or this computer's origin", () => {
+	for (const origin of TEST_SERVICES) assert.equal(testServiceOf(origin), origin, origin);
+	for (const no of NOT_TEST_SERVICES) assert.equal(testServiceOf(no), undefined, no);
+});
+
+test("test services: the web client's page knows a preview by its host, the official service is none", () => {
+	for (const origin of TEST_SERVICES) assert.equal(isTestServiceHost(new URL(origin).host), true, origin);
+	for (const no of ["pine-main.drcmda.workers.dev", "pine-pr-1.drcmda.workers.dev.evil.com", "example.com", "localhost", "", undefined]) assert.equal(isTestServiceHost(no), false, String(no));
 });

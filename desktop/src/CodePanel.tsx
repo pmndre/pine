@@ -3,7 +3,7 @@
 // agent itself (AgentView.tsx), and, while there is something in them, what its commands left
 // running and the board it shares with its sub-agents (Board.tsx). Everything is read through the control API; a file is written through it too, by
 // the daemon, inside a sandbox that reaches only this folder.
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CopyIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
@@ -42,6 +42,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { cn } from "@/lib/utils";
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 
 /** What a file's place is shown in, by the name the system gives its file manager. */
 
@@ -100,7 +101,7 @@ export function Diff({ text }: { text: string }) {
 }
 
 /** A path in the folder, a crumb per folder and the file last. */
-function PathCrumbs({ path, children }: { path: string; children?: React.ReactNode }) {
+export function PathCrumbs({ path, children }: { path: string; children?: React.ReactNode }) {
 	const parts = path.split("/");
 	const last = parts.length - 1;
 	return (
@@ -131,7 +132,25 @@ function ChangeRowSkeleton() {
 }
 
 /** A few line bars where a diff, a file or a list is read. */
-function LinesSkeleton({ rows = 6 }: { rows?: number }) {
+/**
+ * A file that is a picture, a video or a sound, shown as what it is. `fill` gives it the room of its pane (the Files
+ * tab, whose parent has a height); else it keeps the size it has in the pane beside a conversation.
+ */
+export function MediaFile({ kind, src, name, fill }: { kind: "image" | "video" | "audio"; src: string; name: string; fill?: boolean }) {
+	return (
+		<div data-slot="media-file" data-kind={kind} className={fill ? "flex min-h-0 min-w-0 flex-1 items-center justify-center p-3.5" : "p-3.5"}>
+			{kind === "image" ? (
+				<img className={fill ? "block max-h-full max-w-full rounded-lg border object-contain" : PICTURE} src={src} alt={name} />
+			) : kind === "video" ? (
+				<video className={cn("block max-w-full rounded-lg bg-black", fill ? "max-h-full" : "max-h-90 sm:max-w-lg")} src={src} controls />
+			) : (
+				<audio className="block w-full max-w-md" src={src} controls />
+			)}
+		</div>
+	);
+}
+
+export function LinesSkeleton({ rows = 6 }: { rows?: number }) {
 	return (
 		<div data-slot="lines-skeleton" className="flex flex-col gap-2 p-3" aria-hidden>
 			{Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-4" style={{ width: `${[85, 60, 75, 40, 90, 55][i % 6]}%` }} />)}
@@ -204,7 +223,7 @@ function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (
 					<PathCrumbs path={file} />
 					<Button variant="ghost" size="xs" data-action="edit" onClick={() => openFile(inFolder(file))}><PencilIcon data-icon="inline-start" />Edit</Button>
 				</div>
-				<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="flex min-h-full flex-col">{diff.data ? <><Diff text={diff.data.diff || "No difference."} />{diff.data.truncated ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… the rest of this diff is too long to show.</p> : null}</> : diff.error ? <Empty><EmptyHeader><EmptyMedia variant="icon"><GitBranchIcon /></EmptyMedia><EmptyTitle>Could not show this diff</EmptyTitle><EmptyDescription>{diff.error}</EmptyDescription></EmptyHeader></Empty> : <LinesSkeleton />}</div><ScrollBar orientation="horizontal" /></ScrollArea>
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">{diff.data ? <><Diff text={diff.data.diff || "No difference."} />{diff.data.truncated ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… the rest of this diff is too long to show.</p> : null}</> : diff.error ? <Empty><EmptyHeader><EmptyMedia variant="icon"><GitBranchIcon /></EmptyMedia><EmptyTitle>Could not show this diff</EmptyTitle><EmptyDescription>{diff.error}</EmptyDescription></EmptyHeader></Empty> : <LinesSkeleton />}</ScrollContent><ScrollBar orientation="horizontal" /></ScrollArea>
 			</>
 		);
 	return (
@@ -213,11 +232,11 @@ function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (
 				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : null}</>}
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={list.reload} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
-			<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="flex min-h-full flex-col">
+			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
 				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : "Nothing changed since the last commit"}</EmptyTitle></EmptyHeader></Empty>}
 				{data.more ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… and more.</p> : null}
-			</div></ScrollArea>
+			</ScrollContent></ScrollArea>
 		</>
 	);
 }
@@ -320,18 +339,70 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 	);
 }
 
-/** One file, to read and to change. What the agent changes meanwhile is shown unless the owner has typed. */
-function FileView({ tab, file, close }: { tab: Tab; file: string; close: () => void }) {
-	const disk = useLoad(() => api.file(tab.agent, tab.session, file), [tab.key, file, tab.codeTick]);
-	const edits = treeOf(tab.key).edits;
+/** What a file's text comes with when it is read: how large it is, and why it is not shown or not changed where it is not. */
+export type FileRead = { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
+
+/**
+ * Where the file of a file view lies, and how it is read and saved: a conversation's folder (the side panel), or
+ * pine's home (the Files tab). One view shows both, so that a file reads, changes and saves the same in either.
+ */
+export interface FileSource {
+	/** What the file's unsaved text is kept under, with the files of the same place. */
+	edits: Map<string, { draft?: string; base?: string }>;
+	read(file: string): Promise<FileRead>;
+	write(file: string, text: string): Promise<unknown>;
+	/** The address a picture, a video or a sound of that place is shown from. */
+	media(file: string): string;
+	/** The folder the files lie in, on a computer that can show one in its file manager. */
+	root?: string;
+	/** Counts up when the files may have changed: the file is read again. */
+	tick: number;
+	/** After a save: whatever else shows the place reads it again. */
+	saved(): void;
+	/** A picture or a video takes the room of the pane, where the pane has a height of its own. */
+	fill?: boolean;
+}
+
+/** Why a file is shown and not changed, for the badge's tooltip. */
+const LOCKED = {
+	settings: "pine's configuration. Change it in Settings, where pine checks what you set.",
+	pine: "A file pine keeps itself. It is shown as it is and not changed here.",
+};
+
+/** A conversation's folder as the place of a file view. */
+const conversationFiles = (tab: Tab): FileSource => ({
+	edits: treeOf(tab.key).edits,
+	read: (file) => api.file(tab.agent, tab.session, file),
+	write: (file, text) => api.writeFile(tab.agent, tab.session, file, text),
+	media: (file) => media.workspace(tab.agent, file, tab.session),
+	root: tab.folder ?? tab.workspace,
+	tick: tab.codeTick,
+	saved: () => (tab.codeTick++, tab.touch()),
+});
+
+/**
+ * One file, to read and to change. What an agent changes meanwhile is shown unless the owner has typed: the file is
+ * read again when its place says so (`tick`) and whenever anything may have changed on disk (`store.diskTick`).
+ */
+export function FileView({ source, at, file, close }: { source: FileSource; at: string; file: string; close?: () => void }) {
+	const disk = useLoad(() => source.read(file), [at, file, source.tick, store.diskTick]);
+	const edits = source.edits;
 	const [, redraw] = useState(0);
 	const edit = (patch: { draft?: string; base?: string }) => (edits.set(file, { ...edits.get(file), ...patch }), redraw((n) => n + 1));
 	const { draft, base } = edits.get(file) ?? {};
 	const setDraft = (draft?: string) => edit({ draft });
 	const setBase = (base?: string) => edit({ base });
 	const [saving, setSaving] = useState(false);
-	const kind = mediaKind(file);
+	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
+	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
+	// What another program wrote meanwhile is read when the window is looked at again.
+	useEffect(() => {
+		const looked = () => store.diskChanged();
+		window.addEventListener("focus", looked);
+		return () => window.removeEventListener("focus", looked);
+	}, []);
 	const text = disk.data?.text;
+	const locked = disk.data?.locked;
 	const dirty = draft !== undefined && draft !== base;
 	// What is on disk becomes what the editor shows, as long as nothing was typed.
 	useEffect(() => {
@@ -339,15 +410,14 @@ function FileView({ tab, file, close }: { tab: Tab; file: string; close: () => v
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [text]);
 	// Leaving the file gives up what was typed in it.
-	const leave = () => (edits.delete(file), close());
+	const leave = () => (edits.delete(file), close?.());
 	const save = async () => {
 		if (!dirty || saving) return;
 		setSaving(true);
 		try {
-			await api.writeFile(tab.agent, tab.session, file, draft!);
+			await source.write(file, draft!);
 			setBase(draft);
-			tab.codeTick++;
-			tab.touch();
+			source.saved();
 			store.flash(`Saved ${file}.`, "good", 1800);
 		} catch (e) {
 			store.flash(`Not saved: ${errText(e)}`, "bad");
@@ -358,11 +428,12 @@ function FileView({ tab, file, close }: { tab: Tab; file: string; close: () => v
 	// Leaving with what was typed and not saved is asked first.
 	const [leaving, setLeaving] = useState(false);
 	const changedOnDisk = dirty && text !== undefined && text !== base;
-	const root = tab.folder ?? tab.workspace;
+	const root = source.root;
+	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
 	return (
 		<>
-			<div className={SUB}>
-				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => (dirty ? setLeaving(true) : leave())} data-action="back" aria-label="Back to the files"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the files</TooltipContent></HoverTooltip>
+			<div className={SUB} data-slot="file-view" data-path={file}>
+				{close ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => (dirty ? setLeaving(true) : leave())} data-action="back" aria-label="Back to the files"><ChevronLeftIcon /></Button>} /><TooltipContent>Back to the files</TooltipContent></HoverTooltip> : null}
 				<AlertDialog open={leaving} onOpenChange={setLeaving}>
 					<AlertDialogContent>
 						<AlertDialogHeader>
@@ -376,8 +447,10 @@ function FileView({ tab, file, close }: { tab: Tab; file: string; close: () => v
 				</AlertDialog>
 				<PathCrumbs path={file}>{dirty ? <span className="text-warn"> ●</span> : null}</PathCrumbs>
 				{disk.data?.truncated ? <Badge variant="outline">too large to edit</Badge> : null}
+				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="outline" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
+				{kind && disk.data ? <Badge variant="outline">{size(disk.data.size)}</Badge> : null}
 				{root && !store.remote ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
-				{kind || disk.data?.binary ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
+				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
 			</div>
 			{changedOnDisk ? (
 				<Alert className="m-2 w-auto">
@@ -388,22 +461,26 @@ function FileView({ tab, file, close }: { tab: Tab; file: string; close: () => v
 				</Alert>
 			) : null}
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
-			{!kind && !disk.error && disk.data && !disk.data.binary ? (
+			{kind && source.fill ? (
+				<MediaFile kind={kind} src={source.media(file)} name={file} fill />
+			) : shown ? (
 				<div className="flex min-h-0 flex-1 flex-col">
-					<Editor file={file} text={dirty ? draft! : (base ?? text ?? "")} readOnly={disk.data.truncated} onChange={setDraft} onSave={() => void save()} />
+					<Editor file={file} text={dirty ? draft! : (base ?? text ?? "")} readOnly={disk.data!.truncated || Boolean(locked)} onChange={setDraft} onSave={() => void save()} />
 				</div>
 			) : (
-			<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="flex min-h-full flex-col">
+			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 				{kind ? (
-					<div className="p-3.5">{kind === "image" ? <img className={PICTURE} src={media.workspace(tab.agent, file, tab.session)} alt={file} /> : kind === "video" ? <video className="block max-h-90 max-w-full rounded-lg bg-black sm:max-w-lg" src={media.workspace(tab.agent, file, tab.session)} controls /> : <audio className="block w-full max-w-md" src={media.workspace(tab.agent, file, tab.session)} controls />}</div>
+					<MediaFile kind={kind} src={source.media(file)} name={file} />
 				) : disk.error ? (
 					<Empty><EmptyHeader><EmptyMedia variant="icon"><FileIcon /></EmptyMedia><EmptyTitle>Could not show this file</EmptyTitle><EmptyDescription>{disk.error}</EmptyDescription></EmptyHeader></Empty>
 				) : !disk.data ? (
 					<LinesSkeleton rows={12} />
+				) : disk.data.secret ? (
+					<Empty data-slot="home-secret"><EmptyHeader><EmptyMedia variant="icon"><LockIcon /></EmptyMedia><EmptyTitle>This file holds secrets</EmptyTitle><EmptyDescription>Keys, tokens and sign-ins are not shown in the app. Change them in Settings, or open the file in an editor of your own.</EmptyDescription></EmptyHeader></Empty>
 				) : (
 					<Empty><EmptyHeader><EmptyMedia variant="icon"><FileIcon /></EmptyMedia><EmptyTitle>A binary file</EmptyTitle><EmptyDescription>{size(disk.data.size)}. It is not shown as text.</EmptyDescription></EmptyHeader></Empty>
 				)}
-			</div></ScrollArea>
+			</ScrollContent></ScrollArea>
 			)}
 		</>
 	);
@@ -464,7 +541,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 		},
 	});
 	const rows: Rows = { pick: setFile, isCut: actions.isCut, coarse, tone: gitTones(git.data), own: actions.own };
-	if (file) return <FileView tab={tab} file={file} close={() => setFile(undefined)} />;
+	if (file) return <FileView source={conversationFiles(tab)} at={tab.key} file={file} close={() => setFile(undefined)} />;
 	const inside = state.contents ? "Search inside files too: on" : "Search inside files too";
 	return (
 		<>
@@ -485,9 +562,9 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 				</InputGroup>
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => setTick((n) => n + 1)} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
-			<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 				{/* A right click beside the rows is about the folder itself: new files go to its top. */}
-				<div className="flex min-h-full flex-col" onContextMenu={(e) => void actions.menu(e)} onKeyDown={actions.keys} onCopy={actions.onCopy} onCut={actions.onCut} onPaste={actions.onPaste}>
+				<ScrollContent className="flex min-h-full flex-col" onContextMenu={(e) => void actions.menu(e)} onKeyDown={actions.keys} onCopy={actions.onCopy} onCut={actions.onCut} onPaste={actions.onPaste}>
 					{q ? (
 						found.data?.length ? (
 							<Listbox
@@ -519,7 +596,7 @@ function Files({ tab, file, setFile }: { tab: Tab; file?: string; setFile: (file
 					) : (
 						<FileTree tab={tab} tick={tick} rows={rows} select={select} isDir={isDir} redraw={redraw} />
 					)}
-				</div>
+				</ScrollContent>
 			</ScrollArea>
 			{actions.dialog}
 		</>
@@ -549,14 +626,14 @@ function Output({ tab }: { tab: Tab }) {
 					<span className="font-mono">{shown.entry.tool}</span>
 					<span className="min-w-0 flex-1 truncate font-mono text-faint">{shown.entry.subject}</span>
 				</div>
-				<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="flex min-h-full flex-col">
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 					<Printed text={shown.entry.result || "(no output)"} failed={shown.entry.ok === false} className="m-2" contentClassName={CODE_LINES} />
 					{(shown.entry.images ?? []).map((id) => <div className="p-3" key={id}><img className={PICTURE} src={media.tool(id)} alt="" /></div>)}
-				</div></ScrollArea>
+				</ScrollContent></ScrollArea>
 			</>
 		);
 	return (
-		<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="flex min-h-full flex-col">
+		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 			<Listbox aria-label="Tool calls" className="outline-none" {...LISTBOX} onValueChange={onPick(setOpen)}>
 			{calls.data.map((c) => (
 				<ListboxItem key={`${c.task}:${c.n}`} value={`${c.task}:${c.n}`} label={`${c.entry.tool} ${c.entry.subject ?? ""}`} className={rowClass()}>
@@ -567,7 +644,7 @@ function Output({ tab }: { tab: Tab }) {
 				</ListboxItem>
 			))}
 				</Listbox>
-			</div></ScrollArea>
+			</ScrollContent></ScrollArea>
 	);
 }
 
@@ -576,7 +653,7 @@ function Running({ tab }: { tab: Tab }) {
 	if (!tab.programsRead) return <LinesSkeleton rows={3} />;
 	if (!tab.programs.length) return <Empty><EmptyHeader><EmptyMedia variant="icon"><PlayIcon /></EmptyMedia><EmptyTitle>Nothing is running</EmptyTitle><EmptyDescription>A dev server or watcher that the agent starts keeps running after the agent is done. You can see it here and stop it.</EmptyDescription></EmptyHeader></Empty>;
 	return (
-		<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="flex min-h-full flex-col">
+		<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 			<ItemGroup className="p-2">
 			{tab.programs.map((p, i) => (
 				<Fragment key={p.id}>
@@ -620,7 +697,7 @@ function Running({ tab }: { tab: Tab }) {
 				</Fragment>
 			))}
 			</ItemGroup>
-		</div></ScrollArea>
+		</ScrollContent></ScrollArea>
 	);
 }
 
@@ -651,7 +728,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					    with their number, so that the others never move. In a narrow panel the row scrolls sideways, and fades
 					    where it is cut. The padding is the room for the line under the tab in front, which stock draws below the list. */}
 					<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-					<div className="pb-1.5">
+					<ScrollContent className="min-w-fit pb-1.5">
 					{/* Last turn is a range of Changes, chosen inside that view: one tab for both. */}
 					<Tabs value={view === "turn" ? "changes" : view} onValueChange={(v) => setView(v as CodeView)}>
 						<TabsList variant="line" activateOnFocus>
@@ -678,7 +755,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 							) : null}
 						</TabsList>
 					</Tabs>
-					</div>
+					</ScrollContent>
 					</ScrollArea>
 					<span className="min-w-0 flex-1" />
 					{/* In a group the panel's own tab closes it; a sheet has no tab. */}
@@ -686,7 +763,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				</>
 			}
 		>
-			{steps ? <ScrollArea className="flex max-h-48 min-h-0 flex-none flex-col border-b border-line-soft *:data-[slot=scroll-area-viewport]:scroll-fade"><div className="px-3 py-2.5"><Steps items={steps} live={tab.busy} /></div></ScrollArea> : null}
+			{steps ? <ScrollArea className="flex max-h-48 min-h-0 min-w-0 flex-none flex-col border-b border-line-soft *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="px-3 py-2.5"><Steps items={steps} live={tab.busy} /></ScrollContent></ScrollArea> : null}
 			{view === "agent" ? (
 				<AgentView tab={tab} />
 			) : view === "changes" || view === "turn" ? (

@@ -3,62 +3,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { after } from "node:test";
 import type { ElectronApplication, Page } from "playwright-core";
 import { _electron as electron } from "playwright-core";
+import { startMock } from "../../../baseline/tests/mock.mjs";
+import { browserPlaces } from "../../../src/browser-build.ts";
+import { sandboxMissing } from "../../../src/security.ts";
 import { buildApp } from "../../scripts/build.mjs";
-
-/** Trigger an action that opens a new BrowserWindow and return its Playwright Page. */
-export async function waitForWindow(app: ElectronApplication, trigger: () => Promise<unknown>): Promise<Page> {
-	const [win] = await Promise.all([app.waitForEvent("window"), trigger()]);
-	await win.waitForLoadState("domcontentloaded");
-	return win;
-}
-
-/** Trigger an application menu item by label path (e.g. ["File", "New Window"]). Windows are indexed in creation order (BrowserWindow.id). */
-export async function clickMenu(app: ElectronApplication, labels: string[], focusedIndex?: number): Promise<void> {
-	await app.evaluate(
-		({ BrowserWindow, Menu }: any, [pathLabels, idx]: [string[], number | undefined]) => {
-			const wins = [...BrowserWindow.getAllWindows()].sort((a: any, b: any) => a.id - b.id);
-			const target = idx !== undefined ? wins[idx] : undefined;
-			if (target && !target.isDestroyed()) target.emit("focus");
-			const menu = Menu.getApplicationMenu();
-			if (!menu) throw new Error("No application menu");
-			let current = menu;
-			let found: any;
-			for (const label of pathLabels) {
-				found = current.items.find((i: any) => i.label === label);
-				if (!found) throw new Error(`Menu item "${label}" not found in [${current.items.map((i: any) => i.label).join(", ")}]`);
-				if (found.submenu) current = found.submenu;
-			}
-			if (typeof found?.click !== "function") throw new Error(`Menu item "${pathLabels.join(" > ")}" has no click handler`);
-			found.click(found, target ?? wins[0], undefined);
-		},
-		[labels, focusedIndex] as [string[], number | undefined],
-	);
-}
-
-/** Bounds of every open BrowserWindow in creation order. */
-export async function allWindowBounds(app: ElectronApplication): Promise<Array<{ x: number; y: number; width: number; height: number }>> {
-	return app.evaluate(({ BrowserWindow }: any) => [...BrowserWindow.getAllWindows()].sort((a: any, b: any) => a.id - b.id).map((w: any) => w.getBounds()));
-}
-
-/** Number of open BrowserWindows in the Electron process. */
-export async function windowCount(app: ElectronApplication): Promise<number> {
-	return app.evaluate(({ BrowserWindow }: any) => BrowserWindow.getAllWindows().length);
-}
-
-/** Send a `pine:menu` command to a specific BrowserWindow by creation-order index. */
-export async function sendMenuTo(app: ElectronApplication, index: number, command: string): Promise<void> {
-	await app.evaluate(
-		({ BrowserWindow }: any, [i, c]: [number, string]) => {
-			const wins = [...BrowserWindow.getAllWindows()].sort((a: any, b: any) => a.id - b.id);
-			const w = wins[i];
-			if (!w) throw new Error(`No window at index ${i}`);
-			w.webContents.send("pine:menu", c);
-		},
-		[index, command] as [number, string],
-	);
-}
 
 let built: Promise<string> | undefined;
 
@@ -139,4 +90,98 @@ async function quiet(app: ElectronApplication): Promise<void> {
 		dialog.showSaveDialog = cancelled;
 		dialog.showMessageBox = cancelled;
 	});
+}
+
+/** The real app, running on a home of the test's own with the scripted model server. */
+export interface Running {
+	app: ElectronApplication;
+	/** The app's window. */
+	page: Page;
+	home: string;
+	/** The scripted model server (baseline/tests/mock.mjs). */
+	mock: any;
+	/** What the page said went wrong: an error thrown in it, or written to its console. */
+	errors: string[];
+	/** Where the daemon of this home answers, from its log. */
+	daemon(): { port: string; token: string };
+	/** A call of the control API as the page makes it, through the app's bridge. */
+	call(method: "GET" | "POST", url: string, body?: unknown): Promise<any>;
+	/** What a menu item does, sent as the menu sends it to the window. */
+	menu(command: string): Promise<void>;
+	/** Quits the app (as the owner does), without ending the rest: for a test of what quitting does. */
+	quit(): Promise<void>;
+	/** Ends the app, the model server and the home. */
+	close(): Promise<void>;
+}
+
+const running = new Set<Running>();
+// A failed assertion skips a test's own close(): nothing a test started outlives its file.
+after(async () => {
+	for (const r of [...running]) await r.close().catch(() => {});
+});
+
+const put = (file: string, content: string) => {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, content);
+};
+
+/**
+ * Starts the app for one test. Every test has an app, a home and a pine of its own: none needs
+ * what another left, and one that fails takes no other with it. That costs a few seconds a test,
+ * which is why there are few of them (TESTS.md, "The real app").
+ *
+ * `agents` are the home's agents (the main agent alone without it), each with its agent.json and
+ * files of its workspace; `pine` goes into pine.json; `files` are written into the home before the
+ * app starts; `env` is added to the app's environment.
+ */
+export async function startApp(opts: { agents?: Record<string, { agent?: Record<string, unknown>; files?: Record<string, string> }>; pine?: Record<string, unknown>; files?: Record<string, string>; env?: Record<string, string | undefined> } = {}): Promise<Running> {
+	// The agents work in `safe` mode, in the sandbox, as an owner's do. On Linux that is bubblewrap, which `pine init` sets up.
+	if (process.platform === "linux" && sandboxMissing()) throw new Error(`No sandbox on this computer: ${sandboxMissing()}. The app's tests need one: run "node src/cli.ts init --yes" at the root first.`);
+	const mock = await startMock({ strip: /<pine-note>[\s\S]*?<\/pine-note>\s*/g });
+	const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-app-")));
+	put(path.join(home, "models.json"), JSON.stringify({ providers: { mock: { name: "Mock", baseUrl: mock.baseUrl, api: "openai-completions", apiKey: "sk-mock", models: [{ id: "m", name: "Mock", contextWindow: 128000, maxTokens: 4096, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }] } } }));
+	// A port of its own (0: the system picks one), so that a pine the developer has running is left alone.
+	put(path.join(home, "pine.json"), JSON.stringify({ http: { host: "127.0.0.1", port: 0 }, main: "main", defaults: { model: "mock/m", mode: "safe", introduce: false, thinking: "off" }, security: { askAccess: false }, ...(opts.pine ?? {}) }, null, 2));
+	for (const [id, spec] of Object.entries(opts.agents ?? { main: {} })) {
+		put(path.join(home, "agents", id, "agent.json"), JSON.stringify(spec.agent ?? {}));
+		put(path.join(home, "agents", id, "workspace", "AGENTS.md"), `You are the agent ${id}.\n`);
+		for (const [name, content] of Object.entries(spec.files ?? {})) put(path.join(home, "agents", id, "workspace", name), content);
+	}
+	for (const [name, content] of Object.entries(opts.files ?? {})) put(path.join(home, name), content);
+	// The browser of the web tools counts as there, whatever this computer has: Playwright's own variable names a
+	// folder that carries its marks. The app's question about a missing one would stand in front of the window.
+	const browsers = path.join(home, "browsers");
+	for (const place of (await browserPlaces()) ?? []) put(path.join(browsers, path.basename(place), "INSTALLATION_COMPLETE"), "");
+	put(path.join(home, "desktop-data", "prefs.json"), JSON.stringify({ updates: false }));
+
+	const app = await launchApp({ ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, PINE_HOME: home, PINE_DESKTOP_DATA: path.join(home, "desktop-data"), PINE_SKIP_DOWNLOADS: "1", PINE_DESKTOP_DEV_URL: "", PINE_DESKTOP_RELEASES: "", ...(opts.env ?? {}) });
+	const page = await app.firstWindow();
+	const errors: string[] = [];
+	page.on("pageerror", (e: Error) => errors.push(String(e.stack ?? e.message).slice(0, 600)));
+	page.on("console", (m: any) => m.type() === "error" && errors.push(m.text().slice(0, 600)));
+	let quit = false;
+	const r: Running = {
+		app,
+		page,
+		home,
+		mock,
+		errors,
+		daemon: () => ({ port: [...fs.readFileSync(path.join(home, "data", "pine.log"), "utf8").matchAll(/http listening on 127\.0\.0\.1:(\d+)/g)].at(-1)![1], token: fs.readFileSync(path.join(home, "data", "http-token"), "utf8").trim() }),
+		call: (method, url, body) => page.evaluate(([m, u, b]: [string, string, unknown]) => (window as any).pine.call(m, u, b), [method, url, body] as [string, string, unknown]),
+		menu: (command) => app.evaluate(({ BrowserWindow }: any, c: string) => BrowserWindow.getAllWindows()[0].webContents.send("pine:menu", c), command),
+		quit: async () => {
+			quit = true;
+			await app.close();
+		},
+		close: async () => {
+			if (!running.delete(r)) return;
+			if (!quit) await app.close().catch(() => {});
+			await mock.close?.().catch(() => {});
+			fs.rmSync(home, { recursive: true, force: true, maxRetries: 3 });
+		},
+	};
+	running.add(r);
+	// The app started this pine itself, and the page has its agents: from here a test can act.
+	await page.waitForSelector("[data-slot=service-status][data-origin=started]", { timeout: patient(40_000) });
+	return r;
 }

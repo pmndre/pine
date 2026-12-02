@@ -47,14 +47,14 @@ Logs off.
 |---|---|
 | `RELAY` | `on` serves the SSH relay at `/ssh`; anything else refuses it. With the meeting service and the relay off, the web client offers pairing alone. On in `wrangler.jsonc`, so on every channel |
 | `ICE` | The servers that help two devices connect directly, as `RTCIceServer`s, handed out by `GET /meet/config`. Default: `stun:stun.cloudflare.com:3478`. Only `urls` is handed on, so a TURN entry cannot work |
-| `ANDROID_CERT_SHA256` | The SHA-256 fingerprint of the Android release key (`AA:BB:...`, from `keytool -list -v` or `apksigner verify --print-certs`). Public: a variable, not a secret. With it the service serves `/.well-known/assetlinks.json` and its pairing links open the Pine app on Android; without it, or with a value that is not a fingerprint, they open the browser. Not set in `wrangler.jsonc` yet |
-| `/.well-known/assetlinks.json` | The App Links statement: the app `dev.pmndre.pine`, signed with the key `ANDROID_CERT_SHA256` names; 404 without one. The app declares only `pine-main`'s address, so another deployment that serves it still opens the browser |
+| `ANDROID_CERT_SHA256` | The SHA-256 fingerprints of the keys the Android app is signed with (`AA:BB:...`, from `keytool -list -v` or `apksigner verify --print-certs`), separated by commas: the release key of the APKs on GitHub, and Google Play's app signing key (Play Console > Test and release > App integrity > App signing). Public: a variable, not a secret. With them the service serves `/.well-known/assetlinks.json` and its pairing links open the Pine app on Android; without them, or with a value that is not a list of up to four fingerprints, they open the browser. Set in `wrangler.jsonc` |
+| `/.well-known/assetlinks.json` | The App Links statement: the app `dev.pmndre.pine`, signed with one of the keys `ANDROID_CERT_SHA256` names; 404 without them. The app declares only `pine-main`'s address, so another deployment that serves it still opens the browser |
 | `RELAY_ALLOW_LOOPBACK` | The smoke's one way to the loopback, given to `wrangler dev` on its command line: a relay itself served on the loopback may reach the loopback. Never in a deployed configuration: `web/relay/test/loopback.test.ts` fails when `wrangler.jsonc`, `.dev.vars` or `.env` names it |
 
-To make the official service's links open the Android app: take the release key's fingerprint,
-write it as `ANDROID_CERT_SHA256` under `vars` in `web/relay/wrangler.jsonc`, push to `main`, and
-check that `https://pine-main.drcmda.workers.dev/.well-known/assetlinks.json` answers it. Phones
-check again at the app's next install or update.
+When a key of the Android app changes (or Play's app signing key is first known): write its
+fingerprint into `ANDROID_CERT_SHA256` under `vars` in `web/relay/wrangler.jsonc`, push to `main`,
+and check that `https://pine-main.drcmda.workers.dev/.well-known/assetlinks.json` answers it.
+Phones check again at the app's next install or update.
 
 ## Previews of a pull request, of `next` and of `main`
 
@@ -62,7 +62,7 @@ check again at the app's next install or update.
 |---|---|
 | `web-preview.yml` | `.github/workflows/web-preview.yml`, on every pull request that changes a path listed in it (`web/` and every input of the page's build), and on every push to `next` or `main` that does |
 | The gates | `npm run check` and `npm test` in `web/` and `web/relay/`, then `npm run build` in `web/`. The SSH core's tests run on an `sshd` and a Chrome for Testing the job installs |
-| The preview | `npx wrangler deploy --name pine-pr-<number>`: the web client, the relay and the meeting service at `https://pine-pr-<number>.<account>.workers.dev`, deployed again on each push. Pairing can be tried there: give that address as `Service address` in the Pine app |
+| The preview | `npx wrangler deploy --name pine-pr-<number>`: the web client, the relay and the meeting service at `https://pine-pr-<number>.<account>.workers.dev`, deployed again on each push. Pairing can be tried there: turn on Settings > Browser access > `Test services` in the Pine app, open the preview in a browser on the same computer, click "Open Pine on this computer", and type the four digits the preview shows into Pine's question before Allow. Pine waits at the preview for that one pairing, then goes back to its own service. (Giving the address as `Service address` works too, and changes it until you change it back.) The same works for `pine-next` and for `npm run dev` in `web/relay/` on `localhost` |
 | The comment | The address is posted on the pull request as one comment, which each push updates |
 | When the pull request is closed | `pine-pr-<number>` is deleted through Cloudflare's API (`DELETE .../workers/scripts/pine-pr-<number>?force=true`), merged or not. One never deployed is said not to exist, and the job passes |
 | `next` and `main` | A push deploys `pine-next` or `pine-main`; the address is in the run's summary. `pine-main` is the official service: a push to `main` is how it changes. Moving its address makes every owner pair again |

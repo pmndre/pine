@@ -151,7 +151,7 @@ test("nothing of the browser stand-in is in the built page", async () => {
 	}
 });
 
-test("stopping the preview removes the throwaway home and ends the daemon", async () => {
+test("stopping the preview removes the throwaway home and ends the daemon", { skip: process.platform === "win32" && "Windows ends a process without telling it, so a preview that is killed there cleans nothing up; it is stopped with Ctrl+C in its terminal" }, async () => {
 	assert.ok(fs.existsSync(path.join(home, "pine.json")));
 	const ended = new Promise((r) => child.once("close", r));
 	child.kill("SIGTERM");
@@ -160,7 +160,7 @@ test("stopping the preview removes the throwaway home and ends the daemon", asyn
 	await assert.rejects(fetch(`${daemon}/health`, { signal: AbortSignal.timeout(2000) }));
 });
 
-test("a preview whose starter is gone stops by itself, with its throwaway pine", async (t) => {
+test("a preview whose starter is gone stops by itself, with its throwaway pine", { skip: process.platform === "win32" && "the starter here is a POSIX shell that leaves its child behind; Windows has no such shell" }, async (t) => {
 	// The starter is a shell (as npm would be) that leaves the preview behind when it is killed.
 	const starter = spawn("/bin/sh", ["-c", `"${process.execPath}" "${path.join(root, "scripts", "preview.ts")}" & wait`], { cwd: root, env: { ...process.env, PORT: "0", PINE_PREVIEW_BARE: "1" }, stdio: ["ignore", "pipe", "ignore"] });
 	t.after(() => void (starter.exitCode === null && starter.kill("SIGKILL")));

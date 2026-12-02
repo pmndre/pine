@@ -101,7 +101,24 @@ dialog with its QR code.
 as an argument on Windows and Linux. On exactly `pine://pair`, while browser access is on, it opens
 a pairing as Add a device does, opens its link in the default browser, and shows the same pairing
 in the Add a device dialog, for a browser that is not the default one. With browser access off it
-does nothing, and any other `pine:` address (the mobile app's `pine://pair?service=...`) is ignored.
+does nothing, and any other `pine:` address (the mobile app's `pine://pair?service=...&id=...&code=...`) is ignored.
+
+**Test services, for contributors.** The web client opens `pine://pair?service=<its own origin>`,
+that one parameter and no other. The app uses the address only when the owner turned on "Test
+services" (off by default, at the end of Settings > Browser access, marked sensitive, changed only there)
+and the address is exactly a preview's origin: `https://pine-pr-<digits>.drcmda.workers.dev`,
+`https://pine-next.drcmda.workers.dev`, `http://localhost:<port>` or `http://127.0.0.1:<port>`
+(`testServiceOf` in `desktop/src/machines.ts`, which the web client's page uses too, to say on such a
+preview that the setting has to be on). Anything else, and the owner's own service, is the plain
+`pine://pair`. For a preview the host waits at that service for one pairing, which is opened as
+`pine://pair` opens one, and announces nothing on the network meanwhile. The Add a device dialog and
+the device's question name the service as a warning, the question shows no digits, and Allow takes
+the four digits the device shows, typed (a stock InputOTP), which the main process compares with the
+question's in constant time: a yes without them or with others allows nothing. Only a pairing through
+a test service asks for them: everywhere else the owner compares four digits by eye, with Allow inert
+for a moment, which is enough where the service is the owner's own. When the pairing ends (paired, refused, expired, cancelled, Add a device, the setting turned off) goes
+back to the owner's service, whose preference never changed. A device paired there is kept like any
+other, but reaches the computer through the owner's service afterwards, not the preview's.
 
 **The mobile app looks.** Android with `NsdManager`, which needs no permission beyond `INTERNET`;
 iOS with `NWBrowser`, with `NSBonjourServices` (`_pine._tcp`) and `NSLocalNetworkUsageDescription`
@@ -171,6 +188,11 @@ the digits are large and the owner is looking at Pine.
   "Visible on this network" off.
 - Every site can open `pine://pair`, but while a pairing is open or a device asks, the address does
   nothing: it never replaces the owner's pairing.
+- Anyone who can open a pull request on pine's repository can publish a preview at a test service,
+  and with Test services on such a page can ask to pair there. The setting is off by default and
+  marked sensitive, the dialog and the question name the service, and Allow needs the device's four
+  digits typed, so a pairing nobody watches the device for goes nowhere. The preview's service sees
+  what any meeting service sees.
 - Every site can open `pine://pair`. The browser asks first, the link goes only to this computer's
   default browser, and nothing is kept without Allow. At worst a pairing opens on its own, with its
   page in the browser and the Add a device dialog, and the owner closes them.

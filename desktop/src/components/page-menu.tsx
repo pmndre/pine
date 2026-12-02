@@ -1,10 +1,13 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { bridge } from "../bridge.ts";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { shortcut } from "../text.ts";
 
-/** One entry of a menu. `keys` is its shortcut, shown beside it, written as `shortcut()` takes it ("⌥⌘C"); the menu does not press it. */
-export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string };
+/**
+ * One entry of a menu. `keys` is its shortcut, shown beside it, written as `shortcut()` takes it ("⌥⌘C"); the menu does
+ * not press it. With `items` it opens a submenu of them (one level), and what is picked there is what the menu answers.
+ */
+export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string; items?: MenuEntry[] };
 
 type Request = { items: MenuEntry[]; at: { x: number; y: number }; done: (id?: string) => void };
 
@@ -13,11 +16,16 @@ let show: ((r: Request) => void) | undefined;
 
 window.addEventListener("contextmenu", (e) => void (at = { x: e.clientX, y: e.clientY }), true);
 
-export function contextMenu(items: MenuEntry[]): Promise<string | undefined> {
-	if (bridge.contextMenu) return bridge.contextMenu(items);
+/**
+ * A menu at the pointer, which is the system's own where there is one (a right click); or at `where`, for one a button
+ * opens: that one the page draws, at its button, in every app (a phone has no menu of the system's, and a button's menu
+ * belongs to its button).
+ */
+export function contextMenu(items: MenuEntry[], where?: { x: number; y: number }): Promise<string | undefined> {
+	if (bridge.contextMenu && !where) return bridge.contextMenu(items);
 	if (!show) return Promise.resolve(undefined);
 	const open = show;
-	return new Promise((done) => open({ items, at: { ...at }, done }));
+	return new Promise((done) => open({ items, at: { ...(where ?? at) }, done }));
 }
 
 export function PageMenus() {
@@ -35,15 +43,37 @@ export function PageMenu({ items, at, onDone, onGone }: { items: MenuEntry[]; at
 	const [open, setOpen] = useState(true);
 	const [back] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
 	const ended = useRef(false);
+	// Where the keyboard goes when the menu is gone. Dismissed, back to where it was, once the menu has closed. With an
+	// item picked, back there at once and never later: what was picked may open a field of its own (a name to type, a
+	// dialog), and a focus handed back after that would take the keyboard away from it.
+	const [handBack, setHandBack] = useState(true);
 	const end = (id?: string) => {
 		if (ended.current) return;
 		ended.current = true;
+		if (id) {
+			setHandBack(false);
+			back?.focus({ preventScroll: true });
+		}
 		setOpen(false);
 		onDone(id);
 	};
 	const runs = items.reduce<MenuEntry[][]>((all, i) => (i.separator ? all.push([]) : all[all.length - 1].push(i), all), [[]]).filter((run) => run.length);
 	const entry = (i: MenuEntry) =>
-		typeof i.checked === "boolean" ? (
+		i.items ? (
+			<DropdownMenuSub key={i.id}>
+				<DropdownMenuSubTrigger disabled={i.enabled === false}>{i.label}</DropdownMenuSubTrigger>
+				<DropdownMenuSubContent className="w-auto min-w-44">
+					{i.items.reduce<MenuEntry[][]>((all, x) => (x.separator ? all.push([]) : all[all.length - 1].push(x), all), [[]]).filter((run) => run.length).map((run, n) => (
+						<Fragment key={n}>
+							{n ? <DropdownMenuSeparator /> : null}
+							<DropdownMenuGroup>
+								{run.map((x) => <DropdownMenuItem key={x.id} variant={x.danger ? "destructive" : "default"} disabled={x.enabled === false} onClick={() => end(x.id)}>{x.label}</DropdownMenuItem>)}
+							</DropdownMenuGroup>
+						</Fragment>
+					))}
+				</DropdownMenuSubContent>
+			</DropdownMenuSub>
+		) : typeof i.checked === "boolean" ? (
 			<DropdownMenuRadioItem key={i.id} value={i.id} closeOnClick disabled={i.enabled === false} onClick={() => end(i.id)}>
 				{i.label}
 			</DropdownMenuRadioItem>
@@ -56,7 +86,7 @@ export function PageMenu({ items, at, onDone, onGone }: { items: MenuEntry[]; at
 	return (
 		<DropdownMenu open={open} onOpenChange={(now) => now || queueMicrotask(() => end())} onOpenChangeComplete={(now) => now || onGone?.()}>
 			<DropdownMenuTrigger render={<button type="button" tabIndex={-1} aria-hidden className="pointer-events-none fixed size-0" style={{ left: at.x, top: at.y }} />} />
-			<DropdownMenuContent className="w-auto min-w-48" finalFocus={back ? { current: back } : false}>
+			<DropdownMenuContent className="w-auto min-w-48" finalFocus={handBack && back ? { current: back } : false}>
 				{runs.map((run, n) => (
 					<Fragment key={n}>
 						{n ? <DropdownMenuSeparator /> : null}

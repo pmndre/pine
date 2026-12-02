@@ -161,6 +161,81 @@ test("code view: changes, diffs, files and file text of a conversation's folder,
 	await h.close();
 });
 
+test("home files: the app's file browser reads pine's home and never hands over what holds a secret", async (t) => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const get = async (url: string) => {
+		const res = await fetch(base + url, { headers: { authorization: `Bearer ${h.pine.token}` } });
+		return { status: res.status, body: res.status === 200 ? await res.json() : undefined };
+	};
+	fs.writeFileSync(path.join(h.home, ".env"), "OPENAI_KEY=sk-not-for-the-page\n");
+	fs.mkdirSync(path.join(h.home, "data", "pi"), { recursive: true });
+	fs.writeFileSync(path.join(h.home, "data", "pi", "mcp-oauth.json"), '{"token":"sk-not-for-the-page"}');
+	fs.writeFileSync(path.join(h.home, "deploy.pem"), "-----BEGIN PRIVATE KEY----- sk-not-for-the-page");
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pine-outside-"));
+	t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(outside, "elsewhere.txt"), "not pine's\n");
+	fs.symlinkSync(path.join(outside, "elsewhere.txt"), path.join(h.home, "leak.txt"));
+
+	const top = (await get("/home/tree?path=")).body.entries as Array<{ name: string; dir: boolean; secret?: true }>;
+	const named = Object.fromEntries(top.map((e) => [e.name, e]));
+	assert.ok(named["pine.json"] && !named["pine.json"].secret, "the configuration is listed and readable");
+	assert.ok(named[".env"]?.secret && named["deploy.pem"]?.secret, "what holds a secret is listed with a lock");
+	assert.ok(!named["leak.txt"], "a link that leads out of the home is not part of it");
+	assert.ok(named.data?.dir);
+	assert.ok((await get("/home/tree?path=data")).body.entries.find((e: { name: string }) => e.name === "pi")?.secret);
+
+	assert.ok(typeof (await get("/home/file?path=pine.json")).body.text === "string");
+	for (const secret of [".env", "deploy.pem", "data/pi/mcp-oauth.json"]) {
+		const read = await get(`/home/file?path=${encodeURIComponent(secret)}`);
+		assert.equal(read.status, 200, secret);
+		assert.equal(read.body.secret, true, secret);
+		assert.equal(read.body.text, undefined, secret);
+		assert.ok(!JSON.stringify(read.body).includes("sk-not-for-the-page"), secret);
+	}
+	for (const bad of ["leak.txt", "../" + path.basename(outside) + "/elsewhere.txt", path.join(outside, "elsewhere.txt")]) assert.equal((await get(`/home/file?path=${encodeURIComponent(bad)}`)).status, 404, bad);
+	assert.equal((await get("/home/tree?path=..")).status, 404);
+	assert.equal((await fetch(`${base}/home/tree?path=`)).status, 401, "only the owner's token reads it");
+
+	// A link an agent made in its workspace to a secret is that secret under another name.
+	const work = path.join(h.home, "agents", "main", "workspace");
+	fs.mkdirSync(work, { recursive: true });
+	fs.symlinkSync(path.join(h.home, ".env"), path.join(work, "notes.txt"));
+	const linked = await get(`/home/file?path=${encodeURIComponent("agents/main/workspace/notes.txt")}`);
+	assert.equal(linked.body.secret, true);
+	assert.ok(!JSON.stringify(linked.body).includes("sk-not-for-the-page"));
+	assert.ok((await get(`/home/tree?path=${encodeURIComponent("agents/main/workspace")}`)).body.entries.find((e: { name: string }) => e.name === "notes.txt")?.secret);
+});
+
+test("home files: a picture, a video or a sound in pine's home is served as what it is, and nothing else is", async (t) => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const media = (file: string, headers: Record<string, string> = {}) => fetch(`${base}/home/media?path=${encodeURIComponent(file)}`, { headers: { authorization: `Bearer ${h.pine.token}`, ...headers } });
+	const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+	fs.writeFileSync(path.join(h.home, "shot.png"), png);
+	fs.writeFileSync(path.join(h.home, "page.png"), "<script>alert(1)</script>");
+	fs.writeFileSync(path.join(h.home, "token.png"), png);
+	fs.writeFileSync(path.join(h.home, ".env"), "KEY=sk-not-for-the-page\n");
+	fs.symlinkSync(path.join(h.home, ".env"), path.join(h.home, "linked.png"));
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pine-outside-"));
+	t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(outside, "elsewhere.png"), png);
+	fs.symlinkSync(path.join(outside, "elsewhere.png"), path.join(h.home, "leak.png"));
+
+	const shown = await media("shot.png");
+	assert.equal(shown.status, 200);
+	assert.equal(shown.headers.get("content-type"), "image/png");
+	assert.deepEqual(Buffer.from(await shown.arrayBuffer()), png);
+	const part = await media("shot.png", { range: "bytes=0-7" });
+	assert.equal(part.status, 206);
+	assert.equal((await part.arrayBuffer()).byteLength, 8);
+	// By what the file is, not by its name; never what holds a secret, by its name or by where a link leads; never outside the home.
+	for (const bad of ["page.png", "pine.json", "token.png", "linked.png", "leak.png", "../" + path.basename(outside) + "/elsewhere.png", path.join(outside, "elsewhere.png"), ""]) assert.equal((await media(bad)).status, 404, bad);
+	assert.equal((await fetch(`${base}/home/media?path=shot.png`)).status, 401, "only the owner's token reads it");
+});
+
 test("code pane: diff lines are colored and the lines that only name the file are left out", () => {
 	const lines = diffLines("diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n\\ No newline at end of file\n");
 	assert.deepEqual(lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")), ["@@ -1,2 +1,2 @@", "-old", "+new", " same", "\\ No newline at end of file"]);

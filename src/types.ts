@@ -65,6 +65,11 @@ export interface AskedQuestion {
 }
 
 export interface TaskMeta {
+	/**
+	 * For a task another agent handed on: the files its run gave back with give_files, as the copies
+	 * lie in the workspace of the agent that asked. Said with the answer, so that the asker finds them.
+	 */
+	handed?: string[];
 	quotes?: SentQuote[];
 	/**
 	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
@@ -75,6 +80,7 @@ export interface TaskMeta {
 	images?: ImageRef[];
 	/** Deliver the result to this agent session as a new message when the task ends. */
 	notify?: { agent: string; session: string };
+	batch?: { ids: number[]; told?: boolean };
 	/** Agents above this task in the delegation chain, outermost first. */
 	chain?: string[];
 	/** The task at the top of this task's delegation tree (its own id for a top-level task). */

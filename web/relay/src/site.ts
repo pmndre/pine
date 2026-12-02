@@ -29,9 +29,10 @@ export type SiteEnv = Env & {
 	/** The servers that help a connection (STUN), as `RTCIceServer`s; a public STUN server when none are given. */
 	ICE?: unknown;
 	/**
-	 * The SHA-256 fingerprint of the key the Android app's releases are signed with (`AA:BB:...`, as
-	 * `keytool -list` or `apksigner verify --print-certs` writes it). With it the service serves the
-	 * statement App Links read, and its pairing links open that app; without it they open the browser.
+	 * The SHA-256 fingerprints of the keys the Android app is signed with (`AA:BB:...`, as `keytool
+	 * -list` or `apksigner verify --print-certs` writes them), separated by commas: the release key
+	 * of the APKs on GitHub, and Google Play's app signing key. With them the service serves the
+	 * statement App Links read, and its pairing links open that app; without them they open the browser.
 	 */
 	ANDROID_CERT_SHA256?: string;
 };
@@ -46,6 +47,8 @@ const PAGE = "/page/";
 /** The Android app's package name (mobile/android/app/build.gradle's applicationId). */
 const ANDROID_APP = "dev.pmndre.pine";
 const FINGERPRINT = /^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/;
+/** The release key and Play's app signing key, and room for a key that replaces one of them. */
+const MAX_KEYS = 4;
 
 export function site(deps: SiteDeps) {
 	const limited = async (request: Request, env: SiteEnv) => {
@@ -92,13 +95,15 @@ export function site(deps: SiteDeps) {
 
 /**
  * The statement Android reads before it lets the Pine app open this service's links (App Links): the
- * app, signed with the release key the configuration names. Nothing where no such key is named, or
- * where the value is not a fingerprint: a phone then opens the link in its browser.
+ * app, signed with one of the keys the configuration names. Those are the release key of the APKs on
+ * GitHub and Google Play's app signing key, whose fingerprints are written one after the other,
+ * separated by commas or spaces. Nothing where no key is named, or where any value is not a
+ * fingerprint: a phone then opens the link in its browser.
  */
 function appLinks(value: unknown): Response {
-	const fingerprint = typeof value === "string" ? value.trim().toUpperCase() : "";
-	if (!FINGERPRINT.test(fingerprint)) return text(404, "This service names no Android app.");
-	const statement = [{ relation: ["delegate_permission/common.handle_all_urls"], target: { namespace: "android_app", package_name: ANDROID_APP, sha256_cert_fingerprints: [fingerprint] } }];
+	const fingerprints = [...new Set((typeof value === "string" ? value : "").toUpperCase().split(/[\s,]+/).filter(Boolean))];
+	if (fingerprints.length === 0 || fingerprints.length > MAX_KEYS || !fingerprints.every((f) => FINGERPRINT.test(f))) return text(404, "This service names no Android app.");
+	const statement = [{ relation: ["delegate_permission/common.handle_all_urls"], target: { namespace: "android_app", package_name: ANDROID_APP, sha256_cert_fingerprints: fingerprints } }];
 	return new Response(JSON.stringify(statement), { headers: { "Content-Type": "application/json", "X-Content-Type-Options": "nosniff" } });
 }
 

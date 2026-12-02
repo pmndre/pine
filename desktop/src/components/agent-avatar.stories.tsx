@@ -29,5 +29,34 @@ export const AgentAvatarPresets: Story = {
 	),
 };
 
+/** Inline icon size (`xs`, 16px), with its matching skeleton. */
+export const AgentAvatarInline: Story = {
+	args: { agent: { id: "scout", color: "#e0805a" }, size: "xs" },
+	render: () => (
+		<div className="flex items-center gap-2">
+			<Avatar agent={{ id: "main", main: true }} size="xs" />
+			<Avatar agent={{ id: "scout", color: "#e0805a" }} size="xs" />
+			<Avatar skeleton size="xs" />
+		</div>
+	),
+};
+
+/** Initials in place of the first letter: one emoji, two letters, two emoji, at every size and on the main agent. */
+export const AgentAvatarInitials: Story = {
+	args: { agent: { id: "scout", initials: "🦊" }, size: "lg" },
+	render: () => (
+		<div className="flex flex-col gap-2">
+			{(["xs", "sm", "default", "lg"] as const).map((size) => (
+				<div key={size} className="flex items-center gap-2">
+					<Avatar agent={{ id: "scout", color: "#e0805a", initials: "🦊" }} size={size} />
+					<Avatar agent={{ id: "books", color: "#5a8de0", initials: "AB" }} size={size} />
+					<Avatar agent={{ id: "coder", initials: "🧑‍💻🚀" }} size={size} />
+					<Avatar agent={{ id: "main", main: true, initials: "7" }} size={size} />
+				</div>
+			))}
+		</div>
+	),
+};
+
 /** While it loads: its own shape, from stock Skeleton blocks. */
 export const AgentAvatarSkeleton: Story = { args: { skeleton: true } as never };

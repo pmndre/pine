@@ -64,6 +64,7 @@ pine writes these entries itself, and removes each with the thing it belongs to:
 | `PINE_MODEL_<NAME>_API_KEY` | The key of a model server of yours ("A server that wants a key") |
 | `PINE_DECISION_<NAME>_KEY` | The key of a decision model at another server ("Decision models") |
 | `TYPESAFE_API_KEY` | pine's sign-in at TypeSafe |
+| `BRAVE_API_KEY`, `KEENABLE_API_KEY` | The keys of web search, given with `sign_in brave` or `keenable`, Settings > MCP servers > Web search, or `pine login brave` ([mcp.md](mcp.md), "A key for Brave or Keenable") |
 
 ## pine.json
 
@@ -94,6 +95,8 @@ settings").
 | `defaults.checker` | not set | Model that checks a swarm's answer; not set: the agent's own. `/swarm` is refused while it names a missing model ([boards.md](boards.md), "A swarm"). |
 | `defaults.introduce` | `true` | Each agent introduces itself in its answer to your first message ([agents.md](agents.md), "Meeting an agent"). |
 | `defaults.browser` | `pine` | `chrome`: the agents' browser in your own conversations is your own (Chrome, Brave, Edge) whenever it runs with pine's extension ([mcp.md](mcp.md), "Your own browser"). |
+| `defaults.search` | not set | The engine of web search when a search names none: `brave`, `keenable` or `duckduckgo`. Not set: Brave where pine has a Brave key, else Keenable where it has a Keenable key, else DuckDuckGo ([mcp.md](mcp.md), "Search engines"). |
+| `defaults.subagentWait` | `agent` | Whether agents wait for the sub-agents they start: `agent` (each call chooses with `wait`), `always` (every call waits, whatever `wait` says), `never` (a call of plain `tasks` returns at once and the answers come later as one message; a pool, `worktree`, a swarm, a goal or a run without a conversation of yours waits). An agent's `subagents.wait` overrides it ([agents.md](agents.md), "Sub-agents"). Settings > General. |
 | `defaults.thinking` | `medium` | Reasoning level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Ignored by a model that cannot reason. |
 | `defaults.mode` | not set | Mode of agents that name none: `auto`, `safe`, `manual`, `bypass`, `plan`. Not set: `auto` for the main agent, `safe` (in the sandbox) for others ([security.md](security.md), "Modes: how much an agent does without asking"). |
 | `defaults.bashTimeoutSec` | `900` | Longest a shell command may run (15 minutes); the model cannot raise it. Longer work goes in the background ([coding.md](coding.md), "Commands in the background"). |
@@ -127,6 +130,7 @@ settings").
 | `security.askAccess` | `true` | pine asks you when a call in the sandbox needs a file, folder or the network outside it; `false`: only `request_access` asks ([security.md](security.md), "When a call needs something outside: pine asks you"). |
 | `ui.theme` | `pmndre` | The Pine app's theme: a file in the home's `themes` folder, without `.json` ([desktop.md](desktop.md), "Themes"). |
 | `ui.view` | a view in the folder | The Pine app's panel view: a file in the home's `views` folder, without `.ts`, or `off` ([views.md](views.md)). |
+| `ui.toolCalls` | `standard` | How a turn's tool calls show while an agent works, in the terminal UI, the Pine app and the web client: `compact` (the summary line alone), `standard` (it and the last six calls), `extended` (it and every call). Folded to one line after the turn whichever it is, unless you opened it ([tui.md](tui.md), "The tool calls of a turn"). |
 | `http` | on | Control API and webhooks; `false` turns both off, and the CLI's commands for a running daemon with them. |
 | `http.host`, `http.port` | `127.0.0.1`, `7463` | Where the control API listens. `pine check` reports anything but loopback. |
 | `http.token` | generated | The control API's bearer token, written to `data/http-token` when unset. |
@@ -153,6 +157,7 @@ The main agent changes them with `update_agent`, you with `pine agent update`
 |---|---|---|
 | `description` | empty | What other agents read about it when its `AGENTS.md` does not open with its purpose. Nothing writes it. |
 | `color` | none | Give an agent its own color in the Pine app (`#rrggbb`) for its avatar: in the app, with `pine agent update <id> --color #e0805a` (`none` removes it), or by asking the main agent. |
+| `initials` | none | What an agent's avatar shows in the Pine app in place of the first letter of its name: one or two characters, such as initials (`"AB"`, `"7"`), as written. The name stays as it is. In the app (click the avatar: **Initials**), with `pine agent update <id> --initials AB` (`none` removes it), or by asking the main agent. |
 | `scroll` | `top` | When you send a message in the Pine app, `top` moves it to the top with the answer below; `follow` keeps it at the bottom and follows the answer, like a terminal. Also in Settings > Agents or `--scroll follow`. |
 | `workspace` | `agents/<id>/workspace` | The agent's working folder; it must exist. |
 | `context` | `[]` | Further instruction files read into its prompt. |
@@ -170,7 +175,7 @@ The main agent changes them with `update_agent`, you with `pine agent update`
 | `sources` | `{}` | Event sources only this agent can subscribe to; with `"session"`, one conversation's ([sources.md](sources.md)). |
 | `subscribe` | `[]` | Its subscriptions: names, objects with `note`, `when`, `throttle`, `debounce`, `separate`, `prompt`, or entries with `source` and `session` ([sources.md](sources.md), "In the configuration"). |
 | `schedules` | `[]` | `{ "name", "cron" or "every" or "at", "task" }`, with `"session"` for one conversation ([events.md](events.md), "Schedules"). |
-| `extensions`, `skills` | `[]` | Further pi extension files and skill folders; its own `skills/` needs no entry. |
+| `extensions`, `skills` | `[]` | Further pi extension files and skill folders; its own `skills/` needs no entry. A skill folder inside the agent's workspace is one the agent edits itself (`add_skill` with `folder` writes this entry); one elsewhere it only reads. |
 | `bashTimeoutSec` | from `defaults` | Longest shell command. |
 | `bashDeny` | `[]` | Regular expressions that refuse a matching shell command. A convenience, not a boundary. |
 
@@ -179,8 +184,9 @@ The main agent changes them with `update_agent`, you with `pine agent update`
 | Key | Default | Meaning |
 |---|---|---|
 | `delegates` | `["*"]` | Agents it may hand tasks to; `*` is all but the main one, which you name to include. `[]`: no `delegate` tool. The task runs in the stricter of the two modes. |
-| `subagents` | on, `limits.maxSubagents` (4) at a time | `false`, or `{ "maxParallel": 4, "tools": [...], "mcp": true }`: `tools` narrows theirs, `mcp: false` takes MCP servers away. |
+| `subagents` | on, `limits.maxSubagents` (4) at a time, `defaults.subagentWait` | `false`, or `{ "maxParallel": 4, "tools": [...], "mcp": true, "wait": "agent" }`: `tools` narrows theirs, `mcp: false` takes MCP servers away, `wait` (`agent`, `always`, `never`) is this agent's own `defaults.subagentWait`, left out to follow it: in the app, the agent's page, **Wait for sub-agents** (**Use the global setting** leaves it out), `update_agent` with `subagentWait`, or `pine agent update <id> --subagent-wait agent\|always\|never\|default`. It holds from the agent's next message on. |
 | `publish` | `[]` | Topic patterns `publish_event` may publish on; empty: no such tool. |
+| `listen` | `[]` | Topic patterns of events that are nobody's (your own, a webhook's `hook/<name>`) which routes of this agent's own may listen to. No topic of pine's own ([events.md](events.md), "The `listen` list"). |
 | `state.read` | `["#"]` | State keys the agent may read. |
 | `state.write` | `["agent/<id>/#"]` | State keys the agent may write. |
 | `state.inject` | `[]` | State keys shown to the agent in every turn. |

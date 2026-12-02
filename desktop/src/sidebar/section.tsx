@@ -1,0 +1,63 @@
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import type { ComponentProps, ReactNode } from "react";
+import { cn } from "cn";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel } from "@/components/ui/sidebar";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { BotsIcon } from "@/components/bots-icon";
+import { StatusMark } from "@/components/status-mark";
+import type { Standing } from "@/standing";
+import { EVERY, sectionStanding } from "../lenses.ts";
+import { store } from "../model.ts";
+
+type LensSectionProps = {
+	/** Section key within the active lens (`store.sectionOpen`). */
+	name: string;
+	/** Header label; omit for a flat, uncollapsible section. */
+	label?: ReactNode;
+	/** What the section's rows call for; shown when folded, or when one waits. */
+	standing?: Standing;
+	/** Section body rows. */
+	children: ReactNode;
+} & ComponentProps<"div">;
+
+/**
+ * A section under a title (a day, Pinned, a kind of automation), the same in every lens and grouping: the stock
+ * side-bar group in a collapsible, its label the trigger. It folds as an agent's and a folder's line fold: the chevron
+ * comes first and points down while it is open (`store.sectionOpen`, by the lens and `name`). Folded, its header shows
+ * what its rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one
+ * list, one agent's own) it is the group alone, which nothing folds.
+ */
+export function LensSection({ name, label, standing, children, className, ...props }: LensSectionProps) {
+	const s = store;
+	if (!label) return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
+	const open = s.sectionOpen(name);
+	const mark = sectionStanding(standing, open);
+	return (
+		<Collapsible
+			open={open}
+			onOpenChange={() => s.toggleSection(name)}
+			render={<SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />}
+		>
+			<SidebarGroupLabel render={<CollapsibleTrigger />} className="gap-2 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground [-webkit-app-region:no-drag]">
+				{open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+				{label}
+				{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
+			</SidebarGroupLabel>
+			<CollapsibleContent>
+				<SidebarGroupContent className="flex flex-col gap-1">{children}</SidebarGroupContent>
+			</CollapsibleContent>
+		</Collapsible>
+	);
+}
+
+/** What a section of an agent's is labelled with: its avatar and its id; for what is for all agents, the bots and "All agents". */
+export function AgentLabel({ id }: { id: string }) {
+	if (id === EVERY) return <><BotsIcon />All agents</>;
+	return (
+		<>
+			<AgentAvatar agent={store.agent(id) ?? { id }} size="xs" />
+			<span className="truncate">{id}</span>
+		</>
+	);
+}

@@ -3,6 +3,9 @@
 //   step = { tools:[{name,args}|{name,rawArgs}], text?, delayMs?, until?, chunkDelayMs?, stall? } | { text }
 //   (until: a function; the step is answered when it returns true, ten seconds at most. For a test whose steps
 //   have to come in an order: a time that is long enough on an idle machine is not on a busy one.)
+//   (reasoningUntil, textUntil: functions too, for a test that looks at a turn on its way. The step's reasoning
+//   is sent and nothing more until reasoningUntil() is true; the first piece of its text is sent and nothing
+//   more until textUntil() is true. The test says when it has looked, and no clock decides.)
 // Step index = number of assistant messages after the directive message.
 // Without a directive the server echoes the last user text. Requests without tools get a summary reply.
 import http from "node:http";
@@ -177,6 +180,7 @@ export async function startMock(opts = {}) {
 			for (let i = 0; i < step.reasoning.length; i += 24) res.write(chunk({ reasoning_content: step.reasoning.slice(i, i + 24) }));
 			// A model that is still thinking: nothing more comes for this long.
 			if (step.reasoningHoldMs) await sleep(step.reasoningHoldMs);
+			if (typeof step.reasoningUntil === "function") for (const end = Date.now() + 10_000; !step.reasoningUntil() && Date.now() < end && !res.destroyed; ) await sleep(10);
 			if (res.destroyed) return;
 		}
 		const text = step.text ?? "";
@@ -184,6 +188,7 @@ export async function startMock(opts = {}) {
 			if (res.destroyed) return;
 			res.write(chunk({ content: text.slice(i, i + 24) }));
 			if (step.chunkDelayMs) await sleep(step.chunkDelayMs);
+			if (i === 0 && typeof step.textUntil === "function") for (const end = Date.now() + 10_000; !step.textUntil() && Date.now() < end && !res.destroyed; ) await sleep(10);
 		}
 		const tools = step.tools ?? [];
 		tools.forEach((t, index) => {

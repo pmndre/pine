@@ -4,7 +4,7 @@ import { store, Tab } from "./model.ts";
 
 // The message box as a conversation shows it, without a daemon: what the agent runs on reads
 // "model" and "auto" here, as for an agent the app does not know yet.
-function Box({ draft = "", files = false, quotes = false, replying = false, outside = false, paused = false, swarm = false, hidden = false }: { draft?: string; files?: boolean; quotes?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; hidden?: boolean }) {
+function Box({ draft = "", files = false, quotes = false, replying = false, outside = false, paused = false, swarm = false, hidden = false, stashed = false }: { draft?: string; files?: boolean; quotes?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; hidden?: boolean; stashed?: boolean }) {
 	const tab = new Tab("chat", "main", "main");
 	tab.draft = draft;
 	if (paused) tab.goal = { agent: "main", session: "main", objective: "File every invoice of March", status: "paused", round: 3, until: 10, note: "paused by you after round 3" };
@@ -25,6 +25,11 @@ function Box({ draft = "", files = false, quotes = false, replying = false, outs
 		tab.add({ t: "questions", task: 1, agent: "main", asked: [{ question: "Which shade?", options: [{ label: "green" }, { label: "blue" }] }] });
 		tab.folded = 1;
 	}
+	if (stashed)
+		tab.stashes.push(
+			{ id: 1, at: Date.now() - 4 * 60_000, draft: "Rename the invoice folders by month, then archive the ones from last year", attachments: [{ name: "screenshot.png", size: 84_200, data: "" }], quotes: [{ id: 3, tab: tab.key, source: { task: 1, part: "answer" }, text: "Folders are named by client today." }] },
+			{ id: 2, at: Date.now() - 3 * 3_600_000, draft: "Draft the reply to Northwind", attachments: [], quotes: [] },
+		);
 	if (outside) store.taints.set("main:main", "a web page");
 	else store.taints.delete("main:main");
 	return (
@@ -45,6 +50,8 @@ export const Written: Story = { args: { draft: "Sum up the invoice and say what 
 
 /** Parts of the conversation quoted from its selection toolbar, as badges above the input beside a file. */
 export const Quoted: Story = { args: { draft: "Why is that one still open?", quotes: true, files: true } };
+
+export const Stashed: Story = { args: { draft: "First check why the build fails", stashed: true } };
 
 export const Replying: Story = { args: { draft: "And file the rest.", quotes: true, replying: true } };
 

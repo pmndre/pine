@@ -16,6 +16,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { cn } from "@/lib/utils";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type AgentFileKey, AgentFiles, changedFiles, FilesSkeleton, UnsavedBar } from "./AgentFiles.tsx";
@@ -103,7 +104,8 @@ export function AgentView({ tab }: { tab: Tab }) {
 	// Each list is asked for by itself, so that one that fails says so in its own part and the others still
 	// show; and again when a dialog or Settings changed one (LISTS).
 	const again = [tab.codeTick, LISTS.v];
-	const detail = useLoad(() => api.agentDetail(id), [id, ...again]);
+	// Read again when the agent may have written its files: what is typed here and not saved stays (`texts`).
+	const detail = useLoad(() => api.agentDetail(id), [id, ...again, s.diskTick]);
 	const sources = useLoad(() => api.agentSources(id, tab.session), [tab.key, ...again]);
 	const schedules = useLoad(() => api.schedules(), [id, ...again]);
 	const routes = useLoad(() => api.routes(), [id, ...again]);
@@ -142,12 +144,12 @@ export function AgentView({ tab }: { tab: Tab }) {
 	// Whom a thing is for, said only when it is not this agent as a whole.
 	const forWhom = (scope: string, session?: string) => (scope === "global" ? "all agents" : session && session !== "main" ? (session === tab.session ? "this conversation" : `in “${session}”`) : undefined);
 	return (
-		<ScrollArea className="flex min-h-0 flex-1 cursor-auto flex-col select-text *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<div className="flex flex-col gap-4 p-1.5 pb-4">
+		<ScrollArea className="flex min-h-0 min-w-0 flex-1 cursor-auto flex-col select-text *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollContent className="flex flex-col gap-4 p-1.5 pb-4">
 				<header className="flex flex-col gap-2">
 					<Item size="xs">
 						<ItemMedia>
-							<AgentAvatar agent={{ id, color: info.color, main: info.main }} size="lg" />
+							<AgentAvatar agent={{ id, color: info.color, initials: info.initials, main: info.main }} size="lg" />
 						</ItemMedia>
 						<ItemContent className="min-w-0">
 							<ItemTitle>{id}</ItemTitle>
@@ -261,7 +263,7 @@ export function AgentView({ tab }: { tab: Tab }) {
 				) : null}
 				{/* While a file is changed, the way to keep it stays in sight at the foot of the tab. */}
 				{unsaved.length ? <UnsavedBar busy={busy} discard={() => setTexts({})} save={() => void save()}>Unsaved: {unsaved.map((f) => f.name).join(", ")}</UnsavedBar> : null}
-			</div>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }

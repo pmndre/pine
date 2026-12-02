@@ -37,7 +37,7 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 }
 
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/];
+export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/, /^\/home\/media$/];
 
 /** One of the daemon's media, by its path on the daemon (and the query that goes with it). */
 export async function mediaFromDaemon(daemon: Daemon | undefined, method: string, pathname: string, search: string): Promise<Response> {

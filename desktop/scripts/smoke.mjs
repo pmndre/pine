@@ -36,7 +36,6 @@ function running(...words) {
 	}
 	return execFileSync("/bin/ps", ["-A", "-o", "command="], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).split("\n").some((l) => words.every((w) => l.includes(w)));
 }
-const here = mac ? "this Mac" : "this computer";
 const write = (file, content) => (fs.mkdirSync(path.dirname(file), { recursive: true }), fs.writeFileSync(file, content));
 const freePort = () => new Promise((resolve) => {
 	const s = net.createServer();
@@ -82,14 +81,16 @@ try {
 	await page.waitForSelector("[data-slot=empty] h1", { timeout: 60_000 }).catch(async () => {
 		throw new Error(`no conversation appeared. On screen: ${await page.evaluate(() => document.body.innerText.slice(0, 600))}`);
 	});
-	// On a Mac without the browser build this pine drives (a new one, a CI machine) the app asks at
-	// its start whether to fetch it, and the question lies over the page. The daemon says whether
-	// it will be asked: then it is waited for and answered with "Not now".
-	const over = await page.evaluate(() => window.pine.call("GET", "/overview"));
-	if (over?.data?.browser === false) {
-		await page.waitForSelector(`[data-slot=dialog-title] >> text=The browser for the web tools is not on ${here}`, { timeout: 30_000 });
-		await page.locator("[data-slot=dialog-footer]").getByRole("button", { name: "Not now" }).click();
-		await page.waitForSelector("[data-slot=dialog-content]", { state: "detached", timeout: 15_000 });
+	// What pine has to tell or ask at a start lies over the page, one notice at a time (src/notices.ts): on a
+	// computer without the browser build this pine drives (a new one, a CI machine) whether to fetch it, where a
+	// browser is whether to get pine's extension. The daemon says which will come, and each is waited for by its
+	// name and answered with its not-now. Nothing here goes by what a notice says.
+	const notices = (await page.evaluate(() => window.pine.call("GET", "/notices")))?.data?.notices ?? [];
+	for (const n of notices) {
+		const asked = `[data-dialog=notice][data-notice="${n.id}"]`;
+		await page.waitForSelector(asked, { timeout: 30_000 });
+		await page.click(`${asked} [data-action=later]`);
+		await page.waitForSelector(asked, { state: "detached", timeout: 15_000 });
 	}
 	const status = await page.textContent("[data-slot=service-status]");
 	await page.fill("[data-slot=composer] textarea", "hello from the packed app");

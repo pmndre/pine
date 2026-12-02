@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, type PineConfig } from "./config.ts";
-import { isInside, realish } from "./security.ts";
+import { isInside, realish, skillFolders } from "./security.ts";
 import { safeName, truncate } from "./util.ts";
 
 /**
@@ -19,7 +19,14 @@ import { safeName, truncate } from "./util.ts";
  *   <home>/agents/<id>/conversations/<session>/skills/<name>/   that one conversation
  *
  * All three lie in pine's home, where an agent can read its own but write nothing: a skill is
- * part of an agent's instructions, and is written by pine when a tool asks for it.
+ * part of an agent's instructions, and is written by pine when a tool asks for it. Such a skill
+ * stays as it was written.
+ *
+ * The other kind is a skill folder: a folder in the agent's workspace, listed under `skills` in
+ * its agent.json, whose skills the agent keeps itself as files (`add_skill` with a folder, or the
+ * owner's own entry). Where a folder lies decides which kind it is (`skillFolders` in src/security.ts): in
+ * the workspace the agent writes it, anywhere else it only reads it. What it writes itself is
+ * guarded like its memory once a conversation has read outside content (`Roots.ownDirs`).
  */
 export type SkillScope = "local" | "agent" | "global";
 
@@ -30,6 +37,10 @@ export interface SkillInfo {
 	dir: string;
 	/** Put there by pine's tools, so the tools may also replace and remove it. The owner's own folders (`skills` in a configuration file) are not. */
 	managed: boolean;
+	/** In a skill folder of the agent's: it lies in the agent's workspace, and the agent changes it by editing its files. */
+	own?: boolean;
+	/** The skill folder it is in, when it is in one. */
+	folder?: string;
 }
 
 const MAX_TEXT = 40_000;
@@ -43,13 +54,15 @@ export function skillDirs(cfg: PineConfig, agent: AgentConfig, session: string):
 	return [globalSkillsDir(cfg), ...(session === "main" ? [] : [localSkillsDir(agent, session)])].filter((d) => fs.existsSync(d));
 }
 
-const read = (dir: string, scope: SkillScope, managed: boolean): SkillInfo[] =>
-	fs.existsSync(dir) ? loadSkillsFromDir({ dir, source: scope }).skills.map((s) => ({ name: s.name, description: s.description, scope, dir: s.baseDir, managed })) : [];
+const read = (dir: string, scope: SkillScope, managed: boolean, own = false): SkillInfo[] =>
+	fs.existsSync(dir) ? loadSkillsFromDir({ dir, source: scope }).skills.map((s) => ({ name: s.name, description: s.description, scope, dir: s.baseDir, managed, ...(own ? { own, folder: dir } : {}) })) : [];
 
 interface Folder {
 	dir: string;
 	scope: SkillScope;
 	managed: boolean;
+	/** A skill folder of the agent that is asked about: it writes there. */
+	own?: boolean;
 }
 
 const globalFolders = (cfg: PineConfig): Folder[] => [
@@ -59,16 +72,15 @@ const globalFolders = (cfg: PineConfig): Folder[] => [
 
 const agentFolders = (agent: AgentConfig): Folder[] => [{ dir: agentSkillsDir(agent), scope: "agent", managed: true }, ...agent.skills.map((dir) => ({ dir, scope: "agent" as const, managed: false }))];
 
-/** The folders one conversation of an agent takes skills from, the nearest first. */
-const foldersOf = (cfg: PineConfig, agent: AgentConfig, session: string): Folder[] => [
-	...(session === "main" ? [] : [{ dir: localSkillsDir(agent, session), scope: "local" as const, managed: true }]),
-	...agentFolders(agent),
-	...globalFolders(cfg),
-];
+/** The folders one conversation of an agent takes skills from, the nearest first. Which of them the agent writes itself is said with each. */
+const foldersOf = (cfg: PineConfig, agent: AgentConfig, session: string): Folder[] => {
+	const mine = skillFolders(cfg, agent);
+	return [...(session === "main" ? [] : [{ dir: localSkillsDir(agent, session), scope: "local" as const, managed: true }]), ...agentFolders(agent), ...globalFolders(cfg)].map((f) => (!f.managed && mine.includes(realish(f.dir)) ? { ...f, own: true } : f));
+};
 
 /** The skills one conversation of an agent has, the nearest first: its own, the agent's, those for all agents. */
 export function listSkills(cfg: PineConfig, agent: AgentConfig, session: string): SkillInfo[] {
-	const out = foldersOf(cfg, agent, session).flatMap((f) => read(f.dir, f.scope, f.managed));
+	const out = foldersOf(cfg, agent, session).flatMap((f) => read(f.dir, f.scope, f.managed, f.own));
 	return out.filter((s, i) => out.findIndex((x) => x.name === s.name) === i);
 }
 
@@ -151,11 +163,95 @@ export function skillsBeside(cfg: PineConfig, agent: AgentConfig, scope: SkillSc
 export function allSkills(cfg: PineConfig): Array<SkillInfo & { agent?: string; session?: string }> {
 	const global = [...read(globalSkillsDir(cfg), "global", true), ...cfg.skills.filter((d) => realish(d) !== realish(globalSkillsDir(cfg))).flatMap((d) => read(d, "global", false))];
 	const perAgent = Object.values(cfg.agents).flatMap((a) => [
-		...[...read(agentSkillsDir(a), "agent", true), ...a.skills.flatMap((d) => read(d, "agent", false))].map((s) => ({ ...s, agent: a.id })),
+		...[...read(agentSkillsDir(a), "agent", true), ...a.skills.flatMap((d) => read(d, "agent", false, skillFolders(cfg, a).includes(realish(d))))].map((s) => ({ ...s, agent: a.id })),
 		...(fs.existsSync(conversationsDir(a)) ? fs.readdirSync(conversationsDir(a)) : []).flatMap((session) => read(path.join(conversationsDir(a), session, "skills"), "local", true).map((s) => ({ ...s, agent: a.id, session }))),
 	]);
 	return [...global, ...perAgent];
 }
+
+/** A folder that is to become a skill folder of an agent, checked: where it is, how it is written into agent.json, and what is in it now. */
+export interface SkillFolder {
+	dir: string;
+	/** As it stands in the agent's `skills`: from the agent's folder when it lies in it, so that it follows a renamed agent. */
+	entry: string;
+	skills: SkillInfo[];
+	unread: UnreadSkill[];
+}
+
+const inWorkspace = (agent: AgentConfig, given: string): string => {
+	const text = String(given ?? "").trim();
+	if (!text) throw new Error('"folder" is missing: the folder in your workspace that holds the skills, for example skills');
+	return realish(path.resolve(agent.workspace, text));
+};
+
+/** An entry of `skills` in an agent.json, as the folder it means. */
+const entryDir = (agent: AgentConfig, entry: string) => realish(path.resolve(agent.dir, entry));
+
+/**
+ * Check a folder that an agent wants as a skill folder, before anybody is asked. Only a folder in
+ * the agent's own workspace: there it writes, which is the whole point of a skill folder. A folder
+ * anywhere else is the owner's to list, and the agent would only read it.
+ */
+export function checkSkillFolder(cfg: PineConfig, agent: AgentConfig, given: string): SkillFolder {
+	const workspace = realish(agent.workspace);
+	const dir = inWorkspace(agent, given);
+	if (!isInside(workspace, dir) || dir === workspace) throw new Error(`a skill folder is a folder inside your workspace (${workspace}), for example skills. ${dir} is not. A folder elsewhere is your owner's to set up, and you could only read its skills`);
+	if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) throw new Error(`${dir} is not a folder that exists. Make it first, with one folder per skill in it: ${path.join(dir, "<name>", "SKILL.md")}`);
+	const parts = path.relative(workspace, dir).split(path.sep);
+	if (parts.some((x) => x.startsWith(".") || x === "node_modules")) throw new Error(`${dir} is not a folder for skills (a hidden folder, or one of installed packages). Use an ordinary folder of your workspace, for example skills`);
+	const have = skillFolders(cfg, agent);
+	if (have.includes(dir)) throw new Error(`${dir} is a skill folder of yours already. To add a skill to it, write ${path.join(dir, "<name>", "SKILL.md")}`);
+	const about = have.find((d) => isInside(d, dir) || isInside(dir, d));
+	if (about) throw new Error(`${dir} and your skill folder ${about} lie inside one another. A skill folder is one folder; put the skills into ${about}`);
+	const folder: Folder = { dir, scope: "agent", managed: false, own: true };
+	const skills = read(dir, "agent", false, true);
+	// One name, one skill: a skill of the folder that is called like one the agent has already would never be seen.
+	const taken = skillsBeside(cfg, agent, "agent", "main").filter((x) => skills.some((s) => s.name === x.name));
+	if (taken.length) throw new Error(`${taken.map((x) => `"${x.name}"`).join(", ")} ${taken.length === 1 ? "is the name of a skill" : "are names of skills"} you have already (${[...new Set(taken.map((x) => x.dir))].join(", ")}). Give the ${taken.length === 1 ? "skill" : "skills"} in ${dir} another name (the "name:" line of its SKILL.md), or remove the other first`);
+	const base = realish(agent.dir);
+	return { dir, entry: isInside(base, dir) ? path.relative(base, dir).split(path.sep).join("/") : dir, skills, unread: unreadIn(folder) };
+}
+
+/**
+ * The skill folder of an agent that a name means, if it means one: the folder from the agent's
+ * workspace ("kb"), its full path, or the entry as it stands in the agent.json ("workspace/kb").
+ */
+export function skillFolderNamed(cfg: PineConfig, agent: AgentConfig, given: unknown): string | undefined {
+	const text = typeof given === "string" ? given.trim() : "";
+	if (!text) return undefined;
+	const have = skillFolders(cfg, agent);
+	return [path.resolve(agent.workspace, text), path.resolve(agent.dir, text)].map(realish).find((d) => have.includes(d));
+}
+
+/** The skill folder of an agent that a path means, for taking it out of the agent's list again. */
+export function findSkillFolder(cfg: PineConfig, agent: AgentConfig, given: string): { dir: string; skills: SkillInfo[] } {
+	const dir = skillFolderNamed(cfg, agent, given) ?? inWorkspace(agent, given);
+	const have = skillFolders(cfg, agent);
+	if (!have.includes(dir)) {
+		const owners = [...agent.skills, ...cfg.skills].map(realish).includes(dir);
+		throw new Error(owners ? `${dir} is a folder of skills your owner set up, outside what you write: it is theirs to take away` : `${dir} is not a skill folder of yours. ${have.length ? `Your skill folders: ${have.join(", ")}` : "You have none"}`);
+	}
+	if (!agent.skills.some((x) => realish(x) === dir)) throw new Error(`${dir} is listed for all agents in pine.json, which your owner changes`);
+	return { dir, skills: read(dir, "agent", false, true) };
+}
+
+/** The change to an agent.json that adds or takes away a skill folder: for `applyAgentChange`, which writes it and reads the configuration back. */
+export const skillFolderChange = (agent: AgentConfig, dir: string, entry?: string) => (raw: any): void => {
+	const list = (Array.isArray(raw.skills) ? raw.skills.map(String) : []).filter((x: string) => entryDir(agent, x) !== dir);
+	if (entry) list.push(entry);
+	if (list.length) raw.skills = list;
+	else delete raw.skills;
+};
+
+/**
+ * The two kinds of skills, in the words an agent decides by. Said by the tools that make one and by
+ * the list, so that the difference is in front of the agent where it chooses.
+ */
+export const SKILL_KINDS =
+	'There are two kinds of skills, and add_skill makes both. Given "name", "description" and "instructions", it writes a skill that pine keeps: it stays exactly as it was written, you cannot edit its files, and nothing you read can change it; the same name replaces it. That is right for most skills. Given "folder", it makes a folder in your workspace a skill folder, whose skills are files you edit yourself: right for knowledge that grows and is corrected all the time, and only as safe as your workspace is.';
+
+/** How each kind is taken away again, said with the list. */
+export const SKILL_REMOVAL = 'remove_skill with "name" takes away a skill that pine keeps; with "folder" it stops using a skill folder, whose files stay.';
 
 export interface SkillSpec {
 	name: string;

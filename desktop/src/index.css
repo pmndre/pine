@@ -104,6 +104,17 @@
 	--text-read--line-height: 1.625;
 }
 
+/* The waves of SwirlMarker (src/components/swirl-marker.tsx) flowing in to where they rest, once: each rule says
+   from where (`--swirl-from`), so that both flow toward the label. */
+@theme {
+	--animate-swirl: swirl 1.4s cubic-bezier(0.22, 1, 0.36, 1);
+	@keyframes swirl {
+		from {
+			mask-position: var(--swirl-from) 50%;
+		}
+	}
+}
+
 /* The system's own fonts. Static, so that they are on the root for script too: the code editor and the terminal
    (CodePanel.tsx, Terminal.tsx) read them there, where Tailwind cannot see a utility that uses them. */
 @theme static {
@@ -165,6 +176,7 @@
 	--color-warn-soft: var(--warn-soft);
 	--color-info: var(--info);
 	--color-faint: var(--faint);
+	--color-select: var(--select);
 	--color-line-soft: var(--line-soft);
 	--color-add: var(--add);
 	--color-del: var(--del);
@@ -287,4 +299,13 @@
 @keyframes skeleton-wait {
 	0%, 66% { opacity: 0; }
 	100% { opacity: 1; }
+}
+
+/* The Message Scroller hides its scrollbar while it follows a stream by colouring it transparent, and turns that
+   on and off with every step of the stream (`data-autoscrolling`). On a Mac that left the overlay scrollbar of a
+   conversation stuck now and then in its wide state, with a track, until the pointer went over it and away again.
+   A Mac's overlay scrollbar hides itself anyway, so the scroller's colour stays the system's. Outside any layer, so
+   that it wins over the stock component's utilities, which stay as the registry wrote them. */
+[data-slot="message-scroller-viewport"][data-autoscrolling] {
+	scrollbar-color: auto;
 }

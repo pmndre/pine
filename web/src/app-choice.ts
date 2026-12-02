@@ -25,6 +25,16 @@ export function appAddress(service: string, link: PairLink): string {
 	return `pine://pair?service=${encodeURIComponent(new URL(service).origin)}&id=${link.id}&code=${link.code}`;
 }
 
+/**
+ * The address that opens the Pine app on this computer to add this browser ("Open Pine on this
+ * computer", ADR 0005): `pine://pair?service=<percent-encoded origin>`, the origin of this deployment
+ * and nothing else. The app pairs through that service only when it is a test service and the owner
+ * turned Test services on and confirmed it; otherwise through its usual one.
+ */
+export function computerAddress(origin: string): string {
+	return `pine://pair?service=${encodeURIComponent(new URL(origin).origin)}`;
+}
+
 /** What draws the choice and tells which button was pressed: the DOM of the bridge's document (`choiceView`), a stand-in in the tests. */
 export type ChoiceView = {
 	/** Draws the two buttons; each press is handed to `pressed`. */

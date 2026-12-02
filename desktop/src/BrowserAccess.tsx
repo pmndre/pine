@@ -12,7 +12,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSeparator, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
@@ -213,6 +213,29 @@ export function BrowserAccessView({ state, now, platform, actions }: { state: Ac
 						<Button variant="outline" data-action="save" disabled={!relayChanged} onClick={() => void saveRelay()}>Save</Button>
 						{relayError ? <FieldError>{relayError}</FieldError> : check?.result === "failed" ? <FieldError data-slot="relay-check" data-result={check.result} data-why={check.why}>{check.message}</FieldError> : check ? <FieldDescription data-slot="relay-check" data-result={check.result}>{check.message}</FieldDescription> : null}
 					</Field>
+				</FieldGroup>
+			</Section>
+
+			<FieldSeparator />
+			{/*
+			  Last, as a stock choice card (a FieldLabel around its Field): what opens this computer to more than the
+			  owner's own service. Marked as the mode where nothing asks is (a destructive badge); the card's own
+			  checked state shows it on.
+			*/}
+			<Section title="Testing">
+				<FieldGroup>
+					<FieldLabel htmlFor={`${field}-test`}>
+						<Field orientation="horizontal" data-setting="access-test-services">
+							<FieldContent>
+								<FieldTitle>
+									Test services
+									<Badge variant="destructive" className="h-4">sensitive</Badge>
+								</FieldTitle>
+								<FieldDescription>Lets a preview of pine's web client pair through its own service. Anyone who can open a pull request can publish one: on only while you test.</FieldDescription>
+							</FieldContent>
+							<Switch id={`${field}-test`} data-slot="access-test-services" checked={state.testServices === true} onCheckedChange={(testServices) => change({ testServices })} />
+						</Field>
+					</FieldLabel>
 				</FieldGroup>
 			</Section>
 

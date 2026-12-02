@@ -58,7 +58,14 @@ const NO_LINE = "\u0000";
 export function useNamedLine(redo: unknown, start?: string, ready = true) {
 	const root = useRef<HTMLDivElement | null>(null);
 	const point = (line: Element | null | undefined) => line?.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
-	const pointStart = (el: HTMLDivElement) => queueMicrotask(() => point(el.querySelector(start === undefined ? "[cmdk-item]" : `[cmdk-item][data-value="${CSS.escape(start)}"]`) ?? el.querySelector("[cmdk-item]")));
+	// The line in use is scrolled to as well: cmdk scrolls only for the arrows, so a list longer than its
+	// box (every model of a server) would open at its top with the line in use out of sight.
+	const pointStart = (el: HTMLDivElement) =>
+		queueMicrotask(() => {
+			const line = start === undefined ? null : el.querySelector(`[cmdk-item][data-value="${CSS.escape(start)}"]`);
+			point(line ?? el.querySelector("[cmdk-item]"));
+			line?.scrollIntoView({ block: "center" });
+		});
 	const ref = (el: HTMLDivElement | null) => {
 		if (!el || root.current) return;
 		root.current = el;

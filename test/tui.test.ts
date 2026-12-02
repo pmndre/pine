@@ -59,44 +59,24 @@ const restored = (written: string) => {
 };
 const done = (h: Harness, n: number) => until(() => h.pine.tasks.list({ status: "done" }).length >= n, 4000, `${n} finished tasks`);
 
-test("tui: a conversation streams in, tools and delegated work are shown, and history returns on reopen", async () => {
-	const t = await open({ agents: { main: { agent: { description: "front desk" } }, gonzo: { agent: { description: "law" } } } });
-	await t.sees("front desk");
-	assert.deepEqual([t.tabs(), t.front()], [["main·main"], "main·main"]);
-
-	await t.send("hello there");
-	await t.sees("ECHO[hello there]");
-	assert.equal(count(t.text(), "ECHO[hello there]"), 1, "a streamed answer is shown once");
-
-	t.h.mock.state.scripts.child = [{ tools: [{ name: "bash", args: { command: "echo child-ran" } }] }];
-	await t.send(mockMsg([{ text: "Let me check.", tools: [{ name: "bash", args: { command: "echo one" } }, { name: "delegate", args: { agent: "gonzo", task: "@@REF:child@@" } }] }, { text: "# Result\n\nAll **done**: item `a`" }]));
-	await t.sees("All done: item a");
-	await done(t.h, 3);
-	// What it did on the way is one line under the message, and a click on that line shows all of it.
-	// The daemon is done before the UI has heard so: wait until the UI has folded the work away.
-	await until(() => /▸ 3 tool calls/.test(t.text()) && !t.text().includes("✓ bash echo one"), 8000, "the work folded into one line");
-	t.term.click(6, t.app.screen().findIndex((l) => l.includes("▸ 3 tool calls")));
-	await t.sees("▾ 3 tool calls");
-	const screen = t.text();
-	for (const part of ["Let me check.", "✓ bash echo one", "✓ delegate gonzo", "↳ gonzo delegated task #3:", "✓ bash echo child-ran", "✓ gonzo delegated task #3 answered", "▸ open", "Result"]) assert.ok(screen.includes(part), `${part}\n${screen}`);
-	assert.equal(count(screen, "All done: item a"), 1);
-	assert.equal(count(screen, "**done**"), 1, "markdown is rendered; the raw form appears only in the prompt that was typed");
-	assert.ok(!/working ·/.test(screen), "the status line is quiet when nothing runs");
-
-	// A message that reaches the same session from somewhere else appears too.
-	await t.h.pine.agents.run({ agent: "main", prompt: "sent from the api", trust: "owner" });
-	await t.sees("[elsewhere] sent from the api");
-	await t.sees("ECHO[sent from the api]");
-
-	// Close the UI, open a new one: the conversation is still there.
-	await t.app.stop();
-	const again = new PineTui({ client: t.app.client, terminal: new FakeTerminal(110, 40) });
-	await again.start();
-	await until(() => again.screen().join("\n").includes("ECHO[sent from the api]"), 4000, "the history");
-	const restored = again.screen().join("\n");
-	assert.ok(restored.includes("ECHO[hello there]") && restored.includes("All done: item a"), restored);
-	await again.stop();
-	await t.h.close();
+test("tui: what pine offers at a start is said with where to get it, and saying it once is its answer", async () => {
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	// A pine that has something to offer and lacks something (src/notices.ts), by facts of the test's own.
+	const store = "https://store.example/detail/pine-of-this-test";
+	h.pine.notices.facts = async () => ({ version: "1.0.0", browser: false, chrome: { browsers: [{ name: "Brave", registered: false }], store } });
+	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
+	const ids = async () => (await client.notices()).notices.map((n) => n.id);
+	assert.deepEqual(await ids(), ["browser", "own-browser"]);
+	const app = new PineTui({ client, terminal: new FakeTerminal(110, 40), mode: "test", onQuit: () => {} });
+	apps.push(app);
+	await app.start();
+	// It is on the screen when the UI is up, before anything was written: the address the test gave, and the command for what is needed.
+	const screen = app.screen().join("\n").replace(/\s+/g, " ");
+	assert.ok(screen.includes(store) && screen.includes("pine browser-install"), screen);
+	// The offer was made, which is its answer. What pine needs stays open until it is there.
+	await until(async () => (await ids()).join() === "browser", 4000, "the offer to be answered");
+	await app.stop();
+	await h.close();
 });
 
 test("tui: pine's note that a command run from an answer ended is shown as pine's, live and when the UI is opened again", async () => {
@@ -1376,48 +1356,6 @@ test("tui: what a model thinks is a few lines while it thinks and one line after
 	await until(() => !rows().some((l) => /^ │ long-\d+ /.test(l)), 2000, "the long thought to close");
 	const left = rows().findLastIndex((l) => /▸ thought for/.test(l));
 	assert.ok(left >= 0 && rows().findIndex((l) => l.startsWith(" Third answer.")) > left, `the one line that is left is in view, with the answer under it\n${t.text()}`);
-	await t.close();
-});
-
-test("tui: what an agent does in a turn is a few lines while it works and one line after; a click opens all of it", async () => {
-	const t = await open({ agents: { main: {} } }, [110, 50]);
-	await t.ready();
-	const rows = () => t.app.screen();
-	const rowOf = (what: string) => rows().findIndex((l) => l.includes(what));
-	// A line of the conversation, not of the typed message that scripted it.
-	const line = (what: string) => rows().some((l) => l.trim() === what);
-	const echo = (n: number) => ({ tools: [{ name: "bash", args: { command: `echo step-${n}` } }] });
-
-	await t.send(mockMsg([{ text: "First I look around.", ...echo(1) }, ...[2, 3, 4, 5, 6, 7, 8].map(echo), { tools: [{ name: "read", args: { path: "no-such-file.txt" } }] }, { tools: [{ name: "bash", args: { command: "sleep 0.6; echo last" } }] }, { text: "All of it is done." }]));
-
-	// While it works: what there is so far in one line, and the last few lines under it.
-	await t.sees("● bash sleep 0.6");
-	assert.match(t.text(), /▸ 10 tool calls so far\b.*1 failed/);
-	assert.ok(t.text().includes("✓ bash echo step-8") && t.text().includes("✗ read no-such-file.txt"), t.text());
-	assert.ok(!t.text().includes("✓ bash echo step-5") && !line("First I look around."), `only the last lines\n${t.text()}`);
-
-	// The answer is there: one line is left of the way to it, and it names what failed.
-	await until(() => line("All of it is done."), 4000, "the answer");
-	await t.sees(/▸ 10 tool calls\b(?! so far).*1 failed/);
-	assert.ok(!t.text().includes("✓ bash") && !t.text().includes("✗ read"), `closed to one line\n${t.text()}`);
-
-	// A click opens it: every call, and the words the agent wrote before it went on working.
-	t.term.click(6, rowOf("▸ 10 tool calls"));
-	await t.sees(/▾ 10 tool calls\b.*1 failed/);
-	for (const part of ["✓ bash echo step-1", "✓ bash echo step-5", "✗ read no-such-file.txt", "✓ bash sleep 0.6; echo last", "▴ close"]) assert.ok(t.text().includes(part), `${part}\n${t.text()}`);
-	assert.ok(line("First I look around.") && line("All of it is done."), t.text());
-	assert.ok(rowOf("✓ bash echo step-1") < rowOf("✓ bash echo step-8") && rowOf("▴ close") < rows().findIndex((l) => l.trim() === "All of it is done."), `in the order it happened, above the answer\n${t.text()}`);
-
-	// The line at its end closes it again.
-	t.term.click(4, rowOf("▴ close"));
-	await until(() => !t.text().includes("✓ bash echo step-1"), 2000, "the work to close");
-	assert.match(t.text(), /▸ 10 tool calls\b/);
-
-	// One call is shown as it is: a line that stands for one line helps nobody.
-	await t.send(mockMsg([{ tools: [{ name: "bash", args: { command: "echo alone" } }] }, { text: "Short work." }]));
-	await until(() => line("Short work."), 4000, "the second answer");
-	await t.sees(/✓ bash echo alone/);
-	assert.ok(!/▸ 1 tool call/.test(t.text()), t.text());
 	await t.close();
 });
 

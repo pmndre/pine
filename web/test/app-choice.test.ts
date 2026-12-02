@@ -6,7 +6,9 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import type { ServiceState } from "../../desktop/src/bridge.ts";
 import { readPairLink } from "../../desktop/src/machines.ts";
-import { appAddress, chooseApp, onIosDevice, type ChoiceView } from "../src/app-choice.ts";
+import { appAddress, chooseApp, computerAddress, onIosDevice, type ChoiceView } from "../src/app-choice.ts";
+import { pairAddress } from "../../desktop/electron/access/nearby.ts";
+import { testServiceOf } from "../../desktop/src/machines.ts";
 import { frameBridge } from "../src/frame-bridge.ts";
 import { webBridge, type Store } from "../src/host.ts";
 import { pairedFingerprint, type PairLink } from "../src/pairing.ts";
@@ -177,4 +179,16 @@ test("on another device a pairing link pairs at once, with no choice", async () 
 	await becomes(c, (s) => s.status === "starting" && s.pairing?.code === DIGITS);
 	assert.deepEqual(machine.connects, [{ url: `peer:${ID}`, user: `pair.${CODE}`, hostFingerprint: pairedFingerprint(ID) }]);
 	c.stop();
+});
+
+test("'Open Pine on this computer' opens pine://pair with this deployment's origin as its one parameter, which the Pine app reads back as it was", () => {
+	for (const origin of ["https://pine-pr-134.drcmda.workers.dev", "http://localhost:8787", "https://pine-main.drcmda.workers.dev"]) {
+		const address = computerAddress(`${origin}/some/path?x=1#pair=${ID}.${CODE}`);
+		assert.equal(address, `pine://pair?service=${encodeURIComponent(origin)}`);
+		assert.deepEqual([...new URL(address).searchParams.keys()], ["service"], "no machine id, no code: not the mobile app's form");
+		const read = pairAddress(address);
+		assert.equal(read?.service, origin);
+		// The app pairs there only for a test service, and the official one is none.
+		assert.equal(testServiceOf(read!.service!) === origin, origin !== "https://pine-main.drcmda.workers.dev", origin);
+	}
 });

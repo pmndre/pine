@@ -16,6 +16,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -582,7 +583,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), main: store.agent(j.agent)?.main }} size="sm" className="size-4" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you: {j.ask!.summary}
 							</button>
@@ -597,7 +598,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), main: store.agent(j.agent)?.main }} size="sm" className="size-4" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
 							</button>
@@ -619,10 +620,10 @@ function Inspector({ sel, pick }: { sel: Sel; pick: (s: Sel) => void }) {
 	const w = useWorld();
 	const now = useNow(1000);
 	return (
-		<ScrollArea data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full *:data-[slot=scroll-area-viewport]:scroll-fade">
-			<div className="flex flex-col gap-1.5 p-3 text-xs">
+		<ScrollArea data-slot="view-inspector" data-showing={sel?.k === "board" ? "board" : sel?.k === "job" && w.jobs.get(sel.id) ? "job" : sel?.k === "agent" && w.places.get(sel.id) ? "agent" : "feed"} data-id={sel?.id} data-task={sel?.k === "board" ? sel.task : undefined} className="h-full min-w-0 *:data-[slot=scroll-area-viewport]:scroll-fade">
+			<ScrollContent className="flex flex-col gap-1.5 p-3 text-xs">
 				{sel?.k === "board" ? <BoardDetail key={`${sel.id}:${sel.task ?? ""}`} id={sel.id} task={sel.task} pick={pick} /> : sel?.k === "job" && w.jobs.get(sel.id) ? <JobDetail j={w.jobs.get(sel.id)!} now={now} pick={pick} /> : sel?.k === "agent" && w.places.get(sel.id) ? (isSeeded() ? <AgentDetail id={sel.id} now={now} pick={pick} /> : <AgentDetail skeleton />) : <Feed now={now} pick={pick} />}
-			</div>
+			</ScrollContent>
 		</ScrollArea>
 	);
 }
@@ -682,7 +683,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id, color: colorOf(id), main: store.agent(id)?.main }} size="sm" />
+				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, main: store.agent(id)?.main }} size="sm" />
 				<span className="truncate text-sm font-medium">{id}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
@@ -816,7 +817,7 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), main: store.agent(j.agent)?.main }} size="sm" />
+				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="sm" />
 				<span className="min-w-0 flex-1 truncate text-sm font-medium">{j.label || "(no text)"}</span>
 				<Button variant="outline" size="xs" data-action="open" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
 				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>

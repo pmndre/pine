@@ -9,7 +9,7 @@ import path from "node:path";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
-import { type AgentConfig, delegatesText, isColor, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, type AgentConfig, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
@@ -30,6 +30,8 @@ export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "ma
 export interface AgentChange {
 	/** Its color in the Pine app, `#rrggbb`; "none" or empty takes it away. */
 	color?: string;
+	/** What its avatar shows in the Pine app in place of its initial: one or two characters, such as initials; "none" or empty takes it away. */
+	initials?: string;
 	/** Where its conversations go in the Pine app when the owner sends a message: top or follow (`SCROLLS`); "default" is top. */
 	scroll?: string;
 	/** The whole new text of its instruction file (AGENTS.md in its workspace), whose first paragraph says what it is for. */
@@ -53,6 +55,9 @@ export interface AgentChange {
 	write?: string[];
 	/** Folders to take out of both lists again. */
 	forget?: string[];
+	/** The topics of events that are nobody's (the owner's own, a webhook's) its own routes may listen to: the whole new list. */
+	listen?: string[];
+	subagentWait?: string;
 }
 
 const scrollText = (s: string) => (s === "top" ? "your message moves to the top" : "the conversation follows the answer");
@@ -66,6 +71,19 @@ export function checkColor(given: unknown): string | undefined {
 	if (text === "" || (typeof text === "string" && text.toLowerCase() === "none")) return undefined;
 	if (!isColor(text)) throw new Error(`a color is written #rrggbb, for example #e0805a (got ${JSON.stringify(given)}); "none" takes it away`);
 	return text.toLowerCase();
+}
+
+/**
+ * An agent's initials as a change gives it: one or two characters (`isInitials`), kept as written; "none" (in any
+ * case) or the empty string is no initials (undefined), while blanks alone are refused. Throws on anything else, before the owner is asked.
+ */
+export function checkInitials(given: unknown): string | undefined {
+	// Empty takes it away, but a space is no initials: it is refused, as the app marks it.
+	if (given === "") return undefined;
+	const text = typeof given === "string" ? given.trim() : given;
+	if (typeof text === "string" && text.toLowerCase() === "none") return undefined;
+	if (!isInitials(text)) throw new Error(`initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(given)}); "none" takes it away`);
+	return text;
 }
 
 const folder = (given: string) => {
@@ -88,6 +106,11 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		const color = checkColor(change.color);
 		lines.push(`color: ${color ?? "none"}`);
 		steps.push((raw) => (color ? (raw.color = color) : delete raw.color));
+	}
+	if (change.initials !== undefined) {
+		const initials = checkInitials(change.initials);
+		lines.push(`initials: ${initials ?? "none"}`);
+		steps.push((raw) => (initials ? (raw.initials = initials) : delete raw.initials));
 	}
 	if (change.scroll !== undefined) {
 		const none = change.scroll === "default" || change.scroll === "";
@@ -131,6 +154,37 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		if (unknown.length) throw new Error(`"delegates" names ${unknown.join(", ")}, which ${unknown.length === 1 ? "is" : "are"} not another agent. Agents: ${Object.keys(cfg.agents).filter((id) => id !== agent.id).join(", ") || "none"}; "*" is every agent but the main one`);
 		lines.push(`may hand work to: ${delegatesText(cfg, agent)} -> ${delegatesText(cfg, { ...agent, delegates: change.delegates })}`);
 		steps.push((raw) => (raw.delegates = change.delegates));
+	}
+	if (change.listen !== undefined) {
+		if (!Array.isArray(change.listen)) throw new Error('"listen" is a list of topics, for example ["house/#", "hook/door"]; an empty list takes them away');
+		const topics = [...new Set(change.listen.map((t) => String(t).trim()).filter(Boolean))];
+		for (const t of topics) {
+			const wrong = listenProblem(t);
+			if (wrong) throw new Error(wrong);
+		}
+		lines.push(`topics its own routes may listen to: ${agent.listen.join(", ") || "none"} -> ${topics.join(", ") || "none"}`);
+		if (topics.length) warnings.push("a route of the agent's own can then act on these events by itself; an event keeps the trust it came with");
+		steps.push((raw) => {
+			if (topics.length) raw.listen = topics;
+			else delete raw.listen;
+		});
+	}
+	if (change.subagentWait !== undefined) {
+		const none = change.subagentWait === "default" || change.subagentWait === "";
+		if (!none && !SUBAGENT_WAITS.includes(change.subagentWait as SubagentWait)) throw new Error(`"subagentWait" is one of ${SUBAGENT_WAITS.join(", ")} (agent: it decides for each call; always: it waits; never: it goes on at once and the answers come later), or default (the setting defaults.subagentWait, now ${cfg.defaults.subagentWait})`);
+		const was = `${agent.subagents.wait}${agent.subagents.ownWait ? "" : " (the default)"}`;
+		lines.push(`wait for sub-agents: ${was} -> ${none ? `${cfg.defaults.subagentWait} (the default)` : change.subagentWait}`);
+		steps.push((raw) => {
+			if (none) {
+				if (raw.subagents && typeof raw.subagents === "object") {
+					delete raw.subagents.wait;
+					if (!Object.keys(raw.subagents).length) delete raw.subagents;
+				}
+				return;
+			}
+			raw.subagents = raw.subagents === false ? { enabled: false } : raw.subagents && typeof raw.subagents === "object" ? raw.subagents : {};
+			raw.subagents.wait = change.subagentWait;
+		});
 	}
 	if (change.network !== undefined) {
 		lines.push(`network for shell commands: ${agent.sandbox.network ? "yes" : "no"} -> ${change.network ? "yes" : "no"}`);
@@ -188,7 +242,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, subagentWait");
 	return { lines, warnings, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 
@@ -396,10 +450,11 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	renameEnv(cfg.home, secrets);
 
 	// pine.json: the routes that wake it or listen to its own sources and schedules, the lists of all agents' sources and servers, and which agent is the main one.
-	const routes = cfg.routes.filter((r) => r.agent === from || r.of === from || r.run?.agent === from || r.on.some((t) => topic(t) !== t || t.startsWith(`state/agent/${from}/`))).map((r) => r.name);
+	const routes = cfg.routes.filter((r) => r.agent === from || r.of === from || r.run?.agent === from || r.on.some((t) => topic(t) !== t || t.startsWith(`state/agent/${from}/`) || t.startsWith(`agent/${from}/`))).map((r) => r.name);
 	// A route of its own writes its state and publishes under its name: those follow too.
 	const stateKey = (k: string) => (k.startsWith(`agent/${from}/`) ? `agent/${to}/${k.slice(`agent/${from}/`.length)}` : k);
-	const onTopic = (t: string) => (t.startsWith(`state/agent/${from}/`) ? `state/${stateKey(t.slice("state/".length))}` : topic(t));
+	// (And what a route hears of the agent's own tasks: agent/<id>/done.)
+	const onTopic = (t: string) => (t.startsWith(`state/agent/${from}/`) ? `state/${stateKey(t.slice("state/".length))}` : t.startsWith(`agent/${from}/`) ? stateKey(t) : topic(t));
 	const keepMain = main === from ? to : main;
 	editJson(path.join(cfg.home, "pine.json"), (raw) => {
 		for (const r of Array.isArray(raw.routes) ? raw.routes : []) {
@@ -574,6 +629,23 @@ const object = (text: string | undefined, what: string): Record<string, unknown>
 	return v as Record<string, unknown>;
 };
 
+/** What a route of an agent's own may listen to, as that agent is told it: with its own names in it. */
+export function ownTopics(cfg: PineConfig, own: string): string {
+	const agent = cfg.agents[own];
+	const mine = Object.keys(agent?.sources ?? {}).map((n) => `source/${n}@${own}/...`);
+	const shared = Object.entries(cfg.sources).filter(([, s]) => !s.agents || s.agents.includes("*") || s.agents.includes(own)).map(([n]) => `source/${n}/...`);
+	const timers = (agent?.schedules ?? []).map((s) => `timer/${s.name}@${own}`);
+	return [
+		`your sources (${[...mine, ...shared].join(", ") || "you have none yet, add_source makes one"})`,
+		`shared state you may read (state/<key>; your own is state/agent/${own}/...)`,
+		`your own tasks (agent/${own}/started, /done, /failed, /goal, /swarm)`,
+		`your schedules (${timers.join(", ") || `timer/<name>@${own}`})`,
+		"pine's start (pine/started)",
+		"boards for all agents and your own (board/<name>/task, /note, /done, /failed, /blocked)",
+		...(agent?.listen.length ? [`what your owner listed for you (${agent.listen.join(", ")})`] : []),
+	].join("; ");
+}
+
 /** Check a proposed route and say what it does, line by line. Nothing is written. */
 export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[], own?: string): { entry: Record<string, unknown>; lines: string[]; wider?: string } {
 	const name = String(input.name ?? "").trim();
@@ -583,15 +655,21 @@ export function checkRoute(cfg: PineConfig, input: RouteInput, models: string[],
 	if (!on.length) throw new Error('"on" is the topic the route listens to, for example source/house/message. The sources tool shows a source\'s topic');
 	const entry: Record<string, unknown> = { name, on: on.length === 1 ? on[0] : on };
 	const lines = [`on ${on.join(", ")}`];
-	// An agent other than the main one makes routes of its own: on its own sources' events and its own
-	// state, acting within itself. Everything else of a route is pine-wide, and the main agent's to make.
+	// An agent other than the main one makes routes of its own: on what it can see by another road already
+	// (`ownListens`), acting within itself. Everything else of a route is pine-wide, and the main agent's to make.
 	const mine = own ? Object.keys(cfg.agents[own]?.sources ?? {}) : [];
 	const ownSource = (t: string, prefix: string) => t.startsWith(prefix) && mine.some((n) => t.slice(prefix.length).split("/")[0] === `${n}@${own}`);
 	if (own) {
-		const wrong = on.find((t) => !ownSource(t, "source/") && !t.startsWith(`state/agent/${own}/`));
-		if (wrong) throw new Error(`"${wrong}" is not an event of yours. A route of yours listens to your own sources (source/<name>@${own}/..., the sources tool lists them: ${mine.map((n) => `${n}@${own}`).join(", ") || "you have none yet, add_source makes one"}) or your own shared state (state/agent/${own}/...). Other routes are the main agent's to make`);
+		const kinds = on.map((t) => ownListens(cfg, own, t));
+		const wrong = on.find((_t, i) => !kinds[i]);
+		if (wrong) throw new Error(`"${wrong}" is not for a route of yours. A route of yours listens to: ${ownTopics(cfg, own)}. Other routes are the main agent's to make`);
 		if (input.trust !== undefined && input.trust !== "") throw new Error('a route of yours takes no "trust": its events keep the trust they came with');
 		if (input.agent && input.agent !== own) throw new Error(`a route of yours wakes only you (${own})`);
+		// Woken by the end of its own task it would end another task, and so on: what it does there, it does without a turn.
+		if (input.agent && kinds.includes("self")) throw new Error(`a route on your own tasks (agent/${own}/...) does not wake you: every turn it started would end and start the next. Have it act without a turn: "run_command" (a script in your sandbox), "set" (your shared state) or "publish_topic" through a source of yours`);
+		// pine's start is not your owner's word, so a turn it started would have the few tools of a run from outside.
+		if (input.agent && kinds.includes("start")) throw new Error('to be woken when pine starts, use add_schedule with "start": true: that runs with your own tools. A route on pine/started acts without a turn ("run_command", "set", "publish_topic")');
+		if (kinds.includes("board")) lines.push("of boards, only those for all agents and your own");
 		if (input.run_agent && input.run_agent !== own) throw new Error(`a route of yours runs its command only in your own sandbox (${own})`);
 		const keys = Object.keys(object(input.set, "set") ?? {});
 		const outside = keys.find((k) => !k.startsWith(`agent/${own}/`));
@@ -803,6 +881,7 @@ interface Setting {
 	about: string;
 	/** What a value has to be. */
 	kind: "model" | "theme" | "view" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	labels?: Record<string, string>;
 	/** What is in force now, in the words the setting is written in. */
 	now(cfg: PineConfig): string;
 	/** Whether a new value holds at once. Otherwise it is saved and holds from the next start of pine. */
@@ -847,6 +926,21 @@ export const SETTINGS: Record<string, Setting> = {
 		live: true,
 		wider: (v) => (v === "chrome" ? "agents then browse in your own browser, logged in as you wherever you are logged in, and without the guard that keeps pine's own browser off your local network" : undefined),
 	},
+	"defaults.search": {
+		title: "Web search",
+		about: "The engine web search uses when an agent names none; an agent can name another for one search.\nbrave: Brave's own big index, with a key (sign_in brave).\nkeenable: an index for agents, good with questions; 1000 searches an hour without a key.\nduckduckgo: no key, short snippets.\nNot set: Brave with a key, else Keenable with a key, else DuckDuckGo.",
+		kind: { one: ["brave", "keenable", "duckduckgo"] },
+		now: (c) => c.defaults.search ?? `not set (${c.search.brave ? "brave" : c.search.keenable ? "keenable" : "duckduckgo"})`,
+		live: true,
+	},
+	"defaults.subagentWait": {
+		title: "Wait for sub-agents",
+		about: "Whether an agent waits for the sub-agents it starts, for all agents that do not set their own.\nagent: the agent decides for each call.\nalways: it always waits for their answers.\nnever: it goes on at once and their answers come later as one message; where that cannot be (a pool, worktrees, a swarm, a goal), it waits.",
+		kind: { one: SUBAGENT_WAITS },
+		labels: { agent: "Agent decides", always: "Always wait", never: "Never wait" },
+		now: (c) => c.defaults.subagentWait,
+		live: true,
+	},
 	"defaults.bashTimeoutSec": { title: "Longest shell command", about: "Seconds a shell command may run before it is ended. 900 is 15 minutes. A command started in the background is not held to it.", kind: { from: 5, to: 86_400 }, now: (c) => String(c.defaults.bashTimeoutSec), live: false },
 	"defaults.taskTimeoutSec": { title: "Longest task", about: "Seconds an agent may work on one message or event before it is stopped. 7200 is two hours.", kind: { from: 30, to: 604_800 }, now: (c) => String(c.defaults.taskTimeoutSec), live: false },
 	"limits.maxConcurrentRuns": { title: "Agents at work at once", about: "How many agents and sub-agents work at the same time, all conversations together; the others wait their turn. An agent that only waits (for its sub-agents, another agent or an approval) does not count. With a local model, set it to how many requests the model server answers side by side: more only makes each slower.", kind: { from: 1, to: 64 }, now: (c) => String(c.limits.maxConcurrentRuns), live: false },
@@ -883,6 +977,13 @@ export const SETTINGS: Record<string, Setting> = {
 		about: "What the Pine app's panel draws: a view, by the view's file name in the views folder of pine's home (office for office.ts), also picked at the top of the panel. off: no panel, and no button for it. Not set: the view whose name comes first.",
 		kind: "view",
 		now: (c) => c.ui.view ?? `not set (${viewInForce(undefined, listViews(c.home)) ?? "no view"})`,
+		live: true,
+	},
+	"ui.toolCalls": {
+		title: "Tool calls while an agent works",
+		about: "How a conversation shows the tool calls of a turn while the agent works, in the Pine app, the terminal UI and the web client. Once the turn is over they fold into one line, whichever it is.\ncompact: only the line that sums them up.\nstandard: that line and the last six calls.\nextended: that line and every call.",
+		kind: { one: TOOL_CALLS },
+		now: (c) => c.ui.toolCalls,
 		live: true,
 	},
 };
@@ -973,6 +1074,7 @@ export function applySetting(cfg: PineConfig, checked: { key: string; setting: S
 	Object.assign(cfg.security, { ...fresh.security, approvalTimeoutMs: cfg.security.approvalTimeoutMs });
 	// What an agent takes from the defaults when it does not say.
 	if (checked.key === "defaults.thinking") for (const a of Object.values(cfg.agents)) a.thinking = fresh.agents[a.id]?.thinking ?? a.thinking;
+	if (checked.key === "defaults.subagentWait") for (const a of Object.values(cfg.agents)) a.subagents.wait = fresh.agents[a.id]?.subagents.wait ?? a.subagents.wait;
 	if (checked.key === "limits.maxSubagents") for (const a of Object.values(cfg.agents)) a.subagents.maxParallel = fresh.agents[a.id]?.subagents.maxParallel ?? a.subagents.maxParallel;
 	if (checked.key === "defaults.mode") for (const a of Object.values(cfg.agents)) Object.assign(a, { mode: fresh.agents[a.id]?.mode ?? a.mode, level: fresh.agents[a.id]?.level ?? a.level, modeSet: fresh.agents[a.id]?.modeSet ?? a.modeSet });
 }

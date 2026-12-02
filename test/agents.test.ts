@@ -620,3 +620,28 @@ test("a run that cannot be marked as started gives its place at the model server
 	assert.equal((await h.pine.agents.run({ agent: "main", prompt: "hello again", ...owner })).status, "done");
 	await h.close();
 });
+
+test("how full the context is, as a turn's own events say it, is what the model server said of that request, not of the one before", async () => {
+	const WINDOW = 100_000;
+	// A message that says "the context at N%" is counted by the model server as filling that much of the window.
+	const at = (body: any): number => {
+		const last = [...(body.messages ?? [])].reverse().find((m: any) => m.role === "user");
+		const n = /the context at (\d+)%/.exec(textOf(last?.content))?.[1];
+		return n ? Math.round((WINDOW * Number(n)) / 100) : 1000;
+	};
+	const h = await harness({ agents: { main: {} }, model: { contextWindow: WINDOW }, mockOptions: { promptTokens: at } });
+	try {
+		const said: Array<[string, number | undefined]> = [];
+		h.pine.bus.subscribe("agent/main/message", (e) => void said.push(["message", (e.payload as any).context?.percent]));
+		h.pine.bus.subscribe("agent/main/done", (e) => void said.push(["done", (e.payload as any).stats?.context?.percent]));
+		for (const percent of [70, 30]) {
+			said.length = 0;
+			const task = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ text: `full to ${percent}` }], `the context at ${percent}% `), ...owner });
+			await until(() => said.some(([kind]) => kind === "done"), 2000, "the end of the turn to be told");
+			assert.deepEqual(said, [["message", percent], ["done", percent]]);
+			assert.equal(h.pine.tasks.get(task.id)?.meta.stats?.context?.percent, percent, "and the turn's record keeps it");
+		}
+	} finally {
+		await h.close();
+	}
+});

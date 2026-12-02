@@ -100,6 +100,9 @@ test("conversations: closing a tab that ends a subscription, and removing a conv
 	await talk("notes", "Read.");
 	h.pine.agents.saveUiTabs([{ agent: "main", session: "main" }, { agent: "helper", session: "notes" }], 0);
 	h.pine.agents.pinSession("helper", "notes", true);
+	// (Said to every UI, as whatever is changed about a conversation is.)
+	await until(() => told.length > 0, 2000, "the pin to be told");
+	assert.deepEqual(told.splice(0), [{ change: "pin", agent: "helper", session: "notes" }]);
 	const dir = path.join(h.home, "agents", "helper", "sessions", "notes");
 	assert.ok(fs.existsSync(dir));
 

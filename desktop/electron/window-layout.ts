@@ -36,6 +36,8 @@ export interface WindowWidths {
 	code?: number;
 	aside?: number;
 	view?: number;
+	/** The tree of the Files tab. */
+	files?: number;
 }
 
 /** Complete per-window tab and panel layout snapshot. */
@@ -54,7 +56,28 @@ export interface WindowLayout {
 	dock?: Saved<DockItem>;
 	widths: WindowWidths;
 	folded: string[];
+	lens?: Lens;
+	pinned?: string[];
+	/** The names the owner gave folders in the side bar, by folder. */
+	named?: Record<string, string>;
+	/** How each lens's list is grouped, where the owner chose: a lens to a group-by, both checked by the page. */
+	grouped?: Record<string, string>;
+	/** How each lens's list is ordered, where the owner chose: a lens to "last:down", "name:up" and the like, checked by the page. */
+	sorted?: Record<string, string>;
+	/** The filters that are on in each lens: a lens to filter names, checked by the page. */
+	filtered?: Record<string, string[]>;
+	/** The agents the side bar shows, where it does not show all of them. */
+	shown?: string[];
 }
+
+/** The sidebar lenses, in tab order ("all" is Agents: the agents and their conversations). Single source of truth for both Electron main and renderer. */
+export const LENSES = ["all", "automations"] as const;
+
+export type Lens = (typeof LENSES)[number];
+
+export const DEFAULT_LENS: Lens = "all";
+
+export const isLens = (value: unknown): value is Lens => typeof value === "string" && (LENSES as readonly string[]).includes(value);
 
 /** An item of a kept arrangement: a conversation, or one of the two panes. */
 export type DockItem = WindowTabRef | "code" | "view";
@@ -67,7 +90,7 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "order" | "widths" | "folded">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "grouped" | "sorted" | "filtered" | "shown">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -123,6 +146,8 @@ export function cleanWidths(raw: unknown): WindowWidths {
 	if (code !== undefined) out.code = code;
 	if (aside !== undefined) out.aside = aside;
 	if (view !== undefined) out.view = view;
+	const files = cleanWidth(w.files);
+	if (files !== undefined) out.files = files;
 	return out;
 }
 
@@ -152,10 +177,49 @@ function cleanOrder(raw: unknown): string[] | undefined {
 	return out.length ? [...new Set(out)] : undefined;
 }
 
-/** Sanitizes folded agent/group keys. */
+/** Sanitizes folded keys: a group of conversations, a section of the side bar (an agent, a folder, a day), a pin. */
 function cleanFolded(raw: unknown): string[] {
 	if (!Array.isArray(raw)) return [];
-	return [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 200))].slice(0, 200);
+	return [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 400))].slice(0, 500);
+}
+
+/** Sanitizes the owner's group-by, or order, of each lens: a lens's name to a short word ("folder", "name:up"). Whether the lens has it, the page decides. */
+function cleanGrouped(raw: unknown): Record<string, string> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	for (const [lens, group] of Object.entries(raw as Record<string, unknown>)) if (isLens(lens) && typeof group === "string" && /^[a-z]{1,20}(:[a-z]{1,10})?$/.test(group)) out[lens] = group;
+	return Object.keys(out).length ? out : undefined;
+}
+
+/** Sanitizes the filters that are on in each lens: a lens's name to a few short words. Whether the lens has them, the page decides. */
+function cleanFiltered(raw: unknown): Record<string, string[]> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, string[]> = {};
+	for (const [lens, filters] of Object.entries(raw as Record<string, unknown>)) {
+		if (!isLens(lens) || !Array.isArray(filters)) continue;
+		const on = [...new Set(filters.filter((f): f is string => typeof f === "string" && /^[a-z]{1,20}$/.test(f)))].slice(0, 10);
+		if (on.length) out[lens] = on;
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
+/** Sanitizes the agents the side bar shows: agent ids, as plain short text. Whether there is such an agent, the page decides. */
+function cleanShown(raw: unknown): string[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const out = [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= 60))].slice(0, 100);
+	return out.length ? out : undefined;
+}
+
+/** Sanitizes the names given to folders: a folder's path to a short name, both plain text. */
+function cleanNamed(raw: unknown): Record<string, string> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	for (const [folder, name] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
+		if (typeof name !== "string" || !folder || folder.length > 400) continue;
+		const trimmed = name.trim().slice(0, 60);
+		if (trimmed) out[folder] = trimmed;
+	}
+	return Object.keys(out).length ? out : undefined;
 }
 
 /** Sanitizes a `WindowLayout` from disk or IPC. */
@@ -168,6 +232,13 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const host = typeof r.host === "string" && r.host ? r.host : undefined;
 	const order = cleanOrder(r.order);
 	const dock = cleanSaved(r.dock, cleanDockItem);
+	const lens = isLens(r.lens) ? r.lens : undefined;
+	const pinned = cleanFolded(r.pinned);
+	const named = cleanNamed(r.named);
+	const grouped = cleanGrouped(r.grouped);
+	const sorted = cleanGrouped(r.sorted);
+	const filtered = cleanFiltered(r.filtered);
+	const shown = cleanShown(r.shown);
 	return {
 		...(host ? { host } : {}),
 		tabs,
@@ -181,6 +252,13 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(dock ? { dock } : {}),
 		widths: cleanWidths(r.widths),
 		folded: cleanFolded(r.folded),
+		...(lens ? { lens } : {}),
+		...(pinned.length ? { pinned } : {}),
+		...(named ? { named } : {}),
+		...(grouped ? { grouped } : {}),
+		...(sorted ? { sorted } : {}),
+		...(filtered ? { filtered } : {}),
+		...(shown ? { shown } : {}),
 	};
 }
 
@@ -189,6 +267,13 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	if (!raw || typeof raw !== "object") return undefined;
 	const r = raw as Record<string, unknown>;
 	const order = cleanOrder(r.order);
+	const lens = isLens(r.lens) ? r.lens : undefined;
+	const pinned = cleanFolded(r.pinned);
+	const named = cleanNamed(r.named);
+	const grouped = cleanGrouped(r.grouped);
+	const sorted = cleanGrouped(r.sorted);
+	const filtered = cleanFiltered(r.filtered);
+	const shown = cleanShown(r.shown);
 	return {
 		sidebar: r.sidebar !== false,
 		aside: r.aside === true,
@@ -196,6 +281,13 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(order ? { order } : {}),
 		widths: cleanWidths(r.widths),
 		folded: cleanFolded(r.folded),
+		...(lens ? { lens } : {}),
+		...(pinned.length ? { pinned } : {}),
+		...(named ? { named } : {}),
+		...(grouped ? { grouped } : {}),
+		...(sorted ? { sorted } : {}),
+		...(filtered ? { filtered } : {}),
+		...(shown ? { shown } : {}),
 	};
 }
 
@@ -208,6 +300,13 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.order ? { order: [...layout.order] } : {}),
 		widths: { ...layout.widths },
 		folded: [...layout.folded],
+		...(layout.lens ? { lens: layout.lens } : {}),
+		...(layout.pinned?.length ? { pinned: [...layout.pinned] } : {}),
+		...(layout.named ? { named: { ...layout.named } } : {}),
+		...(layout.grouped ? { grouped: { ...layout.grouped } } : {}),
+		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
+		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([lens, on]) => [lens, [...on]])) } : {}),
+		...(layout.shown ? { shown: [...layout.shown] } : {}),
 	};
 }
 

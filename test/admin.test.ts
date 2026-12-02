@@ -398,6 +398,39 @@ test("admin: the main agent gives an agent a color, when it makes one and later,
 	await h.close();
 });
 
+test("admin: the main agent gives an agent initials for its avatar, its name unchanged, with the owner's yes; what is not one or two characters is refused before anyone is asked", { skip: process.platform === "win32" && "describes an agent in safe mode, which needs a sandbox Windows does not have (docs/adr/0004-three-systems.md)" }, async () => {
+	const { h, asked, main, file } = await pine({ helper: { agent: { description: "Reads papers" } } });
+
+	// Two letters, kept as written, and the name stays.
+	let out = await main(call("update_agent", { id: "helper", initials: "Ab" }));
+	assert.equal(asked[0].summary, `change the agent "helper"\ninitials: Ab`);
+	assert.equal(json(file("helper")).initials, "Ab");
+	assert.equal(h.pine.cfg.agents.helper.initials, "Ab");
+	assert.ok(h.pine.cfg.agents.helper);
+	out = await main(call("agents"));
+	assert.match(out[0], /- helper: Reads papers\n[^\n]* · initials Ab\n/);
+
+	// One emoji of several code points is one.
+	await main(call("update_agent", { id: "helper", initials: "🧑‍💻" }));
+	assert.equal(json(file("helper")).initials, "🧑‍💻");
+
+	// Three graphemes, a space, punctuation, two words: refused, nothing asked or written.
+	for (const bad of ["abc", " ", "a b", "!", "🦊🦊🦊"]) {
+		const before = asked.length;
+		out = await main(call("update_agent", { id: "helper", initials: bad }));
+		assert.match(out[0], /initials are one or two characters/, JSON.stringify(bad));
+		assert.equal(asked.length, before, JSON.stringify(bad));
+	}
+	assert.equal(json(file("helper")).initials, "🧑‍💻");
+
+	// None takes it away: the key is gone.
+	await main(call("update_agent", { id: "helper", initials: "None" }));
+	assert.equal(asked.at(-1)!.summary, `change the agent "helper"\ninitials: none`);
+	assert.ok(!("initials" in json(file("helper"))));
+	assert.equal(h.pine.cfg.agents.helper.initials, undefined);
+	await h.close();
+});
+
 test("admin: nothing is administered from a conversation that has read outside content, but a route is put to the owner with that said", async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
 	// The owner says no to what is put to them here.

@@ -68,12 +68,12 @@ test("an event for a conversation that is working goes into that work: one run, 
 	await h.close();
 });
 
-test("debounce handles only the last event of a burst; throttle only the first", async () => {
+test("debounce handles a burst once, at its end, with all of it; throttle the first at once and the rest together when its pause is over", async () => {
 	const h = await harness({
 		pine: {
 			routes: [
-				{ name: "burst", on: "cam/+/motion", debounceMs: 600, publish: { topic: "seen/debounced", payload: { n: "{{payload.n}}", cam: "{{topic}}" } } },
-				{ name: "first", on: "door/bell", throttleMs: 3000, publish: { topic: "seen/throttled", payload: "{{payload}}" } },
+				{ name: "burst", on: "cam/+/motion", debounceMs: 600, publish: { topic: "seen/debounced", payload: { n: "{{payload.n}}", cam: "{{topic}}", count: "{{count}}", all: "{{events}}" } } },
+				{ name: "first", on: "door/bell", throttleMs: 1200, publish: { topic: "seen/throttled", payload: { n: "{{payload.n}}", count: "{{count}}" } } },
 			],
 		},
 		agents: { main: {} },
@@ -86,10 +86,53 @@ test("debounce handles only the last event of a burst; throttle only the first",
 	}
 	h.pine.bus.publish("cam/back/motion", { n: 9 });
 	await until(() => h.pine.bus.query({ topic: "seen/debounced" }).length >= 2, 4000, "the end of both bursts");
-	const debounced = h.pine.bus.query({ topic: "seen/debounced" }).map((e) => e.payload);
-	assert.deepEqual(debounced, [{ n: 3, cam: "cam/front/motion" }, { n: 9, cam: "cam/back/motion" }]);
-	assert.deepEqual(h.pine.bus.query({ topic: "seen/throttled" }).map((e) => e.payload), [{ n: 1 }]);
+	const debounced = h.pine.bus.query({ topic: "seen/debounced" }).map((e) => e.payload as any);
+	assert.deepEqual(
+		debounced.map(({ n, cam, count }) => ({ n, cam, count })),
+		[
+			{ n: 3, cam: "cam/front/motion", count: 3 },
+			{ n: 9, cam: "cam/back/motion", count: 1 },
+		],
+	);
+	assert.deepEqual(debounced[0].all.map((e: any) => e.payload.n), [1, 2, 3], "the whole burst, oldest first");
+	// The first ring at once; the two in its pause are not lost but handled together when it is over.
+	assert.deepEqual(h.pine.bus.query({ topic: "seen/throttled" }).map((e) => e.payload), [{ n: 1, count: 1 }]);
+	await until(() => h.pine.bus.query({ topic: "seen/throttled" }).length >= 2, 4000, "the end of the pause");
+	assert.deepEqual((h.pine.bus.query({ topic: "seen/throttled" }).at(-1)!.payload as any), { n: 3, count: 2 });
 	await h.close();
+});
+
+test("an agent woken for several events sees them all, oldest first, with how many and of a long burst the count of those it is not shown; the weakest trust among them counts", async () => {
+	const h = await harness({
+		pine: { routes: [{ name: "alerts", on: "alert/#", key: "alerts", debounceMs: 300, agent: "main", session: "alerts", prompt: "Alert {{payload.n}}: {{payload.what}}" }] },
+		agents: { main: {} },
+	});
+	try {
+		const fire = (from: number, to: number, trust: "owner" | "untrusted" = "owner") => {
+			for (let n = from; n <= to; n++) h.pine.bus.publish(n % 2 ? "alert/disk" : "alert/cpu", { n, what: `ALERT-${n}` }, { trust });
+		};
+		const tasks = () => h.pine.tasks.list({ agent: "main", limit: 50 }).filter((t: any) => t.event).sort((a: any, b: any) => a.id - b.id);
+		// Five that the owner's own tooling sent: one turn, all five, as the owner's.
+		fire(1, 5);
+		await until(() => tasks().length >= 1, 4000, "the burst to wake the agent");
+		const five = tasks()[0];
+		assert.match(five.prompt, /^5 events, from \S+ to \S+, oldest first\./);
+		for (let n = 1; n <= 5; n++) assert.ok(five.prompt.includes(`--- ${n} of 5`) && five.prompt.includes(`Alert ${n}: ALERT-${n}`), `alert ${n}`);
+		assert.ok(five.prompt.indexOf("ALERT-1") < five.prompt.indexOf("ALERT-5"), "oldest first");
+		assert.ok(!five.session.includes("~u"), "the owner's conversation");
+		await until(() => tasks().every((t: any) => t.status !== "pending" && t.status !== "running"), 4000);
+		// A long burst with one event from outside in it: the last twenty are shown, the rest counted, and all of it is outside content.
+		fire(6, 30);
+		h.pine.bus.publish("alert/disk", { n: 31, what: "ALERT-31" }, { trust: "untrusted" });
+		await until(() => tasks().length >= 2, 4000, "the long burst to wake the agent");
+		const long = tasks()[1];
+		assert.match(long.prompt, /26 events on alert\/(cpu|disk), alert\/(cpu|disk) from \S+, \S+ to \S+; this did not come from your owner/);
+		assert.match(long.prompt, /The first 6 are not shown, only the last 20\./);
+		assert.ok(!long.prompt.includes("ALERT-11:") && !long.prompt.includes("Alert 11:") && long.prompt.includes("Alert 12: ALERT-12") && long.prompt.includes("--- 26 of 26"), long.prompt.slice(0, 400));
+		assert.ok(long.session.endsWith("~u"), "a conversation apart, for outside content");
+	} finally {
+		await h.close();
+	}
 });
 
 test("rules write shared state, agents see it each turn, and one model call can classify an event", async () => {

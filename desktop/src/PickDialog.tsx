@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useNamedLine } from "./lists.tsx";
 import type { Picker } from "./model.ts";
 import { narrow } from "./text.ts";
@@ -50,12 +52,18 @@ export function PickDialog({ p }: { p: Picker }) {
 		</Command>
 	);
 	const close = (open: boolean) => open || p.done(undefined);
+	// On a touch screen the dialog takes the focus itself, not its field: a focus nobody asked for raises the
+	// on-screen keyboard over the list. The owner taps into the field to narrow it. Base UI does the same for
+	// a dialog opened by a touch on its trigger, but this one is opened by the app, with no trigger.
+	const touch = useMediaQuery("(pointer: coarse)");
+	const popup = useRef<HTMLDivElement>(null);
+	const initialFocus = touch ? popup : true;
 	// A choice that cannot be taken back stays an alert dialog: announced as one, and not closed by a click beside it.
 	// Its padding is the Command's alone, as in CommandDialog, so that both look alike.
 	if (p.items.some((i) => i.tone === "bad"))
 		return (
 			<AlertDialog open onOpenChange={close}>
-				<AlertDialogContent className="top-1/3 translate-y-0 gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-xl">
+				<AlertDialogContent ref={popup} initialFocus={initialFocus} className="top-1/3 translate-y-0 gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-xl">
 					<AlertDialogHeader className="sr-only">
 						<AlertDialogTitle>{p.title}</AlertDialogTitle>
 						<AlertDialogDescription>{description}</AlertDialogDescription>
@@ -64,9 +72,16 @@ export function PickDialog({ p }: { p: Picker }) {
 				</AlertDialogContent>
 			</AlertDialog>
 		);
+	// CommandDialog's own composition, with the focus said where it opens.
 	return (
-		<CommandDialog open onOpenChange={close} title={p.title} description={description} className="sm:max-w-xl">
-			{list}
-		</CommandDialog>
+		<Dialog open onOpenChange={close}>
+			<DialogHeader className="sr-only">
+				<DialogTitle>{p.title}</DialogTitle>
+				<DialogDescription>{description}</DialogDescription>
+			</DialogHeader>
+			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className="top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 sm:max-w-xl">
+				{list}
+			</DialogContent>
+		</Dialog>
 	);
 }

@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bin, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
+import { SHARED_FILES } from "./config.ts";
+import { bin, findTools, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
 
 // What a UI shows beside a conversation: the files of the folder it works in, and what changed
 // there according to git. Everything here only reads. None of it reaches a model.
@@ -32,7 +33,8 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 	if (!jail) return Promise.resolve({ code: 127, ...none, err: "there is no sandbox on this system to run git in" });
 	const safe = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat", "-c", "diff.external=", "-c", "safe.directory=*", "-c", "color.ui=false", "-c", "core.quotePath=false"];
 	const max = opts.maxBytes ?? MAX_OUT;
-	return new Promise((resolve) => {
+	// On a Mac git is found once, outside the sandbox, before the first call (`findTools`).
+	return findTools().then(() => new Promise((resolve) => {
 		const child = spawn(jail[0], [...jail.slice(1), bin("git"), "-C", cwd, ...safe, ...args], { stdio: [opts.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], env: { ...helperBase(), PATH: helperPath(), HOME: process.env.HOME ?? os.homedir(), GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...opts.env } });
 		const chunks: Buffer[] = [];
 		let size = 0;
@@ -54,7 +56,7 @@ export function git(cwd: string, args: string[], opts: GitOptions = {}): Promise
 			const raw = Buffer.concat(chunks);
 			resolve({ code: code ?? 1, out: raw.toString("utf8"), raw, err });
 		});
-	});
+	}));
 }
 
 /**
@@ -264,6 +266,126 @@ export function readText(root: string, rel: string, max = 256 * 1024): { text?: 
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * What in pine's home holds a secret, by its path there: the keys of `.env`, sign-ins (`auth.json`, the MCP sign-ins
+ * pi keeps under `data/pi`), the control API's token, the words of the browser's doors, the model servers' keys and
+ * key files of any kind. The home's file browser lists them and never shows what is in them: the page that draws the
+ * file is the one that draws outside content, and holds no secret (rule 10).
+ */
+export function homeSecret(rel: string): boolean {
+	const parts = rel.split(/[\\/]+/).filter((p) => p && p !== ".");
+	if (!parts.length) return false;
+	const top = parts.join("/");
+	if (/^(data\/(pi|chrome|browser-view)|chrome)(\/|$)/.test(top) || top === "data/http-token") return true;
+	const name = parts[parts.length - 1].toLowerCase();
+	return name.startsWith(".env") || name === "auth.json" || /^models.*\.(json|bak)$/.test(name) || /\.(pem|key|p12|pfx|keystore|jks)$/.test(name) || /^id_(rsa|ed25519|ecdsa|dsa)/.test(name) || /^\.?(netrc|npmrc|git-credentials|pgpass)$/.test(name) || /(token|secret|credential|password)/.test(name);
+}
+
+/**
+ * Whether a path in pine's home holds a secret, by its name there and by where it leads: a link in an agent's
+ * workspace that points at `.env` is that file under another name, and an agent can make one.
+ */
+function secretIn(home: string, rel: string): boolean {
+	if (homeSecret(rel)) return true;
+	const file = inside(home, rel);
+	return Boolean(file && homeSecret(path.relative(realish(home), file)));
+}
+
+/** A folder of pine's home for its file browser: as `listDir`, each entry marked where it holds a secret. */
+export function homeTree(home: string, rel: string): { entries: Array<Entry & { secret?: true }>; more: boolean } | undefined {
+	const read = listDir(home, rel);
+	if (!read) return undefined;
+	return { ...read, entries: read.entries.map((e) => (secretIn(home, rel ? `${rel}/${e.name}` : e.name) ? { ...e, secret: true as const } : e)) };
+}
+
+/** What of pine's home lies where: the home, and each agent's workspace by its id. */
+export interface HomePlaces {
+	home: string;
+	workspaces: Record<string, string>;
+}
+
+export const homePlaces = (cfg: { home: string; agents: Record<string, { workspace: string }> }): HomePlaces => ({ home: cfg.home, workspaces: Object.fromEntries(Object.entries(cfg.agents).map(([id, a]) => [id, a.workspace])) });
+
+/** The folders of pine's home whose files are the owner's to change by hand: how pine looks, what a view draws, what a skill says. */
+const OWNERS_FOLDERS = ["themes", "views", "skills"];
+
+/**
+ * Whether the owner may change a file of pine's home in the app's file browser, and through what. The answer is a
+ * short list, and everything else is locked:
+ *
+ * - a file in an agent's workspace, as the pane beside a conversation changes it (`folder`: written inside that
+ *   workspace and nowhere else);
+ * - a file in `themes`, `views` or `skills`, or in an agent's `skills` (`folder`: inside that folder);
+ * - the files for all agents and the owner's rules for one agent (`name`: one fixed name, made anew, never
+ *   written through).
+ *
+ * All of it is text the owner's own API changes already (instructions, skills) or that only looks and draws.
+ * pine's configuration is not on the list (`settings`): pine checks it and puts it back when it does not load, which
+ * a file written by hand skips. Nor is anything pine keeps itself or runs (`pine`: data, sessions, packages).
+ * It goes by where a path leads, so a link is what it points at.
+ */
+export function homeEdit(places: HomePlaces, rel: string): { folder: string; rel: string } | { name: string } | { locked: "settings" | "pine" | "secret" } {
+	const home = realish(places.home);
+	const file = inside(places.home, rel);
+	if (!file || file === home) return { locked: "pine" };
+	if (secretIn(places.home, rel)) return { locked: "secret" };
+	const at = path.relative(home, file).split(path.sep);
+	for (const ws of Object.values(places.workspaces)) {
+		const base = realish(ws);
+		if (isInside(base, file)) return { folder: base, rel: path.relative(base, file) };
+	}
+	if (at.length === 1 && SHARED_FILES.includes(at[0])) return { name: file };
+	if (at[0] === "agents" && at.length === 3 && at[2] === "AGENTS.md" && at[1] in places.workspaces) return { name: file };
+	const folder = OWNERS_FOLDERS.includes(at[0]) && at.length > 1 ? [at[0]] : at[0] === "agents" && at[2] === "skills" && at.length > 3 ? at.slice(0, 3) : undefined;
+	// What pine itself puts beside the views (its copy of `pine/view` for editors) is pine's.
+	if (folder && !(at[0] === "views" && at[1] === ".pine")) return { folder: path.join(home, ...folder), rel: at.slice(folder.length).join("/") };
+	return { locked: /\.json$/i.test(at[at.length - 1]) && (at.length === 1 || (at[0] === "agents" && at.length === 3)) ? "settings" : "pine" };
+}
+
+/**
+ * A file of pine's home for its file browser: as `readText`, without the text of a file that holds a secret, and
+ * with why the owner does not change it here where they do not (`locked`).
+ */
+export function homeFile(places: HomePlaces, rel: string, max?: number): { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" } | undefined {
+	const read = readText(places.home, rel, max);
+	if (!read) return undefined;
+	const edit = homeEdit(places, rel);
+	if ("locked" in edit && edit.locked === "secret") return { size: read.size, binary: read.binary, truncated: false, secret: true };
+	return "locked" in edit ? { ...read, locked: edit.locked as "settings" | "pine" } : read;
+}
+
+/**
+ * Write a file of pine's home: what the owner changed in the app's file browser. Only what `homeEdit` lists, and
+ * only a file that is there (the browser makes none). In a folder it is `writeText`, which keeps the write inside
+ * that folder; a file with a fixed name is taken away and made anew, as the owner's API writes the files for all
+ * agents, so that a link of that name is never written through.
+ */
+export async function homeWrite(places: HomePlaces, rel: string, text: string): Promise<{ size: number }> {
+	const edit = homeEdit(places, rel);
+	if ("locked" in edit) throw new Error(edit.locked === "settings" ? `${rel} is pine's configuration: change it in Settings, where pine checks it` : edit.locked === "secret" ? `${rel} holds secrets and is not changed here` : `${rel} is a file pine keeps itself and is not changed here`);
+	if ("folder" in edit) {
+		if (!fs.statSync(path.join(edit.folder, edit.rel), { throwIfNoEntry: false })?.isFile()) throw new Error(`there is no file ${rel}; the file browser changes files that are there`);
+		return writeText(edit.folder, edit.rel, text);
+	}
+	if (typeof text !== "string") throw new Error("text: what the file is to hold");
+	const bytes = Buffer.from(text, "utf8");
+	if (bytes.length > MAX_EDIT) throw new Error(`that is too much for one file here (${bytes.length} bytes, at most ${MAX_EDIT})`);
+	const there = fs.lstatSync(edit.name, { throwIfNoEntry: false });
+	if (!there?.isFile()) throw new Error(`${rel} is not a file of its own here; the file browser changes files that are there`);
+	fs.rmSync(edit.name, { force: true });
+	fs.writeFileSync(edit.name, bytes, { mode: there.mode & 0o777, flag: "wx" });
+	return { size: bytes.length };
+}
+
+/**
+ * Where a file of pine's home lies, for what shows it as something other than text (a picture, a video, a sound):
+ * inside the home wherever a link leads, and never a file that holds a secret.
+ */
+export function homePath(home: string, rel: string): string | undefined {
+	if (!rel || secretIn(home, rel)) return undefined;
+	return inside(home, rel);
 }
 
 /**

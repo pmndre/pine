@@ -59,7 +59,9 @@ trap 'rm -rf "$work"' EXIT INT TERM
 
 # fetch <url> <sha256> <file>: the file, only when it is the one the checksum names.
 fetch() {
-	curl -fsSL --retry 3 -o "$3" "$1"
+	# (Every failure is tried again, not only the ones curl takes for passing: a download answered with a status
+	# of the host's own once, 618, and a release went without its x64 AppImage until the job was run again.)
+	curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 -o "$3" "$1"
 	if ! printf '%s  %s\n' "$2" "$3" | sha256sum -c - >/dev/null 2>&1; then
 		echo "$1 is not the file whose checksum appimage-update.sh records ($2): look at the release, and write the new checksum only if it is the one you meant." >&2
 		exit 1

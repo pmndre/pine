@@ -26,7 +26,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 
 | Request | Purpose |
 |---|---|
-| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
+| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, subagentWait? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
 | `POST /agents/<id>/model` `{ model }` | Sets and saves the agent's model |
 | `POST /agents/<id>/thinking` `{ level }` | Sets and saves its reasoning level |
 | `POST /agents/<id>/mode` `{ mode, session?, anyway? }` | Sets its mode; `anyway: true` with a `session` keeps bypass there after outside content |
@@ -39,11 +39,12 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 | `GET /agents/<id>/sessions` | Each conversation's key (`session`) and, when it differs, its `name` as given; messages, last use, pin, tab, folder, removal date, `branch` (`from`, `at`), `worktree`, `group` |
 | `POST /agents/<id>/pin` `{ session, pinned? }` | Pins (keeps) a conversation; `pinned: false` unpins |
 | `POST /agents/<id>/rename` `{ session, to }` | Renames a conversation to any text, also while it works. Answers its key (`session`) and `name` |
-| `POST /agents/<id>/remove` `{ session }` | Removes one for good; not `main`, not while it works |
+| `POST /agents/<id>/remove` `{ session }` | Removes one for good; not `main`, not while it works. A pin, a rename and a removal are told to every UI that is running, so that their tabs follow |
 | `POST /agents/<id>/close` `{ session }` | A UI closed its tab; ends the subscriptions it alone had |
 | `GET /agents/<id>/groups` | Groups (`name`, `conversations`) and `order` (`recent` or `name`) ([agents.md](agents.md#groups-of-conversations)) |
 | `POST /agents/<id>/group` `{ session, group }` | Moves a conversation and its branches into a group; `null` takes it out; 409 for a branch alone |
 | `POST /agents/<id>/groups` `{ action, name?, to? }` | `add`, `rename` (`to`), `remove` (with its conversations but `main`; 409 while one works), `order` (`to`: `recent` or `name`) |
+| `POST /agents/<id>/move` `{ session, to }` | Hands the conversation to the agent `to`: a copy for that agent, and the original removed. Answers `agent`, `session` (its name there), `outside`, and what was removed with the original (`unsubscribed`, `sources`, `servers`). Not an agent's own conversation, not while it works or in a worktree ([agents.md](agents.md#moving-a-conversation-to-another-agent)) |
 | `POST /agents/<id>/branch` `{ session, at?, to?, worktree? }` | Branches after your message `at` (a task number; default all) into `to`. Answers `session`, `tasks`, `outside`, `worktree`. Not while it works ([agents.md](agents.md#branching-a-conversation)) |
 | `POST /agents/<id>/compact` `{ session? }` | Summarises the earlier part; queued like a message, answers the task id |
 | `POST /agents/<id>/reset` `{ session? }` | Starts over; the conversation's own subscriptions end |
@@ -89,7 +90,7 @@ password) needs `values: { <name>: "..." }`. An agent's `question` is no approva
 
 | Request | Purpose |
 |---|---|
-| `GET /agents/<id>/folder?session=`, `GET /agents/<id>/folders`, `POST /agents/<id>/folder` `{ session, folder }` | A conversation's folder, all of the agent's, and opening one (`null` closes). Refused for pine's home and code, other agents' workspaces, and while it works |
+| `GET /agents/<id>/folder?session=`, `GET /agents/<id>/folders`, `POST /agents/<id>/folder` `{ session, folder }` | A conversation's folder, all of the agent's (with `?in=<folder>` only the conversations that work in that folder, however its path is written), and opening one (`null` closes). Refused for pine's home and code, other agents' workspaces, and while it works |
 | `GET /agents/<id>/worktree?session=` | The worktree or `null`: `branch`, `base`, `path`, `repo`, `ahead`, `behind`, `dirty`, `merged`, `mergeable` ([coding.md](coding.md#a-worktree-for-a-conversation)) |
 | `POST /agents/<id>/worktree` `{ session, name? }` | Moves the conversation into a new worktree; needs a folder, not while it works |
 | `POST /agents/<id>/worktree/merge` `{ session, how?, message? }` | Merges into the base (`how`: `merge`, `squash`); a conflict answers 409 with `conflicts` and changes nothing |
@@ -97,6 +98,9 @@ password) needs `values: { <name>: "..." }`. An agent's `question` is no approva
 | `POST /agents/<id>/worktree/remove` `{ session, keepBranch? }` | Discards the worktree and, unless `keepBranch`, its branch |
 | `GET /worktrees` | All of pine's worktrees; `orphan` marks one no conversation holds |
 | `GET /agents/<id>/view/changes?session=`, `/view/diff?session=&path=`, `/view/tree?session=&path=`, `/view/file?session=&path=`, `/view/find?session=&q=`, `/view/grep?session=&q=` | Read-only views of the folder (or workspace): git changes, a diff, a folder, a file (256 KB; `&max=` up to 2 MB), file names, contents |
+| `GET /home/tree?path=`, `/home/file?path=` | pine's home, read-only, for the app's Files tab: a folder (folders first; `secret: true` on what holds a secret), a file (256 KB; `&max=` up to 2 MB). A file that holds a secret comes with `secret: true` and without its text |
+| `POST /home/write` `{path, text}` | The Files tab's Save. 409 where `/home/file` says `locked` |
+| `GET /home/media?path=` | A picture, a video or a sound in pine's home, as its bytes (by what the file is, not its name; parts with `Range`). 404 for anything else, and for what holds a secret |
 | `POST /agents/<id>/view/files` `{ session?, op, … }` | `op`: `folder`, `file`, `rename`, `copy`, `move`, `delete` in that folder ([coding.md](coding.md)) |
 | `POST /agents/<id>/view/write` `{ session?, path, text }` | Saves one text file of the folder (or workspace), at most 2 MB, into an existing folder, never outside ([coding.md](coding.md), "From a script") |
 | `GET /agents/<id>/view/turn?session=`, `/view/turndiff?session=&path=` | What your last message changed (what `/undo` takes back): `{ task, prompt, root, files, more, note? }`, at most 300 files; one file's diff |
@@ -120,7 +124,7 @@ For a UI that shows and drives the bundled browser of one of your conversations 
 |---|---|
 | `GET /events?topic=&after=&limit=` | The event log; `after=<id>` pages forward |
 | `GET /events/stream?topic=` | Every event as server-sent events, including streamed text and tool calls ([events.md](events.md), "Topics") |
-| `POST /events` `{ topic, payload, trust? }` | Publishes as owner; `"trust": "untrusted"` lowers it |
+| `POST /events` `{ topic, payload, trust? }` | Publishes as owner; `"trust": "untrusted"` lowers it. A topic pine itself speaks on (`agent/`, `approval/`, `question/`, `pine/`, `state/`, `timer/`, `board/`) is refused |
 | `GET /state?key=`, `POST /state` `{ key, value }` | Shared state; `null` deletes |
 | `GET /boards`, `GET /boards/<id>`, `GET /agents/<id>/boards?session=`, `POST /agents/<id>/boards/post`, `POST /boards/<id>/post`, `POST /boards/items/<n>`, `POST /boards/<id>/remove` | Boards ([boards.md](boards.md), "From the control API") |
 | `POST /hook/<name>` | A webhook of `http.hooks` or a `webhook` source. No token, but its own secret unless `"open": true`; refused from a web page (`Origin`, `Sec-Fetch-Site`) |
@@ -158,9 +162,10 @@ you: whoever has the token is you. Each POST matches the tool or command named.
 | `GET /shared`, `POST /shared` `{ name, text }` | The files for all agents (`AGENTS.md`, `TOOLS.md`, `USER.md`) as `{ name, about, text }`, and replacing one |
 | `GET /skills` | Every skill with its `instructions` |
 | `GET /skills/unread` | The `SKILL.md` files that are not loaded: `{ file, why, scope, managed, agent?, session? }` |
+| `GET /skills/folders`, `POST /skills/folder` `{ agent, folder }`, `POST /skills/folder/remove` `{ agent, folder }` | The skill folders agents keep themselves; makes a folder of an agent's workspace one (as `add_skill` with `folder` does), or takes it away again, the files staying |
 | `POST /skills` `{ name, description, instructions, agent? }`, `POST /skills/remove` `{ name, agent?, session? }` | Writes (`add_skill`) or removes a skill; one from a folder named in a configuration file is refused |
-| `GET /schedules` | `{ name, scope, session?, when, task?, next?, topic }`; `scope` is `global` or an agent |
-| `POST /schedules` `{ name, task, cron? \| every? \| at? \| in?, agent?, session?, replace? }`, `POST /schedules/remove` `{ name, agent? }` | Adds (`add_schedule`) with exactly one of `cron`, `every` (at least `1m`), `at` (`"2026-12-24 17:00"`), `in` (`"20m"`), or removes. With `replace`, the schedule of that name and agent is changed in place; if the change fails, it stays as it was |
+| `GET /schedules` | `{ name, scope, session?, when, task?, next?, topic }` and its time as one of `cron`, `every`, `at`, `start`; `scope` is `global` or an agent |
+| `POST /schedules` `{ name, task, cron? \| every? \| at? \| in? \| start?, agent?, session?, replace? }`, `POST /schedules/remove` `{ name, agent? }` | Adds (`add_schedule`) with exactly one of `cron`, `every` (at least `1m`), `at` (`"2026-12-24 17:00"`), `in` (`"20m"`), `start: true` (each time pine starts), or removes. With `replace`, the schedule of that name and agent is changed in place; if the change fails, it stays as it was |
 | `GET /routes` | The routes of `pine.json`; `of` names the agent a route belongs to |
 | `POST /routes` `{ name, on, ... }`, `POST /routes/remove` `{ name }` | Adds a route at once (`add_route`: `when`, `throttle`, `debounce`, `agent`, `prompt`, `session`, `set`, `publish_topic`, `publish_payload`, `call_prompt`, `call_system`, `call_model`, `ask_questions`, `ask_model`, `ask_data`, `run_command`, `run_agent`, `trust`, JSON values as text), answering `{ name, lines, wider? }`; or removes. `of` makes it an agent's own route (not the main agent's): it listens to that agent's sources and state, acts only within it, and goes when the agent goes. `replace` changes the route of that name in place, checked as if it were gone; an agent's route stays that agent's |
 | `GET /decisions` | Decision models (`name`, `model`, `server`, `host`, `where`, `routes`) and the TypeSafe sign-in |

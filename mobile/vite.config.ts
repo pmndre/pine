@@ -23,10 +23,37 @@ const page = path.resolve(here, "../desktop");
 // safe area). The sheets at a side are fixed to the screen, outside #root, and keep out too: above
 // and below, and in landscape on their own side, where the sensor housing lies. The side bar on a
 // phone is such a sheet, whose data-slot the side bar names "sidebar".
+// On a phone (one tab at a time, in the "room"; or the first screen's frame) the card runs down to the screen's edge, its
+// lower corners rounded to follow the screen's, and keeps its content above the home indicator and
+// the keyboard itself: a band of the window's colour under it read as the page ending too soon. A
+// screen without a home indicator (no inset) keeps the stock gap and corners.
+// A dialog with a list to pick from (the model picker) opens a third of the way down, which puts its
+// list under the keyboard once the owner taps into its field: it rises as far as the keyboard needs,
+// never above the status bar, and its list shortens where even that is not enough.
 // Android needs none of it: there Capacitor pads the WebView by the system bars.
 const safeArea = `
 #root {
 	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+#root:has([data-slot="room"], > div > [data-slot="scroll-area"]) {
+	padding-bottom: 0;
+}
+[data-slot="room"] {
+	padding-bottom: calc(0.375rem - min(0.375rem, env(safe-area-inset-bottom)));
+}
+#root > div > [data-slot="scroll-area"] {
+	margin-bottom: calc(0.375rem - min(0.375rem, env(safe-area-inset-bottom)));
+}
+:is([data-slot="room"] > :first-child, #root > div > [data-slot="scroll-area"]) {
+	padding-bottom: env(safe-area-inset-bottom);
+	border-bottom-left-radius: max(var(--radius-xl), min(3rem, calc(env(safe-area-inset-bottom) * 100)));
+	border-bottom-right-radius: max(var(--radius-xl), min(3rem, calc(env(safe-area-inset-bottom) * 100)));
+}
+:is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]):has([data-slot="command"]) {
+	top: max(calc(env(safe-area-inset-top) + 0.5rem), min(33.333%, calc(100% - env(safe-area-inset-bottom) - 23rem)));
+}
+:is([data-slot="dialog-content"], [data-slot="alert-dialog-content"]) [data-slot="command-list"] {
+	max-height: min(18rem, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 6rem));
 }
 :is([data-slot="sheet-content"], [data-slot="sidebar"][data-mobile])[data-side="left"],
 :is([data-slot="sheet-content"], [data-slot="sidebar"][data-mobile])[data-side="right"] {

@@ -69,26 +69,29 @@ test("a page as a user interface: the manual's server passes on what its page re
 	assert.ok(doc.includes('`throttle: "0s"`'), "the manual says how");
 });
 
-test("a subscription says how long it ignores a source after an event, and a click in that time wakes nobody", async (t) => {
+test("a subscription says how long it waits after an event before it wakes again, and what came meanwhile wakes it once when that is over", async (t) => {
 	// What happened before the manual said `throttle: "0s"`: every second move of a game was lost, and the agent could not tell why.
+	// Now the second move is kept: it comes when the pause is over, and the agent is told so.
 	const h = await harness({ pine: { http: { port: 0 }, sources: { board: { type: "webhook", open: true, description: "what my owner presses" } } }, agents: { main: {} } });
 	t.after(() => h.close());
 	const subscribe = async (session: string, more: Record<string, unknown> = {}) => {
 		await h.pine.agents.run({ agent: "main", session, trust: "owner", prompt: mockMsg([{ tools: [{ name: "subscribe", args: { source: "board", note: "Make your move.", ...more } }] }, { text: "ok" }]) } as any);
 		return h.toolResults()[0] as string;
 	};
-	// Two conversations listen to the same source: one as an agent subscribes when it is told nothing more, one with "0s".
+	// Three conversations listen to the same source: as an agent subscribes when it is told nothing more, with "0s", and with a short pause.
 	const said = await subscribe("slow");
-	assert.match(said, /After an event has woken you, further events of this source are ignored for 10 seconds \(the throttle[^)]*\)\. They are not kept for later\. Where every event counts \(each click on a page, each move in a game\), subscribe again with throttle "0s"\./);
+	assert.match(said, /After an event has woken you, you are not woken again by this source for 10 seconds \(the throttle[^)]*\)\. What it reports in that time is kept, and wakes you once, all together, when the time is up\. Where each event is to be answered at once \(each/);
 	const fast = await subscribe("fast", { throttle: "0s" });
-	assert.ok(fast.startsWith("Subscribed to board (local)") && !fast.includes("are ignored for"), fast);
-	const woken = (session: string) => h.pine.tasks.list({ agent: "main", session, limit: 50 }).filter((x: any) => x.event).length;
+	assert.ok(fast.startsWith("Subscribed to board (local)") && !fast.includes("you are not woken again"), fast);
+	await subscribe("brief", { throttle: "400ms" });
+	const woken = (session: string) => h.pine.tasks.list({ agent: "main", session, limit: 50 }).filter((x: any) => x.event);
 	// Two clicks, one right after the other.
 	for (const cell of [1, 2]) h.pine.bus.publish("source/board/received", { body: { cell } }, { source: "source:board" });
-	await until(() => woken("fast") === 2, 5000, 'with "0s" both clicks woke the conversation');
-	await until(() => woken("slow") === 1, 5000, "the first click woke the other conversation");
-	await new Promise((r) => setTimeout(r, 300));
-	assert.equal(woken("slow"), 1, "the second click, a moment later, woke nobody there, and is not made up for");
-	// Both clicks are in the event log all the same: that is where a click that was not answered is found.
+	await until(() => woken("fast").length === 2, 5000, 'with "0s" both clicks woke the conversation');
+	await until(() => woken("slow").length === 1, 5000, "the first click woke the other conversation");
+	await until(() => woken("brief").length === 2, 5000, "the second click woke the third conversation when its pause was over");
+	assert.ok(/\\"cell\\": 2|"cell": 2/.test(woken("brief").sort((a: any, b: any) => a.id - b.id)[1].prompt), "with that click");
+	assert.equal(woken("slow").length, 1, "the second click waits for the end of the ten seconds there");
+	// Both clicks are in the event log all the same.
 	assert.equal(h.pine.bus.query({ topic: "source/board/#", limit: 10 }).length, 2);
 });

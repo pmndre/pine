@@ -32,8 +32,8 @@ These steps are for the agent. Each is a tool call.
 4. **Listen to it** with `add_source`: `type: "stream"`, `options: { "url":
    "http://127.0.0.1:4173/events" }`, a `description`, a `note` that says what to do on a press,
    and `throttle: "0s"`. pine asks your owner once, and the `note` subscribes the conversation.
-   Without `throttle: "0s"`, the subscription ignores the source for ten seconds after each event
-   that woke the agent, and a click then is lost.
+   Without `throttle: "0s"`, the subscription wakes the agent at most once in ten seconds, and a
+   click right after another is answered only when that time is up.
 5. **Show the page** with `browser_navigate` to `http://127.0.0.1:4173/`, then `browser_show`.
    pine asks your owner once, because the address is on this computer.
 6. **Play.** Each press arrives as an event `message` whose `value` is what the page reported,
@@ -143,7 +143,7 @@ the agent read elsewhere.
 |---|---|
 | Where the events arrive | In the conversation that set up the source, as pine's message saying it is an event, not your words |
 | Outside content | Reports are outside content: they mark the conversation, and pine then asks before the agent sends something out ([security.md](security.md)). Anything on this computer can report to the port, so a report does not prove that you pressed |
-| A click that is not answered | Nearly always the throttle (ten seconds unless set), which drops events. The event log shows the click with no turn after it. Subscribe again with `throttle: "0s"` |
+| A click that is answered late | Nearly always the throttle (ten seconds unless set): what comes in that time waits until it is over. Subscribe again with `throttle: "0s"` |
 | How many | A `stream` source passes on at most 30 reports a minute. Raise `perMinute` in its options, up to 600 |
 | The agent's own clicks | They are reported like yours, so the agent changes the page through `state.json`, not by clicking |
 | The server keeps running | The code pane lists it under Running, with its port. Stop it there or with `stop_program`. Resetting or removing the conversation stops it, and removing also removes its source. While the server is gone, the source says so in its status, and it reconnects when the server is back |

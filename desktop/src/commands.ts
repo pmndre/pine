@@ -142,6 +142,7 @@ export const COMMANDS: Command[] = [
 			return store.command("voice");
 		},
 	},
+	{ name: "stash", title: "Stash the message", about: "Put the message aside, with its quotes and files, to bring it back later", keys: "⇧⌘S", chat: true, run: menu("stash") },
 	{ name: "attach", title: "Attach files", about: "Attach files to your next message", keys: "⇧⌘A", chat: true, run: menu("attach") },
 	{ name: "detach", title: "Remove attached files", about: "Remove the files attached to the next message", hint: "[n]", chat: true, run: (args, tab) => {
 		if (!tab) return;
@@ -202,6 +203,7 @@ export const COMMANDS: Command[] = [
 	},
 	{ name: "mcp", title: "MCP servers", about: "List them, add one, or sign in to one", run: menu("settings:mcp") },
 	{ name: "events", title: "Event log", about: "Watch everything that happens, live", keys: "⇧⌘L", run: menu("events") },
+	{ name: "files", title: "Files", about: "Look through the files in pine's home", run: menu("files") },
 	{ name: "manual", title: "Manual", about: "Read pine's manual: what pine can do and how", run: menu("manual") },
 	{
 		name: "tasks", title: "Recent tasks", about: "This agent's recent tasks", chat: true,

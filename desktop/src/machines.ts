@@ -126,6 +126,26 @@ export const deviceWord = (platform: string): "phone" | "browser" => (platform =
  * https origin, and the nonce a request has to name. Unproven: the digits are.
  */
 export type NearbyComputer = { id: string; service: string; nonce: string };
+
+/**
+ * A preview of pine's web client that a contributor tests (Settings > Browser access > Test
+ * services, ADR 0005): the deployment of a pull request (`https://pine-pr-<n>.drcmda.workers.dev`),
+ * of `next` (`https://pine-next.drcmda.workers.dev`), or one on this computer
+ * (`http://localhost:<port>`, `http://127.0.0.1:<port>`). Exactly one of these origins, written as
+ * an origin and nothing more (no path, no user name, no other scheme or host), or none. The Pine app
+ * and the web client's page read it with this one function.
+ */
+export function testServiceOf(text: string): string | undefined {
+	const pr = /^https:\/\/pine-pr-([1-9][0-9]{0,6})\.drcmda\.workers\.dev$/.exec(text);
+	if (pr || text === "https://pine-next.drcmda.workers.dev") return text;
+	const local = /^http:\/\/(?:localhost|127\.0\.0\.1):([1-9][0-9]{0,4})$/.exec(text);
+	if (local && Number(local[1]) <= 65535) return text;
+	return undefined;
+}
+
+/** Whether the web client's page is served from a test service, by its host (`AppState.serviceHost`): its pairing screen then says how the Pine app pairs there. */
+export const isTestServiceHost = (host: string | undefined): boolean => Boolean(host && (testServiceOf(`https://${host}`) ?? testServiceOf(`http://${host}`)));
+
 /** What a bridge that looks on the network found: every computer, and whether the system refused the app the local network (iOS). */
 export type NearbyFound = { computers: NearbyComputer[]; denied?: boolean };
 

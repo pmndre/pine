@@ -1,0 +1,34 @@
+#!/bin/sh
+# pine's `open` (and `xdg-open`, and $BROWSER) for programs in an agent's sandbox: an MCP server's
+# sign-in page, a link a command opens. The sandbox cannot start the owner's browser itself, so a web
+# address goes to pine (PINE_OPEN, the conversation's own address on the control port), which opens
+# it in the owner's browser or asks them first, and answers whether it did. Anything else is refused.
+# The exit status is the truth: 0 when the page was opened, 1 when it was not.
+url=""
+for a in "$@"; do
+	case "$a" in
+	http://* | https://*) url="$a" ;;
+	esac
+done
+if [ -z "$url" ]; then
+	echo "pine: only a web address (http or https) can be opened from this sandbox, not: $*" >&2
+	exit 1
+fi
+if [ -z "$PINE_OPEN" ]; then
+	echo "pine: nothing here can open a browser. Give your owner this link: $url" >&2
+	exit 1
+fi
+out=$(curl -sS --max-time 900 -H 'content-type: text/plain' --data-binary "$url" -w '
+%{http_code}' "$PINE_OPEN" 2>&1)
+if [ $? -ne 0 ]; then
+	echo "pine: could not reach pine to open the page. Give your owner this link: $url" >&2
+	exit 1
+fi
+status=$(printf '%s\n' "$out" | tail -n 1)
+said=$(printf '%s\n' "$out" | sed '$d')
+if [ "$status" = "200" ]; then
+	printf '%s\n' "$said"
+	exit 0
+fi
+printf '%s\n' "$said" >&2
+exit 1

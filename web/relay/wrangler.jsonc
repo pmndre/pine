@@ -44,11 +44,15 @@
     // "on" serves the SSH relay at /ssh, for machines added as user@host; anything else refuses it.
     "RELAY": "on",
     // The servers that help a browser and a paired computer connect directly, which both read from /meet/config.
-    "ICE": [{ "urls": "stun:stun.cloudflare.com:3478" }]
-    // With "ANDROID_CERT_SHA256": the SHA-256 fingerprint of the key the Android app's releases
-    // are signed with (AA:BB:..., from `keytool -list -v` or `apksigner verify --print-certs`),
-    // the service serves /.well-known/assetlinks.json and its pairing links open the Pine app on
-    // Android (App Links). Without it they open the browser. It is public: a variable, not a secret.
-    // The app's App Link names pine-main alone (mobile/android/app/src/main/AndroidManifest.xml).
+    "ICE": [{ "urls": "stun:stun.cloudflare.com:3478" }],
+    // The SHA-256 fingerprints of the keys the Android app is signed with (AA:BB:..., from
+    // `keytool -list -v` or `apksigner verify --print-certs`), separated by commas: the release key
+    // of the APKs on GitHub releases, and Google Play's app signing key (Play Console > Test and
+    // release > App integrity > App signing). With them the service serves
+    // /.well-known/assetlinks.json and its pairing links open the Pine app on Android (App Links),
+    // whichever of the two installed it. Without them they open the browser. They are public: a
+    // variable, not a secret. The app's App Link names pine-main alone
+    // (mobile/android/app/src/main/AndroidManifest.xml).
+    "ANDROID_CERT_SHA256": "7E:B3:9B:29:D0:39:58:42:E7:E5:76:C4:A0:40:93:1B:89:AB:EC:CA:D6:0E:4D:2C:90:8B:5F:D1:71:40:A5:EC"
   }
 }

@@ -1,0 +1,306 @@
+import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
+import { EllipsisIcon, GitBranchIcon, HouseIcon, type LucideIcon, MessageSquareIcon, StarIcon } from "lucide-react";
+import type { CSSProperties, ReactNode } from "react";
+import { cn } from "cn";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { HoverTooltip } from "@/components/hover-tooltip";
+import { contextMenu, type MenuEntry } from "@/components/page-menu";
+import { StatusMark } from "@/components/status-mark";
+import type { Conversation as Conv } from "../api.ts";
+import { bridge } from "../bridge.ts";
+import { conversationKey, type Entry } from "../lenses.ts";
+import { LISTBOX, onPick } from "../lists.tsx";
+import { store } from "../model.ts";
+import { macKeys, shortAgo, until } from "../text.ts";
+import { endDrag, startDrag } from "./drag.ts";
+
+/** How far a conversation's row stands in: a branch one step under the one it was made from, four steps at most. */
+export const INDENT = ["pl-2", "pl-8", "pl-14", "pl-20", "pl-26"];
+
+/**
+ * The same under an agent's or a folder's line (`wide`). Such a line is a chevron, then an icon as wide as an avatar,
+ * then its name. What it holds stands under it column by column: a row's icon in a slot of the avatar's width under
+ * the avatar (`WIDE_SLOT`), its words under the name. A step further in (a group's rows, a branch) starts where
+ * those words start.
+ */
+export const WIDE_INDENT = ["pl-8", "pl-16", "pl-22", "pl-28", "pl-34"];
+
+/** The slot of a row's or a line's first mark: an icon's own width, or under a wide line's icon that icon's width. */
+export const slot = (wide: boolean) => (wide ? "grid size-6 flex-none place-items-center" : "grid size-4 flex-none place-items-center");
+
+/** The padding of what stands `steps` in, under a wide line or not. */
+export const indent = (steps: number, wide = false) => (wide ? WIDE_INDENT : INDENT)[Math.min(steps, INDENT.length - 1)];
+
+/** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
+export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
+
+/** The key held with a click that adds a row to the selection or takes it out: ⌘ on a Mac, Ctrl elsewhere. */
+const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
+
+/**
+ * The rows a range of the selection runs over, in the order they are shown ("agent:session"). A pinned conversation
+ * has two rows, one under Pinned and one where it belongs: a range stays on the side its click was on, within Pinned
+ * or within the list below it, so that every conversation is there once and "from here to there" means what it shows.
+ */
+function shownOrder(row: Element): string[] {
+	const ROWS = "[data-slot=sidebar-menu-item][data-agent][data-session]";
+	const pinned = row.closest("[data-section=pinned]");
+	const rows = pinned ? [...pinned.querySelectorAll(ROWS)] : [...(row.closest("[data-slot=lens-list]")?.querySelectorAll(ROWS) ?? [])].filter((r) => !r.closest("[data-section=pinned]"));
+	return rows.map((r) => conversationKey(r.getAttribute("data-agent") ?? "", r.getAttribute("data-session") ?? ""));
+}
+
+/**
+ * Where conversations of an agent can go, as the entries of a menu's submenu: its groups (but the one all of them are
+ * in), a new group, and out of the group they are in.
+ */
+function groupEntries(agent: string, now?: string): MenuEntry[] {
+	const names = (store.groups.get(agent)?.groups ?? []).map((g) => g.name).filter((n) => n !== now);
+	return [
+		...names.map((n) => ({ id: `group:in:${n}`, label: n })),
+		...(names.length ? [{ id: "sep-groups", label: "", separator: true }] : []),
+		{ id: "group:new", label: "New Group…" },
+		...(now ? [{ id: "group:out", label: `Out of ${now}` }] : []),
+	];
+}
+
+/** The agents a conversation can be handed to, as the entries of a menu's submenu: every agent but the one it is with (`but`). */
+const otherAgents = (but?: string): MenuEntry[] => store.agents.filter((a) => a.id !== but).map((a) => ({ id: `agent:${a.id}`, label: a.id }));
+
+/** Puts conversations of an agent where the submenu's pick says (`groupEntries`); a new group is asked its name first. */
+async function groupPicked(agent: string, sessions: string[], picked: string): Promise<void> {
+	const s = store;
+	if (picked === "group:out") return s.moveManyToGroup(agent, sessions, null);
+	const name = picked === "group:new" ? await s.pick({ title: "A new group", items: [], free: true, placeholder: "Group name" }) : picked.slice("group:in:".length);
+	if (name?.trim()) await s.moveManyToGroup(agent, sessions, name.trim());
+}
+
+/**
+ * What the right click (and More) of a row offers while it is one of several selected: the row's own menu in the same
+ * order, for all of them. What is done to one conversation at a time (open it, branch it, rename it) is greyed out,
+ * and so is a group for conversations of several agents: a group is one agent's. Remove removes them all, after one yes.
+ */
+function selectionItems(): MenuEntry[] {
+	const entries = store.selectedEntries();
+	const n = entries.length;
+	const agent = store.selectedAgent();
+	return [
+		{ id: "open", label: "Open", enabled: false },
+		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window", enabled: false }] : []),
+		{ id: "branch", label: "Branch", enabled: false },
+		{ id: "pin", label: entries.every((e) => e.c.pinned) ? `Unpin ${n} Conversations` : `Pin ${n} Conversations` },
+		{ id: "rename", label: "Rename…", enabled: false },
+		agent ? { id: "move", label: `Move ${n} to Group`, items: groupEntries(agent, entries.every((e) => e.c.group === entries[0].c.group) ? entries[0].c.group : undefined) } : { id: "move", label: `Move ${n} to Group`, enabled: false },
+		// Handed to another agent: every agent but the one all of them are with. An agent's own conversation stays.
+		otherAgents(agent).length && entries.some((e) => e.c.session !== "main") ? { id: "to-agent", label: `Move ${n} to Agent`, items: otherAgents(agent) } : { id: "to-agent", label: `Move ${n} to Agent`, enabled: false },
+		{ id: "clear", label: "Clear Selection" },
+		{ id: "sep", label: "", separator: true },
+		{ id: "remove", label: `Remove ${n} Conversations…`, danger: true },
+	];
+}
+
+async function selectionPicked(picked: string | undefined | null): Promise<void> {
+	const s = store;
+	if (picked === "pin") await s.pinSelected();
+	if (picked?.startsWith("group:")) {
+		const agent = s.selectedAgent();
+		if (agent) await groupPicked(agent, s.selectedEntries().map((e) => e.c.session), picked);
+		s.clearSelection();
+	}
+	if (picked?.startsWith("agent:")) await s.moveToAgent(s.selectedEntries().map((e) => ({ agent: e.agent, session: e.c.session })), picked.slice("agent:".length));
+	if (picked === "clear") s.clearSelection();
+	if (picked === "remove") await s.removeSelected();
+}
+
+/** What a conversation's right click offers. */
+export function conversationItems(c: Conv, movable: boolean, agent?: string): MenuEntry[] {
+	const main = c.session === "main";
+	return [
+		{ id: "open", label: "Open" },
+		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
+		...(c.tasks ? [{ id: "branch", label: "Branch" }] : []),
+		...(c.tasks && c.folder ? [{ id: "branch-worktree", label: "Branch into a Worktree" }] : []),
+		...(c.worktree ? [{ id: "worktree", label: "Worktree…" }] : []),
+		...(main ? [] : [{ id: "pin", label: c.pinned ? "Unpin" : "Pin" }, { id: "rename", label: "Rename…" }]),
+		...(movable && agent ? [{ id: "move", label: "Move to Group", items: groupEntries(agent, c.group) }] : []),
+		...(!main && agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
+		{ id: "select", label: "Select" },
+		{ id: "sep", label: "", separator: true },
+		main ? { id: "reset", label: "Start over…" } : { id: "remove", label: "Remove…", danger: true },
+	];
+}
+
+/** Does what was picked from a conversation's menu. */
+export async function conversationPicked(agent: string, c: Conv, picked: string | undefined | null): Promise<void> {
+	const s = store;
+	if (picked === "open") await s.openTab(agent, c.session);
+	if (picked === "open-in-new-window") await s.openConversationInNewWindow(agent, c.session);
+	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
+	if (picked?.startsWith("agent:")) await s.moveToAgent([{ agent, session: c.session }], picked.slice("agent:".length));
+	if (picked === "branch" || picked === "branch-worktree") await s.branch(agent, c.session, undefined, picked === "branch-worktree");
+	if (picked === "worktree") {
+		await s.openTab(agent, c.session);
+		if (s.active?.kind === "chat") await s.worktreeMenu(s.active);
+	}
+	if (picked === "pin") await s.pin({ agent, session: c.session }, !c.pinned);
+	if (picked === "select") s.toggleSelected(agent, c.session);
+	if (picked === "rename") {
+		const to = await s.pick({ title: `Rename ${c.session}`, items: [], free: true, placeholder: "New name" });
+		if (to?.trim()) await s.rename(agent, c.session, to.trim());
+	}
+	if (picked === "remove") {
+		const sure = await s.pick({ title: `Remove the conversation ${c.session} with ${agent}?`, items: [{ value: "yes", label: "Remove permanently", about: "This deletes the messages, the permissions you gave the agent here, the conversation's subscriptions, and anything set up only for this conversation.", tone: "bad" }, { value: "no", label: "Cancel" }] });
+		if (sure === "yes") await s.removeConversation(agent, c.session);
+	}
+	if (picked === "reset") {
+		await s.openTab(agent, c.session);
+		if (s.active) await s.reset(s.active);
+	}
+}
+
+/** A title that is not known yet (what was said is not loaded): a bar of a title's size in its place. */
+export function Title({ agent, session }: { agent: string; session: string }) {
+	const s = store;
+	return s.titleKnown(agent, session) ? <>{s.titleOf(agent, session)}</> : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />;
+}
+
+/**
+ * A side-bar row's shape while it loads: an icon and a label, as the stock menu skeleton draws them, but with a set
+ * width (the stock one picks it at random, which a visual snapshot would see change at every run).
+ */
+export function RowSkeleton({ width, className }: { width: string; className?: string }) {
+	return (
+		<div data-slot="row-skeleton" className={cn("flex h-8 items-center gap-2 rounded-md px-2", className)}>
+			<Skeleton className="size-4 rounded-md" />
+			<Skeleton className="h-4 max-w-(--skeleton-width) flex-1" style={{ "--skeleton-width": width } as CSSProperties} />
+		</div>
+	);
+}
+
+export function ConversationsSkeleton() {
+	return (
+		<SidebarMenu data-slot="agent-conversations-skeleton">
+			<ConversationRow skeleton />
+			<ConversationRow skeleton depth={1} />
+			<ConversationRow skeleton />
+		</SidebarMenu>
+	);
+}
+
+export type ConversationRowProps =
+	| { skeleton?: false; agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean }
+	| { skeleton: true; agent?: string; c?: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean };
+
+/** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. `inset` is the steps in of a group's rows. */
+export function ConversationRow(props: ConversationRowProps) {
+	if (props.skeleton) return <SidebarMenuItem role="none"><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} className={INDENT[Math.min((props.depth ?? 0) + (props.inset ?? 0), INDENT.length - 1)]} /></SidebarMenuItem>;
+	return <Row {...props} />;
+}
+
+function Row({ agent, c, depth = 0, inset = 0, wide = false, showAgent = false }: { agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean }) {
+	const s = store;
+	// A conversation is moved with its branches: a branch shown under its original is not moved by itself. The agent's
+	// own conversation stays at the top of the list, in no group.
+	const movable = depth === 0 && c.session !== "main" && !c.session.endsWith("~u");
+	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
+	const main = c.session === "main";
+	const { setOpenMobile } = useSidebar();
+	const key = conversationKey(agent, c.session);
+	const picked = s.selected.has(key);
+	// The menu of a row among several selected is the selection's. A row that is not selected has its own, and takes the selection's place.
+	const menu = async (where?: { x: number; y: number }) => {
+		if (picked && s.selected.size > 1) return selectionPicked(await contextMenu(selectionItems(), where));
+		if (!picked) s.clearSelection();
+		await conversationPicked(agent, c, await contextMenu(conversationItems(c, movable, agent), where));
+	};
+	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
+	// neither opens it. Caught on the way down, before the list takes the click for a pick.
+	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
+	const kept = main ? "the agent's main conversation, always kept" : c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
+	const standing = s.standing(agent, [c.session]);
+	const on = Boolean(tab && tab === s.active);
+	const time = c.tasks ? shortAgo(c.last) : undefined;
+	const pad = time ? (showAgent ? "pr-22 group-has-data-[sidebar=menu-action]/menu-item:pr-22" : "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16") : showAgent ? "pr-8" : undefined;
+	return (
+		// The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows.
+		<SidebarMenuItem
+			role="none"
+			data-agent={agent}
+			data-session={c.session}
+			data-branch-of={c.branch?.from}
+			data-worktree={c.worktree?.branch}
+			className="[-webkit-app-region:no-drag]"
+			onContextMenu={(e) => (e.preventDefault(), void menu())}
+			onPointerDownCapture={(e) => selects(e) && e.stopPropagation()}
+			onMouseDownCapture={(e) => selects(e) && e.stopPropagation()}
+			onClickCapture={(e) => {
+				if (!selects(e)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				if (e.shiftKey) s.selectTo(agent, c.session, shownOrder(e.currentTarget));
+				else s.toggleSelected(agent, c.session);
+			}}
+			draggable={movable}
+			// A drag takes the row, or the whole selection when the row is part of it.
+			onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), s.titleOf(agent, c.session)) : undefined}
+			onDragEnd={endDrag}
+		>
+			{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
+			<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn(indent(depth + inset, wide), pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={s.titleOf(agent, c.session)} title={`${agent} · ${c.session} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				{/* Directly under a wide line, the icon stands in a slot of that line's icon. */}
+				<span className={slot(wide && depth + inset === 0)}>{standing ? <StatusMark standing={standing} /> : main ? <HouseIcon className="text-faint" /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
+				<span className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+			</SidebarMenuButton>
+			{/* The avatar stands last, aligned on the More button's own 20px slot (`right-1` + `pr-0.5` = 6px inset, the same center as a 16px icon inside `SidebarMenuAction`); with the pointer or the keyboard on the row, More takes the last place. */}
+			{time || showAgent ? (
+				<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
+					{time ? <span data-slot="row-time" className={cn("whitespace-nowrap tabular-nums", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+					{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
+				</SidebarMenuBadge>
+			) : null}
+			{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
+			<HoverTooltip>
+				<TooltipTrigger render={<SidebarMenuAction showOnHover data-action="more" aria-haspopup="menu" aria-label={`More for ${s.titleOf(agent, c.session)}`} onKeyDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger>
+				<TooltipContent>{main ? "Open, branch, start over" : "Pin, rename, branch, remove and more"}</TooltipContent>
+			</HoverTooltip>
+		</SidebarMenuItem>
+	);
+}
+
+/** What a list of rows has picked (the conversation in front) and does with a pick (opens it): the same for every list. */
+export function rowsPick() {
+	const s = store;
+	return {
+		value: s.active?.kind === "chat" ? conversationKey(s.active.agent, s.active.session) : null,
+		onValueChange: onPick((key) => {
+			const at = key.indexOf(":");
+			void s.openFromSidebar(key.slice(0, at), key.slice(at + 1));
+		}),
+	};
+}
+
+/** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list (`showAgent` says so for a list that is across agents whatever the grouping: Pinned). */
+export function EntryRows({ label, entries, inset = 0, wide = false, showAgent = store.rowShowsAgent() }: { label: string; entries: Entry[]; inset?: number; wide?: boolean; showAgent?: boolean }) {
+	return (
+		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} inset={inset} wide={wide} showAgent={showAgent} />)}
+		</Listbox>
+	);
+}
+
+/** What a lens draws when it has no rows: stock `Empty`, with its icon, a foreground title, its description, and direct actions. */
+export function LensEmpty({ icon: Icon, title, actions, children }: { icon: LucideIcon; title: string; actions?: ReactNode; children: ReactNode }) {
+	return (
+		<Empty data-slot="lens-empty">
+			<EmptyHeader>
+				<EmptyMedia variant="icon"><Icon /></EmptyMedia>
+				<EmptyTitle className="text-foreground">{title}</EmptyTitle>
+				<EmptyDescription>{children}</EmptyDescription>
+			</EmptyHeader>
+			{actions ? <EmptyContent className="flex-row flex-wrap justify-center [-webkit-app-region:no-drag]">{actions}</EmptyContent> : null}
+		</Empty>
+	);
+}

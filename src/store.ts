@@ -304,11 +304,12 @@ export class TaskStore {
 	}
 
 	/**
-	 * Copies of tasks under new numbers in another conversation, for a branch. A copy points at
-	 * no task outside the copies (`parent`, `meta.root`), so that removing the conversation it
-	 * came from does not take the branch's history with it.
+	 * Copies of tasks under new numbers in another conversation, for a branch; with `agent`, in a
+	 * conversation of another agent, for one that is moved there. A copy points at no task outside
+	 * the copies (`parent`, `meta.root`), so that removing the conversation it came from does not
+	 * take the copy's history with it.
 	 */
-	copy(rows: Task[], session: string): Map<number, number> {
+	copy(rows: Task[], session: string, agent?: string): Map<number, number> {
 		const ids = new Map<number, number>();
 		const insert = this.db.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, started, finished, result, error, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
 		for (const t of [...rows].sort((a, b) => a.id - b.id)) {
@@ -317,7 +318,7 @@ export class TaskStore {
 			if (meta.root === undefined) delete meta.root;
 			if (meta.quotes) meta.quotes = meta.quotes.map((q) => (!q.source || typeof q.source === "string" || !ids.has(q.source.task) ? q : { ...q, source: { ...q.source, task: ids.get(q.source.task) as number } }));
 			const parent = t.parent !== undefined ? ids.get(t.parent) : undefined;
-			const r = insert.run(t.agent, session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(meta));
+			const r = insert.run(agent ?? t.agent, session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(meta));
 			ids.set(t.id, Number(r.lastInsertRowid));
 		}
 		return ids;
@@ -325,16 +326,18 @@ export class TaskStore {
 
 	/**
 	 * An agent got another id: its tasks carry the new one, and so does every task that is to be
-	 * told about them (`meta.notify`) or that names it in its chain of delegation.
+	 * told about them (`meta.notify`), works on one of its boards (`meta.board`), or names it in
+	 * its chain of delegation.
 	 */
 	renameAgent(from: string, to: string): void {
 		this.db.prepare("UPDATE tasks SET agent = ? WHERE agent = ?").run(to, from);
-		const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE meta LIKE ?").all(`%"${from}"%`) as Array<{ id: number; meta: string }>;
+		const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${from}:`).slice(0, -1)) as Array<{ id: number; meta: string }>;
 		const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
 		for (const r of rows) {
 			const meta = parse(r.meta) ?? {};
 			let changed = false;
 			if (meta.notify?.agent === from) (meta.notify.agent = to), (changed = true);
+			if (typeof meta.board === "string" && meta.board.startsWith(`${from}:`)) (meta.board = `${to}${meta.board.slice(from.length)}`), (changed = true);
 			if (Array.isArray(meta.chain) && meta.chain.includes(from)) (meta.chain = meta.chain.map((a: unknown) => (a === from ? to : a))), (changed = true);
 			if (changed) update.run(JSON.stringify(meta), r.id);
 		}
@@ -343,7 +346,7 @@ export class TaskStore {
 	/** Give a conversation's tasks another conversation name. */
 	rename(agent: string, from: string, to: string): void {
 		this.db.prepare("UPDATE tasks SET session = ? WHERE agent = ? AND session = ?").run(to, agent, from);
-		const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE meta LIKE ?").all(`%"${from}"%`) as Array<{ id: number; meta: string }>;
+		const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${agent}:${from}`)) as Array<{ id: number; meta: string }>;
 		const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
 		for (const r of rows) {
 			const meta = parse(r.meta) ?? {};
@@ -352,6 +355,18 @@ export class TaskStore {
 			if (meta.board === `${agent}:${from}`) (meta.board = `${agent}:${to}`), (changed = true);
 			if (changed) update.run(JSON.stringify(meta), r.id);
 		}
+	}
+
+	batchesOf(agent: string, sessions: string[]): number[] {
+		if (!sessions.length) return [];
+		const sql = `SELECT c.id FROM tasks c JOIN tasks p ON p.id = c.parent WHERE c.status IN ('pending', 'running') AND instr(c.meta, '"batch":') > 0 AND p.agent = ? AND p.session IN (${sessions.map(() => "?").join(", ")})`;
+		return (this.db.prepare(sql).all(agent, ...sessions) as any[]).map((r) => r.id);
+	}
+
+	/** Ended sub-agents of a call that did not wait for them, whose answer was not given yet: those that ended while pine stopped. */
+	untoldBatches(): Task[] {
+		const sql = `SELECT * FROM tasks WHERE status NOT IN ('pending', 'running') AND instr(meta, '"batch":') > 0 AND instr(meta, '"told":true') = 0`;
+		return this.db.prepare(sql).all().map((r) => this.fromRow(r));
 	}
 
 	byStatus(status: TaskStatus): Task[] {

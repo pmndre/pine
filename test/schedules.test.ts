@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
@@ -172,4 +173,47 @@ test("schedules: an interval longer than a timeout can be is waited out in piece
 	await sleep(200);
 	assert.deepEqual(h.pine.bus.query({ topic: "timer/monthly2" }), [], "one added by the agent waits too");
 	await h.close();
+});
+
+test("schedules: one for pine's start wakes the agent each time pine has started, as the owner's wish, and one added while pine runs waits for the next start", async () => {
+	const h = await harness({ agents: { main: { agent: { schedules: [{ name: "boot", start: true, task: "Say that pine is up: BOOT-CHECK." }] } }, helper: {} } });
+	try {
+		const booted = (agent: string) => woken(h, agent).filter((t: any) => t.prompt.includes("BOOT-CHECK") || t.prompt.includes("HELPER-AT-START"));
+		await until(() => booted("main").length === 1, 6000, "the schedule for the start to wake the agent");
+		assert.equal(booted("main")[0].meta.trust, "owner", "it is the owner's wish, like every schedule");
+		assert.match(userText(h.mock.state.requests.find((q: any) => userText(q).includes("BOOT-CHECK"))), /It is time for your schedule "boot" \(each time pine starts\)/);
+		assert.deepEqual(h.pine.agents.schedules!.list().map((s: any) => [s.name, s.when, s.next, s.start]), [["boot", "each time pine starts", undefined, true]]);
+
+		// An agent adds one of its own. It needs exactly one of the five ways, and it does not run now.
+		await h.pine.agents.run({ agent: "helper", prompt: mockMsg([{ tools: [call("add_schedule", { name: "both", task: "x", start: true, every: "5m" }), call("add_schedule", { name: "warm-up", task: "Look at what was left open: HELPER-AT-START.", start: true })] }]), ...owner });
+		const [both, made] = h.toolResults().slice(-2);
+		assert.match(both, /exactly one of/);
+		assert.match(made, /^Scheduled "warm-up" for .*: each time pine starts\./);
+		assert.match(made, /does not run now: the first time is the next start of pine/);
+		assert.deepEqual(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "helper", "agent.json"), "utf8")).schedules, [{ name: "warm-up", start: true, task: "Look at what was left open: HELPER-AT-START." }]);
+		assert.equal(booted("helper").length, 0, "nothing of it has run");
+
+		// pine starts again: both are woken, the first for the second time.
+		await h.restart();
+		await until(() => booted("main").length === 2 && booted("helper").length === 1, 6000, "both to be woken by the next start");
+	} finally {
+		await h.close();
+	}
+});
+
+test("schedules: a file that gives a start and a time as well, or a start that is not true, is refused", () => {
+	const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pine-start-"));
+	try {
+		fs.mkdirSync(path.join(home, "agents", "main"), { recursive: true });
+		fs.writeFileSync(path.join(home, "agents", "main", "agent.json"), "{}");
+		const load = (schedules: unknown[]) => {
+			fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify({ schedules }));
+			return loadConfig(home).schedules;
+		};
+		assert.deepEqual(load([{ name: "up", start: true }]).map((s) => [s.name, s.start, s.cron, s.every, s.at]), [["up", true, undefined, undefined, undefined]]);
+		assert.throws(() => load([{ name: "up", start: true, every: "5m" }]), /exactly one of cron, every, at, start/);
+		assert.throws(() => load([{ name: "up", start: "yes" }]), /"start" is true/);
+	} finally {
+		fs.rmSync(home, { recursive: true, force: true });
+	}
 });

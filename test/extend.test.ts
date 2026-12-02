@@ -197,7 +197,7 @@ test("bundled web server: refuses private addresses, and using it taints the ses
 	assert.equal(page.text, "Head\none\ntwo\n- item");
 
 	const h = await harness({ pine: { mcp: { web: { pine: "web" } } }, agents: { main: { agent: { publish: ["out/#"] } } } });
-	const urls = [`http://127.0.0.1:${h.mock.port}/v1/models`, `http://localhost:${h.mock.port}/v1/models`, "file:///etc/passwd", "http://user:pw@example.com/", `http://2130706433:${h.mock.port}/`, "http://[::1]/"];
+	const urls = [`http://127.0.0.1:${h.mock.port}/v1/models`, `http://localhost:${h.mock.port}/v1/models`, "file:///etc/passwd", "http://user:pw@example.com/", `http://2130706433:${h.mock.port}/`, "http://[::1]/", `http://[::ffff:127.0.0.1]:${h.mock.port}/v1/models`];
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: urls.map((url) => ({ name: "mcp__web__fetch", args: { url } })) }]), ...owner });
 	const results = h.toolResults();
 	assert.equal(results.length, urls.length);

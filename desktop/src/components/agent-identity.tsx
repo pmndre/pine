@@ -1,6 +1,7 @@
 import { type ReactElement, type ReactNode, useId, useRef, useState } from "react";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AGENT_COLORS, isHex } from "../theme.ts";
@@ -10,12 +11,24 @@ import { AgentAvatar } from "./agent-avatar.tsx";
 export const AGENT_ID = /^[a-z][a-z0-9_-]{1,30}$/;
 
 /**
- * An agent's color, picked on its avatar: a popover with None (the stock avatar), the presets drawn as
- * its avatar would be in each, and any other color. Every pick is the change, at once ("none" takes the
- * color away). `trigger` is what opens it: the avatar as a button on the agent's settings page; in the side
- * bar, where the avatar lies inside the button that folds the group, a mark over it that only the menu opens.
+ * What an agent's initials may be: one or two graphemes, each a letter, a digit or an emoji, with no space or
+ * control character. The daemon checks the same (`isInitials` in src/config.ts).
  */
-export function AgentColorPicker({ agent, onChange, trigger, nativeButton = true, open, onOpenChange, children }: { agent: { id: string; color?: string; main?: boolean }; onChange: (color: string) => void; trigger: ReactElement; nativeButton?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: ReactNode }) {
+export function isAgentInitials(v: string): boolean {
+	if (!v || v.length > 32 || /[\p{White_Space}\p{Cc}]/u.test(v)) return false;
+	const parts = [...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(v)].map((g) => g.segment);
+	return parts.length <= 2 && parts.every((g) => /^[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(g));
+}
+
+/**
+ * An agent's avatar, changed on the avatar itself: a popover with its color (None for the stock avatar, the
+ * presets drawn as its avatar would be in each, and any other color) and its initials (one or two characters in place of the
+ * name's first letter). Every color pick is the change, at once ("none" takes the color away); the initials
+ * is sent on Enter or when the field is left, and "none" (the None button, or an emptied field) takes it away.
+ * `trigger` is what opens it: the avatar as a button on the agent's settings page; in the side bar, where the
+ * avatar lies inside the button that folds the group, a mark over it that only the menu opens.
+ */
+export function AgentAvatarPicker({ agent, onChange, onInitials, trigger, nativeButton = true, open, onOpenChange, children }: { agent: { id: string; color?: string; initials?: string; main?: boolean }; onChange: (color: string) => void; onInitials: (initials: string) => void; trigger: ReactElement; nativeButton?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: ReactNode }) {
 	const field = useId();
 	const color = isHex(agent.color) ? agent.color.toLowerCase() : undefined;
 	const choice = !color ? "none" : AGENT_COLORS.some((c) => c.hex === color) ? color : "other";
@@ -24,16 +37,16 @@ export function AgentColorPicker({ agent, onChange, trigger, nativeButton = true
 			<PopoverTrigger render={trigger} nativeButton={nativeButton}>
 				{children}
 			</PopoverTrigger>
-			<PopoverContent align="start" className="w-auto" data-slot="agent-color">
+			<PopoverContent align="start" className="w-auto" data-slot="agent-avatar-picker">
 				<PopoverHeader>
-					<PopoverTitle>Color of {agent.id}</PopoverTitle>
-					<PopoverDescription>The color of the agent's avatar throughout the app.</PopoverDescription>
+					<PopoverTitle>Avatar of {agent.id}</PopoverTitle>
+					<PopoverDescription>How the agent's avatar looks throughout the app.</PopoverDescription>
 				</PopoverHeader>
 				<ToggleGroup aria-label={`Color of ${agent.id}`} variant="outline" size="sm" className="flex-wrap" value={[choice]} onValueChange={(v) => v[0] && v[0] !== "other" && onChange(v[0])}>
 					<ToggleGroupItem value="none" data-color="none">None</ToggleGroupItem>
 					{AGENT_COLORS.map((c) => (
 						<ToggleGroupItem key={c.hex} value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
-							<AgentAvatar agent={{ id: agent.id, color: c.hex, main: agent.main }} size="sm" />
+							<AgentAvatar agent={{ id: agent.id, color: c.hex, initials: agent.initials, main: agent.main }} size="sm" />
 						</ToggleGroupItem>
 					))}
 				</ToggleGroup>
@@ -42,8 +55,42 @@ export function AgentColorPicker({ agent, onChange, trigger, nativeButton = true
 					{/* Without a color of its own the input shows a neutral grey, which is no change until one is set there. */}
 					<Input id={`${field}-other`} name="color" type="color" className="w-10 p-0.5" value={color ?? "#808080"} onChange={(e) => onChange(e.target.value)} />
 				</Field>
+				{/* Keyed by the initials in force, so that the field starts again from them once a change has landed. */}
+				<AgentInitialsField key={agent.initials ?? ""} id={`${field}-initials`} agent={agent} onInitials={onInitials} />
 			</PopoverContent>
 		</Popover>
+	);
+}
+
+/** The initials field: what is typed is checked as the daemon checks it, and only a valid change is sent. */
+function AgentInitialsField({ id, agent, onInitials }: { id: string; agent: { id: string; initials?: string; main?: boolean }; onInitials: (initials: string) => void }) {
+	const was = agent.initials ?? "";
+	const [value, setValue] = useState(was);
+	const text = value.trim();
+	// Emptied, the field takes the initials away; blanks alone are no initials, as the daemon says too.
+	const valid = !value || isAgentInitials(text);
+	const send = () => valid && text !== was && onInitials(text || "none");
+	return (
+		<Field orientation="horizontal" data-invalid={!valid || undefined}>
+			<FieldLabel htmlFor={id}>Initials</FieldLabel>
+			<InputGroup className="w-32">
+				<InputGroupInput
+					id={id}
+					data-field="initials"
+					aria-invalid={!valid || undefined}
+					placeholder={agent.main ? "" : agent.id.slice(0, 1).toUpperCase()}
+					value={value}
+					onChange={(e) => setValue(e.target.value)}
+					onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), send())}
+					onBlur={send}
+				/>
+				{was ? (
+					<InputGroupAddon align="inline-end">
+						<InputGroupButton data-action="initials-none" onClick={() => (setValue(""), onInitials("none"))}>None</InputGroupButton>
+					</InputGroupAddon>
+				) : null}
+			</InputGroup>
+		</Field>
 	);
 }
 

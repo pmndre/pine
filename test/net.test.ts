@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { vet } from "../mcp/browser.ts";
+import { isLocalHost, isPrivateAddress, localTarget } from "../src/net.ts";
+
+test("isPrivateAddress: recognizes IPv4-mapped IPv6 in both dotted and WHATWG hex forms", () => {
+	// WHATWG URL canonicalizes http://[::ffff:127.0.0.1]/ to hostname [::ffff:7f00:1].
+	for (const ip of [
+		"::ffff:127.0.0.1",
+		"::ffff:7f00:1",
+		"::ffff:7f00:0001",
+		"0:0:0:0:0:ffff:127.0.0.1",
+		"0:0:0:0:0:ffff:7f00:1",
+		"::ffff:169.254.169.254",
+		"::ffff:a9fe:a9fe",
+		"::ffff:10.0.0.1",
+		"::ffff:a00:1",
+		"::ffff:172.16.0.1",
+		"::ffff:ac10:1",
+		"::ffff:192.168.1.1",
+		"::ffff:c0a8:101",
+		"::ffff:100.64.0.1",
+		"::ffff:6440:1",
+		"::ffff:0.0.0.0",
+		"::ffff:0:0",
+		"::ffff:192.0.2.44",
+		"::ffff:c000:22c",
+		"::ffff:127.0.0.1%lo0",
+	]) {
+		assert.equal(isPrivateAddress(ip), true, ip);
+	}
+	for (const ip of [
+		"::ffff:8.8.8.8",
+		"::ffff:808:808",
+		"0:0:0:0:0:ffff:8.8.8.8",
+		"::ffff:93.184.216.34",
+		"::ffff:5db8:d822",
+		"::ffff:192.0.43.8",
+		"::ffff:c000:2b08",
+	]) {
+		assert.equal(isPrivateAddress(ip), false, ip);
+	}
+});
+
+test("isPrivateAddress: recognizes non-canonical, translated, zone-scoped and special IPv6 ranges", () => {
+	for (const ip of [
+		"::",
+		"::0",
+		"0:0:0:0:0:0:0:0",
+		"::1",
+		"::0:1",
+		"0:0:0:0:0:0:0:1",
+		"0000:0000:0000:0000:0000:0000:0000:0001",
+		"::1%lo0",
+		"::127.0.0.1",
+		"::7f00:1",
+		"::ffff:0:127.0.0.1",
+		"::ffff:0:7f00:1",
+		"64:ff9b::127.0.0.1",
+		"64:ff9b::7f00:1",
+		"0064:ff9b::1",
+		"64:ff9b:1::1",
+		"100::1",
+		"2001::1",
+		"2002:7f00:1::1",
+		"2002:a9fe:a9fe::1",
+		"2002:c0a8:101::1",
+		"fc00::1",
+		"fd12:3456::1",
+		"fe80::1",
+		"fe80::1%eth0",
+		"febf::1",
+		"fec0::1",
+		"ff02::1",
+	]) {
+		assert.equal(isPrivateAddress(ip), true, ip);
+	}
+	for (const ip of [
+		"2606:4700::1111",
+		"2606:2800:220:1::7",
+		"2002:808:808::1",
+		"fc::1",
+		"fe8::1",
+		"ff::1",
+		"not-an-ip",
+		"",
+	]) {
+		assert.equal(isPrivateAddress(ip), false, ip);
+	}
+});
+
+test("isLocalHost, localTarget and browser vet treat IPv4-mapped and expanded IPv6 private hosts as local", async () => {
+	assert.equal(isLocalHost("[::ffff:7f00:1]"), true);
+	assert.equal(isLocalHost("0:0:0:0:0:0:0:1"), true);
+	assert.equal(isLocalHost("[::ffff:808:808]"), false);
+
+	assert.equal(localTarget("http://[::ffff:127.0.0.1]:5173/")?.key, "[::ffff:7f00:1]:5173");
+	assert.equal(localTarget("http://[::ffff:169.254.169.254]/")?.key, "[::ffff:a9fe:a9fe]:80");
+	assert.equal(localTarget("http://[::ffff:8.8.8.8]:80/"), undefined);
+
+	for (const host of ["[::ffff:7f00:1]", "[::ffff:a9fe:a9fe]", "[0:0:0:0:0:0:0:1]", "[0:0:0:0:0:ffff:127.0.0.1]", "[::127.0.0.1]"]) {
+		await assert.rejects(() => vet(host, {}), /private address/, host);
+	}
+});

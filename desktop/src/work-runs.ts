@@ -23,6 +23,20 @@ export function runs(parts: Part[], from: number): Run[] {
 	return out;
 }
 
+/** How a conversation shows a running turn's tool calls (`ui.toolCalls`). */
+export type ToolCallsMode = "compact" | "standard" | "extended";
+
+/**
+ * What a turn's work shows under its line. Opened or folded by hand, that holds whatever the mode
+ * (`open` is the turn's own, kept on its item). Otherwise, while the turn runs, `extended` shows all
+ * of it, `standard` the last six steps and `compact` none; once it is over, none.
+ */
+export function workShown(work: { parts: Part[]; done: boolean; open?: boolean }, mode: ToolCallsMode): { open: boolean; shown: Part[] } {
+	const open = work.open ?? (!work.done && mode === "extended");
+	const shown = open ? work.parts : work.done || mode !== "standard" ? [] : work.parts.slice(-6);
+	return { open, shown };
+}
+
 /** Where the last words before `at` stand in the turn, -1 when there are none. */
 function saidBefore(parts: Part[], at: number): number {
 	for (let i = at - 1; i >= 0; i--) if (parts[i].p === "words") return i;
