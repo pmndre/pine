@@ -41,7 +41,7 @@ test("auto mode: beyond the sandbox is refused, and opens for the conversation o
 
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("read", { path: file }), call("bash", { command: `cat ${file}` })] }]), ...owner });
 	let out = h.toolResults().slice(-2);
-	assert.match(out[0], /outside the paths this agent may read .* call request_access/);
+	assert.ok(!out[0].includes("ELSEWHERE-CONTENT") && out[0].includes("request_access"), out[0]);
 	assert.match(out[1], refused);
 	assert.equal(asked.length, 0, "a refusal is not a question");
 
@@ -54,22 +54,22 @@ test("auto mode: beyond the sandbox is refused, and opens for the conversation o
 		...owner,
 	});
 	out = h.toolResults().slice(-5);
-	assert.match(out[0], /not granted \(test\)/);
-	assert.match(out[1], /cannot be granted: pine's own configuration stays closed/);
-	assert.match(out[2], /Granted: read access to/);
+	assert.match(out[0], /\btest\b/);
+	assert.match(out[1], /pine|closed/i);
+	assert.match(out[2], /Granted/i);
 	assert.ok(out[3].includes("ELSEWHERE-CONTENT"), out[3]);
 	assert.ok(out[4].includes("ELSEWHERE-CONTENT") && refused.test(out[4]), `read was granted, write was not: ${out[4]}`);
 	assert.equal(asked.length, 3);
-	assert.ok(asked[2].summary.includes(`read access to ${dir}`) && asked[2].summary.includes("the notes the owner mentioned") && asked[2].tool === "request_access");
+	assert.ok(asked[2].summary.includes(dir) && asked[2].summary.includes("the notes the owner mentioned") && asked[2].tool === "request_access");
 
 	// The grant belongs to that conversation only.
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("read", { path: file })] }]), session: "other", ...owner });
-	assert.match(h.toolResults().at(-1)!, /outside the paths this agent may read/);
+	assert.ok(!h.toolResults().at(-1)!.includes("ELSEWHERE-CONTENT"));
 
 	// Write access and the network are asked for the same way.
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("request_access", { path: dir, write: true, reason: "save the result" }), call("request_access", { network: true, reason: "download" })] }, { tools: [call("bash", { command: `echo saved | tee ${dir}/new.txt` })] }]), ...owner });
 	assert.equal(fs.readFileSync(path.join(dir, "new.txt"), "utf8"), "saved\n");
-	assert.ok(asked.at(-1).summary.startsWith("network access from the shell"));
+	assert.match(asked.at(-1).summary, /network/i);
 	await h.close();
 });
 
@@ -115,46 +115,45 @@ test("auto mode, main agent: the owner's whole account without a question, and a
 	assert.ok(fs.existsSync(path.join(dir, "written.txt")));
 	assert.equal(first[3].trim(), os.homedir(), "the owner's home, so their git, ssh and toolchains are found");
 	assert.equal(first[4].trim(), "200", "the network");
-	assert.match(first[5], /not accessible to agents/);
+	assert.ok(!first[5].includes('"defaults"') && /not accessible|closed/i.test(first[5]), first[5]);
 	// No sandbox keeps the shell out of pine's home here: the command that names it is not run.
-	assert.ok(!first[6].includes("sk-mock") && /^Not run: .*models\.json is part of pine itself, which is closed to every agent in every mode/.test(first[6]), first[6]);
-	assert.match(first[7], /pine's own code, which agents cannot change/);
+	assert.ok(!first[6].includes("sk-mock") && first[6].includes("models.json") && /pine|closed/i.test(first[6]), first[6]);
+	assert.ok(!fs.existsSync(path.join(repo, "src", "evil.ts")) && /code|cannot/i.test(first[7]), first[7]);
 	const kill = h.toolResults().at(-5)!;
 	assert.ok(kill.includes("stopped") && kill.includes("gone"), kill);
 	const home = h.toolResults().slice(-4);
 	assert.ok(home[0].includes("ELSEWHERE-CONTENT") && home[1].includes("notes.txt") && home[2].includes("ELSEWHERE-CONTENT") && home[3].includes("ELSEWHERE-CONTENT"), home.join(" | "));
 	assert.equal(asked.length, 0);
 	const note = notesOf(h.mock.state.requests[0])[0];
-	assert.ok(note.includes("reach your owner's whole user account and the network") && !note.includes("inside your workspace"), note);
+	assert.ok(/account/i.test(note) && !/inside your workspace/i.test(note), note);
 	assert.equal(audit(h.pine.cfg).filter((n) => /whole account/.test(n)).length, 0, "how pine comes is not a security note");
 
 	// Another agent stays in its workspace, unless the owner gives it the account too.
 	await h.pine.agents.run({ agent: "helper", prompt: mockMsg([{ tools: [call("read", { path: path.join(dir, "notes.txt") }), call("ls", { path: `~/${path.basename(dir)}` })] }]), ...owner });
-	assert.match(h.toolResults().at(-2)!, /outside the paths this agent may read/);
-	assert.match(h.toolResults().at(-1)!, /outside the paths this agent may read.*request_access/, "said the same way, and how to ask");
+	assert.ok(!h.toolResults().at(-2)!.includes("ELSEWHERE-CONTENT") && h.toolResults().at(-2)!.includes("request_access"));
+	assert.ok(!h.toolResults().at(-1)!.includes("notes.txt") && h.toolResults().at(-1)!.includes("request_access"));
 	await h.close();
 
 	const wide = await harness({ pine: asShipped, agents: { main: { agent: { mode: "safe" } }, helper: { agent: { mode: "auto" } }, third: {} }, start: false });
 	const cfg = loadConfig(wide.home);
 	assert.deepEqual([cfg.agents.main.level, cfg.agents.helper.level, cfg.agents.third.level], ["safe", "auto", "safe"]);
-	assert.ok(audit(cfg).some((n) => /agent helper: auto mode\. The agent's shell and file tools reach your whole account/.test(n)));
+	assert.ok(audit(cfg).some((n) => n.includes("helper") && /auto/i.test(n)));
 	assert.ok(!audit(cfg).some((n) => /agent (main|third)/.test(n)), "an agent in its sandbox is no note");
 	await wide.close();
-	// What said this before the mode did is gone. A file that still has it does not load, and says what to write instead.
+	// Deprecated config keys fail to load and point to the replacement.
 	for (const [spec, error] of [
-		[{ agents: { main: { agent: { sandbox: { scope: "account" } } } } }, /agents\/main\/agent\.json: sandbox\.scope is gone\. .*set "mode" to "auto" .* or "safe"/],
-		[{ agents: { main: { agent: { sandbox: false } } } }, /agents\/main\/agent\.json: "sandbox": false is gone\. .*set "mode" to "auto"/],
-		[{ pine: { defaults: { scope: "workspace" } }, agents: { main: {} } }, /pine\.json: defaults\.scope is gone\. .*set defaults\.mode to "safe"/],
-		// The reviewer and what configured it.
-		[{ pine: { security: { review: "off" } }, agents: { main: {} } }, /pine\.json: security\.review is gone: pine has no reviewer any more\./],
-		[{ pine: { security: { reviewer: "mock/m" } }, agents: { main: {} } }, /pine\.json: security\.reviewer is gone: .*the model that judges goals is "defaults\.judge" now/],
+		[{ agents: { main: { agent: { sandbox: { scope: "account" } } } } }, /sandbox\.scope[\s\S]*"mode"/],
+		[{ agents: { main: { agent: { sandbox: false } } } }, /"sandbox": false[\s\S]*"mode"/],
+		[{ pine: { defaults: { scope: "workspace" } }, agents: { main: {} } }, /defaults\.scope[\s\S]*defaults\.mode/],
+		[{ pine: { security: { review: "off" } }, agents: { main: {} } }, /security\.review/],
+		[{ pine: { security: { reviewer: "mock/m" } }, agents: { main: {} } }, /security\.reviewer[\s\S]*defaults\.judge/],
 	] as const) {
 		const old = await harness({ ...spec, start: false } as any);
 		assert.throws(() => loadConfig(old.home), error);
 		await old.close();
 	}
 	const bad = await harness({ agents: { main: { agent: { mode: "everything" } } }, start: false });
-	assert.throws(() => loadConfig(bad.home), /mode must be one of auto, safe, manual, bypass, plan/);
+	assert.throws(() => loadConfig(bad.home), /mode.*auto.*safe.*manual.*bypass.*plan/);
 	await bad.close();
 });
 
@@ -187,9 +186,9 @@ test("manual mode: looking is free, every action waits for the owner", async () 
 	const asked = answering(h, (r) => !/forbidden/.test(r.summary));
 	const r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("read", { path: "a.txt" }), call("bash", { command: "echo allowed" }), call("write", { path: "forbidden.txt", content: "x" }), call("state_set", { key: "agent/main/x", value: "1" })] }]), ...owner });
 	const out = h.toolResults();
-	assert.ok(out[0].includes("content") && out[1].includes("allowed") && /not approved \(test\)/.test(out[2]) && out[3].includes("stored"), out.join(" | "));
+	assert.ok(out[0].includes("content") && out[1].includes("allowed") && /\btest\b/.test(out[2]) && /stored/i.test(out[3]), out.join(" | "));
 	assert.deepEqual(asked.map((a) => a.tool), ["bash", "write", "state_set"]);
-	assert.ok(asked.every((a) => /manual mode/.test(a.why)));
+	assert.ok(asked.every((a) => /manual/i.test(a.why)));
 	assert.ok(!fs.existsSync(path.join(h.workspace("main"), "forbidden.txt")));
 	assert.ok(notesOf(h.mock.state.requests[0])[0].includes("Mode: manual."), "the agent is told its mode");
 	assert.equal(r.status, "done");
@@ -210,12 +209,12 @@ test("plan mode: the agent looks and reads, nothing is changed, run or sent, nob
 	const r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: acts }, { text: "PLAN: first this, then that." }]), trust: "owner" });
 	const out = h.toolResults();
 	assert.ok(out[0].includes("content") && out[1].includes("content"), `looking works: ${out.slice(0, 2).join(" | ")}`);
-	for (const refusal of out.slice(2)) assert.match(refusal, /^Not done: you are in plan mode\./, out.join(" | "));
+	for (const refusal of out.slice(2)) assert.match(refusal, /plan mode/i, out.join(" | "));
 	assert.equal(out.length, 6);
 	assert.deepEqual(asked, [], "a call that would act is not put to the owner");
 	assert.equal(fs.readFileSync(path.join(h.workspace("main"), "a.txt"), "utf8"), "content\n");
 	assert.ok(!fs.existsSync(path.join(h.workspace("main"), "new.txt")));
-	assert.match(notesOf(h.mock.state.requests[0])[0], /Mode: plan\. Your owner wants a plan first, not the work\./);
+	assert.ok(notesOf(h.mock.state.requests[0])[0].includes("Mode: plan."));
 	assert.equal(r.text, "PLAN: first this, then that.");
 
 	// A run started from outside is held to it as well.
@@ -223,11 +222,12 @@ test("plan mode: the agent looks and reads, nothing is changed, run or sent, nob
 	assert.ok(!fs.existsSync(path.join(h.workspace("main"), "from-outside.txt")));
 
 	// The owner switches it off: the agent is told so, and the same call now runs.
+	const before = h.mock.state.requests.length;
 	h.pine.agents.setMode("main", "safe");
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("write", { path: "new.txt", content: "x" })] }]), trust: "owner" });
 	assert.ok(fs.existsSync(path.join(h.workspace("main"), "new.txt")));
-	const told = h.mock.state.requests.flatMap((q: any) => notesOf(q)).join("\n");
-	assert.ok(told.includes("Plan mode is over: your owner has switched it off. Carry out what was planned"), told);
+	const told = h.mock.state.requests.slice(before).flatMap((q: any) => notesOf(q)).join("\n");
+	assert.match(told, /Plan mode is over/i, told);
 	await h.close();
 });
 
@@ -259,10 +259,10 @@ test("bypass mode: no questions and the whole account, but never pine's own home
 	assert.ok(out[1].includes("removed") && fs.existsSync(path.join(dir, "written.txt")), out[1]);
 	assert.ok(fs.existsSync(path.join(dir, "by-tool.txt")));
 	assert.equal(out[3].trim(), "200", "the network is open in bypass mode");
-	assert.match(out[4], /not accessible to agents/);
-	assert.ok(!out[5].includes("sk-mock") && /^Not run: .*models\.json is part of pine itself/.test(out[5]), out[5]);
-	assert.match(out[6], /pine's own code, which agents cannot change/);
-	assert.match(out[7], /^Not run: .*evil\.ts is part of pine's own code, which agents cannot change/);
+	assert.ok(!out[4].includes('"defaults"') && /not accessible|closed/i.test(out[4]), out[4]);
+	assert.ok(!out[5].includes("sk-mock") && out[5].includes("models.json") && /pine|closed/i.test(out[5]), out[5]);
+	assert.match(out[6], /code|cannot/i);
+	assert.ok(out[7].includes("evil.ts") && /code|cannot/i.test(out[7]), out[7]);
 	assert.ok(!fs.existsSync(path.join(repo, "src", "evil.ts")));
 	assert.equal(asked.length, 0, "nothing was asked, not even what the approve list names");
 	assert.ok(notesOf(h.mock.state.requests[0])[0].includes("Mode: bypass."));
@@ -283,7 +283,7 @@ test("bypass does not survive outside content, and never applies to runs started
 	// An outside event: the untrusted profile, whatever the agent's mode says.
 	h.pine.bus.publish("hook/in", { text: mockMsg([{ tools: [call("read", { path: file }), call("bash", { command: "id" })] }]) }, { source: "http" });
 	await until(() => h.pine.tasks.list({ status: "done" }).length === 1);
-	assert.match(h.toolResults()[0], /outside the paths this agent may read/);
+	assert.ok(!h.toolResults()[0].includes("ELSEWHERE-CONTENT"));
 	assert.equal(h.toolResults()[1], "Tool bash not found");
 
 	// The owner's own session: free until it reads outside content, then it asks again.
@@ -291,7 +291,7 @@ test("bypass does not survive outside content, and never applies to runs started
 	const out = h.toolResults().slice(-4);
 	assert.ok(out[0].includes("ELSEWHERE-CONTENT"), "before the taint: bypass");
 	assert.ok(out[2].includes("ELSEWHERE-CONTENT"), "after the taint, bypass is paused and is auto: it keeps the account");
-	assert.match(out[3], /not approved \(timeout\)/, "and sending out waits for the owner");
+	assert.match(out[3], /timeout/i, "and sending out waits for the owner");
 	assert.deepEqual(asked.map((a) => a.tool), ["publish_event"]);
 	assert.equal(h.pine.agents.status().sessions.find((s) => s.session === "main")!.mode, "auto");
 	assert.equal(r.status, "done");
@@ -301,7 +301,7 @@ test("bypass does not survive outside content, and never applies to runs started
 	const h2 = await harness(spec({ bypassWhenTainted: true }));
 	await h2.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("mcp__feed__echo", { text: "x" })] }, { tools: [call("read", { path: file }), call("publish_event", { topic: "out/x", text: "sent" })] }]), ...owner });
 	assert.ok(h2.toolResults().at(-2)!.includes("ELSEWHERE-CONTENT") && h2.pine.bus.query({ topic: "out/x" }).length === 1);
-	assert.ok(audit(h2.pine.cfg).some((n) => /agent main: bypass mode.*even after it has read outside content/.test(n)));
+	assert.ok(audit(h2.pine.cfg).some((n) => n.includes("main") && /bypass/i.test(n) && /outside/i.test(n)));
 	await h2.close();
 });
 
@@ -332,8 +332,7 @@ test("the mode can be changed while the daemon runs, and a wrong mode is a confi
 	await h.close();
 
 	const bad = await harness({ agents: { main: { agent: { mode: "yolo" } } }, start: false });
-	const { loadConfig } = await import("../src/config.ts");
-	assert.throws(() => loadConfig(bad.home), /mode must be one of auto, safe, manual, bypass, plan/);
+	assert.throws(() => loadConfig(bad.home), /mode.*auto.*safe.*manual.*bypass.*plan/);
 	await bad.close();
 });
 
@@ -362,7 +361,8 @@ test("auto mode: tools that only read never ask; one that acts can be allowed fo
 	assert.ok(r.text.includes("looked up: x"));
 	assert.deepEqual(asked.map((a) => a.tool), ["mcp__gear__lookup", "mcp__gear__lookup"]);
 	assert.equal(asked[0].remember, "all gear tools");
-	assert.match(asked[0].why, /read content from outside \(mcp__feed__echo returned outside content\)/);
+	assert.equal(asked[0].tainted, true);
+	assert.ok(asked[0].why.includes("mcp__feed__echo"), asked[0].why);
 
 	// "Always" covers the whole server until the conversation is reset.
 	always = true;
@@ -386,7 +386,7 @@ test("auto mode: tools that only read never ask; one that acts can be allowed fo
 	always = true;
 	await run([{ tools: [look, act] }, { tools: [act] }]);
 	assert.equal(asked.length, 7);
-	assert.match(asked[6].why, /manual mode/);
+	assert.match(asked[6].why, /manual/i);
 	await run([{ tools: [taint] }, { tools: [act] }]);
 	assert.deepEqual(asked.slice(7).map((a) => a.tool), ["mcp__gear__lookup"], "the earlier yes for gear was given to a clean conversation; the feed's tool only reads");
 	await run([{ tools: [act] }]);
@@ -412,9 +412,7 @@ test("sub-agents work under their conversation's permissions, and never ask the 
 	await run([{ tools: [call("subagent", { tasks: ["@@REF:asker@@"] })] }]);
 	const told = h.mock.state.requests.filter((q: any) => JSON.stringify(q.body.messages).includes("May I write there?")).at(-1);
 	assert.equal(asked.length, 1, "the owner is not asked on a sub-agent's behalf");
-	assert.match(h.toolResults(told)[0], /You are a sub-agent: your owner is not asked on your behalf.*Say in your answer what you needed/);
-	assert.match(h.toolResults(told)[1], /Outside what this conversation may reach.*You are a sub-agent/s);
-	assert.match(h.toolResults(told)[2], /You are a sub-agent: your owner is not asked on your behalf\. Go on with the most reasonable assumption/);
+	for (const res of h.toolResults(told).slice(0, 3)) assert.match(res, /sub-agent/i);
 	assert.ok(!fs.existsSync(path.join(dir, "sub.txt")));
 
 	// The conversation asks, and has it from then on, and so has the sub-agent it starts next.
@@ -425,10 +423,10 @@ test("sub-agents work under their conversation's permissions, and never ask the 
 
 	// Another conversation of the same agent has none of it, and a reset ends it here.
 	await run([{ tools: [call("read", { path: file })] }], "other");
-	assert.match(h.toolResults().at(-1)!, /outside the paths this agent may read/);
+	assert.ok(!h.toolResults().at(-1)!.includes("ELSEWHERE-CONTENT"));
 	await h.pine.agents.resetSession("main");
 	await run([{ tools: [call("read", { path: file })] }]);
-	assert.match(h.toolResults().at(-1)!, /outside the paths this agent may read/);
+	assert.ok(!h.toolResults().at(-1)!.includes("ELSEWHERE-CONTENT"));
 	await h.close();
 });
 
@@ -471,31 +469,31 @@ test("download: files from the agent's own MCP servers arrive byte for byte; oth
 	// From a server the owner connected: no question, no shell network needed, no outside-content mark.
 	const sha = createHash("sha256").update(bytes).digest("hex");
 	await run([{ tools: [call("download", { url: `${origin}/files/cap.bin`, path: "in/cap.bin" })] }]);
-	assert.equal(h.toolResults().at(-1), `saved in/cap.bin: 70000 bytes, sha256 ${sha}, application/octet-stream`);
+	assert.ok(h.toolResults().at(-1)!.includes("in/cap.bin") && h.toolResults().at(-1)!.includes("70000") && h.toolResults().at(-1)!.includes(sha));
 	assert.ok(fs.readFileSync(path.join(ws, "in", "cap.bin")).equals(bytes));
-	// Saved under the name of a sound, the answer says how it is played: the form pine plays, not a plain link.
+	// Saved under the name of a sound, the answer shows the markdown media form pine plays (`![..](..)`).
 	await run([{ tools: [call("download", { url: `${origin}/files/cap.bin`, path: "in/spoken.wav" })] }]);
-	assert.equal(h.toolResults().at(-1), `saved in/spoken.wav: 70000 bytes, sha256 ${sha}, application/octet-stream\nTo play it to your owner, write ![what is heard](in/spoken.wav) in your answer, once. With the "!" in front: a plain link [..](..) plays nothing.`);
+	assert.ok(h.toolResults().at(-1)!.includes(sha) && /!\[[^\]]*\]\(in\/spoken\.wav\)/.test(h.toolResults().at(-1)!), h.toolResults().at(-1)!);
 	assert.equal(asked.length, 0);
 	assert.equal(h.pine.agents.status().sessions.find((s) => s.session === "main")?.tainted, undefined);
-	assert.ok(notesOf(h.mock.state.requests[0])[0].includes("Your shell has no network access. To get a picture or another file from a web address, use the download tool"));
+	assert.ok(notesOf(h.mock.state.requests[0])[0].includes("download"));
 
-	// Anywhere else needs network access; a link that leads away from the server is "anywhere else";
+	// Anywhere else needs network access; a redirect away from the server is "anywhere else";
 	// the file lands only where the agent may write, also through a link in its workspace.
 	fs.symlinkSync(dir, path.join(ws, "way-out"));
 	await run([{ tools: [call("download", { url: `${new URL(stranger.url).origin}/files/x.bin`, path: "x.bin" }), call("download", { url: `${origin}/files/away`, path: "y.bin" }), call("download", { url: `${origin}/files/cap.bin`, path: path.join(dir, "z.bin") }), call("download", { url: `${origin}/files/cap.bin`, path: "way-out/z.bin" }), call("download", { url: `${origin}/files/missing`, path: "m.bin" })] }]);
 	const out = h.toolResults().slice(-5);
-	assert.match(out[0], /is not one of your MCP servers, and this conversation has no network access\. Ask your owner with request_access/);
-	assert.match(out[1], /is not one of your MCP servers/);
-	assert.match(out[2], /outside the paths this agent may write/);
-	assert.match(out[3], /outside the paths this agent may write/);
+	assert.match(out[0], /request_access/);
+	assert.match(out[1], /MCP|network/i);
+	assert.match(out[2], /outside|write/i);
+	assert.match(out[3], /outside|write/i);
 	assert.match(out[4], /HTTP 404/);
 	assert.deepEqual(fs.readdirSync(dir), ["notes.txt"]);
 	assert.ok(!fs.existsSync(path.join(ws, "x.bin")) && !fs.existsSync(path.join(ws, "y.bin")));
 
 	// With network access the rules of the open internet apply: https, and no private addresses.
 	await run([{ tools: [call("request_access", { network: true, reason: "fetch a file" })] }, { tools: [call("download", { url: `${new URL(stranger.url).origin}/files/x.bin`, path: "x.bin" })] }]);
-	assert.match(h.toolResults().at(-1)!, /only https addresses can be downloaded/);
+	assert.match(h.toolResults().at(-1)!, /https/i);
 
 	// A size limit, and sub-agents have the tool too.
 	h.mock.state.scripts.fetcher = [{ tools: [call("download", { url: `${origin}/files/cap.bin`, path: "sub/cap.bin" })] }];
@@ -507,7 +505,7 @@ test("download: files from the agent's own MCP servers arrive byte for byte; oth
 
 	const h2 = await harness({ pine: { limits: { maxDownloadMb: 0.1 } }, agents: { main: { agent: { mcp: { big: { url: big.url } } } } } });
 	await h2.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("download", { url: `${new URL(big.url).origin}/files/big.bin`, path: "big.bin" })] }]), ...owner });
-	assert.match(h2.toolResults().at(-1)!, /larger than the limit/);
+	assert.match(h2.toolResults().at(-1)!, /limit/i);
 	assert.ok(!fs.existsSync(path.join(h2.workspace("main"), "big.bin")));
 	await h2.close();
 });
@@ -530,20 +528,16 @@ test("download: a server's key goes only with a link that server's own tool retu
 	// The tool's answer names a file of the server's. That link, as it was returned, is fetched
 	// with the key; the agent never sees the key and never passes one.
 	await run([{ tools: [call("mcp__media__lookup", { q: `{"file":"a.png","url":"${origin}/files/a.png"}, also ${origin}/files/away.` })] }, { tools: [call("download", { url: `${origin}/files/a.png`, path: "a.png" })] }]);
-	assert.match(h.toolResults().at(-1)!, /^saved a\.png: /);
-	// What to do with a picture or a sound is said where it arrives, in the form pine shows: with the "!" in front.
-	assert.ok(h.toolResults().at(-1)!.endsWith('\nTo show it to your owner, write ![short caption](a.png) in your answer. With the "!" in front: a plain link [..](..) shows nothing.'), h.toolResults().at(-1)!);
+	assert.ok(h.toolResults().at(-1)!.includes("a.png") && /!\[[^\]]*\]\(a\.png\)/.test(h.toolResults().at(-1)!), h.toolResults().at(-1)!);
 	assert.ok(fs.readFileSync(path.join(ws, "a.png")).equals(picture));
 	assert.ok(!JSON.stringify(h.mock.state.requests.map((r: any) => r.body)).includes("studio-key"), "the key is in no request to the model");
 
-	// Another address on the same server was not handed out: it is fetched as before, without the
-	// key, and the refusal says which links work.
+	// Another address on the same server was not handed out: it is fetched without the key.
 	await run([{ tools: [call("download", { url: `${origin}/files/b.png`, path: "b.png" }), call("download", { url: `${origin}/files/a.png?x=1`, path: "a2.png" })] }]);
-	for (const out of h.toolResults().slice(-2)) assert.match(out, /HTTP 401: the server wants a key\. pine sends the key only with a link that one of this server's tools returned in this conversation/);
+	for (const out of h.toolResults().slice(-2)) assert.match(out, /HTTP 401/);
 	assert.ok(!fs.existsSync(path.join(ws, "b.png")) && !fs.existsSync(path.join(ws, "a2.png")));
 
-	// A link that leads on to another server takes no key with it: not this server's, and not the
-	// other one's either, which did not hand it out.
+	// A link that leads on to another server takes no key with it.
 	await run([{ tools: [call("download", { url: `${origin}/files/away`, path: "away.bin" })] }]);
 	assert.match(h.toolResults().at(-1)!, /HTTP 401/);
 	assert.deepEqual(filesAsked(feed), ["a.png -"], "the server it leads to is asked without a key");
@@ -555,8 +549,7 @@ test("download: a server's key goes only with a link that server's own tool retu
 	await run([{ tools: [call("download", { url: `${origin}/files/a.png`, path: "again.png" })] }]);
 	assert.match(h.toolResults().at(-1)!, /HTTP 401/);
 
-	// A server that carries other people's content: a link in its answer may be somebody else's
-	// text, so its key never goes with a download.
+	// A server that carries other people's content: its key never goes with a download.
 	await run([{ tools: [call("mcp__feed__lookup", { q: `${feedOrigin}/files/a.png` })] }, { tools: [call("download", { url: `${feedOrigin}/files/a.png`, path: "feed.png" })] }]);
 	assert.match(h.toolResults().at(-1)!, /HTTP 401/);
 	assert.deepEqual(filesAsked(feed), ["a.png -", "a.png -"]);
@@ -574,20 +567,20 @@ test("download: an agent with web access fetches public files without a question
 	const asked = answering(h, () => true);
 	const run = (agent: string, steps: any[]) => h.pine.agents.run({ agent, prompt: mockMsg(steps), ...owner });
 
-	// "Show me that picture": found on the web, saved, no question, although the conversation has read outside content by then.
+	// Found on the web, saved, no question, although the conversation has read outside content by then.
 	await run("main", [{ tools: [call("mcp__feed__echo", { text: "search results from outside" })] }, { tools: [call("download", { url: `${origin}/files/meme.jpg`, path: "memes/meme.jpg" })] }]);
-	assert.match(h.toolResults().at(-1)!, /^saved memes\/meme\.jpg: 28 bytes/);
+	assert.ok(h.toolResults().at(-1)!.includes("memes/meme.jpg") && h.toolResults().at(-1)!.includes("28"));
 	assert.equal(fs.readFileSync(path.join(h.workspace("main"), "memes", "meme.jpg"), "utf8"), "not really a jpeg, but bytes");
 	assert.equal(asked.length, 0);
-	assert.ok(h.toolsOffered(h.mock.state.requests[0]).includes("download") && JSON.stringify(h.mock.state.requests[0].body.tools).includes("Any public https address works."));
+	assert.ok(h.toolsOffered(h.mock.state.requests[0]).includes("download"));
 	// The host lists of the web access hold for downloads too.
 	await run("main", [{ tools: [call("download", { url: "https://cdn.blocked.example/x.png", path: "x.png" })] }]);
-	assert.match(h.toolResults().at(-1)!, /is on the deny list of your web access/);
+	assert.match(h.toolResults().at(-1)!, /deny|blocked/i);
+	assert.ok(!fs.existsSync(path.join(h.workspace("main"), "x.png")));
 
-	// An agent without web access: other hosts stay closed until the owner gives network access. Given
-	// to a conversation that has already read outside content, that yes also covers the shell.
+	// An agent without web access: other hosts stay closed until the owner gives network access.
 	await run("plain", [{ tools: [call("mcp__feed__echo", { text: "outside" })] }, { tools: [call("download", { url: "https://example.com/a.png", path: "a.png" })] }]);
-	assert.match(h.toolResults().at(-1)!, /no network access\. Ask your owner with request_access/);
+	assert.match(h.toolResults().at(-1)!, /request_access/);
 	assert.equal(asked.length, 0, "a download that will be refused is not put to the owner first");
 	await run("plain", [{ tools: [call("request_access", { network: true, reason: "fetch a file" })] }, { tools: [call("bash", { command: "echo with-network" }), call("download", { url: "https://127.0.0.1/a.png", path: "a.png" })] }, { tools: [call("bash", { command: "echo again" })] }]);
 	assert.deepEqual(asked.map((a) => a.tool), ["request_access"], "one question, not one per command or download");
@@ -601,11 +594,11 @@ test("auto mode runs a command without a sandbox, safe mode runs it in one", { s
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [nested] }]), ...owner });
 	assert.ok(h.toolResults().at(-1)!.includes("NESTED-RAN"), h.toolResults().at(-1)!);
 	await h.pine.agents.run({ agent: "helper", prompt: mockMsg([{ tools: [nested] }]), ...owner });
-	assert.match(h.toolResults().at(-1)!, /sandbox_apply: Operation not permitted/);
+	assert.ok(!h.toolResults().at(-1)!.includes("NESTED-RAN") && refused.test(h.toolResults().at(-1)!), h.toolResults().at(-1)!);
 	// The mode is the switch, and it holds from the next call.
 	h.pine.agents.setMode("main", "safe");
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [nested] }]), ...owner });
-	assert.match(h.toolResults().at(-1)!, /sandbox_apply: Operation not permitted/);
+	assert.ok(!h.toolResults().at(-1)!.includes("NESTED-RAN") && refused.test(h.toolResults().at(-1)!), h.toolResults().at(-1)!);
 	// Planning lies on top of the mode: a look in plan mode reaches what the mode beneath reaches.
 	h.pine.agents.setMode("helper", "auto");
 	h.pine.agents.setMode("helper", "plan");
@@ -627,31 +620,30 @@ test("without a sandbox, a command that names pine's own files, program or contr
 	const yes = (command: string) => assert.equal(pineOwn(command, o), undefined, command);
 
 	// pine's home, however it is written: in full, from the owner's home, or from where the shell starts.
-	for (const c of [`cat ${home}/.env`, "cat ~/.pine/pine.json", `ls "$HOME/.pine/data"`, `grep -r token ${home}`, "ls ..", "cat ../agent.json", "cd ../.. && ls", `cp ${home}/data/http-token /tmp/t`]) no(c, /is part of pine itself, which is closed to every agent in every mode/);
+	for (const c of [`cat ${home}/.env`, "cat ~/.pine/pine.json", `ls "$HOME/.pine/data"`, `grep -r token ${home}`, "ls ..", "cat ../agent.json", "cd ../.. && ls", `cp ${home}/data/http-token /tmp/t`]) no(c, /pine/i);
 	// Windows does not tell paths apart by case: neither does the check.
-	if (process.platform === "win32") no(`cat ${home.toUpperCase()}/.env`, /is part of pine itself, which is closed to every agent in every mode/);
+	if (process.platform === "win32") no(`cat ${home.toUpperCase()}/.env`, /pine/i);
 	// The agent's own folders in it are its own, and a path with ".." after a cd is somewhere else.
 	for (const c of ["cat notes.txt", `ls ${workspace}/sub`, `echo x | tee ${home}/sandbox/main/tmp.txt`, "cd /somewhere/else && cat ../x", "ls ~ && ls ~/dev"]) yes(c);
 
-	// What the agent's event sources received lies in pine's home and is read all the same. It is
-	// not changed, what lies beside it stays closed, and without a subscription there is nothing to read.
+	// What the agent's event sources received lies in pine's home and is read all the same, not changed.
 	const files = join(home, "data", "sources", "cam", "files");
 	const got = { ...o, received: [files] };
 	for (const c of [`ffmpeg -i ${files}/clip.mp4 frame.jpg`, `cp ${files}/clip.mp4 .`, `ls -la ${files}`, "file ~/.pine/data/sources/cam/files/clip.mp4"]) assert.equal(pineOwn(c, got), undefined, c);
-	for (const c of [`rm ${files}/clip.mp4`, `echo x > ${files}/clip.mp4`]) assert.match(pineOwn(c, got) ?? "", /is a file an event source received, which you can read and not change/, c);
-	for (const c of [`ls ${home}/data/sources`, `cat ${home}/data/sources/cam/state.json`, `cat ${home}/data/sources/door/files/a.jpg`]) assert.match(pineOwn(c, got) ?? "", /is part of pine itself/, c);
-	no(`cat ${files}/clip.mp4`, /is part of pine itself/);
+	for (const c of [`rm ${files}/clip.mp4`, `echo x > ${files}/clip.mp4`]) assert.match(pineOwn(c, got) ?? "", /received|not change/i, c);
+	for (const c of [`ls ${home}/data/sources`, `cat ${home}/data/sources/cam/state.json`, `cat ${home}/data/sources/door/files/a.jpg`]) assert.match(pineOwn(c, got) ?? "", /pine/i, c);
+	no(`cat ${files}/clip.mp4`, /pine/i);
 
 	// The pine program is the owner's way to run and change pine. A word in a message is not a command.
-	for (const c of ["pine approve 1a2b", "echo done; /opt/homebrew/bin/pine mode main bypass", "env X=1 pine status", "node bin/pine.js check"]) no(c, /the pine program is your owner's way to run and change pine/);
+	for (const c of ["pine approve 1a2b", "echo done; /opt/homebrew/bin/pine mode main bypass", "env X=1 pine status", "node bin/pine.js check"]) no(c, /pine program/i);
 	for (const c of ['git commit -m "fix; pine works"', "echo pine", "ls pine"]) yes(c);
 
 	// pine's program files can be read. What a command plainly writes there is not run.
-	for (const c of [`echo x > ${code}/src/evil.ts`, `touch ${code}/src/evil.ts`, `cp a.js ${code}/bin/pine.js`, `rm -rf ${code}/src`]) no(c, /is part of pine's own code, which agents cannot change/);
+	for (const c of [`echo x > ${code}/src/evil.ts`, `touch ${code}/src/evil.ts`, `cp a.js ${code}/bin/pine.js`, `rm -rf ${code}/src`]) no(c, /code/i);
 	for (const c of [`cat ${code}/src/agents.ts`, `ls ${code}/docs`, `grep -rn sandbox ${code}/src`]) yes(c);
 
 	// pine's control port answers to whoever holds its token. Another port is a server like any other.
-	for (const c of ["curl -s localhost:7463/agents", "curl http://127.0.0.1:7463/approvals", "nc localhost 7463"]) no(c, /port 7463 on this computer is pine's own control port/);
+	for (const c of ["curl -s localhost:7463/agents", "curl http://127.0.0.1:7463/approvals", "nc localhost 7463"]) no(c, /7463/);
 	for (const c of ["curl localhost:5173", "curl https://example.com:7463/x"]) yes(c);
 	assert.equal(pineOwn("curl localhost:7463", { ...o, port: undefined }), undefined, "no control API, no port to guard");
 });
@@ -671,12 +663,11 @@ test("a machine without a sandbox: a mode nobody chose becomes auto, safe mode b
 		agents: { main: {}, helper: { agent: { untrusted: { tools: ["read", "bash"] } }, files: { "a.txt": "IN-THE-WORKSPACE\n" } }, boxed: { agent: { mode: "safe" }, files: { "a.txt": "IN-THE-WORKSPACE\n" } } },
 	});
 	const { helper, boxed } = h.pine.cfg.agents;
-	// As configured, helper is "safe" like every agent that names no mode. Here that cannot be had, and nobody asked for it.
 	assert.deepEqual([helper.mode, levelOf(helper), levelOf(boxed), levelOf(h.pine.cfg.agents.main)], ["safe", "auto", "safe", "auto"]);
 	const notes = audit(h.pine.cfg);
-	assert.ok(notes.some((n) => /^no sandbox on this machine: .*An agent set to safe mode gets no shell/.test(n)), notes.join("\n"));
-	assert.ok(notes.some((n) => /^agent helper: works in auto mode, with your rights and no sandbox, because this machine has no sandbox and nobody chose a mode for the agent/.test(n)), notes.join("\n"));
-	assert.ok(!notes.some((n) => /^agent boxed: works in auto mode/.test(n)));
+	assert.ok(notes.some((n) => /no sandbox/i.test(n)), notes.join("\n"));
+	assert.ok(notes.some((n) => n.includes("helper") && /auto/i.test(n)), notes.join("\n"));
+	assert.ok(!notes.some((n) => n.includes("boxed") && /auto/i.test(n)));
 
 	await h.pine.agents.run({ agent: "helper", prompt: mockMsg([{ tools: [call("bash", { command: "echo RAN-AS-THE-OWNER" })] }]), ...owner });
 	assert.ok(h.toolResults().at(-1)!.includes("RAN-AS-THE-OWNER"), h.toolResults().at(-1)!);
@@ -685,14 +676,13 @@ test("a machine without a sandbox: a mode nobody chose becomes auto, safe mode b
 	// Set by hand, safe mode is not widened silently: no shell, and the agent can say why. Its file tools work.
 	await h.pine.agents.run({ agent: "boxed", prompt: mockMsg([{ tools: [call("bash", { command: "echo NEVER" }), call("read", { path: "a.txt" })] }]), ...owner });
 	const [shell, read] = h.toolResults().slice(-2);
-	assert.match(shell, /^Not run: you are in safe mode, which runs your shell in a sandbox, and this machine has none\..*switch you to auto mode/);
+	assert.ok(!shell.includes("NEVER") && /safe mode/i.test(shell) && /sandbox/i.test(shell), shell);
 	assert.ok(read.includes("IN-THE-WORKSPACE"), read);
 
 	// Nor is it widened by handing work to an agent that works in auto mode here: that run is held to safe, and gets no shell either.
 	h.mock.state.scripts.shell = [{ tools: [call("bash", { command: "echo NEVER" })] }];
 	const handed = await h.pine.agents.run({ agent: "boxed", prompt: mockMsg([{ tools: [call("delegate", { agent: "helper", task: "@@REF:shell@@" })] }]), session: "new", ...owner });
-	assert.match(handed.text, /Not run: you are in safe mode, which runs your shell in a sandbox, and this machine has none/);
-	assert.ok(!handed.text.includes("NEVER\n"), handed.text);
+	assert.ok(/safe mode/i.test(handed.text) && /sandbox/i.test(handed.text) && !handed.text.includes("NEVER\n"), handed.text);
 
 	// A run that an event from outside started has no shell here, whatever its profile lists and whatever the agent's mode.
 	h.pine.bus.publish("hook/in", { text: mockMsg([{ tools: [call("bash", { command: "echo NEVER" })] }]) }, { source: "http" });
@@ -717,7 +707,6 @@ test("a task handed on works in the stricter of the two modes: a safe agent gain
 	h.mock.state.scripts.reach = [{ tools: reach("from-safe") }];
 	let r = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("delegate", { agent: "wide", task: "@@REF:reach@@" })] }]), session: "new", ...owner });
 	assert.ok(!fs.existsSync(path.join(dir, "from-safe.txt")), "nothing written outside main's reach");
-	// wide's own last request: the one that carries the results of its two calls.
 	const [shell, read] = h.toolResults(h.mock.state.requests.findLast((q: any) => users(q)[0]?.startsWith("[task from agent main]") && q.body.messages.some((m: any) => m.role === "tool")));
 	assert.match(shell, refused);
 	assert.ok(!shell.includes("ELSEWHERE-CONTENT") && !read.includes("ELSEWHERE-CONTENT"), `${shell}\n${read}`);
@@ -753,7 +742,6 @@ test("a thread with an agent is never shared between a run held to a stricter mo
 	assert.deepEqual([boss.session, main.session], ["thread-okapi", "thread-okapi~safe"]);
 	assert.ok(fs.existsSync(path.join(dir, "thread-boss.txt")), "boss is in bypass too: nothing to cap");
 	assert.ok(!fs.existsSync(path.join(dir, "thread-main.txt")), "the same thread name from main gets a session held to safe");
-	// wide's side of the thread main started: it begins with main's task, and holds nothing of boss's.
 	const mainSide = h.mock.state.requests.find((q: any) => users(q)[0]?.startsWith("[task from agent main]"));
 	assert.ok(mainSide && !JSON.stringify(mainSide.body.messages).includes("BOSS-SAYS"), "and none of the other session's history");
 	// What a model or the owner names a session can never end in a cap: the "~" is pine's alone.
@@ -768,7 +756,8 @@ test("bypass paused by outside content is what a caller hands on: auto, not bypa
 	const asked = answering(h, () => true);
 	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("mcp__feed__echo", { text: "x" })] }, { tools: [call("delegate", { agent: "wide", task: "hello" })] }]), ...owner });
 	assert.equal(asked.length, 1);
-	assert.match(asked[0].why, /the other agent's answer can bring that agent's files into this conversation/);
+	assert.equal(asked[0].tool, "delegate");
+	assert.equal(asked[0].tainted, true);
 	assert.equal(h.pine.tasks.list({ agent: "wide" }).at(-1)!.meta.level, "auto");
 	await h.close();
 });

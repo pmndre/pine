@@ -1638,9 +1638,9 @@ export class PineTui {
 	 * the conversation is, and how far dictating a message is. For tests, which go by this and not by where on
 	 * the screen something is drawn.
 	 */
-	state(): { tabs: Array<{ kind: Tab["kind"]; agent: string; session: string }>; front: number; dialog?: "asks" | "menu" | "conversations"; pane: boolean; voice?: "starting" | "listening" | "finishing" } {
+	state(): { tabs: Array<{ kind: Tab["kind"]; agent: string; session: string }>; front: number; dialog?: "asks" | "menu" | "conversations"; pane: boolean; voice?: "starting" | "listening" | "finishing"; connected: boolean } {
 		const dialog = !this.dialog ? undefined : this.dialog.waits ? "asks" : this.dialog.id === "conversations" ? "conversations" : "menu";
-		return { tabs: this.tabs.map(({ kind, agent, session }) => ({ kind, agent, session })), front: this.tabs.indexOf(this.active), dialog, pane: this.codeOpen, voice: this.voice?.state };
+		return { tabs: this.tabs.map(({ kind, agent, session }) => ({ kind, agent, session })), front: this.tabs.indexOf(this.active), dialog, pane: this.codeOpen, voice: this.voice?.state, connected: this.connected };
 	}
 
 	/** What is on screen, without colors. For tests and debugging. */

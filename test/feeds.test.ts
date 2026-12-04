@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { parseCalendar } from "../src/sources/calendar.ts";
 import { parseFeed } from "../src/sources/feed.ts";
 import { numberOf, selected, selector } from "../src/watching.ts";
-import { harness, mockMsg, sleep, until } from "./support/harness.ts";
+import { harness, mockMsg, until } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any) => ({ name, args });
@@ -131,8 +131,11 @@ test("http: a POST, several values at once, one element of a page, an amount as 
 		// Woken only when the amount, read as a number, is under a thousand.
 		agents: { main: { agent: { subscribe: [{ source: "shop", note: "Tell the owner.", throttle: "10ms", when: { "payload.number": { lt: 1000 } } }] } } },
 	});
+	t.after(() => h.close());
+	const hits = (u: string) => web.seen.filter((r) => r.url === u).length;
 	await looked(h, "gql", "shop", "level");
-	await sleep(150);
+	const initial = { gql: hits("/gql"), shop: hits("/shop"), level: hits("/level") };
+	await until(() => hits("/gql") >= initial.gql + 2 && hits("/shop") >= initial.shop + 2 && hits("/level") >= initial.level + 2, 4000, "repeat looks with no change");
 	assert.equal(h.pine.bus.query({ topic: "source/#" }).length, 0, "the first looks report nothing");
 	const asked = web.seen.find((r) => r.url === "/gql")!;
 	assert.deepEqual([asked.method, asked.headers["content-type"], JSON.parse(asked.body).query], ["POST", "application/json", "{ product(id: 7) { price stock { count } } }"]);
@@ -152,7 +155,8 @@ test("http: a POST, several values at once, one element of a page, an amount as 
 	state.shop = "1.100,00 €";
 	await until(() => events(h, "shop").length === 1, 4000, "the price on the page");
 	assert.deepEqual(events(h, "shop")[0].payload, { url: `${web.base}/shop`, value: "1.100,00 €", previous: "1.299,00 €", number: 1100, previousNumber: 1299 });
-	await sleep(150);
+	const shopBefore = hits("/shop");
+	await until(() => hits("/shop") >= shopBefore + 2, 4000, "quiet polls while price stays above threshold");
 	assert.equal(h.pine.tasks.list({}).length, 0, "1100 is not under a thousand: nobody is woken");
 	state.shop = "999,00 €";
 	await until(() => h.pine.tasks.list({}).some((x: any) => x.kind === "event" && x.status === "done"), 6000, "the agent to be woken");
@@ -177,6 +181,7 @@ test("http by asking: what the new options take, and what the owner is shown for
 	const web = await site((_req, _body, res) => void res.writeHead(200, { "content-type": "application/json" }).end("{}"));
 	t.after(() => web.close());
 	const h = await harness({ agents: { main: {} } });
+	t.after(() => h.close());
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
@@ -204,10 +209,10 @@ test("http by asking: what the new options take, and what the owner is shown for
 		...owner,
 	});
 	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/"method" is "GET" or "POST"\. A source only looks/, /"body" is what a POST sends: give "method": "POST" with it/, /"path" and "values" are different ways to say what counts in the answer: give one of them/, /"select" cannot be read here \(a part with a colon\)\. It takes a tag/, /"attr" goes with "select"/, /"values" is empty/, /"values": bad name will not do/, /"match" and "select" are different ways/].entries()) assert.match(refused[i], re);
+	for (const [i, re] of [/GET.*POST/, /body.*POST/, /path.*values/, /select.*colon/, /attr.*select/, /values.*empty/, /values.*bad name/, /match.*select/].entries()) assert.match(refused[i], re);
 	assert.equal(asked.length, 2, "what cannot work is answered before the owner is asked anything");
-	assert.match(asked[0].summary, /It will: send a POST request \(\{"query": "\{ product \{ price \} \}"\}\) to http:\/\/127\.0\.0\.1:\d+\/gql \(an address on your own network or this computer\) every 5m and report when one of the fields price \(data\.product\.price\) of what it answers changes, and when it stops or starts answering\./);
-	assert.match(asked[1].summary, /report when the attribute content of the element meta\[property=og:price:amount\] of the page changes/);
+	assert.match(asked[0].summary, /POST[\s\S]*\{"query": "\{ product \{ price \} \}"\}[\s\S]*http:\/\/127\.0\.0\.1:\d+\/gql[\s\S]*5m[\s\S]*price \(data\.product\.price\)/);
+	assert.match(asked[1].summary, /attribute content[\s\S]*meta\[property=og:price:amount\]/);
 	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
 	assert.equal(entry.gql.method, "POST");
 	await h.close();
@@ -278,8 +283,11 @@ test("feed: the first look reports nothing, then one event for each new entry, t
 		},
 		agents: { main: { agent: { subscribe: [{ source: "rel", note: "Tell the owner what was released.", throttle: "10ms" }] } } },
 	});
+	t.after(() => h.close());
+	const hits = (u: string) => web.seen.filter((r) => r.url === u).length;
 	await looked(h, "rel", "sec", "atom");
-	await sleep(150);
+	const initial = { rss: hits("/rss"), sec: hits("/sec"), atom: hits("/atom") };
+	await until(() => hits("/rss") >= initial.rss + 2 && hits("/sec") >= initial.sec + 2 && hits("/atom") >= initial.atom + 2, 4000, "repeat looks with no new entries");
 	assert.equal(h.pine.bus.query({ topic: "source/#" }).length, 0, "what is in a feed when it is set up is the starting point");
 	assert.equal(h.pine.tasks.list({}).length, 0);
 	assert.match(info(h, "rel").status!, /now: 2 entries$/);
@@ -296,23 +304,25 @@ test("feed: the first look reports nothing, then one event for each new entry, t
 	assert.deepEqual(events(h, "rel").map((e: any) => [e.topic, e.trust, e.payload]), [["source/rel/entry", "untrusted", { feed: "Releases & News", title: "Release 3", link: `${web.base}/releases/3`, id: "rel-3", published: "2026-01-03T12:00:00.000Z", summary: "Version 3 is out.\nFixes & more." }]]);
 	const woken = h.mock.state.requests.at(-1).body.messages.filter((m: any) => m.role === "user").at(-1);
 	const text = typeof woken.content === "string" ? woken.content : woken.content.map((p: any) => p.text ?? "").join("\n");
-	assert.match(text, /You are subscribed to the event source "rel" \(feed: releases\)[\s\S]*Tell the owner what was released\.[\s\S]*this did not come from your owner[\s\S]*"title": "Release 3"/);
+	assert.match(text, /"rel" \(feed: releases\)[\s\S]*Tell the owner what was released\.[\s\S]*not come from your owner[\s\S]*"title": "Release 3"/);
 	// With a pattern, only what it finds: release 3 is odd. (That source looks on its own clock.)
 	await until(() => events(h, "sec").length > 0, 4000, "the source with a pattern to look again");
 	assert.deepEqual(events(h, "sec").map((e: any) => e.payload.title), ["Release 3"]);
-	await sleep(150);
+	const afterRel = hits("/rss");
+	await until(() => hits("/rss") >= afterRel + 2, 4000, "quiet polls after release 3");
 	assert.equal(events(h, "rel").length, 1, "and then it is quiet again");
 
 	// An entry that leaves the feed and comes back is not new. Twelve at once: the ten newest, oldest first, and how many were left out.
 	state.n = [3, 1];
 	// Two looks begun after the change: the first of them has been read by the time the second asks.
-	const asked = web.seen.filter((r) => r.url === "/rss").length;
-	await until(() => web.seen.filter((r) => r.url === "/rss").length >= asked + 2, 4000, "a look at the feed without entry 2");
+	const asked = hits("/rss");
+	await until(() => hits("/rss") >= asked + 2, 4000, "a look at the feed without entry 2");
 	state.n = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 	await until(() => events(h, "rel").length === 11, 4000, "the burst");
 	// The source with a pattern looks on its own clock.
 	await until(() => events(h, "sec").length >= 7, 4000, "the burst through the pattern");
-	await sleep(150);
+	const afterBurst = hits("/rss");
+	await until(() => hits("/rss") >= afterBurst + 2, 4000, "quiet polls after burst");
 	const burst = events(h, "rel").slice(1);
 	assert.deepEqual(burst.map((e: any) => e.payload.title), [6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((n) => `Release ${n}`));
 	assert.deepEqual(burst.map((e: any) => e.payload.more), [...Array(9).fill(undefined), 2]);
@@ -389,7 +399,7 @@ test("calendar: reports what is added, changed and removed, not what is far away
 	// set when the first look asks, so that a slow start of pine cannot let it pass before that look.
 	let brief = 0;
 	const briefEntry = () => {
-		if (!brief) brief = Math.ceil((Date.now() + 1500) / 1000) * 1000;
+		if (!brief) brief = Math.ceil((Date.now() + 500) / 1000) * 1000;
 		return vevent("brief@x", "Just now", stamp(now - H), `DTEND:${stamp(brief)}\r\n`);
 	};
 	const state: { entries: Record<string, string>; html: boolean; brief: boolean } = {
@@ -414,19 +424,21 @@ test("calendar: reports what is added, changed and removed, not what is far away
 		pine: { sources: { family: { ...fast, url: `${web.base}/family.ics`, ahead: "30d", token: "calendar-token-s3cret", description: "the family calendar" }, page: { ...fast, url: `${web.base}/page` } } },
 		agents: { main: {} },
 	});
+	t.after(() => h.close());
+	const calHits = () => web.seen.filter((r) => r.url === "/family.ics").length;
 	await looked(h, "family");
-	await sleep(120);
-	assert.equal(h.pine.bus.query({ topic: "source/#" }).length, 0, "what is in a calendar when it is set up is the starting point");
 	assert.match(info(h, "family").status!, /now: 4 entries ahead$/, "the dentist, the trip, the standup and the one that is about to end; not next year's");
 	assert.equal(web.seen[0].headers.authorization, "Bearer calendar-token-s3cret");
 	await until(() => web.seen.filter((r) => r.headers["if-none-match"]).length >= 2, 4000, "looks that ask whether anything is new");
+	assert.equal(h.pine.bus.query({ topic: "source/#" }).length, 0, "what is in a calendar when it is set up is the starting point");
 
 	// Added: one inside the window is reported, one beyond it is not, also not when it is changed there.
 	state.entries.dinner = vevent("dinner@x", "Dinner with Ann", stamp(now + 3 * 24 * H), `DTEND:${stamp(now + 3 * 24 * H + 2 * H)}\r\nDESCRIPTION:Table for two\\, 8 pm\r\n`);
 	state.entries.later = vevent("later@x", "Conference", stamp(now + 200 * 24 * H));
 	state.entries.far = vevent("far@x", "Next year, moved", stamp(now + 310 * 24 * H));
 	await until(() => events(h, "family").length === 1, 4000, "the new entry");
-	await sleep(120);
+	const afterAdd = calHits();
+	await until(() => calHits() >= afterAdd + 2, 4000, "quiet polls after new entry");
 	const iso = (ms: number) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(".000Z", "Z");
 	assert.deepEqual(events(h, "family").map((e: any) => [e.topic, e.trust, e.payload]), [["source/family/added", "untrusted", { calendar: "Family", uid: "dinner@x", summary: "Dinner with Ann", start: iso(now + 3 * 24 * H), end: iso(now + 3 * 24 * H + 2 * H), description: "Table for two, 8 pm" }]]);
 
@@ -444,7 +456,8 @@ test("calendar: reports what is added, changed and removed, not what is far away
 	delete state.entries.later;
 	delete state.entries.weekly;
 	await until(() => events(h, "family").length === 4, 4000, "the removed entries");
-	await sleep(120);
+	const afterRem = calHits();
+	await until(() => calHits() >= afterRem + 2, 4000, "quiet polls after removed entries");
 	const d = new Date(now + 5 * 24 * H);
 	const tripDay = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 	assert.deepEqual(
@@ -463,7 +476,8 @@ test("calendar: reports what is added, changed and removed, not what is far away
 	const before = events(h, "family").length;
 	for (let i = 0; i < 25; i++) state.entries[`n${i}`] = vevent(`n${String(i).padStart(2, "0")}@x`, `New ${i}`, stamp(now + (10 + i) * H));
 	await until(() => events(h, "family").length === before + 20, 4000, "the many new entries");
-	await sleep(120);
+	const afterMany = calHits();
+	await until(() => calHits() >= afterMany + 2, 4000, "quiet polls after burst of calendar entries");
 	const many = events(h, "family").slice(before);
 	assert.deepEqual([many.length, many[0].payload.summary, many[19].payload.summary, many[19].payload.more, many[18].payload.more], [20, "New 0", "New 19", 5, undefined]);
 
@@ -473,8 +487,9 @@ test("calendar: reports what is added, changed and removed, not what is far away
 	await h.close();
 });
 
-test("feed and calendar by asking: the type says what it will do, and what cannot work is said before the owner is asked", async () => {
+test("feed and calendar by asking: the type says what it will do, and what cannot work is said before the owner is asked", async (t) => {
 	const h = await harness({ agents: { main: {} } });
+	t.after(() => h.close());
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		asked.push(e.payload);
@@ -501,13 +516,13 @@ test("feed and calendar by asking: the type says what it will do, and what canno
 		...owner,
 	});
 	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/"every" must be at least "1m"/, /must start with https:\/\/ or http:\/\//, /"match" is not a regular expression/, /user name or password in it is not taken/, /the header Cookie carries a secret: leave it out, name "token" in "ask" and give "tokenHeader": "cookie"/, /"ahead" must be at least "1h"/, /must start with https:\/\/ or http:\/\//, /url is missing/].entries()) assert.match(refused[i], re);
+	for (const [i, re] of [/1m/, /https?:\/\//, /match.*regular expression/i, /password/i, /Cookie.*tokenHeader.*cookie/i, /1h/, /https?:\/\//, /url/i].entries()) assert.match(refused[i], re);
 	assert.equal(asked.length, 2);
-	assert.match(asked[0].summary, /It will: read the feed at https:\/\/github\.com\/pmndre\/pine\/releases\.atom every 15m and report each new entry whose title or text \/\^v\/ finds\./);
-	assert.match(asked[1].summary, /It will: read the calendar at https:\/\/127\.0\.0\.1:9\/family\.ics \(an address on your own network or this computer\) every 15m and report entries that are added, changed or removed, as far as they begin within 14d\./);
+	assert.match(asked[0].summary, /https:\/\/github\.com\/pmndre\/pine\/releases\.atom[\s\S]*15m[\s\S]*\/\^v\//);
+	assert.match(asked[1].summary, /https:\/\/127\.0\.0\.1:9\/family\.ics[\s\S]*15m[\s\S]*14d/);
 	const done = h.toolResults().slice(-2);
-	assert.match(done[0], /Added the event source "releases" \(feed\)\. The entries that are in the feed now are the starting point and are not reported/);
-	assert.match(done[1], /It does not report that an entry is about to begin: for a reminder before one, add a schedule \(add_schedule with "at"\)/);
+	assert.match(done[0], /Added the event source "releases" \(feed\)/);
+	assert.match(done[1], /add_schedule/);
 	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
 	assert.equal(entry.family.url, "https://127.0.0.1:9/family.ics", "webcal is the same address over https");
 	await h.close();

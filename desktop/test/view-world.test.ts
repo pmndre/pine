@@ -1,7 +1,7 @@
 // The view panel's world, built from events as the daemon sends them, without a window.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { colorFor, fromText, World } from "../src/view-world.ts";
+import { fromText, World } from "../src/view-world.ts";
 
 let id = 100;
 const ev = (topic: string, payload: any, more: { source?: string; trust?: string; cause?: number; ts?: number } = {}) => ({ id: id++, ts: more.ts ?? 1000 + id, topic, source: more.source ?? "agent:x", payload, trust: more.trust ?? "owner", cause: more.cause });
@@ -99,13 +99,6 @@ test("the tasks there were before the view opened are seeded, and ended work is 
 	w.prune(2000 + 31 * 60_000);
 	assert.ok(!w.jobs.has(6), "ended half an hour ago");
 	assert.ok(w.jobs.has(7) && w.jobs.has(8), "work that runs stays");
-});
-
-test("an agent without a color of its own gets one from the palette, the same every time", () => {
-	const palette = ["#111111", "#222222", "#333333"];
-	assert.equal(colorFor({ id: "scout", color: "#4a7fd9" }, palette), "#4a7fd9");
-	assert.equal(colorFor({ id: "scout" }, palette), colorFor({ id: "scout" }, palette));
-	assert.ok(palette.includes(colorFor({ id: "scout" }, palette)));
 });
 
 test("work whose end was never heard is not at work for ever: what the daemon no longer runs is ended as its record says", () => {

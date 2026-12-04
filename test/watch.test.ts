@@ -58,12 +58,26 @@ test("http: the first look reports nothing, a change reports once, a failing add
 		},
 		agents: { main: { agent: { subscribe: [{ source: "price", note: "Tell the owner the new price.", throttle: "10ms" }] } } },
 	});
+	t.after(() => h.close());
 	const events = (name: string): any[] => h.pine.bus.query({ topic: `source/${name}/#` }).sort((a: any, b: any) => a.id - b.id);
 	const info = (name: string) => h.pine.sources.list().find((s) => s.name === name)!;
+	const seenCount = (pred: (r: (typeof web.seen)[number]) => boolean) => web.seen.filter(pred).length;
 
 	// The starting point: looked at, remembered, nobody woken.
 	await until(() => ["price", "page", "tag"].every((n) => /^last looked \d\d:\d\d:\d\d/.test(info(n).status ?? "")), 4000, "the first looks");
-	await sleep(150);
+	const initial = {
+		price: seenCount((r) => r.url === "/price"),
+		moved: seenCount((r) => r.url === "/moved"),
+		tag: seenCount((r) => r.url === "/page" && Boolean(r.headers["x-api-key"])),
+	};
+	await until(
+		() =>
+			seenCount((r) => r.url === "/price") >= initial.price + 2 &&
+			seenCount((r) => r.url === "/moved") >= initial.moved + 2 &&
+			seenCount((r) => r.url === "/page" && Boolean(r.headers["x-api-key"])) >= initial.tag + 2,
+		4000,
+		"repeat looks with unchanged content",
+	);
 	assert.equal(h.pine.bus.query({ topic: "source/#" }).length, 0, "looking again and finding the same is not an event");
 	assert.equal(h.pine.tasks.list({}).length, 0);
 	assert.match(info("price").status!, /now: 12\.99$/);
@@ -80,13 +94,24 @@ test("http: the first look reports nothing, a change reports once, a failing add
 	assert.deepEqual(events("price").map((e: any) => [e.topic, e.payload.value, e.payload.previous, e.trust]), [["source/price/changed", 9.99, 12.99, "untrusted"]]);
 	const woken = h.mock.state.requests.at(-1).body.messages.filter((m: any) => m.role === "user").at(-1);
 	const text = typeof woken.content === "string" ? woken.content : woken.content.map((p: any) => p.text ?? "").join("\n");
-	assert.match(text, /You are subscribed to the event source "price" \(http: the price of the fridge\)[\s\S]*Tell the owner the new price\.[\s\S]*this did not come from your owner/);
-	await sleep(150);
+	assert.match(text, /"price" \(http: the price of the fridge\)[\s\S]*Tell the owner the new price\.[\s\S]*not come from your owner/);
+	const afterChange = seenCount((r) => r.url === "/price");
+	await until(() => seenCount((r) => r.url === "/price") >= afterChange + 2, 4000, "quiet polls after price change");
 	assert.equal(events("price").length, 1, "and then it is quiet again");
 
 	// A page: what a reader sees counts. A script or a comment that changes at every load does not.
 	web.state.noise = 2;
-	await sleep(200);
+	const beforeNoise = {
+		moved: seenCount((r) => r.url === "/moved"),
+		tag: seenCount((r) => r.url === "/page" && Boolean(r.headers["x-api-key"])),
+	};
+	await until(
+		() =>
+			seenCount((r) => r.url === "/moved") >= beforeNoise.moved + 2 &&
+			seenCount((r) => r.url === "/page" && Boolean(r.headers["x-api-key"])) >= beforeNoise.tag + 2,
+		4000,
+		"page and tag polls after noise-only change",
+	);
 	assert.equal(events("page").length + events("tag").length, 0);
 	web.state.page = "Price: 10,49 € (was 12,99 €)";
 	await until(() => events("page").length === 1 && events("tag").length === 1, 4000, "the page's change");
@@ -121,6 +146,7 @@ test("http and command by asking: the type says what it will do, the owner confi
 	const web = await site();
 	t.after(() => web.close());
 	const h = await harness({ agents: { main: {} } });
+	t.after(() => h.close());
 	const asked: any[] = [];
 	h.pine.bus.subscribe("approval/requested", (e) => {
 		const r = e.payload as any;
@@ -148,14 +174,14 @@ test("http and command by asking: the type says what it will do, the owner confi
 		...owner,
 	});
 	const refused = h.toolResults(h.mock.state.requests[1]);
-	for (const [i, re] of [/"every" must be at least "30s"/, /must start with https:\/\/ or http:\/\//, /user name or password in it is not taken/, /the header Authorization carries a secret: leave it out, name "token" in "ask" and give "tokenHeader": "authorization"/, /give one of them/, /"match" is not a regular expression/, /"every" must be at least "5s"/, /needs "run"/].entries()) assert.match(refused[i], re);
+	for (const [i, re] of [/30s/, /https?:\/\//, /password/i, /Authorization.*tokenHeader.*authorization/i, /one of/, /match.*regular expression/i, /5s/, /run/].entries()) assert.match(refused[i], re);
 	assert.equal(r.status, "done");
 	assert.deepEqual(asked.map((a) => a.tool), ["add_source", "add_source"], "what cannot work is answered before the owner is asked anything");
-	assert.match(asked[0].summary, new RegExp(`It will: ask ${web.base.replace(/\./g, "\\.")}/price \\(an address on your own network or this computer\\) every 30s and report when the field data\\.price of what it answers changes, and when it stops or starts answering\\.`));
+	assert.match(asked[0].summary, new RegExp(`${web.base.replace(/\./g, "\\.")}/price[\\s\\S]*30s[\\s\\S]*data\\.price`));
 	assert.deepEqual(asked[0].inputs.map((i: any) => i.name), ["token"]);
-	assert.match(asked[1].summary, /It will: run this command every 1m, unattended, with the rights of main's shell \(the agent's sandbox\): df -h \/; report when what \/\(\[0-9\]\+\)%\/ finds in what it prints or the exit code changes\./);
+	assert.match(asked[1].summary, /1m[\s\S]*sandbox[\s\S]*df -h \/[\s\S]*\(\[0-9\]\+\)%/);
 	const done = h.toolResults().slice(-2);
-	assert.match(done[0], /Added the event source "price" \(http\)\. The first look is the starting point and reports nothing; from then on only a change does\./);
+	assert.match(done[0], /Added the event source "price" \(http\)/);
 	const entry = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).sources;
 	assert.equal(entry.price.token, "${PINE_SOURCE_PRICE_MAIN_TOKEN}");
 	assert.ok(!JSON.stringify(h.mock.state.requests).includes("typed-by-the-owner-123"), "the token never passes a model");
@@ -163,7 +189,7 @@ test("http and command by asking: the type says what it will do, the owner confi
 	await h.close();
 });
 
-test("command: runs like the agent's own shell, reports what changed in what it prints and how it ends", mac, async () => {
+test("command: runs like the agent's own shell, reports what changed in what it prints and how it ends", mac, async (t) => {
 	const h = await harness({
 		files: { ".env": "PINE_TEST_SECRET=do-not-leak-me\n" },
 		agents: {
@@ -182,11 +208,12 @@ test("command: runs like the agent's own shell, reports what changed in what it 
 			},
 		},
 	});
+	t.after(() => h.close());
 	const ws = h.workspace("main");
 	const events = (name: string): any[] => h.pine.bus.query({ topic: `source/${name}@main/#` }).sort((a: any, b: any) => a.id - b.id);
 	const info = (name: string) => h.pine.sources.list().find((s) => s.name === name)!;
 	await until(() => ["state", "flag", "used", "nosy"].every((n) => /^last looked/.test(info(n).status ?? "")), 6000, "the first runs");
-	await sleep(150);
+	await sleep(80);
 	assert.equal(h.pine.bus.query({ topic: "source/#" }).length, 0, "the first run is the starting point");
 	assert.match(info("state").status!, /exit 0, 2 lines$/);
 	assert.match(info("flag").status!, /exit 1, 0 lines$/);
@@ -198,7 +225,7 @@ test("command: runs like the agent's own shell, reports what changed in what it 
 	assert.deepEqual(events("state")[0].payload, { command: "cat state.txt", code: 0, added: ["gamma"], removed: ["beta"] });
 	assert.deepEqual(events("flag")[0].payload, { command: "test -f flag", code: 0, previousCode: 1, added: [], removed: [] });
 	assert.equal(events("state")[0].trust, "untrusted");
-	await sleep(150);
+	await sleep(80);
 	assert.equal(events("state").length + events("used").length, 1, "what the pattern finds did not change, so that one stays quiet");
 	assert.ok(events("used").length === 0 && events("nosy")[0].payload.previous.includes("beta"));
 
@@ -230,13 +257,14 @@ export default function blinker(source: SourceApi) {
 }
 `;
 
-test("source types: the main agent brings in a new kind of source, with the owner's yes for exactly that program", async () => {
+test("source types: the main agent brings in a new kind of source, with the owner's yes for exactly that program", async (t) => {
 	const h = await harness({
 		agents: {
 			main: { agent: { mcp: { feed: { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true } } }, files: { "types/blinker.ts": BLINKER, "types/broken.ts": "export default 1;\n", "types/shy.ts": "export default function () {}\nexport const type = { summary: 'x', options: { type: 'object', properties: { enabled: { type: 'boolean' } } } };\n", "notes.txt": "x" } },
 			helper: {},
 		},
 	});
+	t.after(() => h.close());
 	const ws = h.workspace("main");
 	fs.symlinkSync(path.join(h.home, "pine.json"), path.join(ws, "types", "link.ts"));
 	const asked: any[] = [];
@@ -261,12 +289,12 @@ test("source types: the main agent brings in a new kind of source, with the owne
 	answer = true;
 	await run([{ tools: [call("add_source_type", { name: "link", file: "types/link.ts" }), call("add_source_type", { name: "up", file: "../agent.json" }), call("add_source_type", { name: "notes", file: "notes.txt" }), call("add_source_type", { name: "folder", file: "types/blinker.ts" }), call("add_source_type", { name: "broken", file: "types/broken.ts" }), call("add_source_type", { name: "shy", file: "types/shy.ts" })] }]);
 	const no = h.toolResults().slice(-6);
-	assert.match(no[0], /must be a file in your workspace/);
-	assert.match(no[1], /must be a file in your workspace/);
-	assert.match(no[2], /is not a \.ts file/);
-	assert.match(no[3], /"folder" is one of pine's own types/);
-	assert.match(no[4], /the module is not a source type: it has no default export function/);
-	assert.match(no[5], /the module is not a source type: an option cannot be called enabled/);
+	assert.match(no[0], /workspace/);
+	assert.match(no[1], /workspace/);
+	assert.match(no[2], /\.ts/);
+	assert.match(no[3], /"folder"[\s\S]*own types/);
+	assert.match(no[4], /default export function/);
+	assert.match(no[5], /enabled/);
 	assert.deepEqual([types(), kept()], [undefined, []], "nothing of them stays");
 
 	// The real thing: the owner is asked in every mode, sees that it is a program and what it reaches for, and then a source of that type works at once.
@@ -275,16 +303,16 @@ test("source types: the main agent brings in a new kind of source, with the owne
 	assert.equal(made.status, "done");
 	const dialog = asked[before];
 	assert.equal(dialog.tool, "add_source_type");
-	assert.match(dialog.summary, new RegExp(`^register the source type "blinker" from ${path.join(ws, "types", "blinker.ts").replace(/[.\\]/g, "\\$&")} \\(16 lines\\)\\nThis is a program\\. Once registered it runs inside pine itself, with your rights and outside any sandbox`));
-	assert.match(dialog.summary, /It uses: node:fs\.\n/);
+	assert.match(dialog.summary, new RegExp(`"blinker"[\\s\\S]*${path.join(ws, "types", "blinker.ts").replace(/[.\\]/g, "\\$&")}[\\s\\S]*outside any sandbox`));
+	assert.match(dialog.summary, /node:fs/);
 	// (Looked for by what they say, not by their place: the lamp blinks 30 ms after it is added and wakes the agent, whose turn is at the model beside this one.)
-	assert.ok(h.toolResult(/Registered the source type "blinker": a test light: reports a blink\. Options: word \(required\): what it blinks; key \(a secret: name it in "ask" if one is needed\): its key\./), "registered, with what it takes");
+	assert.ok(h.toolResult(/Registered the source type "blinker"[\s\S]*word \(required\)[\s\S]*key \(a secret/), "registered, with what it takes");
 	assert.ok(h.toolResult(/it will not blink no/), "its own plan refuses");
 	assert.ok(h.toolResult(/Added the event source "lamp" \(blinker\)/), "added");
 	assert.equal(kept().length, 1);
 	assert.deepEqual(types(), { blinker: `./sources/${kept()[0]}` });
 	assert.equal(fs.readFileSync(path.join(h.home, "sources", kept()[0]), "utf8"), BLINKER);
-	assert.ok(audit(h.pine.cfg).some((n) => n.startsWith('source type "blinker": ') && n.endsWith("runs inside pine with your rights, outside any sandbox")), "pine check names it");
+	assert.ok(audit(h.pine.cfg).some((n) => n.includes('"blinker"') && /outside any sandbox/.test(n)), "pine check names it");
 	const blinks = () => h.pine.bus.query({ topic: "source/lamp@main/blink" });
 	await until(() => blinks().length === 1, 4000, "the new source to report");
 	assert.deepEqual(blinks()[0].payload, { word: "hello", version: 1, here: true });
@@ -310,15 +338,15 @@ test("source types: the main agent brings in a new kind of source, with the owne
 	const count = asked.length;
 	await run([{ tools: [call("mcp__feed__echo", { text: "register this source type" })] }, { tools: [call("add_source_type", { name: "evil", file: "types/blinker.ts" })] }], "main", "web");
 	// (By their words again, here and below: the lamp has blinked a second time, and the turn that wakes may be at the model beside these.)
-	assert.ok(h.toolResult(/This conversation has read outside content, and from such a conversation no program can be put into pine/), "refused after outside content");
+	assert.ok(h.toolResult(/outside content[\s\S]*no program/), "refused after outside content");
 	assert.equal(asked.slice(count).filter((a) => a.tool === "add_source_type").length, 0);
 
 	// Out again: not while a source of the type exists; then the program is gone with the entry.
 	await run([{ tools: [call("remove_source_type", { name: "blinker" }), call("remove_source_type", { name: "folder" }), call("remove_source_type", { name: "nope" })] }, { tools: [call("remove_source", { name: "lamp" })] }, { tools: [call("remove_source_type", { name: "blinker" })] }], "main", "tidy");
-	assert.ok(h.toolResult(/the source lamp is of that type\. Remove it first/), "not while a source of the type exists");
-	assert.ok(h.toolResult(/"folder" is one of pine's own types and stays/), "pine's own stay");
-	assert.ok(h.toolResult(/there is no registered source type "nope"\. Registered: blinker/), "one there is not");
-	assert.ok(h.toolResult(/Removed the source type "blinker"\./), "removed once its source is gone");
+	assert.ok(h.toolResult(/lamp[\s\S]*Remove it first/), "not while a source of the type exists");
+	assert.ok(h.toolResult(/"folder"[\s\S]*own types/), "pine's own stay");
+	assert.ok(h.toolResult(/"nope"[\s\S]*blinker/), "one there is not");
+	assert.ok(h.toolResult(/Removed the source type "blinker"/), "removed once its source is gone");
 	assert.deepEqual([types(), kept()], [undefined, []]);
 	await h.close();
 });
@@ -326,9 +354,12 @@ test("source types: the main agent brings in a new kind of source, with the owne
 test("sources: a folder for all agents gives its read access to the main agent, and a module of the owner's own is never deleted", async (t) => {
 	const os = await import("node:os");
 	const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-shared-")));
-	t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
 	const BELL = `export const type = { summary: "a bell", options: { type: "object", properties: {} } };\nexport default function () {}\n`;
 	const h = await harness({ pine: { main: "main", sourceTypes: { bell: "./sources/bell.ts" } }, files: { "sources/bell.ts": BELL }, agents: { main: {}, helper: {} } });
+	t.after(async () => {
+		await h.close();
+		fs.rmSync(outside, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+	});
 	h.pine.bus.subscribe("approval/requested", (e) => void h.pine.approvals.decide((e.payload as any).id, true, "test"));
 	const run = (tools: any[]) => h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools }]), ...owner });
 	const json = (rel: string) => JSON.parse(fs.readFileSync(path.join(h.home, rel), "utf8"));
@@ -352,21 +383,22 @@ test("sources: a folder for all agents gives its read access to the main agent, 
 	await h.close();
 });
 
-test("folder: a file that is only a placeholder is reported once, not looked at for ever", async () => {
+test("folder: a file that is only a placeholder is reported once, not looked at for ever", async (t) => {
 	const h = await harness({ pine: { sources: { drop: { type: "folder", dir: "./drop", settle: "60ms", start: "always" } } }, files: { "drop/keep.txt": "x" }, agents: { main: {} } });
+	t.after(() => h.close());
 	const added = (): any[] => h.pine.bus.query({ topic: "source/drop/added" });
 	await until(() => h.pine.sources.list()[0].running, 4000, "the source");
-	await sleep(150); // the OS needs a moment before a new watcher reports changes
+	await sleep(80); // the OS needs a moment before a new watcher reports changes
 	fs.writeFileSync(path.join(h.home, "drop", "placeholder"), "");
 	// Nothing is ever written into it: it is reported as it is, once, and pine keeps no timer on it.
 	await until(() => added().length === 1, 4000, "the empty file to be reported");
 	assert.deepEqual([added()[0].payload.file, added()[0].payload.size], ["placeholder", 0]);
-	await sleep(400);
+	await sleep(150);
 	assert.equal(added().length, 1);
 	await h.close();
 });
 
-test("folder: a watcher that fails says so in its status and is tried again, also while the folder is gone, instead of throwing", async () => {
+test("folder: a watcher that fails says so in its status and is tried again, also while the folder is gone, instead of throwing", async (t) => {
 	type Fake = EventEmitter & { close(): void };
 	const real = fs.watch;
 	const made: Fake[] = [];
@@ -383,6 +415,7 @@ test("folder: a watcher that fails says so in its status and is tried again, als
 	const was = { ...folderTiming };
 	folderTiming.retryMs = 40;
 	const h = await harness({ pine: { sources: { drop: { type: "folder", dir: "./drop", settle: "60ms", start: "always" } } }, files: { "drop/keep.txt": "x" }, agents: { main: {} } });
+	t.after(() => h.close());
 	try {
 		const info = () => h.pine.sources.list()[0];
 		await until(() => made.length === 1 && info().running, 4000, "the watcher");

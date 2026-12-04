@@ -27,10 +27,19 @@ const freePort = () =>
 		});
 	});
 
+/** Remove a temp folder after handles in it are closed, tolerating transient Windows locks. */
+function removeDir(dir: string): void {
+	try {
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+	} catch (e: any) {
+		if (process.platform !== "win32" || (e?.code !== "EPERM" && e?.code !== "EBUSY")) throw e;
+	}
+}
+
 /** A folder of the test's own, gone with the test. */
 function scratch(t: { after(fn: () => void): void }, where = os.tmpdir()): string {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(where, "pine-cleanup-")));
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	t.after(() => removeDir(dir));
 	return dir;
 }
 
@@ -40,8 +49,11 @@ function scratchDb(t: { after(fn: () => void): void }): { dir: string; db: Retur
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-cleanup-")));
 	const db = openDb(dir);
 	t.after(() => {
-		db.close();
-		fs.rmSync(dir, { recursive: true, force: true });
+		try {
+			db.close();
+		} finally {
+			removeDir(dir);
+		}
 	});
 	return { dir, db };
 }
@@ -152,7 +164,7 @@ test("cleanup: tidied files wait in the workspace's trash, where they lay, and g
 	assert.ok(fs.existsSync(path.join(outside, "victim.txt")));
 
 	// A trash that is a link somewhere else takes nothing.
-	fs.rmSync(path.join(ws, ".trash"), { recursive: true });
+	fs.rmSync(path.join(ws, ".trash"), { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	fs.symlinkSync(outside, path.join(ws, ".trash"));
 	await assert.rejects(toTrash(ws, [nameIn(ws, "audio/b.mp3")]));
 	assert.ok(fs.existsSync(path.join(ws, "audio", "b.mp3")));
@@ -772,9 +784,9 @@ function repository(t: { after(fn: () => void): void }): { dir: string; git: (..
 }
 
 test("cleanup: a worktree nobody works in goes once its work is merged, is folded when its days are up, and its work is never dropped", boxed, async (t) => {
-	const { dir, git } = repository(t);
 	const h = await harness({ agents: { main: {} } });
 	t.after(() => h.close());
+	const { dir, git } = repository(t);
 	const m = h.pine.agents;
 	const bash = (command: string) => call("bash", { command });
 	const run = (session: string, steps: any[]) => m.run({ agent: "main", prompt: mockMsg(steps), session, ...owner });
@@ -834,9 +846,9 @@ test("cleanup: a worktree nobody works in goes once its work is merged, is folde
 });
 
 test("cleanup: a sub-agent's worktree that a stopped pine left is finished like its run would have, and a merged sub-agent branch is deleted", boxed, async (t) => {
-	const { dir, git } = repository(t);
 	const h = await harness({ agents: { main: {} } });
 	t.after(() => h.close());
+	const { dir, git } = repository(t);
 	const m = h.pine.agents;
 	const tree = await m.taskWorktree(dir, "talk-sub");
 	fs.writeFileSync(path.join(tree.path, "made.txt"), "by a sub-agent\n");

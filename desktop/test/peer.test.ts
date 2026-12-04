@@ -4,10 +4,25 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
+import { createRequire } from "node:module";
 import type { Duplex } from "node:stream";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { answer, iceServerOf, iceServersOf, offer, pathOf, pathOfPair, type Peer, type RelayServer, type Signal, tryRelay } from "../electron/access/peer.ts";
 import { freeUdpPort, silentUdpPort, startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
+
+const tick = () => new Promise<void>((r) => setImmediate(r));
+
+// Drain deferred node-datachannel closes (tryRelay/release schedule setImmediate) and join its
+// native threads before --test-force-exit terminates the process on Windows.
+after(async () => {
+	await tick();
+	await tick();
+	try {
+		createRequire(import.meta.url)("node-datachannel").cleanup();
+	} catch {
+		// native binding unavailable or already cleaned up
+	}
+});
 
 const until = async (what: string, ok: () => boolean, ms = 5000) => {
 	const end = Date.now() + ms;
@@ -75,6 +90,7 @@ test("two peers on this computer open the ssh channel and pass bytes both ways",
 	} finally {
 		computer.close();
 		browser.close();
+		await Promise.all([computer.closed, browser.closed]);
 	}
 });
 
@@ -100,6 +116,7 @@ test("several megabytes cross both ways at once, whole and in order, in large wr
 	} finally {
 		computer.close();
 		browser.close();
+		await Promise.all([computer.closed, browser.closed]);
 	}
 });
 
@@ -107,8 +124,12 @@ test("a writer waits while the channel holds too much, and no message is above 1
 	const { computer, browser } = pair();
 	try {
 		const [a, b] = await Promise.all([computer.channel, browser.channel]);
-		const sizes: number[] = [];
-		b.on("data", (chunk: Buffer) => sizes.push(chunk.length));
+		let maxChunk = 0;
+		let received = 0;
+		b.on("data", (chunk: Buffer) => {
+			if (chunk.length > maxChunk) maxChunk = chunk.length;
+			received += chunk.length;
+		});
 		// One write of 16 MiB: what waits in the channel to be sent stays near the threshold the
 		// whole time, instead of the whole write being handed to the channel at once.
 		const big = randomBytes(16 * 1024 * 1024);
@@ -121,13 +142,14 @@ test("a writer waits while the channel holds too much, and no message is above 1
 		sample();
 		await new Promise<void>((resolve, reject) => a.write(big, (e) => (e ? reject(e) : resolve())));
 		writing = false;
-		while (sizes.reduce((x, y) => x + y, 0) < big.length) await new Promise((r) => setTimeout(r, 20));
+		await until("all 16 MiB received", () => received >= big.length, 15_000);
 		assert.ok(most > 0, "the channel was busy at some point");
 		assert.ok(most <= 2 * 1024 * 1024, `at most ${most} bytes waited in the channel`);
-		assert.ok(Math.max(...sizes) <= 16 * 1024, `largest message ${Math.max(...sizes)}`);
+		assert.ok(maxChunk <= 16 * 1024, `largest message ${maxChunk}`);
 	} finally {
 		computer.close();
 		browser.close();
+		await Promise.all([computer.closed, browser.closed]);
 	}
 });
 
@@ -165,6 +187,7 @@ test("the path a connection took can be read from the peer: on this computer, th
 	} finally {
 		computer.close();
 		browser.close();
+		await Promise.all([computer.closed, browser.closed]);
 	}
 });
 
@@ -239,6 +262,7 @@ test("with a relay, the computer offers an address on it among its candidates; t
 	} finally {
 		computer.close();
 		browser.close();
+		await Promise.all([computer.closed, browser.closed]);
 		await turn.close();
 	}
 });
@@ -258,6 +282,7 @@ test("two peers that offer nothing but addresses on the relay reserve them and e
 	// loopback, rightly named "lan": so the two meet in a process of their own.
 	const script = `
 		import assert from "node:assert/strict";
+		import { createRequire } from "node:module";
 		import { answer, offer } from ${JSON.stringify(new URL("../electron/access/peer.ts", import.meta.url).href)};
 		import { startTurn, TURN_PASSWORD, TURN_USER } from ${JSON.stringify(new URL("./support/turn.ts", import.meta.url).href)};
 		const turn = await startTurn();
@@ -275,14 +300,24 @@ test("two peers that offer nothing but addresses on the relay reserve them and e
 		a.write("relay");
 		// The computer's side is the one that names the path (the device list).
 		console.log(JSON.stringify({ back: await back, forth: await forth, path: computer.path(), relayed: turn.allocations() }));
+		computer.close();
+		browser.close();
+		await Promise.all([computer.closed, browser.closed]);
+		await turn.close();
+		await new Promise((r) => setImmediate(r));
+		await new Promise((r) => setImmediate(r));
+		createRequire(import.meta.url)("node-datachannel").cleanup();
+		// node-turn leaves unref-less nonce timers on the event loop; native peer threads are already joined above.
 		process.exit(0);
 	`;
 	const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
 	let out = "";
 	child.stdout.on("data", (b) => (out += b));
 	const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
-	await once(child, "exit");
+	const [code, signal] = await once(child, "exit");
 	clearTimeout(timer);
+	assert.equal(signal, null, "relay child process timed out");
+	assert.equal(code, 0, `relay child exited with ${code}`);
 	const said = JSON.parse(out.trim() || "{}");
 	assert.equal(said.back, "hello");
 	assert.equal(said.forth, "relay");
@@ -305,6 +340,8 @@ test("a try of a relay: usable when it gives an address, refused for a wrong pas
 		assert.equal(await tryRelay(relayOn(await freeUdpPort()), 800), "silent");
 		assert.equal(await tryRelay(relayOn(3478, { hostname: "relay.example.invalid" }), 800), "unknown");
 	} finally {
+		await tick();
+		await tick();
 		await silent.close();
 		await turn.close();
 	}
@@ -328,6 +365,7 @@ test("a relay without a user name or without a password does not keep a connecti
 		} finally {
 			computer.close();
 			browser.close();
+			await Promise.all([computer.closed, browser.closed]);
 		}
 	}
 });

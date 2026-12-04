@@ -140,7 +140,13 @@ const readAll = (channel: ClientChannel, enough: number) =>
 
 const closed = (client: Client) => new Promise<void>((resolve) => client.once("close", () => resolve()));
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = async (what: string, ok: () => boolean, ms = 5000) => {
+	const end = Date.now() + ms;
+	while (!ok()) {
+		if (Date.now() > end) throw new Error(`timed out: ${what}`);
+		await new Promise((r) => setTimeout(r, 10));
+	}
+};
 
 test("access server: a paired key runs the remote command and reads the daemon's service line; the channel stays open", async () => {
 	const s = await setup();
@@ -149,7 +155,7 @@ test("access server: a paired key runs the remote command and reads the daemon's
 	assert.equal(await firstLine(channel), serviceLine());
 	let gone = false;
 	channel.once("close", () => (gone = true));
-	await sleep(100);
+	await new Promise((r) => setTimeout(r, 50));
 	assert.equal(gone, false, "the channel is held like `cat` holds it");
 	client.end();
 });
@@ -419,8 +425,8 @@ test("access server: every session says who connected and when it left", async (
 	assert.ok(s.events[0].at instanceof Date);
 	client.end();
 	await closed(client);
-	// The server sees it leave a moment after the client saw its own end: waited for, not slept for.
-	for (let i = 0; i < 500 && s.events.length < 2; i++) await sleep(10);
+	// The server sees it leave a moment after the client saw its own end: waited for deterministically.
+	await until("server records disconnect event", () => s.events.length >= 2);
 	assert.deepEqual(
 		s.events.map((e) => [e.kind, e.id]),
 		[
@@ -439,7 +445,7 @@ test("access server: no more than the limit of connections at a time", async () 
 	a.end();
 	await closed(a);
 	// Until the server counts one connection less: its side of the close comes a moment after the client's.
-	for (let i = 0; i < 500 && s.server.connected().length > 1; i++) await sleep(10);
+	await until("server frees connection slot", () => s.server.connected().length <= 1);
 	(await s.connect()).end();
 	b.end();
 });

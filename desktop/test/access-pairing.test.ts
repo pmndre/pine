@@ -24,6 +24,8 @@ interface Setup {
 	/** Answers the owner's next question (or the pending one). */
 	answer(yes: boolean): void;
 	connect(username: string, privateKey?: string): Promise<Client>;
+	/** Closes a client and waits deterministically until its server-side stream has closed and settled. */
+	close(client: Client): Promise<void>;
 }
 
 const live: Setup[] = [];
@@ -43,6 +45,7 @@ async function setup(options: Partial<PairingOptions> = {}): Promise<Setup> {
 			asked.push({ ...request, signal });
 			answers.push(resolve);
 		});
+	const ends = new WeakMap<Client, Promise<void>>();
 	let server!: AccessServer;
 	const pairing = createPairing({ store, service: SERVICE, ask, computerName: () => "Studio Mac", cut: (id) => server.cut(id), ...options });
 	server = createAccessServer({ hostKey: store.hostKey(), admit: pairing.admit, daemon: async () => serviceLine });
@@ -59,14 +62,26 @@ async function setup(options: Partial<PairingOptions> = {}): Promise<Setup> {
 		},
 		connect(username, privateKey = s.browser.private) {
 			const [sock, end] = duplexPair();
+			const endClosed = new Promise<void>((resolve) => {
+				if (end.destroyed || end.closed) resolve();
+				else end.once("close", () => resolve());
+			});
 			server.accept(end);
 			const client = new ssh2.Client();
+			ends.set(client, endClosed);
 			return new Promise<Client>((resolve, reject) => {
 				client.once("ready", () => resolve(client));
 				client.once("error", reject);
 				client.once("close", () => reject(new Error("closed before it was ready")));
 				client.connect({ sock, username, privateKey, readyTimeout: 5000 } as ConnectConfig);
 			});
+		},
+		async close(client) {
+			const done = ends.get(client);
+			const clientClosed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+			client.end();
+			await Promise.all([done, clientClosed].filter(Boolean));
+			await tick();
 		},
 	};
 	live.push(s);
@@ -122,9 +137,10 @@ function lines(channel: ClientChannel) {
 	};
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const tick = () => new Promise<void>((r) => setImmediate(r));
 const until = async (what: () => boolean) => {
-	for (let i = 0; i < 200 && !what(); i++) await sleep(10);
+	const deadline = Date.now() + 2000;
+	while (!what() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 	assert.ok(what());
 };
 
@@ -227,7 +243,11 @@ test("pairing: a wrong code closes the connection, so that it gets no second gue
 		},
 	} as any);
 	// (The wait is for the close itself; the ten seconds only bound a server that never ends it.)
-	const outcome = await Promise.race([closed, sleep(10_000).then(() => "still open")]);
+	const timer = new Promise<string>((resolve) => {
+		const id = setTimeout(() => resolve("still open"), 10_000);
+		closed.then(() => clearTimeout(id));
+	});
+	const outcome = await Promise.race([closed, timer]);
 	assert.equal(outcome, "closed");
 	// And it did not use up the code: the pairing is still open for the next connection.
 	assert.ok(s.pairing.current());
@@ -304,19 +324,19 @@ test("pairing: an owner who does not answer in time stores nothing; the browser 
 	assert.equal(question.signal.aborted, true);
 	assert.equal(question.signal.reason, "expired");
 	s.answer(true);
-	await sleep(30);
+	await tick();
 	assert.deepEqual(s.store.devices(), [], "a yes after the time is over pairs nothing");
-	client.end();
+	await s.close(client);
 });
 
 test("pairing: a device that leaves before the answer withdraws the question and stores nothing", async () => {
 	const s = await setup();
 	const { client, question } = await asking(s);
-	client.end();
+	await s.close(client);
 	await until(() => question.signal.aborted);
 	assert.equal(question.signal.reason, "closed");
 	s.answer(true);
-	await sleep(30);
+	await tick();
 	assert.deepEqual(s.store.devices(), []);
 });
 
@@ -328,7 +348,7 @@ test("pairing: cancelling it withdraws the question and closes its session", asy
 	await gone;
 	assert.equal(question.signal.reason, "cancelled");
 	s.answer(true);
-	await sleep(30);
+	await tick();
 	assert.deepEqual(s.store.devices(), []);
 });
 
@@ -382,16 +402,14 @@ async function refusedNearby(n: { s: Setup; clock: ReturnType<typeof clockAt> })
 	const r = await nearbyAsking(n);
 	n.s.answer(false);
 	assert.deepEqual(await r.answers.next(), { ok: false, reason: "refused" });
-	r.client.end();
-	await sleep(30);
+	await n.s.close(r.client);
 }
 
 /** A codeless request whose requester hangs up once the owner is asked. */
 async function hungUp(n: { s: Setup; clock: ReturnType<typeof clockAt> }) {
 	const r = await nearbyAsking(n);
-	r.client.end();
+	await n.s.close(r.client);
 	await until(() => r.question.signal.aborted);
-	await sleep(30);
 }
 
 test("nearby: with the announcement's nonce, a device asks while visible; the owner sees its name and the digits; the device is told this computer's name and its service; Allow pairs it", async () => {
@@ -416,11 +434,10 @@ test("nearby: only the nonce of the announcement lets a device ask: none, a wron
 	await assert.rejects(nearbyConnect(n, `${NEARBY_USER}.${"A".repeat(22)}`));
 	await assert.rejects(nearbyConnect(n, `${NEARBY_USER}.`));
 	n.s.pairing.rotateNearbyNonce();
-	(await nearbyConnect(n, nearbyUser(n.s, old))).end();
-	await sleep(30);
+	await n.s.close(await nearbyConnect(n, nearbyUser(n.s, old)));
 	n.s.pairing.rotateNearbyNonce();
 	await assert.rejects(nearbyConnect(n, nearbyUser(n.s, old)));
-	(await nearbyConnect(n)).end();
+	await n.s.close(await nearbyConnect(n));
 	assert.equal(n.s.asked.length, 0);
 });
 
@@ -430,7 +447,7 @@ test("nearby: refused while this computer is not visible, without asking the own
 	await assert.rejects(nearbyConnect(n));
 	assert.equal(n.s.asked.length, 0);
 	visible = true;
-	(await nearbyConnect(n)).end();
+	await n.s.close(await nearbyConnect(n));
 });
 
 test("nearby: one request at a time; another while one is pending is refused without being shown", async () => {
@@ -440,9 +457,8 @@ test("nearby: one request at a time; another while one is pending is refused wit
 	assert.equal(n.s.asked.length, 1, "the second was never shown");
 	n.s.answer(true);
 	await first.answers.next();
-	first.client.end();
-	await sleep(30);
-	(await nearbyAsking(n)).client.end();
+	await n.s.close(first.client);
+	await n.s.close((await nearbyAsking(n)).client);
 });
 
 test("nearby: no request while the owner is asked about a pairing's code", async () => {
@@ -450,7 +466,7 @@ test("nearby: no request while the owner is asked about a pairing's code", async
 	const coded = await asking(n.s);
 	await assert.rejects(nearbyConnect(n));
 	assert.equal(n.s.asked.length, 1);
-	coded.client.end();
+	await n.s.close(coded.client);
 });
 
 test("nearby: a codeless session let in before a code's request cannot ask while that one is asked, nor the reverse", async () => {
@@ -462,39 +478,35 @@ test("nearby: a codeless session let in before a code's request cannot ask while
 	assert.equal(n.s.asked.length, 1);
 	n.s.answer(false);
 	await coded.answers.next();
-	coded.client.end();
-	early.end();
-	await sleep(30);
+	await n.s.close(coded.client);
+	await n.s.close(early);
 	// The reverse: a codeless question stands, and a code's session asks.
 	const near = await nearbyAsking(n);
 	const client = await n.s.connect(`pair.${codeOf(n.s.pairing.open().link, n.s.store.machineId())}`);
 	await assert.rejects(exec(client, request("Safari on iPhone")));
 	assert.equal(n.s.asked.length, 2);
-	client.end();
-	near.client.end();
+	await n.s.close(client);
+	await n.s.close(near.client);
 });
 
 test("nearby: a session that leaves without asking gives its place back", async () => {
 	const n = await nearbySetup();
-	(await nearbyConnect(n)).end();
-	await sleep(50);
-	(await nearbyAsking(n)).client.end();
+	await n.s.close(await nearbyConnect(n));
+	await n.s.close((await nearbyAsking(n)).client);
 });
 
 test("nearby: codeless sessions are let in no closer than a few seconds apart, so that one that never asks cannot hold the place", async () => {
 	const n = await nearbySetup();
-	(await nearbyConnect(n)).end();
-	await sleep(50);
+	await n.s.close(await nearbyConnect(n));
 	n.clock.move(-NEARBY_GAP_MS + 1);
 	await assert.rejects(nearbyConnect(n), "too soon after the last one");
-	(await nearbyConnect(n)).end();
+	await n.s.close(await nearbyConnect(n));
 	// And one that never asks loses its place after a few seconds.
-	await sleep(30);
 	const quiet = await nearbySetup({ answerMs: 50 });
 	assert.ok(NEARBY_REQUEST_MS <= 10_000);
 	const held = await nearbyConnect(quiet);
 	await assert.rejects(nearbyConnect(quiet), "the place is held");
-	held.end();
+	await quiet.s.close(held);
 });
 
 test("nearby: after a refusal every codeless request is refused for 30 seconds", async () => {
@@ -528,11 +540,10 @@ test("nearby: a request the owner lets expire counts as a refusal", async () => 
 	const n = await nearbySetup({ answerMs: 50 });
 	const r = await nearbyAsking(n);
 	assert.deepEqual(await r.answers.next(), { ok: false, reason: "expired" });
-	r.client.end();
-	await sleep(30);
+	await n.s.close(r.client);
 	await assert.rejects(nearbyConnect(n));
 	n.clock.move(NEARBY_PAUSE_MS);
-	(await nearbyAsking(n)).client.end();
+	await n.s.close((await nearbyAsking(n)).client);
 });
 
 test("nearby: three refusals within ten minutes suspend visibility for an hour, said once; resume ends it", async () => {
