@@ -17,11 +17,10 @@ export type HibernatingSocket = {
 	deserializeAttachment(): unknown;
 };
 
-/** The part of the Durable Object's state the meeting uses: its hibernating sockets and optional alarm scheduling. */
+/** The part of the Durable Object's state the meeting uses: its hibernating sockets alone. */
 export type MeetState = {
 	acceptWebSocket(ws: HibernatingSocket): void;
 	getWebSockets(): HibernatingSocket[];
-	storage?: { setAlarm?(scheduledTime: number): Promise<void> | void };
 };
 
 /** The object's end of a new WebSocket pair, and the response that hands the other end over. */
@@ -57,11 +56,6 @@ export class Meeting {
 		this.#meet = meeting({ peers: () => this.#state.getWebSockets().map(peer) }, options);
 	}
 
-	#scheduleAlarm() {
-		const next = this.#meet.nextDeadline();
-		if (next !== undefined) void Promise.resolve(this.#state.storage?.setAlarm?.(next)).catch(() => {});
-	}
-
 	async fetch(request: Request): Promise<Response> {
 		if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("A WebSocket upgrade is needed.\n", { status: 426 });
 		const url = new URL(request.url);
@@ -78,18 +72,11 @@ export class Meeting {
 		this.#state.acceptWebSocket(socket);
 		if (where.kind === "host") this.#meet.host(peer(socket), where.id, url.origin);
 		else this.#meet.join(peer(socket));
-		this.#scheduleAlarm();
 		return response;
-	}
-
-	async alarm() {
-		this.#meet.sweep();
-		this.#scheduleAlarm();
 	}
 
 	async webSocketMessage(ws: HibernatingSocket, message: string | ArrayBuffer) {
 		await this.#meet.message(peer(ws), message);
-		this.#scheduleAlarm();
 	}
 
 	async webSocketClose(ws: HibernatingSocket, code: number, _reason: string, _clean: boolean) {

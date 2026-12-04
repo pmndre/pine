@@ -297,10 +297,9 @@ export function meeting(room: Room, options: Options = {}) {
 			if (typeof data !== "string") return leave(peer, CLOSE.bad, "Not a message of the meeting.");
 			// Check byte length before JSON.parse / signature decoding to prevent CPU/memory spikes.
 			const size = bytes(data);
-			if (size > limits.maxBytes) {
-				if (note.role === "join") return end(peer, CLOSE.limits, "A message was too big.");
-				return leave(peer, CLOSE.limits, "A message was too big.");
-			}
+			if (note.role === "join" && size > limits.maxBytes) return end(peer, CLOSE.limits, "A message was too big.");
+			if (note.role === "host" && !note.proven && size > limits.maxBytes) return leave(peer, CLOSE.proof, "A message was too big.");
+			if (note.role === "host" && note.proven && size > Math.max(limits.maxBytes * 2, 64 * 1024)) return leave(peer, CLOSE.limits, "A message was too big.");
 			if (note.role === "host") return fromMac(peer, note, data, size);
 			return fromBrowser(peer, data, size);
 		},
