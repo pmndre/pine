@@ -215,15 +215,20 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 					}
 					const channel = accept();
 					socket.removeAllListeners("error");
-					const tearDown = () => {
-						client.off("close", dropSocket);
-						socket.destroy();
+					const dropListener = () => client.off("close", dropSocket);
+					socket.on("error", () => {
+						dropListener();
 						channel.destroy();
-					};
-					socket.on("error", tearDown);
-					socket.on("close", tearDown);
-					channel.on("error", tearDown);
-					channel.on("close", tearDown);
+					});
+					channel.on("error", () => {
+						dropListener();
+						socket.destroy();
+					});
+					socket.once("close", dropListener);
+					channel.once("close", () => {
+						dropListener();
+						if (!socket.destroyed) socket.destroy();
+					});
 					channel.pipe(socket).pipe(channel);
 				});
 			});
