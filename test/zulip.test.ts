@@ -72,12 +72,12 @@ test("zulip: it reads a channel, leaves out its own messages, and sends only whe
 	z.message("alex@example.com", "please review the release");
 	await until(() => h.pine.sources.list().find((s) => s.name === "team")?.events === 1, 5000, "one reported event");
 	await h.pine.agents.run({ agent: "main", session: "new", prompt: mockMsg([{ tools: [call("send", { source: "team", text: "on it" })] }]), ...owner });
-	assert.equal(h.toolResults().at(-1), "team: sent to the Zulip channel general");
+	assert.equal(h.toolResult(/^team: sent to the Zulip channel general$/), "team: sent to the Zulip channel general");
 	await until(() => z.sent().some((m) => m.content === "on it"), 5000, "the answer");
 	assert.deepEqual(z.sent().find((m) => m.content === "on it"), { type: "stream", to: "general", topic: "pine", content: "on it" });
 	// The source can only write where it was set up to.
 	await h.pine.agents.run({ agent: "main", session: "new", prompt: mockMsg([{ tools: [call("send", { source: "team", data: JSON.stringify({ stream: "other" }), text: "no" })] }]), ...owner });
-	assert.match(h.toolResults().at(-1)!, /not a channel this source may send to/);
+	assert.match(h.toolResult(/not a channel this source may send to/)!, /not a channel this source may send to/);
 	await h.close();
 });
 

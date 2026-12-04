@@ -232,13 +232,21 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 			delete headers["proxy-connection"];
 			delete headers["proxy-authorization"];
 			const upstream = http.request({ host: address, port: Number(url.port || 80), method: req.method, path: url.pathname + url.search, headers: { ...headers, host: url.host } }, (up) => {
-				res.writeHead(up.statusCode ?? 502, up.headers);
+				if (!res.headersSent) res.writeHead(up.statusCode ?? 502, up.headers);
 				up.pipe(res);
 			});
-			upstream.on("error", () => res.writeHead(502).end());
+			upstream.on("error", () => {
+				if (!res.headersSent) res.writeHead(502).end();
+				else res.destroy();
+			});
+			req.on("error", () => upstream.destroy());
+			res.on("close", () => {
+				if (!res.writableEnded) upstream.destroy();
+			});
 			req.pipe(upstream);
 		} catch (e) {
-			res.writeHead(403, { "content-type": "text/plain" }).end(`pine: this address is not reachable from the browser (${deny(req.url ?? "?", e)})`);
+			if (!res.headersSent) res.writeHead(403, { "content-type": "text/plain" }).end(`pine: this address is not reachable from the browser (${deny(req.url ?? "?", e)})`);
+			else res.destroy();
 		}
 	});
 	server.on("connect", async (req, client: net.Socket, head) => {
@@ -246,18 +254,28 @@ export async function startGuardProxy(o: GuardOptions, log: (line: string) => vo
 		try {
 			if (!m) throw new Error("bad CONNECT target");
 			const address = await vet(m[1], o, Number(m[2]));
+			if (client.destroyed) return;
 			const upstream = net.connect(Number(m[2]), address, () => {
+				if (client.destroyed) {
+					upstream.destroy();
+					return;
+				}
 				client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
 				if (head.length) upstream.write(head);
 				upstream.pipe(client);
 				client.pipe(upstream);
 			});
-			const close = () => (upstream.destroy(), client.destroy());
+			const close = () => {
+				upstream.destroy();
+				client.destroy();
+			};
 			upstream.on("error", close);
+			upstream.on("close", () => client.destroy());
 			client.on("error", close);
+			client.on("close", () => upstream.destroy());
 		} catch (e) {
 			deny(req.url ?? "?", e);
-			client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+			if (!client.destroyed) client.end("HTTP/1.1 403 Forbidden\r\n\r\n");
 		}
 	});
 	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

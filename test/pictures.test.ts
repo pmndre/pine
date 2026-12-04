@@ -156,7 +156,10 @@ test("pictures: an agent is told, in the tool's answer, that the picture a serve
 	await h.close();
 });
 
-test("tui: pictures from a tool, in an answer and attached to a message are drawn; a web picture waits for a click", mac, async () => {
+test("tui: pictures from a tool, in an answer and attached to a message are drawn; a web picture waits for a click", mac, async (tc) => {
+	const before = getCapabilities();
+	setCapabilities({ ...before, images: null });
+	tc.after(() => setCapabilities(before));
 	const t = await open({ agents: { main: {} } });
 	await t.ready();
 	const ws = t.h.workspace("main");
@@ -263,7 +266,10 @@ test("tui: a menu opened over a real picture is not covered by it; the picture i
 
 const ffmpeg = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].find((f) => fs.existsSync(f));
 
-test("tui: a video plays by itself when it arrives, at the size it is shown; pause, play, enlarge and the player are separate clicks", { skip: !ffmpeg }, async () => {
+test("tui: a video plays by itself when it arrives, at the size it is shown; pause, play, enlarge and the player are separate clicks", { skip: !ffmpeg }, async (tc) => {
+	const before = getCapabilities();
+	setCapabilities({ ...before, images: null });
+	tc.after(() => setCapabilities(before));
 	const { execFileSync } = await import("node:child_process");
 	const opened: string[] = [];
 	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
@@ -755,4 +761,5 @@ test("pictures: the daemon answers a range of a sound or a video with that part 
 	assert.equal((await fetch(at, { headers: { range: "bytes=0-9" } })).status, 401);
 	fs.writeFileSync(path.join(h.workspace("main"), "fake.wav"), "this is only named like a sound");
 	assert.equal((await fetch(at.replace("hello.wav", "fake.wav"), { headers: { authorization: `Bearer ${h.pine.token}`, range: "bytes=0-9" } })).status, 404);
+	await h.close();
 });

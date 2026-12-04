@@ -118,6 +118,7 @@ export class HttpServer {
 	async stop(): Promise<void> {
 		this.acpSignIns.stopAll();
 		this.owner.stop();
+		this.hits.clear();
 		this.server?.closeAllConnections?.();
 		await new Promise<void>((r) => (this.server ? this.server.close(() => r()) : r()));
 	}
@@ -787,6 +788,13 @@ export class HttpServer {
 		const sourceHook = hook ? undefined : this.sources?.hookFor(name);
 		if (!hook && !sourceHook) throw new HttpError(404, "not found");
 		const now = Date.now();
+		if (this.hits.size > 200) {
+			for (const [k, times] of this.hits) {
+				const live = times.filter((t) => now - t < 60_000);
+				if (live.length) this.hits.set(k, live);
+				else this.hits.delete(k);
+			}
+		}
 		const recent = (this.hits.get(name) ?? []).filter((t) => now - t < 60_000);
 		if (recent.length >= 120) throw new HttpError(429, "too many requests");
 		recent.push(now);

@@ -488,6 +488,8 @@ export class AcpHost {
 		this.procs.clear();
 		this.door?.close();
 		this.door = undefined;
+		this.doorReady = undefined;
+		this.doorPort = 0;
 	}
 
 	/** Forget a conversation's session: its next turn opens a new one and hands the program the conversation so far. */
@@ -1154,18 +1156,28 @@ export class AcpHost {
 		return { name: "pine", command: process.execPath, args: [path.join(import.meta.dirname, "..", "mcp", `acp-bridge${path.extname(import.meta.filename)}`)], env: [{ name: "PINE_ACP_BRIDGE", value: url }] };
 	}
 
+	private doorReady?: Promise<number>;
+
 	private openDoor(): Promise<number> {
-		if (this.door) return Promise.resolve(this.doorPort);
+		if (this.doorReady) return this.doorReady;
 		const server = http.createServer((req, res) => this.serve(req, res));
 		this.door = server;
-		return new Promise((resolve, reject) => {
-			server.once("error", reject);
+		this.doorReady = new Promise<number>((resolve, reject) => {
+			server.once("error", (err) => {
+				if (this.door === server) {
+					this.door = undefined;
+					this.doorReady = undefined;
+					this.doorPort = 0;
+				}
+				reject(err);
+			});
 			server.listen(0, "127.0.0.1", () => {
 				this.doorPort = (server.address() as any).port;
 				server.unref();
 				resolve(this.doorPort);
 			});
 		});
+		return this.doorReady;
 	}
 
 	private serve(req: http.IncomingMessage, res: http.ServerResponse): void {

@@ -20,7 +20,21 @@ CREATE TABLE IF NOT EXISTS tasks (
   reply TEXT, meta TEXT
 );
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status, id);
+CREATE INDEX IF NOT EXISTS tasks_agent_session ON tasks(agent, session, id);
+CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent);
 `;
+
+function tx<T>(db: DatabaseSync, fn: () => T): T {
+	db.exec("BEGIN");
+	try {
+		const out = fn();
+		db.exec("COMMIT");
+		return out;
+	} catch (e) {
+		db.exec("ROLLBACK");
+		throw e;
+	}
+}
 
 export function openDb(dataDir: string): DatabaseSync {
 	fs.mkdirSync(dataDir, { recursive: true });
@@ -52,6 +66,8 @@ type Handler = (event: PineEvent) => void | Promise<void>;
 export class Bus {
 	private db: DatabaseSync;
 	private log: Logger;
+	private insertStmt: ReturnType<DatabaseSync["prepare"]>;
+	private getStmt: ReturnType<DatabaseSync["prepare"]>;
 	private subs = new Set<{ pattern: string; handler: Handler; name: string }>();
 	private pending = new Set<Promise<void>>();
 	/** Applied to every payload before it is stored or delivered. */
@@ -60,6 +76,8 @@ export class Bus {
 	constructor(db: DatabaseSync, log: Logger) {
 		this.db = db;
 		this.log = log;
+		this.insertStmt = db.prepare("INSERT INTO events (ts, topic, source, payload, cause, hops, reply, trust) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+		this.getStmt = db.prepare("SELECT * FROM events WHERE id = ?");
 	}
 
 	/**
@@ -68,10 +86,12 @@ export class Bus {
 	 */
 	scrub(secret: string): void {
 		if (secret.length < 8) return;
-		this.db.prepare("UPDATE events SET payload = replace(payload, ?, '[redacted]') WHERE instr(payload, ?) > 0").run(secret, secret);
-		for (const col of ["prompt", "result", "error", "meta"]) this.db.prepare(`UPDATE tasks SET ${col} = replace(${col}, ?, '[redacted]') WHERE instr(${col}, ?) > 0`).run(secret, secret);
-		// Messages that were taken back wait in private storage for a redo (src/undo.ts): they are tasks all the same.
-		this.db.prepare("UPDATE kv SET value = replace(value, ?, '[redacted]') WHERE substr(key, 1, 7) = 'undone:' AND instr(value, ?) > 0").run(secret, secret);
+		tx(this.db, () => {
+			this.db.prepare("UPDATE events SET payload = replace(payload, ?, '[redacted]') WHERE instr(payload, ?) > 0").run(secret, secret);
+			for (const col of ["prompt", "result", "error", "meta"]) this.db.prepare(`UPDATE tasks SET ${col} = replace(${col}, ?, '[redacted]') WHERE instr(${col}, ?) > 0`).run(secret, secret);
+			// Messages that were taken back wait in private storage for a redo (src/undo.ts): they are tasks all the same.
+			this.db.prepare("UPDATE kv SET value = replace(value, ?, '[redacted]') WHERE substr(key, 1, 7) = 'undone:' AND instr(value, ?) > 0").run(secret, secret);
+		});
 	}
 
 	publish(topic: string, payload: unknown = null, opts: PublishOptions = {}): PineEvent {
@@ -90,9 +110,7 @@ export class Bus {
 		};
 		if (this.redact) event.payload = this.redact(event.payload);
 		if (opts.persist !== false) {
-			const r = this.db
-				.prepare("INSERT INTO events (ts, topic, source, payload, cause, hops, reply, trust) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-				.run(event.ts, topic, event.source, JSON.stringify(event.payload ?? null), event.cause ?? null, event.hops, event.reply ? JSON.stringify(event.reply) : null, event.trust);
+			const r = this.insertStmt.run(event.ts, topic, event.source, JSON.stringify(event.payload ?? null), event.cause ?? null, event.hops, event.reply ? JSON.stringify(event.reply) : null, event.trust);
 			event.id = Number(r.lastInsertRowid);
 		}
 		for (const sub of this.subs) {
@@ -137,7 +155,7 @@ export class Bus {
 	}
 
 	get(id: number): PineEvent | undefined {
-		const row = this.db.prepare("SELECT * FROM events WHERE id = ?").get(id);
+		const row = this.getStmt.get(id);
 		return row ? this.fromRow(row) : undefined;
 	}
 
@@ -217,14 +235,18 @@ export class Kv {
 
 export class TaskStore {
 	private db: DatabaseSync;
+	private insertStmt: ReturnType<DatabaseSync["prepare"]>;
+	private getStmt: ReturnType<DatabaseSync["prepare"]>;
+	private byStatusStmt: ReturnType<DatabaseSync["prepare"]>;
 	constructor(db: DatabaseSync) {
 		this.db = db;
+		this.insertStmt = db.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+		this.getStmt = db.prepare("SELECT * FROM tasks WHERE id = ?");
+		this.byStatusStmt = db.prepare("SELECT * FROM tasks WHERE status = ? ORDER BY id ASC");
 	}
 
 	insert(t: Omit<Task, "id">): Task {
-		const r = this.db
-			.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-			.run(t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
+		const r = this.insertStmt.run(t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
 		return { ...t, id: Number(r.lastInsertRowid) };
 	}
 
@@ -236,7 +258,7 @@ export class TaskStore {
 	}
 
 	get(id: number): Task | undefined {
-		const row = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+		const row = this.getStmt.get(id);
 		return row ? this.fromRow(row) : undefined;
 	}
 
@@ -306,15 +328,20 @@ export class TaskStore {
 	take(ids: number[]): Task[] {
 		if (!ids.length) return [];
 		const gone = `WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE id IN (${ids.map(() => "?").join(", ")}) UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.session LIKE '\\_t%' ESCAPE '\\')`;
-		const rows = this.db.prepare(`${gone} SELECT * FROM tasks WHERE id IN (SELECT id FROM gone) ORDER BY id ASC`).all(...ids).map((r) => this.fromRow(r));
-		this.db.prepare(`${gone} DELETE FROM tasks WHERE id IN (SELECT id FROM gone)`).run(...ids);
-		return rows;
+		return tx(this.db, () => {
+			const rows = this.db.prepare(`${gone} SELECT * FROM tasks WHERE id IN (SELECT id FROM gone) ORDER BY id ASC`).all(...ids).map((r) => this.fromRow(r));
+			this.db.prepare(`${gone} DELETE FROM tasks WHERE id IN (SELECT id FROM gone)`).run(...ids);
+			return rows;
+		});
 	}
 
 	/** Put back tasks that `take` returned, under the numbers they had. */
 	putBack(rows: Task[]): void {
+		if (!rows.length) return;
 		const insert = this.db.prepare("INSERT OR REPLACE INTO tasks (id, agent, session, kind, prompt, status, priority, created, started, finished, result, error, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-		for (const t of rows) insert.run(t.id, t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
+		tx(this.db, () => {
+			for (const t of rows) insert.run(t.id, t.agent, t.session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, t.parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(t.meta ?? {}));
+		});
 	}
 
 	/**
@@ -325,16 +352,19 @@ export class TaskStore {
 	 */
 	copy(rows: Task[], session: string, agent?: string): Map<number, number> {
 		const ids = new Map<number, number>();
+		if (!rows.length) return ids;
 		const insert = this.db.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, started, finished, result, error, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-		for (const t of [...rows].sort((a, b) => a.id - b.id)) {
-			const meta = { ...(t.meta ?? {}) } as Task["meta"];
-			if (meta.root !== undefined) meta.root = ids.get(meta.root);
-			if (meta.root === undefined) delete meta.root;
-			if (meta.quotes) meta.quotes = meta.quotes.map((q) => (!q.source || typeof q.source === "string" || !ids.has(q.source.task) ? q : { ...q, source: { ...q.source, task: ids.get(q.source.task) as number } }));
-			const parent = t.parent !== undefined ? ids.get(t.parent) : undefined;
-			const r = insert.run(agent ?? t.agent, session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(meta));
-			ids.set(t.id, Number(r.lastInsertRowid));
-		}
+		tx(this.db, () => {
+			for (const t of [...rows].sort((a, b) => a.id - b.id)) {
+				const meta = { ...(t.meta ?? {}) } as Task["meta"];
+				if (meta.root !== undefined) meta.root = ids.get(meta.root);
+				if (meta.root === undefined) delete meta.root;
+				if (meta.quotes) meta.quotes = meta.quotes.map((q) => (!q.source || typeof q.source === "string" || !ids.has(q.source.task) ? q : { ...q, source: { ...q.source, task: ids.get(q.source.task) as number } }));
+				const parent = t.parent !== undefined ? ids.get(t.parent) : undefined;
+				const r = insert.run(agent ?? t.agent, session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(meta));
+				ids.set(t.id, Number(r.lastInsertRowid));
+			}
+		});
 		return ids;
 	}
 
@@ -344,31 +374,35 @@ export class TaskStore {
 	 * its chain of delegation.
 	 */
 	renameAgent(from: string, to: string): void {
-		this.db.prepare("UPDATE tasks SET agent = ? WHERE agent = ?").run(to, from);
-		const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${from}:`).slice(0, -1)) as Array<{ id: number; meta: string }>;
-		const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
-		for (const r of rows) {
-			const meta = parse(r.meta) ?? {};
-			let changed = false;
-			if (meta.notify?.agent === from) (meta.notify.agent = to), (changed = true);
-			if (typeof meta.board === "string" && meta.board.startsWith(`${from}:`)) (meta.board = `${to}${meta.board.slice(from.length)}`), (changed = true);
-			if (Array.isArray(meta.chain) && meta.chain.includes(from)) (meta.chain = meta.chain.map((a: unknown) => (a === from ? to : a))), (changed = true);
-			if (changed) update.run(JSON.stringify(meta), r.id);
-		}
+		tx(this.db, () => {
+			this.db.prepare("UPDATE tasks SET agent = ? WHERE agent = ?").run(to, from);
+			const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${from}:`).slice(0, -1)) as Array<{ id: number; meta: string }>;
+			const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
+			for (const r of rows) {
+				const meta = parse(r.meta) ?? {};
+				let changed = false;
+				if (meta.notify?.agent === from) (meta.notify.agent = to), (changed = true);
+				if (typeof meta.board === "string" && meta.board.startsWith(`${from}:`)) (meta.board = `${to}${meta.board.slice(from.length)}`), (changed = true);
+				if (Array.isArray(meta.chain) && meta.chain.includes(from)) (meta.chain = meta.chain.map((a: unknown) => (a === from ? to : a))), (changed = true);
+				if (changed) update.run(JSON.stringify(meta), r.id);
+			}
+		});
 	}
 
 	/** Give a conversation's tasks another conversation name. */
 	rename(agent: string, from: string, to: string): void {
-		this.db.prepare("UPDATE tasks SET session = ? WHERE agent = ? AND session = ?").run(to, agent, from);
-		const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${agent}:${from}`)) as Array<{ id: number; meta: string }>;
-		const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
-		for (const r of rows) {
-			const meta = parse(r.meta) ?? {};
-			let changed = false;
-			if (meta.notify?.agent === agent && meta.notify.session === from) (meta.notify.session = to), (changed = true);
-			if (meta.board === `${agent}:${from}`) (meta.board = `${agent}:${to}`), (changed = true);
-			if (changed) update.run(JSON.stringify(meta), r.id);
-		}
+		tx(this.db, () => {
+			this.db.prepare("UPDATE tasks SET session = ? WHERE agent = ? AND session = ?").run(to, agent, from);
+			const rows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(JSON.stringify(from), JSON.stringify(`${agent}:${from}`)) as Array<{ id: number; meta: string }>;
+			const update = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
+			for (const r of rows) {
+				const meta = parse(r.meta) ?? {};
+				let changed = false;
+				if (meta.notify?.agent === agent && meta.notify.session === from) (meta.notify.session = to), (changed = true);
+				if (meta.board === `${agent}:${from}`) (meta.board = `${agent}:${to}`), (changed = true);
+				if (changed) update.run(JSON.stringify(meta), r.id);
+			}
+		});
 	}
 
 	batchesOf(agent: string, sessions: string[]): number[] {
@@ -384,7 +418,7 @@ export class TaskStore {
 	}
 
 	byStatus(status: TaskStatus): Task[] {
-		return this.db.prepare("SELECT * FROM tasks WHERE status = ? ORDER BY id ASC").all(status).map((r) => this.fromRow(r));
+		return this.byStatusStmt.all(status).map((r) => this.fromRow(r));
 	}
 
 	private fromRow(r: any): Task {

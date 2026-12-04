@@ -428,8 +428,23 @@ function storedLensViews(kept: SideView | undefined): Record<Lens, LensView> {
 	return views;
 }
 
+/** Parse a JSON value from localStorage safely, falling back when missing or malformed. */
+function localJson<T>(key: string, fallback: T, valid: (v: unknown) => v is T): T {
+	try {
+		const raw = localStorage.getItem(key);
+		if (!raw) return fallback;
+		const parsed: unknown = JSON.parse(raw);
+		return valid(parsed) ? parsed : fallback;
+	} catch {
+		return fallback;
+	}
+}
+const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+const isStringRecord = (v: unknown): v is Record<string, string> => isPlainObject(v) && Object.values(v).every((x) => typeof x === "string");
+
 /** What a page outside the app (the web client, the phone) kept of the side bar's view. */
-const storedSideView = (): SideView => JSON.parse(localStorage.getItem("pine.sideView") ?? "{}") as SideView;
+const storedSideView = (): SideView => localJson("pine.sideView", {} as SideView, (v): v is SideView => isPlainObject(v));
 
 /** The app as a whole. */
 export class Store extends Model {
@@ -527,9 +542,9 @@ export class Store extends Model {
 	/** The agent whose name or color is being changed in the side bar: on its own line where it has one, else at the picker (`agentLineShown`). */
 	editingAgent?: { id: string; what: "rename" | "color" };
 	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
-	lensPins = new Set<string>(JSON.parse(localStorage.getItem("pine.lensPins") ?? "[]"));
+	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
-	projectNames = new Map<string, string>(Object.entries(JSON.parse(localStorage.getItem("pine.projectNames") ?? "{}") as Record<string, string>));
+	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
 	/** Project folder waiting to be scrolled into view in the list by folder. */
 	pendingProjectReveal?: string;
 	/** True while the native folder picker is open. */
@@ -551,7 +566,7 @@ export class Store extends Model {
 	/** A conversation that is to open with something looked for in it. */
 	pendingFind?: { key: string; query: string };
 	/** Groups of conversations folded away in the side bar ("agent:group:name"). */
-	folded = new Set<string>(JSON.parse(localStorage.getItem("pine.folded") ?? "[]"));
+	folded = new Set<string>(localJson("pine.folded", [] as string[], isStringArray));
 	/** Whether the side bar shows as a column in a wide window. Kept like its width, so that it is after a restart as it was left. */
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
@@ -1178,8 +1193,13 @@ export class Store extends Model {
 		await this.load();
 	}
 
+	/** Monotonic epoch incremented on environment reset/load so stale async loads cannot overwrite a newer environment. */
+	private loadEpoch = 0;
+
 	/** What the page knew of the pine it used, let go of when it uses another. */
 	private forgetPine(): void {
+		this.loadEpoch++;
+		this.loadingHost = undefined;
 		this.opened = false;
 		this.agents = [];
 		this.tabs = [];
@@ -1302,18 +1322,22 @@ export class Store extends Model {
 		const envKey = this.service.host ?? "";
 		if (this.loadingHost === envKey) return;
 		this.loadingHost = envKey;
+		const epoch = ++this.loadEpoch;
 		try {
-			await this.loadInner();
+			await this.loadInner(epoch);
 		} finally {
-			if (this.loadingHost === envKey) this.loadingHost = undefined;
+			if (this.loadingHost === envKey && this.loadEpoch === epoch) this.loadingHost = undefined;
 		}
 	}
 
-	private async loadInner(): Promise<void> {
+	private async loadInner(epoch: number): Promise<void> {
 		try {
-			this.agents = await this.askAgents();
+			const agents = await this.askAgents();
+			if (epoch !== this.loadEpoch) return;
+			this.agents = agents;
 			this.scopeToAgents();
 		} catch (e) {
+			if (epoch !== this.loadEpoch) return;
 			// Said in the gate, which would otherwise wait for agents that are not coming. Once the page is open
 			// (the same pine started again) the gate is not shown, so it is said where the owner is too.
 			this.loadError = errText(e);
@@ -1375,16 +1399,21 @@ export class Store extends Model {
 				} else {
 					await this.openTab(first.id, "main", false, false);
 				}
+				if (epoch !== this.loadEpoch) return;
 				this.activate(this.tabs[0]);
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				const again = initialLayout.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 				if (again.length) {
-					for (const t of again) await this.openTab(t.agent, t.session, false, false);
+					for (const t of again) {
+						await this.openTab(t.agent, t.session, false, false);
+						if (epoch !== this.loadEpoch) return;
+					}
 					const chats = this.tabs.filter((t) => t.kind === "chat");
 					this.activate(chats[Math.min(initialLayout.active, chats.length - 1)] ?? this.tabs[0]);
 				} else if (!initialLayout.noTab) {
 					await this.openTab(first.id, "main", false, false);
+					if (epoch !== this.loadEpoch) return;
 					this.activate(this.tabs[0]);
 				}
 				kept = initialLayout.dock;
@@ -1394,9 +1423,14 @@ export class Store extends Model {
 				panes = { code: false, view: false };
 			} else {
 				const saved = await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false }));
+				if (epoch !== this.loadEpoch) return;
 				const again = saved.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 				if (!again.length) await this.openTab(first.id, "main", false, false);
-				for (const t of again) await this.openTab(t.agent, t.session, false, false);
+				for (const t of again) {
+					await this.openTab(t.agent, t.session, false, false);
+					if (epoch !== this.loadEpoch) return;
+				}
+				if (epoch !== this.loadEpoch) return;
 				const chats = this.tabs.filter((t) => t.kind === "chat");
 				this.activate(chats[again.length ? Math.min(saved.active, chats.length - 1) : 0] ?? this.tabs[0]);
 				panes.code = saved.code === true;
@@ -1404,15 +1438,19 @@ export class Store extends Model {
 				if (typeof bridge.windowLayout !== "function") kept = localDock();
 			}
 		} finally {
-			this.restoring = false;
-			this.opened = true;
+			if (epoch === this.loadEpoch) {
+				this.restoring = false;
+				this.opened = true;
+			}
 		}
+		if (epoch !== this.loadEpoch) return;
 		this.arrange(kept, panes);
 		this.saveTabs();
 		const front = this.active as Tab | undefined;
 		const rest = this.tabs.filter((t) => t !== front && t.kind === "chat");
 		void (async () => {
 			if (front?.kind === "chat") await this.fill(front);
+			if (epoch !== this.loadEpoch) return;
 			await Promise.all(rest.map((t) => this.fill(t)));
 		})();
 		void this.refreshTaints();

@@ -68,7 +68,11 @@ export class Router {
 	}
 
 	remove(name: string): void {
-		if (this.drop(name)) automationsChanged(this.bus);
+		const removed = this.drop(name);
+		for (const key of [...this.lastFired.keys()]) {
+			if (key.startsWith(`${name}|`)) this.lastFired.delete(key);
+		}
+		if (removed) automationsChanged(this.bus);
 	}
 
 	private drop(name: string): boolean {
@@ -92,6 +96,7 @@ export class Router {
 			for (const h of held.values()) clearTimeout(h.timer);
 			held.clear();
 		}
+		this.lastFired.clear();
 		this.offs = [];
 	}
 
@@ -138,9 +143,14 @@ export class Router {
 		if (!route.throttleMs) return void this.fire(route, batch);
 		const held = this.paused.get(key);
 		if (held) return void this.paused.set(key, { ...join(held, batch), timer: held.timer });
-		const since = Date.now() - (this.lastFired.get(key) ?? -Infinity);
+		const now = Date.now();
+		if (this.lastFired.size > 1000) {
+			const cutoff = now - Math.max(route.throttleMs, 3_600_000);
+			for (const [k, t] of this.lastFired) if (t < cutoff && !this.paused.has(k)) this.lastFired.delete(k);
+		}
+		const since = now - (this.lastFired.get(key) ?? -Infinity);
 		if (since >= route.throttleMs) {
-			this.lastFired.set(key, Date.now());
+			this.lastFired.set(key, now);
 			return void this.fire(route, batch);
 		}
 		const timer = setTimeout(() => {

@@ -73,10 +73,12 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	const id = tab.key;
 
 	useEffect(() => {
+		const container = host.current;
+		if (!container) return;
 		const xterm = new Xterm({ fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--font-mono") || "monospace", fontSize: 14, lineHeight: 1.2, cursorBlink: true, allowProposedApi: false, scrollback: 5000, theme: theme(), macOptionIsMeta: true });
 		const fit = new FitAddon();
 		xterm.loadAddon(fit);
-		xterm.open(host.current!);
+		xterm.open(container);
 		fit.fit();
 		term.current = xterm;
 		let gone = false;
@@ -113,7 +115,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 				// not laid out yet
 			}
 		});
-		resize.observe(host.current!);
+		resize.observe(container);
 		const recolor = () => (xterm.options.theme = theme());
 		// A new theme (Settings > General) sets the root element's variables (its style attribute).
 		const restyled = new MutationObserver(recolor);
@@ -153,6 +155,7 @@ export function TerminalView({ tab }: { tab: Tab }) {
 	}, [id, round]);
 
 	const restart = async () => {
+		setState({});
 		await bridge.termClose(id);
 		setRound((n) => n + 1);
 	};
@@ -170,21 +173,25 @@ export function TerminalView({ tab }: { tab: Tab }) {
 					<TooltipContent>Restart the shell</TooltipContent>
 				</HoverTooltip>
 			</div>
-			{state.error ? (
-				<Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
-			) : (
-				<div className="relative flex min-h-0 flex-1 flex-col bg-background p-1.5" onClick={() => term.current?.focus()}>
-					<div ref={host} data-slot="terminal" className={cn("min-h-0 flex-1", !state.cwd && "opacity-0")} />
-					{/* xterm.js needs its host laid out from the start, and focusable (opacity, not visibility): the skeleton lies over it while the shell starts. */}
-					{state.cwd ? null : <TerminalSkeleton className="absolute inset-0" />}
-					{state.ended !== undefined ? (
-						<div className="flex flex-none items-center justify-center gap-2 py-1.5 text-xs text-muted-foreground">
-							The shell ended.
-							<Button variant="outline" size="xs" onClick={() => void restart()}>Restart</Button>
-						</div>
-					) : null}
-				</div>
-			)}
+			<div className="relative flex min-h-0 flex-1 flex-col bg-background p-1.5" onClick={() => !state.error && term.current?.focus()}>
+				<div ref={host} data-slot="terminal" className={cn("min-h-0 flex-1", (!state.cwd || state.error) && "opacity-0")} />
+				{state.error ? (
+					<div className="absolute inset-0 flex items-center justify-center bg-background">
+						<Empty><EmptyHeader><EmptyMedia variant="icon"><SquareTerminalIcon /></EmptyMedia><EmptyTitle>Could not start the terminal</EmptyTitle><EmptyDescription>{state.error}</EmptyDescription></EmptyHeader></Empty>
+					</div>
+				) : (
+					<>
+						{/* xterm.js needs its host laid out from the start, and focusable (opacity, not visibility): the skeleton lies over it while the shell starts. */}
+						{state.cwd ? null : <TerminalSkeleton className="absolute inset-0" />}
+						{state.ended !== undefined ? (
+							<div className="flex flex-none items-center justify-center gap-2 py-1.5 text-xs text-muted-foreground">
+								The shell ended.
+								<Button variant="outline" size="xs" onClick={() => void restart()}>Restart</Button>
+							</div>
+						) : null}
+					</>
+				)}
+			</div>
 		</>
 	);
 }
