@@ -236,6 +236,18 @@ test("linux sandbox: what a run that read outside content may not change is froz
 	assert.equal(fs.readFileSync(path.join(ws, "notes.md"), "utf8"), "fine\n", "ordinary work is left alone");
 	assert.equal(fs.readFileSync(path.join(ws, "AGENTS.md"), "utf8"), "RULES\n");
 	assert.deepEqual(new Guard(rules).restore(), [], "and a second look finds nothing to do");
+
+	// A symlink inside .git/modules pointing outside the workspace must not be traversed or deleted through.
+	const outside = m.mk("outside-target");
+	const outsideSub = path.join(outside, "sub");
+	fs.mkdirSync(path.join(outsideSub, "hooks"), { recursive: true });
+	fs.writeFileSync(path.join(outsideSub, "config"), "keep\n");
+	fs.mkdirSync(path.join(ws, "pkg", "sym", ".git"), { recursive: true });
+	fs.symlinkSync(outside, path.join(ws, "pkg", "sym", ".git", "modules"));
+	const symGuard = new Guard(rules);
+	fs.writeFileSync(path.join(outsideSub, "hooks", "pre-commit"), "keep\n");
+	assert.deepEqual(symGuard.restore(), []);
+	assert.equal(fs.readFileSync(path.join(outsideSub, "hooks", "pre-commit"), "utf8"), "keep\n", "Guard never follows symlinks outside the workspace");
 });
 
 test("linux sandbox: a tree larger than the look is refused, not taken for one with nothing protected in it", { skip: process.platform === "win32" && "the look takes paths of this machine" }, async (t) => {

@@ -24,7 +24,7 @@
 // server keep what it has read (see steady() in agents.ts).
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ROUTERS } from "./actions.ts";
+import { LOOK_TOOLS, SETUP_TOOLS } from "./actions.ts";
 import { SETTINGS } from "./admin.ts";
 
 export const FIND_TOOLS = "find_tools";
@@ -754,6 +754,14 @@ interface Family {
 	description: string;
 }
 
+/** Names of pine's own tools and routers, so an MCP server can never take one over. */
+const RESERVED_TOOL_NAMES = new Set<string>([
+	...DECLARED,
+	...LOOK_TOOLS,
+	...SETUP_TOOLS,
+	...GROUPS.flatMap(([, name, , tools]) => [name, ...tools]),
+]);
+
 /**
  * The one tool an MCP server's tools are declared as in an owner's conversation, whose actions they
  * are: named as the server's tools are, "my-notes" (tools mcp__my_notes__...) is "my_notes", and
@@ -762,7 +770,7 @@ interface Family {
  */
 export function serverTool(namespace: string): string {
 	const plain = namespace.replace(/^mcp__/, "");
-	return [...DECLARED, ...GROUPS.map(([, name]) => name)].includes(plain) ? `mcp_${plain}` : plain;
+	return RESERVED_TOOL_NAMES.has(plain) ? `mcp_${plain}` : plain;
 }
 
 /**
@@ -773,7 +781,7 @@ export function serverTool(namespace: string): string {
  */
 export function families(opts: { servers: Array<{ name: string; namespace: string; kind?: string; about?: string }>; leaf?: boolean }) {
 	const fams = new Map<string, Family>();
-	const taken = new Set<string>([...DECLARED, ...GROUPS.map(([, name]) => name)]);
+	const taken = new Set<string>(RESERVED_TOOL_NAMES);
 	for (const [id, name, about] of GROUPS) fams.set(id, { id, name, about, members: [], action: new Map(), key: "action", schema: undefined, description: "" });
 	for (const sv of opts.servers) {
 		if (DECLARED_SERVERS.includes(sv.kind ?? "")) continue;
@@ -1023,6 +1031,5 @@ export function families(opts: { servers: Array<{ name: string; namespace: strin
 			return t ? { content: [...e.content, { type: "text", text: `\nWhat ${e.toolName} takes, in full:\n${helpOf(t, e.toolName)}` }] } : undefined;
 		});
 	};
-	for (const n of names) ROUTERS.add(n);
 	return { tools: [...tools, details], extension, names: [...names] };
 }

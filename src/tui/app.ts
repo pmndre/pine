@@ -2196,7 +2196,7 @@ export class PineTui {
 	}
 
 	private user(tab: Tab, text: string, from?: string): void {
-		this.add(tab, new Text(`${from ? c.gray(`[${from}] `) : ""}${text}`, 1, 0, c.bgUser));
+		this.add(tab, new Text(`${from ? c.gray(`[${asText(from)}] `) : ""}${asText(text)}`, 1, 0, c.bgUser));
 	}
 
 	/** Context and cache figures of a finished task, for the bottom bar. */
@@ -3203,7 +3203,7 @@ export class PineTui {
 					if (!sub) {
 						// Show what is configured at once; whether each server connects arrives a moment later.
 						const line = this.say(t, table(await mcp.list(false), true));
-						void mcp.list(true).then((servers) => (line.setText(table(servers, false)), this.tui.requestRender())).catch(() => {});
+						void mcp.list(true).then((servers) => (line.setText(asText(table(servers, false), true)), this.tui.requestRender())).catch(() => {});
 						return;
 					}
 					if (sub !== "login") return this.flash("usage: /mcp, or /mcp login [name]");
@@ -3218,7 +3218,7 @@ export class PineTui {
 					let shown = "";
 					const code = await mcp.login(name, (text) => {
 						shown += text;
-						line.setText(c.gray(shown.trim()));
+						line.setText(c.gray(asText(shown.trim())));
 						this.tui.requestRender();
 					});
 					if (code !== 0) return void this.say(t, c.red(`sign-in to ${name} did not complete`), false);
@@ -3703,8 +3703,8 @@ export class PineTui {
 					tab.startedAt = Date.now();
 					break;
 				}
-				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true });
-				this.did(tab, new Button(new Text(`${indent}${c.magenta("↳")} ${c.bold(p.agent)} ${c.gray(`${childKind(p.kind)} #${p.task}: ${short(oneLine(String(p.label ?? p.prompt ?? "")), 80)}`)} ${open}`, 1, 0), () => void this.openTask(p.task)));
+				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(asText(p.label ?? p.prompt ?? "")), 60), running: true });
+				this.did(tab, new Button(new Text(`${indent}${c.magenta("↳")} ${c.bold(asText(p.agent))} ${c.gray(`${childKind(p.kind)} #${p.task}: ${short(oneLine(asText(p.label ?? p.prompt ?? "")), 80)}`)} ${open}`, 1, 0), () => void this.openTask(p.task)));
 				break;
 			case "thinking": {
 				if (p.phase === "end") {
@@ -3833,7 +3833,7 @@ export class PineTui {
 		const tab = this.tabs.find((t) => t.kind === "events");
 		if (!tab?.log || /\/(delta|thinking|message)$/.test(e.topic)) return;
 		const time = new Date(e.ts).toLocaleTimeString("sv-SE");
-		tab.lines.push(`${c.gray(time)} ${(e.trust === "owner" ? c.green : c.gray)(e.trust === "owner" ? "owner" : "other")} ${c.bold(e.topic)} ${c.gray(short(JSON.stringify(e.payload ?? null), 160))}`);
+		tab.lines.push(`${c.gray(time)} ${(e.trust === "owner" ? c.green : c.gray)(e.trust === "owner" ? "owner" : "other")} ${c.bold(asText(e.topic))} ${c.gray(short(asText(JSON.stringify(e.payload ?? null)), 160))}`);
 		if (tab.lines.length > 400) tab.lines.splice(0, tab.lines.length - 400);
 		tab.log.setText(tab.lines.join("\n"));
 		if (tab === this.active) this.tui.requestRender();
@@ -3968,7 +3968,7 @@ export class PineTui {
 			const background = t.left.list.filter((p) => p.background);
 			const one = background[0] ?? t.left.list[0];
 			const secs = one.seconds + Math.round((Date.now() - t.left.at) / 1000);
-			const what = short(oneLine(one.command), 46);
+			const what = short(oneLine(asText(one.command)), 46);
 			line = background.length
 				? `${c.yellow("●")} ${c.gray(`${background.length === 1 ? "a command runs" : `${background.length} commands run`} in the background: ${what} · ${elapsed(secs)} · ${t.agent} is told when it ends`)}`
 				: `${c.yellow("●")} ${c.gray(`${t.left.list.length === 1 ? "a program is" : `${t.left.list.length} programs are`} still running: ${what} · ${elapsed(secs)} · /code running lists ${t.left.list.length === 1 ? "it" : "them"}`)}`;

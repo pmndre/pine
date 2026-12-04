@@ -762,6 +762,7 @@ function accessChange(raw: unknown): AccessChange {
 	const text = (value: unknown) => (typeof value === "string" ? value.slice(0, 400) : undefined);
 	return {
 		...(typeof said.enabled === "boolean" ? { enabled: said.enabled } : {}),
+		...(typeof said.visible === "boolean" ? { visible: said.visible } : {}),
 		...(typeof said.openAtLogin === "boolean" ? { openAtLogin: said.openAtLogin } : {}),
 		...(typeof said.service === "string" ? { service: said.service.slice(0, 400) } : {}),
 		...(typeof said.testServices === "boolean" ? { testServices: said.testServices } : {}),
@@ -785,10 +786,16 @@ const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".j
 function page(request: Request): Response {
 	const dist = path.join(APP_ROOT, "dist");
 	const url = new URL(request.url);
-	const rel = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+	let rel: string;
+	try {
+		rel = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
+	} catch {
+		return new Response("bad request", { status: 400 });
+	}
 	const file = path.normalize(path.join(dist, rel));
 	if (!file.startsWith(dist + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return new Response("not found", { status: 404 });
-	const view = rel === "/view.html";
+	// Check the normalized relative file path case-insensitively so //view.html or /View.html cannot bypass VIEW_CSP.
+	const view = path.relative(dist, file).toLowerCase() === "view.html";
 	// The view frame's own document gets its own policy; its scripts are read across its opaque origin.
 	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
 }

@@ -67,6 +67,10 @@ export const markdownTheme: MarkdownTheme = {
 
 export const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+/** Escape sequences and control characters that agent or tool text must not emit to the terminal (Rule 9). */
+const PROSE_CONTROLS = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?\x1b\\|\x1b[@-Z\\-_]|[\x00-\x08\x0b-\x1f\x7f\x80-\x9f]/g;
+const cleanProse = (text: string): string => text.replace(PROSE_CONTROLS, "");
+
 /** Markdown drawn: headings, lists, tables, quotes, and code in color. */
 class Prose extends Markdown {
 	private from?: readonly string[];
@@ -74,15 +78,17 @@ class Prose extends Markdown {
 	private written: string;
 
 	constructor(text: string) {
-		super(text, 1, 0, markdownTheme);
-		this.written = text;
+		const safe = cleanProse(text);
+		super(safe, 1, 0, markdownTheme);
+		this.written = safe;
 	}
 
 	/** The same text again costs nothing: an answer that streams in sets all its parts with every piece. */
 	override setText(text: string): void {
-		if (text === this.written) return;
-		this.written = text;
-		super.setText(text);
+		const safe = cleanProse(text);
+		if (safe === this.written) return;
+		this.written = safe;
+		super.setText(safe);
 	}
 
 	override render(width: number): readonly string[] {

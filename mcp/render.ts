@@ -90,23 +90,22 @@ function readJob(): Promise<Job> {
 }
 
 /** What the page is asked for. It runs inside the page and gets the selector as a value. */
-function take({ select, attr, max }: { select?: string; attr?: string; max: number }): { at: string; text?: string; value?: string | null; bad?: boolean } {
-	const at = String(location.href);
-	if (select === undefined) return { at, text: String(document.body ? document.body.innerText : (document.documentElement?.textContent ?? "")).slice(0, max) };
+function take({ select, attr, max }: { select?: string; attr?: string; max: number }): { text?: string; value?: string | null; bad?: boolean } {
+	if (select === undefined) return { text: String(document.body ? document.body.innerText : (document.documentElement?.textContent ?? "")).slice(0, max) };
 	let el: Element | null;
 	try {
 		el = document.querySelector(select);
 	} catch {
-		return { at, bad: true };
+		return { bad: true };
 	}
-	if (!el) return { at, value: null };
+	if (!el) return { value: null };
 	if (attr !== undefined) {
 		const v = el.getAttribute(attr);
-		return { at, value: v === null ? null : String(v).slice(0, max) };
+		return { value: v === null ? null : String(v).slice(0, max) };
 	}
 	// An element that is not laid out as text (inside an svg) has no innerText.
 	const inner = (el as HTMLElement).innerText;
-	return { at, value: String(typeof inner === "string" ? inner : (el.textContent ?? "")).slice(0, max) };
+	return { value: String(typeof inner === "string" ? inner : (el.textContent ?? "")).slice(0, max) };
 }
 
 /** Taken out of every page before its own scripts run: connections of this kind are made by the browser itself, past any proxy. */
@@ -188,7 +187,8 @@ async function look(job: Job): Promise<Answer> {
 	}
 	let final: URL;
 	try {
-		final = new URL(String(got?.at));
+		// Read the final URL from Playwright in Node rather than from page JS (where window.String can be overwritten).
+		final = new URL(page.url());
 	} catch {
 		return { ok: false, error: "the page could not be read" };
 	}

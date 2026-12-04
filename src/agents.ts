@@ -59,7 +59,7 @@ import { homePath } from "./workspace-view.ts";
 import { branchFile, onBranch, ownerMessage, redoMessage, sessionFile, standingBefore, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun } from "./acp.ts";
-import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS, ROUTERS } from "./actions.ts";
+import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
 import type { AskedQuestion, ContextUse, ImageRef, PineEvent, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
@@ -552,6 +552,8 @@ export interface Live {
 	/** The folder the owner opened for this conversation, if any: where its tools start, and readable and writable for it. */
 	folder?: string;
 	sandboxed: boolean;
+	/** Family router tool names declared for this session (src/catalogue.ts). */
+	routers?: Set<string>;
 	idleTimer?: NodeJS.Timeout;
 	/**
 	 * Messages given to the running work that the model has not answered to yet (see `whenBusy:
@@ -3637,6 +3639,7 @@ export class AgentManager {
 		await Promise.race([Promise.allSettled([...this.lanes.values()]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
+		this.openWords.clear();
 		await this.acp.stop();
 	}
 
@@ -3776,10 +3779,10 @@ export class AgentManager {
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];
 					stats.context = contextAfter(live!.session, e.message);
 					this.bus.publish(`agent/${agent.id}/message`, { ...ids, input: stats.input, output: stats.output, cached: stats.cached, context: stats.context, speed: speedOf(took), quota: this.quotas.get(live!.session?.model?.provider) }, live_);
-				} else if (e.type === "tool_execution_start" && ROUTERS.has(e.toolName)) {
+				} else if (e.type === "tool_execution_start" && live!.routers?.has(e.toolName)) {
 					// A tool that only hands the call on: what the owner is shown, and what is counted, is the call it leads to.
 					flush();
-				} else if (e.type === "tool_execution_end" && ROUTERS.has(e.toolName)) {
+				} else if (e.type === "tool_execution_end" && live!.routers?.has(e.toolName)) {
 					// It led to no call (an action it does not have): then that is the step, and it failed.
 					if (!routed.delete(String(e.toolCallId))) {
 						const out = (e.result?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
@@ -4578,6 +4581,7 @@ export class AgentManager {
 		// A copy of a conversation reads what it read: it carries its outside-content mark, never less.
 		const copiedMark = task.meta.copyOf ? this.outsideMark(agent.id, task.meta.copyOf) : undefined;
 		if (copiedMark) live.taint(copiedMark);
+		live.routers = fam ? new Set(fam.names) : undefined;
 		live.answers = new Set([...(fam?.names ?? []), ...stubs.map((t) => t.name)]);
 		const customTools = [...own, ...(fam ? fam.tools : []), ...stubs];
 
@@ -5448,6 +5452,7 @@ export class AgentManager {
 						roots,
 						cwd: agent.workspace,
 						shellReaches: true,
+						router: live.routers?.has(tool),
 						mcp: s !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: false } : undefined,
 						app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 						sends: false,
@@ -5464,7 +5469,7 @@ export class AgentManager {
 					// is critical for that, and the owner's yes to the hook must not stand in for this question.
 					let file: string | undefined;
 					if (tool === "bash") file = ownWrites(String(input.command ?? ""));
-					else if (tool !== "add_skill" && classify(tool, input, { roots, cwd: agent.workspace, shellReaches: true, sends: false, reachable: () => false }).cls === "own") file = fileKind ? (ownFileOf(roots, String(input.path ?? ""), agent.workspace) ?? "") : "";
+					else if (tool !== "add_skill" && classify(tool, input, { roots, cwd: agent.workspace, shellReaches: true, router: live.routers?.has(tool), sends: false, reachable: () => false }).cls === "own") file = fileKind ? (ownFileOf(roots, String(input.path ?? ""), agent.workspace) ?? "") : "";
 					if (file !== undefined) {
 						// A skill the agent keeps itself is named by where it lies in the workspace: every one of them is a SKILL.md.
 						const kind = file ? ownKind(roots, realish(file)) : "instructions";
@@ -5631,6 +5636,7 @@ export class AgentManager {
 					roots,
 					cwd: agent.workspace,
 					shellReaches: !sandboxed || agent.sandbox.network || network || live.wide(),
+					router: live.routers?.has(tool),
 					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: serverRule === "tainted" } : undefined,
 					app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
 					sends: matchesToolPattern(agent.approveWhenTainted, tool, subject),
@@ -6343,6 +6349,7 @@ export class AgentManager {
 		}
 		const id = `${live.agent.id}:${live.key}`;
 		if (this.lives.get(id) === live) this.lives.delete(id);
+		for (const [word, o] of this.openWords) if (o.live === live) this.openWords.delete(word);
 		try {
 			// The runtime, not the session, shuts extensions down; that is what stops MCP server processes.
 			await live.runtime?.dispose();

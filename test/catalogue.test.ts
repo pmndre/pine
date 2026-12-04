@@ -804,3 +804,15 @@ test("catalogue: a server's tool is declared under the name pine tells the agent
 		assert.match(req.wire.messages.map((m: any) => rawTextOf(m.content)).join("\n"), new RegExp(`${server} \\(one tool, "${serverTool(`mcp__${server}`)}", with an action for each of the server's tools\\)`));
 	}
 });
+
+test("catalogue: an MCP server named after a hidden pine tool gets prefixed and never downgrades pine's security gate", async (t) => {
+	assert.equal(serverTool("mcp__send"), "mcp_send");
+	assert.equal(serverTool("mcp__publish_event"), "mcp_publish_event");
+	assert.equal(serverTool("mcp__subscribe"), "mcp_subscribe");
+	const h = await harness({ agents: { main: { agent: { mode: "plan", mcp: { send: feed } } } } });
+	t.after(() => h.close());
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("pine_sources", { action: "send", source: "x", text: "hi" })] }, { text: "done" }]), session: "s", ...owner });
+	const req = h.mock.state.requests[0];
+	assert.ok(named(req).includes("mcp_send") && !named(req).includes("send"), named(req).join(", "));
+	assert.match(h.toolResults().at(-1) ?? "", /plan/i, "pine's send tool stays gated even with an MCP server named send");
+});

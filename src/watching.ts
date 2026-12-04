@@ -435,7 +435,7 @@ export async function ask(start: URL, o: Asking, guard: Agent | undefined, signa
 			const next = new URL(to, at);
 			// The owner confirmed one host. Another one is another decision, and must not get the token.
 			const upgrade = at.protocol === "http:" && next.protocol === "https:";
-			if (next.hostname !== start.hostname || (next.protocol !== at.protocol && !upgrade) || (next.port !== at.port && !upgrade)) throw new Error(`it sends on to ${next.host}, which is not the address that was confirmed. If that is the right one, set the source up with it`);
+			if (next.hostname !== start.hostname || (next.protocol !== at.protocol && !upgrade) || next.port !== at.port) throw new Error(`it sends on to ${next.host}, which is not the address that was confirmed. If that is the right one, set the source up with it`);
 			// Sent on after a POST: asked again the same way only where the answer says so (307, 308), as a browser does.
 			if (method === "POST" && res.status !== 307 && res.status !== 308) {
 				method = "GET";
@@ -525,10 +525,10 @@ export interface Rendered {
 	final: string;
 }
 
-/** Whether the address a look ended on is the one that was confirmed: the same host, and the same port unless http became https. */
+/** Whether the address a look ended on is the one that was confirmed: the same host and port (default ports 80 and 443 both have port ""). */
 export function sameSite(start: URL, end: URL): boolean {
 	const upgrade = start.protocol === "http:" && end.protocol === "https:";
-	return end.hostname === start.hostname && (end.protocol === start.protocol || upgrade) && (end.port === start.port || upgrade);
+	return end.hostname === start.hostname && (end.protocol === start.protocol || upgrade) && end.port === start.port;
 }
 
 /** A page's text as `pageText` gives it: line by line, spaces drawn together, no empty lines. */

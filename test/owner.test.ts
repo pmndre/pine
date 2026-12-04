@@ -8,7 +8,7 @@ import { browserPlaces } from "../src/browser-build.ts";
 import { loadConfig } from "../src/config.ts";
 import { Logins } from "../src/owner.ts";
 import { sandboxAvailable } from "../src/security.ts";
-import { putInto } from "../src/workspace-view.ts";
+import { diffOf, git, putInto } from "../src/workspace-view.ts";
 import { assertPrivate, type Harness, harness, until } from "./support/harness.ts";
 
 // What the owner does to pine's setup through the control API (src/owner.ts): the same things
@@ -901,4 +901,20 @@ test("an event published through the control API is on a topic of the owner's, n
 	} finally {
 		await h.close();
 	}
+});
+
+test("diffOf rejects absolute paths, parent traversal, and symlinks outside the repository", async (t) => {
+	const dir = tmp(t, "pine-diff-");
+	const outside = tmp(t, "pine-outside-");
+	const secret = path.join(outside, "secret.txt");
+	fs.writeFileSync(secret, "TOP_SECRET\n");
+	const init = await git(dir, ["init"], { write: [dir] });
+	assert.equal(init.code, 0, init.err);
+	fs.writeFileSync(path.join(dir, "inside.txt"), "hello\n");
+	fs.symlinkSync(secret, path.join(dir, "link.txt"));
+	assert.equal(await diffOf(dir, secret), undefined, "absolute path is rejected");
+	assert.equal(await diffOf(dir, path.relative(dir, secret)), undefined, "parent traversal is rejected");
+	assert.equal(await diffOf(dir, "link.txt"), undefined, "symlink to outside file is rejected");
+	const ok = await diffOf(dir, "inside.txt");
+	assert.ok(ok && ok.diff.includes("hello"), "ordinary untracked file inside repo still diffs");
 });

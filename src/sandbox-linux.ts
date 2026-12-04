@@ -64,6 +64,26 @@ const isDir = (p: string) => {
 		return false;
 	}
 };
+const isRealDir = (p: string) => {
+	try {
+		return fs.lstatSync(p).isDirectory();
+	} catch {
+		return false;
+	}
+};
+/** Whether every parent directory between root and target is a real directory, never a symlink. */
+function noSymlinkParent(roots: string[], target: string): boolean {
+	const root = roots.find((r) => isInside(r, target));
+	if (!root) return false;
+	let cur = path.dirname(target);
+	while (cur !== root && isInside(root, cur)) {
+		if (!isRealDir(cur)) return false;
+		const next = path.dirname(cur);
+		if (next === cur) break;
+		cur = next;
+	}
+	return isRealDir(root);
+}
 /** Parents before what lies in them, so that a later mount never hides an earlier one by accident. */
 const shallowFirst = (list: string[]) => [...new Set(list)].filter(exists).sort((a, b) => a.split(path.sep).length - b.split(path.sep).length || a.localeCompare(b));
 
@@ -281,14 +301,14 @@ export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[
 	const repository = (git: string) => {
 		// A submodule's or worktree's ".git" is a file that points elsewhere: what it points at decides
 		// which configuration and hooks git uses there, so it may not change either.
-		if (!isDir(git)) return void (exists(git) && paths.add(git));
+		if (!isRealDir(git)) return void (exists(git) && paths.add(git));
 		repositories.add(git);
 		for (const name of ["hooks", "config"]) if (exists(path.join(git, name))) paths.add(path.join(git, name));
 		// Submodules keep their own hooks and configuration under modules/.
 		const walk = (dir: string, depth: number) => {
-			if (depth > 4 || !isDir(dir)) return;
+			if (depth > 4 || !isRealDir(dir)) return;
 			for (const name of ["hooks", "config"]) if (exists(path.join(dir, name)) && exists(path.join(dir, "HEAD"))) paths.add(path.join(dir, name));
-			for (const e of readDir(dir)) if (e.isDirectory() && !["hooks", "objects", "refs", "logs", "info"].includes(e.name)) walk(path.join(dir, e.name), depth + 1);
+			for (const e of readDir(dir)) if (e.isDirectory() && !e.isSymbolicLink() && !["hooks", "objects", "refs", "logs", "info"].includes(e.name)) walk(path.join(dir, e.name), depth + 1);
 		};
 		walk(path.join(git, "modules"), 0);
 	};
@@ -362,6 +382,7 @@ export class Guard {
 		const gone: string[] = [];
 		for (const x of made) {
 			if (gone.some((g) => isInside(g, x))) continue;
+			if (!noSymlinkParent(this.p.roots, x)) continue;
 			try {
 				fs.rmSync(x, { recursive: true, force: true });
 				gone.push(x);

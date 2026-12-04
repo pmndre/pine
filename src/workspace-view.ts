@@ -122,12 +122,25 @@ export async function changes(root: string): Promise<{ repo: boolean; branch?: s
 /** The diff of one file against the last commit. A file git does not know yet is shown as all new. */
 export async function diffOf(root: string, file: string): Promise<{ diff: string; truncated: boolean } | undefined> {
 	const repo = await repository(root);
-	if (!repo || file.includes("\0")) return undefined;
-	const target = realish(path.join(repo.top, file));
-	if (!isInside(realish(root), target) && target !== realish(root)) return undefined;
+	if (!repo || !file || file.includes("\0") || path.isAbsolute(file)) return undefined;
+	const base = realish(root);
+	const top = realish(repo.top);
+	const resolved = path.resolve(top, file);
+	const target = realish(resolved);
+	if (!isInside(base, target) && target !== base) return undefined;
+	if (!isInside(top, target) && target !== top) return undefined;
+	const rel = path.relative(top, target);
+	if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
 	const hasHead = (await git(repo.top, ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
-	let r = await git(repo.top, ["diff", "--no-ext-diff", "--no-textconv", ...(hasHead ? ["HEAD"] : []), "--", file]);
-	if (!r.out.trim()) r = await git(repo.top, ["diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", file]);
+	let r = await git(repo.top, ["diff", "--no-ext-diff", "--no-textconv", ...(hasHead ? ["HEAD"] : []), "--", rel]);
+	if (!r.out.trim()) {
+		try {
+			if (!fs.lstatSync(resolved).isFile()) return { diff: "", truncated: false };
+		} catch {
+			return { diff: "", truncated: false };
+		}
+		r = await git(repo.top, ["diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", rel]);
+	}
 	const max = 200_000;
 	return { diff: r.out.slice(0, max), truncated: r.out.length > max };
 }

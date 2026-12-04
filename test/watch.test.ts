@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { audit, sandboxAvailable } from "../src/security.ts";
 import { timing as folderTiming } from "../src/sources/folder.ts";
-import { lineDiff, pageText } from "../src/watching.ts";
+import { lineDiff, pageText, sameSite } from "../src/watching.ts";
 import { harness, MCP_STUB, mockMsg, sleep, until, refused, notesOf } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -36,6 +36,11 @@ test("watching: what a page says to a reader, and which lines of a text are new"
 	assert.deepEqual(lineDiff("a\nb\nc", "a\nc\nd"), { added: ["d"], removed: ["b"] });
 	assert.deepEqual(lineDiff("a\nb", "b\na"), { added: [], removed: [] });
 	assert.equal(lineDiff("", Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n")).more, 20);
+	assert.equal(sameSite(new URL("http://example.com/a"), new URL("https://example.com/b")), true);
+	assert.equal(sameSite(new URL("http://example.com:8080/a"), new URL("https://example.com:8080/b")), true);
+	assert.equal(sameSite(new URL("http://example.com:8080/a"), new URL("https://example.com:9443/b")), false);
+	assert.equal(sameSite(new URL("http://example.com/a"), new URL("https://example.com:8443/b")), false);
+	assert.equal(sameSite(new URL("https://example.com/a"), new URL("http://example.com/b")), false);
 });
 
 test("http: the first look reports nothing, a change reports once, a failing address says so and comes back", async (t) => {
