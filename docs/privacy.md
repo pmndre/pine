@@ -1,57 +1,60 @@
 # Privacy policy of the Pine app
 
-This policy covers Pine, the app of pine for iPhone, iPad and Android, whether installed from
-TestFlight, from the APK or IPA of a release, or built from the source. Pine is open source:
+This policy covers Pine, the mobile app for iPhone, iPad, and Android, whether it's installed from
+TestFlight, from a release APK or IPA, or built from source. Pine is open source:
 <https://github.com/pmndre/pine>.
 
 ## What Pine collects
 
-Nothing. Pine sends no data to its maintainer or to anybody else. It has no analytics, no crash
-reporting, no advertising, no tracking and no account. It does not use the advertising
-identifier. In App Store Connect its privacy details are "Data Not Collected".
+Nothing. Pine sends no data to its maintainer or to anyone else. There's no analytics, no crash
+reporting, no advertising, no tracking, and no account. It doesn't use the advertising identifier,
+and its App Store Connect privacy details are listed as "Data Not Collected".
 
 ## What stays on your device
 
-To work, the app keeps on the device itself, and nowhere else:
+To work, the app stores a few things locally on your device, and nowhere else:
 
-- the SSH key it made for this device (on an iPhone or an iPad in the iOS Keychain, on this
-  device only and in no backup; on Android encrypted with a key of the Android Keystore);
-- the machines you added (user, host and port), the host key you trusted for each, and which one
-  is in use;
-- the computers you paired by QR code: the name each gave, the fingerprint of its key, and the
-  meeting service that introduces the two devices;
-- settings of the app, such as its theme.
+- the SSH key generated for this device (stored in the iOS Keychain on iPhone and iPad, tied to
+  this device only and excluded from backups; encrypted with the Android Keystore on Android);
+- the machines you've added (user, host, and port), the host key you trusted for each, and which
+  one is currently active;
+- the computers you've paired by QR code: the name each reported, its key fingerprint, and the
+  meeting service that connects the two devices;
+- app settings, such as your theme.
 
-Removing the app removes them.
+Deleting the app deletes all of it.
 
 ## Where your data goes
 
-Only to the machines you add yourself. The app connects over SSH to each machine you add and
-shows the pine that runs there: your conversations, files and settings are on that machine, and
-the app reads and writes them only there. Pine's maintainer runs none of those machines and sees
-none of it.
+Only to the machines you add yourself. The app connects over SSH to each machine you configure and
+talks directly to the pine daemon running there. Your conversations, files, and settings live on
+that machine, and the app only reads and writes them there. Pine's maintainer doesn't run those
+machines and can't see any of your data.
 
-A computer you paired by QR code is reached peer to peer, over a direct connection encrypted end
-to end. To set it up, the app and the computer exchange a few small messages through the meeting
-service the pairing link names: Pine's own (`https://pine.drcmda.workers.dev`, run on Cloudflare; the
-service stores none of them) or a deployment of your own. It sees neither key nor token, nor
-anything you do with your pine. The STUN servers that service names see your device's network
-address, as any connection does.
+A computer paired by QR code is reached peer to peer over a direct, end-to-end encrypted
+connection. To establish that link, the app and the computer exchange a few small signaling
+messages through the meeting service named in the pairing link: either Pine's hosted service
+(`https://pine.drcmda.workers.dev`, running on Cloudflare, which doesn't store any of those
+messages) or a deployment you run yourself. That service never sees your keys, tokens, or anything
+you do inside pine. As with any peer-to-peer connection, the STUN servers listed by that service
+see your device's network address.
 
-When an agent on your machine uses a model provider, a web page or another service, that is your
-pine's doing, on your machine, under your configuration, and that service's own policy applies.
+When an agent on your machine talks to a model provider, visits a web page, or calls another
+service, that's your own pine instance acting under your configuration, and that third party's
+privacy policy applies.
 
-Apple and GitHub, which distribute the app, may keep their own records of downloads and installs
-under their own policies. Through TestFlight, a crash report or feedback reaches the maintainer
-only when you choose to send it.
+Apple and GitHub, which distribute the app, may keep their own download and install records under
+their respective policies. If you're using TestFlight, crash reports or feedback only reach the
+maintainer when you choose to send them.
 
 ## Children
 
-Pine is not directed at children and collects nothing from anybody.
+Pine isn't directed at children, and it doesn't collect data from anyone.
 
 ## Changes
 
-A change to this policy is made in this file, in pine's repository, where its history is public.
+Updates to this policy are committed directly to this file in pine's repository, where the full
+history is public.
 
 ## Contact
 

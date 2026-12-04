@@ -34,10 +34,10 @@ export function WelcomeLetter({ main, home, here, settings, reveal, say }: Lette
 					Welcome to pine!
 				</MessageHeader>
 				<p>
-					Let <b>{main}</b> set pine up for you, consider it pine's administrator. Ask it if you are unsure about anything. In pine agents come first. You create your projects and tasks in them. Ask <b>{main}</b> to create new agents for specific purposes: coding, work, automation, chat, etc.
+					Let <b>{main}</b> set pine up for you. Think of it as pine's administrator, and ask it whenever you're unsure about anything. In pine, agents come first: ask <b>{main}</b> to create new agents for coding, work, automation, chat, or whatever else you need.
 				</p>
-				<p>The first session always persists. Other sessions get cleaned up after some time, unless you pin them, then they persist as well.</p>
-				<p>Chat, code, work in a folder, or let agents act on events while you are away. Try:</p>
+				<p>Your first session always stays. Other sessions are cleaned up over time unless you pin them.</p>
+				<p>Chat, code, work in a folder, or let agents react to events while you're away. Try:</p>
 				<Item variant="outline" size="sm" className="text-left" render={<button type="button" />} onClick={() => say(TRY_EVENTS)} data-slot="welcome-try">
 					<ItemContent>
 						<ItemTitle>{TRY_EVENTS}</ItemTitle>
@@ -47,11 +47,11 @@ export function WelcomeLetter({ main, home, here, settings, reveal, say }: Lette
 					</ItemActions>
 				</Item>
 				<p data-slot="welcome-browser">
-					Agents browse in a browser of pine's own. To let them work in your Chrome or Brave too, with your logins, <Button variant="link" className="h-auto p-0 [font-size:inherit]" onClick={() => settings("general", "[data-setting=own-browser]")}>connect your browser</Button>.
+					Agents browse with pine's built-in browser. To let them work in your Chrome or Brave with your logins too, <Button variant="link" className="h-auto p-0 [font-size:inherit]" onClick={() => settings("general", "[data-setting=own-browser]")}>connect your browser</Button>.
 				</p>
 				<p>
 					{/* Links in the text do something in the app and never open an address: the stock link button, at the size of the text around it. The home's path wraps inside the sentence: a long one would overflow a narrow window. */}
-					Everything lives in {here ? <Button variant="link" className="inline h-auto shrink p-0 text-left [font-size:inherit] whitespace-normal wrap-anywhere" onClick={reveal}>{home}</Button> : <span className="font-mono text-xs wrap-anywhere">{home}</span>} and <Button variant="link" className="h-auto p-0 [font-size:inherit]" onClick={() => settings()}>Settings</Button>, but telling <b>{main}</b> is usually enough.
+					Everything lives in {here ? <Button variant="link" className="inline h-auto shrink p-0 text-left [font-size:inherit] whitespace-normal wrap-anywhere" onClick={reveal}>{home}</Button> : <span className="font-mono text-xs wrap-anywhere">{home}</span>} and <Button variant="link" className="h-auto p-0 [font-size:inherit]" onClick={() => settings()}>Settings</Button>, though telling <b>{main}</b> is usually enough.
 				</p>
 			</MessageContent>
 		</Message>

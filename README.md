@@ -5,14 +5,14 @@
   </picture>
 </h1>
 
-pine runs AI agents that react to events as well as to chat. It is a daemon
-built on the pi coding agent, with a desktop app, a terminal UI, a phone app and a web client.
+pine runs AI agents that react to real-world events as well as chat. It's a daemon
+built on the pi coding agent, paired with a desktop app, a terminal UI, a phone app, and a web client.
 
 ## Install
 
-**[Download the Pine app](https://github.com/pmndre/pine/releases/latest)** for macOS, Windows
-and Linux. It carries pine and the Node it runs on, and gives your terminal the `pine` command.
-On a Mac with Homebrew:
+**[Download the Pine app](https://github.com/pmndre/pine/releases/latest)** for macOS, Windows,
+and Linux. It bundles pine along with its own Node runtime and installs the `pine` command for your
+terminal. On macOS with Homebrew:
 
 ```bash
 brew tap pmndre/pine https://github.com/pmndre/pine
@@ -36,12 +36,13 @@ pine init
 pine
 ```
 
-`pine init` makes pine's home (`~/.pine`) and fetches the browser the web tools drive. On Linux it
-also sets up the sandbox, after showing what it would install and asking once. `pine` opens the
-terminal UI.
+`pine init` creates pine's home directory (`~/.pine`) and downloads the browser used by the web
+tools. On Linux, it also sets up the sandbox after showing what it plans to install and asking
+once. Running `pine` opens the terminal UI.
 
-A new pine has no model. The app asks for one at its first start: a Claude, ChatGPT or GitHub
-Copilot subscription, an API key, or a model server on your computer. In a terminal:
+A fresh install doesn't come with a model configured. On first launch, the app asks you to pick
+one: a Claude, ChatGPT, or GitHub Copilot subscription, an API key, or a local model server on your
+computer. From a terminal:
 
 ```bash
 pine login anthropic
@@ -51,20 +52,22 @@ pine login anthropic
 pine model add studio http://127.0.0.1:8080
 ```
 
-`pine login openai-codex` uses a ChatGPT subscription, and `pine login` with an unknown name lists
-every provider. `pine model add` takes llama.cpp, vLLM, LM Studio, Ollama or anything else with
-OpenAI's chat API ([operations.md](docs/references/operations.md)).
+`pine login openai-codex` signs in with a ChatGPT subscription, and passing an unknown name to
+`pine login` lists every supported provider. `pine model add` works with llama.cpp, vLLM, LM
+Studio, Ollama, or anything else exposing OpenAI's chat API
+([operations.md](docs/references/operations.md)).
 
 ## pine makes AI reactive
 
-Most harnesses wait for you to type, and some run a task on a schedule. pine's agents also wake
-when something happens: a file lands in a folder, a mail arrives, a price changes on a page, a
-camera sees someone at the door, a build fails. Tell an agent what to watch:
+Most agent harnesses just wait for you to type, or maybe run a task on a timer. pine's agents wake
+up when something actually happens: a file drops into a folder, an email lands, a price changes on
+a page, a camera spots someone at the door, or a build fails. Just tell an agent what to watch:
 
 > Watch ~/Documents/scans. For every new file, pull out a summary and any payment details.
 
-The agent picks an event source, you confirm, and it reacts for as long as pine runs. Chat,
-coding, memory, schedules and orchestration are all there too.
+The agent picks the right event source, asks you to confirm, and keeps reacting for as long as pine
+is running. Regular chat, coding, memory, schedules, and multi-agent orchestration are all built in
+too.
 
 ```
           you:  Pine app · terminal UI · phone · browser · Telegram
@@ -88,39 +91,39 @@ coding, memory, schedules and orchestration are all there too.
 
 | | |
 | --- | --- |
-| Event sources | Folders, web pages and APIs, feeds, calendars, mail, Telegram, Slack, Matrix, Discord, Zulip, webhooks, streams, MQTT, Modbus, ONVIF cameras, FTP, SMTP, syslog, serial ports, commands, devices joining your network, and the computer itself (sleep, lock, power, disks). A type is one `.ts` file with a schema, and the main agent can write a new one ([source-types.md](docs/references/source-types.md)) |
-| Setup by asking | The main agent creates agents and adds sources, schedules, MCP servers, skills, extensions and model servers by tool call. Each call checks its input and writes one entry, and whatever opens something new or reaches beyond the conversation asks you first. No configuration file has to be edited by hand. A setup is for one conversation, one agent, or all agents ([setup.md](docs/references/setup.md)) |
-| Teams | An agent hands work to another agent, runs sub-agents in parallel, or shares a board of tasks so that no two do the same thing. `/swarm` has an agent lead a job on a board until the result is checked, and `/goal` keeps one working until a judge says the goal is met ([boards.md](docs/references/boards.md)) |
-| Coding | A folder or a git worktree per conversation, diffs, an editor, a terminal, commands in the background, plan mode, and `/undo`, which takes back your last message with the files it changed ([coding.md](docs/references/coding.md)) |
-| Models | Any provider pi knows, your own model servers, and another vendor's agent program (Antigravity, Gemini CLI, Claude Code, Codex) signed in with your plan, over the Agent Client Protocol ([acp.md](docs/references/acp.md)) |
-| Web and apps | Web search, a browser of pine's own, or your Chrome, Brave or Edge with pine's extension. Agents can also operate desktop apps on macOS, Windows and Linux with X11 ([mcp.md](docs/references/mcp.md), [computer.md](docs/references/computer.md)) |
-| A manual agents search | Agents look up how pine works with a `manual` tool (BM25 over the docs), so the docs stay out of their context. The Pine app shows the same manual in its Manual tab |
-| Your own additions | MCP servers, skills, pi extensions, views (a script that draws all of pine in the app's panel), VS Code color themes, and an HTTP control API for scripts ([api.md](docs/references/api.md)) |
+| Event sources | Folders, web pages and APIs, feeds, calendars, mail, Telegram, Slack, Matrix, Discord, Zulip, webhooks, streams, MQTT, Modbus, ONVIF cameras, FTP, SMTP, syslog, serial ports, commands, devices joining your network, and the computer itself (sleep, lock, power, disks). Each type is a single `.ts` file with a schema, and the main agent can write new ones ([source-types.md](docs/references/source-types.md)) |
+| Setup by asking | The main agent creates agents and adds sources, schedules, MCP servers, skills, extensions, and model servers via tool calls. Each call validates its input and writes a single entry, asking you first before opening anything new or reaching beyond the conversation. You don't need to edit config files by hand. Setups can apply to one conversation, one agent, or all agents ([setup.md](docs/references/setup.md)) |
+| Teams | Agents can delegate work to one another, run sub-agents in parallel, or share a task board so no two repeat the same work. `/swarm` lets a lead agent coordinate a board until the result passes review, and `/goal` keeps an agent working until a judge confirms the goal is met ([boards.md](docs/references/boards.md)) |
+| Coding | A folder or git worktree per conversation, diffs, an editor, a terminal, background commands, plan mode, and `/undo`, which rolls back your last message along with the files it changed ([coding.md](docs/references/coding.md)) |
+| Models | Any provider pi supports, your own local model servers, or another vendor's agent CLI (Antigravity, Gemini CLI, Claude Code, Codex) signed in with your existing plan over the Agent Client Protocol ([acp.md](docs/references/acp.md)) |
+| Web and apps | Web search, pine's built-in browser, or your own Chrome, Brave, or Edge via pine's extension. Agents can also operate desktop apps on macOS, Windows, and Linux with X11 ([mcp.md](docs/references/mcp.md), [computer.md](docs/references/computer.md)) |
+| A manual agents search | Agents look up how pine works with a `manual` tool (BM25 over the docs), keeping the docs out of their context. The Pine app shows the same manual in its Manual tab |
+| Your own additions | MCP servers, skills, pi extensions, views (scripts that draw all of pine in the app's panel), VS Code color themes, and an HTTP control API for scripts ([api.md](docs/references/api.md)) |
 
 ## Where you talk to it
 
 | | |
 | --- | --- |
-| [The Pine app](docs/references/desktop.md) | Conversations in tabs and windows, with an editor, a terminal, the agent's browser and a view of every agent at work beside them. Settings for agents, models, MCP servers, skills, extensions and events. Dictation. On a Mac it updates itself |
-| [The terminal UI](docs/references/tui.md) | `pine`: tabs, mouse, a code pane, dictation, and pictures and video inline in Kitty-protocol terminals such as Ghostty, with fallbacks for others. `pine .` opens a conversation in the current folder |
-| [The phone app](docs/references/mobile.md) | Android, iPhone and iPad. It shows the pine of another machine, over SSH or paired with the Pine app by QR code, and runs no pine itself. On an iPhone or an iPad, install [Pine Remote from the App Store](https://apps.apple.com/app/id6841558109), or from TestFlight with the link on the [latest release's page](https://github.com/pmndre/pine/releases/latest) to get every release as soon as it is out. Each release has the APK for Android; the IPA to sideload instead is built by hand for now. It collects nothing ([privacy policy](docs/privacy.md)) |
-| [The web client](docs/references/web.md) | The same page in any browser, with nothing installed, at <https://pine-main.drcmda.workers.dev>. Over SSH to your pine, or paired with the Pine app by QR code |
-| Telegram | A bot you pair with pine carries your messages, the agents' answers and their approval requests |
-| Another machine | `pine --ssh <host>` in a terminal, or Settings > Environments in the app, uses the pine of a server |
+| [The Pine app](docs/references/desktop.md) | Conversations in tabs and windows, with an editor, a terminal, the agent's browser, and a live view of every agent at work beside them. Includes settings for agents, models, MCP servers, skills, extensions, and events, plus dictation. Auto-updates on macOS |
+| [The terminal UI](docs/references/tui.md) | `pine`: tabs, mouse support, a code pane, dictation, and inline pictures and video in Kitty-protocol terminals like Ghostty (with fallbacks for others). `pine .` opens a conversation in the current folder |
+| [The phone app](docs/references/mobile.md) | Android, iPhone, and iPad. Connects to pine on another machine over SSH or paired with the Pine app via QR code, without running a daemon on your phone. On iPhone or iPad, install [Pine Remote from the App Store](https://apps.apple.com/app/id6841558109), or join TestFlight via the [latest release's page](https://github.com/pmndre/pine/releases/latest) to get new releases right away. Each release includes the Android APK; sideloadable IPAs are built by hand for now. Collects nothing ([privacy policy](docs/privacy.md)) |
+| [The web client](docs/references/web.md) | The same interface in any browser, nothing to install, at <https://pine-main.drcmda.workers.dev>. Connects over SSH to your pine or pairs with the Pine app by QR code |
+| Telegram | A bot you pair with pine relays your messages, agent replies, and approval requests |
+| Another machine | `pine --ssh <host>` in a terminal, or Settings > Environments in the app, connects to pine running on a remote server |
 
-`pine start` runs the daemon alone, so agents keep reacting with no window open; the Pine app can
-keep it running after it quits. `pine check` validates the setup and prints security notes, and
-`pine update` fetches a newer version. Every command is in
-[commands.md](docs/references/commands.md).
+`pine start` runs just the daemon so agents keep reacting without an open window, and the Pine app
+can leave it running after you quit. `pine check` validates your setup and prints security notes,
+while `pine update` fetches newer versions. See [commands.md](docs/references/commands.md) for
+every command.
 
 ## Safety
 
-An agent that reads the web or your mail reads text that strangers wrote. pine decides what
-content may do by where it came from: your own messages get the agent's full tools, everything
-else is data, and once a conversation has read outside content, sending anything out asks you
-first. No model judges a tool call.
+Any agent that reads web pages or email is reading text written by strangers. pine separates
+instructions from untrusted data by origin: your own messages get the agent's full toolset,
+everything else is treated as data, and once a conversation has read outside content, sending
+anything out requires your approval first. No model sits in the loop to judge tool calls.
 
-Each agent has a mode:
+Each agent runs in one of five modes:
 
 | Mode | Sandbox | Asks you |
 | --- | --- | --- |
@@ -130,11 +133,12 @@ Each agent has a mode:
 | `bypass` | None | Never |
 | `plan` | As the mode before | Never: whatever does more than look is refused |
 
-The sandbox is the system's own on macOS (`sandbox-exec`) and Linux (bubblewrap). Windows has
-none: the Pine app runs pine in WSL for the Linux sandbox, and pine on Windows itself works in
-`auto` and `bypass`. In a Docker container the container is the wall, unless you start it with
-the rights a sandbox needs ([operations.md](docs/references/operations.md), "In a container").
-[security.md](docs/references/security.md) has the layers and a section on what is not solved.
+Sandboxing relies on the OS directly: `sandbox-exec` on macOS and bubblewrap on Linux. Windows
+doesn't have an equivalent sandbox, so the Pine app runs pine inside WSL to use the Linux sandbox,
+while native Windows pine runs in `auto` or `bypass`. Inside Docker, the container itself is the
+boundary unless you launch it with the privileges a sandbox needs
+([operations.md](docs/references/operations.md), "In a container"). See
+[security.md](docs/references/security.md) for all security layers and what isn't solved.
 
 ## Documentation
 
@@ -153,12 +157,13 @@ The manual's index is [docs/SKILL.md](docs/SKILL.md).
 ### Privacy
 
 pine will not transfer any information to other networked systems unless specifically requested
-by the user or the person installing or operating it. The model servers, web addresses, sources
-and MCP servers it talks to are the ones its owner sets up. One exception, in the Pine app: at its
-start it asks GitHub (`api.github.com`) for pine's latest release, and on a Mac downloads a newer
-app from there. That request carries nothing about your computer or your pine, and Settings >
-General turns it off.
-The phone app collects nothing either ([privacy policy](docs/privacy.md)).
+by the user or the person installing or operating it. It only talks to the model servers, web
+addresses, event sources, and MCP servers you configure.
+
+There's one exception in the Pine desktop app: on launch, it checks GitHub (`api.github.com`) for
+pine's latest release and, on macOS, downloads newer builds from there. That request doesn't include
+any data about your computer or your pine setup, and you can disable it under Settings > General.
+The phone app doesn't collect anything either ([privacy policy](docs/privacy.md)).
 
 ## License
 

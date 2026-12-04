@@ -1,13 +1,13 @@
 # Setup by asking an agent
 
-An agent sets things up for you by calling a tool. This chapter says who may set up what and what
-pine asks you first, and lists every tool pine gives an agent.
+Agents configure pine for you by calling setup tools. This reference covers who's allowed to set up
+what, when pine asks for confirmation, and every tool an agent can call.
 
-Agents never write pine's configuration: pine's home is closed to their shell and file tools in
-every mode, bypass included. A tool checks its input, asks you where that matters, and writes only
-the entries it needs. Removing the thing takes them out again. You can still edit the files
-yourself ([configuration.md](configuration.md)) or use the `pine` command
-([commands.md](commands.md)).
+Agents never edit pine's config files directly because pine's home stays closed to their shell and
+file tools in every mode, bypass included. Instead, each tool validates its inputs, asks for your
+confirmation where it matters, and writes only the entries required. Removing an item cleans up
+those entries too. You can still edit the files yourself ([configuration.md](configuration.md)) or
+use the `pine` command ([commands.md](commands.md)).
 
 ## Who can set up what
 
@@ -17,13 +17,14 @@ yourself ([configuration.md](configuration.md)) or use the `pine` command
 | Any of these for another agent | | main agent only (the same tools, with `agent`) | |
 | A route | | any agent, for its own routes (`add_route`) | main agent only |
 
-Only the main agent creates, changes, renames and removes agents, changes pine's settings, adds
-source types (programs), and adds model servers and models. It is the agent `pine.json` names with
-`"main"`, else the agent called `main`, else the first one. Ask it for what you want changed. Other
-agents are refused the global scope and send you to the main agent.
+Only the main agent can create, update, rename, or remove agents, change pine's settings, add
+source types (programs), or add model servers and models. That's whichever agent `pine.json` names
+under `"main"`, falling back to an agent called `main`, or the first agent configured. Ask it
+whenever you want global changes; other agents can't use the global scope and will send you to the
+main agent instead.
 
-These tools and the listing tools exist only in your own conversations. A run started by an
-outside event (a webhook, say) has none of them, and neither has a sub-agent.
+Setup and listing tools exist only in your own conversations. Neither sub-agents nor runs started
+by outside events (such as webhooks) get them.
 
 ## Three scopes
 
@@ -33,12 +34,13 @@ outside event (a webhook, say) has none of them, and neither has a sub-agent.
 | **agent** | Every conversation of the agent. A subscription wakes its main conversation | Until it is removed |
 | **global** | Every agent | Until the main agent or you remove it |
 
-"Connect this server", "watch that folder", "remind me at five" are for the conversation they are
-said in. An agent uses a wider scope only when you say so ("for you as an agent", "always", "for
-all agents"). In the main conversation, conversation and agent scope are the same.
+Requests like "connect this server", "watch that folder", or "remind me at five" apply only to the
+current conversation. An agent uses a wider scope only when you ask for it ("for you as an agent",
+"always", "for all agents"). In an agent's main conversation, conversation and agent scope are the
+same.
 
-Removing a conversation removes its own sources, subscriptions, schedules, MCP servers and skills.
-Renaming it takes them along.
+Deleting a conversation removes its own sources, subscriptions, schedules, MCP servers, and skills.
+Renaming it carries them along.
 
 ## What you are asked
 
@@ -52,28 +54,30 @@ Renaming it takes them along.
 | Subscribe its own conversation, end its agent's subscription, add or remove what belongs to this conversation (or to itself, from its main conversation) | No |
 | Create an agent, change a setting, a route or an agent, register or remove a source type, add or remove a model server, add, change or remove a model | Always. For a new agent you see its id, purpose, model, tools and instructions |
 
-A new source type's dialog says it is a program, with its size, imports and file. A model server's
-address is confirmed before any request goes there, and its key comes in a second dialog.
+When you register a new source type, the dialog flags it as a program and shows its size, imports,
+and file. For a model server, you confirm the address before pine sends any request, then enter its
+key in a second dialog.
 
-In manual mode, and after outside content, the "No" cases ask too (ending a subscription: manual
-mode only). In plan mode nothing is set up. The listing tools (`sources`, `schedules`,
-`mcp_servers`, `skills`, `models`) never ask. See [security.md](security.md), "What asks you".
+In manual mode, and after reading outside content, the "No" cases ask too (ending a subscription
+still asks only in manual mode). Plan mode blocks all setup changes. Listing tools (`sources`,
+`schedules`, `mcp_servers`, `skills`, `models`) never ask. See [security.md](security.md), "What
+asks you".
 
-After a conversation has read outside content (a web page, somebody else's message):
+Once a conversation has read outside content (a web page or someone else's message):
 
-- pine refuses, without asking: `update_agent`, `rename_agent`, `remove_agent`, `set_setting`,
-  `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`, `sign_in`,
-  `sign_out`, `sign_in_mcp_server`, `add_source_type`, `add_extension`, `update_extension`,
-  `remove_extension`, `add_model_server`, `add_model`,
-  `configure_model`, and a route with `trust: "owner"`. Use a new conversation or `/reset`;
-- pine asks about `add_route`, `remove_route`, `add_decision_model` and `remove_decision_model`,
-  naming the outside content;
+- pine refuses these outright without asking: `update_agent`, `rename_agent`, `remove_agent`,
+  `set_setting`, `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`,
+  `sign_in`, `sign_out`, `sign_in_mcp_server`, `add_source_type`, `add_extension`,
+  `update_extension`, `remove_extension`, `add_model_server`, `add_model`, `configure_model`, and
+  any route with `trust: "owner"`. Start a new conversation or run `/reset` instead.
+- pine asks before running `add_route`, `remove_route`, `add_decision_model`, or
+  `remove_decision_model`, naming the outside content.
 - pine shows every `add_skill` with its instructions and every `add_schedule` with its task.
 
 ## The main agent administers pine
 
-Nobody has to edit pine's configuration. Each of the main agent's tools checks a few named values,
-and pine undoes a change that its own loader cannot read back.
+You don't have to edit pine's configuration by hand. Each admin tool validates a small set of named
+values, and pine rolls back any change its own loader can't read back.
 
 | Tool | Does |
 |---|---|
@@ -89,25 +93,26 @@ and pine undoes a change that its own loader cannot read back.
 | `set_setting` `key` `value` | Changes one setting in `pine.json`; `"default"` removes the entry |
 | `agent`, `conversation` (parameters) | Make the tools for sources, MCP servers, skills and schedules act for another agent (as in its main conversation) or one of its conversations |
 
-To set something up for another agent, the main agent passes `agent`: "add a schedule for books"
-is `add_schedule` with `agent: "books"`, run by that agent's own tool under its rules. Taking
-something away from another agent (`remove_*`, `unsubscribe`) asks you every time.
+To set something up for another agent, the main agent passes `agent`. For example, "add a schedule
+for books" calls `add_schedule` with `agent: "books"`, running through that agent's own tool under
+its rules. Taking anything away from another agent (`remove_*`, `unsubscribe`) asks you every time.
 
 ## Creating an agent
 
-Ask the main agent: "create an agent that keeps my books". `create_agent` takes an id (lowercase
-letters, digits, `-`, `_`), instructions whose first paragraph says what the agent is for (other
-agents read it to choose whom to hand work to), and optionally a model, built-in tools (all by
-default) and a `color`. pine says what cannot work before it asks you. After your yes the agent exists at once and its conversation opens in a
-tab, with no MCP servers or sources ([agents.md](agents.md), "Creating an agent").
+Tell the main agent something like "create an agent that keeps my books". `create_agent` takes an
+id (lowercase letters, digits, `-`, `_`), instructions whose opening paragraph says what the agent
+is for (other agents read it to choose where to delegate work), and optionally a model, built-in
+tools (all enabled by default), and a `color`. If anything won't work, pine says so before asking
+you to confirm. After you approve, the agent exists right away and opens in a tab with no MCP
+servers or sources ([agents.md](agents.md), "Creating an agent").
 
-Sub-agents are not new agents: any agent starts them with `subagent` ([agents.md](agents.md),
+Sub-agents aren't new agents; any agent starts them with `subagent` ([agents.md](agents.md),
 "Sub-agents").
 
 ## Changing and removing an agent
 
-With `update_agent` the main agent gives another agent a different model, mode or tools, or lets
-it read a folder. It changes only the values given:
+With `update_agent`, the main agent gives another agent a different model, mode, or tools, or lets
+it read a folder. Only the fields you pass are updated:
 
 | Value | What it is |
 |---|---|
@@ -124,36 +129,37 @@ it read a folder. It changes only the values given:
 | `network` | Whether its shell may use the network in the sandbox |
 | `read`, `write`, `forget` | Folders outside its workspace to read, to read and change, or to take away |
 
-The dialog marks a change that gives more (the whole account, the network, bypass). It holds from
-the agent's next message. pine's home, pine's code and other agents' workspaces are refused. From
-a shell: `pine agent update <id>` ([commands.md](commands.md)).
+The dialog highlights anything that widens access (the whole account, network access, or bypass
+mode), and updates take effect on the agent's next message. pine's home, pine's code, and other
+agents' workspaces are refused. From a shell, run `pine agent update <id>`
+([commands.md](commands.md)).
 
-`remove_agent` shows what goes (conversations, sources, MCP servers, schedules, skills, the routes
-that wake it, the number of files). After your yes, pine stops its work, removes each of those (a
-source's secrets leave `.env`), fixes other agents' `delegates` and the agent lists of all-agent
-servers and sources, and deletes `agents/<id>` and `sandbox/<id>` with everything stored under its
-name. `keep_files` moves the folder to `removed/<id>-<time>` instead. A workspace outside pine's
-home stays, and so does the event log. The main agent cannot remove itself. From a shell:
-`pine agent remove <id>`.
+`remove_agent` lists everything that'll go: conversations, sources, MCP servers, schedules,
+skills, routes that wake it, and the number of files. Once you confirm, pine stops its work,
+removes those items (including source secrets in `.env`), updates other agents' `delegates` and
+all-agent server and source lists, and deletes `agents/<id>` and `sandbox/<id>` along with
+everything stored under its name. Passing `keep_files` moves the folder to `removed/<id>-<time>`
+instead. Workspaces outside pine's home and the event log stay untouched. The main agent isn't
+allowed to remove itself; from a shell, run `pine agent remove <id>`.
 
 ## Renaming an agent
 
-Rename an agent in Settings > Agents in the Pine app (click its name), with Rename in the side
-bar's menu, by asking the main agent ("call the books agent ledger"), or with
-`pine agent rename <id> <new-id>`. An id starts with a letter.
+You can rename an agent in Settings > Agents in the Pine app (click its name), with Rename in the
+sidebar's menu, by asking the main agent ("call the books agent ledger"), or with
+`pine agent rename <id> <new-id>`. Ids must start with a letter.
 
-Everything that carries the id follows: its folders, routes, the topics of its sources and
-schedules (`source/papers@<new-id>/...`), other agents' `delegates`, all-agent lists, `main` in
-`pine.json` and its secrets' names in `.env`. A webhook source of its own moves to
-`/hook/<name>@<new-id>`. Its conversations and sources restart under the new name. Its instructions keep the old name, so fix `AGENTS.md` yourself. The
-event log keeps it too.
+Everything carrying the id moves with it: folders, routes, source and schedule topics
+(`source/papers@<new-id>/...`), other agents' `delegates`, all-agent lists, `main` in `pine.json`,
+and secret names in `.env`. Any agent-owned webhook source moves to `/hook/<name>@<new-id>`, and
+its conversations and sources restart under the new name. Instructions aren't rewritten
+automatically, so fix `AGENTS.md` yourself if it mentions the old name; the event log keeps it too.
 
-pine refuses while the agent or an agent working for it works, or while a program it started runs.
-The main agent cannot rename itself: use the app or a shell.
+Renames are refused while the agent (or an agent working for it) is busy, or while a program it
+started is still running. The main agent can't rename itself, so use the app or a shell.
 
 ## pine's settings
 
-The keys `set_setting` takes (`settings` lists them with current values):
+Here are the keys `set_setting` accepts (`settings` lists them with current values):
 
 | Setting | What it is |
 |---|---|
@@ -179,30 +185,34 @@ The keys `set_setting` takes (`settings` lists them with current values):
 | `ui.view` | The view the Pine app draws beside a conversation, by name (`office`), or `off` |
 | `ui.toolCalls` | How a turn's tool calls show while an agent works: `compact`, `standard`, `extended` |
 
-You see old and new value; where the new one gives something up, the question says so. Other
-settings hold at once. No agent can set the control API or secrets. Other keys of `pine.json`
-are edited by hand, with a restart. Defaults: [configuration.md](configuration.md).
+Each prompt shows the old and new values and calls out anything that relaxes a safeguard. Unless
+noted above, settings take effect right away. No agent can change the control API or secrets; edit
+other `pine.json` keys by hand and restart pine. See [configuration.md](configuration.md) for
+defaults.
 
 ## Adding a model server
 
-Tell the main agent: "add my llama server at http://100.64.0.7:8080 as studio". With
-`add_model_server`:
+Tell the main agent something like "add my llama server at http://100.64.0.7:8080 as studio". Here's
+what `add_model_server` does:
 
-1. You confirm the address, every time, in every mode: agents on it send it whole conversations.
-2. pine asks the server for its models, their context, picture support and thinking levels
-   (llama.cpp says all; other servers less). If it does not say its context, the agent asks you.
-3. A key, if needed, comes in a second dialog and goes to `.env` as `PINE_MODEL_<NAME>_API_KEY`,
-   where no agent sees it. A refused key is not kept.
-4. pine writes `models.json`. Pick a model with `/model studio/<model>`.
+1. You confirm the address every time, in every mode, because agents on it send full conversations
+   there.
+2. pine queries the server for its models, context windows, picture support, and thinking levels
+   (llama.cpp reports all of these; other servers report less). If it doesn't report its context,
+   the agent asks you.
+3. If the server needs a key, a second dialog collects it and saves it to `.env` as
+   `PINE_MODEL_<NAME>_API_KEY`, out of every agent's reach. A refused key isn't kept.
+4. pine writes `models.json`, and you pick a model with `/model studio/<model>`.
 
-The name cannot be a provider's (`anthropic`, `openai`, ...). From a shell:
-`pine model add <name> <address>`. The format: [configuration.md](configuration.md), "models.json".
+Server names can't match a built-in provider's (`anthropic`, `openai`, ...). From a shell, run
+`pine model add <name> <address>`. See [configuration.md](configuration.md), "models.json" for the
+format.
 
 ### A model server on this computer
 
 **Onboarding** in the Pine app offers **A model on this computer** ([desktop.md](desktop.md)). pine
-looks for model servers running on this computer and offers what it finds, so you type no address.
-It asks only these ports on `127.0.0.1`, never another address:
+looks for local model servers running on this computer and lists what it finds, so you don't have
+to type an address. It probes only these ports on `127.0.0.1` and never touches another host:
 
 | Port | Offered as |
 |---|---|
@@ -210,18 +220,18 @@ It asks only these ports on `127.0.0.1`, never another address:
 | 11434 | **Ollama** |
 | 1234 | **LM Studio** |
 
-Looking adds nothing; picking one adds it as above. **Pinecone** also adds its MCP server `pinecone` for all agents.
-Nothing is installed.
+Scanning adds nothing until you pick a server, which adds it using the same flow above. Picking
+**Pinecone** also registers its `pinecone` MCP server for all agents. Nothing gets installed.
 
 ## Setting up a model
 
-pine takes what it knows about a model from the server when you add the server. If the server
-loads another model or restarts with another context, tell the main agent. Its `models` list shows
-what each server serves that pine lacks.
+pine learns what a model supports from its server when you add the server. If your server later
+loads another model or restarts with a different context window, tell the main agent; its `models`
+list shows everything a server serves that pine doesn't know about.
 
-A provider you signed in to (`pine login`, Settings > Models) comes with pine's list of its models,
-which is as old as pine's version of pi. A model the provider released since is added the same way,
-as `provider/model` with its context. It uses the sign-in pine has; nothing is signed in twice.
+A provider you signed in to (`pine login`, Settings > Models) ships with pine's bundled model list,
+which is as old as pine's version of pi. Any model the provider released since can be added as
+`provider/model` with its context window, reusing your existing sign-in without logging in twice.
 
 | You say | The main agent calls |
 |---|---|
@@ -234,17 +244,17 @@ as `provider/model` with its context. It uses the sign-in pine has; nothing is s
 | "only one at a time on the laptop's model" | `configure_model` with `runs: 1` (`limits.models`), for any model; `runs: 0` falls back to `limits.maxConcurrentRuns`. For your own server, use its slots (`-np`) |
 | "take the old model out" | `remove_model` `studio/old`, not while in use or for the server's last model |
 
-You confirm each change. The models that came with pine for a provider (Claude, ChatGPT, ...) take
-only `runs`; one you added to a provider takes everything a server's model takes, and `remove_model`.
-Once pine's version of pi lists the model itself, remove the one you added: pi's has the price
-and every detail. An agent's
-model is `update_agent` with `model`, or `defaults.model` for all ([api.md](api.md) for programs).
+You confirm every change. Built-in provider models (Claude, ChatGPT, ...) accept only `runs`,
+whereas models you've added to a provider support every option a server's model takes, plus
+`remove_model`. Once a newer version of pi lists the model itself, remove your manual entry so pine
+can use pi's pricing and full metadata. To set an agent's model, use `update_agent` with `model`,
+or set `defaults.model` for all agents ([api.md](api.md) for programs).
 
 ## Routes
 
-A route is a rule in `pine.json` that acts on events: it writes state, asks a model, publishes,
-runs a script or wakes an agent ([events.md](events.md), "Routes"). Most wishes need only a
-subscription.
+A route is a rule in `pine.json` that reacts to events by writing state, calling a model,
+publishing, running a script, or waking an agent ([events.md](events.md), "Routes"). Most common
+automations only need a subscription.
 
 | Tool | Does |
 |---|---|
@@ -254,25 +264,26 @@ subscription.
 | `add_decision_model` `name` (`server` [`model`] or `url` `model` [`local`] [`key`]) | Adds a decision model routes ask by name: from a model server of pine's (Pinecone), TypeSafe's Jev (`server: "typesafe"`, after `sign_in`), or by `url` ([configuration.md](configuration.md), "Decision models") |
 | `remove_decision_model` `name` | Removes one after you confirm, not while a route asks it |
 
-`add_route` checks each value: a free name, existing agents and models, valid JSON and times,
-something to do, no topic only pine publishes on, typed questions without `{{...}}`.
+`add_route` checks every field up front: a free name, existing agents and models, valid JSON and
+times, at least one action, no pine-reserved topics, and typed questions without `{{...}}`.
 
-Other agents have `routes`, `add_route` and `remove_route` in your conversations for routes of
-their own: on their sources, shared state they may read, their own tasks and schedules, boards,
-pine's start and the topics you listed for them (`listen`), acting only within themselves, never
-with `trust` ([events.md](events.md), "An agent's own routes"). They can ask existing decision
-models; only the main agent adds and removes them.
+Other agents also have `routes`, `add_route`, and `remove_route` in your conversations for their
+own rules. They can listen to their sources, readable shared state, their own tasks and schedules,
+boards, pine's start, and any topics you listed in `listen`, acting strictly within themselves and
+never setting `trust` ([events.md](events.md), "An agent's own routes"). They can ask existing
+decision models, though only the main agent adds and removes them.
 
-`trust: "owner"` makes every event on the route count as your words, giving whoever causes one the
-agent's full tools; the question says so. `reply`, `whenBusy`, `priority`, `key` and `label` are
-written into `pine.json` by hand.
+Setting `trust: "owner"` makes every event on the route count as your own words, giving whoever
+triggered it the agent's full tools; the dialog warns you about this. `reply`, `whenBusy`,
+`priority`, `key`, and `label` are edited in `pine.json` by hand.
 
 ## Conversations and tabs
 
-"Which conversations are there?", "what did the books agent say about the invoice?", "pin that
-one", "open it in a tab", "close the tab", "put the okapi conversations into a group Okapi": the
-main agent does these for any agent, as your own hand in the list would ([tui.md](tui.md)). To open
-or close a tab for your owner on a conversation, the tool is `set_conversation` with `tab`.
+Ask the main agent things like "which conversations are there?", "what did the books agent say
+about the invoice?", "pin that one", "open it in a tab", "close the tab", or "put the okapi
+conversations into a group Okapi". It handles all of these for any agent, just as you would in the
+list ([tui.md](tui.md)). To open or close a tab for your owner on a conversation, use
+`set_conversation` with `tab`.
 
 | Tool | Does |
 |---|---|
@@ -283,27 +294,29 @@ or close a tab for your owner on a conversation, the tool is `set_conversation` 
 | `rename_group` `name` `to` [`agent`] | Renames a group. Asks only in manual mode |
 | `remove_group` `name` [`agent`] | Removes a group and its conversations for good (not an agent's main one). You confirm every time ([agents.md](agents.md), "Groups of conversations") |
 
-- A renamed conversation keeps its history, pin, tab, group and setup; a group takes the
-  conversation's branches along. A name can be any text, with spaces and emoji ("Login fix 🔐"),
-  and is shown as written; `conversations` lists it with its key, and `name` takes either.
-- A tab the agent opens appears behind yours. Closing one ends its own subscriptions (you are
-  asked) and keeps the conversation.
-- Reading shows no tool results, so it is no way around another agent's sandbox. Reading a
+- Renaming a conversation keeps its history, pin, tab, group, and local setup, and grouping a
+  conversation brings its branches along. Names accept any text, with spaces and emoji ("Login fix
+  🔐"), and appear as written; `conversations` lists both the name and key, and `name` accepts
+  either.
+- Tabs the agent opens appear behind yours. Closing a tab ends its conversation-scoped
+  subscriptions (after asking you) while keeping the conversation.
+- `read_conversation` omits tool results, so it can't bypass another agent's sandbox. Reading a
   conversation with outside content (or one ending in `~u`) marks the reader too.
-- No tool removes or renames the agent's own conversation or any agent's `main`, sets a folder or
-  goal, or puts work into a conversation.
+- No tool can remove or rename the agent's own conversation or any agent's `main`, set a folder or
+  goal, or put work into a conversation.
 
 ## What an agent has
 
-An agent cannot read pine's configuration. It asks a tool what it has been given: `mcp_servers`
-(and whether their tools are there), `skills`, `models` (and which one it runs on), `sources` (and
-who is subscribed) and `schedules`. Each says whom a thing is for (this conversation, the agent,
-all agents) and what only another conversation of the agent has.
+Agents can't read pine's configuration, so they inspect what they've been given through listing
+tools: `mcp_servers` (including whether each server's tools are loaded), `skills`, `models` (and
+which one the agent runs on), `sources` (and who's subscribed), and `schedules`. Each tool reports
+the scope of every item (this conversation, the agent, or all agents) and notes anything scoped
+only to another conversation.
 
 ## The tools
 
-Every tool pine gives an agent, by purpose. The main agent's tools for agents, settings, routes
-and conversations are in the sections above.
+Here's every tool pine gives an agent, grouped by purpose. The main agent's tools for agents,
+settings, routes, and conversations are in the sections above.
 
 | Tool | Does |
 |---|---|
@@ -359,14 +372,14 @@ and conversations are in the sections above.
 | `state_get` `key`, `state_set` `key` `value` | Shared state within `state.read` and `state.write` ([agents.md](agents.md), "Shared state") |
 | `manual` [`search`] [`read`] | Searches and reads this manual ([agents.md](agents.md), "The manual tool") |
 
-The built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are chosen with `tools`
-in `agent.json`. Everything takes effect without a restart, from the agent's next message. After
-`add_mcp_server`, pine calls the agent again at once with the new tools.
+Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are chosen via `tools` in
+`agent.json`. Updates take effect on the agent's next message without a restart, and after
+`add_mcp_server`, pine calls the agent again immediately with the new tools.
 
 ## What is written
 
-The tools write only these entries. One set up for a conversation carries its name as `session`,
-which tells pine whose it is.
+Setup tools write only the entries below. Anything scoped to a conversation carries its name under
+`session`, so pine knows where it belongs.
 
 ```jsonc
 // agents/main/agent.json after: a server and a schedule for the agent, a source and a subscription for the conversation "taxes"
@@ -379,12 +392,13 @@ which tells pine whose it is.
 }
 ```
 
-Removing "taxes" removes its source, subscription and read access; the server and schedule stay.
+Deleting "taxes" removes its source, subscription, and folder read access while leaving the server
+and schedule intact.
 
-A skill that pine keeps needs no entry: its folder, holding a `SKILL.md` and its files, says whom
-it is for. Agents read these folders but cannot write them, and `pine skills` lists them. A skill
-folder in an agent's workspace, which the agent writes itself, is the one kind with an entry:
-`skills` in its `agent.json`.
+A skill managed by pine doesn't need a config entry: its folder on disk (holding `SKILL.md` and its
+files) determines who gets it. Agents can read these folders but can't write them, and `pine skills`
+lists them. The one kind with an entry in `agent.json` (under `skills`) is a skill folder in an
+agent's workspace that the agent edits itself.
 
 ```
 ~/.pine/
@@ -395,7 +409,7 @@ folder in an agent's workspace, which the agent writes itself, is the one kind w
 
 ## What stays yours
 
-No tool changes the control API and its token, secrets in `.env`, a route's `reply`, local MCP
-servers that run outside an agent's sandbox, a server's options once added, or source types you
-write yourself. Change them in the files or with `pine`; most need a restart
-([configuration.md](configuration.md)).
+Some settings stay strictly out of reach for agents: the control API and its token, secrets in
+`.env`, a route's `reply`, local MCP servers running outside an agent's sandbox, a server's options
+once added, and source types you write yourself. Change those in the files or with `pine`; most
+need a restart ([configuration.md](configuration.md)).

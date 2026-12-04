@@ -16,4 +16,4 @@ export const introducedKey = (agent: string) => `introduced:${agent}`;
 
 /** Put into the note in front of the owner's first message to an agent. */
 export const INTRODUCE =
-	"This is the first time your owner writes to you. Begin your answer by introducing yourself in two or three sentences: your name, what you are for (your instructions say it), and what you can do for them. Then answer their message.";
+	"This is the first time your owner has written to you. Start by introducing yourself in two or three sentences: your name, what you're for (from your instructions), and how you can help. Then answer their message.";

@@ -15,9 +15,9 @@ scopes as sources, MCP servers and skills ([setup.md](setup.md), "Three scopes")
 
 > Remind me at five to call the dentist.
 
-> In twenty minutes, look whether the build is through.
+> In twenty minutes, check whether the build is done.
 
-> Every time pine starts, check that the backup of last night is there.
+> Every time pine starts, check that last night's backup is there.
 
 The agent calls `add_schedule` with a name, the task in its own words, and one of:
 
@@ -29,8 +29,8 @@ The agent calls `add_schedule` with a name, the task in its own words, and one o
 | `in` | Once, after this long (`10s`, `20m`) |
 | `start` | `true`: each time pine has started, once its agents, sources and routes are up ("When pine starts") |
 
-When it is time, pine wakes the agent with the task, even when you are away. The task counts as
-your wish: the agent has its usual tools, and nothing is marked as outside content.
+When it's time, pine wakes the agent with the task, even when you're away. The task counts as
+your instruction: the agent gets its usual tools, and nothing is marked as outside content.
 
 | Said | Who is woken |
 |---|---|
@@ -38,30 +38,29 @@ your wish: the agent has its usual tools, and nothing is marked as outside conte
 | in the agent's main conversation, or "as an agent" | The agent's main conversation |
 | "all agents" (main agent only) | Every agent, each in its main conversation |
 
-pine asks you as [setup.md](setup.md), "What you are asked", says, and after outside content
-always, showing the task. `schedules` lists schedules and when each is next due,
-`remove_schedule` ends one, and `pine schedules` lists all.
+pine asks you to confirm as described in [setup.md](setup.md) ("What you are asked"), and always
+asks after outside content, showing the task. `schedules` lists schedules and when each is next
+due, `remove_schedule` ends one, and `pine schedules` lists all of them.
 
-A name is unique among all schedules, and a task has at most 4000 characters. A one-off removes
-itself after it fires. If pine was not running when a one-off or a `cron` schedule with a task was
-due, pine runs it once at the next start and tells the agent it is late (`cron` up to seven days
-back). An `every` schedule starts counting again.
+Schedule names are unique, and a task can be up to 4000 characters. A one-off removes itself after
+it fires. If pine wasn't running when a one-off or a `cron` schedule with a task came due, pine
+runs it once at the next start and tells the agent it's late (`cron` catches up to seven days
+back). An `every` schedule simply starts counting again.
 
 ### When pine starts
 
-A schedule with `"start": true` runs its task each time pine has started: after the computer was
-restarted, after an update, after `pine` was stopped and started again. It is how an agent does
-something at startup: look whether a backup is there, open what it works with, say that it is
-back. Any agent can add one for itself, like any schedule, and it runs with that agent's usual
-tools, as your wish.
+A schedule with `"start": true` runs its task each time pine starts: after a reboot, an update, or
+a restart. It's how an agent handles startup work, like checking that a backup exists, opening what
+it needs, or letting you know it's back. Any agent can add one for itself, and it runs with the
+agent's usual tools as your own instruction. It doesn't run when you add it; the first run is the
+next start. Because it isn't tied to a clock, `schedules` lists it with no next run, and there's
+nothing to catch up. If pine restarts often (on a laptop after every wake, or during development),
+it runs each time.
 
-It does not run when it is added: the first time is the next start. It has no time, so `schedules`
-lists it without a next run, and nothing is caught up. A pine that is started often (a laptop that
-restarts it with every wake, a developer's) runs it each time.
-
-A route can listen to `pine/started` too, for what needs no agent: a script, a value in shared
-state ("Topics"). An agent that is woken by such a route has only the few tools of a run from
-outside, since pine's start is not your word. To wake an agent at the start, use the schedule.
+A route can also listen to `pine/started` for work that doesn't need an agent, such as a script or
+a value in shared state ("Topics"). An agent woken by that route only gets the limited tools of an
+untrusted run, since pine starting isn't a direct instruction from you. Use a `start` schedule
+instead when you want to wake an agent at startup.
 
 ### In the files
 
@@ -123,22 +122,22 @@ exactly one level (`cam/+/motion` matches `cam/front/motion`), and `#` matches t
 | `pine/route-failed` | A route failed (payload `route`, `topic`, `error`) | untrusted |
 | `out/source/<name>` | An answer going out. A running source that can send sends it | as published |
 
-Agents cannot publish on `agent/`, `approval/`, `board/`, `pine/`, `question/`, `state/` or `timer/`, and
-`add_route` refuses a route that would. Watch events with `pine events -f`, or
-`pine events --topic "source/#" --limit 50`.
+Agents can't publish on `agent/`, `approval/`, `board/`, `pine/`, `question/`, `state/` or
+`timer/`, and `add_route` refuses any route that tries. Watch events live with `pine events -f`,
+or filter them with `pine events --topic "source/#" --limit 50`.
 
 ## Routes
 
-A route is an entry in `routes` in `pine.json`. It does a small job without waking an agent, or
-decides first whether to wake one. Most setups don't need one: subscribe the agent to a source,
-and use a schedule for set times. Examples are in "The cheapest handler that is enough".
+A route is an entry in `routes` in `pine.json`. It handles small jobs without waking an agent, or
+decides first whether to wake one. Most setups don't need routes: subscribe the agent to a source,
+and use a schedule for set times. See "The cheapest handler that is enough" below for examples.
 
 Write a route yourself, or ask an agent (`routes`, `add_route`, `remove_route`). The tools check
-the route, and it works without a restart ([setup.md](setup.md), "Routes"). Every agent can add
-routes on what is its own to hear ("An agent's own routes"). Any other route is the
-main agent's to add. In the Pine app, Settings >
-Events > Routes has a form: When (topic, `when`, throttle or debounce) and Then (Wake an agent,
-Set shared state, Publish an event, Ask a model, Make a decision).
+the route, and it takes effect without a restart ([setup.md](setup.md), "Routes"). Any agent can
+add routes for events it's already allowed to see ("An agent's own routes"), while other routes
+belong to the main agent. In the Pine app, Settings > Events > Routes gives you a form with When
+(topic, `when`, throttle or debounce) and Then (Wake an agent, Set shared state, Publish an event,
+Ask a model, Make a decision).
 
 | Key | Meaning |
 |---|---|
@@ -171,13 +170,12 @@ order `set`, `call`, `ask`, `run`, `publish`, `agent`, except that `set` comes a
 to store their result. `call` and `ask` don't go with `agent` or with each other: publish the
 result and let a second route wake the agent.
 
-A route on `source/<name>/...` keeps that source running; `source/#` starts nothing. A source
-sends what is published on `out/source/<name>` (`<name>@<agent>` for an agent's own) only while it
-runs, so give one that nothing subscribes or routes to `"start": "always"`.
+A route on `source/<name>/...` keeps that source running, while `source/#` starts nothing. A
+source only sends what's published on `out/source/<name>` (`<name>@<agent>` for an agent's own)
+while it's running, so set `"start": "always"` on any source that nothing subscribes or routes to.
 
-Text from an untrusted event reaches the agent cut at `limits.maxEventChars`, with a line in front
-that says where it came from and that it is data. Such a run has fewer tools
-([security.md](security.md)).
+Text from an untrusted event is truncated at `limits.maxEventChars` and prefixed with a line naming
+its source and marking it as data. Those runs get fewer tools ([security.md](security.md)).
 
 ### Templates
 
@@ -250,15 +248,15 @@ a light, writes a file, or updates a page after a click.
 { "name": "desk", "on": "source/ui@main/message", "run": { "command": "python3 ui/answer.py" } }
 ```
 
-The script gets one line of JSON on stdin: `topic`, `payload`, `trust`, `ts`, `elapsedMs` (since
-the event arrived), `count` and `events` (each with `topic`, `payload`, `ts`) when it stands for
-several, and `answers` after `ask` or `result` after `call`. What it prints is
-`{{output}}` (parsed when it is JSON).
+The script receives one line of JSON on stdin: `topic`, `payload`, `trust`, `ts`, `elapsedMs`
+(since the event arrived), `count` and `events` (each with `topic`, `payload`, `ts`) when it stands
+for several, plus `answers` after `ask` or `result` after `call`. What it prints becomes
+`{{output}}`, parsed automatically if it's JSON.
 
-The command is fixed text: nothing of the event goes into it. It runs in the sandbox and
-workspace of `run.agent` (default: the main agent), and not at all without a sandbox. It has 30
-seconds unless `timeout` says otherwise. A failure fails the route (`pine/route-failed`, with the
-end of its stderr).
+The command is fixed text; nothing from the event goes into it. It runs inside the sandbox and
+workspace of `run.agent` (the main agent by default), and won't run at all without a sandbox. It
+times out after 30 seconds unless `timeout` says otherwise, and any error fails the route
+(`pine/route-failed`, with the end of stderr).
 
 A subscription to the same source still wakes the agent for every event. To wake it only
 sometimes, don't subscribe it: add a second route with a `when` on the answers or the output.
@@ -305,15 +303,15 @@ text, which a route can match only with a pattern.)
 - A `choice` or `score` may carry `confidence` (0 to 1). A score may fall between levels (`1.7`,
   `level` the nearest).
 
-No text of the event reaches the answers, which keep the event's trust. An event can sway the
-answer (a mail that claims to be urgent), which decides which of your routes acts, never what they
-do. You are told where the decision model runs, and so where `data` goes, when you confirm.
+No text of the event reaches the answers, which keep the event's trust. An event can still sway the
+answer (say, an email claiming to be urgent), which affects which route fires, never what that
+route can do. When you confirm the route, pine tells you where the decision model runs so you know
+where `data` goes.
 
 ### An agent's own routes
 
-Any agent can `add_route`, not only the main one. A route of an agent's own listens to what that
-agent can see by another road already, and to nothing of another agent's work or of pine's
-questions to you:
+Any agent can call `add_route`, not just the main one. An agent's own route only listens to events
+that agent can already see elsewhere, never to another agent's work or pine's questions to you:
 
 | It listens to | Topic | For example |
 |---|---|---|
@@ -325,30 +323,30 @@ questions to you:
 | Boards for all agents, and its own | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | Be woken when somebody posts a task on the board `bugs` |
 | What you listed for it (`listen` in its `agent.json`) | your own topics, a webhook's (`hook/<name>`) | React to `house/door`, which a script of yours publishes with `pine emit` |
 
-It acts only within itself: ask a decision model (the main agent adds those), run a script in its
-sandbox, answer through its own source (`out/source/<name>@<agent>`), write its own state
-(`agent/<agent>/...`) or wake itself. Never with `trust`: an event keeps the trust it came with,
-so an agent woken by something that is not your word has the few tools of a run from outside.
-You confirm each route. `of` ties the route to the agent, so it goes along when the agent is
-removed or renamed.
+It can only act within its own boundaries: query a decision model (added by the main agent), run a
+script in its sandbox, reply through its own source (`out/source/<name>@<agent>`), write its own
+state (`agent/<agent>/...`), or wake itself. It can't override `trust`, so an event keeps whatever
+trust it arrived with, and anything that isn't your direct word wakes the agent with the limited
+tools of an untrusted run.
 
-Two of these do not wake the agent, and the tool says so:
+You confirm each route. `of` ties the route to the agent, so it follows along when the agent is
+renamed or removed.
+
+Two of these won't wake the agent, and the tool says so:
 
 - A route on its own tasks (`agent/<agent>/done`) acts without a turn (`run_command`, `set`,
   `publish_topic`). Woken by the end of a turn, the agent would end another one, and so on.
   The payload has `depth`, 0 for the conversation's own turn and more for a sub-agent's:
   `"when": { "payload.depth": 0 }` leaves the sub-agents out.
-- A route on `pine/started` likewise. To be woken at the start, the agent adds a schedule with
-  `start` ("When pine starts").
+- A route on `pine/started` works the same way. To be woken at startup, the agent adds a schedule
+  with `start` ("When pine starts").
 
-pine asks again for each event whether the route may hear it. So when you take a source away
-from an agent, narrow its `state.read` or shorten its `listen` list, its routes on those go
-quiet without being removed. Of boards with one name, a route hears the one for all agents and
-its own agent's, never another agent's.
-
-Everything else stays the main agent's to route: what another agent does (`agent/<other>/...`),
-pine's questions to you (`approval/...`, `question/...`), what goes out through a source
-(`out/source/...`), and any topic you did not list for the agent.
+pine rechecks permission on every event. If you remove a source from an agent, narrow its
+`state.read`, or shorten its `listen` list, its routes on those go quiet without needing to be
+deleted. For boards sharing a name, a route hears the shared board and its own agent's, never
+another agent's. Everything else stays with the main agent: another agent's activity
+(`agent/<other>/...`), pine's questions to you (`approval/...`, `question/...`), outgoing source
+messages (`out/source/...`), and any topic you didn't list for the agent.
 
 A chat that answers on its own:
 
@@ -373,11 +371,12 @@ patterns:
 { "listen": ["house/#", "hook/door"] }
 ```
 
-You write it into the file, set it on the agent's page in the Pine app (Settings > Agents,
+You can edit the file directly, set it on the agent's page in the Pine app (Settings > Agents,
 **Events its routes can react to**), pass `--listen house/#,hook/door` to `pine agent update`
-(`none` clears it), or ask the main agent, which sets it with `update_agent` after your yes. It takes no topic of pine's own (`agent/`, `approval/`, `question/`, `pine/`, `state/`,
-`timer/`, `board/`, `source/`, `out/`): what an agent hears of those is the table above, and a
-list is no way around it.
+(`none` clears it), or ask the main agent to set it with `update_agent` after you confirm. It
+won't accept pine's built-in topics (`agent/`, `approval/`, `question/`, `pine/`, `state/`,
+`timer/`, `board/`, `source/`, `out/`): the table above governs what an agent hears there, and
+`listen` can't bypass it.
 
 ### Trying a route
 
@@ -413,15 +412,18 @@ as payload (parsed JSON, or `{ "text": ... }`). The caller proves itself with
 `X-Hub-Signature-256: sha256=<hex>` (GitHub's way) or `X-Signature`.
 
 A hook needs a secret, or `"open": true` to accept anyone who can reach the port (`pine check`
-reports it). Unknown names get 404. Each hook takes at most 120 requests a minute and 1 MB bodies.
-Events are untrusted even with a valid signature, which proves the sender, not that the content is
-safe to obey. From outside your network, use a tunnel or reverse proxy that forwards only `/hook/`.
+reports it). Unknown names return 404. Each hook takes at most 120 requests a minute and 1 MB
+bodies.
+
+Events stay untrusted even with a valid signature: a signature proves who sent it, not that the
+content is safe to obey. From outside your network, use a tunnel or reverse proxy that forwards
+only `/hook/`.
 
 ## When nothing happens
 
 1. `pine events --topic "<pattern>"`: did the event arrive, and on which topic?
 2. `pine tasks`: was a task created? `pine task <id>` shows its prompt, result and error.
-3. `pine events --topic "pine/#"`: `pine/route-failed` says why a route could not act.
+3. `pine events --topic "pine/#"`: `pine/route-failed` says why a route couldn't act.
 4. The daemon log: `dropped ... after N hops` means pine cut a loop.
 5. A filter that never matches usually has a wrong path. Compare it with the real payload from
    step 1.

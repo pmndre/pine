@@ -72,8 +72,8 @@ export class Notices {
 			out.push({
 				id: "browser",
 				kind: "needed",
-				title: "The browser for the web tools is not on this computer",
-				text: "For pages that need a real browser, your agents use one that pine downloads. Each version of pine needs a specific browser build, and the build for this version is not here yet. Either it was never downloaded, or the one here belongs to an older pine. The download is about 600 MB and happens once. Until then the browser tools do not work, but web search and reading a page do.",
+				title: "The browser for web tools isn't installed",
+				text: "For pages that need a real browser, your agents use a build that pine downloads. Each version of pine expects a matching build, and this one isn't on your computer yet (either it hasn't been downloaded or the copy here is from an older release). It's a one-time download of about 600 MB. Until then, browser tools won't work, though web search and page fetching still do.",
 				action: { do: "fetch-browser", label: "Download" },
 				terminal: "pine browser-install",
 				here: true,
@@ -84,7 +84,7 @@ export class Notices {
 				id: "own-browser",
 				kind: "offer",
 				title: "Let your agents use your browser",
-				text: "Agents browse in a browser of pine's own, which has none of your logins and which some sites refuse. With the Pine extension they can also work in your Chrome, Brave or Edge: in a tab group of their own, in the tabs they open and the tabs you drag in. You can set this up later under Settings > General.",
+				text: "By default, agents use pine's built-in browser, which doesn't have your logins and gets blocked by some sites. With the Pine extension, they can work in your Chrome, Brave, or Edge instead, inside their own tab group using tabs they open or tabs you drag in. You can always set this up later in Settings > General.",
 				action: { do: "own-browser", label: "Get the extension", url: f.chrome.store },
 				terminal: `pine chrome install, then add the extension to your browser: ${f.chrome.store}`,
 				here: true,
@@ -94,16 +94,16 @@ export class Notices {
 		if (views && (views.added?.length || views.kept?.length)) {
 			const said: string[] = [];
 			if (views.added?.length) said.push(views.added.length === 1 ? `pine has a new view: ${views.added[0]}.` : `pine has new views: ${names(views.added)}.`);
-			for (const k of views.kept ?? []) said.push(`pine's view ${k.view} was updated. You had changed it, so your version is kept as ${k.as}.`);
-			out.push({ id: "views", kind: "news", title: views.added?.length ? "New views" : "A view of yours was kept", text: `${said.join(" ")} You choose the view in the view's panel in the Pine app.`, action: { do: "views", label: "Show the view" } });
+			for (const k of views.kept ?? []) said.push(`pine's ${k.view} view was updated. Because you customized it, your version was kept as ${k.as}.`);
+			out.push({ id: "views", kind: "news", title: views.added?.length ? "New views" : "Your view was kept", text: `${said.join(" ")} You can switch views from the view panel in the Pine app.`, action: { do: "views", label: "Show the view" } });
 		}
 		const left = this.kv.get<number>(WORKTREES);
 		if (left) {
 			out.push({
 				id: "worktrees",
 				kind: "news",
-				title: left === 1 ? "A worktree was left behind" : `${left} worktrees were left behind`,
-				text: `${left === 1 ? "A conversation was deleted while its worktree still had unmerged work, so the worktree is still in your repository." : `${left} conversations were deleted while their worktrees still had unmerged work, so the worktrees are still in your repository.`} pine deletes a worktree once the work is merged. After the number of days set in General > Cleanup, it commits any open changes to the branch and deletes the folder. To do that now, or to throw the work away, open Settings > Storage.`,
+				title: left === 1 ? "An unmerged worktree was left behind" : `${left} unmerged worktrees were left behind`,
+				text: `${left === 1 ? "A conversation was deleted while its worktree still had unmerged changes, so the worktree is still in your repository." : `${left} conversations were deleted while their worktrees still had unmerged changes, so those worktrees are still in your repository.`} pine removes a worktree once its changes are merged. After the retention period in General > Cleanup, it commits any open changes to the branch and removes the folder. To handle it now or discard the work, open Settings > Storage.`,
 				action: { do: "storage", label: "Show storage" },
 				terminal: "pine storage",
 			});
