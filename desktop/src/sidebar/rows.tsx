@@ -16,7 +16,7 @@ import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { store } from "../model.ts";
 import { macKeys, shortAgo, until } from "../text.ts";
-import { endDrag, startDrag } from "./drag.ts";
+import { type DropLine, endDrag, lineKey, type Spot, startDrag, useDropLine, useReorder } from "./drag.ts";
 
 /** How far a conversation's row stands in: a branch one step under the one it was made from, four steps at most. */
 export const INDENT = ["pl-2", "pl-8", "pl-14", "pl-20", "pl-26"];
@@ -34,6 +34,13 @@ export const slot = (wide: boolean) => (wide ? "grid size-6 flex-none place-item
 
 /** The padding of what stands `steps` in, under a wide line or not. */
 export const indent = (steps: number, wide = false) => (wide ? WIDE_INDENT : INDENT)[Math.min(steps, INDENT.length - 1)];
+
+export const DRAGGABLE = "cursor-grab active:cursor-grabbing";
+
+export function DropMark({ line, wide = false }: { line: DropLine; wide?: boolean }) {
+	const left = (wide ? ["left-8", "left-16"] : ["left-2", "left-8"])[Math.min(line.depth, 1)];
+	return <span aria-hidden data-slot="drop-line" data-edge={line.edge} className={cn("pointer-events-none absolute right-1 z-10 h-0.5 rounded-full bg-primary", line.edge === "top" ? "-top-px" : "-bottom-px", left)} />;
+}
 
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
@@ -115,8 +122,8 @@ async function selectionPicked(picked: string | undefined | null): Promise<void>
 	if (picked === "remove") await s.removeSelected();
 }
 
-/** What a conversation's right click offers. */
-export function conversationItems(c: Conv, movable: boolean, agent?: string): MenuEntry[] {
+/** What a conversation's right click offers; with `steps`, Move Up and Move Down, where its list is in the agent's order. */
+export function conversationItems(c: Conv, movable: boolean, agent?: string, steps?: { up: boolean; down: boolean }): MenuEntry[] {
 	const main = c.session === "main";
 	const canRemoveAgent = Boolean(agent && !store.agent(agent)?.main);
 	return [
@@ -129,15 +136,17 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 		{ id: "rename", label: "Rename…" },
 		...(movable && agent ? [{ id: "move", label: "Move to Group", items: groupEntries(agent, c.group) }] : []),
 		...(!main && agent && !c.session.endsWith("~u") && otherAgents(agent).length ? [{ id: "to-agent", label: "Move to Agent", items: otherAgents(agent) }] : []),
+		...(steps ? [{ id: "up", label: "Move Up", enabled: steps.up }, { id: "down", label: "Move Down", enabled: steps.down }] : []),
 		{ id: "select", label: "Select" },
 		{ id: "sep", label: "", separator: true },
 		...(main ? [{ id: "reset", label: "Start over…" }, ...(canRemoveAgent ? [{ id: "remove", label: "Remove…", danger: true }] : [])] : [{ id: "remove", label: "Remove…", danger: true }]),
 	];
 }
 
-/** Does what was picked from a conversation's menu. */
-export async function conversationPicked(agent: string, c: Conv, picked: string | undefined | null): Promise<void> {
+/** Does what was picked from a conversation's menu; `list` is the group it moves up or down in (null: none). */
+export async function conversationPicked(agent: string, c: Conv, picked: string | undefined | null, list: string | null = null): Promise<void> {
 	const s = store;
+	if (picked === "up" || picked === "down") await s.step(agent, { session: c.session }, list, picked === "up" ? -1 : 1);
 	if (picked === "open") await s.openTab(agent, c.session);
 	if (picked === "open-in-new-window") await s.openConversationInNewWindow(agent, c.session);
 	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
@@ -197,8 +206,8 @@ export function ConversationsSkeleton() {
 }
 
 export type ConversationRowProps =
-	| { skeleton?: false; agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean }
-	| { skeleton: true; agent?: string; c?: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean };
+	| { skeleton?: false; agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean; spot?: Spot }
+	| { skeleton: true; agent?: string; c?: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean; spot?: Spot };
 
 /** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. `inset` is the steps in of a group's rows. */
 export function ConversationRow(props: ConversationRowProps) {
@@ -206,19 +215,27 @@ export function ConversationRow(props: ConversationRowProps) {
 	return <Row {...props} />;
 }
 
-function Row({ agent, c, depth = 0, inset = 0, wide = false, showAgent = false }: { agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean }) {
+function Row({ agent, c, depth = 0, inset = 0, wide = false, showAgent = false, spot }: { agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean; spot?: Spot }) {
 	const s = store;
-	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
-	const movable = depth === 0 && !c.session.endsWith("~u");
+	// A conversation is moved with its branches: a branch shown under its original is not moved by itself. The agent's
+	// own conversation stays at the top of the list, in no group.
+	const movable = depth === 0 && c.session !== "main" && !c.session.endsWith("~u");
 	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
 	const { setOpenMobile } = useSidebar();
 	const key = conversationKey(agent, c.session);
 	const picked = s.selected.has(key);
+	const reorder = useReorder(agent, spot);
+	const line = useDropLine(spot ? (spot.kind === "pinned" ? lineKey.pin : lineKey.row)(agent, c.session) : "");
+	const pin = spot?.kind === "pinned" && movable;
+	const list = spot?.kind === "row" && spot.root && movable ? spot.list : undefined;
 	// The menu of a row among several selected is the selection's. A row that is not selected has its own, and takes the selection's place.
 	const menu = async (where?: { x: number; y: number }) => {
 		if (picked && s.selected.size > 1) return selectionPicked(await contextMenu(selectionItems(), where));
 		if (!picked) s.clearSelection();
-		await conversationPicked(agent, c, await contextMenu(conversationItems(c, movable, agent), where));
+		const steps = pin ? { up: Boolean(s.pinStepOf(agent, c.session, -1)), down: Boolean(s.pinStepOf(agent, c.session, 1)) } : list === undefined ? undefined : { up: Boolean(s.stepOf(agent, { session: c.session }, list, -1)), down: Boolean(s.stepOf(agent, { session: c.session }, list, 1)) };
+		const choice = await contextMenu(conversationItems(c, movable, agent, steps), where);
+		if (pin && (choice === "up" || choice === "down")) return s.pinStep(agent, c.session, choice === "up" ? -1 : 1);
+		await conversationPicked(agent, c, choice, list ?? null);
 	};
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
@@ -251,9 +268,11 @@ function Row({ agent, c, depth = 0, inset = 0, wide = false, showAgent = false }
 			// A drag takes the row, or the whole selection when the row is part of it.
 			onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), s.titleOf(agent, c.session)) : undefined}
 			onDragEnd={endDrag}
+			{...reorder}
 		>
+			{line ? <DropMark line={line} wide={wide} /> : null}
 			{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-			<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn(indent(depth + inset, wide), pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={s.titleOf(agent, c.session)} title={`${agent} · ${s.titleOf(agent, c.session)} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+			<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn(indent(depth + inset, wide), pad, movable && DRAGGABLE, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={s.titleOf(agent, c.session)} title={`${agent} · ${s.titleOf(agent, c.session)} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 				{/* Directly under a wide line, the icon stands in a slot of that line's icon. */}
 				<span className={slot(wide && depth + inset === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
 				<span className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
@@ -287,10 +306,10 @@ export function rowsPick() {
 }
 
 /** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list (`showAgent` says so for a list that is across agents whatever the grouping: Pinned). */
-export function EntryRows({ label, entries, inset = 0, wide = false, showAgent = store.rowShowsAgent() }: { label: string; entries: Entry[]; inset?: number; wide?: boolean; showAgent?: boolean }) {
+export function EntryRows({ label, entries, inset = 0, wide = false, showAgent = store.rowShowsAgent(), ordering = false }: { label: string; entries: Entry[]; inset?: number; wide?: boolean; showAgent?: boolean; ordering?: boolean }) {
 	return (
 		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} inset={inset} wide={wide} showAgent={showAgent} />)}
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} inset={inset} wide={wide} showAgent={showAgent} spot={ordering ? { kind: "pinned", session: e.c.session } : undefined} />)}
 		</Listbox>
 	);
 }

@@ -260,16 +260,34 @@ Groups are named folders of an agent's conversations, one level deep, that keep 
 (say one per customer).
 
 A conversation's branches stay in its group. A conversation in a group is never removed for being
-unused. **Removing a group removes every conversation in it for good**, with what was set up for
-each, except the main conversation, and nothing while one of them works. Lists sort by last use or
-by name, main and pinned first.
+unused. The main conversation and its branches are never in a group: they stay at the top, and
+putting them into one is refused everywhere. **Removing a group removes every conversation in it for
+good**, with what was set up for each, and nothing while one of them works.
 
 | Where | Groups |
 |---|---|
-| Pine app | Drag onto a group (the side bar grouped by Agent), or Move to Group…; New Group… in the agent's menu (right click, or `⋯` on its line); Rename… and Remove Group… in the group's ([desktop.md](desktop.md)) |
-| Terminal UI | `/group <name>` (made if new), `/group -` takes it out ([tui.md](tui.md)) |
+| Pine app | Drag onto a group (the side bar grouped by Agent), or Move to Group…; drag conversations and groups between others to reorder them, or Move Up and Move Down; New Group… in the agent's menu (right click, or `⋯` on its line); Rename… and Remove Group… in the group's ([desktop.md](desktop.md)) |
+| Terminal UI | `/group <name>` (made if new), `/group -` takes it out; `/sessions` lists them in the side bar's order ([tui.md](tui.md)) |
 | Main agent | `set_conversation` with `group`, `rename_group`, `remove_group` ([setup.md](setup.md#conversations-and-tabs)) |
 | Control API | `GET /agents/<id>/groups`, `POST /agents/<id>/group`, `POST /agents/<id>/groups` ([api.md](api.md)) |
+
+### The order of the list
+
+Lists sort by last use or by name until you put them in your own order: in the Pine app, drag a
+conversation or a group between others, or use Move Up and Move Down (the side bar grouped by Agent,
+no filter on), and the list sorts by Custom ([desktop.md](desktop.md)). The control API's `order`
+action sorts by name or last use too, or brings a saved order back.
+
+In every order the main conversation comes first, with its branches under it: it is not dragged, and
+nothing goes above it. Sorted by last use or name, the groups come next (by the newest activity in them,
+branches included, or by name), then the conversations in no group. In your own order, groups and
+conversations in no group are mixed as you put them, and each group's conversations are in the order
+you gave them. A drag or a move while the list is sorted starts from the order shown and replaces the
+one you had saved. A new conversation goes at the top of its list, a new group at the very top. In
+every list pinned conversations stay above the others; a pinned one moves among the pinned, the
+others among the others. The Pine app's Pinned section is apart from these lists: it has one order
+across agents, the newest pin first, which a drag there changes ([desktop.md](desktop.md), `/pins` in
+[api.md](api.md)).
 
 ## Branching a conversation
 

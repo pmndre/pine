@@ -44,10 +44,9 @@ test("group CRUD: create, move with branches, main protection, external sync, re
 	assert.deepEqual([await groupOf(p, "alpha"), await groupOf(p, "alpha-branch"), await groupOf(p, "beta")], ["Okapi", "Okapi", undefined]);
 	assert.equal(shownIn(p, "alpha"), "Okapi");
 
-	// Agent's main conversation can also be moved into a group (and stays under the agent if the group is removed).
+	// Agent's main conversation cannot be moved into a group.
 	await p.store.moveToGroup("scout", "main", "Okapi");
-	assert.equal(await groupOf(p, "main"), "Okapi");
-	assert.equal(shownIn(p, "main"), "Okapi");
+	assert.equal(await groupOf(p, "main"), undefined);
 
 	// External group move syncs to store.
 	await p.call("POST", "/agents/scout/group", { session: "gamma", group: "Okapi" });

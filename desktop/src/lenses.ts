@@ -1,3 +1,4 @@
+import { type Arrangement, arrange, type OrderItem, type OrderRoot } from "../../src/conversation-order.ts";
 import type { Conversation, GroupList, Route, Schedule, SourceInfo } from "./api.ts";
 import { type Standing, STANDING_WEIGHT } from "./standing.ts";
 import { DEFAULT_LENS, isLens, LENSES, type Lens } from "../electron/window-layout.ts";
@@ -49,23 +50,25 @@ export interface LensView {
 export interface Sort {
 	by: SortBy;
 	up: boolean;
+	then?: "last" | "name";
 }
 
-export const SORT_BY = ["last", "name"] as const;
+export const SORT_BY = ["last", "name", "custom"] as const;
 
 export type SortBy = (typeof SORT_BY)[number];
 
-export const SORT_LABEL: Record<SortBy, string> = { last: "Last used", name: "Name" };
+export const SORT_LABEL: Record<SortBy, string> = { last: "Last used", name: "Name", custom: "Custom" };
 
 /** The order a list has while the owner chose none: the last used first. */
 export const DEFAULT_SORT: Sort = { by: "last", up: false };
 
-export const isSort = (value: unknown): value is Sort => Boolean(value) && typeof value === "object" && (SORT_BY as readonly unknown[]).includes((value as Sort).by) && typeof (value as Sort).up === "boolean";
+export const isSort = (value: unknown): value is Sort => Boolean(value) && typeof value === "object" && (SORT_BY as readonly unknown[]).includes((value as Sort).by) && typeof (value as Sort).up === "boolean" && [undefined, "last", "name"].includes((value as Sort).then);
 
 /** Compares two things by a sort: by when each was last used, or by what each is called. */
 export function compareBy<T>(sort: Sort, last: (x: T) => number, name: (x: T) => string): (x: T, y: T) => number {
 	const way = sort.up ? 1 : -1;
-	return sort.by === "name" ? (x, y) => way * name(x).localeCompare(name(y)) : (x, y) => way * (last(x) - last(y));
+	const by = sort.by === "custom" ? (sort.then ?? "last") : sort.by;
+	return by === "name" ? (x, y) => way * name(x).localeCompare(name(y)) : (x, y) => way * (last(x) - last(y));
 }
 
 /** An order of conversations across agents; without one, the last used first. */
@@ -194,8 +197,8 @@ export interface Entry {
 /** A conversation among several agents' conversations: a row's value in its list, a key in a set. */
 export const conversationKey = (agent: string, session: string) => `${agent}:${session}`;
 
-/** Whether a conversation is in the Pinned section: pinned by the owner. */
-export const isPinned = (c: Conversation) => c.pinned;
+/** Whether a conversation is in the Pinned section: pinned by the owner. An agent's own conversation is always kept, and stays with its agent. */
+export const isPinned = (c: Conversation) => c.pinned && c.session !== "main";
 
 const DAY_MS = 86_400_000;
 
@@ -281,37 +284,81 @@ function threaded(rows: Conversation[]): Threaded[] {
 	return out;
 }
 
+export type BodyItem = { kind: "group"; name: string; rows: Threaded[] } | { kind: "thread"; rows: Threaded[] };
+
 /**
- * One agent's list as its section draws it: its own conversation with that one's branches (`head`), its groups,
- * then the conversations in no group (`rest`). A conversation branched from the main one stays with it, in no group.
+ * One agent's list as its section draws it: its own conversation with that one's branches (`head`), then its groups
+ * and the conversations in no group (`items`): the groups first by last use or name, mixed in the agent's own order
+ * with Custom. A conversation branched from the main one stays with it, in no group.
  */
 export interface AgentBody {
 	head: Threaded[];
-	groups: Array<{ name: string; rows: Threaded[] }>;
-	rest: Threaded[];
+	items: BodyItem[];
+}
+
+export const bodyRows = (body: AgentBody): Threaded[] => [...body.head, ...body.items.flatMap((i) => i.rows)];
+
+export function shownOrder(body: AgentBody): Arrangement {
+	const within: Record<string, string[]> = Object.create(null);
+	for (const i of body.items) if (i.kind === "group") within[i.name] = i.rows.filter((r) => r.depth === 0).map((r) => r.c.session);
+	return { layout: body.items.map((i): OrderItem => (i.kind === "group" ? { group: i.name } : { session: i.rows[0].c.session })), within };
 }
 
 /**
- * An agent's body from all its conversations. Groups are listed even when empty, as they are kept so; with `keep`
- * (filters on) only the conversations it keeps are, and a group left empty is not. `sort` is the side bar's order,
- * for the conversations and for the groups; without it, the order the agent keeps (`grouping.order`).
+ * An agent's body from all its conversations (the main one among them). Groups are listed even when empty, as they
+ * are kept so; with `keep` (filters on) only the conversations it keeps are, and a group left empty is not. `sort` is
+ * the side bar's order, for the conversations and for the groups; without it, the order the agent keeps (`grouping.order`).
  */
-export function agentBody(rows: Conversation[], grouping: GroupList, titleOf: (session: string) => string, keep?: (c: Conversation) => boolean, sort: Sort = { by: grouping.order === "name" ? "name" : "last", up: grouping.order === "name" }): AgentBody {
+export function agentBody(rows: Conversation[], grouping: GroupList, titleOf: (session: string) => string, keep?: (c: Conversation) => boolean, sort: Sort = { by: grouping.order === "name" ? "name" : grouping.order === "manual" ? "custom" : "last", up: grouping.order === "name" }): AgentBody {
+	const custom = sort.by === "custom" && grouping.order === "manual";
 	const names = grouping.groups.map((g) => g.name);
+	const from = new Map(rows.map((c) => [c.session, c.branch?.from]));
+	const ownThread = (session: string) => {
+		const seen = new Set<string>();
+		for (let at: string | undefined = session; at !== undefined && !seen.has(at); at = from.get(at)) {
+			if (at === "main") return true;
+			seen.add(at);
+		}
+		return false;
+	};
 	const kept = keep ? rows.filter(keep) : rows;
-	const groupOf = (c: Conversation) => (c.group && names.includes(c.group) ? c.group : undefined);
+	const groupOf = (c: Conversation) => (!ownThread(c.session) && c.group && names.includes(c.group) ? c.group : undefined);
 	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session));
-	// In every list what is pinned first, then the order.
-	const ordered = (cs: Conversation[]) => [...cs].sort((x, y) => Number(y.pinned) - Number(x.pinned) || inOrder(x, y));
+	// In every list the agent's own conversation first, then what is pinned, then the order.
+	const ordered = (cs: Conversation[]) => [...cs].sort((x, y) => Number(y.session === "main") - Number(x.session === "main") || Number(y.pinned) - Number(x.pinned) || inOrder(x, y));
 	const members = (name: string) => kept.filter((c) => groupOf(c) === name);
 	const latest = (name: string) => Math.max(-1, ...members(name).map((c) => c.last));
-	const order = [...names].sort(compareBy<string>(sort, latest, (name) => name));
-	const groups = order.map((name) => ({ name, rows: threaded(ordered(members(name))) })).filter((g) => !keep || g.rows.length);
 	const loose = threaded(ordered(kept.filter((c) => !groupOf(c))));
-	return { head: [], groups, rest: loose };
+	const next = loose.findIndex((r, i) => i > 0 && r.depth === 0);
+	const own = loose[0]?.c.session !== "main" ? 0 : next < 0 ? loose.length : next;
+	const threads: Threaded[][] = [];
+	for (const r of loose.slice(own)) if (r.depth === 0 || !threads.length) threads.push([r]);
+	else threads.at(-1)!.push(r);
+	const head = loose.slice(0, own);
+	if (!custom) {
+		const order = [...names].sort(compareBy<string>(sort, latest, (name) => name));
+		const groups = order.map((name): BodyItem => ({ kind: "group", name, rows: threaded(ordered(members(name))) })).filter((g) => !keep || g.rows.length);
+		return { head, items: [...groups, ...threads.map((rows): BodyItem => ({ kind: "thread", rows }))] };
+	}
+	const roots: OrderRoot[] = rows.filter((c) => !ownThread(c.session) && !(c.branch && from.has(c.branch.from) && c.branch.from !== c.session) && !c.session.endsWith("~u")).map((c) => ({ session: c.session, last: c.last, pinned: c.pinned, ...(groupOf(c) ? { group: groupOf(c) } : {}) }));
+	const saved = { layout: grouping.layout, within: Object.fromEntries(grouping.groups.map((g) => [g.name, g.sessions ?? []])) };
+	const arranged = arrange(saved, roots, names);
+	const byPlace = (list: string[]) => (x: Conversation, y: Conversation) => (list.indexOf(x.session) + 1 || Infinity) - (list.indexOf(y.session) + 1 || Infinity);
+	const placed = arranged.layout.flatMap((x): string[] => ("session" in x ? [x.session] : []));
+	const threadOf = new Map(threads.map((t) => [t[0].c.session, t]));
+	const items = arranged.layout.flatMap((x): BodyItem[] => {
+		if ("group" in x) {
+			const rows = threaded([...members(x.group)].sort(byPlace(arranged.within[x.group] ?? [])));
+			return keep && !rows.length ? [] : [{ kind: "group", name: x.group, rows }];
+		}
+		const rows = threadOf.get(x.session);
+		return rows ? [{ kind: "thread", rows }] : [];
+	});
+	const strays = threads.filter((t) => !placed.includes(t[0].c.session)).map((rows): BodyItem => ({ kind: "thread", rows }));
+	return { head, items: [...items, ...strays] };
 }
 
-export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.groups.length && !body.rest.length;
+export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.items.length;
 
 /** A section of the Agents lens: rows across agents (Time, None), or one agent's body (Agent). By folder, see `folderView`. */
 export type ConversationSection = EntrySection | { key: string; agent: string; body: AgentBody };

@@ -1,10 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { type Entry, freshLensViews } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
-import { EntryRows } from "./rows.tsx";
+import { DropMark, EntryRows } from "./rows.tsx";
 
 // Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
 // one line, and at the end how long ago it was used and its agent's avatar, flush with the right edge.
@@ -83,6 +83,23 @@ export const WithAgents: Story = {
 				await expect(titleRect.right).toBeLessThanOrEqual(avatarRect.left);
 			}
 		}
+	},
+};
+
+export const DropLines: Story = {
+	render: () => (
+		<SidebarProvider className="min-h-0 w-64 flex-col p-2">
+			<SidebarMenu>
+				<SidebarMenuItem><SidebarMenuButton>Taxes</SidebarMenuButton></SidebarMenuItem>
+				<SidebarMenuItem><SidebarMenuButton className="pl-8">vat 2026</SidebarMenuButton><DropMark line={{ key: "", edge: "bottom", depth: 1 }} /></SidebarMenuItem>
+				<SidebarMenuItem><SidebarMenuButton>the okapi invoice</SidebarMenuButton><DropMark line={{ key: "", edge: "top", depth: 0 }} /></SidebarMenuItem>
+			</SidebarMenu>
+		</SidebarProvider>
+	),
+	play: async ({ canvasElement }) => {
+		const lines = [...canvasElement.querySelectorAll("[data-slot=drop-line]")].map((l) => l.getBoundingClientRect());
+		await expect(lines).toHaveLength(2);
+		await expect(lines[0].left).toBeGreaterThan(lines[1].left);
 	},
 };
 

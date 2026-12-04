@@ -10,13 +10,21 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { AgentInfo } from "../api.ts";
-import { sectionStanding, type Threaded } from "../lenses.ts";
+import { type BodyItem, sectionStanding, type Threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { plural, shortAgo } from "../text.ts";
 import { agentItems, agentMenu, agentPicked, pickFolder } from "./agent-menu.ts";
-import { DROP_TARGET, endDrag, startDrag, useDrop } from "./drag.ts";
-import { conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, indent, rowsPick, slot, UNDER_ACTIONS } from "./rows.tsx";
+import { DROP_TARGET, endDrag, lineKey, type Spot, startDrag, useDrop, useDropLine, useReorder } from "./drag.ts";
+import { conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, DropMark, DRAGGABLE, indent, rowsPick, slot, UNDER_ACTIONS } from "./rows.tsx";
+
+function spotsOf(rows: Threaded[], list: string | null): Spot[] {
+	let root = "";
+	return rows.map(({ c, depth }) => {
+		if (depth === 0) root = c.session;
+		return { kind: "row", session: root, list, root: depth === 0 };
+	});
+}
 
 /**
  * A group of an agent's conversations: its line folds it, by the chevron at its start as every line does (Enter or
@@ -24,36 +32,45 @@ import { conversationItems, conversationPicked, ConversationRow, ConversationsSk
  * in, each with its branches. Its right click and More are the group's menu. Folded, its line shows what its
  * conversations call for; open, only that one waits, since its rows show the rest.
  */
-function ConversationGroup({ agent, name, rows, wide = false }: { agent: string; name: string; rows: Threaded[]; wide?: boolean }) {
+function ConversationGroup({ agent, name, rows, wide = false, ordering = false }: { agent: string; name: string; rows: Threaded[]; wide?: boolean; ordering?: boolean }) {
 	const s = store;
 	const folded = s.folded.has(`${agent}:group:${name}`);
 	const drop = useDrop(agent, name);
+	const reorder = useReorder(agent, ordering ? { kind: "group", name, folded } : undefined);
+	const line = useDropLine(lineKey.group(agent, name));
+	const below = useDropLine(lineKey.box(agent, name));
+	const spots = spotsOf(rows, name);
 	const standing = sectionStanding(s.standing(agent, rows.map((r) => r.c.session)), !folded);
 	const count = rows.length;
 	// What a drag of the group holds: its conversations, each with its branches (which go where it goes).
 	const held = rows.filter((r) => r.depth === 0 && !r.c.session.endsWith("~u")).map((r) => ({ agent, session: r.c.session, group: r.c.group, pinned: r.c.pinned }));
 	const menu = async (where?: { x: number; y: number }) => {
+		const steps = ordering ? [{ id: "up", label: "Move Up", enabled: Boolean(s.stepOf(agent, { group: name }, null, -1)) }, { id: "down", label: "Move Down", enabled: Boolean(s.stepOf(agent, { group: name }, null, 1)) }] : [];
 		const picked = await contextMenu(
 			[
 				{ id: "new", label: `New Conversation in ${name}` },
+				...steps,
 				{ id: "sep", label: "", separator: true },
 				{ id: "rename", label: "Rename…" },
 				{ id: "remove", label: "Remove Group…", danger: true },
 			],
 			where,
 		);
+		if (picked === "up" || picked === "down") await s.step(agent, { group: name }, null, picked === "up" ? -1 : 1);
 		if (picked === "new") await s.newConversationIn(agent, name);
 		if (picked === "rename") await s.renameGroup(agent, name);
 		if (picked === "remove") await s.removeGroup(agent, name);
 	};
 	return (
-		<div data-slot="conversation-group" data-state={folded ? "closed" : "open"} {...drop} className={DROP_TARGET}>
+		<div data-slot="conversation-group" data-state={folded ? "closed" : "open"} {...drop} className={cn(DROP_TARGET, "relative")}>
+			{below ? <DropMark line={below} wide={wide} /> : null}
 			<Collapsible open={!folded} onOpenChange={() => s.toggleGroupFold(agent, name)}>
 				<SidebarMenu>
-					{/* The group is picked up by its line, and takes its conversations along: onto another group, out of any (the agent's line), onto Pinned. */}
-					<SidebarMenuItem className="[-webkit-app-region:no-drag]" onContextMenu={(e) => (e.preventDefault(), void menu())} draggable onDragStart={(e) => startDrag(e, held, name, name)} onDragEnd={endDrag}>
+					{/* The group is picked up by its line: put in order among the agent's list, or with its conversations onto Pinned or another agent. */}
+					<SidebarMenuItem className="[-webkit-app-region:no-drag]" onContextMenu={(e) => (e.preventDefault(), void menu())} draggable onDragStart={(e) => startDrag(e, held, name, { agent, name })} onDragEnd={endDrag} {...reorder}>
+							{line ? <DropMark line={line} wide={wide} /> : null}
 							{/* Room for both buttons with the pointer or the keyboard on the line (see the agent's line). */}
-							<CollapsibleTrigger render={<SidebarMenuButton className={cn(indent(0, wide), "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!")} title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`} />}>
+							<CollapsibleTrigger render={<SidebarMenuButton className={cn(indent(0, wide), DRAGGABLE, "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!")} title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`} />}>
 								<span className={slot(wide)}>{folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}</span>
 								<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
 								{standing ? <StatusMark standing={standing} /> : null}
@@ -65,7 +82,7 @@ function ConversationGroup({ agent, name, rows, wide = false }: { agent: string;
 				</SidebarMenu>
 				<CollapsibleContent>
 					<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-						{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} inset={1} wide={wide} />)}
+						{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} inset={1} wide={wide} spot={ordering ? spots[i] : undefined} />)}
 					</Listbox>
 				</CollapsibleContent>
 			</Collapsible>
@@ -85,28 +102,40 @@ export function AgentConversations(props: { skeleton?: false; a: AgentInfo } | {
  */
 function Conversations({ a, wide = false }: { a: AgentInfo; wide?: boolean }) {
 	const s = store;
-	const { head, groups, rest } = s.agentBody(a.id);
-	const looseDrop = useDrop(a.id, null);
+	const { head, items } = s.agentBody(a.id);
+	const ordering = s.lensView("all").filters.length === 0;
 	const ownDrop = useDrop(a.id, null);
 	const pick = rowsPick();
+	const runs: Array<BodyItem | { kind: "loose"; rows: Threaded[] }> = [];
+	for (const item of items) {
+		const last = runs.at(-1);
+		if (item.kind === "group") runs.push(item);
+		else if (last?.kind === "loose") last.rows.push(...item.rows);
+		else runs.push({ kind: "loose", rows: [...item.rows] });
+	}
 	return (
 		<>
 			{head.length ? (
 				<div data-slot="own-conversation" {...ownDrop} className={DROP_TARGET}>
 					<Listbox aria-label={`${a.id}'s own conversation`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-						{head.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} wide={wide} />)}
+						{head.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} wide={wide} spot={ordering && c.session === "main" ? { kind: "main" } : undefined} />)}
 					</Listbox>
 				</div>
 			) : null}
-			{groups.map((g) => <ConversationGroup key={g.name} agent={a.id} name={g.name} rows={g.rows} wide={wide} />)}
-			{rest.length ? (
-				<div data-slot="loose-conversations" {...looseDrop} className={DROP_TARGET}>
-					<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-						{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} wide={wide} />)}
-					</Listbox>
-				</div>
-			) : null}
+			{runs.map((run) => (run.kind === "group" ? <ConversationGroup key={`group:${run.name}`} agent={a.id} name={run.name} rows={run.rows} wide={wide} ordering={ordering} /> : run.kind === "loose" ? <LooseConversations key={`loose:${run.rows[0].c.session}`} agent={a.id} rows={run.rows} wide={wide} ordering={ordering} /> : null))}
 		</>
+	);
+}
+
+function LooseConversations({ agent, rows, wide, ordering }: { agent: string; rows: Threaded[]; wide: boolean; ordering: boolean }) {
+	const drop = useDrop(agent, null);
+	const spots = spotsOf(rows, null);
+	return (
+		<div data-slot="loose-conversations" {...drop} className={DROP_TARGET}>
+			<Listbox aria-label={`Conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+				{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} wide={wide} spot={ordering ? spots[i] : undefined} />)}
+			</Listbox>
+		</div>
 	);
 }
 

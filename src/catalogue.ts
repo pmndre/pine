@@ -157,7 +157,7 @@ const BRIEF: Record<string, string> = {
 	read_conversation: "what was said in a conversation, the newest last; of tools only which were used, not what they returned. One that has read outside content marks yours too",
 	set_conversation: "pin a conversation or take the pin off, open or close the tab on your owner's screen, rename it, put it into a group or take it out; give only what changes. A new name with tab: true opens a new, empty one",
 	rename_group: "give a group of conversations another name; the conversations stay in it",
-	remove_group: "remove a group and every conversation in it for good; your owner confirms. A main conversation in it stays",
+	remove_group: "remove a group and every conversation in it for good; your owner confirms",
 	remove_conversation: "remove a conversation for good, with what was set up for it alone; your owner confirms. Not a main conversation, and not the one you are in",
 };
 

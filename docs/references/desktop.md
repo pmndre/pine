@@ -177,18 +177,20 @@ agent): after a restart the side bar is as you left it.
 
 | Agents, grouped by | The list |
 |---|---|
-| Agent | A line per agent, and under it its own conversation, its groups, then the rest. An agent with only its own conversation is one line, which opens it. One agent shown alone has none (the picker is its line), and the menu calls this Groups |
+| Agent | A line per agent, and under it its main conversation with its branches, then its groups and the other conversations: the groups first by Last used or Name, mixed as you put them by Custom, and in each list pinned ones above the others. An agent with only its main conversation is one line, which opens it. One agent shown alone has none (the picker is its line), and the menu calls this Groups |
 | Folder | A line per folder, like an agent's, with the conversations that work in it (including conversations in worktrees of that repository, marked with a branch icon), then No folder (without the heading when there are no folders). The filter Pinned keeps all of a pinned folder |
 | Time | Today, Yesterday, This week, Earlier, then Not used yet: conversations nothing was said in, such as a new agent's own |
 | None | One list, the newest first |
 
 In every grouping, Pinned sits at the top as a shortcut to pinned conversations for the agents
-shown; each conversation still stays in its normal place below. Sort by (Last used or Name,
-Descending or Ascending) orders the entire list. The menu button lights up whenever you've changed
-from the defaults and shows how many filters are active. Clicking a group line or heading folds
-what's under it (using the chevron at its start), and a folded section still displays the status
-mark of what's inside (with `!` shown even when expanded). Folds, pins, and custom folder names
-stay with the window.
+shown (never `main`, which is always first in its agent's list); each conversation still stays in its normal place below.
+Pinned has an order of its own across agents, the newest pin first, which no grouping or sort changes. Sort by (Last used or Name,
+Descending or Ascending) orders the entire list; grouped by Agent, each agent's main conversation stays first in every sort. Grouped by Agent there is also Custom: each agent's
+own order, which a drag between rows sets (it has one way); an agent with none keeps the order shown
+before. The menu button lights up whenever you've changed from the defaults and shows how many
+filters are active. Clicking a group line or heading folds what's under it (using the chevron at its
+start), and a folded section still displays the status mark of what's inside (with `!` shown even
+when expanded). Folds, pins, and custom folder names stay with the window.
 
 | On a line | What it does |
 |---|---|
@@ -227,16 +229,17 @@ fit show, followed by `+N`, which opens the picker. When nothing's going on, the
 The marks of a run that ended are kept while the window is open; reloading it clears them.
 
 A conversation's right click: Open, Pin, Rename, Branch, Move to Group and Move to Agent (submenus),
-Select, Open in New Window, Remove (for an agent's initial `main` conversation, Start over is also
-offered; removing a non-main agent's `main` conversation asks to remove the agent itself). Agents
+Move Up and Move Down (grouped by Agent, no filter on; not on `main`), Select, Open in New Window, Remove (for an
+agent's initial `main` conversation, Start over is also offered; removing a non-main agent's `main`
+conversation asks to remove the agent itself). A group's has Move Up and Move Down too. Agents
 made or removed elsewhere (by the main agent, `pine agent add`, the terminal UI) show up or
 go within seconds.
 
 **Groups of conversations** ([agents.md](agents.md#groups-of-conversations)) show in Agents
-grouped by Agent; New Group… is in the agent's menu. Any conversation, including `main`, can be
-moved into a group. Without a mouse, use Move to Group or `Move conversation to group` in the
-palette (`/group`). A group's Remove Group… asks first, then removes the group and its
-conversations for good (leaving `main` under the agent).
+grouped by Agent; New Group… is in the agent's menu. The agent's main conversation and its branches
+are in no group: they stay at the top. Without a mouse, use Move to Group or `Move conversation to
+group` in the palette (`/group`). A group's Remove Group… asks first, then removes the group and its
+conversations for good.
 
 **Several at once.** `⌘`-click a conversation to select it or take it out; click one, then
 `⇧`-click another, to select all between, as in an editor's file list. The toolbar's place then
@@ -245,13 +248,26 @@ them: Pin, Move to Group, Move to Agent, and Remove, which asks once and removes
 for one conversation is greyed out. When multiple conversations are selected, `main` conversations
 are skipped so agents are never removed in bulk.
 
-**Dragging.** Drag a conversation, the selection, or a group by its line (which moves its
-conversations with it) onto a group of the same agent, onto the agent's line to remove them from
-their group, or onto Pinned to pin them. Drop them on another agent (its line or one of its groups)
-to hand them over after a confirmation prompt
+**Dragging.** Drag a conversation or the selection onto a group of the same agent, onto the agent's
+line to remove them from their group, or onto Pinned to pin them. A group dragged by its line takes
+its conversations onto Pinned or another agent, and among its own agent's list is only put in order
+(never emptied into another group or out of groups). Drop them on another agent (its line or one of
+its groups) to hand them over after a confirmation prompt
 ([agents.md](agents.md#moving-a-conversation-to-another-agent)). Valid drop targets show a ring,
-and dragging near the top or bottom scrolls the list. An agent's main conversation can't be
-dragged.
+and dragging near the top or bottom scrolls the list. An agent's main conversation is not dragged;
+the pointer is a hand over what can be dragged.
+
+Grouped by Agent and with no filter on, a drag also puts things in order: over the top or bottom half
+of a row, or the top or bottom edge of a group's line, a line shows where it will land, in or out of
+a group. The bottom edge of an open group's line is the top of that group, the lower half of the
+agent's main conversation the top of the list (nothing goes above it), and the middle of a group's
+line still drops into it. A dragged group goes before or after another group (its upper or lower
+half), never into it; the selection lands as one block, in the order shown. Pinned conversations
+stay above the others, and the line shows where that puts it. The list then sorts by Custom ([agents.md](agents.md#the-order-of-the-list)).
+
+Under Pinned, in every grouping and sort, a drag between any two pinned rows, whichever agents they
+are of, or Move Up and Move Down, puts them in Pinned's own order, with a line where they land. pine
+keeps that order, so every window shows it; the agents' lists and the sort stay as they were.
 
 **The tab in front.** The side bar follows it: its agent is shown (in place of the one agent
 shown), whatever holds its row is unfolded, the row is highlighted, and the list scrolls to it if

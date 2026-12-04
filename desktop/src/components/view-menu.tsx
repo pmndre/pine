@@ -11,8 +11,8 @@ type ViewMenuProps<G extends string, S extends string, F extends string> = {
 	groups: Option<G>[];
 	group: G;
 	onGroup: (value: G) => void;
-	/** What the list can be ordered by, which it is, and which way (`up` is ascending). Left out where a list has one order. */
-	sort?: { options: Option<S>[]; by: S; up: boolean; onBy: (value: S) => void; onUp: (up: boolean) => void };
+	/** What the list can be ordered by, which it is, and which way (`up` is ascending; `ways` false where what it is by has one way). Left out where a list has one order. */
+	sort?: { options: Option<S>[]; by: S; up: boolean; ways?: boolean; onBy: (value: S) => void; onUp: (up: boolean) => void };
 	filters: Option<F>[];
 	active: readonly F[];
 	/** How many rows each filter keeps, asked when its submenu opens. */
@@ -59,11 +59,15 @@ export function ViewMenu<G extends string, S extends string, F extends string>({
 								<DropdownMenuRadioGroup value={sort.by} onValueChange={(v) => sort.onBy(v as S)}>
 									{sort.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sort-by={o.value}>{o.label}</DropdownMenuRadioItem>)}
 								</DropdownMenuRadioGroup>
-								<DropdownMenuSeparator />
-								<DropdownMenuRadioGroup value={sort.up ? "up" : "down"} onValueChange={(v) => sort.onUp(v === "up")}>
-									<DropdownMenuRadioItem value="down" data-sort-way="down">Descending</DropdownMenuRadioItem>
-									<DropdownMenuRadioItem value="up" data-sort-way="up">Ascending</DropdownMenuRadioItem>
-								</DropdownMenuRadioGroup>
+								{sort.ways === false ? null : (
+									<>
+										<DropdownMenuSeparator />
+										<DropdownMenuRadioGroup value={sort.up ? "up" : "down"} onValueChange={(v) => sort.onUp(v === "up")}>
+											<DropdownMenuRadioItem value="down" data-sort-way="down">Descending</DropdownMenuRadioItem>
+											<DropdownMenuRadioItem value="up" data-sort-way="up">Ascending</DropdownMenuRadioItem>
+										</DropdownMenuRadioGroup>
+									</>
+								)}
 							</DropdownMenuSubContent>
 						</DropdownMenuSub>
 					) : null}

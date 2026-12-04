@@ -2,6 +2,7 @@ import { FolderInputIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } f
 import { type RefObject, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { SidebarGroup, SidebarMenuButton } from "@/components/ui/sidebar";
+import { bodyRows } from "../lenses.ts";
 import { store } from "../model.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
 import { pickFolder } from "./agent-menu.ts";
@@ -129,7 +130,7 @@ function Pinned() {
 	if (!entries.length) return null;
 	return (
 		<LensSection name="pinned" label="Pinned" standing={s.entriesStanding(entries)} {...drop} className={DROP_TARGET}>
-			<EntryRows label="Pinned conversations" entries={entries} inset={1} showAgent={!s.soleAgent()} />
+			<EntryRows label="Pinned conversations" entries={entries} inset={1} showAgent={!s.soleAgent()} ordering />
 		</LensSection>
 	);
 }
@@ -148,7 +149,7 @@ function ByAgent() {
 			{s.conversationSections().map((section) => {
 				const a = "agent" in section ? s.agent(section.agent) : undefined;
 				if (!a || !("agent" in section)) return null;
-				const sessions = filtered ? [...section.body.head, ...section.body.groups.flatMap((g) => g.rows), ...section.body.rest].map((r) => r.c.session) : undefined;
+				const sessions = filtered ? bodyRows(section.body).map((r) => r.c.session) : undefined;
 				return <AgentSection key={section.key} a={a} sessions={sessions} />;
 			})}
 		</SidebarGroup>

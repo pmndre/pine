@@ -62,6 +62,7 @@ import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
+import { type Arrangement, arrange, moveBlock, type OrderItem, type OrderRoot, sameItem, sortedOrder, without } from "./conversation-order.ts";
 import type { AskedQuestion, ContextUse, ImageRef, PineEvent, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
 import { AUTO_SESSION, callTiming, cleanName, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
 
@@ -227,8 +228,8 @@ const WHOLE_DISK = /(?:^|[\s;&|(])find\s+\/(?=\s|$)(?![^;&|\n]*-maxdepth\s+[012]
 /** How often a board's task is given out again after such a failure, and how long pine waits before the first time (the second wait is twice that). */
 const MAX_RETRIES = 2;
 
-/** How an agent's conversations are sorted in a UI's list: by when they were last used, or by name. */
-export type GroupOrder = "recent" | "name";
+/** How an agent's conversations are sorted in a UI's list: by when they were last used, by name, or in the owner's own order. */
+export type GroupOrder = "recent" | "name" | "manual";
 /** What a list of conversations says of a worktree. */
 /** A worktree no conversation works in any more, with whose it was and since when. */
 interface Orphan {
@@ -1014,6 +1015,7 @@ export class AgentManager {
 		// Commands in the background went on without the daemon: those that ended meanwhile are told now, the others when they end.
 		this.programs.adopt();
 		this.introducedBefore();
+		for (const id of Object.keys(this.cfg.agents)) this.ungroupMain(id);
 	}
 
 	/** Read models.json again: a model server was added or removed. Conversations use it from their next start, which a change of model is. */
@@ -2033,42 +2035,135 @@ export class AgentManager {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
 		const key = `${agentId}:${session}`;
 		const was = this.pinned();
-		this.kv.set("conversations:pinned", [...was.filter((x) => x !== key), ...(on ? [key] : [])]);
+		this.kv.set("conversations:pinned", on ? (was.includes(key) ? was : [key, ...was]) : was.filter((x) => x !== key));
 		// Every UI that is running follows, whichever hand it was (the owner's in one of them, the main agent's).
 		if (was.includes(key) !== on) this.conversationChanged("pin", agentId, session);
 		return on;
+	}
+
+	pinOrder(): string[] {
+		const seen = new Set<string>();
+		return this.pinned().filter((key) => {
+			const at = key.indexOf(":");
+			const ok = at > 0 && Boolean(this.cfg.agents[key.slice(0, at)]) && key.slice(at + 1) !== "main" && !seen.has(key);
+			seen.add(key);
+			return ok;
+		});
+	}
+
+	movePins(keys: unknown, before: unknown): string[] {
+		const order = this.pinOrder();
+		if (!Array.isArray(keys) || !keys.length || keys.some((k) => typeof k !== "string" || !order.includes(k))) throw new Error('move: the pinned conversations to move, as "agent:session"');
+		if (before !== null && (typeof before !== "string" || !order.includes(before) || keys.includes(before))) throw new Error('before: the pinned conversation ("agent:session") they go before, or null for the end');
+		const moving = order.filter((k) => keys.includes(k));
+		const rest = order.filter((k) => !keys.includes(k));
+		const at = before === null ? rest.length : rest.indexOf(before);
+		const next = [...rest.slice(0, at), ...moving, ...rest.slice(at)];
+		if (next.join("\n") === order.join("\n")) return order;
+		this.kv.set("conversations:pinned", [...next, ...this.pinned().filter((k) => !next.includes(k))]);
+		const first = moving[0];
+		this.conversationChanged("pin", first.slice(0, first.indexOf(":")), first.slice(first.indexOf(":") + 1));
+		return next;
 	}
 
 	// ---- groups ----------------------------------------------------------------------------------
 	// An agent's conversations can be put into named groups, one level deep, for the owner's lists.
 	// What is kept: the group of each conversation (`group:<agent>:<session>`, for a conversation and
 	// every branch of it, since a branch is shown under the one it was made from and moves with it),
-	// and the agent's groups with how its list is sorted (`groups:<agent>`), so that an empty group
-	// stays. A conversation in a group is kept however long it is not used. Removing a group removes
-	// the conversations in it, but not the main conversation, which is the agent itself.
+	// and the agent's groups with how its list is sorted and the owner's own order (`groups:<agent>`),
+	// so that an empty group stays. A conversation in a group is kept however long it is not used.
+	// The main conversation and its branches are never in a group.
 
-	/** An agent's groups, in the order they were made, and how its list is sorted. */
-	groups(agentId: string): { names: string[]; order: GroupOrder } {
+	/** An agent's groups, in the order they were made, how its list is sorted, and the owner's own order of it (layout, within). */
+	groups(agentId: string): { names: string[]; order: GroupOrder; layout?: OrderItem[]; within?: Record<string, string[]> } {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
 		const saved = this.kv.get<any>(`groups:${agentId}`);
-		return { names: Array.isArray(saved?.names) ? saved.names.filter((n: unknown) => typeof n === "string") : [], order: saved?.order === "name" ? "name" : "recent" };
+		return {
+			names: Array.isArray(saved?.names) ? saved.names.filter((n: unknown) => typeof n === "string") : [],
+			order: saved?.order === "name" || saved?.order === "manual" ? saved.order : "recent",
+			...(Array.isArray(saved?.layout) ? { layout: saved.layout } : {}),
+			...(saved?.within && typeof saved.within === "object" ? { within: saved.within } : {}),
+		};
+	}
+
+	private orderRoots(agentId: string, names: string[]): { roots: OrderRoot[]; fromOf: Map<string, string>; known: Set<string> } {
+		const pinned = new Set(this.pinned());
+		const sessions = this.tasks.sessions(agentId).filter((s) => !s.session.endsWith("~u"));
+		const known = new Set(sessions.map((s) => s.session));
+		const fromOf = new Map<string, string>();
+		for (const s of sessions) {
+			const from = this.branchOf(agentId, s.session)?.from;
+			if (from && from !== s.session && known.has(from)) fromOf.set(s.session, from);
+		}
+		const all = [...sessions];
+		for (const t of this.uiTabs().tabs) {
+			const key = sessionKey(t.session);
+			if (t.agent === agentId && !t.session.endsWith("~u") && !known.has(key)) (known.add(key), all.push({ session: key, last: Date.now() } as (typeof sessions)[number]));
+		}
+		const rootOf = (session: string) => this.rootOf(session.endsWith("~u") && known.has(session.slice(0, -2)) ? session.slice(0, -2) : session, fromOf);
+		const active = new Map<string, number>();
+		for (const s of [...this.tasks.sessions(agentId).filter((x) => x.session.endsWith("~u")), ...all]) {
+			const r = rootOf(s.session);
+			active.set(r, Math.max(active.get(r) ?? s.last, s.last));
+		}
+		const roots = all
+			.filter((s) => s.session !== "main" && !fromOf.has(s.session))
+			.map((s) => {
+				const group = this.kv.get<string>(`group:${agentId}:${s.session}`);
+				return { session: s.session, last: s.last, active: active.get(s.session) ?? s.last, pinned: pinned.has(`${agentId}:${s.session}`), ...(typeof group === "string" && names.includes(group) ? { group } : {}) };
+			});
+		return { roots, fromOf, known };
 	}
 
 	/** The groups with how many conversations each holds, for a UI and the main agent's list. */
-	groupList(agentId: string): { order: GroupOrder; groups: Array<{ name: string; conversations: number }> } {
+	groupList(agentId: string): { order: GroupOrder; layout: OrderItem[]; groups: Array<{ name: string; conversations: number; sessions: string[] }> } {
 		const g = this.groups(agentId);
-		const members = this.kv.keys(`group:${agentId}:`).filter((k) => !k.endsWith("~u")).map((k) => this.kv.get(k));
-		return { order: g.order, groups: g.names.map((name) => ({ name, conversations: members.filter((m) => m === name).length })) };
+		const { layout, within } = arrange(g, this.orderRoots(agentId, g.names).roots, g.names);
+		const members = this.storedGroups(agentId).map(([, n]) => n);
+		return { order: g.order, layout, groups: g.names.map((name) => ({ name, conversations: members.filter((m) => m === name).length, sessions: within[name] })) };
 	}
 
 	/** The group a conversation is in, if any. The one outside content started is where its conversation is. */
 	groupOf(agentId: string, session: string): string | undefined {
-		const name = this.kv.get<string>(`group:${agentId}:${sessionKey(session.replace(/~u$/, ""))}`);
+		const key = sessionKey(session.replace(/~u$/, ""));
+		if (this.ofMain(agentId, key)) return undefined;
+		const name = this.kv.get<string>(`group:${agentId}:${key}`);
 		return typeof name === "string" && this.groups(agentId).names.includes(name) ? name : undefined;
 	}
 
-	private saveGroups(agentId: string, g: { names: string[]; order: GroupOrder }): void {
+	ofMain(agentId: string, session: string): boolean {
+		let s = sessionKey(session.replace(/~u$/, ""));
+		for (let i = 0; i < 50; i++) {
+			if (s === "main") return true;
+			const from = this.branchOf(agentId, s)?.from;
+			if (!from || from === s) return false;
+			s = from;
+		}
+		return false;
+	}
+
+	private storedGroups(agentId: string): Array<[string, unknown]> {
+		const prefix = `group:${agentId}:`;
+		return this.kv
+			.keys(prefix)
+			.map((k) => k.slice(prefix.length))
+			.filter((s) => !s.endsWith("~u") && !this.ofMain(agentId, s))
+			.map((s) => [s, this.kv.get(`${prefix}${s}`)]);
+	}
+
+	private ungroupMain(agentId: string): void {
+		const prefix = `group:${agentId}:`;
+		for (const k of this.kv.keys(prefix)) if (this.kv.get(k) != null && this.ofMain(agentId, k.slice(prefix.length))) this.kv.set(k, null);
+	}
+
+	private saveGroups(agentId: string, g: { names: string[]; order: GroupOrder; layout?: OrderItem[]; within?: Record<string, string[]> }): void {
 		this.kv.set(`groups:${agentId}`, g);
+	}
+
+	private editOrder(agentId: string, edit: (a: Arrangement) => Arrangement): void {
+		const g = this.groups(agentId);
+		if (!g.layout && !g.within) return;
+		this.saveGroups(agentId, { ...g, ...edit({ layout: Array.isArray(g.layout) ? g.layout : [], within: g.within ?? {} }) });
 	}
 
 	/** A new name for a group, checked. `except` is the group being renamed, which may keep its name in other letters. */
@@ -2093,11 +2188,31 @@ export class AgentManager {
 		return found;
 	}
 
+	private rootOf(session: string, fromOf: Map<string, string>): string {
+		let r = session;
+		for (let i = 0; i < 50 && fromOf.has(r); i++) r = fromOf.get(r)!;
+		return r;
+	}
+
+	private rootKey(agentId: string, session: string, known: Set<string>, fromOf: Map<string, string>): string {
+		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside and is where the conversation it belongs to is; move that one");
+		const key = sessionKey(session.trim());
+		if (key === "main") throw new Error(`the main conversation is ${agentId} itself: it stays at the top of the list and is in no group`);
+		if (!known.has(key)) throw new Error(`${agentId} has no conversation called "${key}"`);
+		if (this.ofMain(agentId, key)) throw new Error(`"${key}" is a branch of the main conversation: the main conversation and its branches stay at the top of the list and are never in a group`);
+		if (fromOf.has(key)) {
+			const root = this.rootOf(key, fromOf);
+			throw new Error(`"${key}" is a branch of "${root}" and is where that one is; move "${root}" and the conversations branched from it go along`);
+		}
+		return key;
+	}
+
 	/** Make an empty group, for conversations to be put into. */
 	addGroup(agentId: string, wanted: string): { group: string } {
 		const name = this.groupName(agentId, wanted);
 		const g = this.groups(agentId);
 		this.saveGroups(agentId, { ...g, names: [...g.names, name] });
+		this.editOrder(agentId, (a) => ({ ...a, layout: [{ group: name }, ...a.layout] }));
 		this.conversationChanged("group", agentId, "");
 		return { group: name };
 	}
@@ -2108,28 +2223,57 @@ export class AgentManager {
 	 */
 	setGroup(agentId: string, session: string, wanted: string | null | undefined): { session: string; group?: string; moved: string[] } {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
-		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside and is where the conversation it belongs to is; move that one");
-		const key = sessionKey(session.trim());
-		const list = this.conversations(agentId);
-		const known = key === "main" || list.some((c) => c.session === key) || this.uiTabs().tabs.some((t) => t.agent === agentId && sessionKey(t.session) === key);
-		if (!known) throw new Error(`${agentId} has no conversation called "${key}"`);
-		const fromOf = new Map(list.filter((c) => c.branch).map((c) => [c.session, c.branch!.from]));
-		if (fromOf.has(key)) {
-			let root = fromOf.get(key)!;
-			for (let i = 0; i < 50 && fromOf.has(root); i++) root = fromOf.get(root)!;
-			throw new Error(`"${key}" is a branch of "${root}" and is where that one is; move "${root}" and the conversations branched from it go along`);
-		}
-		// It, every branch of it, and the branches of those.
-		const moved = [key];
-		for (let i = 0; i < moved.length; i++) for (const [b, from] of fromOf) if (from === moved[i] && !moved.includes(b)) moved.push(b);
+		const { known, fromOf } = this.orderRoots(agentId, this.groups(agentId).names);
+		const key = this.rootKey(agentId, session, known, fromOf);
+		const moved = this.family(key, fromOf);
 		let name: string | undefined;
 		if (typeof wanted === "string" && wanted.trim()) {
 			const same = this.groups(agentId).names.find((n) => n.toLowerCase() === wanted.trim().toLowerCase());
 			name = same ?? this.addGroup(agentId, wanted).group;
 		}
+		const was = this.groupOf(agentId, key);
 		for (const s of moved) this.kv.set(`group:${agentId}:${s}`, name ?? null);
+		if (was !== name)
+			this.editOrder(agentId, (a) => {
+				const out = without(a, { session: key });
+				if (name) out.within[name] = [key, ...(out.within[name] ?? [])];
+				else out.layout.unshift({ session: key });
+				return out;
+			});
 		this.conversationChanged("group", agentId, key);
 		return { session: key, ...(name ? { group: name } : {}), moved };
+	}
+
+	private family(key: string, fromOf: Map<string, string>): string[] {
+		const moved = [key];
+		for (let i = 0; i < moved.length; i++) for (const [b, from] of fromOf) if (from === moved[i] && !moved.includes(b)) moved.push(b);
+		return moved;
+	}
+
+	moveItem(agentId: string, o: { session?: unknown; sessions?: unknown; group?: unknown; into?: unknown; before?: unknown; seed?: unknown }): ReturnType<AgentManager["groupList"]> {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const g = this.groups(agentId);
+		const { roots, fromOf, known } = this.orderRoots(agentId, g.names);
+		const listed = Array.isArray(o.sessions) ? o.sessions.filter((s): s is string => typeof s === "string" && s.trim() !== "") : [];
+		const hasSession = (typeof o.session === "string" && o.session.trim() !== "") || listed.length > 0;
+		const hasGroup = typeof o.group === "string" && o.group.trim() !== "";
+		if (hasSession === hasGroup) throw new Error("session (or sessions, several in the order they are to stand): the conversations to move, or group: the group to move (one of them)");
+		const items: OrderItem[] = hasGroup ? [{ group: this.groupNamed(agentId, o.group) }] : [...new Set((listed.length ? listed : [String(o.session)]).map((s) => this.rootKey(agentId, s, known, fromOf)))].map((session) => ({ session }));
+		const into = typeof o.into === "string" && o.into.trim() ? this.groupNamed(agentId, o.into) : null;
+		if (hasGroup && into !== null) throw new Error("a group is not put into a group: groups are one level deep");
+		const b = o.before as { session?: unknown; group?: unknown } | null | undefined;
+		const before: OrderItem | null = !b ? null : typeof b.group === "string" ? { group: this.groupNamed(agentId, b.group) } : typeof b.session === "string" ? { session: sessionKey(b.session.trim()) } : null;
+		if (b && !before) throw new Error('before: { "session": name } or { "group": name }, or null for the end of the list');
+		if (before && "session" in before && before.session === "main") throw new Error("nothing goes above the main conversation: it stays at the top of the list");
+		if (before && items.some((x) => sameItem(x, before))) throw new Error("before: the conversation or group to go before is one of those moved; name the one after them");
+		const seed = o.seed && typeof o.seed === "object" ? (o.seed as { layout?: unknown; within?: unknown }) : undefined;
+		const base = seed ?? (g.order === "manual" ? g : sortedOrder(roots, g.names, g.order));
+		const pinned = new Set(roots.filter((r) => r.pinned).map((r) => r.session));
+		const order = moveBlock(arrange(base, roots, g.names), items, into, before, (s) => pinned.has(s));
+		for (const what of items) if ("session" in what && (this.groupOf(agentId, what.session) ?? null) !== into) for (const s of this.family(what.session, fromOf)) this.kv.set(`group:${agentId}:${s}`, into);
+		this.saveGroups(agentId, { ...g, order: "manual", ...order });
+		this.conversationChanged("group", agentId, "session" in items[0] ? items[0].session : "");
+		return this.groupList(agentId);
 	}
 
 	/** Give a group another name; its conversations stay in it. */
@@ -2139,6 +2283,11 @@ export class AgentManager {
 		const g = this.groups(agentId);
 		this.saveGroups(agentId, { ...g, names: g.names.map((n) => (n === was ? name : n)) });
 		for (const k of this.kv.keys(`group:${agentId}:`)) if (this.kv.get(k) === was) this.kv.set(k, name);
+		this.editOrder(agentId, (a) => {
+			const within: Record<string, string[]> = Object.create(null);
+			for (const [n, list] of Object.entries(a.within)) within[n === was ? name : n] = list;
+			return { layout: a.layout.map((x) => ("group" in x && x.group === was ? { group: name } : x)), within };
+		});
 		this.conversationChanged("group", agentId, "");
 		return { group: name };
 	}
@@ -2146,30 +2295,22 @@ export class AgentManager {
 	/** The conversations a group holds, by their own names. */
 	groupMembers(agentId: string, wanted: string): string[] {
 		const name = this.groupNamed(agentId, wanted);
-		const prefix = `group:${agentId}:`;
-		return this.kv
-			.keys(prefix)
-			.filter((k) => !k.endsWith("~u") && this.kv.get(k) === name)
-			.map((k) => k.slice(prefix.length));
+		return this.storedGroups(agentId)
+			.filter(([, n]) => n === name)
+			.map(([s]) => s);
 	}
 
 	/**
 	 * Remove a group and every conversation in it, each the way it is removed by itself
-	 * (removeSession). All or nothing: while one of them works, nothing is removed. The main
-	 * conversation is the agent itself: it stays, in no group.
+	 * (removeSession). All or nothing: while one of them works, nothing is removed.
 	 */
-	async removeGroup(agentId: string, wanted: string): Promise<{ group: string; removed: string[]; kept: string[]; unsubscribed: string[]; sources: string[]; servers: string[]; worktrees: string[] }> {
+	async removeGroup(agentId: string, wanted: string): Promise<{ group: string; removed: string[]; unsubscribed: string[]; sources: string[]; servers: string[]; worktrees: string[] }> {
 		const name = this.groupNamed(agentId, wanted);
 		const members = this.groupMembers(agentId, name);
 		const busy = members.filter((m) => this.keysOf(m).some((k) => this.lives.get(`${agentId}:${k}`)?.current));
 		if (busy.length) throw new Error(`${busy.join(", ")} ${busy.length === 1 ? "is" : "are"} working; stop ${busy.length === 1 ? "it" : "them"} first, then remove the group`);
-		const out = { group: name, removed: [] as string[], kept: [] as string[], unsubscribed: [] as string[], sources: [] as string[], servers: [] as string[], worktrees: [] as string[] };
+		const out = { group: name, removed: [] as string[], unsubscribed: [] as string[], sources: [] as string[], servers: [] as string[], worktrees: [] as string[] };
 		for (const m of members) {
-			if (m === "main") {
-				this.kv.set(`group:${agentId}:main`, null);
-				out.kept.push(m);
-				continue;
-			}
 			const gone = await this.removeSession(agentId, m);
 			out.removed.push(m);
 			out.unsubscribed.push(...gone.unsubscribed);
@@ -2179,15 +2320,25 @@ export class AgentManager {
 		}
 		const g = this.groups(agentId);
 		this.saveGroups(agentId, { ...g, names: g.names.filter((n) => n !== name) });
+		this.editOrder(agentId, (a) => {
+			const left = without(a, { group: name });
+			delete left.within[name];
+			return left;
+		});
 		this.conversationChanged("group", agentId, "");
 		this.log.info(`removed the group ${name} of ${agentId}${out.removed.length ? `, with the conversation${out.removed.length === 1 ? "" : "s"} ${out.removed.join(", ")}` : ""}`);
 		return out;
 	}
 
-	/** How an agent's list is sorted in the UIs: by when a conversation was last used, or by name. */
-	setGroupOrder(agentId: string, order: unknown): { order: GroupOrder } {
-		if (order !== "recent" && order !== "name") throw new Error('order: "recent" (the last used first) or "name"');
-		this.saveGroups(agentId, { ...this.groups(agentId), order });
+	/** How an agent's list is sorted in the UIs: by when a conversation was last used, by name, or in the owner's own order. */
+	setGroupOrder(agentId: string, order: unknown, seed?: unknown): { order: GroupOrder } {
+		if (order !== "recent" && order !== "name" && order !== "manual") throw new Error('order: "recent" (the last used first), "name" or "manual" (the owner\'s own order)');
+		const g = this.groups(agentId);
+		if (order === "manual") {
+			const { roots } = this.orderRoots(agentId, g.names);
+			const from = g.layout || g.within ? g : seed && typeof seed === "object" ? (seed as { layout?: unknown; within?: unknown }) : sortedOrder(roots, g.names, g.order === "name" ? "name" : "recent");
+			this.saveGroups(agentId, { ...g, order, ...arrange(from, roots, g.names) });
+		} else this.saveGroups(agentId, { ...g, order });
 		this.conversationChanged("group", agentId, "");
 		return { order };
 	}
@@ -2394,6 +2545,7 @@ export class AgentManager {
 			this.kv.set(`folder:${agentId}:${key}`, null);
 			this.kv.set(`group:${agentId}:${key}`, null);
 			this.kv.set(`name:${agentId}:${key}`, null);
+			this.editOrder(agentId, (a) => without(a, { session: key }));
 			this.goals.drop(agentId, key);
 			this.swarms.drop(agentId, key);
 			this.turns.forget(agentId, key);
@@ -2670,6 +2822,7 @@ export class AgentManager {
 		const group = this.kv.get<string>(`group:${agentId}:${a}`);
 		this.kv.set(`group:${agentId}:${a}`, null);
 		if (group) this.kv.set(`group:${agentId}:${b}`, group);
+		this.editOrder(agentId, (o) => ({ layout: o.layout.map((x) => ("session" in x && x.session === a ? { session: b } : x)), within: Object.fromEntries(Object.entries(o.within).map(([n, list]) => [n, list.map((x) => (x === a ? b : x))])) }));
 		// Its worktree keeps its folder and its branch: their names are the owner's to use in a terminal.
 		const tree = this.worktreeOf(agentId, a);
 		this.kv.set(`worktree:${agentId}:${a}`, null);
@@ -2759,7 +2912,7 @@ export class AgentManager {
 		const folder = this.kv.get<string>(`folder:${agentId}:${from}`);
 		if (folder) this.kv.set(`folder:${agentId}:${to}`, folder);
 		// It is shown under the original, so it is in the original's group.
-		const group = this.kv.get<string>(`group:${agentId}:${from}`);
+		const group = this.groupOf(agentId, from);
 		if (group) this.kv.set(`group:${agentId}:${to}`, group);
 		const bookmarks = remapBookmarks(this.bookmarksOf(agentId, from), ids);
 		if (bookmarks.length) this.kv.set(`bookmarks:${agentId}:${to}`, bookmarks);
@@ -2836,7 +2989,7 @@ export class AgentManager {
 		if (bookmarks.length) this.kv.set(`bookmarks:${toAgent}:${to}`, bookmarks);
 		const name = this.nameOf(agentId, from);
 		if (name) this.nameSession(toAgent, to, name);
-		const pinned = this.pinned().includes(`${agentId}:${from}`);
+		const pinAt = this.pinned().indexOf(`${agentId}:${from}`);
 		let gone: Awaited<ReturnType<AgentManager["removeSession"]>>;
 		try {
 			gone = await this.removeSession(agentId, from);
@@ -2845,7 +2998,12 @@ export class AgentManager {
 			await this.removeSession(toAgent, to).catch(() => {});
 			throw e;
 		}
-		if (pinned) this.pinSession(toAgent, to, true);
+		if (pinAt >= 0) {
+			const pins = this.pinned().filter((x) => x !== `${toAgent}:${to}`);
+			pins.splice(Math.min(pinAt, pins.length), 0, `${toAgent}:${to}`);
+			this.kv.set("conversations:pinned", pins);
+			this.conversationChanged("pin", toAgent, to);
+		}
 		this.log.info(`the conversation ${from} of ${agentId} was moved to ${toAgent} as ${to}${outside ? " (it holds outside content)" : ""}`);
 		return { agent: toAgent, session: to, tasks: ids.size, outside, unsubscribed: gone.unsubscribed, sources: gone.sources, servers: gone.servers };
 	}

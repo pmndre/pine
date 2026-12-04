@@ -194,7 +194,7 @@ test("groups: API and main tools manage groups, branch affinity, expiry protecti
 	await assert.rejects(api.setGroup("helper", branch, "Other"));
 	await assert.rejects(api.setGroup("helper", "nothing", "Okapi"));
 	assert.equal((await api.setGroup("helper", "okapi-web", "okapi")).group, "Okapi");
-	assert.equal((await api.setGroup("helper", "main", "Okapi")).group, "Okapi");
+	await assert.rejects(api.setGroup("helper", "main", "Okapi"), /the main conversation is helper itself: it stays at the top of the list and is in no group/);
 	const later = (await m.branchSession("helper", "okapi-web", undefined, "web-try")).session;
 	assert.equal(conv("helper", later).group, "Okapi");
 
@@ -210,11 +210,12 @@ test("groups: API and main tools manage groups, branch affinity, expiry protecti
 	await assert.rejects(api.post("/agents/helper/groups", { action: "order", to: "size" }));
 	await api.post("/agents/helper/groups", { action: "add", name: "  Later   on " });
 	await api.post("/agents/helper/groups", { action: "order", to: "name" });
-	assert.deepEqual(await api.groups("helper"), { order: "name", groups: [{ name: "Okapi", conversations: 5 }, { name: "Later on", conversations: 0 }] });
+	const listed = await api.groups("helper");
+	assert.deepEqual([listed.order, listed.layout, listed.groups.map((g) => [g.name, g.conversations, [...(g.sessions ?? [])].sort()])], ["name", [{ group: "Later on" }, { group: "Okapi" }], [["Okapi", 4, ["okapi-api", "okapi-web"]], ["Later on", 0, []]]]);
 
 	await api.post("/agents/helper/groups", { action: "rename", name: "okapi", to: "Okapi 2026" });
 	await m.renameSession("helper", "okapi-web", "okapi-site");
-	assert.deepEqual([conv("helper", "okapi-site").group, m.groupOf("helper", "main")], ["Okapi 2026", "Okapi 2026"]);
+	assert.deepEqual([conv("helper", "okapi-site").group, m.groupOf("helper", "main")], ["Okapi 2026", undefined]);
 	assert.equal(m.kv.get("group:helper:okapi-web"), null);
 
 	assert.deepEqual(await api.setGroup("helper", "okapi-site", null), { session: "okapi-site", moved: ["okapi-site", "web-try"] });
@@ -223,7 +224,7 @@ test("groups: API and main tools manage groups, branch affinity, expiry protecti
 
 	told.length = 0;
 	const gone = await api.post<any>("/agents/helper/groups", { action: "remove", name: "Okapi 2026" });
-	assert.deepEqual([gone.removed.sort(), gone.kept], [["okapi-api", "okapi-api-branch", "okapi-site", "web-try"], ["main"]]);
+	assert.deepEqual(gone.removed.sort(), ["okapi-api", "okapi-api-branch", "okapi-site", "web-try"]);
 	assert.deepEqual([m.conversations("helper"), m.groupOf("helper", "main")], [[], undefined]);
 	assert.ok(!fs.existsSync(path.join(h.home, "agents", "helper", "sessions", "okapi-api")));
 	assert.deepEqual(told.map((x) => x.change).sort(), ["group", "remove", "remove", "remove", "remove"]);
@@ -292,13 +293,21 @@ test("tui: tabs follow conversation changes and /group manages groups", async ()
 	await main(call("remove_conversation", { agent: "helper", name: "papers" }));
 	await tabsAre("main·main");
 
-	// /group in TUI adds and clears group.
+	// /group in TUI refuses main, and adds and clears the group of another conversation.
 	term.type("/group Zoo");
 	term.type([KEY.enter]);
-	await until(() => h.pine.agents.groupOf("main", "main") === "Zoo", 5000, "group assigned via /group");
+	await until(() => text().includes("never in a group"), 5000, "main refused via /group");
+	assert.equal(h.pine.agents.groupOf("main", "main"), undefined);
+	await main(call("set_conversation", { name: "okapi", tab: true }));
+	await tabsAre("main·main main·okapi");
+	term.type([KEY.tab]);
+	await until(() => app.state().front === 1, 5000, "okapi in front");
+	term.type("/group Zoo");
+	term.type([KEY.enter]);
+	await until(() => h.pine.agents.groupOf("main", "okapi") === "Zoo", 5000, "group assigned via /group");
 	term.type("/group -");
 	term.type([KEY.enter]);
-	await until(() => h.pine.agents.groupOf("main", "main") === undefined, 5000, "group cleared via /group -");
+	await until(() => h.pine.agents.groupOf("main", "okapi") === undefined, 5000, "group cleared via /group -");
 	await app.stop();
 	await h.close();
 });

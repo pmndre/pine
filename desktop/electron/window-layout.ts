@@ -238,7 +238,7 @@ function isViewKey(key: string): boolean {
 function cleanGrouped(raw: unknown): Record<string, string> | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const out: Record<string, string> = {};
-	for (const [key, group] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) if (isViewKey(key) && typeof group === "string" && /^[a-z]{1,20}(:[a-z]{1,10})?$/.test(group)) out[key] = group;
+	for (const [key, group] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) if (isViewKey(key) && typeof group === "string" && /^[a-z]{1,20}(:[a-z]{1,10}){0,2}$/.test(group)) out[key] = group;
 	return Object.keys(out).length ? out : undefined;
 }
 

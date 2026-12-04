@@ -220,6 +220,7 @@ export class HttpServer {
 					return send(200, this.manager.groupList(parts[1]));
 				}
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
+				if (url.pathname === "/pins") return send(200, { pins: this.manager.pinOrder() });
 				if (parts[0] === "tasks" && parts[2] === "transcript" && parts.length === 3) {
 					const t = this.manager.transcript(Number(parts[1]), q.get("full") === "1");
 					return t ? send(200, t) : send(404, { error: "no such task" });
@@ -542,6 +543,13 @@ export class HttpServer {
 			}
 			// The tabs a UI has open, kept so that it opens with the same ones next time.
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
+			if (url.pathname === "/pins") {
+				try {
+					return send(200, { pins: this.manager.movePins(body.move, body.before ?? null) });
+				} catch (e) {
+					throw new HttpError(400, errText(e));
+				}
+			}
 			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				try {
@@ -565,11 +573,12 @@ export class HttpServer {
 					if (body.action === "add") return send(200, m.addGroup(id, text(body.name, "name: the group's name")));
 					if (body.action === "rename") return send(200, m.renameGroup(id, text(body.name, "name: the group's name"), text(body.to, "to: the group's new name")));
 					if (body.action === "remove") return send(200, await m.removeGroup(id, text(body.name, "name: the group's name")));
-					if (body.action === "order") return send(200, m.setGroupOrder(id, body.to));
+					if (body.action === "order") return send(200, m.setGroupOrder(id, body.to, body.seed));
+					if (body.action === "move") return send(200, m.moveItem(id, body));
 				} catch (e) {
 					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
 				}
-				throw new HttpError(400, 'action: "add", "rename", "remove" or "order"');
+				throw new HttpError(400, 'action: "add", "rename", "remove", "order" or "move"');
 			}
 			if (parts[0] === "agents" && parts[2] === "bookmarks" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");

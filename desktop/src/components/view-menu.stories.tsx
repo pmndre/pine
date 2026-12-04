@@ -20,6 +20,7 @@ const FILTERS = [
 const SORTS = [
 	{ value: "last", label: "Last used" },
 	{ value: "name", label: "Name" },
+	{ value: "custom", label: "Custom" },
 ];
 
 type Args = Parameters<typeof Menu<string, string, string>>[0];
@@ -47,7 +48,7 @@ function Held(args: Args) {
 						{...args}
 						group={group}
 						onGroup={(g) => (args.onGroup(g), setGroup(g))}
-						sort={{ options: SORTS, by, up, onBy: setBy, onUp: setUp }}
+						sort={{ options: SORTS, by, up, ways: by !== "custom", onBy: setBy, onUp: setUp }}
 						active={active}
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
 						atDefault={group === "agent" && by === "last" && !up && active.length === 0}
@@ -69,6 +70,18 @@ export const ViewMenuOpen: Story = {
 		const body = within(document.body);
 		await expect(await body.findByRole("menuitem", { name: /Group by/ })).toHaveTextContent("Agent");
 		await expect(body.getByRole("menuitem", { name: "Reset to defaults" })).toHaveAttribute("aria-disabled", "true");
+	},
+};
+
+export const ViewMenuCustom: Story = {
+	play: async ({ canvas, userEvent }) => {
+		await userEvent.click(canvas.getByRole("button"));
+		const body = within(document.body);
+		await userEvent.click(await body.findByRole("menuitem", { name: /Sort by/ }));
+		await userEvent.click(await body.findByRole("menuitemradio", { name: "Custom" }));
+		await userEvent.click(await body.findByRole("menuitem", { name: /Sort by/ }));
+		await expect(await body.findByRole("menuitemradio", { name: "Custom" })).toHaveAttribute("aria-checked", "true");
+		await expect(body.queryByRole("menuitemradio", { name: "Descending" })).toBeNull();
 	},
 };
 
