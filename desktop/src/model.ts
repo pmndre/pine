@@ -4080,6 +4080,12 @@ export class Store extends Model {
 	private async runWorktreeMenu(agent: string, session: string, w: WorktreeInfo, tab?: Tab): Promise<void> {
 		const chosen = await this.pick(singleWorktreePicker(w));
 		if (!chosen) return;
+		await this.runWorktreeAction(agent, session, w, chosen as WorktreeAction, tab);
+	}
+
+	/** Executes one worktree action directly (merge, squash, update, commit, discard or keep), asking confirmation only on an unsafe discard. */
+	async runWorktreeAction(agent: string, session: string, w: WorktreeInfo, chosen: WorktreeAction, tab?: Tab): Promise<boolean> {
+		let discarded = false;
 		if (chosen === "merge" || chosen === "squash") {
 			const r = await this.attempt(() => api.mergeWorktree(agent, session, chosen));
 			if (r) this.flash(`${plural(r.commits, "commit")} of ${w.branch} ${r.how === "squash" ? "squashed into" : "merged into"} ${w.base}${r.how === "ff" ? " (a fast-forward)" : ""}.`, "good");
@@ -4092,16 +4098,18 @@ export class Store extends Model {
 		} else {
 			if (chosen === "discard" && !worktreeSafeToDiscard(w)) {
 				const sure = await this.pick({ title: `Delete ${w.branch} and everything in it?`, items: [{ value: "yes", label: "Delete it", about: `${plural(w.ahead, "commit")} not merged${w.dirty ? `, ${plural(w.dirty, "changed file")}` : ""}. This cannot be undone.`, tone: "bad" }, { value: "no", label: "Cancel" }] });
-				if (sure !== "yes") return;
+				if (sure !== "yes") return false;
 			}
 			const r = await this.attempt(() => api.discardWorktree(agent, session, chosen === "keep"));
 			if (r) {
+				discarded = true;
 				const text = `The worktree is removed${chosen === "keep" ? `, but the branch ${w.branch} is kept` : ""}. This conversation works in ${r.folder ? tilde(r.folder) : "the agent's workspace"} again.`;
 				if (tab) tab.note(text);
 				else this.flash(text, "muted", 4000);
 			}
 		}
 		await this.followWorktree(agent, session);
+		return discarded;
 	}
 
 	/**
@@ -4304,6 +4312,12 @@ export class Store extends Model {
 
 	worktreeGit(agent: string, session: string): GitBrief | undefined {
 		return this.gitWorktrees.get(`${agent}:${session}`);
+	}
+
+	/** Current git branch of a conversation: its worktree branch, or its folder's checked-out branch. */
+	branchOf(tab: Tab): string | undefined {
+		if (tab.worktree?.branch) return tab.worktree.branch;
+		return tab.folder ? this.folderGit(tab.folder)?.branch : undefined;
 	}
 
 	private hasGit(): boolean {
@@ -4896,10 +4910,20 @@ export class Store extends Model {
 		}
 	}
 
+	async copyText(text: string, said: string): Promise<boolean> {
+		try {
+			await navigator.clipboard.writeText(text);
+			this.flash(said);
+			return true;
+		} catch {
+			this.flash("Could not copy to the clipboard.", "bad");
+			return false;
+		}
+	}
+
 	async copyAnswer(tab: Tab): Promise<void> {
 		if (!tab.lastAnswer) return this.flash("There is no answer to copy yet.");
-		await navigator.clipboard.writeText(tab.lastAnswer);
-		this.flash("Copied the last answer as Markdown.");
+		await this.copyText(tab.lastAnswer, "Copied the last answer as Markdown.");
 	}
 
 	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */

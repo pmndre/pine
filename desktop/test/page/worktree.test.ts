@@ -505,3 +505,48 @@ test("submenu flow runs merge and safe discard directly with no picker dialog, w
 	assert.ok(!fs.existsSync(tree2));
 	assert.equal(p.store.selected.size, 0);
 });
+
+test("branchOf reports folder and worktree branches, copyText writes the clipboard, and runWorktreeAction merges directly", sandboxed, async (t) => {
+	const folder = repository(t);
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+
+	// Regular git folder tab exposes its checked-out branch once git status loads.
+	const folderTab = await inFolder(p, folder);
+	await p.store.refreshGit(true);
+	await p.until(() => p.store.branchOf(folderTab) === "main", "regular git folder branch");
+	assert.equal(p.store.branchOf(folderTab), "main");
+
+	// Worktree tab exposes its worktree branch immediately.
+	await p.store.openFolder(folder, "main", true);
+	const wtTab = p.tab();
+	const branch = worktreeOf(wtTab)!.branch;
+	assert.equal(p.store.branchOf(wtTab), branch);
+
+	// copyText writes to the clipboard and reports failure cleanly.
+	const copied: string[] = [];
+	const origClipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, "clipboard");
+	Object.defineProperty(globalThis.navigator, "clipboard", {
+		configurable: true,
+		value: { writeText: async (text: string) => void copied.push(text) },
+	});
+	t.after(() => {
+		if (origClipboard) Object.defineProperty(globalThis.navigator, "clipboard", origClipboard);
+		else delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
+	});
+	assert.equal(await p.store.copyText(branch, `Copied ${branch}.`), true);
+	assert.equal(await p.store.copyText(wtTab.folder!, "Copied the path."), true);
+	assert.deepEqual(copied, [branch, wtTab.folder!]);
+
+	// Direct single-worktree action (from the header LocationMenu) merges without opening a picker.
+	gitIn(folder, "checkout", "--", "src/index.ts");
+	const tree = worktreeOf(wtTab)!.path;
+	fs.writeFileSync(path.join(tree, "DIRECT.md"), "direct\n");
+	gitIn(tree, "add", "DIRECT.md");
+	gitIn(tree, "commit", "-qm", "direct");
+	const info = (await p.api.worktree("main", wtTab.session)).worktree!;
+	assert.equal(info.ahead, 1);
+	await p.store.runWorktreeAction("main", wtTab.session, info, "merge", wtTab);
+	assert.equal(p.store.picker, undefined, "merging directly from the header menu opens no picker");
+	assert.equal(fs.readFileSync(path.join(folder, "DIRECT.md"), "utf8"), "direct\n");
+});

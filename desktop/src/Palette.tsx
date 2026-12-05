@@ -5,6 +5,7 @@ import { api, type ManualHit } from "./api.ts";
 import { COMMANDS } from "./commands.ts";
 import { projects } from "./lenses.ts";
 import { bridge } from "./bridge.ts";
+import { SHOW_IN } from "./FileActions.tsx";
 import { computerWord, isLocalHome, localHomeOf } from "./machines.ts";
 import { useNamedLine } from "./lists.tsx";
 import { store, useModel } from "./model.ts";
@@ -45,6 +46,13 @@ export function Palette() {
 			for (const w of p.worktrees) rows.push({ id: `w:${w.path}`, group: "Projects", label: `${name} · ${w.branch}`, about: plural(w.entries.length, "conversation"), run: () => void s.openTab(w.entries[0].agent, w.entries[0].c.session) });
 		}
 		for (const c of COMMANDS) if (!c.chat || chat) rows.push({ id: `c:${c.name}`, group: "Commands", label: c.title, about: c.about, keys: c.keys, run: () => void c.run("", s.active) });
+		if (chat && s.active) {
+			const dir = s.active.worktree?.path ?? s.active.folder ?? s.active.workspace;
+			const branch = s.branchOf(s.active);
+			if (branch) rows.push({ id: "c:copy-branch", group: "Commands", label: "Copy branch name", about: branch, run: () => void s.copyText(branch, `Copied ${branch}.`) });
+			if (dir) rows.push({ id: "c:copy-path", group: "Commands", label: "Copy folder path", about: tilde(dir), run: () => void s.copyText(dir, "Copied the path.") });
+			if (!s.remote && dir) rows.push({ id: "c:reveal-folder", group: "Commands", label: SHOW_IN[s.platform] ?? SHOW_IN.darwin, about: tilde(dir), run: () => void bridge.reveal(dir) });
+		}
 		if (typeof bridge.newWindow === "function") rows.push({ id: "c:new-window", group: "Commands", label: "New window", about: "Open another Pine window", keys: "⌘N", run: () => void bridge.newWindow?.() });
 		for (const a of s.agents) rows.push({ id: `a:${a.id}`, group: "Agents", label: `New conversation with ${a.id}`, about: a.description, run: () => void s.newConversation(a.id) });
 		for (const id of NAV_GROUPS.flatMap((g) => g.sections)) if (id !== "access" || offersAccess(s)) rows.push({ id: `p:${id}`, group: "Settings", label: `Settings: ${LABELS[id]}`, run: () => void s.command(`settings:${id}`) });

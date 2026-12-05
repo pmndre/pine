@@ -11,6 +11,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { contextMenu } from "@/components/page-menu";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { StashChip } from "@/components/stash-chip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -19,6 +20,7 @@ import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
+import { SHOW_IN } from "./FileActions.tsx";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { type Attachment, attachmentMention, REASONING_ABOUT, store, type Tab, useModel, useSignal } from "./model.ts";
 import { baseName, MODES, shortcut, size, tilde } from "./text.ts";
@@ -599,7 +601,35 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							</DropdownMenuContent>
 						</DropdownMenu>
 						<HoverTooltip>
-							<TooltipTrigger render={<InputGroupButton size="sm" className="@max-md/bar:size-8 @max-md/bar:px-0! min-w-0 shrink" onClick={() => void store.pickFolder(tab)} aria-label={tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"} />}>
+							<TooltipTrigger
+								render={
+									<InputGroupButton
+										size="sm"
+										className="@max-md/bar:size-8 @max-md/bar:px-0! min-w-0 shrink"
+										onClick={() => void store.pickFolder(tab)}
+										onContextMenu={(e) => {
+											const dir = tab.folder ?? tab.workspace;
+											const branch = store.branchOf(tab);
+											if (!dir && !branch) return;
+											e.preventDefault();
+											const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
+											void contextMenu([
+												...(branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
+												...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
+												...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
+												{ id: "sep", label: "", separator: true },
+												{ id: "change", label: "Change Folder…" },
+											]).then((picked) => {
+												if (picked === "copy-branch" && branch) void store.copyText(branch, `Copied ${branch}.`);
+												else if (picked === "copy-path" && dir) void store.copyText(dir, "Copied the path.");
+												else if (picked === "reveal" && dir) void bridge.reveal(dir);
+												else if (picked === "change") void store.pickFolder(tab);
+											});
+										}}
+										aria-label={tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}
+									/>
+								}
+							>
 								<FolderIcon data-icon="inline-start" />
 								<span className="truncate @max-sm/bar:hidden">{tab.folder ? baseName(tab.folder) : "workspace"}</span>
 							</TooltipTrigger>

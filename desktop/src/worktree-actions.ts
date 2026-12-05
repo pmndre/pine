@@ -32,6 +32,17 @@ export const WORKTREE_COMMIT_PROMPT = "Commit what you changed in this worktree 
 /** Whether discarding this worktree loses neither unmerged commits nor uncommitted changes. */
 export const worktreeSafeToDiscard = (w: WorktreeInfo): boolean => Boolean(w.merged && !w.dirty);
 
+/** Short human summary of where a worktree stands against its base, for menu headings. */
+export function worktreeSummary(w: WorktreeInfo): string {
+	if (w.gone) return `missing folder · base ${w.base}`;
+	const parts: string[] = [];
+	if (w.ahead) parts.push(`${plural(w.ahead, "commit")} ahead of ${w.base}`);
+	if (w.behind) parts.push(w.ahead ? `${w.behind} behind` : `${plural(w.behind, "commit")} behind ${w.base}`);
+	if (w.dirty) parts.push(`${plural(w.dirty, "file")} not committed`);
+	if (!parts.length) return w.merged ? `up to date with ${w.base}` : `from ${w.base}`;
+	return parts.join(" · ");
+}
+
 /**
  * The actions a single worktree's chip offers right now, matching what the daemon accepts for it:
  * merging and updating need a clean worktree (and update needs the folder on disk); committing needs

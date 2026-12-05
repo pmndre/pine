@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FolderIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -39,6 +39,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
+import { LocationMenu } from "@/components/location-menu";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -46,6 +47,7 @@ import { cn } from "@/lib/utils";
 import { type AgentDetail, api, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
+import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { Markdown, MEDIA } from "./markdown.tsx";
 import { runs, workShown } from "./work-runs.ts";
@@ -1230,16 +1232,23 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 function ConvHead({ tab }: { tab: Tab }) {
 	useModel(store);
 	const chat = tab.kind === "chat";
-	const where = chat && tab.worktree ? (
-		<HoverTooltip>
-			<TooltipTrigger render={<Button variant="ghost" size="xs" className="min-w-0 shrink" data-worktree={tab.worktree.branch} onClick={() => void store.worktreeMenu(tab)} />}><GitBranchIcon data-icon="inline-start" /><span className="truncate">{tab.worktree.branch}</span></TooltipTrigger>
-			<TooltipContent side="bottom">Works in the worktree {tab.worktree.branch} of {tab.worktree.base}{tab.folder ? `, at ${tab.folder}` : ""}: merge it, update it or discard it</TooltipContent>
-		</HoverTooltip>
-	) : chat && tab.folder ? (
-		<HoverTooltip>
-			<TooltipTrigger render={<Button variant="ghost" size="xs" className="min-w-0 shrink" data-folder={tab.folder} onClick={() => void store.pickFolder(tab)} />}><FolderIcon data-icon="inline-start" /><span className="truncate">{tilde(tab.folder)}</span></TooltipTrigger>
-			<TooltipContent side="bottom">Works in {tab.folder}</TooltipContent>
-		</HoverTooltip>
+	const branch = chat ? store.branchOf(tab) : undefined;
+	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
+	const where = chat && (tab.worktree || tab.folder) ? (
+		<LocationMenu
+			folder={tab.folder}
+			branch={tab.worktree ? undefined : branch}
+			worktree={tab.worktree}
+			loadWorktree={tab.worktree ? () => api.worktree(tab.agent, tab.session).then((r) => r.worktree, () => undefined) : undefined}
+			revealLabel={showIn}
+			onCopy={(text, said) => void store.copyText(text, said)}
+			onReveal={store.remote ? undefined : (p) => void bridge.reveal(p)}
+			onOpenTerminal={() => void store.command("code-terminal")}
+			onWorktreeAction={(info, action) => void store.runWorktreeAction(tab.agent, tab.session, info, action, tab)}
+			onManageWorktree={() => void store.worktreeMenu(tab)}
+			onMakeWorktree={tab.folder && tab.repo && !tab.worktree && !tab.session.endsWith("~u") ? () => void store.makeWorktree(tab) : undefined}
+			onChangeFolder={() => void store.pickFolder(tab)}
+		/>
 	) : null;
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className="flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 pl-4 text-xs">

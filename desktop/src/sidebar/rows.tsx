@@ -12,6 +12,7 @@ import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
 import { bridge } from "../bridge.ts";
+import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type LoadedWorktree, store } from "../model.ts";
@@ -152,12 +153,20 @@ export async function openSelectedWorktreeMenu(where: { x: number; y: number }):
 
 /** What a conversation's right click offers. */
 export function conversationItems(c: Conv, movable: boolean, agent?: string): MenuEntry[] {
+	const dir = c.worktree?.path ?? c.folder;
+	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
+	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
 		...(c.tasks ? [{ id: "branch", label: "Branch" }] : []),
 		...(c.tasks && (c.repo || c.worktree) ? [{ id: "branch-worktree", label: "Branch into a Worktree" }] : []),
 		...(c.worktree ? [{ id: "worktree", label: "Worktree…" }] : !c.session.endsWith("~u") && c.folder && c.repo ? [{ id: "make-worktree", label: "Move into a Worktree" }] : []),
+		...(dir || branch ? [{ id: "sep-location", label: "", separator: true }] : []),
+		...(branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
+		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
+		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
+		...(dir || branch ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
 		{ id: "rename", label: "Rename…" },
 		...(movable && agent ? [{ id: "move", label: "Move to Group", items: groupEntries(agent, c.group) }] : []),
@@ -171,8 +180,13 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 /** Does what was picked from a conversation's menu. */
 export async function conversationPicked(agent: string, c: Conv, picked: string | undefined | null): Promise<void> {
 	const s = store;
+	const dir = c.worktree?.path ?? c.folder;
+	const branch = c.worktree?.branch ?? (c.folder ? s.folderGit(c.folder)?.branch : undefined);
 	if (picked === "open") await s.openTab(agent, c.session);
 	if (picked === "open-in-new-window") await s.openConversationInNewWindow(agent, c.session);
+	if (picked === "copy-branch" && branch) await s.copyText(branch, `Copied ${branch}.`);
+	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
+	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
 	if (picked?.startsWith("agent:")) await s.moveToAgent([{ agent, session: c.session }], picked.slice("agent:".length));
 	if (picked === "branch" || picked === "branch-worktree") await s.branch(agent, c.session, undefined, picked === "branch-worktree");

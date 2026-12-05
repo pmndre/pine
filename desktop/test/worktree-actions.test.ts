@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WorktreeInfo } from "../src/api.ts";
-import { commonWorktreeActions, multiWorktreePicker, parseWorktreeAction, singleWorktreePicker, worktreeActions, worktreeMenuEntries } from "../src/worktree-actions.ts";
+import { commonWorktreeActions, multiWorktreePicker, parseWorktreeAction, singleWorktreePicker, worktreeActions, worktreeMenuEntries, worktreeSummary } from "../src/worktree-actions.ts";
 
 const wt = (over: Partial<WorktreeInfo> = {}): WorktreeInfo => ({
 	branch: "pine/a",
@@ -119,4 +119,14 @@ test("worktreeMenuEntries builds submenu items from the common denominator and p
 			["worktree:keep", false, false],
 		],
 	);
+});
+
+test("worktreeSummary formats concise human status lines for header menus", () => {
+	assert.equal(worktreeSummary(wt()), "up to date with next");
+	assert.equal(worktreeSummary(wt({ merged: false })), "from next");
+	assert.equal(worktreeSummary(wt({ ahead: 2, merged: false })), "2 commits ahead of next");
+	assert.equal(worktreeSummary(wt({ behind: 3 })), "3 commits behind next");
+	assert.equal(worktreeSummary(wt({ ahead: 1, behind: 2, dirty: 1, merged: false })), "1 commit ahead of next · 2 behind · 1 file not committed");
+	assert.equal(worktreeSummary(wt({ dirty: 2 })), "2 files not committed");
+	assert.equal(worktreeSummary(wt({ gone: true })), "missing folder · base next");
 });

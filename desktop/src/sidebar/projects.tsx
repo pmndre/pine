@@ -7,6 +7,8 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
+import { bridge } from "../bridge.ts";
+import { SHOW_IN } from "../FileActions.tsx";
 import { type FolderView, type Project, projectEntries, projectKey, sectionStanding } from "../lenses.ts";
 import { store } from "../model.ts";
 import { baseName, plural, tilde } from "../text.ts";
@@ -40,10 +42,15 @@ function ProjectLine({ project }: { project: Project }) {
 	const menu = async (where?: { x: number; y: number }) => {
 		// With one agent shown both are with it; with several, each is a submenu of the agents, as on the line's buttons.
 		const one = oneAgent();
+		const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 		const picked = await contextMenu(
 			[
 				{ id: one ? `new:${one.id}` : "new", label: `New Conversation in ${name}`, ...(one ? {} : { items: agentEntries("new:") }) },
 				...(isRepo ? [{ id: one ? `worktree:${one.id}` : "worktree", label: "New Worktree", ...(one ? {} : { items: agentEntries("worktree:") }) }] : []),
+				{ id: "sep-copy", label: "", separator: true },
+				{ id: "copy-path", label: "Copy Path" },
+				...(git?.branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
+				...(!s.remote ? [{ id: "reveal", label: showIn }] : []),
 				{ id: "sep", label: "", separator: true },
 				{ id: "rename", label: "Rename…" },
 				...(name === own ? [] : [{ id: "own-name", label: `Call It ${own} Again` }]),
@@ -53,6 +60,9 @@ function ProjectLine({ project }: { project: Project }) {
 		);
 		if (picked?.startsWith("new:")) await fresh(picked.slice(4));
 		if (picked?.startsWith("worktree:")) await inWorktree(picked.slice(9));
+		if (picked === "copy-path") await s.copyText(project.folder, "Copied the path.");
+		if (picked === "copy-branch" && git?.branch) await s.copyText(git.branch, `Copied ${git.branch}.`);
+		if (picked === "reveal") void bridge.reveal(project.folder);
 		if (picked === "rename") await s.renameProject(project.folder);
 		if (picked === "own-name") s.nameProject(project.folder);
 		if (picked === "pin") s.toggleLensPin(key);
