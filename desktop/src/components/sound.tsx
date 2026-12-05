@@ -10,7 +10,7 @@
 // The sound that plays is held here and not by the line that shows it: it goes on when its line
 // leaves the screen (another conversation is opened) and the line finds it again when it is back.
 import { MusicIcon, PauseIcon, PlayIcon } from "lucide-react";
-import { useEffect, useId, useReducer, useState } from "react";
+import { type MouseEventHandler, useEffect, useId, useReducer, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -107,7 +107,7 @@ const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.fl
  * its sound again when it was off screen. `bytes`: the sound as bytes, for its bars; without it
  * the line has none. `auto`: see Heard.
  */
-type SoundProps = { src: string; name: string; id?: string; bytes?: () => Promise<ArrayBuffer>; auto?: Heard; className?: string; skeleton?: false };
+type SoundProps = { src: string; name: string; id?: string; bytes?: () => Promise<ArrayBuffer>; auto?: Heard; className?: string; onContextMenu?: MouseEventHandler<HTMLSpanElement>; skeleton?: false };
 
 export function Sound(props: SoundProps | { src?: undefined; name?: undefined; className?: string; /** While the sound is not known yet: its line's shape. */ skeleton: true }) {
 	// The line's hooks must not run for a skeleton, so the two are separate components.
@@ -127,7 +127,7 @@ function SoundSkeleton({ className }: { className?: string }) {
 	);
 }
 
-function SoundLine({ src, name, id, bytes, auto, className }: SoundProps) {
+function SoundLine({ src, name, id, bytes, auto, className, onContextMenu }: SoundProps) {
 	const own = useId();
 	const key = id ?? own;
 	const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -176,7 +176,7 @@ function SoundLine({ src, name, id, bytes, auto, className }: SoundProps) {
 	const bars = !bytes || failed || now?.levels === null ? undefined : heights(now?.levels ?? FLAT, state === "idle" ? -1 : at);
 
 	return (
-		<span data-slot="sound" data-sound={state} data-at={Math.floor(at)} data-length={total ? Math.round(total) : undefined} className={cn("inline-flex max-w-full items-center gap-2.5 align-middle text-sm", className)}>
+		<span data-slot="sound" data-sound={state} data-at={Math.floor(at)} data-length={total ? Math.round(total) : undefined} onContextMenu={onContextMenu} className={cn("inline-flex max-w-full items-center gap-2.5 align-middle text-sm", className)}>
 			<Button variant="outline" size="icon-sm" className="shrink-0" disabled={!audio || failed} data-action={state === "playing" ? "pause" : "play"} aria-label={`${state === "playing" ? "Pause" : "Play"} ${name}`} onClick={() => audio && (state === "playing" ? audio.pause() : play(key, audio, bytes))}>
 				{state === "playing" ? <PauseIcon /> : <PlayIcon />}
 			</Button>

@@ -520,10 +520,29 @@ export interface RunContext {
 	timedOut?: boolean;
 	/** The owner stopped the step under way for a message steered into the work (`sendNow`): the work goes on with it. */
 	interrupted?: boolean;
+	/** What the owner said no to in this run (`wantKey`), so the same run does not ask again until the owner speaks again. */
+	refused?: Set<string>;
+	/** The owner said no to changing the agent's own memory, instructions or skills in this run; cleared when the run ends or the owner steers in. */
+	ownRefused?: boolean;
 }
 
 /** What goes in front of a message of the owner's that is given to running work. */
 const STEER_NOTE = "Your owner wrote this while you work. Answer it first, briefly. Then go on with your work, unless it says otherwise.";
+
+/** A waiting message (steered or queued) withdrawn by the owner before the agent read or started it. */
+export interface Withdrawn {
+	task: number;
+	prompt: string;
+	quotes?: SentQuote[];
+	body?: string;
+	steered?: number;
+}
+
+/** Remove the notes pine appended to an owner's prompt (mentions, attachments) so editing restores what was typed. */
+const stripPineSuffix = (s: string) =>
+	s
+		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
+		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
 /** A message given to running work (see `whenBusy: "steer"`), and its task (`meta.steered`). */
 interface Steering {
@@ -593,6 +612,8 @@ export interface Live {
 	 * model's has come after that.
 	 */
 	steering: Steering[];
+	/** Serialises `session.steer` and `clearQueue` calls so a withdraw cannot be overtaken by an in-flight steer. */
+	steerChain?: Promise<void>;
 	/** Whether the conversation's browser is a window on the owner's screen right now. Unset: as the configuration says. */
 	window?: boolean;
 	/** The mode the agent was last told it is in, to say when planning is over. */
@@ -696,12 +717,12 @@ export class AgentManager {
 	/** Conversations ("agent:session") where the owner chose bypass although they have read outside content. */
 	private bypassAnyway = new Set<string>();
 	/**
-	 * The owner's answer, in safe and manual mode, on whether a conversation that has read outside content may
-	 * change the agent's own memory and instructions ("agent:session" -> yes or no). A no is kept here until a reset
-	 * or a restart. A yes of a conversation that is kept is in the store with its mark (`keep:`), where undo,
-	 * reset and rename find it; here only that of a conversation that is not kept (a task handed on, `_t`).
+	 * Conversations ("agent:session") where the owner allowed changing the agent's own memory and instructions
+	 * after outside content, for ephemeral runs (`_t`) that are not kept in the store. A yes of a kept
+	 * conversation is in the store with its mark (`keep:`), where undo, reset and rename find it. A no holds
+	 * only for the current run (`RunContext.ownRefused`), never across turns.
 	 */
-	private ownAnswer = new Map<string, boolean>();
+	private ownAllowed = new Set<string>();
 	/** The skill files pine could not read when it last looked: a change is said, once. */
 	private unreadSeen = "";
 	private readonly views: BrowserViews;
@@ -727,11 +748,6 @@ export class AgentManager {
 	 * key), see the download tool. Kept by the conversation's key, so its sub-agents share it.
 	 */
 	private handed = new Map<string, Map<string, string>>();
-	/**
-	 * What the owner said no to when a conversation needed something beyond its sandbox
-	 * ("read:/path", "network:"): it is not asked again there. Gone with a reset or a restart.
-	 */
-	private refused = new Map<string, Set<string>>();
 	/** The mode each conversation was last told it is in, so that leaving plan mode is said also by a session that was made anew. */
 	private toldMode = new Map<string, Mode>();
 	/** Folders of the owner's home that a conversation was told its shell's ~ does not mean. Written with ~ again, its own home is meant. */
@@ -1451,8 +1467,9 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				live.steering.push({ id: steered.id, text, said, images, read: false });
-				void live.session.steer(said, loadImages(images)).catch((e: unknown) => this.log.warn(`steer failed for ${agent.id}`, errText(e)));
+				const entry: Steering = { id: steered.id, text, said, images, read: false };
+				live.steering.push(entry);
+				this.queueSteer(live, entry);
 				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				return steered;
 			}
@@ -1579,11 +1596,85 @@ export class AgentManager {
 		return true;
 	}
 
+	/** Enqueue a steered message on pi's session in order with any withdraw resyncs. */
+	private queueSteer(live: Live, entry: Steering): void {
+		const step = async () => {
+			if (entry.read || !live.steering.includes(entry) || !live.session.isStreaming) return;
+			await live.session.steer(entry.said, loadImages(entry.images));
+		};
+		live.steerChain = (live.steerChain ?? Promise.resolve()).then(step, step).catch((e: unknown) => this.log.warn(`steer failed for ${live.agent.id}`, errText(e)));
+	}
+
+	/** Rebuild pi's steering queue from the unread entries still in `live.steering` after a withdraw. */
+	private resyncSteering(live: Live): void {
+		// Clear synchronously so a step finishing on the next tick cannot deliver the withdrawn message.
+		try {
+			live.session.clearQueue();
+		} catch {}
+		const step = async () => {
+			try {
+				live.session.clearQueue();
+			} catch {}
+			if (!live.session.isStreaming) return;
+			for (const x of live.steering) {
+				if (x.read) continue;
+				await live.session.steer(x.said, loadImages(x.images));
+			}
+		};
+		live.steerChain = (live.steerChain ?? Promise.resolve()).then(step, step).catch((e: unknown) => this.log.warn(`steer sync failed for ${live.agent.id}`, errText(e)));
+	}
+
+	/**
+	 * Withdraw a waiting message of the owner's before the agent reads or starts it: either an
+	 * unread message steered into running work, or a queued message still pending its turn. Returns
+	 * the owner's words (so a UI can put them back in the composer to edit), or undefined when the
+	 * message was already read, started, or is not an owner prompt.
+	 */
+	withdraw(id: number): Withdrawn | undefined {
+		const t = this.tasks.get(id);
+		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
+		const words = (): Withdrawn => ({
+			task: t.id,
+			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
+			...(t.meta.quotes?.length ? { quotes: t.meta.quotes, body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
+		});
+		if (t.meta.steered !== undefined) {
+			const active = this.running.get(t.meta.steered);
+			const live = active?.live;
+			const idx = live?.steering.findIndex((x) => x.id === id && !x.read) ?? -1;
+			if (!active || !live || active.cancelled || active.interrupted || live.trust !== "owner" || idx < 0) return undefined;
+			live.steering.splice(idx, 1);
+			this.resyncSteering(live);
+			this.tasks.take([t.id]);
+			this.taints.delete(t.id);
+			this.log.info(`conversation ${t.agent}:${t.session}: the owner withdrew steered message #${t.id}`);
+			this.bus.publish(`agent/${t.agent}/withdrawn`, { task: t.id, steered: t.meta.steered, agent: t.agent, session: t.session }, { persist: false, source: `agent:${t.agent}` });
+			return words();
+		}
+		if (t.status !== "pending" || t.meta.compact) return undefined;
+		this.tasks.take([t.id]);
+		this.taints.delete(t.id);
+		const res: TaskResult = { id: t.id, agent: t.agent, status: "cancelled", text: "", error: "withdrawn" };
+		for (const w of this.waiters.get(t.id) ?? []) w(res);
+		this.waiters.delete(t.id);
+		this.log.info(`conversation ${t.agent}:${t.session}: the owner withdrew queued message #${t.id}`);
+		this.bus.publish(`agent/${t.agent}/withdrawn`, { task: t.id, agent: t.agent, session: t.session }, { persist: false, source: `agent:${t.agent}` });
+		return words();
+	}
+
 	/** A steered message is in the conversation now: noted on its task, and told to the UIs (`agent/<id>/read`). */
 	private steerRead(entry: Steering): void {
 		entry.read = true;
 		const t = this.tasks.get(entry.id);
 		if (!t) return;
+		if (t.meta.trust === "owner" && t.meta.steered !== undefined) {
+			const active = this.running.get(t.meta.steered);
+			if (active) {
+				active.ownRefused = false;
+				active.refused?.clear();
+			}
+		}
 		const at = Date.now();
 		this.tasks.update(t.id, { meta: { ...t.meta, read: at } });
 		this.bus.publish(`agent/${t.agent}/read`, { task: t.meta.steered, by: t.id, agent: t.agent, session: t.session, at }, { persist: false, source: `agent:${t.agent}` });
@@ -1697,10 +1788,15 @@ export class AgentManager {
 		return ids;
 	}
 
+	private toolImageFile(id: string): string | undefined {
+		if (!/^[A-Za-z0-9_-]{1,120}$/.test(id)) return undefined;
+		return path.join(this.cfg.dataDir, "media", "tool", id);
+	}
+
 	/** A picture a tool returned (see keepToolImages). */
 	toolImage(id: string): Picture | undefined {
-		if (!/^[A-Za-z0-9_-]{1,120}$/.test(id)) return undefined;
-		return readPicture(path.join(this.cfg.dataDir, "media", "tool", id));
+		const file = this.toolImageFile(id);
+		return file ? readPicture(file) : undefined;
 	}
 
 	/** The n-th picture that came with a task: an attachment, or an image an adapter passed along. */
@@ -1715,12 +1811,7 @@ export class AgentManager {
 		return ref.path ? readPicture(ref.path) : undefined;
 	}
 
-	/**
-	 * A picture, video or sound in an agent's workspace, which the agent refers to in an answer. Only real
-	 * image, video and sound files inside the workspace are served: the path comes from model output, and this endpoint
-	 * must not become a way to read other files.
-	 */
-	workspaceImage(agentId: string, file: string, session?: string): Picture | undefined {
+	private workspaceImageFile(agentId: string, file: string, session?: string): string | undefined {
 		const agent = this.cfg.agents[agentId];
 		if (!agent || !file || file.includes("\0")) return undefined;
 		const workspace = realish(agent.workspace);
@@ -1728,13 +1819,61 @@ export class AgentManager {
 		const folder = session ? this.folderOf(agentId, session) : undefined;
 		const target = realish(path.isAbsolute(file) ? file : path.join(folder ?? workspace, file));
 		if (!isInside(workspace, target) && !(folder && isInside(folder, target))) return undefined;
-		return readPicture(target, true);
+		return target;
+	}
+
+	/**
+	 * A picture, video or sound in an agent's workspace, which the agent refers to in an answer. Only real
+	 * image, video and sound files inside the workspace are served: the path comes from model output, and this endpoint
+	 * must not become a way to read other files.
+	 */
+	workspaceImage(agentId: string, file: string, session?: string): Picture | undefined {
+		const target = this.workspaceImageFile(agentId, file, session);
+		return target ? readPicture(target, true) : undefined;
 	}
 
 	/** A picture, a video or a sound in pine's home, for the owner's file browser: what the file is, never what its name says. */
 	homeMedia(file: string): Picture | undefined {
 		const target = homePath(this.cfg.home, file);
 		return target ? readPicture(target, true) : undefined;
+	}
+
+	/**
+	 * The file on disk behind one of the UI media endpoints (`/media/tool/:id`, `/tasks/:id/images/:n`,
+	 * `/agents/:agent/image`, `/home/media`), for "Show in Finder / Explorer / Files". Returns undefined
+	 * when the media is not backed by a real media file on disk (e.g. inline base64 attachments).
+	 */
+	mediaFile(target: string): string | undefined {
+		if (!target.startsWith("/") || target.startsWith("//")) return undefined;
+		let url: URL;
+		try {
+			url = new URL(target, "http://pine.local");
+		} catch {
+			return undefined;
+		}
+		if (url.origin !== "http://pine.local") return undefined;
+		const parts = url.pathname.split("/").filter(Boolean).map((p) => {
+			try {
+				return decodeURIComponent(p);
+			} catch {
+				return "";
+			}
+		});
+		const q = url.searchParams;
+		let file: string | undefined;
+		let video = false;
+		if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) {
+			file = this.toolImageFile(parts[2]);
+		} else if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) {
+			file = this.tasks.get(Number(parts[1]))?.meta.images?.[Number(parts[3])]?.path;
+		} else if (parts[0] === "agents" && parts[2] === "image" && parts.length === 3) {
+			file = this.workspaceImageFile(parts[1], q.get("path") ?? "", q.get("session") ?? undefined);
+			video = true;
+		} else if (parts[0] === "home" && parts[1] === "media" && parts.length === 2) {
+			file = homePath(this.cfg.home, q.get("path") ?? "");
+			video = true;
+		}
+		return file && sniffMedia(file, video) ? file : undefined;
 	}
 
 	/** A picture at a web address, fetched because the owner asked for it. Https and public addresses only. */
@@ -2040,7 +2179,7 @@ export class AgentManager {
 	 * Move a conversation into a new worktree of the repository its folder lies in, from what is
 	 * committed there. What is not committed in the folder stays in the folder.
 	 */
-	async makeWorktree(agentId: string, session: string, o: { name?: string } = {}): Promise<{ folder: string; branch: string; base: string; path: string; copied: string[] }> {
+	async makeWorktree(agentId: string, session: string, o: { name?: string } = {}): Promise<{ folder: string; branch: string; base: string; path: string; repo: string; copied: string[] }> {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
 		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside; make the worktree for the conversation it belongs to");
 		const key = sessionKey(session);
@@ -2055,7 +2194,7 @@ export class AgentManager {
 		this.rememberRepo(tree.repo);
 		const { folder: now } = await this.setFolder(agentId, key, worktreeFolder(tree));
 		this.log.info(`the conversation ${key} of ${agentId} works in the worktree ${tree.branch} (${tree.path})`);
-		return { folder: now!, branch: tree.branch, base: tree.base, path: tree.path, copied };
+		return { folder: now!, branch: tree.branch, base: tree.base, path: tree.path, repo: tree.repo, copied };
 	}
 
 	/** A worktree for one task (a sub-agent, a delegated run), from the folder of the conversation that starts it. */
@@ -2870,15 +3009,15 @@ export class AgentManager {
 		await this.sources?.detach(from);
 		this.slots.forgetAgent(from);
 		const done = renameAgent(this.cfg, { kv: this.kv, tasks: this.tasks, boards: this.boards }, from, to);
-		// What the owner allowed its conversations, and what they were refused, is theirs under the new name too.
+		// What the owner allowed its conversations is theirs under the new name too.
 		const moved = (key: string) => `${to}${key.slice(from.length)}`;
-		for (const map of [this.allowed, this.grants, this.refused, this.ownAnswer] as Array<Map<string, unknown>>) {
+		for (const map of [this.allowed, this.grants] as Array<Map<string, unknown>>) {
 			for (const key of [...map.keys()].filter(ours)) {
 				map.set(moved(key), map.get(key));
 				map.delete(key);
 			}
 		}
-		for (const key of [...this.bypassAnyway].filter(ours)) this.bypassAnyway.delete(key), this.bypassAnyway.add(moved(key));
+		for (const set of [this.bypassAnyway, this.ownAllowed]) for (const key of [...set].filter(ours)) set.delete(key), set.add(moved(key));
 		// What it was told is told again.
 		for (const map of [this.handed, this.toldMode, this.toldHome, this.declared] as Array<Map<string, unknown>>) for (const key of [...map.keys()].filter(ours)) map.delete(key);
 		for (const name of done.routes) {
@@ -2979,7 +3118,7 @@ export class AgentManager {
 			const pool = this.poolAt.get(was);
 			if (pool) this.poolAt.delete(was), this.poolAt.set(now, pool);
 			for (const key of [...this.pooling].filter((k) => k.endsWith(`:${was}`))) this.pooling.delete(key), this.pooling.add(`${key.slice(0, -was.length)}${now}`);
-			for (const map of [this.refused, this.handed, this.toldMode, this.toldHome, this.declared] as Array<Map<string, unknown>>) {
+			for (const map of [this.handed, this.toldMode, this.toldHome, this.declared] as Array<Map<string, unknown>>) {
 				const had = map.get(was);
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
@@ -2989,12 +3128,12 @@ export class AgentManager {
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
 			}
-			for (const map of [this.allowed, this.grants, this.ownAnswer] as Array<Map<string, any>>) {
+			for (const map of [this.allowed, this.grants] as Array<Map<string, any>>) {
 				const had = map.get(`${agentId}:${a}${end}`);
 				map.delete(`${agentId}:${a}${end}`);
 				if (had !== undefined) map.set(`${agentId}:${b}${end}`, had);
 			}
-			if (this.bypassAnyway.delete(`${agentId}:${a}${end}`)) this.bypassAnyway.add(`${agentId}:${b}${end}`);
+			for (const set of [this.bypassAnyway, this.ownAllowed]) if (set.delete(`${agentId}:${a}${end}`)) set.add(`${agentId}:${b}${end}`);
 			this.programs.rename(`${agentId}:${a}${end}`, `${agentId}:${b}${end}`);
 			this.tasks.rename(agentId, `${a}${end}`, `${b}${end}`);
 			this.boards.renameConversation(agentId, `${a}${end}`, `${b}${end}`);
@@ -3066,7 +3205,7 @@ export class AgentManager {
 	 * What the owner allowed in the original, what it set up for itself (sources, servers, skills,
 	 * schedules), its goal and its pin stay with the original.
 	 */
-	async branchSession(agentId: string, session: string, at?: number, wanted?: string, o: { worktree?: boolean } = {}): Promise<{ session: string; tasks: number; outside?: string; worktree?: { branch: string; path: string; copied: string[] } }> {
+	async branchSession(agentId: string, session: string, at?: number, wanted?: string, o: { worktree?: boolean } = {}): Promise<{ session: string; tasks: number; outside?: string; worktree?: { folder: string; branch: string; base: string; path: string; repo: string; copied: string[] } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside; branch the conversation it belongs to");
@@ -3124,11 +3263,10 @@ export class AgentManager {
 		this.log.info(`the conversation ${from} of ${agentId} was branched after message #${msg.id} into ${to}${marks.taint ? " (it holds outside content)" : ""}`);
 		// In a worktree of its own: the branch writes its files apart from the original's. Should that
 		// fail, the branch is there all the same, in the original's folder, and the owner is told why.
-		let worktree: { branch: string; path: string; copied: string[] } | undefined;
+		let worktree: { folder: string; branch: string; base: string; path: string; repo: string; copied: string[] } | undefined;
 		if (o.worktree) {
 			try {
-				const made = await this.makeWorktree(agentId, to);
-				worktree = { branch: made.branch, path: made.path, copied: made.copied };
+				worktree = await this.makeWorktree(agentId, to);
 			} catch (e) {
 				throw new Error(`the conversation was branched into ${to}, which works in the original's folder: no worktree could be made (${errText(e)})`);
 			}
@@ -5078,6 +5216,13 @@ export class AgentManager {
 		fs.mkdirSync(sessionDir, { recursive: true });
 		const profile = this.profileFor(agent, trust, task);
 		const roots = rootsFor(cfg, agent);
+		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
+		// Open only the skill folders read-only in the sandbox, never the rest of packages/ or another agent's packages.
+		const installed = await loadedFor(cfg, agent);
+		for (const dir of installed.skills.map(realish)) {
+			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
+			if (!roots.read.includes(dir)) roots.read.push(dir);
+		}
 		if (folder) {
 			roots.cwd = roots.folder = folder;
 			roots.read.push(folder);
@@ -5185,8 +5330,6 @@ export class AgentManager {
 		const moreSkills = skillDirs(cfg, agent, conversation);
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
-		const installed = await loadedFor(cfg, agent);
 		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {
@@ -5448,19 +5591,12 @@ export class AgentManager {
 		this.bus.publish(`agent/${live.agent.id}/todos`, { task: task.meta.root ?? task.id, root: task.meta.root ?? task.id, agent: live.agent.id, session: live.perm.slice(live.agent.id.length + 1), depth: 0, items: [] }, { persist: false, source: `agent:${live.agent.id}` });
 	}
 
-	/** The owner said no to this for a conversation: it is not asked again there. */
-	private refuse(perm: string, w: Want): void {
-		if (!this.refused.has(perm)) this.refused.set(perm, new Set());
-		this.refused.get(perm)!.add(wantKey(w));
-	}
-
 	/** Forget what a conversation was granted. */
 	private dropGrants(perm: string): void {
 		if (this.todos(perm).length) this.kv.set(`todos:${perm}`, []);
 		this.grants.delete(perm);
-		this.ownAnswer.delete(perm);
+		this.ownAllowed.delete(perm);
 		this.handed.delete(perm);
-		this.refused.delete(perm);
 		this.toldHome.delete(perm);
 		this.toldMode.delete(perm);
 		fs.rmSync(this.localFile(perm), { force: true });
@@ -5487,14 +5623,14 @@ export class AgentManager {
 		// the shell back, and they stay open as before ("What is not solved"). A sub-agent has its
 		// conversation's answer (the same `perm`).
 		const keptSession = !live.perm.slice(agent.id.length + 1).startsWith("_t") && cfg.security.taint === "session";
-		const ownKept = () => this.ownAnswer.get(live.perm) ?? (keptSession && this.kv.get(`keep:${live.perm}`) === true ? true : undefined);
-		const ownAsks = () => live.trust === "owner" && Boolean(live.tainted) && !unsandboxed(this.effectiveLevel(agent, live)) && ownKept() !== true;
+		const ownKept = () => this.ownAllowed.has(live.perm) || (keptSession && this.kv.get(`keep:${live.perm}`) === true);
+		const ownAsks = () => live.trust === "owner" && Boolean(live.tainted) && !unsandboxed(this.effectiveLevel(agent, live)) && !ownKept();
 		const ownOpenNow = () => live.trust === "owner" && !ownAsks();
-		const decideOwn = (keep: boolean) => {
-			if (keep && keptSession) this.kv.set(`keep:${live.perm}`, true);
-			else this.ownAnswer.set(live.perm, keep);
+		const allowOwn = () => {
+			if (keptSession) this.kv.set(`keep:${live.perm}`, true);
+			else this.ownAllowed.add(live.perm);
 			for (const other of this.lives.values()) if (other.perm === live.perm) other.syncGrants();
-			this.log.info(`conversation ${live.perm} has read outside content and ${keep ? "may" : "may not"} change the agent's own memory, instructions and skills`);
+			this.log.info(`conversation ${live.perm} has read outside content and may change the agent's own memory, instructions and skills`);
 		};
 		/** The own file a shell command writes, as far as its words say. */
 		const ownWrites = (command: string) => reaches(command, where(), { relative: true }).find((r) => r.write && isOwn(roots, realish(r.path)))?.path;
@@ -5575,15 +5711,20 @@ export class AgentManager {
 		const lone = profile.leaf === true;
 		const canAsk = () => Boolean(jail) && cfg.security.askAccess && live.trust === "owner" && !lone && live.current !== undefined && !unsandboxed(this.effectiveLevel(agent, live));
 		const lacks = (w: Want) => (w.kind === "network" ? !live.network() : !(w.kind === "write" ? roots.write : roots.read).some((r) => isInside(r, w.path!)));
-		const saidNo = (w: Want) => this.refused.get(live.perm)?.has(wantKey(w)) === true;
+		const saidNo = (w: Want) => live.current?.refused?.has(wantKey(w)) === true;
 		/**
 		 * Put to the owner what a call needs and the conversation does not have. `given`: allowed now.
-		 * `refused`: the owner said no, now or earlier here. `open`: nobody answered, or nobody can be asked.
+		 * `refused`: the owner said no in this run. `open`: nobody answered, or nobody can be asked.
 		 */
 		const seek = async (wanted: Want[], about: string, when: "before" | "after", signal?: AbortSignal): Promise<{ given: Want[]; refused: Want[]; open: Want[]; by?: string }> => {
 			const wants = [...new Map(wanted.map((w) => [wantKey(w), w])).values()].filter(lacks);
 			let by: string | undefined;
 			const run = live.current;
+			const refuseHere = (w: Want) => {
+				if (!run) return;
+				run.refused ??= new Set();
+				run.refused.add(wantKey(w));
+			};
 			// Calls that arrive side by side wait for the question that is open, then ask for what is still missing.
 			for (let round = 0; round < 4 && canAsk() && run; round++) {
 				const need = wants.filter((w) => lacks(w) && !saidNo(w));
@@ -5608,8 +5749,8 @@ export class AgentManager {
 					);
 					by = decision.by;
 					if (decision.allow) {
-						for (const w of need) if (live.grant(w.kind, w.path) !== undefined) this.refuse(live.perm, w);
-					} else if (!["timeout", "aborted", "shutdown"].includes(decision.by)) for (const w of need) this.refuse(live.perm, w);
+						for (const w of need) if (live.grant(w.kind, w.path) !== undefined) refuseHere(w);
+					} else if (!["timeout", "aborted", "shutdown"].includes(decision.by)) for (const w of need) refuseHere(w);
 				});
 				if (mine) break;
 			}
@@ -5619,7 +5760,7 @@ export class AgentManager {
 		/** What the agent is told about what it was not given. */
 		const notGiven = (r: { refused: Want[]; open: Want[] }) =>
 			[
-				r.refused.length ? `Your owner said no to this in this conversation: ${wantList(r.refused)}. Do not retry and do not look for another way. Go on without it, or tell your owner what you needed it for.` : "",
+				r.refused.length ? `Your owner said no to this: ${wantList(r.refused)}. Do not retry and do not look for another way. Go on without it, or tell your owner what you needed it for.` : "",
 				!r.open.length
 					? ""
 					: lone
@@ -6089,9 +6230,10 @@ export class AgentManager {
 					if (planned.cls !== "look") return { block: true, reason: PLAN_REFUSAL };
 				}
 				// Its own memory and instructions, in safe and manual mode, once the conversation has read outside
-				// content: the first change is put to the owner, and the answer holds for the conversation (a yes
-				// until it is reset, a no until then or a restart). No answer is no answer: the next change asks
-				// again. A sub-agent has its conversation's answer and does not ask.
+				// content: the first change is put to the owner. A yes holds for the conversation (until it is
+				// reset); a no holds only for this run (until the owner speaks again), so the conversation is
+				// never locked out. No answer is no answer: the next change asks again. A sub-agent has its
+				// conversation's answer and does not ask.
 				if (ownAsks()) {
 					// A command is asked about by the own file it names, whatever else it does: one that also plants a hook
 					// is critical for that, and the owner's yes to the hook must not stand in for this question.
@@ -6104,12 +6246,13 @@ export class AgentManager {
 						const name = kind === "skills" ? path.relative(roots.workspace, realish(file)) || path.basename(file) : path.basename(file);
 						const what = kind === "skills" ? `${name} is one of your own skills` : `${name} is your own memory or instructions`;
 						const refusal = (by: string) => `Not done: ${what}, which every later conversation reads, and this conversation has read content from outside. Your owner has not let it change them (${by}). Do not retry and do not look for another way: go on without it, or tell your owner what you wanted to write and why.`;
-						if (ownKept() === false) return { block: true, reason: refusal("they said no in this conversation") };
+						if (run.ownRefused) return { block: true, reason: refusal("they said no in this turn") };
 						if (lone) return { block: true, reason: `Not done: ${what}, and this conversation has read content from outside, so changing them needs your owner's yes. ${SUBAGENT_CANNOT_ASK}` };
 						let by = "nobody answered";
 						let mine = false;
 						// Calls issued side by side wait for the one question.
 						await this.askOnce(`own:${live.perm}`, async () => {
+							if (run.ownRefused || ownKept()) return;
 							mine = true;
 							const decision = await run.slot.suspend(() =>
 								this.approvals.request(
@@ -6119,7 +6262,7 @@ export class AgentManager {
 										root: run.task.meta.root ?? run.task.id,
 										tool,
 										summary: `${tool === "bash" ? `bash: ${truncate(String(input.command ?? ""), 300)}` : tool} -> ${name}, ${kind === "skills" ? `one of ${agent.id}'s own skills` : `${agent.id}'s own ${kind}`}${tool === "bash" ? "" : `\n${truncate(typeof input.content === "string" ? input.content : JSON.stringify(input.edits ?? input), 900)}`}`,
-										why: `this conversation has read content from outside (${live.tainted}), which may try to steer the agent. ${name} is read in every later conversation, so what is written there stays after this one is reset. Yes: the agent may change its own memory and instructions${roots.ownDirs.length ? ", and the skills it keeps itself," : ""} in this conversation until it is reset. No: it may not, in this conversation`,
+										why: `this conversation has read content from outside (${live.tainted}), which may try to steer the agent. ${name} is read in every later conversation, so what is written there stays after this one is reset. Yes: the agent may change its own memory and instructions${roots.ownDirs.length ? ", and the skills it keeps itself," : ""} in this conversation until it is reset. No: not this time (a later message can ask again)`,
 										holds: "this conversation",
 										tainted: true,
 									},
@@ -6127,10 +6270,14 @@ export class AgentManager {
 								),
 							);
 							by = decision.by;
-							if (decision.allow || !["timeout", "aborted", "shutdown"].includes(decision.by)) decideOwn(decision.allow);
+							if (decision.allow) allowOwn();
+							else if (!["timeout", "aborted", "shutdown"].includes(decision.by)) {
+								run.ownRefused = true;
+								this.log.info(`conversation ${live.perm} has read outside content and was refused changing the agent's own memory, instructions and skills for this turn`);
+							}
 						});
 						roots.ownOpen = ownOpenNow();
-						if (!roots.ownOpen) return { block: true, reason: refusal(ownKept() === false ? "they said no" : by) };
+						if (!roots.ownOpen) return { block: true, reason: refusal(run.ownRefused ? "they said no" : by) };
 						if (mine) answered = true;
 					}
 				}
@@ -6409,9 +6556,9 @@ export class AgentManager {
 				const owners = (this.sources?.senders(agent.id, conversationOf(agent.id, live.perm)) ?? []).filter((s) => s.toOwner).map((s) => s.name);
 				lines.push(`You keep working as before. Sending something out (an event, a message or a command through an event source, a task for an agent that can send) asks your owner first from here on.${owners.length ? ` A message to your owner themself does not: the send tool through ${owners.join(" or ")} goes out at once, so tell them what your instructions say they should hear.` : ""}`);
 				// In safe mode its own files wait for the owner's yes (`ownAsks` in coreExtension). Said until the yes is there.
-				const kept = this.ownAnswer.get(live.perm) ?? this.kv.get(`keep:${live.perm}`) === true;
+				const kept = this.ownAllowed.has(live.perm) || this.kv.get(`keep:${live.perm}`) === true;
 				const own = `MEMORY.md, AGENTS.md, SOUL.md, TOOLS.md${skillFolders(this.cfg, agent).length ? ", and the skills in your skill folder" : ""}`;
-				if (mode === "safe" && live.trust === "owner" && !live.leaf && kept !== true) lines.push(kept === false ? `Your owner said no to changing your own memory and instructions (${own}) in this conversation: leave them as they are.` : `Changing your own memory or instructions (${own}) asks your owner once first. Use the write or edit tool for them.`);
+				if (mode === "safe" && live.trust === "owner" && !live.leaf && !kept) lines.push(`Changing your own memory or instructions (${own}) asks your owner once first. Use the write or edit tool for them.`);
 			}
 		}
 		// A memory that only ever grows is read again with every message. Past a size, say so once per thousand characters.
@@ -7055,8 +7202,8 @@ export interface Picture {
 
 const toolImageId = (task: number, call: string, n: number) => `${task}-${safeName(call).slice(0, 80)}-${n}`;
 
-/** A file's bytes if it is a regular file of a supported image type (or, where asked for, video or sound type) and of reasonable size. */
-function readPicture(file: string, video = false): Picture | undefined {
+/** Sniffs a file on disk to verify it is a supported image (or video/audio when `video` is true) within size limits. */
+function sniffMedia(file: string, video = false): string | undefined {
 	try {
 		const stat = fs.statSync(file);
 		if (!stat.isFile() || stat.size > (video ? MAX_VIDEO : MAX_PICTURE)) return undefined;
@@ -7069,6 +7216,17 @@ function readPicture(file: string, video = false): Picture | undefined {
 		}
 		const mime = sniffImage(head) ?? (video ? (sniffAudio(head) ?? sniffVideo(head)) : null);
 		if (!mime || (mime.startsWith("image/") && stat.size > MAX_PICTURE)) return undefined;
+		return mime;
+	} catch {
+		return undefined;
+	}
+}
+
+/** A file's bytes if it is a regular file of a supported image type (or, where asked for, video or sound type) and of reasonable size. */
+function readPicture(file: string, video = false): Picture | undefined {
+	const mime = sniffMedia(file, video);
+	if (!mime) return undefined;
+	try {
 		return { mime, bytes: fs.readFileSync(file) };
 	} catch {
 		return undefined;

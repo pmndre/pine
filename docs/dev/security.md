@@ -14,8 +14,10 @@ Every tool call passes the `tool_call` handler, in this order:
    (`src/actions.ts`), which reads the command line for pine's home, program, the `pine` program
    and the control port.
 2. Plan mode: anything `classify()` does not call `look` is refused with `PLAN_REFUSAL`.
-3. `ownAsks`: in `safe` and `manual` mode after outside content, the first change to the agent's
-   own files is put to the owner once per conversation (`askOnce`), kept by `ownKept`/`decideOwn`.
+3. `ownAsks`: in `safe` and `manual` mode after outside content, changing the agent's own files is
+   put to the owner (`askOnce`). A yes is kept for the conversation (`ownKept`/`allowOwn`); a no
+   holds only for the current run (`RunContext.ownRefused`, cleared when the owner steers in) so a
+   later turn can ask again.
 4. File tools: `checkPath`; where the path is outside what the conversation has and `canAsk()`,
    `seek` asks the owner (`outsidePath`, `grantPath`).
 5. Shell in a sandbox: `named()` (`reaches` in `src/access.ts`) asks before the command; a `~`

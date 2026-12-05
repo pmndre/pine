@@ -227,3 +227,100 @@ test("the main agent installs an extension only with the owner's yes, and never 
 	assert.equal(asked.at(-1).tool, "remove_extension");
 	assert.ok(!installed());
 });
+
+test("extension skills (including Claude plugin packs) are readable read-only, isolated, and listed in /skills and the skills tool", async (t) => {
+	const stuff = tmp(t, "pine-claude-plugin-");
+	// A Claude plugin pack: no `pi` manifest, nested skill folders, plus an escaping entry that must be ignored.
+	const pack = path.join(stuff, "claude-pack");
+	fs.mkdirSync(path.join(pack, ".claude-plugin"), { recursive: true });
+	fs.mkdirSync(path.join(pack, "custom", "tdd"), { recursive: true });
+	fs.mkdirSync(path.join(stuff, "outside-skill"), { recursive: true });
+	fs.writeFileSync(path.join(stuff, "outside-skill", "SKILL.md"), "---\nname: escaped\ndescription: Must never be loaded.\n---\nSecret.\n");
+	fs.writeFileSync(
+		path.join(pack, ".claude-plugin", "plugin.json"),
+		JSON.stringify({ name: "claude-pack", version: "1.2.0", description: "Claude skills.", skills: ["./custom/tdd", "../outside-skill", "/etc"] }),
+	);
+	fs.writeFileSync(path.join(pack, "custom", "tdd", "SKILL.md"), "---\nname: tdd\ndescription: Write failing tests first.\n---\nRed, green, refactor.\n");
+	fs.writeFileSync(path.join(pack, "secret-sibling.txt"), "not a skill");
+
+	// A second agent-only pack to verify agent isolation.
+	const otherPack = path.join(stuff, "other-pack");
+	fs.mkdirSync(path.join(otherPack, "skills", "private-skill"), { recursive: true });
+	fs.writeFileSync(path.join(otherPack, "package.json"), JSON.stringify({ name: "other-pack", version: "0.1.0" }));
+	fs.writeFileSync(path.join(otherPack, "skills", "private-skill", "SKILL.md"), "---\nname: private-skill\ndescription: Only for helper.\n---\nHelper secret.\n");
+
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { mode: "safe" } }, auto: { agent: { mode: "auto" } }, helper: { agent: { mode: "safe" } } } });
+	t.after(() => h.close());
+	const a = api(h);
+
+	const installed = (await a.post("/extensions", { source: pack })).body;
+	assert.deepEqual({ name: installed.name, version: installed.version, skills: installed.skills }, { name: "claude-pack", version: "1.2.0", skills: ["tdd"] });
+	const helperExt = (await a.post("/extensions", { source: otherPack, agent: "helper" })).body;
+	assert.deepEqual(helperExt.skills, ["private-skill"]);
+
+	// GET /skills lists extension skills with fromExtension and instructions; removing them via /skills/remove is 409.
+	const listed = (await a.get("/skills")).body as any[];
+	const tdd = listed.find((s) => s.name === "tdd");
+	assert.ok(tdd, `expected tdd in /skills: ${JSON.stringify(listed)}`);
+	assert.equal(tdd.fromExtension, "claude-pack");
+	assert.equal(tdd.managed, false);
+	assert.equal(tdd.instructions, "Red, green, refactor.");
+	assert.ok(!listed.some((s) => s.name === "escaped"), "escaping paths in plugin.json are ignored");
+	const rm = await a.post("/skills/remove", { name: "tdd" });
+	assert.equal(rm.status, 409);
+	assert.match(rm.body.error, /claude-pack/);
+
+	const skillFile = path.join(tdd.dir, "SKILL.md");
+	const siblingFile = path.join(installed.path, "secret-sibling.txt");
+	const settingsFile = path.join(h.home, "packages", "settings.json");
+	const helperSkill = path.join(helperExt.path, "skills", "private-skill", "SKILL.md");
+
+	// In safe mode (sandboxed): the agent reads the extension skill, lists it via `skills`, cannot remove it,
+	// cannot write it, cannot read sibling package files, packages/settings.json, or another agent's extension skills.
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([
+			{
+				tools: [
+					call("read", { path: skillFile }),
+					call("write", { path: skillFile, content: "tampered" }),
+					call("read", { path: siblingFile }),
+					call("read", { path: settingsFile }),
+					call("read", { path: helperSkill }),
+					call("skills", {}),
+					call("remove_skill", { name: "tdd" }),
+				],
+			},
+		]),
+		...owner,
+	});
+	const safeResults = h.toolResults().slice(-7);
+	assert.match(safeResults[0], /Red, green, refactor\./, "extension skill is readable in safe mode");
+	assert.match(safeResults[1], /outside|closed|denied|read-only|cannot/i, "extension skill is read-only");
+	assert.match(safeResults[2], /outside|closed|denied/i, "non-skill files in the package stay closed");
+	assert.match(safeResults[3], /outside|closed|denied/i, "packages/settings.json stays closed");
+	assert.match(safeResults[4], /outside|closed|denied/i, "another agent's extension skill stays closed");
+	assert.match(safeResults[5], /tdd.*claude-pack/s, "skills tool lists extension skills");
+	assert.match(safeResults[6], /claude-pack/, "remove_skill points to the extension");
+
+	// In auto mode (unsandboxed, checkPath guards pine's home): still readable, still read-only, rest of packages/ still closed.
+	await h.pine.agents.run({
+		agent: "auto",
+		prompt: mockMsg([
+			{
+				tools: [
+					call("read", { path: skillFile }),
+					call("write", { path: skillFile, content: "tampered" }),
+					call("read", { path: siblingFile }),
+					call("read", { path: helperSkill }),
+				],
+			},
+		]),
+		...owner,
+	});
+	const autoResults = h.toolResults().slice(-4);
+	assert.match(autoResults[0], /Red, green, refactor\./, "extension skill is readable in auto mode");
+	assert.match(autoResults[1], /pine's own configuration|closed/i, "extension skill stays read-only in auto mode");
+	assert.match(autoResults[2], /pine's own configuration|closed/i, "non-skill package files stay closed in auto mode");
+	assert.match(autoResults[3], /pine's own configuration|closed/i, "another agent's extension skill stays closed in auto mode");
+});

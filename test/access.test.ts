@@ -104,11 +104,12 @@ test("access: the system's reports and a failed command's words are sorted into 
 	assert.deepEqual(gather(["/Users/o/d/1", "/Users/o/d/2"], []), ["/Users/o/d/1", "/Users/o/d/2"]);
 });
 
-test("access: a file tool that is given a path outside the sandbox makes pine ask the owner; a no is kept, and a run from outside is not asked about", sandbox, async () => {
+test("access: a file tool that is given a path outside the sandbox makes pine ask the owner; a no holds for the turn, later turns ask again, and a run from outside is not asked about", sandbox, async () => {
 	const bill = put("papers/bill.txt", "BILL-219\n");
 	const secret = put("locked/secret.txt", "SECRET\n");
 	const h = await harness(spec());
-	const asked = answering(h, (r) => !/secret/.test(r.summary));
+	let allowSecret = false;
+	const asked = answering(h, (r) => allowSecret || !/secret/.test(r.summary));
 	const run = runner(h);
 
 	let out = await run(call("read", { path: bill }));
@@ -121,20 +122,25 @@ test("access: a file tool that is given a path outside the sandbox makes pine as
 	assert.ok(out[0].includes("BILL-219") && out[1].includes("BILL-219"), "the yes holds for the conversation, for the shell too");
 	assert.equal(asked.length, 1);
 
-	// A no: the call is refused with the owner's answer, and the same thing is not asked again here.
-	out = await run(call("read", { path: secret }));
+	// A no: refused with the owner's answer, and not asked again within the same turn.
+	await h.pine.agents.run({ agent: "banks", session: "work", prompt: mockMsg([{ tools: [call("read", { path: secret })] }, { tools: [call("read", { path: secret }), call("bash", { command: `cat ${secret}` })] }]), trust: "owner" });
+	out = h.toolResults().slice(-3);
 	assert.ok(!out[0].includes("SECRET") && out[0].includes("secret.txt") && /\bno\b/i.test(out[0]), out[0]);
-	assert.equal(asked.length, 2);
-	out = await run(call("read", { path: secret }), call("bash", { command: `cat ${secret}` }));
-	assert.ok(!out[0].includes("SECRET") && /\bno\b/i.test(out[0]), out[0]);
 	assert.ok(!out[1].includes("SECRET") && /\bno\b/i.test(out[1]), out[1]);
-	assert.equal(asked.length, 2, "not asked a second time");
+	assert.ok(!out[2].includes("SECRET") && /\bno\b/i.test(out[2]), out[2]);
+	assert.equal(asked.length, 2, "not asked a second time in the same turn");
+
+	// On a later turn the owner can say yes: pine asks again instead of locking the path out for the session.
+	allowSecret = true;
+	out = await run(call("read", { path: secret }));
+	assert.ok(out[0].includes("SECRET"), out[0]);
+	assert.equal(asked.length, 3, "asked again on the next turn");
 
 	// Writing is asked for as writing.
 	const made = path.join(HOME, "papers", "note.txt");
 	out = await run(call("write", { path: made, content: "paid" }));
 	assert.equal(fs.readFileSync(made, "utf8"), "paid");
-	assert.match(asked[2].summary, /^write /);
+	assert.match(asked[3].summary, /^write /);
 
 	// pine's own files are never put to the owner.
 	out = await run(call("read", { path: path.join(h.home, "pine.json") }));
@@ -142,7 +148,7 @@ test("access: a file tool that is given a path outside the sandbox makes pine as
 	// And a run that an event from outside started cannot be given more: no question.
 	out = await runner(h, "inbox", "untrusted")(call("read", { path: put("other/x.txt", "OUTSIDE-CONTENT") }));
 	assert.ok(!out[0].includes("OUTSIDE-CONTENT"));
-	assert.equal(asked.length, 3);
+	assert.equal(asked.length, 4);
 	await h.close();
 });
 
@@ -252,15 +258,31 @@ test("access: what the sandbox refused a command that named nothing is put to th
 	out = await run(call("bash", { command: hidden }));
 	assert.equal(out[0].trim(), "LEDGER-ROW", "and then it works, with nothing added");
 
-	// The network: asked when the command failed for want of it. A no is kept.
+	// The network: asked when the command failed for want of it. A no holds for the turn, not forever.
 	system.reports("network-outbound /private/var/run/mDNSResponder");
-	out = await run(call("bash", { command: 'echo "curl: (6) Could not resolve host: example.com"; exit 6' }));
+	const rearm = h.pine.bus.subscribe("approval/decided", (e) => {
+		if ((e.payload as any).allow === false) system.reports("network-outbound remote:93.184.216.34:443");
+	});
+	await h.pine.agents.run({
+		agent: "banks",
+		session: "work",
+		prompt: mockMsg([
+			{ tools: [call("bash", { command: 'echo "curl: (6) Could not resolve host: example.com"; exit 6' })] },
+			{ tools: [call("bash", { command: "echo failed to fetch; exit 1" })] },
+		]),
+		trust: "owner",
+	});
+	rearm();
+	out = h.toolResults().slice(-2);
 	assert.ok(out[0].includes("[pine:") && /network/i.test(out[0]) && /\bno\b/i.test(out[0]), out[0]);
 	assert.match(asked.at(-1).summary.split("\n")[0], /network/i);
+	assert.ok(/network/i.test(out[1]) && /\bno\b/i.test(out[1]), out[1]);
+	assert.equal(asked.length, 2, "not asked again in the same turn");
+	// A later turn asks again when a command fails for want of network.
 	system.reports("network-outbound remote:93.184.216.34:443");
 	out = await run(call("bash", { command: "echo failed to fetch; exit 1" }));
 	assert.ok(/network/i.test(out[0]) && /\bno\b/i.test(out[0]), out[0]);
-	assert.equal(asked.length, 2, "not asked again");
+	assert.equal(asked.length, 3, "asked again on a later turn");
 	// A program that looked for the network and went on without it: nobody is bothered.
 	system.reports("network-outbound /private/var/run/mDNSResponder");
 	out = await run(call("bash", { command: "echo made" }));
@@ -284,7 +306,7 @@ test("access: what the sandbox refused a command that named nothing is put to th
 	system.reports("mach-lookup com.apple.windowserver.active");
 	out = await run(call("bash", { command: "false" }));
 	assert.ok(out[0].includes("com.apple.windowserver.active"), out[0]);
-	assert.equal(asked.length, 2);
+	assert.equal(asked.length, 3);
 	await h.close();
 });
 

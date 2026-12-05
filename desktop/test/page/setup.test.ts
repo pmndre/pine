@@ -330,3 +330,77 @@ test("model servers that answer on this computer are found by pine, one that wan
 	assert.deepEqual(await saidInSetup(p), []);
 	assert.ok(!JSON.stringify([await p.api.modelServers(), p.toasts, p.outside]).includes(KEY), "the key is in nothing the page is told");
 });
+
+test("when main has its own broken model override while defaults.model already works, choosing that default clears main's override and ends the notice", async (t) => {
+	const p = await openPage({ agents: { main: {}, dev: {} } });
+	t.after(() => p.close());
+	await addModels(p, ["m", "m2"]);
+	await p.store.refreshAgents();
+	// Give main its own model from a provider, then sign out so main's own model breaks while dev keeps working on defaults.model.
+	const run = await p.api.login("opencode", "api_key");
+	let state = await p.api.loginState(run.id);
+	await p.until(async () => Boolean((state = await p.api.loginState(run.id)).question || state.done), "opencode key prompt");
+	await p.api.loginAnswer(run.id, { answer: "sk-opencode-test-broken-main" });
+	await p.until(async () => (state = await p.api.loginState(run.id)).done, "opencode login done");
+	const ownModel = state.models![0];
+	await p.api.updateAgent("main", { model: ownModel });
+	await p.api.logout("opencode");
+	await p.store.refreshAgents();
+	assert.equal(p.store.hasModel, false);
+	assert.equal(main(p).model, ownModel);
+	assert.ok(main(p).modelProblem, "main's own override cannot answer");
+	assert.equal(p.store.agent("dev")!.modelProblem, undefined, "dev still works on defaults.model");
+	await inSetup(p);
+
+	// The no-model notice shows on dev's tab while main cannot answer.
+	await p.store.openTab("dev", "main");
+	p.store.noModelNotice({ title: "MAIN-BROKEN-NOTICE", description: "main cannot answer" });
+	assert.ok(p.toasts.some((x) => x.title === "MAIN-BROKEN-NOTICE"));
+
+	// Choosing the model that is ALREADY defaults.model still clears main's broken override and dismisses the notice.
+	const current = defaultModel(p);
+	assert.equal(current, "mock/m");
+	const picking = p.store.chooseDefaultModel(["mock/m", "mock/m2"]);
+	await p.until(() => p.store.picker && !p.store.picker.loading, "the model picker");
+	p.store.picker!.done("mock/m");
+	assert.equal(await picking, "mock/m");
+	assert.equal(p.store.hasModel, true);
+	assert.equal(main(p).model, "mock/m");
+	assert.equal(main(p).modelProblem, undefined);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(p.h.home, "agents", "main", "agent.json"), "utf8")).model, undefined);
+	assert.ok(!p.toasts.some((x) => x.title === "MAIN-BROKEN-NOTICE"), "notice cleared once main can answer");
+
+	// A working per-agent model on main is still preserved when defaults.model changes.
+	await p.api.updateAgent("main", { model: "mock/m2" });
+	await p.store.refreshAgents();
+	assert.equal(main(p).model, "mock/m2");
+	assert.equal(await p.store.setDefaultModel("mock/m"), true);
+	assert.equal(main(p).model, "mock/m2");
+});
+
+test("settleModel clears main's broken per-agent override when settling defaults.model from a new model server", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	// Give main its own opencode model, clear defaults.model, and sign out of opencode so both are broken.
+	const run = await p.api.login("opencode", "api_key");
+	let state = await p.api.loginState(run.id);
+	await p.until(async () => Boolean((state = await p.api.loginState(run.id)).question || state.done), "opencode key prompt");
+	await p.api.loginAnswer(run.id, { answer: "sk-opencode-test-settle-main" });
+	await p.until(async () => (state = await p.api.loginState(run.id)).done, "opencode login done");
+	await p.api.updateAgent("main", { model: state.models![0] });
+	await p.call("POST", "/settings", { key: "defaults.model", value: null });
+	await p.api.logout("opencode");
+	fs.writeFileSync(path.join(p.h.home, "models.json"), JSON.stringify({ providers: {} }));
+	await p.call("POST", "/models/refresh", {});
+	await p.store.refreshAgents();
+	assert.equal(p.store.hasModel, false);
+	assert.ok(main(p).modelProblem);
+
+	// Adding a working model server settles defaults.model AND clears main's broken override.
+	await addModels(p, ["m"]);
+	await p.until(() => p.store.hasModel, "main to recover once settleModel runs");
+	assert.equal(defaultModel(p), "mock/m");
+	assert.equal(main(p).model, "mock/m");
+	assert.equal(main(p).modelProblem, undefined);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(p.h.home, "agents", "main", "agent.json"), "utf8")).model, undefined);
+});

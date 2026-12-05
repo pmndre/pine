@@ -160,7 +160,9 @@ approval named `request_access`:
 | A command writes `~` or `$HOME` for your home | `~` there is the agent's private home (`sandbox/<id>/`). You are asked for your path, and the agent is told to write it out |
 | A command is refused something it did not name (a script opens a file, a program wants the network) | macOS: pine reads the system's reports of the refusal, asks you, and adds what was refused and your answer to the output, so the agent can run it again after a yes |
 
-A yes holds for the conversation and its sub-agents until a reset or a restart, and so does a no.
+A yes holds for the conversation and its sub-agents until a reset or a restart. A no holds only
+for the current turn: the agent stops asking for it until you send another message, when pine can
+ask again.
 The agent can also call `request_access` itself. pine's home, pine's code and other agents'
 workspaces are never asked about: no answer opens them. What a program looks for by itself (dot
 files, `Library`) is asked about only when the command names it, the network only after a command
@@ -188,7 +190,7 @@ repository's hooks stay closed inside a skill folder also after a yes.
 | Answer or case | What happens |
 |---|---|
 | Yes | It may change all of them until the conversation is reset, also after a restart. Undoing the message that brought the outside content in takes the yes back |
-| No | Every later change is refused unasked, until a reset or a restart. Without an answer the next change asks again |
+| No | Further changes in the same turn are refused unasked; a later message from you can ask again. Without an answer the next change asks again |
 | A shell command that names the file (`echo ... \| tee -a MEMORY.md`) | The same question first. One that writes it without naming it is refused, and the agent is told to use the write or edit tool |
 | A sub-agent | Goes by the conversation's answer. Without a yes it is not allowed to change `MEMORY.md` or its instructions |
 | A task handed to another agent | That agent asks about its own files, once for that task |

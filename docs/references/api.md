@@ -70,6 +70,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 |---|---|
 | `POST /agents/<id>/prompt` `{ prompt, session?, wait?, attachments?, whenBusy?, mentions?, quotes?, via?, cancelOnDisconnect? }` | Gives a task and waits for the result unless `wait: false` |
 | `POST /tasks/<id>/now` | Stops the step under way so the work reads your steered message now; answers `{ sent }` |
+| `POST /tasks/<id>/withdraw` | Withdraws an unread steered message or a pending queued message of yours before the agent sees it; answers `{ withdrawn, task?, prompt?, quotes?, body?, steered? }` |
 | `POST /tasks/<id>/cancel` | Cancels a task |
 | `GET /tasks?agent=&session=&status=&limit=`, `GET /tasks/<id>` | Tasks. Kind `notify` is pine's note to the agent, never your message (`meta.label`, `meta.body`). `meta.asked`: the questions that turn asked you, in call order (`question`, `header?`, `options?` `{ label, description? }`, `multiSelect?`) |
 | `GET /tasks/<id>/transcript` | A task's steps with the start of each tool result; `?full=1` for whole results (up to 200,000 characters) |

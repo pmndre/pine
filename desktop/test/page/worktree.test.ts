@@ -505,3 +505,51 @@ test("submenu flow runs merge and safe discard directly with no picker dialog, w
 	assert.ok(!fs.existsSync(tree2));
 	assert.equal(p.store.selected.size, 0);
 });
+
+test("creating a worktree or folder conversation places it straight under its folder without flashing in No folder", sandboxed, async (t) => {
+	const folder = repository(t);
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	const regular = await inFolder(p, folder);
+	p.store.setGroupBy("folder");
+
+	// Fold "No folder" to also verify revealConversation never unfolds it when opening a folder/worktree conversation.
+	p.store.toggleSection("no-folder");
+	assert.equal(p.store.sectionOpen("no-folder"), false);
+
+	const looseFlashes: string[] = [];
+	const extraProjects: string[] = [];
+	const unsub = p.store.subscribe(() => {
+		const view = p.store.folderView();
+		for (const e of view.loose) if (e.c.session !== "main") looseFlashes.push(e.c.session);
+		for (const proj of view.projects) if (!samePlace(proj.folder, folder)) extraProjects.push(proj.folder);
+	});
+	t.after(unsub);
+
+	// 1. New worktree in the folder.
+	await p.store.openFolder(folder, "main", true);
+	const wt = p.tab();
+	assert.deepEqual(looseFlashes, [], "new worktree never flashes in No folder");
+	assert.deepEqual(extraProjects, [], "new worktree never flashes as a separate project");
+	assert.equal(p.store.sectionOpen("no-folder"), false, "No folder stays folded");
+	assert.ok(p.store.folderView().projects[0].entries.some((e) => e.c.session === wt.session && e.c.worktree?.branch.startsWith("pine/")));
+
+	// 2. New plain conversation in the folder.
+	await p.store.openFolder(folder, "main", false, true);
+	const plain = p.tab();
+	assert.deepEqual(looseFlashes, [], "new folder conversation never flashes in No folder");
+	assert.deepEqual(extraProjects, [], "new folder conversation never flashes as a separate project");
+	assert.ok(p.store.folderView().projects[0].entries.some((e) => e.c.session === plain.session));
+
+	// 3. Branching an existing folder conversation into a worktree.
+	p.store.activate(regular);
+	await p.store.submit(regular, mockMsg([{ text: "hello" }], "hi "));
+	await p.until(() => !regular.running.size && regular.items.some((i) => i.t === "answer"), "turn done");
+	await p.store.branch("main", regular.session, undefined, true);
+	const branched = p.tab();
+	assert.notEqual(branched.session, regular.session);
+	assert.deepEqual(looseFlashes, [], "branched worktree never flashes in No folder");
+	assert.deepEqual(extraProjects, [], "branched worktree never flashes as a separate project");
+	assert.equal(p.store.sectionOpen("no-folder"), false, "No folder still stays folded");
+	assert.ok(p.store.folderView().projects[0].entries.some((e) => e.c.session === branched.session && e.c.worktree?.branch.startsWith("pine/")));
+});

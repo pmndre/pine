@@ -38,8 +38,11 @@ npm does not run a package's install scripts unless you turn that on for the ins
 (the switch in the dialog, `scripts: true` on `add_extension`). A package that builds
 something while it is installed needs it; most do not.
 
-Of what a package carries, pine loads its extensions and its skills. pi's prompt templates and
-terminal themes are not used, and Settings says so on the extension.
+Of what a package carries, pine loads its extensions and its skills. When a package has no `pi`
+manifest in `package.json`, pine also reads `.claude-plugin/plugin.json` for its `skills` list
+(paths outside the package folder are ignored). Extension skills are read-only for the agents they
+are installed for and appear in Settings > Skills, `pine skills` and the agent's `skills` tool.
+pi's prompt templates and terminal themes are not used, and Settings says so on the extension.
 
 ## The tools
 

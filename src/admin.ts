@@ -1277,6 +1277,12 @@ export async function settleModel(cfg: PineConfig, manager: AgentManager, log: L
 		const chosen = suggestModel(usable, choices, provider) ?? suggestModel(usable, choices);
 		if (!chosen) return undefined;
 		applySetting(cfg, checkSetting(cfg, "defaults.model", chosen, available));
+		// If the main agent also has a broken per-agent override of its own, clear it so main
+		// inherits the new default instead of leaving Onboarding and "Connect a model first" stuck.
+		const main = cfg.agents[mainAgentId(cfg)];
+		if (main?.model && manager.modelProblem(main.model, known, claude)) {
+			applyAgentChange(cfg, main, checkAgentChange(cfg, main, { model: "default" }, []));
+		}
 		await manager.refreshSessions();
 		manager.settingChanged("defaults.model");
 		log.info(`agents now run on ${chosen} by default: the model before could not answer`);

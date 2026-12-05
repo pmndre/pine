@@ -9,7 +9,8 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { bridge, type ChromeLayout, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { isCodeView, isNonChatTab, type ActiveTabRef, type CodeViewName, type DockItem, type NonChatTab } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, errText, eventBody, isGoalRound, learnHome, localAddress, MODES, oneLine, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, tilde, took, undoLines } from "./text.ts";
@@ -2679,7 +2680,7 @@ export class Store extends Model {
 		const now = loaded.settings.find((x) => x.key === "defaults.model")?.now;
 		const model = await this.pick({ title, items: models.map((m) => ({ value: m, label: m })), current: now, placeholder: "Search models" });
 		if (!model) return;
-		if (model === now) return model;
+		if (model === now && this.hasModel) return model;
 		return (await this.setDefaultModel(model)) ? model : undefined;
 	}
 
@@ -2687,6 +2688,13 @@ export class Store extends Model {
 	async setDefaultModel(model: string): Promise<boolean> {
 		if (!(await this.attempt(() => api.setSetting("defaults.model", model)))) return false;
 		await this.refreshAgents();
+		// If the main agent still cannot answer because it has its own broken model override, clear
+		// that override so main uses the default model just chosen and Onboarding can advance.
+		const main = this.agents.find((a) => a.main);
+		if (main?.modelProblem && main.model !== model) {
+			if (!(await this.attempt(() => api.updateAgent(main.id, { model: "default" })))) return false;
+			await this.refreshAgents();
+		}
 		this.flash(`Your agents now run on ${model}. Agents with their own model keep it.`, "good", 6000);
 		return true;
 	}
@@ -2788,13 +2796,21 @@ export class Store extends Model {
 		void bridge.badge(n);
 	}
 
+	/** Conversation title for a notification's secondary line, omitted for unnamed main/new conversations. */
+	private notificationContext(tab: Tab): string | undefined {
+		if (tab.kind !== "chat" || !this.hasTitle(tab.agent, tab.session)) return undefined;
+		const title = this.titleOf(tab.agent, tab.session);
+		if (!title || title === "main" || title === "new conversation") return undefined;
+		return short(oneLine(title), 48);
+	}
+
 	/**
-	 * Call for the owner while they look at something else. The words are pine's own: nothing an
-	 * agent or a web page wrote goes into a notification.
+	 * Call for the owner while they are away from the app. The main process also suppresses any
+	 * notification while another Pine window is focused.
 	 */
-	private attention(title: string, body: string, tab: Tab): void {
-		if (this.focused && this.active === tab) return;
-		if (!this.focused) void bridge.notify(title, body, tab.key);
+	private attention(title: string, body: string, tab: Tab, options?: NotifyOptions): void {
+		if (this.focused) return;
+		void bridge.notify(title, body, tab.key, { groupId: tab.key, ...options });
 	}
 
 	// ---- tabs --------------------------------------------------------------------------------------
@@ -3015,7 +3031,7 @@ export class Store extends Model {
 			if (title) this.titles.set(`${to}:${done.session}`, title);
 			this.dropTabs(agent, session);
 			// The tab that showed it shows it again, under the agent it is with now.
-			if (shown) await this.openTab(to, done.session, shown === front);
+			if (shown) await this.openTab(to, done.session, shown === front, true, shown.folder ? { folder: shown.folder, repo: shown.repo } : undefined);
 		}
 		this.clearSelection();
 		if (arrived.length) this.flash(`Moved ${plural(arrived.length, "conversation")} to ${to}.`, "muted", 4000);
@@ -3390,12 +3406,17 @@ export class Store extends Model {
 	}
 
 	/** Opens a tab on a conversation; `filled` false leaves what it holds to be asked for by the caller (the start). */
-	async openTab(agent: string, session: string, front = true, filled = true): Promise<void> {
+	async openTab(agent: string, session: string, front = true, filled = true, seed?: Pick<Tab, "folder" | "repo" | "worktree">): Promise<void> {
 		const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
 		if (existing) return front ? this.activate(existing) : undefined;
 		if (!this.agent(agent)) this.agents = await this.askAgents().catch(() => this.agents);
 		if (!this.agent(agent)) return this.flash(`There is no agent called ${agent}.`, "bad");
 		const tab = new Tab("chat", agent, session);
+		// Seed folder/worktree before activating so the sidebar places the row under its folder immediately instead of flashing in "No folder".
+		const listed = this.conversations.get(agent)?.find((c) => c.session === session);
+		tab.folder = seed?.folder ?? listed?.folder;
+		tab.repo = seed?.repo ?? listed?.repo;
+		tab.worktree = seed?.worktree ?? listed?.worktree;
 		tab.held = [];
 		const kept = this.drafts.get(tab.key);
 		if (kept) ((tab.draft = kept.draft), (tab.attachments = kept.attachments), (tab.quotes = kept.quotes), (tab.stashes = kept.stashes ?? []), this.drafts.delete(tab.key));
@@ -3415,13 +3436,17 @@ export class Store extends Model {
 	private async fill(tab: Tab): Promise<void> {
 		const { agent, session } = tab;
 		const [folder, goal, tree, model] = await Promise.all([api.folder(agent, session).catch(() => undefined), api.goal(agent, session).catch(() => undefined), api.worktree(agent, session).catch(() => undefined), api.sessionModel(agent, session).catch(() => undefined)]);
-		tab.folder = folder?.folder;
-		tab.repo = folder?.repo;
-		tab.model = model?.override;
-		tab.modelProblem = model?.modelProblem;
-		tab.worktree = tree?.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
-		tab.workspace = folder?.workspace;
-		learnHome(folder?.workspace);
+		if (folder) {
+			tab.folder = folder.folder;
+			tab.repo = folder.repo;
+			tab.workspace = folder.workspace;
+			learnHome(folder.workspace);
+		}
+		if (model) {
+			tab.model = model.override;
+			tab.modelProblem = model.modelProblem;
+		}
+		if (tree) tab.worktree = tree.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
 		tab.goal = goal?.goal;
 		tab.swarm = (await api.swarm(agent, session).catch(() => undefined))?.swarm;
 		tab.bookmarks = await api.bookmarks(agent, session).catch(() => []);
@@ -3487,6 +3512,24 @@ export class Store extends Model {
 		if (!tab.items.some((x) => x !== mine && x.t === "user" && (steered === undefined ? x.task === task : x.steer?.task === task))) return false;
 		tab.items = tab.items.filter((x) => x !== mine);
 		return true;
+	}
+
+	/** Attached files sent with a message from this session, so editing a waiting message restores them too. */
+	private sentFiles = new WeakMap<Of<"user">, Attachment[]>();
+	/** Waiting message ids currently being withdrawn, so a double click does not fire twice. */
+	private withdrawing = new Set<number>();
+
+	/** Remove a withdrawn waiting message (and any standalone media for it) from a tab; returns what was removed, if still present. */
+	private dropWaiting(tab: Tab, task: number): { item?: Of<"user">; files?: Attachment[] } {
+		const hadRoot = tab.roots.delete(task);
+		const item = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
+		if (!item) return hadRoot ? {} : {};
+		const files = this.sentFiles.get(item);
+		const imgPrefix = `/tasks/${task}/images/`;
+		tab.items = tab.items.filter((x) => x !== item && !(x.t === "media" && (x.waits === task || x.url.includes(imgPrefix))));
+		const ai = tab.awaiting.findIndex((p) => p === said(item));
+		if (ai >= 0) tab.awaiting.splice(ai, 1);
+		return { item, files };
 	}
 
 	/** The owner's message that waits is known now as the task it waits as. */
@@ -3900,7 +3943,10 @@ export class Store extends Model {
 		if (fresh) this.endWork(tab);
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (tab !== this.active) tab.unread = true;
-		if (fresh) this.attention("Pine", isPick(req) ? `${tab.agent} has a question for you` : `${tab.agent} needs your approval`, tab);
+		if (fresh) {
+			const n = formatApprovalNotification(req, this.notificationContext(tab));
+			this.attention(n.title, n.body, tab, n.options);
+		}
 		tab.touch();
 		this.touch();
 		this.badge();
@@ -4025,14 +4071,17 @@ export class Store extends Model {
 		// Asked of pine, which knows a folder by more than how its path was written.
 		const have = (await api.folders(agent, dir).catch(() => [] as Array<{ session: string; folder: string }>))[0];
 		// In a worktree, or asked for a new one, it is always a new conversation: one of its own, beside the others in that folder.
-		if (have && !worktree && !fresh) return this.openTab(agent, have.session);
+		if (have && !worktree && !fresh) return this.openTab(agent, have.session, true, true, { folder: have.folder });
 		const taken = new Set(["main", ...used.map((u) => u.session), ...(await api.sessions(agent).catch(() => [] as Conversation[])).map((x) => x.session)]);
 		let name = sessionName();
 		while (taken.has(name)) name = sessionName();
 		const done = await this.attempt(() => api.setFolder(agent, name, dir));
 		if (!done) return;
 		const made = worktree ? await this.attempt(() => api.makeWorktree(agent, name, typeof worktree === "string" ? worktree : undefined)) : undefined;
-		await this.openTab(agent, name);
+		const seed = made
+			? { folder: made.folder ?? done.folder, repo: true, worktree: { branch: made.branch, base: made.base ?? "", path: made.path, repo: made.repo ?? done.folder ?? dir } }
+			: { folder: done.folder, repo: done.repo };
+		await this.openTab(agent, name, true, true, seed);
 		if (made && this.active?.kind === "chat") this.active.note(worktreeNote(made));
 	}
 
@@ -4064,7 +4113,13 @@ export class Store extends Model {
 			open.map(async ({ agent, session }) => {
 				const [folder, tree] = await Promise.all([api.folder(agent, session).catch(() => undefined), api.worktree(agent, session).catch(() => undefined)]);
 				const worktree = tree?.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
-				for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent && t.session === session) ((t.folder = folder?.folder), (t.repo = folder?.repo), (t.worktree = worktree), t.codeTick++, t.touch());
+				for (const t of this.tabs)
+					if (t.kind === "chat" && t.agent === agent && t.session === session) {
+						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
+						if (tree) t.worktree = worktree;
+						t.codeTick++;
+						t.touch();
+					}
 			}),
 		);
 		await Promise.all([...new Set(items.map((i) => i.agent))].map((agent) => this.refreshConversations(agent)));
@@ -4476,6 +4531,7 @@ export class Store extends Model {
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
 		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, at: Date.now(), ...waits });
+		if (files.length) this.sentFiles.set(mine, files);
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
@@ -4547,6 +4603,44 @@ export class Store extends Model {
 		tab.touch();
 	}
 
+	/**
+	 * Withdraw a waiting message (steered and not yet read, or queued for after the current work).
+	 * With `edit`, stash any current draft and put the message back into the composer so the owner
+	 * can change it before the agent sees it.
+	 */
+	async withdrawWaiting(tab: Tab, task: number, edit: boolean): Promise<void> {
+		if (tab.kind !== "chat" || this.withdrawing.has(task)) return;
+		this.withdrawing.add(task);
+		const before = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
+		const files = before ? this.sentFiles.get(before) : undefined;
+		const isSteered = Boolean(before?.steer);
+		try {
+			const r = await this.attempt(() => api.withdraw(task));
+			if (!r) return;
+			if (!r.withdrawn) {
+				this.flash(isSteered ? "The agent has already read it." : "The agent has already started it.", "muted", 3000);
+				tab.touch();
+				return;
+			}
+			this.dropWaiting(tab, task);
+			if (edit) {
+				if (tab.drafted) tab.stash();
+				const quotes = r.quotes ?? before?.quotes ?? [];
+				tab.draft = quotes.length ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
+				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+				tab.attachments = files ? [...files] : [];
+				tab.replying = undefined;
+				this.ask_("focus-input");
+			}
+			tab.touch();
+			this.touch();
+			this.badge();
+			void this.refreshConversations(tab.agent);
+		} finally {
+			this.withdrawing.delete(task);
+		}
+	}
+
 	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it. */
 	async undo(tab: Tab, redo: boolean, to?: number): Promise<void> {
 		if (tab.kind !== "chat") return;
@@ -4580,9 +4674,17 @@ export class Store extends Model {
 
 	/** Go on in a new conversation from message `at` of this one, or from all of it; this one stays as it is. */
 	async branch(agent: string, session: string, at?: number, worktree = false): Promise<void> {
+		const from = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session) ?? this.conversations.get(agent)?.find((c) => c.session === session);
 		const r = await this.attempt(() => api.branch(agent, session, at, worktree));
 		if (!r) return;
-		await this.openTab(agent, r.session);
+		const repo = r.worktree?.repo ?? from?.worktree?.repo ?? from?.folder;
+		const seed =
+			r.worktree && repo
+				? { folder: r.worktree.folder ?? r.worktree.path, repo: true, worktree: { branch: r.worktree.branch, base: r.worktree.base ?? "", path: r.worktree.path, repo } }
+				: from?.folder
+					? { folder: from.folder, repo: from.repo }
+					: undefined;
+		await this.openTab(agent, r.session, true, true, seed);
 		if (r.worktree && this.active?.kind === "chat") this.active.note(worktreeNote(r.worktree));
 		this.flash(`This is a branch of ${this.titleOf(agent, session)}${at !== undefined ? " from that message" : ""}. What you say here stays here.${r.outside ? " It contains outside content, like the original conversation." : ""}`, "muted", 5000);
 		void this.refreshConversations(agent);
@@ -5304,6 +5406,15 @@ export class Store extends Model {
 		const chat = tab?.kind === "chat" ? tab : undefined;
 		// A folder opened with the app from the Finder is this computer's.
 		if (name.startsWith("folder:")) return this.remote ? this.flash(`That folder is on this computer, but the app uses the pine on ${this.remote}. Use this ${computerWord(this.platform)}'s pine to open it.`, "warn", 7000) : this.openFolder(name.slice(7));
+		if (name.startsWith("approval:")) {
+			const id = name.slice(9);
+			const owner = this.tabs.find((t) => t.approvals.has(id));
+			if (owner) {
+				this.activate(owner);
+				this.ask(id);
+			}
+			return;
+		}
 		if (name.startsWith("focus:")) return this.activate(this.tabs.find((t) => t.key === name.slice(6)));
 		if (name.startsWith("tab-")) return this.activate(this.siblings(this.active)[Number(name.slice(4)) - 1]);
 		if (name.startsWith("code-")) {
@@ -5511,7 +5622,8 @@ export class Store extends Model {
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent) ?? this.active;
 			if (!tab) return;
 			if (tab !== this.active) tab.unread = true;
-			this.attention("Pine", `${String(p.agent)} has a question for you`, tab);
+			const n = formatQuestionNotification(String(p.agent), { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined }, this.notificationContext(tab));
+			this.attention(n.title, n.body, tab, n.options);
 			this.dirty.add(tab);
 			return;
 		}
@@ -5597,6 +5709,23 @@ export class Store extends Model {
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === p.by);
 				if (it?.steer) ((it.steer.read = Number(p.at) || Date.now()), it.v++, this.dirty.add(tab));
 			}
+			return;
+		}
+
+		if (kind === "withdrawn") {
+			// A waiting message (steered or queued) was withdrawn before the agent read or started it.
+			const task = Number(p.task);
+			let changed = false;
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
+				const had = tab.roots.has(task);
+				if (this.dropWaiting(tab, task).item || had) {
+					this.dirty.add(tab);
+					this.dirty.add(this);
+					changed = true;
+				}
+			}
+			if (changed) this.badge();
 			return;
 		}
 
@@ -6001,7 +6130,13 @@ export class Store extends Model {
 				this.takeStats(tab, p.stats);
 				tab.programsWatchUntil = Date.now() + 6000;
 				if (tab === this.active) void this.pollPrograms();
-				if (p.status !== "cancelled" && !tab.busy) this.attention("Pine", `${tab.agent} ${p.status === "done" ? "is done" : "stopped with an error"}`, tab);
+				if (p.status !== "cancelled" && !tab.busy) {
+					const rawAnswer = typeof p.text === "string" && p.text.trim() ? p.text : item?.text || (tab.said?.task === p.task ? tab.said?.item.text : "") || "";
+					if (!(p.status === "done" && silent(rawAnswer))) {
+						const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
+						this.attention(n.title, n.body, tab, n.options);
+					}
+				}
 				if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
