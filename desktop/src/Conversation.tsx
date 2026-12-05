@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FolderIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SendHorizontalIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FolderIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -407,29 +407,29 @@ function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 	if (steer.read) return <span data-slot="steer" data-state="read" className="font-normal">read {new Date(steer.read).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>;
 	// Work that ended without reading it: it is answered on its own, next.
 	if (!tab.running.has(steer.into)) return null;
-	// As OwnerActions above: a muted label in font-normal beside ghost icon buttons, gap-2 between them.
+	// Muted status beside a compact outline Send now button and quiet ghost icon actions (as OwnerActions).
 	return (
-		<span data-slot="steer" data-state="unread" className="flex flex-wrap items-center justify-end gap-2">
+		<span data-slot="steer" data-state="unread" className="flex flex-wrap items-center justify-end gap-1.5">
 			<span className="font-normal">not read yet</span>
-			<span className="flex">
+			<span className="flex items-center gap-0.5">
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="send-now" aria-label="Send now" onClick={() => void store.sendNow(tab, steer)} />}>
-						<SendHorizontalIcon />
-					</TooltipTrigger>
-					<TooltipContent>Send now: interrupts the agent, hands it this message, and lets it continue</TooltipContent>
+					<TooltipTrigger render={<Button variant="outline" size="xs" data-action="send-now" onClick={() => void store.sendNow(tab, steer)} />}>Send now</TooltipTrigger>
+					<TooltipContent>Interrupts the agent, hands it this message, and lets it continue</TooltipContent>
 				</HoverTooltip>
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="edit-waiting" aria-label="Edit message" onClick={() => void store.withdrawWaiting(tab, steer.task, true)} />}>
-						<PencilIcon />
-					</TooltipTrigger>
-					<TooltipContent>Edit: pulls this message back into the input box before the agent reads it</TooltipContent>
-				</HoverTooltip>
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="cancel-waiting" aria-label="Cancel message" onClick={() => void store.withdrawWaiting(tab, steer.task, false)} />}>
-						<XIcon />
-					</TooltipTrigger>
-					<TooltipContent>Cancel: removes this message before the agent reads it</TooltipContent>
-				</HoverTooltip>
+				<span className="flex">
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="edit-waiting" aria-label="Edit message" onClick={() => void store.withdrawWaiting(tab, steer.task, true)} />}>
+							<PencilIcon />
+						</TooltipTrigger>
+						<TooltipContent>Edit: pulls this message back into the input box before the agent reads it</TooltipContent>
+					</HoverTooltip>
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="cancel-waiting" aria-label="Cancel message" onClick={() => void store.withdrawWaiting(tab, steer.task, false)} />}>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent>Cancel: removes this message before the agent reads it</TooltipContent>
+					</HoverTooltip>
+				</span>
 			</span>
 		</span>
 	);
@@ -439,7 +439,7 @@ function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable: boolean }) {
 	if (!editable) return <span data-slot="queued" className="font-normal">queued, after the current work</span>;
 	return (
-		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-2">
+		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-1">
 			<span className="font-normal">queued, after the current work</span>
 			<span className="flex">
 				<HoverTooltip>
