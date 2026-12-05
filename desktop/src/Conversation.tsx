@@ -408,22 +408,22 @@ function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 	// Work that ended without reading it: it is answered on its own, next.
 	if (!tab.running.has(steer.into)) return null;
 	return (
-		<span data-slot="steer" data-state="unread" className="flex flex-wrap items-center justify-end gap-1">
-			not read yet ·
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="link" size="xs" data-action="send-now" onClick={() => void store.sendNow(tab, steer)} />}>send now</TooltipTrigger>
-				<TooltipContent>Interrupts the agent, hands it this message, and lets it continue</TooltipContent>
-			</HoverTooltip>
-			·
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="link" size="xs" data-action="edit-waiting" onClick={() => void store.withdrawWaiting(tab, steer.task, true)} />}>edit</TooltipTrigger>
-				<TooltipContent>Withdraws this message into the input box so you can edit it before the agent reads it</TooltipContent>
-			</HoverTooltip>
-			·
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="link" size="xs" data-action="cancel-waiting" onClick={() => void store.withdrawWaiting(tab, steer.task, false)} />}>cancel</TooltipTrigger>
-				<TooltipContent>Cancels this message before the agent reads it</TooltipContent>
-			</HoverTooltip>
+		<span data-slot="steer" data-state="unread" className="flex flex-wrap items-center justify-end gap-x-1">
+			<span className="font-normal">not read yet</span>
+			<span className="flex items-center">
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="link" size="xs" data-action="send-now" onClick={() => void store.sendNow(tab, steer)} />}>send now</TooltipTrigger>
+					<TooltipContent>Interrupts the agent, hands it this message, and lets it continue</TooltipContent>
+				</HoverTooltip>
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="link" size="xs" data-action="edit-waiting" onClick={() => void store.withdrawWaiting(tab, steer.task, true)} />}>edit</TooltipTrigger>
+					<TooltipContent>Withdraws this message into the input box so you can edit it before the agent reads it</TooltipContent>
+				</HoverTooltip>
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="link" size="xs" data-action="cancel-waiting" onClick={() => void store.withdrawWaiting(tab, steer.task, false)} />}>cancel</TooltipTrigger>
+					<TooltipContent>Cancels this message before the agent reads it</TooltipContent>
+				</HoverTooltip>
+			</span>
 		</span>
 	);
 }
@@ -432,17 +432,18 @@ function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable: boolean }) {
 	if (!editable) return <span data-slot="queued">queued, after the current work</span>;
 	return (
-		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-1">
-			queued, after the current work ·
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="link" size="xs" data-action="edit-waiting" onClick={() => void store.withdrawWaiting(tab, task, true)} />}>edit</TooltipTrigger>
-				<TooltipContent>Withdraws this message into the input box so you can edit it before it starts</TooltipContent>
-			</HoverTooltip>
-			·
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="link" size="xs" data-action="cancel-waiting" onClick={() => void store.withdrawWaiting(tab, task, false)} />}>cancel</TooltipTrigger>
-				<TooltipContent>Cancels this queued message before it starts</TooltipContent>
-			</HoverTooltip>
+		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-x-1">
+			<span className="font-normal">queued, after the current work</span>
+			<span className="flex items-center">
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="link" size="xs" data-action="edit-waiting" onClick={() => void store.withdrawWaiting(tab, task, true)} />}>edit</TooltipTrigger>
+					<TooltipContent>Withdraws this message into the input box so you can edit it before it starts</TooltipContent>
+				</HoverTooltip>
+				<HoverTooltip>
+					<TooltipTrigger render={<Button variant="link" size="xs" data-action="cancel-waiting" onClick={() => void store.withdrawWaiting(tab, task, false)} />}>cancel</TooltipTrigger>
+					<TooltipContent>Cancels this queued message before it starts</TooltipContent>
+				</HoverTooltip>
+			</span>
 		</span>
 	);
 }
