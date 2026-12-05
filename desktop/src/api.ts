@@ -536,6 +536,12 @@ export interface Skill {
 	/** In a skill folder of the agent's: a file in the agent's workspace, which the agent edits itself. */
 	own?: boolean;
 	folder?: string;
+	/** Installed through an extension/package: read-only, managed under Extensions. */
+	fromExtension?: string;
+	/** Excluded from the model's prompt: invoked directly by the owner with `/<name>` or `/skill:<name>`. */
+	disableModelInvocation?: boolean;
+	/** Optional `argument-hint` from SKILL.md frontmatter, shown in slash autocomplete. */
+	argumentHint?: string;
 	agent?: string;
 	session?: string;
 	instructions?: string;

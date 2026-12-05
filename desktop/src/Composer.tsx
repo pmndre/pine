@@ -19,7 +19,7 @@ import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { COMMANDS, runSlash } from "./commands.ts";
+import { COMMANDS, runSlash, skillsForTab, skillSlashValue } from "./commands.ts";
 import { type Attachment, attachmentMention, REASONING_ABOUT, store, type Tab, useModel, useSignal } from "./model.ts";
 import { baseName, MODES, shortcut, size, tilde } from "./text.ts";
 
@@ -183,13 +183,24 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		area.current?.focus();
 	};
 
-	/** What is being typed right before the cursor: a command at the start of the input, or a file after an @. */
+	/** What is being typed right before the cursor: a command or skill at the start of the input, or a file after an @. */
 	const suggest = async (value: string, cursor: number) => {
 		const before = value.slice(0, cursor);
-		if (/^\/[a-z]*$/i.test(before)) {
+		if (/^\/[a-z0-9:-]*$/i.test(before)) {
 			const word = before.slice(1).toLowerCase();
 			setKind("slash");
-			return setItems(COMMANDS.filter((c) => c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about })));
+			const cmds = COMMANDS.filter((c) => c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
+			const skWord = word.startsWith("skill:") ? word.slice(6) : word;
+			const skills = skillsForTab(store.skills, tab)
+				.filter((sk) => {
+					const val = skillSlashValue(sk.name);
+					return val.startsWith(word) || sk.name.startsWith(skWord) || (word.startsWith("skill:") && sk.name.startsWith(skWord));
+				})
+				.map((sk) => {
+					const val = word.startsWith("skill:") ? `skill:${sk.name}` : skillSlashValue(sk.name);
+					return { value: val, label: `/${val}${sk.argumentHint ? ` ${sk.argumentHint}` : ""}`, about: sk.description };
+				});
+			return setItems([...cmds, ...skills].slice(0, 20));
 		}
 		const mention = /(?:^|\s)@([^\s@]*)$/.exec(before);
 		if (mention) {
@@ -271,7 +282,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (command) {
 			tab.inputs.push(value);
 			set("");
-			return runSlash(value.slice(1), tab);
+			return runSlash(value.slice(1), tab, whenBusy);
 		}
 		// The card above takes what is typed (pine's own step in "Onboarding" before a model answers): it does
 		// not wait behind the work, and is the card's. An agent's questions take nothing: what is typed is a message.

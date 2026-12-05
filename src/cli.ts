@@ -6,7 +6,7 @@ import { ConfigError, defaultHome, delegatesText, effectiveMcp, loadConfig, main
 import { audit, levelOf } from "./security.ts";
 import { pineManual, showRead, showSearch } from "./manual.ts";
 import { modelKeys } from "./models.ts";
-import { allSkills, allUnreadSkills, listSkills } from "./skills.ts";
+import { allSkillsFull, allUnreadSkills, listSkills } from "./skills.ts";
 import { whenText } from "./timers.ts";
 import { expandHome, since } from "./util.ts";
 
@@ -812,7 +812,7 @@ async function main(): Promise<void> {
 	}
 
 	if (cmd === "skills") {
-		const list = allSkills(cfg);
+		const list = await allSkillsFull(cfg);
 		const unread = allUnreadSkills(cfg);
 		const cannot = () => {
 			if (!unread.length) return;
@@ -822,7 +822,9 @@ async function main(): Promise<void> {
 		if (!list.length && unread.length) return cannot();
 		if (!list.length) return out("no skills yet. An agent writes one when you ask it to (\"make a skill for this\"), or put a folder with a SKILL.md into the skills folder of pine's home or of an agent; see docs/references/agents.md");
 		for (const s of list) {
-			out(`${s.name}  ${s.scope === "global" ? "all agents" : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`}${s.managed ? "" : s.own ? "  [in a skill folder of the agent, which it edits itself]" : "  [yours, from the configuration]"}`);
+			const origin = s.managed ? "" : s.own ? "  [in a skill folder of the agent, which it edits itself]" : s.fromExtension ? `  [from extension ${s.fromExtension}]` : "  [yours, from the configuration]";
+			const invoke = s.disableModelInvocation ? "  [/slash only]" : "";
+			out(`${s.name}  ${s.scope === "global" ? "all agents" : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`}${origin}${invoke}`);
 			out(`    ${s.description}`);
 			out(`    ${s.dir}`);
 		}

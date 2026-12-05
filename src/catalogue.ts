@@ -30,7 +30,7 @@ import { SETTINGS } from "./admin.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "manual", "skill", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -389,6 +389,7 @@ const SHORT: Record<string, string> = {
 	todo: "Keep a short list of the steps of a task that has several. Send the whole list each time: at the start, when a step begins (in_progress, one at a time) and when one is done. Your owner sees it. An empty list clears it.",
 	question: "Ask your owner one question you cannot go on without. Offer two to six options when you can, each a short label with a line on what it means, the one you recommend first; multiSelect when several may be picked. One question per call. It returns at once: then end your turn unless you can go on without the answer, which comes as your owner's next message. Not for permission: that is asked by itself.",
 	manual: 'Search pine\'s own manual: how pine works and is set up (your tools, event sources and their options, schedules, MCP servers, skills, agents, every configuration key, modes and approvals, the sandbox, the terminal UI, the pine command). "search": short queries in plain words, one thing each. "read": ids of parts to read in full. Search first, then read the part that fits.',
+	skill: 'Load one of your skills by exact name (its SKILL.md instructions and folder path for files beside it). Use when a task or another skill asks to invoke a skill by name. Skills marked disable-model-invocation can only be invoked by your owner with /<name>.',
 };
 
 /** Tools whose declaration is left as it is: their arguments are few, and what is said about them is short already. */

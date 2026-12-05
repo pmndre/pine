@@ -28,7 +28,10 @@ export const whenShort = (x: Schedule) => (x.every ? `every ${x.every}` : x.at ?
 
 export { LISTS };
 /** Says that one of the lists changed, so that every list on screen asks again (`LISTS`). */
-export const changed = () => LISTS.touch();
+export const changed = () => {
+	LISTS.touch();
+	void store.refreshSkills();
+};
 
 // A time in milliseconds as pine.json writes it: 5m, 30s, 2h.
 export const span = (ms: number) => (ms % 3_600_000 === 0 ? `${ms / 3_600_000}h` : ms % 60_000 === 0 ? `${ms / 60_000}m` : ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`);

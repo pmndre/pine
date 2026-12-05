@@ -402,32 +402,59 @@ class Button implements Component {
  * letters of their name; everything else is the library's own completion (commands and their
  * arguments). The files are the daemon's to list: the UI is only a client.
  */
+type TuiSkill = { name: string; description: string; scope: "local" | "agent" | "global"; agent?: string; session?: string; disableModelInvocation?: boolean; argumentHint?: string };
+
 class Mentions implements AutocompleteProvider {
 	triggerCharacters = ["@"];
 	private inner: AutocompleteProvider;
 	private find: (query: string) => Promise<string[]>;
-	constructor(inner: AutocompleteProvider, find: (query: string) => Promise<string[]>) {
+	private skillItems: (word: string) => AutocompleteItem[];
+	constructor(inner: AutocompleteProvider, find: (query: string) => Promise<string[]>, skillItems: (word: string) => AutocompleteItem[] = () => []) {
 		this.inner = inner;
 		this.find = find;
+		this.skillItems = skillItems;
 	}
 	/** What was typed after an "@" that begins a word, up to the cursor. */
 	private typed(lines: string[], line: number, col: number): string | undefined {
 		return (lines[line] ?? "").slice(0, col).match(/(?:^|\s)@([^\s@#]*)$/)?.[1];
 	}
+	/** What was typed after a leading "/" on line 0, up to the cursor. */
+	private slash(lines: string[], line: number, col: number): string | undefined {
+		if (line !== 0) return undefined;
+		return (lines[0] ?? "").slice(0, col).match(/^\/([a-z0-9:-]*)$/i)?.[1];
+	}
 	async getSuggestions(lines: string[], line: number, col: number, options: { signal: AbortSignal; force?: boolean }) {
 		const typed = this.typed(lines, line, col);
-		if (typed === undefined) return this.inner.getSuggestions(lines, line, col, options);
-		const files = await this.find(typed).catch(() => [] as string[]);
-		if (options.signal.aborted || !files.length) return null;
-		return { items: files.map((f) => ({ value: `@${f}`, label: f.slice(f.lastIndexOf("/") + 1), description: f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : undefined })), prefix: `@${typed}` };
+		if (typed !== undefined) {
+			const files = await this.find(typed).catch(() => [] as string[]);
+			if (options.signal.aborted || !files.length) return null;
+			return { items: files.map((f) => ({ value: `@${f}`, label: f.slice(f.lastIndexOf("/") + 1), description: f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : undefined })), prefix: `@${typed}` };
+		}
+		const base = await this.inner.getSuggestions(lines, line, col, options);
+		const word = this.slash(lines, line, col);
+		if (word === undefined) return base;
+		const skills = this.skillItems(word.toLowerCase());
+		if (!skills.length) return base;
+		const items = [...(base?.items ?? []), ...skills];
+		return { items, prefix: base?.prefix ?? `/${word}` };
 	}
 	applyCompletion(lines: string[], line: number, col: number, item: AutocompleteItem, prefix: string) {
-		if (!item.value.startsWith("@") || this.typed(lines, line, col) === undefined) return this.inner.applyCompletion(lines, line, col, item, prefix);
-		const text = lines[line] ?? "";
-		const start = col - prefix.length;
-		const next = [...lines];
-		next[line] = `${text.slice(0, start)}${item.value} ${text.slice(col).replace(/^ /, "")}`;
-		return { lines: next, cursorLine: line, cursorCol: start + item.value.length + 1 };
+		if (item.value.startsWith("@") && this.typed(lines, line, col) !== undefined) {
+			const text = lines[line] ?? "";
+			const start = col - prefix.length;
+			const next = [...lines];
+			next[line] = `${text.slice(0, start)}${item.value} ${text.slice(col).replace(/^ /, "")}`;
+			return { lines: next, cursorLine: line, cursorCol: start + item.value.length + 1 };
+		}
+		if (this.slash(lines, line, col) !== undefined && prefix.startsWith("/")) {
+			const text = lines[line] ?? "";
+			const start = col - prefix.length;
+			const insert = item.value.startsWith("/") ? item.value : `/${item.value}`;
+			const next = [...lines];
+			next[line] = `${text.slice(0, start)}${insert} ${text.slice(col).replace(/^ /, "")}`;
+			return { lines: next, cursorLine: line, cursorCol: start + insert.length + 1 };
+		}
+		return this.inner.applyCompletion(lines, line, col, item, prefix);
 	}
 	shouldTriggerFileCompletion(lines: string[], line: number, col: number): boolean {
 		return this.typed(lines, line, col) !== undefined || (this.inner.shouldTriggerFileCompletion?.(lines, line, col) ?? false);
@@ -1436,6 +1463,7 @@ export class PineTui {
 	private active!: Tab;
 	private nextTabId = 1;
 	private agents: AgentInfo[] = [];
+	private skillsList: TuiSkill[] = [];
 	private commands: Command[] = [];
 	private connected = false;
 	private notice = "";
@@ -1517,13 +1545,17 @@ export class PineTui {
 		});
 		this.defineCommands();
 		this.editor.setAutocompleteProvider(
-			new Mentions(new CombinedAutocompleteProvider(this.commands, process.cwd(), null), async (query) => {
-				const t = this.active;
-				if (t?.kind !== "chat") return [];
-				const files = (await this.client.find(t.agent, t.session, query)).files;
-				for (const f of files) t.files.add(f);
-				return files;
-			}),
+			new Mentions(
+				new CombinedAutocompleteProvider(this.commands, process.cwd(), null),
+				async (query) => {
+					const t = this.active;
+					if (t?.kind !== "chat") return [];
+					const files = (await this.client.find(t.agent, t.session, query)).files;
+					for (const f of files) t.files.add(f);
+					return files;
+				},
+				(word) => this.skillSuggestions(word),
+			),
 		);
 		this.tui.addInputListener((data) => (this.onKey(data) ? { consume: true } : undefined));
 		// A menu or question is modal: a click beside it does not reach the tabs and the bar
@@ -1545,6 +1577,7 @@ export class PineTui {
 	async start(): Promise<void> {
 		this.agents = await this.client.agents();
 		if (!this.agents.length) throw new Error("the daemon has no agents");
+		void this.refreshSkills();
 		const first = this.agents.find((a) => a.main) ?? this.agents[0];
 		this.unsubscribe = this.client.subscribe(
 			(e) => this.onEvent(e),
@@ -2538,7 +2571,7 @@ export class PineTui {
 		if (!typed) return;
 		this.editor.addToHistory(typed);
 		this.editor.setText("");
-		if (typed.startsWith("/")) return this.run(typed.slice(1));
+		if (typed.startsWith("/") && !typed.startsWith("//") && !this.isSkillSlash(typed)) return this.run(typed.slice(1));
 		const tab = this.active;
 		if (tab.kind !== "chat") return this.flash(tab.kind === "task" ? "this tab shows one task's work and takes no messages; write in the conversation tab" : "this tab only shows events; switch to a conversation tab to write");
 		// The owner's message answers what was asked, whatever it says: after it nothing is open.
@@ -3373,6 +3406,55 @@ export class PineTui {
 		];
 	}
 
+	private async refreshSkills(): Promise<void> {
+		this.skillsList = await this.client.skills().catch(() => this.skillsList);
+	}
+
+	/** Skills visible in the active conversation tab, nearest scope first. */
+	private skillsForActive(): TuiSkill[] {
+		const tab = this.active;
+		if (!tab || tab.kind !== "chat") return [];
+		const safe = tab.session.replace(/[^a-zA-Z0-9._-]/g, "_");
+		const local = this.skillsList.filter((s) => s.scope === "local" && s.agent === tab.agent && (s.session === tab.session || s.session === safe));
+		const agent = this.skillsList.filter((s) => s.scope === "agent" && s.agent === tab.agent);
+		const global = this.skillsList.filter((s) => s.scope === "global");
+		const out: TuiSkill[] = [];
+		const seen = new Set<string>();
+		for (const s of [...local, ...agent, ...global]) {
+			if (seen.has(s.name)) continue;
+			seen.add(s.name);
+			out.push(s);
+		}
+		return out;
+	}
+
+	private skillSlashValue(name: string): string {
+		return this.commands.some((x) => x.name === name) ? `skill:${name}` : name;
+	}
+
+	private skillSuggestions(word: string): AutocompleteItem[] {
+		const skWord = word.startsWith("skill:") ? word.slice(6) : word;
+		return this.skillsForActive()
+			.filter((sk) => {
+				const val = this.skillSlashValue(sk.name);
+				return val.startsWith(word) || sk.name.startsWith(skWord);
+			})
+			.map((sk) => {
+				const val = word.startsWith("skill:") ? `skill:${sk.name}` : this.skillSlashValue(sk.name);
+				return { value: val, label: `/${val}${sk.argumentHint ? ` ${sk.argumentHint}` : ""}`, description: sk.description };
+			});
+	}
+
+	/** Whether a leading `/...` input targets a skill rather than a built-in TUI command. */
+	private isSkillSlash(typed: string): boolean {
+		const m = /^\/(\S+)/.exec(typed);
+		if (!m) return false;
+		const lower = m[1].toLowerCase();
+		if (this.commands.some((x) => x.name === lower)) return false;
+		if (lower.startsWith("skill:") && lower.length > 6) return true;
+		return this.skillsForActive().some((s) => s.name === lower);
+	}
+
 	private async run(input: string): Promise<void> {
 		const m = input.match(/^(\S+)\s*([\s\S]*)$/);
 		const cmd = m && this.commands.find((x) => x.name === m[1]);
@@ -3536,6 +3618,7 @@ export class PineTui {
 			return;
 		}
 		if (e.topic === "pine/conversation") return void this.followed(p);
+		if (e.topic === "pine/skills") return void this.refreshSkills();
 		if (e.topic === "pine/settings") return void (p.key === "ui.toolCalls" && this.refreshToolCalls());
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());

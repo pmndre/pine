@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -2560,8 +2560,19 @@ export class Store extends Model {
 		await api.pinSession(main.id, SETUP, true).catch(() => {});
 	}
 
+	/** Skills loaded across agents, cached for slash autocomplete in the composer. */
+	skills: Skill[] = [];
+
 	/** The toast about skill files pine cannot read: its id while shown, and which files it was said for. */
 	private unread: { id?: string; said?: string } = {};
+
+	/** Refresh the cached skills list for slash autocomplete without disturbing the unread-skills toast. */
+	async refreshSkills(): Promise<void> {
+		const all = await api.skills().catch(() => undefined);
+		if (!all) return;
+		this.skills = all;
+		this.touch();
+	}
 
 	/**
 	 * Say in one warning that stays, however many there are, that skill files cannot be read. Said
@@ -2569,6 +2580,7 @@ export class Store extends Model {
 	 * away when there are none left.
 	 */
 	async checkSkills(): Promise<void> {
+		void this.refreshSkills();
 		const host = this.service?.host ?? "";
 		// An older pine has no such call: nothing to say.
 		const list = await api.unreadSkills().catch(() => []);

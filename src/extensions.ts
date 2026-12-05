@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, PineConfig } from "./config.ts";
+import { isInside, realish } from "./security.ts";
 import { errText } from "./util.ts";
 
 export type ExtensionKind = "npm" | "git" | "local";
@@ -249,6 +250,42 @@ function inStore(store: string, scope: "global" | "agent", agent?: string): Prom
 	return found;
 }
 
+/**
+ * A Claude Code / Agent Skills plugin manifest (`.claude-plugin/plugin.json`) that lists which
+ * skill folders of a repository are published (skipping drafts or unrelated folders). Ignored when
+ * `package.json` carries a `pi` manifest of its own. Every path is kept strictly inside `pkgDir`.
+ */
+function claudePluginSkills(pkgDir: string): string[] | undefined {
+	try {
+		const pkgPath = path.join(pkgDir, "package.json");
+		if (fs.existsSync(pkgPath)) {
+			const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+			if (pkg?.pi && typeof pkg.pi === "object") return undefined;
+		}
+	} catch {}
+	const manifest = path.join(pkgDir, ".claude-plugin", "plugin.json");
+	if (!fs.existsSync(manifest)) return undefined;
+	try {
+		const json = JSON.parse(fs.readFileSync(manifest, "utf8"));
+		if (!Array.isArray(json?.skills)) return undefined;
+		const root = realish(pkgDir);
+		const out: string[] = [];
+		for (const entry of json.skills) {
+			if (typeof entry !== "string" || !entry.trim()) continue;
+			const resolved = path.resolve(pkgDir, entry);
+			if (!fs.existsSync(resolved)) continue;
+			const real = realish(resolved);
+			if (!isInside(root, real)) continue;
+			const st = fs.statSync(real);
+			if (st.isDirectory()) out.push(real);
+			else if (st.isFile() && path.basename(real) === "SKILL.md") out.push(path.dirname(real));
+		}
+		return [...new Set(out)];
+	} catch {
+		return undefined;
+	}
+}
+
 async function lookInto(store: string, scope: "global" | "agent", agent?: string): Promise<ExtensionInfo[]> {
 	const sources = readSettings(store).packages.map(sourceOf).filter(Boolean);
 	if (!sources.length) return [];
@@ -268,8 +305,10 @@ async function lookInto(store: string, scope: "global" | "agent", agent?: string
 		// With "/" on every system: the list is read by the owner and by UIs, not opened.
 		const rel = (p: string) => (there && fs.statSync(at).isDirectory() ? path.relative(at, p).split(path.sep).join("/") : path.basename(p));
 		const exts = of(resolved.extensions as any, source);
-		// A skill is its folder; pi names the SKILL.md in it.
-		const skills = [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)))];
+		// A skill is its folder; pi names the SKILL.md in it. A Claude plugin manifest narrows the
+		// list to the skills the repository publishes, keeping every path inside the package root.
+		const manifestSkills = there && fs.statSync(at).isDirectory() ? claudePluginSkills(at) : undefined;
+		const skills = manifestSkills ?? [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)))];
 		const prompts = of(resolved.prompts as any, source).length;
 		const themes = of(resolved.themes as any, source).length;
 		const fallback = kind === "npm" ? npmSafe(source) : kind === "git" ? (source.split("@")[0].split("/").at(-1) ?? source) : path.basename(source).replace(/\.(ts|js|mjs)$/, "");
@@ -324,11 +363,19 @@ export function installedSources(cfg: PineConfig): Array<{ source: string; agent
 	return [...readSettings(storeDir(cfg)).packages.map((p) => ({ source: sourceOf(p) })), ...Object.values(cfg.agents).flatMap((a) => readSettings(storeDir(cfg, a)).packages.map((p) => ({ source: sourceOf(p), agent: a.id })))];
 }
 
+export interface ExtensionSkillDir {
+	dir: string;
+	scope: "global" | "agent";
+	agent?: string;
+	fromExtension: string;
+}
+
 /** What a session of this agent loads from pine's folders: extension files and skill folders. */
-export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ extensions: string[]; skills: string[]; roots: string[] }> {
+export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ extensions: string[]; skills: string[]; skillEntries: ExtensionSkillDir[]; roots: string[] }> {
 	const stores = [storeDir(cfg), storeDir(cfg, agent)];
 	const extensions: string[] = [];
 	const skills: string[] = [];
+	const skillEntries: ExtensionSkillDir[] = [];
 	for (const [i, store] of stores.entries()) {
 		let found: ExtensionInfo[] = [];
 		try {
@@ -340,9 +387,10 @@ export async function loadedFor(cfg: PineConfig, agent: AgentConfig): Promise<{ 
 			if (x.problem) continue;
 			extensions.push(...x.load.extensions);
 			skills.push(...x.load.skills);
+			for (const dir of x.load.skills) skillEntries.push({ dir, scope: x.scope, ...(x.agent ? { agent: x.agent } : {}), fromExtension: x.name });
 		}
 	}
-	return { extensions: [...new Set(extensions)], skills: [...new Set(skills)], roots: stores };
+	return { extensions: [...new Set(extensions)], skills: [...new Set(skills)], skillEntries, roots: stores };
 }
 
 /**

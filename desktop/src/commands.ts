@@ -1,6 +1,6 @@
 // What can be asked for by name: in the palette, from a menu, or typed with a slash in front, as
 // in the terminal UI. One list, so that the three never differ.
-import { api } from "./api.ts";
+import { api, type Skill } from "./api.ts";
 import { isPick, store, type Tab } from "./model.ts";
 import { ago, errText, MODES, oneLine, plural, REASONING, short } from "./text.ts";
 
@@ -287,13 +287,46 @@ async function answer(args: string, allow: boolean): Promise<void> {
 	await store.decide(target, allow, always);
 }
 
-/** Run what was typed after a slash. */
-export async function runSlash(text: string, tab: Tab | undefined): Promise<void> {
-	const [name, ...rest] = text.trim().split(/\s+/);
-	const cmd = COMMANDS.find((c) => c.name === name.toLowerCase());
-	if (!cmd) return store.flash(`There is no command /${name}. Type / to see them.`, "bad");
+const safeSession = (s: string) => s.replace(/[^a-zA-Z0-9._-]/g, "_");
+
+/** Skills available in one conversation tab, nearest scope first (local > agent > global), deduplicated by name. */
+export function skillsForTab(skills: Skill[], tab: Tab | undefined): Skill[] {
+	if (!tab || tab.kind !== "chat") return [];
+	const safe = safeSession(tab.session);
+	const local = skills.filter((s) => s.scope === "local" && s.agent === tab.agent && (s.session === tab.session || s.session === safe));
+	const agent = skills.filter((s) => s.scope === "agent" && s.agent === tab.agent);
+	const global = skills.filter((s) => s.scope === "global");
+	const out: Skill[] = [];
+	const seen = new Set<string>();
+	for (const s of [...local, ...agent, ...global]) {
+		if (seen.has(s.name)) continue;
+		seen.add(s.name);
+		out.push(s);
+	}
+	return out;
+}
+
+/** The slash token for a skill: `/<name>`, or `/skill:<name>` when a built-in Pine command owns `/<name>`. */
+export const skillSlashValue = (name: string): string => (COMMANDS.some((c) => c.name === name) ? `skill:${name}` : name);
+
+/** Run what was typed after a slash. Built-in Pine commands take priority; matching skills are sent to the daemon. */
+export async function runSlash(text: string, tab: Tab | undefined, whenBusy: "steer" | "queue" = "steer"): Promise<void> {
+	const trimmed = text.trim();
+	const [raw, ...rest] = trimmed.split(/\s+/);
+	const lower = (raw ?? "").toLowerCase();
+	const cmd = COMMANDS.find((c) => c.name === lower);
+	if (!cmd) {
+		const explicit = lower.startsWith("skill:");
+		const skillName = explicit ? lower.slice(6) : lower;
+		const matched = tab?.kind === "chat" && skillName ? skillsForTab(store.skills, tab).find((s) => s.name === skillName) : undefined;
+		if (tab?.kind === "chat" && (matched || (explicit && skillName))) {
+			await store.submit(tab, `/${trimmed}`, whenBusy);
+			return;
+		}
+		return store.flash(`There is no command /${raw}. Type / to see them.`, "bad");
+	}
 	try {
-		await cmd.run(text.trim().slice(name.length).trim() || rest.join(" "), tab);
+		await cmd.run(trimmed.slice(raw.length).trim() || rest.join(" "), tab);
 	} catch (e) {
 		store.flash(errText(e), "bad");
 	}

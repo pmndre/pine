@@ -17,7 +17,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { dropConversationSkills, renameConversationSkills, allUnreadSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
+import { dropConversationSkills, expandSkillSlash, listAllSkills, renameConversationSkills, allUnreadSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
 import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
@@ -4480,6 +4480,13 @@ export class AgentManager {
 				} else {
 					// Nobody but the daemon writes a note; an incoming text that carries the tag loses it.
 					let prompt = task.prompt.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
+					// Direct owner slash invocation (`/<skill>` or `/skill:<skill>`): expands even skills with
+					// `disable-model-invocation: true`, and only on direct owner prompts (never external events, rule 3).
+					if (task.kind === "prompt" && live.trust === "owner" && !live.leaf && prompt.trimStart().startsWith("/")) {
+						const skills = await listAllSkills(this.cfg, agent, this.permSession(task));
+						const expanded = expandSkillSlash(prompt, skills);
+						if (expanded) prompt = expanded.prompt.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
+					}
 					this.lookAtSkills();
 					// Who handed this task on, for a task of another agent's: said so that files find their way back.
 					const asker = task.kind === "delegate" && task.parent ? this.tasks.get(task.parent)?.agent : undefined;
@@ -5130,7 +5137,14 @@ export class AgentManager {
 		const sessionDir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		fs.mkdirSync(sessionDir, { recursive: true });
 		const profile = this.profileFor(agent, trust, task);
+		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
+		const installed = await loadedFor(cfg, agent);
 		const roots = rootsFor(cfg, agent);
+		// Installed package skill folders are readable inside the sandbox (read-only, never the rest of packages/).
+		for (const dir of installed.skills.map(realish)) {
+			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
+			if (!roots.read.includes(dir)) roots.read.push(dir);
+		}
 		if (folder) {
 			roots.cwd = roots.folder = folder;
 			roots.read.push(folder);
@@ -5238,8 +5252,6 @@ export class AgentManager {
 		const moreSkills = skillDirs(cfg, agent, conversation);
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		// Extensions installed into pine's home (src/extensions.ts), and the skills their packages bring.
-		const installed = await loadedFor(cfg, agent);
 		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {

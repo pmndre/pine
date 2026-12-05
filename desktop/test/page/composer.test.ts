@@ -214,3 +214,44 @@ test("clicking an attached file inserts an @ callout into the draft and sends it
 	assert.ok(sent.includes("foo.png"), sent);
 	assert.ok(!sent.includes("points at this file in your working folder"), sent);
 });
+
+test("slash commands invoke skills for the active conversation, keeping built-in Pine commands first", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "the conversation to be read");
+
+	// Write a disable-model-invocation skill and one whose name collides with built-in `/compact`.
+	const skillsRoot = path.join(p.h.home, "skills");
+	fs.mkdirSync(path.join(skillsRoot, "to-spec"), { recursive: true });
+	fs.writeFileSync(
+		path.join(skillsRoot, "to-spec", "SKILL.md"),
+		'---\nname: to-spec\ndescription: "Turn the chat into a spec."\ndisable-model-invocation: true\nargument-hint: "<topic>"\n---\nProduce a spec.\n',
+	);
+	fs.mkdirSync(path.join(skillsRoot, "compact"), { recursive: true });
+	fs.writeFileSync(
+		path.join(skillsRoot, "compact", "SKILL.md"),
+		'---\nname: compact\ndescription: "Custom compaction skill."\n---\nFollow the custom compact.\n',
+	);
+
+	await p.store.refreshSkills();
+	const { runSlash, skillsForTab, skillSlashValue } = await p.load<typeof import("../../src/commands.ts")>("commands.ts");
+	const visible = skillsForTab(p.store.skills, tab);
+	assert.ok(visible.some((s) => s.name === "to-spec" && s.argumentHint === "<topic>"));
+	assert.equal(skillSlashValue("to-spec"), "to-spec");
+	assert.equal(skillSlashValue("compact"), "skill:compact", "colliding skill name uses /skill:<name>");
+
+	// `/to-spec` is sent to the daemon and expanded there.
+	await runSlash(`to-spec ${mockMsg([{ text: "spec-done" }], "checkout")}`, tab);
+	await p.until(() => p.answers().length === 1 && !tab.busy, "the skill answer");
+	assert.deepEqual(p.answers(), ["spec-done"]);
+	const seen = heard(p).join("\n");
+	assert.match(seen, /<skill name="to-spec"/);
+	assert.match(seen, /Produce a spec\./);
+
+	// `/skill:compact` reaches the colliding skill even though `/compact` belongs to Pine.
+	await runSlash(`skill:compact ${mockMsg([{ text: "compact-skill-done" }], "notes")}`, tab);
+	await p.until(() => p.answers().length === 2 && !tab.busy, "the colliding skill answer");
+	assert.equal(p.answers().at(-1), "compact-skill-done");
+	assert.match(heard(p).join("\n"), /Follow the custom compact\./);
+});

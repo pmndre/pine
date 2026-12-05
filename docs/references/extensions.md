@@ -32,7 +32,10 @@ An extension never updates by itself; **Check for an update** in Settings, or
 `update_extension`, moves it to the newest version after you confirm.
 
 An extension is for all agents or for one agent. It is loaded by each conversation from its
-next message on.
+next message on. Skills brought by an installed package appear in `pine skills`, Settings > Skills
+and `/` autocomplete, and their folders are readable inside the sandbox. When a git repository has
+no `pi` manifest in `package.json` and carries a `.claude-plugin/plugin.json` with a `skills` list
+(such as `github.com/mattpocock/skills`), pine loads only the in-package skill folders listed there.
 
 npm does not run a package's install scripts unless you turn that on for the installation
 (the switch in the dialog, `scripts: true` on `add_extension`). A package that builds

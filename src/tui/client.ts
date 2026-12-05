@@ -154,6 +154,7 @@ export class Client {
 	fetchImage = (url: string) => this.picture("POST", "/images/fetch", { url });
 
 	sources = () => this.get<any[]>("/sources");
+	skills = () => this.get<Array<{ name: string; description: string; scope: "local" | "agent" | "global"; agent?: string; session?: string; disableModelInvocation?: boolean; argumentHint?: string }>>("/skills");
 	subscribeTo = (agent: string, source: string, details: Record<string, unknown> = {}) => this.post<any>(`/agents/${agent}/subscribe`, { source, ...details });
 	unsubscribeFrom = (agent: string, source: string, session?: string) => this.post<{ unsubscribed: boolean; sessions: string[] }>(`/agents/${agent}/unsubscribe`, { source, session });
 	subscribeAll = (source: string, details: Record<string, unknown> = {}) => this.post<any>("/subscribe", { source, ...details });

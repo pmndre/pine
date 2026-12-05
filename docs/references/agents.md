@@ -495,6 +495,11 @@ description: Read and interpret the inverter's daily export. Use for questions a
 The agent sees the description and reads the file when a task calls for it. Files it refers to
 lie beside `SKILL.md`. A fact goes into `MEMORY.md` instead.
 
+### Invoking a skill
+
+- **By slash command (`/<name>` or `/skill:<name>`)**: type `/<name>` (with optional arguments) in the Pine app, web/mobile client, or terminal UI. Built-in Pine commands keep priority on `/<name>`; `/skill:<name>` always targets the skill. A skill with `disable-model-invocation: true` in its header is omitted from the model's system prompt and can only be invoked this way by you; an optional `argument-hint:` in the header is shown in slash autocomplete.
+- **By the agent (`skill` tool)**: on owner conversations and their sub-agents, an agent can load a model-invoked skill by exact name with the `skill` tool (for example when another skill asks to invoke `grilling`, `tdd` or `code-review`). Skills with `disable-model-invocation: true` are refused by the tool, and untrusted runs do not have the tool.
+
 ### Ask the agent
 
 > Remember how to do this: make a skill for filing invoices.

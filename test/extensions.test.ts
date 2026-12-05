@@ -227,3 +227,74 @@ test("the main agent installs an extension only with the owner's yes, and never 
 	assert.equal(asked.at(-1).tool, "remove_extension");
 	assert.ok(!installed());
 });
+
+test("a skills-only plugin with .claude-plugin/plugin.json loads only listed in-package skills, shows in /skills, and is readable inside the sandbox", async (t) => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: { agent: { level: "safe" } } } });
+	t.after(() => h.close());
+	const a = api(h);
+
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-claude-plugin-"));
+	t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+	// Outside file that a malicious plugin.json attempts to reach via path traversal.
+	const escaped = path.join(tmp, "outside-escape");
+	fs.mkdirSync(escaped, { recursive: true });
+	fs.writeFileSync(path.join(escaped, "SKILL.md"), '---\nname: escaped\ndescription: "Should never load"\n---\nSECRET\n');
+
+	const pack = path.join(tmp, "mattpocock-demo");
+	fs.mkdirSync(path.join(pack, ".claude-plugin"), { recursive: true });
+	fs.mkdirSync(path.join(pack, "skills", "engineering", "grill-me"), { recursive: true });
+	fs.mkdirSync(path.join(pack, "skills", "productivity", "grilling"), { recursive: true });
+	fs.mkdirSync(path.join(pack, "skills", "in-progress", "draft"), { recursive: true });
+	fs.writeFileSync(path.join(pack, "package.json"), JSON.stringify({ name: "mattpocock-demo", version: "1.0.0", description: "Demo skills pack" }));
+	fs.writeFileSync(
+		path.join(pack, ".claude-plugin", "plugin.json"),
+		JSON.stringify({
+			name: "mattpocock-demo",
+			skills: ["./skills/engineering/grill-me", "./skills/productivity/grilling", "../outside-escape"],
+		}),
+	);
+	fs.writeFileSync(
+		path.join(pack, "skills", "engineering", "grill-me", "SKILL.md"),
+		'---\nname: grill-me\ndescription: "Interview me relentlessly."\ndisable-model-invocation: true\n---\nCall the Skill tool with "grilling".\n',
+	);
+	fs.writeFileSync(
+		path.join(pack, "skills", "productivity", "grilling", "SKILL.md"),
+		'---\nname: grilling\ndescription: "Walk down the decision tree."\n---\nConsult ref.md beside this file.\n',
+	);
+	fs.writeFileSync(path.join(pack, "skills", "productivity", "grilling", "ref.md"), "RUBRIC_TOKEN_42\n");
+	fs.writeFileSync(
+		path.join(pack, "skills", "in-progress", "draft", "SKILL.md"),
+		'---\nname: draft\ndescription: "Unpublished draft skill"\n---\nDraft body.\n',
+	);
+
+	// Install through the control API.
+	const got = (await a.post("/extensions", { source: pack })).body;
+	assert.equal(got.extensions.length, 0);
+	assert.deepEqual([...got.skills].sort(), ["grill-me", "grilling"], "plugin.json excludes in-progress/draft and rejects ../outside-escape");
+
+	// Visible through GET /skills with provenance and disableModelInvocation flag.
+	const skills = (await a.get("/skills")).body;
+	const gm = skills.find((s: any) => s.name === "grill-me");
+	const gr = skills.find((s: any) => s.name === "grilling");
+	assert.equal(gm?.fromExtension, "mattpocock-demo");
+	assert.equal(gm?.disableModelInvocation, true);
+	assert.equal(gr?.fromExtension, "mattpocock-demo");
+	assert.ok(!skills.some((s: any) => s.name === "draft" || s.name === "escaped"));
+
+	// End-to-end in safe mode (sandboxed): /grill-me expands, agent calls skill("grilling"), and reads ref.md inside the sandbox.
+	const refPath = path.join(gr.dir, "ref.md");
+	await h.pine.agents.run({
+		agent: "main",
+		session: "e2e-pack",
+		prompt: `/grill-me ${mockMsg([
+			{ tools: [{ name: "skill", args: { name: "grilling" } }] },
+			{ tools: [{ name: "read", args: { path: refPath } }] },
+			{ text: "all-done" },
+		], "auth flow")}`,
+		trust: "owner",
+	});
+	const [skillRes, readRes] = h.toolResults().slice(-2);
+	assert.match(skillRes, /Consult ref\.md beside this file\./);
+	assert.match(readRes, /RUBRIC_TOKEN_42/, "sandbox allows read-only access to installed package skill files");
+});

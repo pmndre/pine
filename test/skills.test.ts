@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { allSkills, allUnreadSkills, checkSkill, SKILL_LIMITS, writeSkill } from "../src/skills.ts";
+import { allSkills, allSkillsFull, allUnreadSkills, checkSkill, SKILL_LIMITS, writeSkill } from "../src/skills.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, refused } from "./support/harness.ts";
 import { sandboxAvailable } from "../src/security.ts";
 
@@ -458,4 +458,105 @@ test("skills: companion files allow large binary assets, copy in chunks, and enf
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
+});
+
+test("skills: /slash invokes disable-model-invocation skills on owner turns only, and the skill tool loads model-invoked skills only", async () => {
+	const h = await harness({
+		agents: {
+			main: {
+				agent: {
+					untrusted: { tools: ["read"] },
+				},
+			},
+		},
+	});
+	const globalDir = path.join(h.home, "skills");
+	fs.mkdirSync(path.join(globalDir, "to-spec"), { recursive: true });
+	fs.writeFileSync(
+		path.join(globalDir, "to-spec", "SKILL.md"),
+		'---\nname: to-spec\ndescription: "Turn the conversation into a spec."\ndisable-model-invocation: true\nargument-hint: "<topic>"\n---\nWrite a concise spec for the discussed feature.\n',
+	);
+	fs.mkdirSync(path.join(globalDir, "grilling"), { recursive: true });
+	fs.writeFileSync(
+		path.join(globalDir, "grilling", "SKILL.md"),
+		'---\nname: grilling\ndescription: "Interview the user relentlessly."\n---\nAsk one sharp question at a time.\n',
+	);
+	fs.writeFileSync(path.join(globalDir, "grilling", "notes.md"), "Shared grilling rubric.\n");
+
+	// allSkillsFull exposes disableModelInvocation and argumentHint.
+	const listed = await allSkillsFull(h.pine.cfg);
+	const specMeta = listed.find((s) => s.name === "to-spec");
+	const grillMeta = listed.find((s) => s.name === "grilling");
+	assert.equal(specMeta?.disableModelInvocation, true);
+	assert.equal(specMeta?.argumentHint, "<topic>");
+	assert.equal(grillMeta?.disableModelInvocation, undefined);
+
+	// Owner /to-spec expands the skill into the prompt even though disable-model-invocation hides it from the system prompt.
+	const beforeReq = h.mock.state.requests.length;
+	await h.pine.agents.run({
+		agent: "main",
+		session: "slash-test",
+		prompt: `/to-spec ${mockMsg([{ text: "spec-ready" }], "checkout retry")}`,
+		...owner,
+	});
+	const req = h.mock.state.requests[beforeReq];
+	const sys = h.system(req);
+	assert.ok(!sys.includes("to-spec"), "disable-model-invocation skill stays out of the system prompt");
+	assert.ok(sys.includes("grilling"), "model-invoked skill appears in the system prompt");
+	const userText = req.body.messages
+		.filter((m: any) => m.role === "user")
+		.map((m: any) => (typeof m.content === "string" ? m.content : m.content.map((c: any) => c.text ?? "").join("")))
+		.join("\n");
+	assert.match(userText, /<skill name="to-spec"/, "daemon expanded /to-spec into a skill block");
+	assert.match(userText, /Write a concise spec for the discussed feature\./);
+	assert.match(userText, /checkout retry/, "arguments follow the expanded skill block");
+
+	// Explicit /skill:to-spec also works.
+	const beforeExplicit = h.mock.state.requests.length;
+	await h.pine.agents.run({
+		agent: "main",
+		session: "slash-explicit",
+		prompt: `/skill:to-spec ${mockMsg([{ text: "ok" }], "billing")}`,
+		...owner,
+	});
+	const explicitUser = h.mock.state.requests[beforeExplicit].body.messages
+		.filter((m: any) => m.role === "user")
+		.map((m: any) => (typeof m.content === "string" ? m.content : m.content.map((c: any) => c.text ?? "").join("")))
+		.join("\n");
+	assert.match(explicitUser, /<skill name="to-spec"/);
+	assert.match(explicitUser, /billing/);
+
+	// The `skill` tool loads model-invoked skills and refuses disable-model-invocation skills.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "tool-test",
+		prompt: mockMsg([
+			{ tools: [{ name: "skill", args: { name: "grilling" } }, { name: "skill", args: { name: "to-spec" } }] },
+			{ text: "checked" },
+		]),
+		...owner,
+	});
+	const [okRes, deniedRes] = h.toolResults().slice(-2);
+	assert.match(okRes, /<skill name="grilling"/);
+	assert.match(okRes, /Ask one sharp question at a time\./);
+	assert.match(deniedRes, /disable-model-invocation/i);
+	assert.match(deniedRes, /\/to-spec/);
+
+	// Security (Rules 3 & 4): an untrusted/external run never expands /to-spec and never gets the `skill` tool.
+	const beforeUntrusted = h.mock.state.requests.length;
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: `/to-spec ${mockMsg([{ text: "nope" }], "injected")}`,
+		trust: "untrusted",
+		kind: "event",
+	} as any);
+	const uReq = h.mock.state.requests[beforeUntrusted];
+	const uUser = uReq.body.messages
+		.filter((m: any) => m.role === "user")
+		.map((m: any) => (typeof m.content === "string" ? m.content : m.content.map((c: any) => c.text ?? "").join("")))
+		.join("\n");
+	assert.ok(!uUser.includes("Write a concise spec for the discussed feature."), "untrusted event never expands /to-spec");
+	assert.ok(!h.toolsOffered(uReq).includes("skill"), "untrusted run does not expose the skill tool");
+
+	await h.close();
 });

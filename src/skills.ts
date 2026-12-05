@@ -3,6 +3,7 @@ import path from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { sizeText } from "./cleanup.ts";
 import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, type PineConfig } from "./config.ts";
+import { listExtensions, loadedFor } from "./extensions.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
 import { safeName, truncate } from "./util.ts";
 
@@ -42,6 +43,12 @@ export interface SkillInfo {
 	own?: boolean;
 	/** The skill folder it is in, when it is in one. */
 	folder?: string;
+	/** Installed through a pine extension/package (src/extensions.ts): read-only, removed with that extension. */
+	fromExtension?: string;
+	/** Excluded from the model's prompt: only the owner can invoke it with `/<name>` or `/skill:<name>`. */
+	disableModelInvocation?: boolean;
+	/** Optional `argument-hint` from the SKILL.md header, shown in slash autocomplete. */
+	argumentHint?: string;
 }
 
 const MAX_TEXT = 40_000;
@@ -60,8 +67,40 @@ export function skillDirs(cfg: PineConfig, agent: AgentConfig, session: string):
 	return [globalSkillsDir(cfg), ...(session === "main" ? [] : [localSkillsDir(agent, session)])].filter((d) => fs.existsSync(d));
 }
 
-const read = (dir: string, scope: SkillScope, managed: boolean, own = false): SkillInfo[] =>
-	fs.existsSync(dir) ? loadSkillsFromDir({ dir, source: scope }).skills.map((s) => ({ name: s.name, description: s.description, scope, dir: s.baseDir, managed, ...(own ? { own, folder: dir } : {}) })) : [];
+/** Optional `argument-hint` from a SKILL.md YAML header, unquoted to one line. */
+function argumentHintOf(filePath: string): string | undefined {
+	try {
+		const raw = fs.readFileSync(filePath, "utf8");
+		const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+		if (!m) return undefined;
+		const line = m[1].split(/\r?\n/).find((l) => /^\s*argument-hint\s*:/.test(l));
+		if (!line) return undefined;
+		let value = line.replace(/^\s*argument-hint\s*:\s*/, "").trim();
+		if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+		value = value.replace(/\s+/g, " ").trim();
+		return value ? value.slice(0, 120) : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+const read = (dir: string, scope: SkillScope, managed: boolean, own = false, fromExtension?: string): SkillInfo[] =>
+	fs.existsSync(dir)
+		? loadSkillsFromDir({ dir, source: scope }).skills.map((s) => {
+				const hint = argumentHintOf(s.filePath);
+				return {
+					name: s.name,
+					description: s.description,
+					scope,
+					dir: s.baseDir,
+					managed,
+					...(own ? { own, folder: dir } : {}),
+					...(fromExtension ? { fromExtension } : {}),
+					...(s.disableModelInvocation ? { disableModelInvocation: true } : {}),
+					...(hint ? { argumentHint: hint } : {}),
+				};
+			})
+		: [];
 
 interface Folder {
 	dir: string;
@@ -173,6 +212,79 @@ export function allSkills(cfg: PineConfig): Array<SkillInfo & { agent?: string; 
 		...(fs.existsSync(conversationsDir(a)) ? fs.readdirSync(conversationsDir(a)) : []).flatMap((session) => read(path.join(conversationsDir(a), session, "skills"), "local", true).map((s) => ({ ...s, agent: a.id, session }))),
 	]);
 	return [...global, ...perAgent];
+}
+
+/** The skills one conversation of an agent has, including skills from installed extensions. */
+export async function listAllSkills(cfg: PineConfig, agent: AgentConfig, session: string): Promise<SkillInfo[]> {
+	const base = listSkills(cfg, agent, session);
+	const installed = await loadedFor(cfg, agent);
+	// Agent-scoped extension skills come before global extension skills; pine's own skills win over both.
+	const extEntries = [...installed.skillEntries.filter((e) => e.scope === "agent"), ...installed.skillEntries.filter((e) => e.scope === "global")];
+	const fromExt = extEntries.flatMap((e) => read(e.dir, e.scope, false, false, e.fromExtension));
+	const out = [...base, ...fromExt];
+	return out.filter((s, i) => out.findIndex((x) => x.name === s.name) === i);
+}
+
+/** Every skill there is, including those brought by installed extensions. */
+export async function allSkillsFull(cfg: PineConfig): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
+	const base = allSkills(cfg);
+	const exts = await listExtensions(cfg);
+	const seen = new Set(base.map((s) => `${s.scope}:${s.agent ?? ""}:${s.session ?? ""}:${s.name}`));
+	const fromExt: Array<SkillInfo & { agent?: string; session?: string }> = [];
+	for (const x of exts) {
+		if (x.problem) continue;
+		for (const dir of x.load.skills) {
+			for (const s of read(dir, x.scope, false, false, x.name)) {
+				const key = `${s.scope}:${x.agent ?? ""}:` + `:${s.name}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				fromExt.push({ ...s, ...(x.agent ? { agent: x.agent } : {}) });
+			}
+		}
+	}
+	return [...base, ...fromExt];
+}
+
+/** Read a skill's SKILL.md body (without its YAML header). Refuses symlinks escaping the skill folder. */
+export function readSkillBody(dir: string): { file: string; body: string } | undefined {
+	const file = path.join(dir, "SKILL.md");
+	if (!fs.existsSync(file)) return undefined;
+	const root = realish(dir);
+	const real = realish(file);
+	if (!isInside(root, real)) return undefined;
+	const raw = fs.readFileSync(real, "utf8");
+	const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "").trim();
+	return { file: real, body };
+}
+
+/** Format a skill's body as the `<skill ...>` block handed to a model. */
+export function formatSkillBlock(skill: SkillInfo): string | undefined {
+	const loaded = readSkillBody(skill.dir);
+	if (!loaded) return undefined;
+	return `<skill name="${skill.name}" location="${loaded.file}">\nReferences are relative to ${skill.dir}.\n\n${loaded.body}\n</skill>`;
+}
+
+/** Parse a leading `/<name>` or `/skill:<name>` slash invocation with optional arguments. */
+export function parseSkillSlash(text: string): { name: string; args: string; explicit: boolean } | undefined {
+	const trimmed = text.trimStart();
+	if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return undefined;
+	const m = /^\/(skill:)?([a-z0-9][a-z0-9-]{0,63})(?:$|\s+([\s\S]*))/.exec(trimmed);
+	if (!m) return undefined;
+	return { explicit: Boolean(m[1]), name: m[2], args: (m[3] ?? "").trim() };
+}
+
+/**
+ * Expand a leading `/<name>` or `/skill:<name>` owner message against the conversation's loaded
+ * skills. Matches by exact name only; returns undefined when nothing matches.
+ */
+export function expandSkillSlash(text: string, skills: SkillInfo[]): { skill: SkillInfo; prompt: string } | undefined {
+	const parsed = parseSkillSlash(text);
+	if (!parsed) return undefined;
+	const skill = skills.find((s) => s.name === parsed.name);
+	if (!skill) return undefined;
+	const block = formatSkillBlock(skill);
+	if (!block) return undefined;
+	return { skill, prompt: parsed.args ? `${block}\n\n${parsed.args}` : block };
 }
 
 /** A folder that is to become a skill folder of an agent, checked: where it is, how it is written into agent.json, and what is in it now. */

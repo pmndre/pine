@@ -20,7 +20,7 @@ import { type ApprovalRequest, isInside, levelOf, type QuestionOption, realish, 
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
 import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl } from "./models.ts";
-import { allSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, listSkills, SKILL_KINDS, SKILL_REMOVAL, skillDir, skillFolderChange, skillFolderNamed, skillsBeside, unreadSkills, unreadText, writeSkill } from "./skills.ts";
+import { allSkillsFull, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, formatSkillBlock, listAllSkills, listSkills, SKILL_KINDS, SKILL_REMOVAL, skillDir, skillFolderChange, skillFolderNamed, skillsBeside, unreadSkills, unreadText, writeSkill } from "./skills.ts";
 import { describeOptions, FRESH } from "./sources.ts";
 import { type ExtensionInfo, install as installExtension, listExtensions, newer as newerExtension, proposalText, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
 import { localTime } from "./timers.ts";
@@ -746,6 +746,37 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 			}),
 		);
 	}
+	// Load a skill by exact name: available on owner conversations and their sub-agents (never on
+	// untrusted runs, rule 4), read-only, and refuses skills marked disable-model-invocation.
+	if (live.trust === "owner") {
+		tools.push(
+			defineTool({
+				name: "skill",
+				label: "Skill",
+				description: 'Load one of your skills by exact name and return its SKILL.md instructions (and folder path for files beside it). Use when a task or another skill asks you to call the Skill tool with a skill name. Skills marked disable-model-invocation can only be invoked directly by your owner with /<name>.',
+				parameters: Type.Object({
+					name: Type.String({ description: "Exact name of the skill to load (for example grilling, tdd, code-review)" }),
+				}),
+				execute: async (_id, p) => {
+					const wanted = String(p.name ?? "").trim().replace(/^\/(?:skill:)?/, "");
+					if (!wanted) throw new Error('give "name": the exact name of the skill to load.');
+					const mine = await listAllSkills(cfg, agent, here());
+					const found = mine.find((s) => s.name === wanted);
+					if (!found) {
+						const avail = mine.filter((s) => !s.disableModelInvocation).map((s) => s.name);
+						throw new Error(`there is no skill called "${wanted}".${avail.length ? ` Available skills: ${avail.join(", ")}.` : " You have no model-invoked skills."}`);
+					}
+					if (found.disableModelInvocation) {
+						throw new Error(`"${found.name}" has disable-model-invocation enabled and cannot be loaded by the agent. Tell your owner to invoke it directly with /${found.name}.`);
+					}
+					const block = formatSkillBlock(found);
+					if (!block) throw new Error(`could not read SKILL.md for "${found.name}".`);
+					return ok(block);
+				},
+			}),
+		);
+	}
+
 	// What an agent says of its own files: which it no longer needs, which it relies on. pine notes it under the
 	// agent's name (`AgentManager.releaseFiles`) and deletes nothing here; it is what a tidying of the workspace goes by
 	// later (clean_workspace), so that the main agent's word that "the agent agreed" is never taken for the agent's own.
@@ -1807,9 +1838,9 @@ ${found.skills.length ? `${found.skills.length} skill${found.skills.length === 1
 				parameters: Type.Object({}),
 				execute: async () => {
 					const session = here();
-					const mine = listSkills(cfg, agent, session);
-					const lines = mine.map((sk) => `- ${sk.name}: ${truncate(sk.description, 300)}\n    ${sk.scope === "local" ? "only this conversation has it" : sk.scope === "agent" ? "yours as an agent, in all your conversations" : "for all agents"}${sk.managed ? "; kept by pine, fixed" : sk.own ? `; in your skill folder, you edit it yourself: ${path.join(sk.dir, "SKILL.md")}` : "; your owner put it there, so add_skill and remove_skill leave it alone"}`);
-					const other = allSkills(cfg)
+					const mine = await listAllSkills(cfg, agent, session);
+					const lines = mine.map((sk) => `- ${sk.name}: ${truncate(sk.description, 300)}\n    ${sk.scope === "local" ? "only this conversation has it" : sk.scope === "agent" ? "yours as an agent, in all your conversations" : "for all agents"}${sk.managed ? "; kept by pine, fixed" : sk.own ? `; in your skill folder, you edit it yourself: ${path.join(sk.dir, "SKILL.md")}` : sk.fromExtension ? `; from extension "${sk.fromExtension}", read-only` : "; your owner put it there, so add_skill and remove_skill leave it alone"}${sk.disableModelInvocation ? " (invoked only by your owner with /" + sk.name + ")" : ""}`);
+					const other = (await allSkillsFull(cfg))
 						.filter((sk) => sk.agent === agent.id && sk.session !== undefined && sk.session !== safeName(session) && !mine.some((m) => m.name === sk.name))
 						.map((sk) => `- ${sk.name}: only your conversation "${sk.session}" has it. To have it in all your conversations, write it again with add_skill and scope "agent".`);
 					const unread = unreadSkills(cfg, agent, session);
@@ -1880,7 +1911,7 @@ ${truncate(skill.instructions, 1200)}`;
 				}),
 				execute: async (_id, p, signal) => {
 					run();
-					const mine = listSkills(cfg, agent, here());
+					const mine = await listAllSkills(cfg, agent, here());
 					const found = mine.find((x) => x.name === p.name);
 					// A skill folder, named as one, or given where the name goes: what is in the agent's own list of folders is what is meant.
 					const folder = p.folder?.trim() ? p.folder : !found && skillFolderNamed(cfg, agent, p.name) ? p.name : undefined;
@@ -1889,6 +1920,7 @@ ${truncate(skill.instructions, 1200)}`;
 					const folders = skillFolders(cfg, agent);
 					if (!found) throw new Error(`there is no skill called "${p.name}". Yours: ${mine.map((x) => `${x.name} (${x.scope === "global" ? "all agents" : x.scope})`).join(", ") || "none"}${folders.length ? `. Your skill folders: ${folders.join(", ")}` : ""}`);
 					if (found.own) throw new Error(`"${found.name}" is in your skill folder (${found.dir}): a folder of files that you keep yourself. To take this one skill away, delete or move its folder with your shell. To stop using the whole skill folder, call remove_skill with "folder": "${found.folder ?? path.dirname(found.dir)}".`);
+					if (found.fromExtension) throw new Error(`"${found.name}" comes from the extension "${found.fromExtension}" and cannot be removed by itself; remove the extension instead.`);
 					if (!found.managed) throw new Error(`"${found.name}" was put there by your owner (${found.dir}) and is theirs to remove.`);
 					if (found.scope === "global") mainOnly("remove a skill");
 					const own = found.scope === "local" || (found.scope === "agent" && inMain);

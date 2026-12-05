@@ -23,7 +23,7 @@ import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, 
 import type { Router } from "./router.ts";
 import { audit, isInside, realish, sandboxAvailable, skillFolders } from "./security.ts";
 import { inPi, install as installExtension, listExtensions, newer as newerExtension, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
-import { allSkills, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
+import { allSkills, allSkillsFull, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
 import type { SourceHost } from "./sources.ts";
 import { localTime, type Scheduler } from "./timers.ts";
 import { errText, type Logger, parseDuration } from "./util.ts";
@@ -361,7 +361,7 @@ export class OwnerApi {
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
 		if (at === "shared") return SHARED_FILES.map((name) => ({ name, about: SHARED_ABOUT[name] ?? "", text: ownText(textOf(path.join(cfg.home, name)) ?? "") }));
-		if (at === "skills") return allSkills(cfg).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
+		if (at === "skills") return (await allSkillsFull(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
 		// The skill folders agents keep themselves: folders in their workspaces, whose skills are files they edit.
 		// `listed` says whether it is the agent's own entry, which can be taken out here (one in pine.json is not).
 		if (at === "skills/folders") {
