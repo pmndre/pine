@@ -375,6 +375,15 @@ export interface UndoResult {
 	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; body?: string }>;
 }
 
+export interface WithdrawResult {
+	withdrawn: boolean;
+	task?: number;
+	prompt?: string;
+	quotes?: SentQuote[];
+	body?: string;
+	steered?: number;
+}
+
 export interface SourceInfo {
 	name: string;
 	scope: string;
@@ -905,6 +914,7 @@ export const api = {
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
+	withdraw: (task: number) => post<WithdrawResult>(`/tasks/${task}/withdraw`),
 	reset: (agent: string, session: string) => post<{ reset: boolean }>(`${a(agent)}/reset`, { session }),
 	compact: (agent: string, session: string) => post<{ task: number }>(`${a(agent)}/compact`, { session }),
 	/** Take back the last message of the owner's; with `to`, that message of theirs and every later one. */

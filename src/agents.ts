@@ -525,6 +525,21 @@ export interface RunContext {
 /** What goes in front of a message of the owner's that is given to running work. */
 const STEER_NOTE = "Your owner wrote this while you work. Answer it first, briefly. Then go on with your work, unless it says otherwise.";
 
+/** A waiting message (steered or queued) withdrawn by the owner before the agent read or started it. */
+export interface Withdrawn {
+	task: number;
+	prompt: string;
+	quotes?: SentQuote[];
+	body?: string;
+	steered?: number;
+}
+
+/** Remove the notes pine appended to an owner's prompt (mentions, attachments) so editing restores what was typed. */
+const stripPineSuffix = (s: string) =>
+	s
+		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
+		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
+
 /** A message given to running work (see `whenBusy: "steer"`), and its task (`meta.steered`). */
 interface Steering {
 	id: number;
@@ -593,6 +608,8 @@ export interface Live {
 	 * model's has come after that.
 	 */
 	steering: Steering[];
+	/** Serialises `session.steer` and `clearQueue` calls so a withdraw cannot be overtaken by an in-flight steer. */
+	steerChain?: Promise<void>;
 	/** Whether the conversation's browser is a window on the owner's screen right now. Unset: as the configuration says. */
 	window?: boolean;
 	/** The mode the agent was last told it is in, to say when planning is over. */
@@ -1451,8 +1468,9 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				live.steering.push({ id: steered.id, text, said, images, read: false });
-				void live.session.steer(said, loadImages(images)).catch((e: unknown) => this.log.warn(`steer failed for ${agent.id}`, errText(e)));
+				const entry: Steering = { id: steered.id, text, said, images, read: false };
+				live.steering.push(entry);
+				this.queueSteer(live, entry);
 				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				return steered;
 			}
@@ -1577,6 +1595,73 @@ export class AgentManager {
 		active.interrupted = true;
 		void live.session.abort().catch(() => {});
 		return true;
+	}
+
+	/** Enqueue a steered message on pi's session in order with any withdraw resyncs. */
+	private queueSteer(live: Live, entry: Steering): void {
+		const step = async () => {
+			if (entry.read || !live.steering.includes(entry) || !live.session.isStreaming) return;
+			await live.session.steer(entry.said, loadImages(entry.images));
+		};
+		live.steerChain = (live.steerChain ?? Promise.resolve()).then(step, step).catch((e: unknown) => this.log.warn(`steer failed for ${live.agent.id}`, errText(e)));
+	}
+
+	/** Rebuild pi's steering queue from the unread entries still in `live.steering` after a withdraw. */
+	private resyncSteering(live: Live): void {
+		// Clear synchronously so a step finishing on the next tick cannot deliver the withdrawn message.
+		try {
+			live.session.clearQueue();
+		} catch {}
+		const step = async () => {
+			try {
+				live.session.clearQueue();
+			} catch {}
+			if (!live.session.isStreaming) return;
+			for (const x of live.steering) {
+				if (x.read) continue;
+				await live.session.steer(x.said, loadImages(x.images));
+			}
+		};
+		live.steerChain = (live.steerChain ?? Promise.resolve()).then(step, step).catch((e: unknown) => this.log.warn(`steer sync failed for ${live.agent.id}`, errText(e)));
+	}
+
+	/**
+	 * Withdraw a waiting message of the owner's before the agent reads or starts it: either an
+	 * unread message steered into running work, or a queued message still pending its turn. Returns
+	 * the owner's words (so a UI can put them back in the composer to edit), or undefined when the
+	 * message was already read, started, or is not an owner prompt.
+	 */
+	withdraw(id: number): Withdrawn | undefined {
+		const t = this.tasks.get(id);
+		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
+		const words = (): Withdrawn => ({
+			task: t.id,
+			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
+			...(t.meta.quotes?.length ? { quotes: t.meta.quotes, body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
+		});
+		if (t.meta.steered !== undefined) {
+			const active = this.running.get(t.meta.steered);
+			const live = active?.live;
+			const idx = live?.steering.findIndex((x) => x.id === id && !x.read) ?? -1;
+			if (!active || !live || active.cancelled || active.interrupted || live.trust !== "owner" || idx < 0) return undefined;
+			live.steering.splice(idx, 1);
+			this.resyncSteering(live);
+			this.tasks.take([t.id]);
+			this.taints.delete(t.id);
+			this.log.info(`conversation ${t.agent}:${t.session}: the owner withdrew steered message #${t.id}`);
+			this.bus.publish(`agent/${t.agent}/withdrawn`, { task: t.id, steered: t.meta.steered, agent: t.agent, session: t.session }, { persist: false, source: `agent:${t.agent}` });
+			return words();
+		}
+		if (t.status !== "pending" || t.meta.compact) return undefined;
+		this.tasks.take([t.id]);
+		this.taints.delete(t.id);
+		const res: TaskResult = { id: t.id, agent: t.agent, status: "cancelled", text: "", error: "withdrawn" };
+		for (const w of this.waiters.get(t.id) ?? []) w(res);
+		this.waiters.delete(t.id);
+		this.log.info(`conversation ${t.agent}:${t.session}: the owner withdrew queued message #${t.id}`);
+		this.bus.publish(`agent/${t.agent}/withdrawn`, { task: t.id, agent: t.agent, session: t.session }, { persist: false, source: `agent:${t.agent}` });
+		return words();
 	}
 
 	/** A steered message is in the conversation now: noted on its task, and told to the UIs (`agent/<id>/read`). */

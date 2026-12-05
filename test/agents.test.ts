@@ -349,6 +349,63 @@ test("a steered message can be sent now: the step under way stops, the work read
 	await h.close();
 });
 
+test("an unread steered message can be withdrawn: the running work never reads it, while another steered message stays", async () => {
+	const h = await harness({ agents: { main: {} }, pine: { http: { port: 0 } } });
+	let go = false;
+	h.mock.state.scripts.held = [{ tools: [{ name: "ls", args: { path: "." } }], until: () => go }, { text: "first done" }];
+	const first = h.pine.agents.submit({ agent: "main", prompt: "start @@REF:held@@", ...owner });
+	await until(() => h.pine.agents.status().running.length === 1 && h.mock.state.requests.length >= 1, 5000, "the work to be at the model");
+	const a = h.pine.agents.submit({ agent: "main", prompt: "NEVER-READ-A", kind: "prompt", whenBusy: "steer", ...owner });
+	const b = h.pine.agents.submit({ agent: "main", prompt: "STILL-READ-B", kind: "prompt", whenBusy: "steer", ...owner });
+	assert.equal(a.meta.steered, first.id);
+	assert.equal(b.meta.steered, first.id);
+	const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/tasks/${a.id}/withdraw`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: "{}" });
+	assert.equal(res.status, 200);
+	const body = (await res.json()) as any;
+	assert.equal(body.withdrawn, true);
+	assert.equal(body.task, a.id);
+	assert.equal(body.prompt, "NEVER-READ-A");
+	assert.equal(body.steered, first.id);
+	assert.equal(h.pine.tasks.get(a.id), undefined, "the withdrawn message left the task list");
+	assert.equal(h.pine.agents.withdraw(a.id), undefined, "withdrawing twice does nothing");
+	go = true;
+	const r = await h.pine.agents.wait(first.id);
+	assert.equal(r.status, "done", String(r.error));
+	assert.ok(!h.mock.state.requests.some((q: any) => JSON.stringify(q.body.messages).includes("NEVER-READ-A")), "the running task never saw the withdrawn message");
+	assert.ok(h.mock.state.requests.some((q: any) => users(q).includes("STILL-READ-B")), "the other steered message was still read");
+	assert.equal(typeof h.pine.tasks.get(b.id)!.meta.read, "number", "the remaining steered message is marked read");
+	assert.equal(h.pine.agents.withdraw(b.id), undefined, "a message that was read cannot be withdrawn");
+	assert.equal(h.pine.tasks.list({ status: "pending" }).length, 0, "the withdrawn message was not requeued");
+	await h.close();
+});
+
+test("a pending queued message can be withdrawn before it starts", async () => {
+	const h = await harness({ agents: { main: {} }, pine: { http: { port: 0 } } });
+	let go = false;
+	h.mock.state.scripts.held = [{ until: () => go, text: "first done" }];
+	const first = h.pine.agents.submit({ agent: "main", prompt: "start @@REF:held@@", ...owner });
+	await until(() => h.pine.agents.status().running.length === 1 && h.mock.state.requests.length >= 1, 5000, "first task running");
+	const q1 = h.pine.agents.submit({ agent: "main", prompt: "SKIP-Q1", kind: "prompt", whenBusy: "queue", ...owner });
+	const q2 = h.pine.agents.submit({ agent: "main", prompt: "RUN-Q2", kind: "prompt", whenBusy: "queue", ...owner });
+	assert.equal(q1.status, "pending");
+	assert.equal(q2.status, "pending");
+	const waiter = h.pine.agents.wait(q1.id);
+	const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/tasks/${q1.id}/withdraw`, { method: "POST", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: "{}" });
+	assert.equal(res.status, 200);
+	const body = (await res.json()) as any;
+	assert.equal(body.withdrawn, true);
+	assert.equal(body.prompt, "SKIP-Q1");
+	assert.equal(h.pine.tasks.get(q1.id), undefined);
+	assert.equal((await waiter).status, "cancelled");
+	go = true;
+	await h.pine.agents.wait(first.id);
+	const r2 = await h.pine.agents.wait(q2.id);
+	assert.equal(r2.status, "done");
+	assert.ok(!h.mock.state.requests.some((q: any) => JSON.stringify(q.body.messages).includes("SKIP-Q1")), "the withdrawn queued message never ran");
+	assert.ok(h.mock.state.requests.some((q: any) => users(q).includes("RUN-Q2")), "the remaining queued message still ran");
+	await h.close();
+});
+
 test("a cancelled or timed-out task stops its shell command", async () => {
 	// (The cancelled task is the other agent's, which has no time limit: on a busy computer the limit could come first.)
 	const h = await harness({ agents: { main: { agent: { taskTimeoutSec: 0.25 } }, other: {} } });

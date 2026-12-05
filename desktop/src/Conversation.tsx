@@ -401,18 +401,47 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 
 /**
  * Under a message that was given to running work: whether that work has read it. Until it has, it
- * can be sent now, which stops the step the work is on (a long command, say) so that it reads it.
+ * can be sent now (stopping the step under way), pulled back into the input box to edit, or cancelled.
  */
 function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 	if (steer.read) return <span data-slot="steer" data-state="read">read {new Date(steer.read).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>;
 	// Work that ended without reading it: it is answered on its own, next.
 	if (!tab.running.has(steer.into)) return null;
 	return (
-		<span data-slot="steer" data-state="unread" className="flex items-center gap-1">
+		<span data-slot="steer" data-state="unread" className="flex flex-wrap items-center justify-end gap-1">
 			not read yet ·
 			<HoverTooltip>
 				<TooltipTrigger render={<Button variant="link" size="xs" data-action="send-now" onClick={() => void store.sendNow(tab, steer)} />}>send now</TooltipTrigger>
 				<TooltipContent>Interrupts the agent, hands it this message, and lets it continue</TooltipContent>
+			</HoverTooltip>
+			·
+			<HoverTooltip>
+				<TooltipTrigger render={<Button variant="link" size="xs" data-action="edit-waiting" onClick={() => void store.withdrawWaiting(tab, steer.task, true)} />}>edit</TooltipTrigger>
+				<TooltipContent>Withdraws this message into the input box so you can edit it before the agent reads it</TooltipContent>
+			</HoverTooltip>
+			·
+			<HoverTooltip>
+				<TooltipTrigger render={<Button variant="link" size="xs" data-action="cancel-waiting" onClick={() => void store.withdrawWaiting(tab, steer.task, false)} />}>cancel</TooltipTrigger>
+				<TooltipContent>Cancels this message before the agent reads it</TooltipContent>
+			</HoverTooltip>
+		</span>
+	);
+}
+
+/** Under a message queued for after the current work (⌥↩): pull it back to edit, or cancel it. */
+function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable: boolean }) {
+	if (!editable) return <span data-slot="queued">queued, after the current work</span>;
+	return (
+		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-1">
+			queued, after the current work ·
+			<HoverTooltip>
+				<TooltipTrigger render={<Button variant="link" size="xs" data-action="edit-waiting" onClick={() => void store.withdrawWaiting(tab, task, true)} />}>edit</TooltipTrigger>
+				<TooltipContent>Withdraws this message into the input box so you can edit it before it starts</TooltipContent>
+			</HoverTooltip>
+			·
+			<HoverTooltip>
+				<TooltipTrigger render={<Button variant="link" size="xs" data-action="cancel-waiting" onClick={() => void store.withdrawWaiting(tab, task, false)} />}>cancel</TooltipTrigger>
+				<TooltipContent>Cancels this queued message before it starts</TooltipContent>
 			</HoverTooltip>
 		</span>
 	);
@@ -724,7 +753,7 @@ export const Row = memo(function Row({ item, tab, last }: { item: Item; v: numbe
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : typeof item.waits === "number" ? <span data-slot="queued">queued, after the current work</span> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : typeof item.waits === "number" ? <QueuedLine tab={tab} task={item.waits} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (

@@ -3480,6 +3480,23 @@ export class Store extends Model {
 
 	/** A picture shown with a message of the owner's, until the history shows both. */
 	private sentWith = new WeakMap<Item, Of<"user">>();
+	/** Attached files sent with a message from this session, so editing a waiting message restores them too. */
+	private sentFiles = new WeakMap<Of<"user">, Attachment[]>();
+	/** Waiting message ids currently being withdrawn, so a double click does not fire twice. */
+	private withdrawing = new Set<number>();
+
+	/** Remove a withdrawn waiting message (and its pictures) from a tab; returns what was removed, if still present. */
+	private dropWaiting(tab: Tab, task: number): { item?: Of<"user">; files?: Attachment[] } {
+		const hadRoot = tab.roots.delete(task);
+		const item = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
+		if (!item) return hadRoot ? {} : {};
+		const files = this.sentFiles.get(item);
+		const imgPrefix = `/tasks/${task}/images/`;
+		tab.items = tab.items.filter((x) => x !== item && this.sentWith.get(x) !== item && !(x.t === "media" && (x.waits === task || x.url.includes(imgPrefix))));
+		const ai = tab.awaiting.findIndex((p) => p === said(item));
+		if (ai >= 0) tab.awaiting.splice(ai, 1);
+		return { item, files };
+	}
 
 	/** The owner's message that waits (and the pictures sent with it) is known now as the task it waits as. */
 	private waitAs(tab: Tab, mine: Of<"user">, task: number): void {
@@ -4458,6 +4475,7 @@ export class Store extends Model {
 		// Sent while work goes on, it waits below that work until the daemon says it was given to it (steered).
 		const waits = tab.busy ? { waits: true as const } : {};
 		const mine = tab.add({ t: "user", text: typed, files: files.map((f) => f.name), quotes: sent, at: Date.now(), ...waits });
+		if (files.length) this.sentFiles.set(mine, files);
 		for (const f of files) if (f.preview) this.sentWith.set(tab.add({ t: "media", kind: "image", name: f.name, url: f.preview, ...waits }), mine);
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
@@ -4528,6 +4546,44 @@ export class Store extends Model {
 		const r = await this.attempt(() => api.sendNow(steer.task));
 		if (r && !r.sent) this.flash("The agent has already read it.", "muted", 3000);
 		tab.touch();
+	}
+
+	/**
+	 * Withdraw a waiting message (steered and not yet read, or queued for after the current work).
+	 * With `edit`, stash any current draft and put the message back into the composer so the owner
+	 * can change it before the agent sees it.
+	 */
+	async withdrawWaiting(tab: Tab, task: number, edit: boolean): Promise<void> {
+		if (tab.kind !== "chat" || this.withdrawing.has(task)) return;
+		this.withdrawing.add(task);
+		const before = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
+		const files = before ? this.sentFiles.get(before) : undefined;
+		const isSteered = Boolean(before?.steer);
+		try {
+			const r = await this.attempt(() => api.withdraw(task));
+			if (!r) return;
+			if (!r.withdrawn) {
+				this.flash(isSteered ? "The agent has already read it." : "The agent has already started it.", "muted", 3000);
+				tab.touch();
+				return;
+			}
+			this.dropWaiting(tab, task);
+			if (edit) {
+				if (tab.drafted) tab.stash();
+				const quotes = r.quotes ?? before?.quotes ?? [];
+				tab.draft = quotes.length ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
+				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+				tab.attachments = files ? [...files] : [];
+				tab.replying = undefined;
+				this.ask_("focus-input");
+			}
+			tab.touch();
+			this.touch();
+			this.badge();
+			void this.refreshConversations(tab.agent);
+		} finally {
+			this.withdrawing.delete(task);
+		}
 	}
 
 	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it. */
@@ -5580,6 +5636,23 @@ export class Store extends Model {
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === p.by);
 				if (it?.steer) ((it.steer.read = Number(p.at) || Date.now()), it.v++, this.dirty.add(tab));
 			}
+			return;
+		}
+
+		if (kind === "withdrawn") {
+			// A waiting message (steered or queued) was withdrawn before the agent read or started it.
+			const task = Number(p.task);
+			let changed = false;
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
+				const had = tab.roots.has(task);
+				if (this.dropWaiting(tab, task).item || had) {
+					this.dirty.add(tab);
+					this.dirty.add(this);
+					changed = true;
+				}
+			}
+			if (changed) this.badge();
 			return;
 		}
 
