@@ -186,7 +186,7 @@ changes them everywhere at once.
 | A click on a line with a chevron (an agent, a folder, a worktree, a group, a title) | It folds what is under it. It never opens or starts anything |
 | An agent with only its own conversation | One line, without a chevron: there is nothing to fold, so the line is that conversation and a click opens it |
 | A click on a row | It opens that conversation, or that automation |
-| A plus | A new conversation in that place: with that agent, in that group, in that folder. Never a menu, never "add to" |
+| A plus | A new conversation in that place: with that agent, in that group, in that folder (on a git repository folder, a menu to start a new conversation or start one as a worktree; never "add to") |
 | More (`⋯`), shown with the pointer or the keyboard on a line or a row | That thing's menu, and the same menu as its right click. Nothing is reachable by right click alone |
 | A thing's menu | The same wherever the thing shows (an agent on its line, in the picker, as the picker), and never missing in one grouping or scope |
 | A star | Pinned by the owner. Nothing else carries one |

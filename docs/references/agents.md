@@ -240,9 +240,11 @@ elsewhere (a Telegram message during other work), a route with `"whenBusy": "que
 sent with `alt+enter` in the terminal UI. A steered message the work never read is answered next.
 
 pine tells the agent to answer your steered message first, briefly. A long command can delay the
-next step for minutes. The Pine app shows "not read yet" or "read 14:03" under it; "send now"
-stops the step under way. Reading is not answering: stop the work if no answer comes. Other
-programs use `POST /tasks/<id>/now` ([api.md](api.md)).
+next step for minutes. The Pine app shows "not read yet" or "read 14:03" under it; until it is read,
+"send now" stops the step under way, "edit" pulls it back into the input box, and "cancel" removes
+it (queued messages offer "edit" and "cancel" too). Reading is not answering: stop the work if no
+answer comes. Other programs use `POST /tasks/<id>/now` and `POST /tasks/<id>/withdraw`
+([api.md](api.md)).
 
 ### When the agent asks you something
 
@@ -575,7 +577,7 @@ their tools, and cannot edit them. A folder of skills elsewhere is listed under 
 as if `add_skill` had made it. Any other the agents read and cannot change.
 
 Names: lowercase letters, digits and single hyphens, at most 64 characters; `pine` is taken.
-Description up to 1024 characters, instructions 40 000, files at most 200 and 4 MB, no links.
+Description up to 1024 characters, instructions 40 000, files at most 2000 and 256 MB, no links.
 `pine skills` lists every skill; an agent lists its own with `skills`.
 
 ### A skill that cannot be loaded

@@ -23,7 +23,7 @@ import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, 
 import type { Router } from "./router.ts";
 import { audit, isInside, realish, sandboxAvailable, skillFolders } from "./security.ts";
 import { inPi, install as installExtension, listExtensions, newer as newerExtension, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
-import { allSkills, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
+import { allSkills, allSkillsWithExtensions, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
 import type { SourceHost } from "./sources.ts";
 import { localTime, type Scheduler } from "./timers.ts";
 import { errText, type Logger, parseDuration } from "./util.ts";
@@ -71,8 +71,8 @@ function textOf(file: string): string | undefined {
 	}
 }
 
-/** A skill's instructions: its SKILL.md without the header that names it. */
-const skillBody = (dir: string) => (textOf(path.join(dir, "SKILL.md")) ?? "").replace(/^---\n[\s\S]*?\n---\n*/, "").trimEnd();
+/** A skill's instructions: its SKILL.md (or single .md file) without the header that names it. */
+const skillBody = (dir: string) => (textOf(dir.endsWith(".md") ? dir : path.join(dir, "SKILL.md")) ?? "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "").trimEnd();
 
 // ---- signing in to a model provider ----------------------------------------------------------------
 
@@ -361,7 +361,7 @@ export class OwnerApi {
 		}
 		if (parts[0] === "views" && parts.length === 2) return viewCode(cfg.home, parts[1]);
 		if (at === "shared") return SHARED_FILES.map((name) => ({ name, about: SHARED_ABOUT[name] ?? "", text: ownText(textOf(path.join(cfg.home, name)) ?? "") }));
-		if (at === "skills") return allSkills(cfg).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
+		if (at === "skills") return (await allSkillsWithExtensions(cfg)).map((s) => ({ ...s, instructions: skillBody(s.dir) }));
 		// The skill folders agents keep themselves: folders in their workspaces, whose skills are files they edit.
 		// `listed` says whether it is the agent's own entry, which can be taken out here (one in pine.json is not).
 		if (at === "skills/folders") {
@@ -544,8 +544,9 @@ export class OwnerApi {
 		if (at === "skills/remove") {
 			const agent = this.maybeAgent(body.agent);
 			const session = str(body.session);
-			const found = allSkills(cfg).find((s) => s.name === body.name && (agent ? s.agent === agent.id && (session ? s.session === session : s.scope === "agent") : s.scope === "global"));
+			const found = (await allSkillsWithExtensions(cfg)).find((s) => s.name === body.name && (agent ? s.agent === agent.id && (session ? s.session === session : s.scope === "agent") : s.scope === "global"));
 			if (!found) throw new Refusal(404, `there is no skill "${String(body.name)}" ${agent ? `of ${agent.id}${session ? ` in the conversation ${session}` : ""}` : "for all agents"}`);
+			if (found.fromExtension) throw new Refusal(409, `"${found.name}" comes from the extension "${found.fromExtension}": remove that extension instead`);
 			if (found.own) throw new Refusal(409, `"${found.name}" is in a skill folder of ${found.agent} (${found.dir}), which the agent keeps itself as files: delete its folder there, or take the whole skill folder away`);
 			if (!found.managed) throw new Refusal(409, `"${found.name}" lies in a folder you named in the configuration (${found.dir}), and stays yours: take it out there`);
 			deleteSkill(found.dir, agent ? agent.dir : cfg.home);

@@ -6,7 +6,7 @@ import { ConfigError, defaultHome, delegatesText, effectiveMcp, loadConfig, main
 import { audit, levelOf } from "./security.ts";
 import { pineManual, showRead, showSearch } from "./manual.ts";
 import { modelKeys } from "./models.ts";
-import { allSkills, allUnreadSkills, listSkills } from "./skills.ts";
+import { allSkillsWithExtensions, allUnreadSkills, listAllSkills } from "./skills.ts";
 import { whenText } from "./timers.ts";
 import { expandHome, since } from "./util.ts";
 
@@ -812,7 +812,7 @@ async function main(): Promise<void> {
 	}
 
 	if (cmd === "skills") {
-		const list = allSkills(cfg);
+		const list = await allSkillsWithExtensions(cfg);
 		const unread = allUnreadSkills(cfg);
 		const cannot = () => {
 			if (!unread.length) return;
@@ -822,7 +822,7 @@ async function main(): Promise<void> {
 		if (!list.length && unread.length) return cannot();
 		if (!list.length) return out("no skills yet. An agent writes one when you ask it to (\"make a skill for this\"), or put a folder with a SKILL.md into the skills folder of pine's home or of an agent; see docs/references/agents.md");
 		for (const s of list) {
-			out(`${s.name}  ${s.scope === "global" ? "all agents" : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`}${s.managed ? "" : s.own ? "  [in a skill folder of the agent, which it edits itself]" : "  [yours, from the configuration]"}`);
+			out(`${s.name}  ${s.scope === "global" ? "all agents" : s.scope === "agent" ? `agent ${s.agent}` : `conversation ${s.session} of ${s.agent}`}${s.managed ? "" : s.own ? "  [in a skill folder of the agent, which it edits itself]" : s.fromExtension ? `  [from extension ${s.fromExtension}]` : "  [yours, from the configuration]"}`);
 			out(`    ${s.description}`);
 			out(`    ${s.dir}`);
 		}
@@ -880,7 +880,7 @@ async function main(): Promise<void> {
 			if (Object.values(effectiveMcp(cfg, a)).some((s) => s.pine === "computer")) {
 				out(`  apps       ${!(await import("./computer.ts")).hasDesktop() ? (process.platform === "linux" ? "not here: app control works on Linux with an X11 desktop (DISPLAY set, not Wayland)" : "not on this system: app control works on macOS, Windows and Linux with X11") : !unsandboxed(levelOf(a)) ? "no: app control is for an agent in auto or bypass mode, which works with your whole account" : `it can operate the apps on this ${process.platform === "darwin" ? "Mac" : "computer"} in your own conversations; you are asked once per app`}`);
 			}
-			out(`  skills     ${listSkills(cfg, a, "main").map((s) => s.name).join(", ") || "none"}`);
+			out(`  skills     ${(await listAllSkills(cfg, a, "main")).map((s) => s.name).join(", ") || "none"}`);
 			out(`  delegates  ${delegatesText(cfg, a)}; sub-agents ${a.subagents.enabled ? `up to ${a.subagents.maxParallel}` : "off"}`);
 			out(`  mode       ${a.mode}`);
 			// What that means for this agent, so that nobody has to read code to know.

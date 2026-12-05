@@ -257,3 +257,75 @@ test("tui: local picture renders while a web picture in an answer is never auto-
 	assert.ok(!text().includes("logo ·"), "web picture is not fetched automatically");
 	assert.ok(!JSON.stringify(h.mock.state.requests.at(-1).body.messages.filter((m: any) => m.role !== "tool")).includes("▀"), "half-block rendering is never sent to model");
 });
+
+test("pictures: GET /media/path returns the resolved file on disk for images, videos and audio only", async (t) => {
+	const outside = fs.mkdtempSync(path.join(os.tmpdir(), "pine-media-path-out-"));
+	t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(outside, "secret.png"), png());
+
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: { files: { "notes.txt": "private" } } } });
+	t.after(() => h.close());
+	const ws = h.workspace("main");
+	const mp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
+	fs.writeFileSync(path.join(ws, "pic.png"), png());
+	fs.writeFileSync(path.join(ws, "clip.mp4"), mp4);
+	fs.writeFileSync(path.join(ws, "tone.wav"), wav(0.2));
+	fs.symlinkSync(path.join(outside, "secret.png"), path.join(ws, "escape.png"));
+	fs.writeFileSync(path.join(h.home, "home-pic.png"), png());
+
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const ask = (target: string, auth = true) =>
+		fetch(`${base}/media/path?target=${encodeURIComponent(target)}`, auth ? { headers: { authorization: `Bearer ${h.pine.token}` } } : {});
+
+	for (const [name, target] of [
+		["pic.png", "/agents/main/image?path=pic.png"],
+		["clip.mp4", "/agents/main/image?path=clip.mp4"],
+		["tone.wav", "/agents/main/image?path=tone.wav"],
+	] as const) {
+		const res = await ask(target);
+		assert.equal(res.status, 200, name);
+		assert.equal(((await res.json()) as { path: string }).path, fs.realpathSync(path.join(ws, name)));
+	}
+
+	const homeRes = await ask("/home/media?path=home-pic.png");
+	assert.equal(homeRes.status, 200);
+	assert.equal(((await homeRes.json()) as { path: string }).path, fs.realpathSync(path.join(h.home, "home-pic.png")));
+
+	// Tool image resolves to its kept file on disk.
+	const events: any[] = [];
+	h.pine.bus.subscribe("agent/main/tool", (e) => void events.push(e.payload));
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "read", args: { path: "pic.png" } }] }]), ...owner });
+	const toolId = events.find((e) => e.phase === "end")?.images?.[0];
+	assert.ok(toolId);
+	const toolRes = await ask(`/media/tool/${toolId}`);
+	assert.equal(toolRes.status, 200);
+	assert.equal(((await toolRes.json()) as { path: string }).path, path.join(h.home, "data", "media", "tool", toolId));
+
+	// Saved task attachment resolves to its file on disk; inline data-only image has none.
+	const sent = h.pine.agents.submit({ agent: "main", prompt: "look", trust: "owner", attachments: [{ name: "photo.png", data: png(8, 8).toString("base64") }] });
+	await h.pine.agents.wait(sent.id);
+	const savedPath = h.pine.tasks.get(sent.id)!.meta.images?.[0]?.path;
+	assert.ok(savedPath);
+	const taskRes = await ask(`/tasks/${sent.id}/images/0`);
+	assert.equal(taskRes.status, 200);
+	assert.equal(((await taskRes.json()) as { path: string }).path, savedPath);
+
+	const inline = h.pine.agents.submit({ agent: "main", prompt: "look", trust: "owner", images: [{ mimeType: "image/png", data: png(8, 8).toString("base64") }] });
+	await h.pine.agents.wait(inline.id);
+	assert.equal((await ask(`/tasks/${inline.id}/images/0`)).status, 404);
+
+	// Unauthenticated, traversal, non-media, and protocol-relative targets are refused.
+	assert.equal((await ask("/agents/main/image?path=pic.png", false)).status, 401);
+	for (const bad of [
+		"/agents/main/image?path=notes.txt",
+		"/agents/main/image?path=escape.png",
+		"/agents/main/image?path=../../pine.json",
+		"/media/tool/..%2F..%2Fpine.json",
+		"/home/media?path=pine.json",
+		"//evil.example/media/tool/x",
+		"/\\evil.example/media/tool/x",
+		"",
+	]) {
+		assert.equal((await ask(bad)).status, 404, `refused: ${bad}`);
+	}
+});

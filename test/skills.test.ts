@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { allSkills, allUnreadSkills } from "../src/skills.ts";
+import { allSkills, allUnreadSkills, checkSkill, SKILL_LIMITS, writeSkill } from "../src/skills.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, refused } from "./support/harness.ts";
 import { sandboxAvailable } from "../src/security.ts";
 
@@ -413,4 +414,48 @@ test("skill folders: after outside content the skills an agent keeps itself are 
 	assert.equal(text("kb/solis/SKILL.md"), skillFile("solis"));
 	assert.equal(text("deep/more/kb/saw/SKILL.md"), skillFile("saw"));
 	await h.close();
+});
+
+test("skills: companion files allow large binary assets, copy in chunks, and enforce file/byte caps including TOCTOU growth", async () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-skill-files-"));
+	try {
+		const ws = path.join(tmp, "workspace");
+		const dest = path.join(tmp, "installed", "reel");
+		const kit = path.join(ws, "reels");
+		fs.mkdirSync(path.join(kit, ".git"), { recursive: true });
+		fs.mkdirSync(path.join(kit, "scripts"), { recursive: true });
+		// A 5 MB binary asset (above the old 4 MB cap) + a .git file that must be skipped.
+		const big = Buffer.alloc(5 * 1024 * 1024);
+		for (let i = 0; i < big.length; i += 4096) big[i] = (i / 4096) & 0xff;
+		fs.writeFileSync(path.join(kit, "template.blend"), big);
+		fs.writeFileSync(path.join(kit, "scripts", "render.py"), "print('ok')\n");
+		fs.writeFileSync(path.join(kit, ".git", "pack"), "ignored");
+
+		assert.equal(SKILL_LIMITS.bytes, 256 * 1024 * 1024);
+		assert.equal(SKILL_LIMITS.files, 2000);
+
+		const spec = checkSkill({ name: "reel", description: "Render device reels.", instructions: "Use template.blend.", files: "reels" }, ws);
+		assert.equal(spec.copy.length, 2);
+		assert.equal(spec.bytes, big.length + "print('ok')\n".length);
+		writeSkill(dest, spec);
+		assert.equal(Buffer.compare(fs.readFileSync(path.join(dest, "template.blend")), big), 0);
+		assert.equal(fs.readFileSync(path.join(dest, "scripts", "render.py"), "utf8"), "print('ok')\n");
+		assert.ok(!fs.existsSync(path.join(dest, ".git")));
+
+		// Exceeding file count or byte cap gives a clear error pointing to folder mode.
+		assert.throws(() => checkSkill({ name: "reel", description: "Render.", instructions: "Go.", files: "reels" }, ws, { files: 1 }), /too many files.*at most 1 files.*"folder"/i);
+		assert.throws(() => checkSkill({ name: "reel", description: "Render.", instructions: "Go.", files: "reels" }, ws, { bytes: 1024 }), /too large.*at most 1 KB.*"folder"/i);
+
+		// TOCTOU: file grows past the cap after checkSkill -> writeSkill refuses and leaves the existing skill intact.
+		const tiny = path.join(ws, "grow");
+		fs.mkdirSync(tiny, { recursive: true });
+		fs.writeFileSync(path.join(tiny, "a.bin"), Buffer.alloc(100, 1));
+		const checked = checkSkill({ name: "reel", description: "Render.", instructions: "Updated.", files: "grow" }, ws, { bytes: 1024 });
+		fs.writeFileSync(path.join(tiny, "a.bin"), Buffer.alloc(2048, 2));
+		assert.throws(() => writeSkill(dest, checked, 1024), /grew past the 1 KB limit/);
+		assert.ok(fs.readFileSync(path.join(dest, "SKILL.md"), "utf8").includes("Use template.blend."), "existing skill stays untouched on failed replace");
+		assert.equal(fs.readdirSync(path.dirname(dest)).filter((n) => n.startsWith("reel.new-")).length, 0, "staging folder is cleaned up");
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
 });

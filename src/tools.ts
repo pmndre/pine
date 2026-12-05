@@ -20,7 +20,7 @@ import { type ApprovalRequest, isInside, levelOf, type QuestionOption, realish, 
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
 import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl } from "./models.ts";
-import { allSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, listSkills, SKILL_KINDS, SKILL_REMOVAL, skillDir, skillFolderChange, skillFolderNamed, skillsBeside, unreadSkills, unreadText, writeSkill } from "./skills.ts";
+import { allSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, listAllSkills, SKILL_KINDS, SKILL_REMOVAL, skillDir, skillFolderChange, skillFolderNamed, skillsBeside, unreadSkills, unreadText, writeSkill } from "./skills.ts";
 import { describeOptions, FRESH } from "./sources.ts";
 import { type ExtensionInfo, install as installExtension, listExtensions, newer as newerExtension, proposalText, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
 import { localTime } from "./timers.ts";
@@ -1807,8 +1807,8 @@ ${found.skills.length ? `${found.skills.length} skill${found.skills.length === 1
 				parameters: Type.Object({}),
 				execute: async () => {
 					const session = here();
-					const mine = listSkills(cfg, agent, session);
-					const lines = mine.map((sk) => `- ${sk.name}: ${truncate(sk.description, 300)}\n    ${sk.scope === "local" ? "only this conversation has it" : sk.scope === "agent" ? "yours as an agent, in all your conversations" : "for all agents"}${sk.managed ? "; kept by pine, fixed" : sk.own ? `; in your skill folder, you edit it yourself: ${path.join(sk.dir, "SKILL.md")}` : "; your owner put it there, so add_skill and remove_skill leave it alone"}`);
+					const mine = await listAllSkills(cfg, agent, session);
+					const lines = mine.map((sk) => `- ${sk.name}: ${truncate(sk.description, 300)}\n    ${sk.scope === "local" ? "only this conversation has it" : sk.scope === "agent" ? "yours as an agent, in all your conversations" : "for all agents"}${sk.managed ? "; kept by pine, fixed" : sk.own ? `; in your skill folder, you edit it yourself: ${path.join(sk.dir, "SKILL.md")}` : sk.fromExtension ? `; from the extension ${sk.fromExtension}, read-only` : "; your owner put it there, so add_skill and remove_skill leave it alone"}`);
 					const other = allSkills(cfg)
 						.filter((sk) => sk.agent === agent.id && sk.session !== undefined && sk.session !== safeName(session) && !mine.some((m) => m.name === sk.name))
 						.map((sk) => `- ${sk.name}: only your conversation "${sk.session}" has it. To have it in all your conversations, write it again with add_skill and scope "agent".`);
@@ -1859,7 +1859,7 @@ What is a fact rather than a way of doing something belongs into your MEMORY.md 
 					if (live.tainted || scope === "global" || (scope === "agent" && !inMain) || live.mode() === "manual") {
 						const summary = `${replaces ? "replace" : "add"} the skill "${skill.name}" for ${whoIs(scope)}
 ${skill.description}${skill.copy.length ? `
-With ${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} from ${p.files}` : ""}
+With ${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} (${sizeText(skill.bytes)}) from ${p.files}` : ""}
 Instructions:
 ${truncate(skill.instructions, 1200)}`;
 						const decision = await confirm("add_skill", summary, `a skill becomes part of what ${scope === "global" ? "every agent" : "this agent"} is told, in ${scope === "local" ? "this conversation" : "all of the agent's conversations"}${careful()}`, signal);
@@ -1867,7 +1867,7 @@ ${truncate(skill.instructions, 1200)}`;
 					}
 					writeSkill(dir, skill);
 					await manager.refreshSessions(scope === "global" ? undefined : [agent.id]);
-					return ok(`${replaces ? "Replaced" : "Added"} the skill "${skill.name}" for ${whose(scope)}. It is at ${path.join(dir, "SKILL.md")}${skill.copy.length ? `, with ${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} beside it` : ""}. From your next message on it is listed among your skills; read that file when a task calls for it.`);
+					return ok(`${replaces ? "Replaced" : "Added"} the skill "${skill.name}" for ${whose(scope)}. It is at ${path.join(dir, "SKILL.md")}${skill.copy.length ? `, with ${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} (${sizeText(skill.bytes)}) beside it` : ""}. From your next message on it is listed among your skills; read that file when a task calls for it.`);
 				},
 			}),
 			defineTool({
@@ -1880,7 +1880,7 @@ ${truncate(skill.instructions, 1200)}`;
 				}),
 				execute: async (_id, p, signal) => {
 					run();
-					const mine = listSkills(cfg, agent, here());
+					const mine = await listAllSkills(cfg, agent, here());
 					const found = mine.find((x) => x.name === p.name);
 					// A skill folder, named as one, or given where the name goes: what is in the agent's own list of folders is what is meant.
 					const folder = p.folder?.trim() ? p.folder : !found && skillFolderNamed(cfg, agent, p.name) ? p.name : undefined;
@@ -1888,6 +1888,7 @@ ${truncate(skill.instructions, 1200)}`;
 					if (!p.name?.trim()) throw new Error('give "name" (a skill that pine keeps) or "folder" (a skill folder of yours). The skills tool lists both.');
 					const folders = skillFolders(cfg, agent);
 					if (!found) throw new Error(`there is no skill called "${p.name}". Yours: ${mine.map((x) => `${x.name} (${x.scope === "global" ? "all agents" : x.scope})`).join(", ") || "none"}${folders.length ? `. Your skill folders: ${folders.join(", ")}` : ""}`);
+					if (found.fromExtension) throw new Error(`"${found.name}" comes from the extension "${found.fromExtension}": remove that extension instead.`);
 					if (found.own) throw new Error(`"${found.name}" is in your skill folder (${found.dir}): a folder of files that you keep yourself. To take this one skill away, delete or move its folder with your shell. To stop using the whole skill folder, call remove_skill with "folder": "${found.folder ?? path.dirname(found.dir)}".`);
 					if (!found.managed) throw new Error(`"${found.name}" was put there by your owner (${found.dir}) and is theirs to remove.`);
 					if (found.scope === "global") mainOnly("remove a skill");

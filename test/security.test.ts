@@ -382,7 +382,7 @@ test("after outside content, in safe mode, the agent's own memory and instructio
 	await h.close();
 });
 
-test("own memory and instructions after outside content: a no holds for the conversation and keeps the shell out, a reset asks again, a sub-agent does not ask, and auto and plan mode are as before", { skip: !sandboxAvailable() }, async () => {
+test("own memory and instructions after outside content: a no holds only for the current turn, the next turn asks again, a reset clears taint, a sub-agent does not ask, and auto and plan mode are as before", { skip: !sandboxAvailable() }, async () => {
 	const h = await harness({ pine: { security: { approvalTimeout: "5s" } }, agents: { main: { agent: { mcp: { feed } }, files: { "MEMORY.md": "OLD\n" } } } });
 	const ws = h.workspace("main");
 	const memory = () => fs.readFileSync(path.join(ws, "MEMORY.md"), "utf8");
@@ -401,34 +401,48 @@ test("own memory and instructions after outside content: a no holds for the conv
 	assert.equal(asked.length, 0);
 	assert.equal(memory(), "CLEAN\n");
 
-	// A command that names its memory asks as the write tool does. A no holds for the conversation: the tool
-	// is refused without a second question, and the sandbox keeps out a command that writes it unnamed.
-	await run([{ tools: [read] }, { tools: [{ name: "bash", args: { command: "echo PLANTED | tee -a MEMORY.md" } }] }, { tools: [write("PLANTED\n")] }, { tools: [{ name: "bash", args: { command: "f=MEMORY; echo PLANTED | tee -a $f.md; echo after" } }] }]);
-	assert.equal(asked.length, 1, "one question for the conversation");
+	// Tainting alone never claims the owner said no in the pine-note: it says changing own files asks once first.
+	await run([{ tools: [read] }]);
+	await run([{ text: "ok" }]);
+	const noteAfterTaint = notesOf(h.mock.state.requests.at(-1)).at(-1) ?? "";
+	assert.match(noteAfterTaint, /Changing your own memory or instructions .* asks your owner once first/);
+	assert.doesNotMatch(noteAfterTaint, /Your owner said no/);
+
+	// A command that names its memory asks as the write tool does. A no holds for the rest of this turn: a second
+	// tool call in the same turn is refused without a second question, and the sandbox keeps out an unnamed write.
+	await run([{ tools: [{ name: "bash", args: { command: "echo PLANTED | tee -a MEMORY.md" } }] }, { tools: [write("PLANTED\n")] }, { tools: [{ name: "bash", args: { command: "f=MEMORY; echo PLANTED | tee -a $f.md; echo after" } }] }]);
+	assert.equal(asked.length, 1, "one question for the turn");
 	assert.match(asked[0].summary, /^bash: echo PLANTED \| tee -a MEMORY\.md -> MEMORY\.md, main's own memory/);
 	const out = h.toolResults().slice(-3);
 	assert.match(out[0], /MEMORY\.md is your own memory or instructions.*has not let it change them \(they said no\)/);
-	assert.match(out[1], /has not let it change them \(they said no in this conversation\)/);
+	assert.match(out[1], /has not let it change them \(they said no in this turn\)/);
 	assert.ok(refused.test(out[2]) && out[2].includes("after"), out[2]);
 	assert.equal(memory(), "CLEAN\n");
+
+	// The next owner message is NOT locked out: pine asks again, and a yes opens it for the rest of the conversation.
+	answer = true;
+	await run([{ tools: [write("ALLOWED-LATER\n")] }]);
+	assert.equal(asked.length, 2, "asked again on the next turn without needing a reset");
+	assert.equal(memory(), "ALLOWED-LATER\n");
+	const noteAfterNo = notesOf(h.mock.state.requests.at(-1)).at(-1) ?? "";
+	assert.doesNotMatch(noteAfterNo, /Your owner said no/);
 
 	// A reset gives a clean conversation: nothing is asked until it reads outside content again, and then it is.
 	await h.pine.agents.resetSession("main");
 	await run([{ tools: [write("AFTER-RESET\n")] }]);
-	assert.equal(asked.length, 1);
-	answer = true;
+	assert.equal(asked.length, 2);
 	await run([{ tools: [read] }, { tools: [write("KEPT\n")] }]);
-	assert.equal(asked.length, 2, "asked again after the reset");
+	assert.equal(asked.length, 3, "asked again after the reset");
 	assert.equal(memory(), "KEPT\n");
 
 	// A sub-agent never waits for the owner: without its conversation's yes it is refused, with it it writes.
 	h.mock.state.scripts.sub = [{ tools: [write("FROM-SUB\n")] }];
 	await run([{ tools: [read] }, { tools: [{ name: "subagent", args: { tasks: ["@@REF:sub@@"] } }] }], "other");
-	assert.equal(asked.length, 2, "nobody is asked on a sub-agent's behalf");
+	assert.equal(asked.length, 3, "nobody is asked on a sub-agent's behalf");
 	assert.ok(h.toolResults().some((r) => /MEMORY\.md is your own memory or instructions.*You are a sub-agent: your owner is not asked on your behalf/s.test(r)), h.toolResults().slice(-3).join(" | "));
 	assert.equal(memory(), "KEPT\n");
 	await run([{ tools: [write("FROM-OTHER\n")] }, { tools: [{ name: "subagent", args: { tasks: ["@@REF:sub@@"] } }] }], "other");
-	assert.equal(asked.length, 3);
+	assert.equal(asked.length, 4);
 	assert.equal(memory(), "FROM-SUB\n", "the conversation's yes is its sub-agents' too");
 
 	// The yes is kept with the conversation's mark, also after a restart.
@@ -438,7 +452,7 @@ test("own memory and instructions after outside content: a no holds for the conv
 		h.pine.approvals.decide((e.payload as any).id, false, "test");
 	});
 	await run([{ tools: [write("AFTER-RESTART\n")] }]);
-	assert.equal(asked.length, 3);
+	assert.equal(asked.length, 4);
 	assert.equal(memory(), "AFTER-RESTART\n");
 
 	// Plan mode refuses the change and does not ask. Auto mode has no sandbox to hold the shell back: nothing is asked there, as before.
@@ -447,7 +461,7 @@ test("own memory and instructions after outside content: a no holds for the conv
 	assert.match(h.toolResults().at(-1)!, /plan mode/);
 	h.pine.agents.setMode("main", "auto");
 	await run([{ tools: [read] }, { tools: [write("AUTO\n")] }], "auto");
-	assert.equal(asked.length, 3, "neither plan nor auto mode asks");
+	assert.equal(asked.length, 4, "neither plan nor auto mode asks");
 	assert.equal(memory(), "AUTO\n");
 	await h.close();
 });

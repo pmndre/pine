@@ -90,8 +90,10 @@ where there is no sandbox to hold a command to a no. Once written, nothing check
 wrote there: the manual says so under "What is not solved" (`ownFiles` and `roots.ownOpen`
 in `src/security.ts` open exactly these files in the sandbox, and nothing else that is read
 as instructions; `ownOpenNow` keeps them closed there until the owner's yes). The yes is kept with the outside-content mark (`keep:` in the store, which
-reset, rename, undo and `eraseAgent` already carry), a no and the yes of a conversation that
-is not kept in `ownAnswer`. A run started from outside never writes them.
+reset, rename, undo and `eraseAgent` already carry), and for a conversation that is not kept in
+`ownAllowed`; a no holds only for the current run (`RunContext.ownRefused`, cleared when the owner
+steers in) so a conversation is never locked out after the owner speaks again. A run started from
+outside never writes them.
 Skills are instructions too, and need no configuration entry: where the folder lies says
 whom it is for (`src/skills.ts`). They are written by `add_skill` into pine's home, which
 the agent reads and cannot write. In a tainted conversation `add_skill` is put to the

@@ -75,6 +75,7 @@ export interface Prefs {
 	storage?: Record<string, string>;
 }
 
+export type { NotifyAction, NotifyOptions } from "../electron/notifications.ts";
 export type { Update, UpdaterState } from "../electron/updates.ts";
 export type { WindowAppearance, WindowAppearanceSupport, WindowMaterial } from "../electron/window-appearance.ts";
 export type { ChromeLayout, NewWindowOptions, WindowAttachment, WindowDraft, WindowLayout, WindowQuote, WindowTabRef, WindowWidths } from "../electron/window-layout.ts";
@@ -176,7 +177,7 @@ export type WindowCalls = "newWindow" | "closeWindow" | "windowLayout" | "onOpen
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "contextMenu" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "contextMenu" | "copyImage" | "copyFile" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
@@ -195,6 +196,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	 */
 	appMenu?: Bridge["appMenu"];
 	contextMenu?: Bridge["contextMenu"];
+	copyImage?: Bridge["copyImage"];
+	copyFile?: Bridge["copyFile"];
 	/**
 	 * Where the daemon's pictures, video and sound are fetched from, set by a bridge whose page
 	 * fetches them from another address than the app's scheme (the mobile app's, on its own origin; the web client's, whose page asks its bridge for the bytes).

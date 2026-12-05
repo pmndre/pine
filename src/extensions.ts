@@ -14,8 +14,9 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { DefaultPackageManager, loadSkillsFromDir, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AgentConfig, PineConfig } from "./config.ts";
+import { isInside, realish } from "./security.ts";
 import { errText } from "./util.ts";
 
 export type ExtensionKind = "npm" | "git" | "local";
@@ -184,7 +185,16 @@ export async function propose(source: string, base?: string): Promise<Proposal> 
 /** One line, as plain text. */
 const clean = (text: string) => text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim().slice(0, 400);
 
-/** What a file or a folder says about itself: its package.json, or the comment a file begins with. */
+/** Read a JSON file, returning undefined if missing or invalid. */
+function readJson(file: string): any {
+	try {
+		return JSON.parse(fs.readFileSync(file, "utf8"));
+	} catch {
+		return undefined;
+	}
+}
+
+/** What a file or a folder says about itself: its package.json (or .claude-plugin/plugin.json), or the comment a file begins with. */
 function describe(at: string): { name?: string; version?: string; description?: string } {
 	try {
 		if (fs.statSync(at).isFile()) {
@@ -194,11 +204,53 @@ function describe(at: string): { name?: string; version?: string; description?: 
 			const first = lines?.split(/\n\s*\n/)[0];
 			return first?.trim() ? { description: clean(first) } : {};
 		}
-		const json = JSON.parse(fs.readFileSync(path.join(at, "package.json"), "utf8"));
-		return { name: typeof json.name === "string" ? clean(json.name).slice(0, 100) : undefined, version: typeof json.version === "string" ? clean(json.version).slice(0, 60) : undefined, description: typeof json.description === "string" ? clean(json.description) : undefined };
+		const pkg = readJson(path.join(at, "package.json"));
+		const plugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
+		const pick = (key: string) => (typeof pkg?.[key] === "string" ? pkg[key] : typeof plugin?.[key] === "string" ? plugin[key] : undefined);
+		const name = pick("name");
+		const version = pick("version");
+		const description = pick("description");
+		return {
+			name: name ? clean(name).slice(0, 100) : undefined,
+			version: version ? clean(version).slice(0, 60) : undefined,
+			description: description ? clean(description) : undefined,
+		};
 	} catch {
 		return {};
 	}
+}
+
+/**
+ * Skill folders declared by a Claude plugin manifest (`.claude-plugin/plugin.json`) when the
+ * package has no `pi` manifest in `package.json`. Every resolved path must stay inside the
+ * package root, so a manifest or symlink can never open anything outside the installed package.
+ */
+function claudePluginSkills(at: string): string[] | undefined {
+	if (!fs.existsSync(at) || !fs.statSync(at).isDirectory()) return undefined;
+	const pkg = readJson(path.join(at, "package.json"));
+	if (pkg && typeof pkg === "object" && "pi" in pkg) return undefined;
+	const plugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
+	if (!plugin || typeof plugin !== "object" || plugin.skills === undefined) return undefined;
+	const entries = typeof plugin.skills === "string" ? [plugin.skills] : Array.isArray(plugin.skills) ? plugin.skills.filter((s: unknown): s is string => typeof s === "string") : [];
+	const root = realish(at);
+	const out: string[] = [];
+	for (const entry of entries) {
+		const trimmed = entry.trim();
+		if (!trimmed) continue;
+		const resolved = path.resolve(at, trimmed);
+		const real = realish(resolved);
+		if (!isInside(root, real) || !fs.existsSync(real)) continue;
+		const st = fs.statSync(real);
+		if (st.isDirectory()) {
+			for (const sk of loadSkillsFromDir({ dir: real, source: "package" }).skills) {
+				const dir = realish(sk.baseDir);
+				if (isInside(root, dir) && isInside(root, realish(sk.filePath))) out.push(dir);
+			}
+		} else if (st.isFile() && real.endsWith(".md")) {
+			out.push(real);
+		}
+	}
+	return [...new Set(out)];
 }
 
 /** Copy a file or a folder, files and folders only: a link in it is refused, never followed. */
@@ -268,8 +320,16 @@ async function lookInto(store: string, scope: "global" | "agent", agent?: string
 		// With "/" on every system: the list is read by the owner and by UIs, not opened.
 		const rel = (p: string) => (there && fs.statSync(at).isDirectory() ? path.relative(at, p).split(path.sep).join("/") : path.basename(p));
 		const exts = of(resolved.extensions as any, source);
-		// A skill is its folder; pi names the SKILL.md in it.
-		const skills = [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)))];
+		// A skill is its folder; pi names the SKILL.md in it. Only paths inside the installed package count.
+		const pkgRoot = there ? realish(at) : "";
+		const storeRoot = realish(store);
+		const insidePkg = (p: string) => {
+			if (!pkgRoot) return false;
+			const r = realish(p);
+			return isInside(pkgRoot, r) && isInside(storeRoot, r);
+		};
+		const piSkills = [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)).filter(insidePkg))];
+		const skills = (there ? claudePluginSkills(at)?.filter(insidePkg) : undefined) ?? piSkills;
 		const prompts = of(resolved.prompts as any, source).length;
 		const themes = of(resolved.themes as any, source).length;
 		const fallback = kind === "npm" ? npmSafe(source) : kind === "git" ? (source.split("@")[0].split("/").at(-1) ?? source) : path.basename(source).replace(/\.(ts|js|mjs)$/, "");

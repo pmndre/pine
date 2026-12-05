@@ -211,6 +211,7 @@ export interface WorktreeMade {
 	branch: string;
 	path: string;
 	base?: string;
+	repo?: string;
 	copied: string[];
 }
 
@@ -375,6 +376,15 @@ export interface UndoResult {
 	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; body?: string }>;
 }
 
+export interface WithdrawResult {
+	withdrawn: boolean;
+	task?: number;
+	prompt?: string;
+	quotes?: SentQuote[];
+	body?: string;
+	steered?: number;
+}
+
 export interface SourceInfo {
 	name: string;
 	scope: string;
@@ -535,6 +545,8 @@ export interface Skill {
 	/** In a skill folder of the agent's: a file in the agent's workspace, which the agent edits itself. */
 	own?: boolean;
 	folder?: string;
+	/** The installed extension that brought this skill. */
+	fromExtension?: string;
 	agent?: string;
 	session?: string;
 	instructions?: string;
@@ -905,6 +917,7 @@ export const api = {
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
+	withdraw: (task: number) => post<WithdrawResult>(`/tasks/${task}/withdraw`),
 	reset: (agent: string, session: string) => post<{ reset: boolean }>(`${a(agent)}/reset`, { session }),
 	compact: (agent: string, session: string) => post<{ task: number }>(`${a(agent)}/compact`, { session }),
 	/** Take back the last message of the owner's; with `to`, that message of theirs and every later one. */
@@ -957,6 +970,16 @@ export const api = {
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
+	/** A daemon media endpoint's bytes and MIME type (the paths `media.*` builds). */
+	mediaBytes: (path: string) => get<{ mime: string; base64: string }>(path),
+	/** The file on disk behind a daemon media path (for "Show in Finder / Explorer / Files"), or undefined when none exists. */
+	mediaPath: async (path: string): Promise<string | undefined> => {
+		try {
+			return (await get<{ path: string }>(`/media/path?target=${e(path)}`)).path;
+		} catch {
+			return undefined;
+		}
+	},
 	/** A sound file of an agent's workspace as bytes: what `media.workspace` plays, for the page to measure its levels. */
 	workspaceSound: async (agent: string, file: string, session?: string) => bytesOf((await get<{ mime: string; base64: string }>(`${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`)).base64),
 

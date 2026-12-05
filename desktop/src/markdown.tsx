@@ -51,6 +51,7 @@ import { mediaKind, store } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { baseName, errText, localAddress, short } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
+import { onMediaContextMenu } from "./media-menu.ts";
 
 interface HastNode {
 	type: string;
@@ -218,19 +219,19 @@ export const MEDIA = {
 
 function Player({ kind, src, alt, sound }: { kind: "image" | "video" | "audio"; src: string; alt: string; sound?: { id?: string; name: string; bytes: () => Promise<ArrayBuffer>; auto?: Heard } }) {
 	// A sound says its name in its own line.
-	if (kind === "audio") return <span className={cn("my-2.5", MEDIA.box.audio)}><Sound src={src} name={alt || sound?.name || "sound"} id={sound?.id} bytes={sound?.bytes} auto={sound?.auto} /></span>;
+	if (kind === "audio") return <span className={cn("my-2.5", MEDIA.box.audio)}><Sound src={src} name={alt || sound?.name || "sound"} id={sound?.id} bytes={sound?.bytes} auto={sound?.auto} onContextMenu={onMediaContextMenu("audio", src)} /></span>;
 	return (
 		<span className={cn("my-2.5", MEDIA.box[kind])}>
 			{kind === "image" ? (
 				// Larger over the page with a click or, focused, with Enter; a click on it, beside it, or Escape closes it.
 				<Dialog>
-					<DialogTrigger nativeButton={false} render={<img className={MEDIA.image} src={src} alt={alt} draggable={false} />} />
+					<DialogTrigger nativeButton={false} render={<img className={MEDIA.image} src={src} alt={alt} draggable={false} onContextMenu={onMediaContextMenu("image", src)} />} />
 					<DialogContent showCloseButton={false} className="flex max-h-11/12 w-auto max-w-11/12 flex-col items-center sm:max-w-11/12">
 						<DialogTitle className="sr-only">Enlarged picture</DialogTitle>
-						<DialogClose nativeButton={false} aria-label="Close the picture" render={<img src={src} alt="" className="min-h-0 max-w-full rounded-md object-contain" />} />
+						<DialogClose nativeButton={false} aria-label="Close the picture" render={<img src={src} alt="" className="min-h-0 max-w-full rounded-md object-contain" onContextMenu={onMediaContextMenu("image", src)} />} />
 					</DialogContent>
 				</Dialog>
-			) : <video className={MEDIA.video} src={src} controls preload="metadata" />}
+			) : <video className={MEDIA.video} src={src} controls preload="metadata" onContextMenu={onMediaContextMenu("video", src)} />}
 			{alt ? <span className={MEDIA.cap}>{alt}</span> : null}
 		</span>
 	);

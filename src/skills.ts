@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
+import { sizeText } from "./cleanup.ts";
 import { type AgentConfig, agentSkillsDir, conversationsDir, globalSkillsDir, type PineConfig } from "./config.ts";
+import { listExtensions } from "./extensions.ts";
 import { isInside, realish, skillFolders } from "./security.ts";
 import { safeName, truncate } from "./util.ts";
 
@@ -41,11 +43,18 @@ export interface SkillInfo {
 	own?: boolean;
 	/** The skill folder it is in, when it is in one. */
 	folder?: string;
+	/** The installed extension that brought this skill, when it came from an extension package. */
+	fromExtension?: string;
 }
 
 const MAX_TEXT = 40_000;
-const MAX_FILES = 200;
-const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_FILES = 2000;
+const MAX_BYTES = 256 * 1024 * 1024;
+const COPY_CHUNK = 256 * 1024;
+
+export const SKILL_LIMITS = { text: MAX_TEXT, files: MAX_FILES, bytes: MAX_BYTES } as const;
+
+const limitText = (n: number) => (n >= 1024 * 1024 && n % (1024 * 1024) === 0 ? `${n / (1024 * 1024)} MB` : sizeText(n));
 
 export const localSkillsDir = (agent: AgentConfig, session: string) => path.join(conversationsDir(agent), safeName(session), "skills");
 
@@ -169,6 +178,42 @@ export function allSkills(cfg: PineConfig): Array<SkillInfo & { agent?: string; 
 	return [...global, ...perAgent];
 }
 
+/** Skills brought by installed extensions: for one agent, or for the whole setup when `agent` is omitted. */
+export async function extensionSkills(cfg: PineConfig, agent?: AgentConfig): Promise<Array<SkillInfo & { agent?: string }>> {
+	const exts = (await listExtensions(cfg)).filter((x) => !x.problem && x.load.skills.length && (!agent || x.scope === "global" || x.agent === agent.id));
+	// Agent-scoped extensions before global ones, matching local -> agent -> global precedence.
+	exts.sort((a, b) => (a.scope === b.scope ? 0 : a.scope === "agent" ? -1 : 1));
+	const out: Array<SkillInfo & { agent?: string }> = [];
+	for (const x of exts) {
+		for (const p of x.load.skills) {
+			if (!fs.existsSync(p)) continue;
+			const isFile = fs.statSync(p).isFile();
+			const found = isFile
+				? loadSkillsFromDir({ dir: path.dirname(p), source: x.scope }).skills.filter((s) => realish(s.filePath) === realish(p))
+				: loadSkillsFromDir({ dir: p, source: x.scope }).skills;
+			for (const s of found) {
+				out.push({ name: s.name, description: s.description, scope: x.scope, dir: isFile ? s.filePath : s.baseDir, managed: false, fromExtension: x.name, ...(x.agent ? { agent: x.agent } : {}) });
+			}
+		}
+	}
+	return out;
+}
+
+/** The skills one conversation of an agent has, including those brought by installed extensions. */
+export async function listAllSkills(cfg: PineConfig, agent: AgentConfig, session: string): Promise<SkillInfo[]> {
+	const out = [...listSkills(cfg, agent, session), ...(await extensionSkills(cfg, agent))];
+	return out.filter((s, i) => out.findIndex((x) => x.name === s.name) === i);
+}
+
+/** Every skill there is, including those brought by installed extensions, with whom each is for. */
+export async function allSkillsWithExtensions(cfg: PineConfig): Promise<Array<SkillInfo & { agent?: string; session?: string }>> {
+	const base = allSkills(cfg);
+	const ext = await extensionSkills(cfg);
+	const same = (a: SkillInfo & { agent?: string; session?: string }, b: SkillInfo & { agent?: string; session?: string }) =>
+		a.name === b.name && a.scope === b.scope && (a.agent ?? "") === (b.agent ?? "") && (a.session ?? "") === (b.session ?? "");
+	return [...base, ...ext.filter((e, i) => !base.some((b) => same(b, e)) && ext.findIndex((x) => same(x, e)) === i)];
+}
+
 /** A folder that is to become a skill folder of an agent, checked: where it is, how it is written into agent.json, and what is in it now. */
 export interface SkillFolder {
 	dir: string;
@@ -262,7 +307,7 @@ export interface SkillSpec {
 }
 
 /** Check what a skill is to be before anybody is asked anything. Returns it tidied, with the files that would be copied. */
-export function checkSkill(spec: SkillSpec, workspace: string): SkillSpec & { copy: Array<{ from: string; to: string }>; workspace: string } {
+export function checkSkill(spec: SkillSpec, workspace: string, limits: { files?: number; bytes?: number } = {}): SkillSpec & { copy: Array<{ from: string; to: string }>; bytes: number; workspace: string } {
 	const name = String(spec.name ?? "").trim();
 	if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name) || name.length > 64) throw new Error(`"${name}" is not a usable skill name: lowercase letters, digits and single hyphens, at most 64 characters (for example invoices, solar-yield)`);
 	if (name === "pine") throw new Error('"pine" is the name of pine\'s own manual');
@@ -273,11 +318,13 @@ export function checkSkill(spec: SkillSpec, workspace: string): SkillSpec & { co
 	if (!instructions) throw new Error(`a skill needs "instructions": what to do, step by step, written to yourself`);
 	if (instructions.length > MAX_TEXT) throw new Error(`the instructions are too long (${instructions.length} characters, at most ${MAX_TEXT}). Put long material into files next to the skill ("files") and refer to them`);
 	const copy: Array<{ from: string; to: string }> = [];
+	let bytes = 0;
 	if (spec.files) {
+		const maxFiles = limits.files ?? MAX_FILES;
+		const maxBytes = limits.bytes ?? MAX_BYTES;
 		const root = realish(path.resolve(workspace, spec.files));
 		if (!isInside(realish(workspace), root) || root === realish(workspace)) throw new Error(`"files" must be a folder inside your workspace`);
 		if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) throw new Error(`${root} is not a folder that exists`);
-		let bytes = 0;
 		const walk = (dir: string) => {
 			for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
 				const from = path.join(dir, entry.name);
@@ -291,13 +338,14 @@ export function checkSkill(spec: SkillSpec, workspace: string): SkillSpec & { co
 					if (to === "SKILL.md") continue;
 					bytes += fs.statSync(from).size;
 					copy.push({ from, to });
-					if (copy.length > MAX_FILES || bytes > MAX_BYTES) throw new Error(`${root} is too much for a skill (at most ${MAX_FILES} files and ${MAX_BYTES / 1024 / 1024} MB)`);
+					if (copy.length > maxFiles) throw new Error(`${root} has too many files for a copied skill (at most ${maxFiles} files). Leave out build or cache folders, or use add_skill with "folder" to keep the skill in your workspace without copying.`);
+					if (bytes > maxBytes) throw new Error(`${root} is too large for a copied skill (at most ${limitText(maxBytes)}). Keep very large files in your workspace and refer to them, or use add_skill with "folder" to read the skill in place without copying.`);
 				}
 			}
 		};
 		walk(root);
 	}
-	return { name, description, instructions, copy, workspace: realish(workspace) };
+	return { name, description, instructions, copy, bytes, workspace: realish(workspace) };
 }
 
 /** Where a skill of a scope lies. */
@@ -306,26 +354,43 @@ export function skillDir(cfg: PineConfig, agent: AgentConfig, scope: SkillScope,
 }
 
 /** Write a skill, in place of one of the same name in the same place. */
-export function writeSkill(dir: string, skill: ReturnType<typeof checkSkill>): void {
+export function writeSkill(dir: string, skill: ReturnType<typeof checkSkill>, maxBytes = MAX_BYTES): void {
 	// Built beside it and swapped in, so that a half-written skill is never read.
 	const fresh = `${dir}.new-${process.pid}`;
 	fs.rmSync(fresh, { recursive: true, force: true });
 	fs.mkdirSync(fresh, { recursive: true, mode: 0o700 });
+	const buf = skill.copy.length ? Buffer.allocUnsafe(COPY_CHUNK) : undefined;
+	let written = 0;
 	for (const f of skill.copy) {
 		fs.mkdirSync(path.dirname(path.join(fresh, f.to)), { recursive: true });
 		// Between the check and now the owner may have been asked: what is copied is looked at again,
-		// and a file that has since become a link, or leads out of the workspace, is not followed.
+		// and a file that has since become a link, leads out of the workspace, or grew past the cap is not taken.
 		let fd: number | undefined;
+		let out: number | undefined;
+		let failed: unknown;
 		try {
 			if (!isInside(skill.workspace, realish(f.from))) throw new Error("it leads out of your workspace");
 			fd = fs.openSync(f.from, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-			if (!fs.fstatSync(fd).isFile()) throw new Error("it is not a file");
-			fs.writeFileSync(path.join(fresh, f.to), fs.readFileSync(fd));
+			const st = fs.fstatSync(fd);
+			if (!st.isFile()) throw new Error("it is not a file");
+			if (written + st.size > maxBytes) throw new Error(`files grew past the ${limitText(maxBytes)} limit`);
+			out = fs.openSync(path.join(fresh, f.to), "w");
+			for (;;) {
+				const n = fs.readSync(fd, buf!, 0, buf!.length, null);
+				if (!n) break;
+				written += n;
+				if (written > maxBytes) throw new Error(`files grew past the ${limitText(maxBytes)} limit`);
+				for (let pos = 0; pos < n; ) pos += fs.writeSync(out, buf!, pos, n - pos);
+			}
 		} catch (e) {
-			fs.rmSync(fresh, { recursive: true, force: true });
-			throw new Error(`${f.from} changed while the skill was being added and is not taken: ${e instanceof Error ? e.message : e}`);
+			failed = e;
 		} finally {
+			if (out !== undefined) fs.closeSync(out);
 			if (fd !== undefined) fs.closeSync(fd);
+		}
+		if (failed !== undefined) {
+			fs.rmSync(fresh, { recursive: true, force: true });
+			throw new Error(`${f.from} changed while the skill was being added and is not taken: ${failed instanceof Error ? failed.message : failed}`);
 		}
 	}
 	// The description as a quoted string, which is the same in JSON and in YAML: a colon in it cannot break the header.

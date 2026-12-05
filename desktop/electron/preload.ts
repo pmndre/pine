@@ -2,6 +2,7 @@
 // for, each by name. The page has no Node, no token and no other way out.
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AccessChange, AccessState } from "./access/control.ts";
+import type { NotifyOptions } from "./notifications.ts";
 import type { LocalDaemon } from "./service.ts";
 import type { NewWindowOptions, TabDrag, TabDragEnd, WindowLayout } from "./window-layout.ts";
 
@@ -63,9 +64,13 @@ const bridge = {
 	saveText: (name: string, text: string) => ipcRenderer.invoke("pine:save-text", name, text),
 	open: (url: string) => ipcRenderer.invoke("pine:open", url),
 	reveal: (file: string) => ipcRenderer.invoke("pine:reveal", file),
-	notify: (title: string, body: string, tab?: string) => ipcRenderer.invoke("pine:notify", title, body, tab),
+	notify: (title: string, body: string, tab?: string, options?: NotifyOptions) => ipcRenderer.invoke("pine:notify", title, body, tab, options),
 	badge: (count: number) => ipcRenderer.invoke("pine:badge", count),
 	contextMenu: (items: unknown[]) => ipcRenderer.invoke("pine:context-menu", items),
+	/** Puts a PNG picture on the clipboard (the image right-click menu). */
+	copyImage: (png: Uint8Array) => ipcRenderer.invoke("pine:copy-image", png) as Promise<void>,
+	/** Puts a local file reference on the clipboard (the video/audio right-click menu). */
+	copyFile: (file: string) => ipcRenderer.invoke("pine:copy-file", file) as Promise<void>,
 	/** The app's menus, opened at a place of the page: where the window shows no menu bar (off a Mac). */
 	appMenu: (x: number, y: number) => ipcRenderer.invoke("pine:app-menu", x, y),
 	/** `pine` for a terminal: what the shell has; with "install" or "remove", after doing that. */
