@@ -1453,7 +1453,7 @@ export class AgentManager {
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
 				live.steering.push({ id: steered.id, text, said, images, read: false });
 				void live.session.steer(said, loadImages(images)).catch((e: unknown) => this.log.warn(`steer failed for ${agent.id}`, errText(e)));
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				return steered;
 			}
 		}

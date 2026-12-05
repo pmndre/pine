@@ -309,3 +309,38 @@ test("a message queued while work goes on stays below that work, also after a lo
 	await loaded.until(() => loaded.tab().loaded && loaded.answers().length === 2, "the conversation to be read once more");
 	assert.deepEqual(order(loaded.tab()), order(again));
 });
+
+test("pictures attached by the owner stay on the owner's message (when sent, after reload, and when sent from elsewhere)", async (t) => {
+	const dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+	let p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "the conversation to be read");
+	tab.attachments.push(
+		{ name: "shot.png", size: 68, data: dot, preview: "blob:shot" },
+		{ name: "notes.txt", size: 5, data: Buffer.from("notes").toString("base64") },
+	);
+	await p.store.submit(tab, "check this screenshot");
+	assert.deepEqual(tab.items.filter((i) => i.t === "media"), [], "no separate left-aligned media item for an owner attachment");
+	const mine = tab.items.find((i): i is Of<"user"> => i.t === "user")!;
+	assert.deepEqual(mine.images, [{ name: "shot.png", url: "blob:shot" }]);
+	assert.deepEqual(mine.files, ["notes.txt"], "image is shown directly, not duplicated as a file chip");
+	await p.until(() => p.answers().length === 1 && !tab.busy, "the answer");
+	// Read again from pine's record: the picture still lives on the owner's message and serves the same bytes.
+	p = await p.reload();
+	const again = p.tab();
+	await p.until(() => again.loaded, "the conversation to be read again");
+	assert.deepEqual(again.items.filter((i) => i.t === "media"), [], "reload keeps owner pictures inside the user item");
+	const reloaded = again.items.find((i): i is Of<"user"> => i.t === "user")!;
+	assert.equal(reloaded.images?.length, 1);
+	assert.equal(reloaded.images![0].name, "shot.png");
+	const served = await p.call("GET", new URL(reloaded.images![0].url).pathname);
+	assert.deepEqual(served, { mime: "image/png", base64: dot });
+	// A message with an image sent from elsewhere (another client / Telegram) also keeps its picture on the user item.
+	await p.call("POST", "/agents/main/prompt", { session: again.session, prompt: "from elsewhere", wait: false, attachments: [{ name: "remote.png", data: dot }] });
+	await p.until(() => p.answers(again).length === 2 && !again.busy, "the answer to the prompt from elsewhere");
+	assert.deepEqual(again.items.filter((i) => i.t === "media"), [], "no stray media item for prompts from elsewhere");
+	const remote = again.items.filter((i): i is Of<"user"> => i.t === "user")[1];
+	assert.equal(remote.from, "elsewhere");
+	assert.equal(remote.images?.length, 1);
+});

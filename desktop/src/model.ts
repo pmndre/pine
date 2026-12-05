@@ -84,9 +84,14 @@ interface Base {
 	waits?: number | true;
 }
 
+export interface OwnerImage {
+	name: string;
+	url: string;
+}
+
 export type Item = Base &
 	(
-		| { t: "user"; text: string; from?: string; files?: string[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
+		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
@@ -162,6 +167,14 @@ let stashIds = 0;
  * frame of its own around the owner's words (the first message of a goal or a swarm), those words alone.
  */
 const ownerText = (p: { prompt?: unknown; quotes?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[] } => (Array.isArray(p.quotes) && p.quotes.length ? { text: String(p.body ?? ""), quotes: p.quotes as SentQuote[] } : { text: String(typeof p.body === "string" ? p.body : (p.prompt ?? "")) });
+
+/** The name of a picture attached to a task, stripped of pine's inbox timestamp prefix where it came from inbox/. */
+const imageName = (img: unknown, fallback: string): string => {
+	const p = typeof img === "object" && img !== null && "path" in img && typeof (img as { path?: unknown }).path === "string" ? (img as { path: string }).path : "";
+	if (!p) return fallback;
+	const base = p.split(/[\\/]/).pop() ?? "";
+	return (/(?:^|[\\/])inbox[\\/]/.test(p) ? base.replace(/^[0-9a-z]{7,}-/, "") : base) || fallback;
+};
 
 /**
  * A note pine gave the agent (`notify`: a background command or a command run with a Run button has
@@ -3460,35 +3473,30 @@ export class Store extends Model {
 
 	/** Whether the history shows this item of a tab already: the owner's message once it is a task, a turn's questions, the rest of a turn that is over. */
 	private inHistory(item: Item, told: Set<number>, done: Set<number>): boolean {
-		// A picture that went with a message is shown with the message's task.
-		const of = this.sentWith.get(item) ?? item;
-		if (of.t === "user" && of.steer && told.has(of.steer.task)) return true;
-		const task = "task" in of ? of.task : undefined;
+		if (item.t === "user" && item.steer && told.has(item.steer.task)) return true;
+		const task = "task" in item ? item.task : undefined;
 		if (task === undefined) return false;
-		return done.has(task) || ((of.t === "user" || of.t === "questions") && told.has(task));
+		return done.has(task) || ((item.t === "user" || item.t === "questions") && told.has(task));
 	}
 
 	/**
 	 * The owner's message is a task now. Where the history showed that task first (the tab was still being read
-	 * when the message was sent), the history's stands and this one goes, with the pictures sent along.
+	 * when the message was sent), the history's stands and this one goes.
 	 */
 	private sentAs(tab: Tab, mine: Of<"user">, task: number, steered?: number): boolean {
 		if (!tab.items.some((x) => x !== mine && x.t === "user" && (steered === undefined ? x.task === task : x.steer?.task === task))) return false;
-		tab.items = tab.items.filter((x) => x !== mine && this.sentWith.get(x) !== mine);
+		tab.items = tab.items.filter((x) => x !== mine);
 		return true;
 	}
 
-	/** A picture shown with a message of the owner's, until the history shows both. */
-	private sentWith = new WeakMap<Item, Of<"user">>();
-
-	/** The owner's message that waits (and the pictures sent with it) is known now as the task it waits as. */
-	private waitAs(tab: Tab, mine: Of<"user">, task: number): void {
-		for (const it of tab.items) if (it.waits === true && (it === mine || this.sentWith.get(it) === mine)) (it.waits = task), it.v++;
+	/** The owner's message that waits is known now as the task it waits as. */
+	private waitAs(_tab: Tab, mine: Of<"user">, task: number): void {
+		if (mine.waits === true) (mine.waits = task), mine.v++;
 	}
 
-	/** A message that waited (with what was sent with it) is in the conversation where it stands: its turn started, or never will. */
-	private unwait(tab: Tab, mine: Item): void {
-		for (const it of tab.items) if (it.waits && (it === mine || this.sentWith.get(it) === mine)) (it.waits = undefined), it.v++;
+	/** A message that waited is in the conversation where it stands: its turn started, or never will. */
+	private unwait(_tab: Tab, mine: Item): void {
+		if (mine.waits) (mine.waits = undefined), mine.v++;
 	}
 
 	private unwaitTask(tab: Tab, task: number): void {
@@ -3527,11 +3535,19 @@ export class Store extends Model {
 		// One that has not started waits for the work before it, below it (`waits`).
 		const waits = t.status === "pending" ? { waits: t.id } : {};
 		if (t.meta?.compact) return void tab.note(t.status === "done" ? (t.result ?? "The earlier part of the conversation was summarised.") : `Shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`, "muted", waits);
-		if (t.kind === "event" && t.meta?.label) tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt), ...waits });
-		else if (isGoalRound(t.kind, t.meta?.label)) tab.note(`↻ ${t.meta.label}`, "muted", waits);
-		else if (t.kind === "notify") tab.add({ ...pineNote(t.meta?.label, t.meta?.body), ...waits });
-		else tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), from: t.kind === "prompt" ? undefined : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
-		(t.meta?.images ?? []).forEach((_, i) => tab.add({ t: "media", kind: "image", name: `attached picture ${i + 1}`, url: media.task(t.id, i), ...waits }));
+		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
+		if (t.kind === "event" && t.meta?.label) {
+			tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt), ...waits });
+			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
+		} else if (isGoalRound(t.kind, t.meta?.label)) {
+			tab.note(`↻ ${t.meta.label}`, "muted", waits);
+			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
+		} else if (t.kind === "notify") {
+			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), ...waits });
+			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
+		} else {
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
+		}
 		// It was read by work that was already running; the answer is that work's.
 		if (t.meta?.steered !== undefined) return;
 		if (t.meta?.asked?.length) tab.add({ t: "questions", task: t.id, agent: t.agent, asked: [...t.meta.asked] });
@@ -4457,8 +4473,9 @@ export class Store extends Model {
 		if (!alone) tab.draft = "";
 		// Sent while work goes on, it waits below that work until the daemon says it was given to it (steered).
 		const waits = tab.busy ? { waits: true as const } : {};
-		const mine = tab.add({ t: "user", text: typed, files: files.map((f) => f.name), quotes: sent, at: Date.now(), ...waits });
-		for (const f of files) if (f.preview) this.sentWith.set(tab.add({ t: "media", kind: "image", name: f.name, url: f.preview, ...waits }), mine);
+		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
+		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
+		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, at: Date.now(), ...waits });
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
@@ -5605,7 +5622,8 @@ export class Store extends Model {
 				if (mine) ((mine.steer = steer), mine.v++, this.unwait(tab, mine));
 			} else {
 				this.endWork(tab);
-				tab.add({ t: "user", ...ownerText(p), from: p.kind === "prompt" ? "elsewhere" : p.kind, steer: p.kind === "prompt" ? steer : undefined });
+				const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(Number(p.by), n) }));
+				tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind, steer: p.kind === "prompt" ? steer : undefined });
 			}
 			this.dirty.add(tab);
 			return;
@@ -5641,13 +5659,18 @@ export class Store extends Model {
 			else if (p.requeued) {
 				if (tab.stopped && Date.now() - tab.stopped.at < STOP_GRACE) tab.stopped.spared.add(p.task);
 			} else if (!tab.roots.has(p.task)) {
-				if (p.kind === "event" && p.label) tab.add({ t: "event", label: String(p.label), body: eventBody(String(p.prompt ?? "")) });
-				// A round of a goal was announced by the goal's own line; its text is the same every round.
-				else if (p.kind === "notify") {
-					if (!isGoalRound(p.kind, p.label)) tab.add(pineNote(p.label, p.body));
-				} else tab.add({ t: "user", ...ownerText(p), from: p.kind === "prompt" ? "elsewhere" : p.kind });
 				// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved.
-				for (let n = 0; n < Number(p.images ?? 0); n++) tab.add({ t: "media", kind: "image", name: `picture ${n + 1}`, url: media.task(p.task, n) });
+				const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(p.task, n) }));
+				if (p.kind === "event" && p.label) {
+					tab.add({ t: "event", label: String(p.label), body: eventBody(String(p.prompt ?? "")) });
+					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
+				} else if (p.kind === "notify") {
+					// A round of a goal was announced by the goal's own line; its text is the same every round.
+					if (!isGoalRound(p.kind, p.label)) tab.add(pineNote(p.label, p.body));
+					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
+				} else {
+					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind });
+				}
 			}
 			tab.roots.add(p.task);
 			tab.running.add(p.task);

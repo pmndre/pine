@@ -49,7 +49,7 @@ import { Composer } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { Markdown, MEDIA } from "./markdown.tsx";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
@@ -276,9 +276,25 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 	);
 }
 
-/** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files it brought. */
+/** A picture in the conversation, clickable to enlarge in a dialog. */
+function Picture({ url, name, align = "start" }: { url: string; name: string; align?: "start" | "end" }) {
+	return (
+		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full", align === "end" && "flex flex-col items-end")}>
+			<Dialog>
+				<DialogTrigger nativeButton={false} render={<img className={MEDIA.image} src={url} alt={name} draggable={false} />} />
+				<DialogContent showCloseButton={false} className="flex max-h-11/12 w-auto max-w-11/12 flex-col items-center sm:max-w-11/12">
+					<DialogTitle className="sr-only">Enlarged picture</DialogTitle>
+					<DialogClose nativeButton={false} aria-label="Close the picture" render={<img src={url} alt="" className="min-h-0 max-w-full rounded-md object-contain" />} />
+				</DialogContent>
+			</Dialog>
+			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate", align === "end" && "text-right")}>{name}</div> : null}
+		</div>
+	);
+}
+
+/** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files and pictures it brought. */
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -320,6 +336,13 @@ export function OwnerTurn({ text, from, files, menu, skeleton, footer, actions, 
 							{body}
 						</BubbleContent>
 					</Bubble>
+				) : null}
+				{images?.length ? (
+					<div data-slot="owner-images" className="flex max-w-[80%] flex-wrap justify-end gap-2">
+						{images.map((img, i) => (
+							<Picture key={`${img.url}:${i}`} url={img.url} name={img.name} align="end" />
+						))}
+					</div>
 				) : null}
 				{files?.length ? (
 					<AttachmentGroup>
@@ -724,7 +747,7 @@ export const Row = memo(function Row({ item, tab, last }: { item: Item; v: numbe
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : typeof item.waits === "number" ? <span data-slot="queued">queued, after the current work</span> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : typeof item.waits === "number" ? <span data-slot="queued">queued, after the current work</span> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (
@@ -775,17 +798,11 @@ export const Row = memo(function Row({ item, tab, last }: { item: Item; v: numbe
 		case "steps":
 			return <Steps items={item.items} live={item === tab.steps && tab.busy} />;
 		case "media":
-			return (
+			return item.kind === "image" ? (
+				<Picture url={item.url} name={item.name} />
+			) : (
 				<div className={MEDIA.box[item.kind]}>
-					{item.kind === "image" ? (
-						<Dialog>
-							<DialogTrigger nativeButton={false} render={<img className={MEDIA.image} src={item.url} alt={item.name} draggable={false} />} />
-							<DialogContent showCloseButton={false} className="flex max-h-11/12 w-auto max-w-11/12 flex-col items-center sm:max-w-11/12">
-								<DialogTitle className="sr-only">Enlarged picture</DialogTitle>
-								<DialogClose nativeButton={false} aria-label="Close the picture" render={<img src={item.url} alt="" className="min-h-0 max-w-full rounded-md object-contain" />} />
-							</DialogContent>
-						</Dialog>
-					) : item.kind === "video" ? <video className={MEDIA.video} src={item.url} controls preload="metadata" /> : <Sound src={item.url} name={item.name} />}
+					{item.kind === "video" ? <video className={MEDIA.video} src={item.url} controls preload="metadata" /> : <Sound src={item.url} name={item.name} />}
 					{item.kind === "audio" ? null : <div className={MEDIA.cap}>{item.name}</div>}
 				</div>
 			);
