@@ -1,9 +1,14 @@
 // GitHub PR and CI status for repositories opened in pine (Rule 6, Rule 8, Rule 11).
 //
-// The owner's token lives only in <home>/.env under GITHUB_TOKEN, is never exported to process.env
-// or agent shells, and goes exclusively to GITHUB.url with redirect: "error" and publicOnlyAgent.
-// Remote URLs are read locally through git() in the helper sandbox; never by spawning `gh`, and
-// never used to choose an API host.
+// Token resolution checks `<home>/.env` (`GITHUB_TOKEN`) first, then falls back to `gh auth token`
+// (when the GitHub CLI is already installed and signed in on github.com) so owners don't have to
+// paste a PAT manually. Tokens are kept strictly in daemon memory (never exported to process.env
+// or agent shells, never persisted from `gh`), and go exclusively to GITHUB.url with
+// redirect: "error" and publicOnlyAgent. Remote URLs are read locally through git() in the helper
+// sandbox and never used to choose an API host.
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { fetch } from "undici";
 import type { PineConfig } from "./config.ts";
 import { setEnv, unsetEnv } from "./env-file.ts";
@@ -12,15 +17,106 @@ import { errText } from "./util.ts";
 import { type GitPrBrief, type GitStackBrief, git } from "./workspace-view.ts";
 
 /**
- * Fixed GitHub endpoints and secret name. Only tests move `url` to a local stand-in; hosts parsed
- * from `.git/config` are never contacted.
+ * Fixed GitHub endpoints and secret name. Only tests move `url` or override `readGhToken`; hosts
+ * parsed from `.git/config` are never contacted.
  */
-export const GITHUB = {
+export const GITHUB: {
+	keyName: string;
+	url: string;
+	webOrigin: string;
+	console: string;
+	readGhToken?: () => Promise<string | undefined>;
+} = {
 	keyName: "GITHUB_TOKEN",
 	url: "https://api.github.com",
 	webOrigin: "https://github.com",
 	console: "https://github.com/settings/personal-access-tokens",
 };
+
+const GH_FOUND_TTL_MS = 5 * 60_000;
+const GH_MISSING_TTL_MS = 60_000;
+let ghTokenCache: { at: number; token?: string } | undefined;
+let ghTokenPending: Promise<string | undefined> | undefined;
+
+/** Clear the in-memory `gh auth token` cache (for sign-out, token rotation, 401 backoff, or tests). */
+export function clearGhTokenCache(): void {
+	ghTokenCache = undefined;
+	ghTokenPending = undefined;
+}
+
+function findGhBinary(): string | undefined {
+	const exe = process.platform === "win32" ? "gh.exe" : "gh";
+	const dirs = [
+		...(process.env.PATH ?? process.env.Path ?? "").split(path.delimiter).filter((d) => path.isAbsolute(d)),
+		...(process.platform === "win32"
+			? [path.join(process.env.ProgramFiles || "C:\\Program Files", "GitHub CLI")]
+			: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]),
+	];
+	for (const dir of new Set(dirs)) {
+		const full = path.join(dir, exe);
+		try {
+			if (fs.statSync(full).isFile()) return full;
+		} catch {}
+	}
+	return undefined;
+}
+
+/** Read an existing github.com token non-interactively via `gh auth token` when the CLI is installed. */
+async function readGhCliToken(): Promise<string | undefined> {
+	const gh = findGhBinary();
+	if (!gh) return undefined;
+	const env: NodeJS.ProcessEnv = { GH_PROMPT_DISABLED: "1", NO_COLOR: "1" };
+	for (const k of ["HOME", "PATH", "Path", "USER", "LOGNAME", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "SystemRoot"]) {
+		if (process.env[k] !== undefined) env[k] = process.env[k];
+	}
+	return await new Promise<string | undefined>((resolve) => {
+		execFile(gh, ["auth", "token", "--hostname", "github.com"], { timeout: 3000, maxBuffer: 64 * 1024, env }, (err, stdout) => {
+			if (err) return resolve(undefined);
+			const token = String(stdout ?? "").trim();
+			resolve(token && !/\s/.test(token) ? token : undefined);
+		});
+	});
+}
+
+/**
+ * Resolve the active GitHub token: explicit `<home>/.env` `GITHUB_TOKEN` first, then cached
+ * `gh auth token` fallback. Never writes the `gh` token to disk or exports it to child shells.
+ */
+export async function resolveGitHubToken(cfg: PineConfig): Promise<{ token: string; source: "env" | "gh" } | undefined> {
+	if (cfg.githubToken) return { token: cfg.githubToken, source: "env" };
+	const now = Date.now();
+	if (ghTokenCache) {
+		const ttl = ghTokenCache.token ? GH_FOUND_TTL_MS : GH_MISSING_TTL_MS;
+		if (now - ghTokenCache.at < ttl) {
+			if (!ghTokenCache.token) return undefined;
+			if (ghTokenCache.token.length >= 8 && !cfg.secrets.includes(ghTokenCache.token)) cfg.secrets.push(ghTokenCache.token);
+			return { token: ghTokenCache.token, source: "gh" };
+		}
+	}
+	if (!ghTokenPending) {
+		const reader = GITHUB.readGhToken ?? readGhCliToken;
+		const run = Promise.resolve()
+			.then(() => reader())
+			.then((t) => {
+				const clean = typeof t === "string" ? t.trim() : "";
+				const token = clean && !/\s/.test(clean) ? clean : undefined;
+				ghTokenCache = { at: Date.now(), token };
+				return token;
+			})
+			.catch(() => {
+				ghTokenCache = { at: Date.now(), token: undefined };
+				return undefined;
+			})
+			.finally(() => {
+				if (ghTokenPending === run) ghTokenPending = undefined;
+			});
+		ghTokenPending = run;
+	}
+	const token = await ghTokenPending;
+	if (!token) return undefined;
+	if (token.length >= 8 && !cfg.secrets.includes(token)) cfg.secrets.push(token);
+	return { token, source: "gh" };
+}
 
 const SLUG_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 const GITHUB_REMOTE_PREFIX_RE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)(.+)$/i;
@@ -115,15 +211,15 @@ function parseRateLimitUntil(headers: { get(name: string): string | null }, now 
 }
 
 /**
- * Fetch open PRs and recent PRs for up to 20 tracked branches in one GraphQL POST to GITHUB.url.
+ * Fetch open PRs and recent PRs for up to 30 tracked branches in one GraphQL POST to GITHUB.url.
  * Returns normalized PR briefs keyed by head branch name plus an optional rate-limit timestamp.
  */
-export async function fetchRepoPrs(slug: string, branches: string[], token: string): Promise<{ prs: Map<string, GitPrBrief>; rateLimitedUntil?: number }> {
+export async function fetchRepoPrs(slug: string, branches: string[], token: string): Promise<{ prs: Map<string, GitPrBrief>; rateLimitedUntil?: number; unauthorized?: true }> {
 	if (!SLUG_RE.test(slug) || slug.includes("..")) return { prs: new Map() };
 	const [owner, name] = slug.split("/");
 	if (owner === "." || owner === ".." || name === "." || name === "..") return { prs: new Map() };
 
-	const tracked = [...new Set(branches.filter((b) => typeof b === "string" && b.length > 0))].slice(0, 20);
+	const tracked = [...new Set(branches.filter((b) => typeof b === "string" && b.length > 0))].slice(0, 30);
 	const varDecls = ["$owner: String!", "$name: String!", ...tracked.map((_, i) => `$b${i}: String!`)];
 	const aliasFields = tracked.map((_, i) => `b${i}: pullRequests(headRefName: $b${i}, first: 3, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ...PrFields } }`);
 	const query = [
@@ -157,6 +253,10 @@ export async function fetchRepoPrs(slug: string, branches: string[], token: stri
 			...(guard ? { dispatcher: guard } : {}),
 		});
 		let rateLimitedUntil = parseRateLimitUntil(res.headers);
+		if (res.status === 401) {
+			await res.body?.cancel().catch(() => {});
+			return { prs: new Map(), unauthorized: true };
+		}
 		if (res.status === 429 || (res.status === 403 && rateLimitedUntil !== undefined)) {
 			await res.body?.cancel().catch(() => {});
 			return { prs: new Map(), rateLimitedUntil: rateLimitedUntil ?? Date.now() + 60_000 };
@@ -300,6 +400,7 @@ export async function signInGitHub(cfg: PineConfig, token: string): Promise<void
 	await githubTokenWorks(value);
 	setEnv(cfg.home, { [GITHUB.keyName]: value });
 	cfg.githubToken = value;
+	clearGhTokenCache();
 	if (value.length >= 8 && !cfg.secrets.includes(value)) cfg.secrets.push(value);
 }
 
@@ -307,9 +408,11 @@ export async function signInGitHub(cfg: PineConfig, token: string): Promise<void
 export function signOutGitHub(cfg: PineConfig): void {
 	unsetEnv(cfg.home, [GITHUB.keyName]);
 	delete cfg.githubToken;
+	clearGhTokenCache();
 }
 
 /** Where GitHub integration stands, for Settings and control-API responses. */
-export function githubState(cfg: PineConfig): { configured: boolean; console: string } {
-	return { configured: Boolean(cfg.githubToken), console: GITHUB.console };
+export async function githubState(cfg: PineConfig): Promise<{ configured: boolean; source?: "env" | "gh"; console: string }> {
+	const resolved = await resolveGitHubToken(cfg);
+	return { configured: Boolean(resolved), ...(resolved ? { source: resolved.source } : {}), console: GITHUB.console };
 }

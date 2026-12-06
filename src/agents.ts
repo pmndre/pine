@@ -56,7 +56,7 @@ import * as worktrees from "./worktrees.ts";
 import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type WorkspaceEntry } from "./cleanup.ts";
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
-import { computeStacks, fetchRepoPrs, repoGitHubSlug } from "./github.ts";
+import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { branchFile, onBranchEntries, ownerMessage, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun } from "./acp.ts";
@@ -2662,6 +2662,7 @@ export class AgentManager {
 		this.prCache.clear();
 		this.prPending.clear();
 		this.slugCache.clear();
+		clearGhTokenCache();
 		this.gitCacheGen++;
 		this.gitCache = undefined;
 		for (const slug of had) this.bus.publish("pine/git-remote", { slug }, { persist: false, source: "pine" });
@@ -2670,7 +2671,7 @@ export class AgentManager {
 	/** Invalidate cached remote PR state and trigger a fresh background refresh (after sign-in). */
 	triggerRemoteRefresh(): void {
 		this.clearPrCache();
-		if (!this.cfg.githubToken || this.stopping) return;
+		if (this.stopping) return;
 		void this.gitStatus(true).catch(() => {});
 	}
 
@@ -2710,16 +2711,25 @@ export class AgentManager {
 		return age >= (hasPending ? 20_000 : 60_000);
 	}
 
-	private refreshRemotePrs(slug: string, branches: string[]): void {
-		const token = this.cfg.githubToken;
+	private refreshRemotePrs(slug: string, branches: string[], token: string, source: "env" | "gh"): void {
 		if (!token || this.stopping || this.prPending.has(slug)) return;
 		const epoch = this.prEpoch;
 		const run = (async () => {
 			try {
 				const res = await fetchRepoPrs(slug, branches, token);
-				if (this.stopping || epoch !== this.prEpoch || !this.cfg.githubToken) return;
+				if (this.stopping || epoch !== this.prEpoch) return;
 				const prev = this.prCache.get(slug);
 				const now = Date.now();
+				if (res.unauthorized) {
+					if (source === "gh") clearGhTokenCache();
+					this.prCache.set(slug, { at: now, prs: new Map(), rateLimitedUntil: now + 5 * 60_000, limited: true });
+					if (prev && prev.prs.size > 0) {
+						this.gitCacheGen++;
+						this.gitCache = undefined;
+						this.bus.publish("pine/git-remote", { slug }, { persist: false, source: "pine" });
+					}
+					return;
+				}
 				if (res.rateLimitedUntil && res.prs.size === 0 && prev && prev.prs.size > 0) {
 					this.prCache.set(slug, { at: prev.at, prs: prev.prs, rateLimitedUntil: res.rateLimitedUntil, limited: true });
 					return;
@@ -2748,7 +2758,15 @@ export class AgentManager {
 	private async collectGitStatus(fresh: boolean): Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief>; remote: { configured: boolean } }> {
 		const folders: Record<string, GitBrief> = {};
 		const trees: Record<string, GitBrief> = {};
-		const records = this.worktreeRecords().filter((r) => Boolean(this.cfg.agents[r.agent])).slice(0, 50);
+		const allRecords = this.worktreeRecords().filter((r) => Boolean(this.cfg.agents[r.agent]));
+		// Prioritize most recently active worktrees so active/recently-merged PRs never fall past the 30-branch GraphQL cap.
+		const lastBySession = new Map<string, number>();
+		for (const agentId of new Set(allRecords.map((r) => r.agent))) {
+			for (const s of this.tasks.sessions(agentId)) lastBySession.set(`${agentId}:${sessionKey(s.session)}`, s.last);
+		}
+		const records = allRecords
+			.sort((a, b) => (lastBySession.get(`${b.agent}:${sessionKey(b.session)}`) ?? 0) - (lastBySession.get(`${a.agent}:${sessionKey(a.session)}`) ?? 0))
+			.slice(0, 50);
 		const treeKeys = new Set(records.map((r) => `${r.agent}:${r.session}`));
 		const repoFolders = new Set<string>();
 		for (const r of records) if (fs.existsSync(r.tree.repo)) repoFolders.add(r.tree.repo);
@@ -2763,7 +2781,8 @@ export class AgentManager {
 			if (ok) repoFolders.add(dir);
 		}
 		const folderDirs = [...repoFolders].slice(0, 30);
-		const configured = Boolean(this.cfg.githubToken);
+		const auth = await resolveGitHubToken(this.cfg);
+		const configured = Boolean(auth);
 		const now = Date.now();
 		const slugTargets = new Map<string, string>();
 		if (configured) {
@@ -2817,19 +2836,20 @@ export class AgentManager {
 
 		const branchesBySlug = new Map<string, Set<string>>();
 		if (configured) {
-			const recordBranch = (slug: string, branch: string) => {
+			const ensureSlug = (slug: string) => {
 				let set = branchesBySlug.get(slug);
 				if (!set) branchesBySlug.set(slug, (set = new Set()));
-				set.add(branch);
+				return set;
 			};
 			for (const dir of folderDirs) {
 				const b = folders[dir];
 				if (!b?.branch) continue;
 				const slug = this.slugCache.get(realish(dir))?.slug;
 				if (!slug) continue;
-				recordBranch(slug, b.branch);
+				// Register the slug so open PRs are polled without querying historical merged/closed PRs on long-lived folder branches (e.g. next -> main).
+				ensureSlug(slug);
 				const pr = this.prCache.get(slug)?.prs.get(b.branch);
-				if (pr) b.pr = pr;
+				if (pr && (pr.state === "open" || pr.state === "draft")) b.pr = pr;
 			}
 			for (const r of records) {
 				const wtKey = `${r.agent}:${r.session}`;
@@ -2837,21 +2857,28 @@ export class AgentManager {
 				if (!b?.branch) continue;
 				const slug = this.slugCache.get(realish(r.tree.repo))?.slug;
 				if (!slug) continue;
-				recordBranch(slug, b.branch);
+				ensureSlug(slug).add(b.branch);
 				const pr = this.prCache.get(slug)?.prs.get(b.branch);
 				if (pr) b.pr = pr;
 			}
 		}
 
+		// Only active (open/draft/local-unmerged) branches form stacks; integration branches stay stack roots.
+		const integrationBranches = new Set(["main", "master", "next", "develop", "dev", "trunk"]);
 		const stackEntries: Array<{ key: string; repo: string; branch?: string; parent?: string }> = [];
 		for (const dir of folderDirs) {
 			const b = folders[dir];
-			if (b?.branch) stackEntries.push({ key: `folder:${dir}`, repo: realish(dir), branch: b.branch, parent: b.pr?.base });
+			if (b?.branch && b.pr && (b.pr.state === "open" || b.pr.state === "draft") && !integrationBranches.has(b.branch)) {
+				stackEntries.push({ key: `folder:${dir}`, repo: realish(dir), branch: b.branch, parent: b.pr.base });
+			}
 		}
 		for (const r of records) {
 			const wtKey = `${r.agent}:${r.session}`;
 			const b = trees[wtKey];
-			if (b?.branch) stackEntries.push({ key: `wt:${wtKey}`, repo: realish(r.tree.repo), branch: b.branch, parent: b.pr?.base ?? r.tree.base });
+			const activePr = !b?.pr || b.pr.state === "open" || b.pr.state === "draft";
+			if (b?.branch && !b.merged && activePr) {
+				stackEntries.push({ key: `wt:${wtKey}`, repo: realish(r.tree.repo), branch: b.branch, parent: b.pr?.base ?? r.tree.base });
+			}
 		}
 		const stacks = computeStacks(stackEntries);
 		for (const dir of folderDirs) {
@@ -2864,10 +2891,10 @@ export class AgentManager {
 			if (st && trees[wtKey]) trees[wtKey].stack = st;
 		}
 
-		if (configured) {
+		if (auth) {
 			for (const [slug, branches] of branchesBySlug) {
 				const list = [...branches];
-				if (this.prNeedsRefresh(slug, list, fresh)) this.refreshRemotePrs(slug, list);
+				if (this.prNeedsRefresh(slug, list, fresh)) this.refreshRemotePrs(slug, list, auth.token, auth.source);
 			}
 		}
 

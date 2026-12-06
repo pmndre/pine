@@ -146,7 +146,7 @@ export const WithPrAndStack: Story = {
 		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
 		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
 		store.gitWorktrees = new Map([
-			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true, pr: { number: 19, state: "merged", url: "https://github.com/org/zen-ext/pull/19", ci: "pass" } }],
+			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 4, dirty: 0, merged: true, pr: { number: 19, state: "merged", url: "https://github.com/org/zen-ext/pull/19", ci: "pass" } }],
 			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "pine/mv3-base", ahead: 3, behind: 1, dirty: 0, added: 214, removed: 1820, pr: { number: 24, state: "open", url: "https://github.com/org/zen-ext/pull/24", ci: "fail" }, stack: { index: 2, size: 3, root: "main", parent: "pine/mv3-base" } }],
 		]);
 	},
@@ -156,6 +156,7 @@ export const WithPrAndStack: Story = {
 		const mergedEl = gitEls[0]!;
 		await expect(mergedEl.textContent).toContain("#19");
 		await expect(mergedEl.textContent).not.toContain("merged");
+		await expect(mergedEl.textContent).not.toContain("↓4");
 		await expect(mergedEl.querySelector("[data-slot=git-ci]")).not.toBeNull();
 		const activeEl = gitEls[1]!;
 		await expect(activeEl.textContent).toContain("#24");

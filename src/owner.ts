@@ -404,7 +404,7 @@ export class OwnerApi {
 		}
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);
-		if (at === "git/github") return githubState(cfg);
+		if (at === "git/github") return await githubState(cfg);
 		if (parts[0] === "models" && parts[1] === "login" && parts.length === 3) {
 			const view = this.logins.view(parts[2]);
 			if (!view) throw new Refusal(404, "there is no such sign-in (it ended a while ago, or pine was restarted). Start it again");
@@ -733,9 +733,10 @@ export class OwnerApi {
 				} catch (e) {
 					throw new Refusal(409, errText(e));
 				}
+				manager.clearPrCache();
 				manager.triggerRemoteRefresh();
 			}
-			return githubState(cfg);
+			return await githubState(cfg);
 		}
 		if (at === "decisions/typesafe/remove") {
 			signOutTypesafe(cfg);

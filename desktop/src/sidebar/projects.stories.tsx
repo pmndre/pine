@@ -92,9 +92,10 @@ export const Standard: Story = {
 		await expect(covrflow.textContent).toContain("↓71");
 		await expect(covrflow.textContent).not.toContain("+48");
 		await expect(covrflow.querySelector("[data-slot=git-dirty]")).not.toBeNull();
-		// Clean ahead worktree still shows total diff vs base without a dirty dot.
+		// Clean ahead worktree shows compact total diff vs base (sync hides at >=232px to avoid bloated chips) without a dirty dot.
 		const polishRow = canvasElement.querySelector(`[data-session="Storybook layout polish"] [data-slot=row-git]`)!;
-		await expect(polishRow.textContent).toContain("↑3");
+		await expect(getComputedStyle(polishRow.querySelector("[data-slot=git-sync]")!).display).toBe("none");
+		await expect(getComputedStyle(polishRow.querySelector("[data-slot=git-diff]")!).display).not.toBe("none");
 		await expect(polishRow.textContent).toContain("+184");
 		await expect(polishRow.textContent).toContain("−42");
 		await expect(polishRow.querySelector("[data-slot=git-dirty]")).toBeNull();
