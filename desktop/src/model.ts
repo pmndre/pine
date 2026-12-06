@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -5192,8 +5192,12 @@ export class Store extends Model {
 			if (!res || asked !== this.gitAsked) return;
 			const nextFolders = new Map(Object.entries(res.folders ?? {}));
 			const nextWorktrees = new Map(Object.entries(res.worktrees ?? {}));
+			const samePr = (a: GitPrBrief | undefined, b: GitPrBrief | undefined) =>
+				a === b || (Boolean(a && b) && a!.number === b!.number && a!.url === b!.url && a!.state === b!.state && a!.ci === b!.ci && a!.base === b!.base && a!.title === b!.title);
+			const sameStack = (a: GitStackBrief | undefined, b: GitStackBrief | undefined) =>
+				a === b || (Boolean(a && b) && a!.index === b!.index && a!.size === b!.size && a!.root === b!.root && a!.parent === b!.parent);
 			const sameBrief = (a: GitBrief | undefined, b: GitBrief | undefined) =>
-				a === b || (Boolean(a && b) && a!.branch === b!.branch && a!.base === b!.base && a!.ahead === b!.ahead && a!.behind === b!.behind && a!.dirty === b!.dirty && a!.added === b!.added && a!.removed === b!.removed && a!.merged === b!.merged && a!.gone === b!.gone);
+				a === b || (Boolean(a && b) && a!.branch === b!.branch && a!.base === b!.base && a!.ahead === b!.ahead && a!.behind === b!.behind && a!.dirty === b!.dirty && a!.added === b!.added && a!.removed === b!.removed && a!.merged === b!.merged && a!.gone === b!.gone && samePr(a!.pr, b!.pr) && sameStack(a!.stack, b!.stack));
 			const sameMap = (a: Map<string, GitBrief>, b: Map<string, GitBrief>) => {
 				if (a.size !== b.size) return false;
 				for (const [k, v] of a) if (!sameBrief(v, b.get(k))) return false;
@@ -6574,6 +6578,7 @@ export class Store extends Model {
 			for (const t of this.tabs) if (t.kind === "chat" && t.model) void this.followModel(t.agent, t.session);
 			return;
 		}
+		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (ns !== "agent") return;

@@ -541,6 +541,8 @@ export interface PineConfig {
 	secrets: string[];
 	/** The keys of the web search engines that take one (src/search.ts), from .env, where giving pine a key puts them. */
 	search: { brave?: string; keenable?: string };
+	/** GitHub personal access token for PR and CI status (src/github.ts), from .env only. */
+	githubToken?: string;
 	/** Decision models by name (src/decisions.ts): what a route's `ask.model` can name besides a chat model. */
 	decisions: Record<string, DecisionModel>;
 	mcp: Record<string, McpServerConfig>;
@@ -945,6 +947,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
 		search: { ...(fileEnv.BRAVE_API_KEY ? { brave: fileEnv.BRAVE_API_KEY } : {}), ...(fileEnv.KEENABLE_API_KEY ? { keenable: fileEnv.KEENABLE_API_KEY } : {}) },
+		...(fileEnv.GITHUB_TOKEN ? { githubToken: fileEnv.GITHUB_TOKEN } : {}),
 		decisions: loadDecisions(raw.decisions, raw.sources, env, problems),
 		mcp: raw.mcp ?? {},
 		sources: loadSources(raw.sources, home, "pine.json: sources", problems, Object.keys(sourceTypes)),

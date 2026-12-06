@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Tree, TreeItem } from "@ui-sdk/react/tree";
-import { ChangeRow, DirRow } from "./CodePanel.tsx";
+import { ChangeRow, ChangesGitDetail, DirRow } from "./CodePanel.tsx";
+import type { Conversation, GitBrief } from "./api.ts";
 import { LISTBOX, TREE_ITEM } from "./lists.tsx";
+import { store } from "./model.ts";
 
 // The rows of the code panel: a changed file in Changes and Last turn, and a row of the file tree.
 const meta = {
@@ -35,3 +37,35 @@ export const DirRowDefault: Story = {
 
 /** While a folder is read: rows of its shape, at its depth. */
 export const DirRowSkeleton: Story = { render: () => <div className="flex flex-col">{[0, 1, 2].map((i) => <DirRow key={i} depth={1} skeleton />)}</div> };
+
+const STACK_REPO = "/home/me/code/pine";
+const STACK_CONVS: Conversation[] = [
+	{ session: "wt-1", tasks: 2, last: Date.now() - 3600_000, pinned: false, open: false, folder: STACK_REPO, repo: true, worktree: { branch: "pine/sidebar-chips", base: "next", path: `${STACK_REPO}/.pine/worktrees/wt-1`, repo: STACK_REPO } },
+	{ session: "wt-2", tasks: 3, last: Date.now() - 1200_000, pinned: false, open: false, folder: STACK_REPO, repo: true, worktree: { branch: "pine/github-pr-ci", base: "pine/sidebar-chips", path: `${STACK_REPO}/.pine/worktrees/wt-2`, repo: STACK_REPO } },
+	{ session: "wt-3", tasks: 1, last: Date.now() - 300_000, pinned: false, open: false, folder: STACK_REPO, repo: true, worktree: { branch: "pine/multi-repo", base: "pine/github-pr-ci", path: `${STACK_REPO}/.pine/worktrees/wt-3`, repo: STACK_REPO } },
+];
+const STACK_GIT: [string, GitBrief][] = [
+	["dev:wt-1", { branch: "pine/sidebar-chips", base: "next", ahead: 1, behind: 0, dirty: 0, added: 184, removed: 42, pr: { number: 185, state: "merged", url: "https://github.com/pmndre/pine/pull/185", title: "Unify sidebar git chips & total worktree diffs", base: "next", ci: "pass" }, stack: { index: 1, size: 3, root: "next", parent: "next" } }],
+	["dev:wt-2", { branch: "pine/github-pr-ci", base: "pine/sidebar-chips", ahead: 2, behind: 0, dirty: 1, added: 312, removed: 28, pr: { number: 186, state: "open", url: "https://github.com/pmndre/pine/pull/186", title: "Show GitHub PR/CI status and branch stacks", base: "pine/sidebar-chips", ci: "pass" }, stack: { index: 2, size: 3, root: "next", parent: "pine/sidebar-chips" } }],
+	["dev:wt-3", { branch: "pine/multi-repo", base: "pine/github-pr-ci", ahead: 1, behind: 0, dirty: 2, added: 64, removed: 9, pr: { number: 187, state: "draft", url: "https://github.com/pmndre/pine/pull/187", title: "Secondary multi-repo workspace tracking", base: "pine/github-pr-ci", ci: "pending" }, stack: { index: 3, size: 3, root: "next", parent: "pine/github-pr-ci" } }],
+];
+
+/** PR & CI summary card with collapsible branch stack shown at the top of CodePanel > Changes. */
+export const ChangesPrAndStack: Story = {
+	beforeEach: () => {
+		const { conversations, gitWorktrees } = store;
+		store.conversations = new Map([["dev", STACK_CONVS]]);
+		store.gitWorktrees = new Map(STACK_GIT);
+		return () => void Object.assign(store, { conversations, gitWorktrees });
+	},
+	render: () => (
+		<div className="w-[340px] rounded-lg border border-line bg-surface">
+			<ChangesGitDetail git={STACK_GIT[1][1]} repo={STACK_REPO} />
+			<Listbox aria-label="Changed files" className="outline-none" {...LISTBOX}>
+				<ChangeRow c={{ path: "src/github.ts", status: "?", added: 298, removed: 0 }} />
+				<ChangeRow c={{ path: "desktop/src/sidebar/git.tsx", status: "M", added: 86, removed: 18 }} />
+				<ChangeRow c={{ path: "desktop/src/CodePanel.tsx", status: "M", added: 154, removed: 10 }} />
+			</Listbox>
+		</div>
+	),
+};

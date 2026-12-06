@@ -459,16 +459,18 @@ test("sidebar git status tracks folder branch/dirty state and worktree ahead/mer
 	assert.equal(beforeMerge?.ahead, 1);
 	assert.equal(beforeMerge?.behind, 0);
 	assert.equal(beforeMerge?.dirty, 0);
-	assert.equal(beforeMerge?.added, undefined);
-	assert.equal(beforeMerge?.removed, undefined);
+	assert.equal(beforeMerge?.added, 2);
+	assert.equal(beforeMerge?.removed, 1);
 	assert.ok(!beforeMerge?.merged);
 
-	// Clean the main checkout and merge the worktree: worktreeGit updates to merged.
+	// Clean the main checkout and merge the worktree: worktreeGit updates to merged and clears diff stats.
 	gitIn(folder, "checkout", "--", "src/index.ts");
 	const merging = p.store.worktreeMenu(wt);
 	(await picker(p, "merge")).done("merge");
 	await merging;
 	await p.until(() => p.store.worktreeGit("main", wt.session)?.merged === true, "merged state reflected in sidebar store");
+	assert.equal(p.store.worktreeGit("main", wt.session)?.added, undefined);
+	assert.equal(p.store.worktreeGit("main", wt.session)?.removed, undefined);
 	assert.equal(p.store.folderGit(folder)?.dirty, 0);
 });
 

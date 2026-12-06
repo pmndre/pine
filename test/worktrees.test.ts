@@ -728,15 +728,23 @@ test("gitBrief and GET /git/status report branch, dirty line counts, and worktre
 
 	const body = await fetchGit();
 	assert.deepEqual(body.folders[dir], { branch: "main", base: "origin/main", ahead: 2, behind: 0, dirty: 2, added: 3, removed: 3 });
-	// src/app.ts: -1 +2, untracked.txt: +1 -> added: 3, removed: 1
+	// src/app.ts vs merge-base(main, HEAD): -1 +2, untracked.txt: +1 -> added: 3, removed: 1
 	assert.deepEqual(body.worktrees["main:wt"], { branch: "pine/wt", base: "main", ahead: 1, behind: 0, dirty: 2, added: 3, removed: 1 });
 
-	// Once its own commit is actually merged back into main, merged becomes true.
-	fs.rmSync(path.join(made.path, "untracked.txt"));
-	execFileSync("git", ["checkout", "--", "src/app.ts"], { cwd: made.path, stdio: "pipe" });
+	// Commit everything in the worktree and advance main with an unrelated commit: total branch diff
+	// vs merge-base stays visible (dirty: 0) and is not polluted by commits added later to main.
+	execFileSync("git", ["-C", made.path, "add", "src/app.ts", "untracked.txt"], { stdio: "pipe" });
+	commitIn(made.path, "commit remaining");
+	fs.writeFileSync(path.join(dir, "main-only.txt"), "one\ntwo\nthree\nfour\nfive\n");
+	execFileSync("git", ["-C", dir, "add", "main-only.txt"], { stdio: "pipe" });
+	commitIn(dir, "advance main");
+	const bodyClean = await fetchGit();
+	assert.deepEqual(bodyClean.worktrees["main:wt"], { branch: "pine/wt", base: "main", ahead: 2, behind: 1, dirty: 0, added: 3, removed: 1 });
+
+	// Once its own commits are merged back into main (non-FF because main advanced), merged becomes true.
 	execFileSync("git", ["checkout", "--", "a.txt"], { cwd: dir, stdio: "pipe" });
 	fs.rmSync(path.join(dir, "dirty.txt"));
 	await h.pine.agents.mergeWorktree("main", "wt", "merge");
 	const mergedBody = await fetchGit();
-	assert.deepEqual(mergedBody.worktrees["main:wt"], { branch: "pine/wt", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true });
+	assert.deepEqual(mergedBody.worktrees["main:wt"], { branch: "pine/wt", base: "main", ahead: 0, behind: 2, dirty: 0, merged: true });
 });

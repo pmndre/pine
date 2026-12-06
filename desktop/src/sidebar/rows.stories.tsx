@@ -25,10 +25,10 @@ const ENTRIES: Entry[] = [
 	{ agent: "main", c: { session: "main", tasks: 0, last: 0, pinned: false, open: false } },
 ];
 
-function Rows() {
+function Rows({ width }: { width?: number }) {
 	useModel(store);
 	return (
-		<SidebarProvider className="min-h-0 w-64 flex-col p-2">
+		<SidebarProvider className={width ? "min-h-0 flex-col p-2" : "min-h-0 w-64 flex-col p-2"} style={width ? { width } : undefined}>
 			<EntryRows label="Conversations" entries={ENTRIES} />
 		</SidebarProvider>
 	);
@@ -134,6 +134,55 @@ export const WithGitStatus: Story = {
 			await expect(titleRect.right).toBeLessThanOrEqual(gitRect.left);
 			await expect(gitRect.right).toBeLessThanOrEqual(timeRect.left);
 		}
+	},
+};
+
+/** Worktree rows with PR `#number`, CI dot, stack `index/size`, and merged PR replacement aligned beside the time column at 320px. */
+export const WithPrAndStack: Story = {
+	args: { width: 320 },
+	beforeEach: () => {
+		store.scope = ["scout"];
+		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
+		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
+		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
+		store.gitWorktrees = new Map([
+			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true, pr: { number: 19, state: "merged", url: "https://github.com/org/zen-ext/pull/19", ci: "pass" } }],
+			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "pine/mv3-base", ahead: 3, behind: 1, dirty: 0, added: 214, removed: 1820, pr: { number: 24, state: "open", url: "https://github.com/org/zen-ext/pull/24", ci: "fail" }, stack: { index: 2, size: 3, root: "main", parent: "pine/mv3-base" } }],
+		]);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(2));
+		const gitEls = [...canvasElement.querySelectorAll("[data-slot=row-git]")];
+		const mergedEl = gitEls[0]!;
+		await expect(mergedEl.textContent).toContain("#19");
+		await expect(mergedEl.textContent).not.toContain("merged");
+		await expect(mergedEl.querySelector("[data-slot=git-ci]")).not.toBeNull();
+		const activeEl = gitEls[1]!;
+		await expect(activeEl.textContent).toContain("#24");
+		await expect(activeEl.textContent).toContain("2/3");
+		await expect(activeEl.textContent).toContain("↓1");
+		await expect(getComputedStyle(activeEl.querySelector("[data-slot=git-diff]")!).display).toBe("none");
+		await expect(activeEl.querySelector("[data-slot=git-ci]")).not.toBeNull();
+		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
+		await expect(new Set(gitRights).size).toBe(1);
+	},
+};
+
+/** At 256px (`w-64`, 240px row), deferred diff (`@[340px]`) stays hidden when PR/stack is present while stack `index/size` (`@[232px]`) and `#number` (`@[212px]`) stay visible without starving `row-title`. */
+export const WithPrAndStackDeferredDiff: Story = {
+	beforeEach: () => {
+		store.scope = ["scout"];
+		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
+		store.gitWorktrees = new Map([
+			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "pine/mv3-base", ahead: 2, behind: 0, dirty: 0, added: 214, removed: 1820, pr: { number: 24, state: "open", url: "https://github.com/org/zen-ext/pull/24", ci: "pending" }, stack: { index: 2, size: 3, root: "main", parent: "pine/mv3-base" } }],
+		]);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(1));
+		const gitEl = canvasElement.querySelector("[data-slot=row-git]")!;
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-diff]")!).display).toBe("none");
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-stack]")!).display).not.toBe("none");
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-pr]")!).display).not.toBe("none");
 	},
 };
 

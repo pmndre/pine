@@ -3,10 +3,11 @@
 // agent itself (AgentView.tsx), and, while there is something in them, what its commands left
 // running and the board it shares with its sub-agents (Board.tsx). Everything is read through the control API; a file is written through it too, by
 // the daemon, inside a sandbox that reaches only this folder.
-import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, FileIcon, FolderIcon, GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon, GitPullRequestIcon, LockIcon, PencilIcon, PlayIcon, RotateCwIcon, SaveIcon, SearchIcon, SquareTerminalIcon, TextSearchIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Fragment, useEffect, useMemo, useState } from "react";
@@ -14,7 +15,7 @@ import { useMediaQuery } from "usehooks-ts";
 import { DiffBlock } from "@/components/diff-block";
 import { Printed } from "@/components/printed";
 import { SideSheet } from "@/components/side-sheet";
-import { api, type Change, media, type TranscriptEntry } from "./api.ts";
+import { api, type Change, type GitBrief, type GitPrBrief, media, type TranscriptEntry } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { Editor } from "./Editor.tsx";
 import { BoardTab } from "./Board.tsx";
@@ -22,6 +23,7 @@ import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
 import { Steps } from "./Conversation.tsx";
 import { type CodeView, DISK, mediaKind, ROOM, store, type Tab, useModel, useSignal } from "./model.ts";
+import { ciDotTone, ciLabel, ciTextTone, prTone } from "./sidebar/git.tsx";
 import { clock, errText, oneLine, plural, short, size, tilde, took } from "./text.ts";
 import { ConfirmButton, ConfirmDialog } from "@/components/confirm-dialog";
 import { CODE_LINES, LISTBOX, onPick, rowClass, TREE_ITEM } from "./lists.tsx";
@@ -191,6 +193,189 @@ export function ChangeRow(props: { c: Change; skeleton?: false } | { c?: undefin
 	);
 }
 
+function prIcon(state: GitPrBrief["state"]) {
+	if (state === "merged") return GitMergeIcon;
+	if (state === "draft") return GitPullRequestDraftIcon;
+	if (state === "closed") return GitPullRequestClosedIcon;
+	return GitPullRequestIcon;
+}
+
+function safeGitHubPrUrl(url: string | undefined): string | undefined {
+	if (!url || !url.startsWith("https://github.com/") || /\s/.test(url)) return undefined;
+	try {
+		return new URL(url).origin === "https://github.com" ? url : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+interface StackEntry {
+	branch: string;
+	parent: string;
+	index: number;
+	pr?: GitPrBrief;
+	current: boolean;
+}
+
+/** Collect sibling branches in the same repo belonging to `git`'s stack, ordered root → tip. */
+function collectStackEntries(git: GitBrief, repo: string | undefined): StackEntry[] {
+	if (!git.stack) return [];
+	const byBranch = new Map<string, GitBrief>();
+	const add = (b: GitBrief | undefined) => {
+		if (!b?.branch || b.gone) return;
+		const prev = byBranch.get(b.branch);
+		if (!prev || (!prev.pr && b.pr) || (!prev.stack && b.stack)) byBranch.set(b.branch, b);
+	};
+	add(git);
+	if (repo) {
+		add(store.folderGit(repo));
+		for (const [agent, list] of store.conversations) {
+			for (const c of list) {
+				if (c.worktree?.repo === repo) add(store.worktreeGit(agent, c.session));
+			}
+		}
+		for (const t of store.tabs) {
+			if (t.kind === "chat" && t.worktree?.repo === repo) add(store.worktreeGit(t.agent, t.session));
+		}
+	}
+	const parentOf = new Map<string, string>();
+	for (const b of byBranch.values()) {
+		if (b.branch && b.stack && b.stack.root === git.stack.root) parentOf.set(b.branch, b.stack.parent);
+	}
+	const inStack = new Set<string>();
+	if (git.branch) {
+		let cur: string | undefined = git.branch;
+		while (cur && !inStack.has(cur)) {
+			inStack.add(cur);
+			cur = parentOf.get(cur);
+		}
+		for (const branch of parentOf.keys()) {
+			const seen = new Set<string>();
+			let cursor: string | undefined = branch;
+			while (cursor && !seen.has(cursor)) {
+				if (cursor === git.branch) {
+					inStack.add(branch);
+					break;
+				}
+				seen.add(cursor);
+				cursor = parentOf.get(cursor);
+			}
+		}
+	}
+	const entries: StackEntry[] = [];
+	for (const b of byBranch.values()) {
+		if (!b.branch || !b.stack || !inStack.has(b.branch)) continue;
+		entries.push({
+			branch: b.branch,
+			parent: b.stack.parent,
+			index: b.stack.index,
+			pr: b.pr,
+			current: b.branch === git.branch,
+		});
+	}
+	entries.sort((a, b) => a.index - b.index || a.branch.localeCompare(b.branch));
+	return entries;
+}
+
+/** Pull request and stacked-branch details shown under the Changes header when available. */
+export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }) {
+	const [stackOpen, setStackOpen] = useState(false);
+	const pr = git.pr;
+	const stack = git.stack && git.stack.size > 1 ? git.stack : undefined;
+	if (!pr && !stack) return null;
+	const PrIcon = pr ? prIcon(pr.state) : undefined;
+	const prUrl = safeGitHubPrUrl(pr?.url);
+	const prCiDot = ciDotTone(pr?.ci);
+	const prCiText = ciTextTone(pr?.ci);
+	const stackEntries = stack ? collectStackEntries(git, repo) : [];
+	return (
+		<div data-slot="changes-git-detail" className="flex flex-none flex-col gap-1 border-b border-line-soft px-2 py-1.5">
+			{pr && PrIcon ? (
+				<ItemGroup data-slot="changes-pr">
+					<Item size="sm" className="flex-nowrap">
+						<ItemMedia variant="icon">
+							<PrIcon className={prTone(pr.state)} />
+						</ItemMedia>
+						<ItemContent className="min-w-0">
+							<ItemTitle className="w-full min-w-0">
+								<span className={cn("shrink-0 font-mono tabular-nums", prTone(pr.state))}>#{pr.number}</span>
+								{pr.title ? <span className="min-w-0 truncate" title={pr.title}>{pr.title}</span> : null}
+							</ItemTitle>
+							<ItemDescription>
+								<span className="inline-flex flex-wrap items-center gap-1.5">
+									<Badge variant="secondary" data-slot="pr-state">
+										<span className={prTone(pr.state)}>{pr.state}</span>
+									</Badge>
+									{pr.ci && prCiDot && prCiText ? (
+										<Badge variant="secondary" data-slot="pr-ci">
+											<span className={cn("size-1.5 shrink-0 rounded-full", prCiDot)} />
+											<span className={prCiText}>{ciLabel(pr.ci)}</span>
+										</Badge>
+									) : null}
+									{pr.base ? <span className="truncate font-mono text-xs text-faint">→ {pr.base}</span> : null}
+								</span>
+							</ItemDescription>
+						</ItemContent>
+						{prUrl ? (
+							<ItemActions>
+								<HoverTooltip>
+									<TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.open(prUrl)} data-action="open-pr" aria-label={`Open PR #${pr.number} on GitHub`} />}>
+										<ExternalLinkIcon />
+									</TooltipTrigger>
+									<TooltipContent>Open PR #{pr.number} on GitHub</TooltipContent>
+								</HoverTooltip>
+							</ItemActions>
+						) : null}
+					</Item>
+				</ItemGroup>
+			) : null}
+			{stack ? (
+				<Collapsible open={stackOpen} onOpenChange={setStackOpen} data-slot="changes-stack">
+					<CollapsibleTrigger render={<Button variant="ghost" size="xs" className="w-full justify-start" data-action="toggle-stack" />}>
+						{stackOpen ? <ChevronDownIcon data-icon="inline-start" /> : <ChevronRightIcon data-icon="inline-start" />}
+						<span>Stack</span>
+						<Badge variant="secondary" data-slot="stack-position">
+							<span className="font-mono tabular-nums">{stack.index}/{stack.size}</span>
+						</Badge>
+						<span className="min-w-0 truncate font-mono text-faint">on {stack.root}</span>
+					</CollapsibleTrigger>
+					<CollapsibleContent>
+						<ul className="flex flex-col gap-1 px-2 py-1">
+							{stackEntries.map((entry) => {
+								const entryCi = ciDotTone(entry.pr?.ci);
+								return (
+									<li
+										key={entry.branch}
+										data-slot="stack-entry"
+										data-branch={entry.branch}
+										data-current={entry.current || undefined}
+										className={cn(
+											"flex items-center gap-1.5 rounded-md px-2 py-1 text-xs",
+											entry.current ? "bg-muted font-medium text-foreground" : "text-muted-foreground",
+										)}
+									>
+										<span className="shrink-0 font-mono tabular-nums text-faint">{entry.index}</span>
+										<span className="min-w-0 flex-1 truncate font-mono" title={`${entry.parent} ← ${entry.branch}`}>
+											<span className="text-faint">{entry.parent} ← </span>
+											<span>{entry.branch}</span>
+										</span>
+										{entry.pr ? (
+											<span data-slot="stack-entry-pr" className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+												<span className={prTone(entry.pr.state)}>#{entry.pr.number}</span>
+												{entryCi ? <span data-slot="stack-entry-ci" className={cn("size-1.5 shrink-0 rounded-full", entryCi)} aria-label={ciLabel(entry.pr.ci!)} /> : null}
+											</span>
+										) : null}
+									</li>
+								);
+							})}
+						</ul>
+					</CollapsibleContent>
+				</Collapsible>
+			) : null}
+		</div>
+	);
+}
+
 /** What differs from the last commit, or from before the owner's last message. */
 function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (file: string) => void }) {
 	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined } : { ...(await api.changes(tab.agent, tab.session)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, turn]);
@@ -198,9 +383,11 @@ function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (
 	const diff = useLoad(async () => (file ? (turn ? api.turnDiff(tab.agent, tab.session, file) : api.diff(tab.agent, tab.session, file)) : undefined), [tab.key, file, tab.codeTick, turn]);
 	useEffect(() => setFile(undefined), [tab.key, turn]);
 	const data = list.data;
+	const top = (data as { top?: string } | undefined)?.top;
+	const git = !turn ? (tab.worktree ? store.worktreeGit(tab.agent, tab.session) : (tab.folder ? store.folderGit(tab.folder) : undefined) ?? (top ? store.folderGit(top) : undefined)) : undefined;
+	const repo = tab.worktree?.repo ?? top ?? tab.folder;
 	// A change is named from the top of its repository; a file is opened by its path in the folder.
 	const inFolder = (p: string) => {
-		const top = (data as { top?: string } | undefined)?.top;
 		const root = data?.root;
 		const prefix = top && root && root !== top && root.startsWith(`${top}/`) ? `${root.slice(top.length + 1)}/` : "";
 		return prefix && p.startsWith(prefix) ? p.slice(prefix.length) : p;
@@ -225,6 +412,7 @@ function Changes({ tab, turn, openFile }: { tab: Tab; turn: boolean; openFile: (
 				{turn ? <><Undo2Icon className="size-4 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.prompt ? `Since “${short(oneLine(data.prompt), 60)}”` : "Since your last message"}</span>{data.files.length ? <Button variant="outline" size="xs" onClick={() => void store.undo(tab, false)}>Undo</Button> : null}</> : <><GitBranchIcon className="size-3.5 shrink-0" /><span className="min-w-0 flex-1 truncate">{data.branch || "no branch"}{data.worktree ? ` · ${data.worktree.ahead} ahead of ${data.worktree.base}${data.worktree.behind ? `, ${data.worktree.behind} behind` : ""}` : ""} · {data.files.length ? plural(data.files.length, "changed file") : "clean"}</span>{data.worktree ? <Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.worktreeMenu(tab)}>{data.worktree.ahead && !data.worktree.dirty ? "Merge…" : "Worktree…"}</Button> : tab.folder && !tab.session.endsWith("~u") ? <HoverTooltip><TooltipTrigger render={<Button variant="outline" size="xs" data-action="worktree" onClick={() => void store.makeWorktree(tab)}>Worktree</Button>} /><TooltipContent>Move this conversation into a git worktree</TooltipContent></HoverTooltip> : null}</>}
 				<HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={list.reload} data-action="refresh" aria-label="Refresh"><RotateCwIcon /></Button>} /><TooltipContent>Refresh</TooltipContent></HoverTooltip>
 			</div>
+			{git && (git.pr || (git.stack && git.stack.size > 1)) ? <ChangesGitDetail git={git} repo={repo} /> : null}
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
 				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : "Nothing changed since the last commit"}</EmptyTitle></EmptyHeader></Empty>}

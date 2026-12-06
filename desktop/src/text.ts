@@ -90,14 +90,14 @@ export function ago(ts: number, now = Date.now()): string {
 	return d < 30 ? `${d} d ago` : new Date(ts).toLocaleDateString();
 }
 
-/** How long ago, in a side-bar row's narrow column: "now", "5 min", "3 h", "12 d", then the day ("Nov 12"). */
+/** How long ago, in a side-bar row's narrow column: "now", "5m", "3h", "12d", then the day ("Nov 12"). */
 export function shortAgo(ts: number, now = Date.now()): string {
 	const s = Math.max(0, Math.round((now - ts) / 1000));
 	if (s < 60) return "now";
-	if (s < 3600) return `${Math.floor(s / 60)} min`;
-	if (s < 86_400) return `${Math.floor(s / 3600)} h`;
+	if (s < 3600) return `${Math.floor(s / 60)}m`;
+	if (s < 86_400) return `${Math.floor(s / 3600)}h`;
 	const d = Math.floor(s / 86_400);
-	return d < 30 ? `${d} d` : new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+	return d < 30 ? `${d}d` : new Date(ts).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 /** Elapsed time of a running turn in a narrow side-bar row: "0:08", "1:24", then "1h 02m". */

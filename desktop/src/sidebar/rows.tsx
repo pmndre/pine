@@ -323,13 +323,14 @@ const Row = memo(function Row({ agent, c, depth = 0, inset = 0, wide = false, sh
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
-	const pad = time ? (showAgent ? "pr-22 group-has-data-[sidebar=menu-action]/menu-item:pr-22" : "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16") : showAgent ? "pr-8" : undefined;
+	const pad = time ? (showAgent ? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20" : "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14") : showAgent ? "pr-8" : undefined;
 	const subs = s.subtasksOf(agent, c.session);
 	return (
 		<>
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
+				className="@container/row"
 				data-agent={agent}
 				data-session={c.session}
 				data-branch-of={c.branch?.from}

@@ -55,7 +55,8 @@ import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
 import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type WorkspaceEntry } from "./cleanup.ts";
 import type { Notices } from "./notices.ts";
-import { type GitBrief, gitBrief, homePath, uncommittedDiffStat } from "./workspace-view.ts";
+import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
+import { computeStacks, fetchRepoPrs, repoGitHubSlug } from "./github.ts";
 import { branchFile, onBranchEntries, ownerMessage, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun } from "./acp.ts";
@@ -2616,29 +2617,105 @@ export class AgentManager {
 		for (const r of this.worktreeRecords()) if (!fs.existsSync(r.tree.path)) this.kv.set(`worktree:${r.agent}:${r.session}`, null);
 	}
 
-	private gitCache?: { at: number; value: { folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief> } };
-	private gitPending?: Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief> }>;
+	private gitCache?: { at: number; value: { folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief>; remote: { configured: boolean } } };
+	private gitPending?: Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief>; remote: { configured: boolean } }>;
+	private gitCacheGen = 0;
+	private slugCache = new Map<string, { at: number; slug?: string }>();
+	private prCache = new Map<string, { at: number; prs: Map<string, GitPrBrief>; rateLimitedUntil?: number; limited?: boolean }>();
+	private prPending = new Map<string, Promise<void>>();
+	private prEpoch = 0;
+
+	/** Drop all cached GitHub PR/CI state (for sign-out or token rotation). */
+	clearPrCache(): void {
+		const had = [...this.prCache.entries()].filter(([, v]) => v.prs.size > 0).map(([slug]) => slug);
+		this.prEpoch++;
+		this.prCache.clear();
+		this.prPending.clear();
+		this.slugCache.clear();
+		this.gitCacheGen++;
+		this.gitCache = undefined;
+		for (const slug of had) this.bus.publish("pine/git-remote", { slug }, { persist: false, source: "pine" });
+	}
+
+	/** Invalidate cached remote PR state and trigger a fresh background refresh (after sign-in). */
+	triggerRemoteRefresh(): void {
+		this.clearPrCache();
+		if (!this.cfg.githubToken || this.stopping) return;
+		void this.gitStatus(true).catch(() => {});
+	}
 
 	/**
 	 * Git status for every repository folder and worktree conversations currently use, cached briefly so rapid UI
-	 * refreshes share one batch of read-only git calls.
+	 * refreshes share one batch of read-only git calls. Remote GitHub PR/CI lookups always run in the background.
 	 */
-	async gitStatus(fresh = false): Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief> }> {
+	async gitStatus(fresh = false): Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief>; remote: { configured: boolean } }> {
 		if (!fresh && this.gitCache && Date.now() - this.gitCache.at < 5000) return this.gitCache.value;
 		if (!fresh && this.gitPending) return this.gitPending;
-		if (fresh) this.gitCache = undefined;
-		const run = this.collectGitStatus();
+		if (fresh) {
+			this.gitCacheGen++;
+			this.gitCache = undefined;
+		}
+		const gen = this.gitCacheGen;
+		const run = this.collectGitStatus(fresh);
 		this.gitPending = run;
 		try {
 			const value = await run;
-			if (this.gitPending === run) this.gitCache = { at: Date.now(), value };
+			if (this.gitPending === run && this.gitCacheGen === gen) this.gitCache = { at: Date.now(), value };
 			return value;
 		} finally {
 			if (this.gitPending === run) this.gitPending = undefined;
 		}
 	}
 
-	private async collectGitStatus(): Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief> }> {
+	private prNeedsRefresh(slug: string, trackedBranches: string[], fresh: boolean, now = Date.now()): boolean {
+		const cached = this.prCache.get(slug);
+		if (!cached) return true;
+		if (cached.rateLimitedUntil) {
+			if (now < cached.rateLimitedUntil) return false;
+			if (cached.limited) return true;
+		}
+		const age = now - cached.at;
+		if (fresh) return age >= 10_000;
+		const hasPending = trackedBranches.some((b) => cached.prs.get(b)?.ci === "pending");
+		return age >= (hasPending ? 20_000 : 60_000);
+	}
+
+	private refreshRemotePrs(slug: string, branches: string[]): void {
+		const token = this.cfg.githubToken;
+		if (!token || this.stopping || this.prPending.has(slug)) return;
+		const epoch = this.prEpoch;
+		const run = (async () => {
+			try {
+				const res = await fetchRepoPrs(slug, branches, token);
+				if (this.stopping || epoch !== this.prEpoch || !this.cfg.githubToken) return;
+				const prev = this.prCache.get(slug);
+				const now = Date.now();
+				if (res.rateLimitedUntil && res.prs.size === 0 && prev && prev.prs.size > 0) {
+					this.prCache.set(slug, { at: prev.at, prs: prev.prs, rateLimitedUntil: res.rateLimitedUntil, limited: true });
+					return;
+				}
+				const changed = !samePrMap(prev?.prs, res.prs);
+				this.prCache.set(slug, {
+					at: now,
+					prs: res.prs,
+					...(res.rateLimitedUntil ? { rateLimitedUntil: res.rateLimitedUntil } : {}),
+					...(res.rateLimitedUntil && res.prs.size === 0 ? { limited: true } : {}),
+				});
+				if (changed) {
+					this.gitCacheGen++;
+					this.gitCache = undefined;
+					this.bus.publish("pine/git-remote", { slug }, { persist: false, source: "pine" });
+				}
+			} catch (e) {
+				this.log.debug(`github PR refresh for ${slug} failed: ${errText(e)}`);
+			}
+		})().finally(() => {
+			if (this.prPending.get(slug) === run) this.prPending.delete(slug);
+		});
+		this.prPending.set(slug, run);
+	}
+
+	private async collectGitStatus(fresh: boolean): Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief>; remote: { configured: boolean } }> {
 		const folders: Record<string, GitBrief> = {};
 		const trees: Record<string, GitBrief> = {};
 		const records = this.worktreeRecords().filter((r) => Boolean(this.cfg.agents[r.agent])).slice(0, 50);
@@ -2655,15 +2732,29 @@ export class AgentManager {
 			if (ok === undefined) checkedDirs.set(dir, (ok = fs.existsSync(dir) && worktrees.inRepo(dir)));
 			if (ok) repoFolders.add(dir);
 		}
+		const folderDirs = [...repoFolders].slice(0, 30);
+		const configured = Boolean(this.cfg.githubToken);
+		const now = Date.now();
+		const slugTargets = new Map<string, string>();
+		if (configured) {
+			for (const dir of folderDirs) slugTargets.set(realish(dir), dir);
+			for (const r of records) if (fs.existsSync(r.tree.repo)) slugTargets.set(realish(r.tree.repo), r.tree.repo);
+		}
 		const jobs: Array<() => Promise<void>> = [
-			...[...repoFolders].slice(0, 30).map((dir) => async () => {
+			...folderDirs.map((dir) => async () => {
 				const s = await gitBrief(dir).catch(() => undefined);
 				if (s) folders[dir] = s;
 			}),
 			...records.map((r) => async () => {
 				const s = await worktrees.status(r.tree).catch(() => undefined);
 				if (!s) return;
-				const stat = s.dirty > 0 && !s.gone ? await uncommittedDiffStat(r.tree.path).catch(() => undefined) : undefined;
+				const stat = s.gone
+					? undefined
+					: s.ahead > 0
+						? await worktreeDiffStat(r.tree.path, r.tree.base, r.tree.from, s.dirty > 0).catch(() => undefined)
+						: s.dirty > 0
+							? await uncommittedDiffStat(r.tree.path).catch(() => undefined)
+							: undefined;
 				trees[`${r.agent}:${r.session}`] = {
 					branch: r.tree.branch,
 					base: r.tree.base,
@@ -2676,6 +2767,15 @@ export class AgentManager {
 					...(s.gone ? { gone: true } : {}),
 				};
 			}),
+			...[...slugTargets.entries()]
+				.filter(([canon]) => {
+					const cached = this.slugCache.get(canon);
+					return !cached || now - cached.at >= 60_000;
+				})
+				.map(([canon, dir]) => async () => {
+					const slug = await repoGitHubSlug(dir).catch(() => undefined);
+					this.slugCache.set(canon, { at: Date.now(), slug });
+				}),
 		];
 		const limit = Math.min(4, jobs.length);
 		let at = 0;
@@ -2684,7 +2784,64 @@ export class AgentManager {
 				while (at < jobs.length) await jobs[at++]();
 			}),
 		);
-		return { folders, worktrees: trees };
+
+		const branchesBySlug = new Map<string, Set<string>>();
+		if (configured) {
+			const recordBranch = (slug: string, branch: string) => {
+				let set = branchesBySlug.get(slug);
+				if (!set) branchesBySlug.set(slug, (set = new Set()));
+				set.add(branch);
+			};
+			for (const dir of folderDirs) {
+				const b = folders[dir];
+				if (!b?.branch) continue;
+				const slug = this.slugCache.get(realish(dir))?.slug;
+				if (!slug) continue;
+				recordBranch(slug, b.branch);
+				const pr = this.prCache.get(slug)?.prs.get(b.branch);
+				if (pr) b.pr = pr;
+			}
+			for (const r of records) {
+				const wtKey = `${r.agent}:${r.session}`;
+				const b = trees[wtKey];
+				if (!b?.branch) continue;
+				const slug = this.slugCache.get(realish(r.tree.repo))?.slug;
+				if (!slug) continue;
+				recordBranch(slug, b.branch);
+				const pr = this.prCache.get(slug)?.prs.get(b.branch);
+				if (pr) b.pr = pr;
+			}
+		}
+
+		const stackEntries: Array<{ key: string; repo: string; branch?: string; parent?: string }> = [];
+		for (const dir of folderDirs) {
+			const b = folders[dir];
+			if (b?.branch) stackEntries.push({ key: `folder:${dir}`, repo: realish(dir), branch: b.branch, parent: b.pr?.base });
+		}
+		for (const r of records) {
+			const wtKey = `${r.agent}:${r.session}`;
+			const b = trees[wtKey];
+			if (b?.branch) stackEntries.push({ key: `wt:${wtKey}`, repo: realish(r.tree.repo), branch: b.branch, parent: b.pr?.base ?? r.tree.base });
+		}
+		const stacks = computeStacks(stackEntries);
+		for (const dir of folderDirs) {
+			const st = stacks.get(`folder:${dir}`);
+			if (st && folders[dir]) folders[dir].stack = st;
+		}
+		for (const r of records) {
+			const wtKey = `${r.agent}:${r.session}`;
+			const st = stacks.get(`wt:${wtKey}`);
+			if (st && trees[wtKey]) trees[wtKey].stack = st;
+		}
+
+		if (configured) {
+			for (const [slug, branches] of branchesBySlug) {
+				const list = [...branches];
+				if (this.prNeedsRefresh(slug, list, fresh)) this.refreshRemotePrs(slug, list);
+			}
+		}
+
+		return { folders, worktrees: trees, remote: { configured } };
 	}
 
 	// ---- conversations ---------------------------------------------------------------------------
@@ -4748,6 +4905,8 @@ export class AgentManager {
 
 	async stop(): Promise<void> {
 		this.stopping = true;
+		this.prEpoch++;
+		this.prPending.clear();
 		clearTimeout(this.modelsWatchTimer);
 		this.modelsWatchTimer = undefined;
 		this.modelsWatcher?.close();
@@ -7887,4 +8046,17 @@ function loadImages(images: ImageRef[] | undefined): any[] | undefined {
 		}
 	}
 	return out.length ? out : undefined;
+}
+
+function samePr(a: GitPrBrief | undefined, b: GitPrBrief | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return a.number === b.number && a.state === b.state && a.url === b.url && a.title === b.title && a.base === b.base && a.ci === b.ci;
+}
+
+function samePrMap(a: Map<string, GitPrBrief> | undefined, b: Map<string, GitPrBrief>): boolean {
+	if (!a) return b.size === 0;
+	if (a.size !== b.size) return false;
+	for (const [k, v] of a) if (!samePr(v, b.get(k))) return false;
+	return true;
 }

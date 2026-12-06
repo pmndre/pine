@@ -75,6 +75,32 @@ export interface GitOptions {
 	timeoutMs?: number;
 }
 
+export interface GitPrBrief {
+	/** Pull request number on GitHub. */
+	number: number;
+	/** Normalized pull request state. */
+	state: "draft" | "open" | "merged" | "closed";
+	/** Validated https://github.com/... pull request URL. */
+	url: string;
+	/** Pull request title, when available. */
+	title?: string;
+	/** Target base branch on GitHub (`baseRefName`). */
+	base?: string;
+	/** Aggregated CI check status on the PR head commit, when checks exist. */
+	ci?: "pass" | "fail" | "pending";
+}
+
+export interface GitStackBrief {
+	/** 1-based position of this branch in its stack (1 = bottom branch directly on root). */
+	index: number;
+	/** Total length of the stack through this branch (> 1). */
+	size: number;
+	/** Root base branch of the stack (e.g. "main" or "next"). */
+	root: string;
+	/** Immediate parent branch this branch targets. */
+	parent: string;
+}
+
 export interface GitBrief {
 	/** Checked-out branch name (or a short commit hash when detached). */
 	branch?: string;
@@ -86,14 +112,18 @@ export interface GitBrief {
 	behind: number;
 	/** Uncommitted or untracked files. */
 	dirty: number;
-	/** Uncommitted added lines (tracked diff + untracked text files), present when > 0. */
+	/** Added lines (uncommitted for a folder; total branch + uncommitted vs base for a worktree), present when > 0. */
 	added?: number;
-	/** Uncommitted deleted lines (tracked diff), present when > 0. */
+	/** Deleted lines (uncommitted for a folder; total branch + uncommitted vs base for a worktree), present when > 0. */
 	removed?: number;
 	/** Worktree only: had commits of its own that are now merged into its base. */
 	merged?: boolean;
 	/** Worktree only: the checkout folder is gone from disk. */
 	gone?: boolean;
+	/** Pull request matching this branch on GitHub, when available. */
+	pr?: GitPrBrief;
+	/** Stack position when this branch is part of a branch chain of length > 1. */
+	stack?: GitStackBrief;
 }
 
 /** Parse `git diff --shortstat` output into total added and removed line counts. */
@@ -114,23 +144,23 @@ function countTextLines(buf: Buffer): number {
 }
 
 /**
- * Total uncommitted added and removed lines in a repository or worktree (staged + unstaged tracked
- * changes against HEAD, plus line counts of untracked text files). Bounded so large binaries or
- * huge untracked trees stay fast.
+ * Added and removed lines between `ref` and the current working tree (staged + unstaged tracked
+ * changes, plus optional line counts of untracked text files). Bounded so large binaries or huge
+ * untracked trees stay fast.
  */
-export async function uncommittedDiffStat(dir: string): Promise<{ added: number; removed: number }> {
+async function diffStatAgainst(dir: string, ref: string, includeUntracked: boolean): Promise<{ added: number; removed: number }> {
 	const diffArgs = ["diff", "--shortstat", "--no-ext-diff", "--no-textconv"];
-	const [diffHead, untracked] = await Promise.all([
-		git(dir, [...diffArgs, "HEAD"]),
-		git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]),
+	const [diffRef, untracked] = await Promise.all([
+		git(dir, [...diffArgs, ref]),
+		includeUntracked ? git(dir, ["ls-files", "--others", "--exclude-standard", "-z"]) : Promise.resolve(undefined),
 	]);
 	let added = 0;
 	let removed = 0;
-	if (diffHead.code === 0) {
-		const s = parseShortStat(diffHead.out);
+	if (diffRef.code === 0) {
+		const s = parseShortStat(diffRef.out);
 		added += s.added;
 		removed += s.removed;
-	} else {
+	} else if (ref === "HEAD") {
 		// Unborn repository with no HEAD commit yet: combine staged and unstaged diffs.
 		const [staged, unstaged] = await Promise.all([
 			git(dir, [...diffArgs, "--cached"]),
@@ -147,7 +177,7 @@ export async function uncommittedDiffStat(dir: string): Promise<{ added: number;
 			removed += s.removed;
 		}
 	}
-	if (untracked.code === 0 && untracked.out) {
+	if (untracked && untracked.code === 0 && untracked.out) {
 		const files = untracked.out.split("\0").filter(Boolean).slice(0, 100);
 		for (const rel of files) {
 			const full = inside(dir, rel);
@@ -162,6 +192,29 @@ export async function uncommittedDiffStat(dir: string): Promise<{ added: number;
 		}
 	}
 	return { added, removed };
+}
+
+/** Total uncommitted added and removed lines in a repository or worktree against HEAD. */
+export async function uncommittedDiffStat(dir: string): Promise<{ added: number; removed: number }> {
+	return diffStatAgainst(dir, "HEAD", true);
+}
+
+/**
+ * Total added and removed lines of a worktree compared to its base (committed branch changes plus
+ * any uncommitted tracked/untracked changes), measured from merge-base(base, HEAD) so unrelated
+ * commits added to `base` later do not pollute the count.
+ */
+export async function worktreeDiffStat(dir: string, base: string, from: string, includeUntracked: boolean): Promise<{ added: number; removed: number }> {
+	let ref = "HEAD";
+	for (const candidate of [`refs/heads/${base}`, base, from]) {
+		if (!candidate || candidate.startsWith("-")) continue;
+		const mb = await git(dir, ["merge-base", candidate, "HEAD"]);
+		if (mb.code === 0 && mb.out.trim()) {
+			ref = mb.out.trim();
+			break;
+		}
+	}
+	return diffStatAgainst(dir, ref, includeUntracked);
 }
 
 /** Parse `git status --porcelain=v2 --branch -z` output into a single-line git summary. */
