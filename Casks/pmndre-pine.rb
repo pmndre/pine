@@ -5,9 +5,9 @@
 cask "pmndre-pine" do
   arch arm: "arm64", intel: "x64"
 
-  version "0.62.0"
-  sha256 arm:   "f3e9611b5abc2cd31f4dac74d9c03e18f3fcd5bbdafdcec818fdeef9263482bc",
-         intel: "5324ed8a0603f57651c88a9b16083f0c649eb35648ff76b266adf257b9f2c69c"
+  version "0.78.0"
+  sha256 arm:   "6d20dd9de4e0b2c9ca80268e701c025a2ef09c5ec97535394b405cc2686e522a",
+         intel: "753ab27fb234a47813c2a81cac6265d1c1a9a69213ea705a283777fae867e454"
 
   url "https://github.com/pmndre/pine/releases/download/v#{version}/Pine-#{version}-#{arch}.dmg"
   name "Pine"
