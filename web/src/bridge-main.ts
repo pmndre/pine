@@ -64,6 +64,7 @@ async function main() {
 		open: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 		// From this document, the top one: the browser asks the owner before it hands the address to the app.
 		openApp: isDesktopBrowser(navigator.userAgent, navigator.maxTouchPoints) ? () => location.assign(computerAddress(location.origin)) : undefined,
+		hidden: () => document.visibilityState === "hidden",
 		save: (name, text) => {
 			const a = document.createElement("a");
 			a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));

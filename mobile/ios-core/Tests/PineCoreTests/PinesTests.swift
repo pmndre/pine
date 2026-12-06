@@ -155,8 +155,10 @@ struct PinesTests {
 			await pines.check()
 			#expect(rig.machine.commands == 1, "a pine that answers is kept")
 			rig.daemon[route: "/health"] = { x in x.head(503, length: -1) }
+			let mark = page.states.count
 			await pines.check()
 			#expect(page.status == "ready")
+			#expect(page.states[mark...].allSatisfy { $0["status"] as? String == "ready" }, "stay in conversations: never flash the gate")
 			#expect(rig.machine.commands == 2, "connected again")
 		}
 	}

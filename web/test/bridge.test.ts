@@ -24,13 +24,13 @@ function memoryStore(): Store {
 }
 
 /** The page's bridge on a web bridge for `machine`, keeping what it stores in `store`. */
-function client(machine: Machine, store = memoryStore(), waitMs = 2) {
+function client(machine: Machine, store = memoryStore(), waitMs = 2, opts?: { hidden?: () => boolean }) {
 	const w = windows();
 	const copied: string[] = [];
 	// The waits between attempts to connect again, as asked for; each is a few milliseconds here.
 	const waits: number[] = [];
 	const wait = (ms: number) => (waits.push(ms), new Promise<void>((r) => setTimeout(r, waitMs)));
-	const bridge = webBridge({ connect: machine.connect, store, relay: (host, port) => fakeStream(`wss://relay.test/ssh?host=${host}&port=${port}`), clipboard: async (text) => void copied.push(text), version: "9.9.9", wait, serviceMs: 500 });
+	const bridge = webBridge({ connect: machine.connect, store, relay: (host, port) => fakeStream(`wss://relay.test/ssh?host=${host}&port=${port}`), clipboard: async (text) => void copied.push(text), version: "9.9.9", wait, serviceMs: 500, ...(opts?.hidden ? { hidden: opts.hidden } : {}) });
 	serve(bridge, w.top, () => w.frame);
 	const page = frameBridge(w.parentOfFrame, w.frame);
 	const states: ServiceState[] = [];
@@ -303,6 +303,30 @@ test("waking (the network is back, the tab is shown again) tries at once instead
 	const tries = c.machine.connects.length;
 	c.wake();
 	await until(() => c.machine.connects.length > tries, "another attempt");
+	c.stop();
+});
+
+test("passing failures while the tab is hidden never flip a ready page to the gate, and returning reconnects quietly", async () => {
+	let isHidden = false;
+	const machine = fakeMachine(daemon);
+	const c = client(machine, memoryStore(), 2, { hidden: () => isHidden });
+	await c.page.state();
+	await c.page.addHost("me@box.example");
+	await c.page.use("me@box.example");
+	const ask = await becomes(c, (s) => s.status === "error");
+	await c.page.trustHostKey!("me@box.example", (ask as { fingerprint: string }).fingerprint);
+	await becomes(c, (s) => s.status === "ready");
+	const mark = c.states.length;
+	isHidden = true;
+	machine.reachable = false;
+	machine.drop();
+	await until(() => c.waits.length >= 5, "several retries while hidden");
+	assert.ok(c.states.slice(mark).every((s) => s.status === "ready"), "never flipped to error or starting while hidden");
+	isHidden = false;
+	machine.reachable = true;
+	c.wake();
+	await until(() => c.told.at(-1) === true, "connected again");
+	assert.ok(c.states.slice(mark).every((s) => s.status === "ready"), "still never left ready");
 	c.stop();
 });
 

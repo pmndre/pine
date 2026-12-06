@@ -424,12 +424,13 @@ interface ServiceStream {
 /** One shared SSE subscriber per active environment (`""` for local, `host` for remote). */
 const streams = new Map<string, ServiceStream>();
 
-async function startService(w: ManagedWindow): Promise<void> {
+async function startService(w: ManagedWindow, opts?: { quiet?: boolean }): Promise<void> {
 	const mine = ++w.round;
 	const host = w.host;
 	const envKey = host ?? "";
+	const quiet = opts?.quiet === true && w.state.status === "ready" && w.state.host === host;
 	w.service = undefined;
-	setWindowState(w, { status: "starting", host });
+	if (!quiet) setWindowState(w, { status: "starting", host });
 	try {
 		const s = await hold(host);
 		// Another machine was picked while this one connected, or the window closed: it stays held.
@@ -631,7 +632,7 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 			if (held.get(envKey) === s) held.delete(envKey);
 			if (streams.get(envKey) === entry) streams.delete(envKey);
 			void letGo(s);
-			for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w);
+			for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
 			return true;
 		},
 	});

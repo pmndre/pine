@@ -192,10 +192,28 @@ struct PinesPairingTests {
 			await pines.check()
 			#expect(rig.connections(device) == 1, "one that answers is kept")
 			rig.daemon[route: "/health"] = { x in x.head(503, length: -1) }
+			let mark = page.states.count
 			await pines.check()
 			// Made again whole; a first attempt that a loaded machine lets go of is tried again by itself.
-			try await eventually("ready again") { page.status == "ready" }
-			#expect(rig.connections(device) >= 2)
+			try await eventually("ready again") { page.status == "ready" && rig.connections(device) >= 2 }
+			#expect(page.states[mark...].allSatisfy { $0["status"] as? String == "ready" }, "stay in conversations: never flash the gate")
+		}
+	}
+
+	@Test("a passing trouble while paused in the background never flashes the gate, and check on return reconnects quietly")
+	func pausedInBackground() async throws {
+		try await withPairedPines { rig, pines, page in
+			let device = try await rig.paired(pines, page)
+			let mark = page.states.count
+			pines.pause()
+			try await rig.host.command("meeting limits")
+			try await rig.host.command("cut \(device)")
+			try await Task.sleep(for: .milliseconds(300))
+			#expect(page.states[mark...].allSatisfy { $0["status"] as? String == "ready" }, "background drop never leaves ready")
+			try await rig.host.command("meeting normal")
+			await pines.check()
+			try await eventually("connected again quietly") { page.status == "ready" && rig.connections(device) >= 2 }
+			#expect(page.states[mark...].allSatisfy { $0["status"] as? String == "ready" }, "never sent to starting or error")
 		}
 	}
 

@@ -763,6 +763,8 @@ export class Store extends Model {
 			if (back && this.agents.length) void this.dropAnswered();
 			// A pine that was started again may read other files than before.
 			if (back) void this.checkSkills();
+			// A quiet reconnect kept the page in its conversations while the live stream was down: catch up what happened meanwhile.
+			if (back && this.opened && this.service.status === "ready") void this.catchUp();
 			this.touch();
 		});
 		bridge.onMenu((command: string) => void this.command(command));
@@ -3456,6 +3458,130 @@ export class Store extends Model {
 		tab.loaded = true;
 		this.rehome(tab);
 		tab.touch();
+	}
+
+	/** Stable key for a history-derived item so resyncing keeps React keys and Conversation's scroll-anchor tracking intact. */
+	private static itemKey(item: Item): string | undefined {
+		if (item.t === "user") return item.steer ? `steer:${item.steer.task}` : item.task !== undefined ? `user:${item.task}` : undefined;
+		if (item.t === "answer") return `answer:${item.task}`;
+		if (item.t === "questions") return `questions:${item.task}`;
+		if (item.t === "media") return `media:${item.url}`;
+		return undefined;
+	}
+
+	/** Catch up state missed while the live event stream was down during a quiet reconnect. */
+	private async catchUp(): Promise<void> {
+		const epoch = this.loadEpoch;
+		void this.refreshAgents();
+		void this.refreshConversations();
+		void this.refreshSaid(true);
+		void this.pending();
+		const front = this.active?.kind === "chat" ? this.active : undefined;
+		const rest = this.tabs.filter((t) => t !== front && t.kind === "chat");
+		if (front) await this.resync(front);
+		if (epoch !== this.loadEpoch) return;
+		await Promise.all(rest.map((t) => this.resync(t)));
+	}
+
+	/** Reconcile an already-loaded chat tab with daemon history after reconnect, leaving unchanged tabs untouched. */
+	private async resync(tab: Tab): Promise<void> {
+		if (!this.tabs.includes(tab) || !tab.loaded || tab.held) return;
+		const { agent, session } = tab;
+		const epoch = this.loadEpoch;
+		tab.held = [];
+		let history: Task[];
+		try {
+			history = (await api.history(agent, session)).filter((t) => t.depth === 0).reverse();
+		} catch {
+			const held = tab.held ?? [];
+			tab.held = undefined;
+			for (const e of held) {
+				const p = (e.payload ?? {}) as any;
+				this.turnEvent(e.topic.split("/")[2], p, e);
+			}
+			for (const m of this.dirty) m.touch();
+			this.dirty.clear();
+			return;
+		}
+		if (epoch !== this.loadEpoch || !this.tabs.includes(tab)) {
+			tab.held = undefined;
+			return;
+		}
+		const told = new Set(history.map((t) => t.id));
+		const done = new Set(history.filter((t) => t.status !== "running" && t.status !== "pending").map((t) => t.id));
+		const minId = history[0]?.id;
+		const changed =
+			history.some((t) => !tab.roots.has(t.id)) ||
+			[...tab.running].some((id) => {
+				const h = history.find((t) => t.id === id);
+				return !h || h.status !== "running";
+			}) ||
+			history.some((t) => t.status === "running" && !tab.running.has(t.id)) ||
+			history.some((t) => t.status === "done" && !silent(t.result) && !t.meta?.compact && t.meta?.steered === undefined && !tab.items.some((it) => it.t === "answer" && it.task === t.id && !it.live)) ||
+			history.some((t) => t.meta?.asked?.length && !tab.items.some((it) => it.t === "questions" && it.task === t.id && it.asked.length === t.meta!.asked!.length)) ||
+			tab.items.some((it) => typeof it.waits === "number" && history.some((t) => t.id === it.waits && t.status !== "pending")) ||
+			(minId !== undefined && [...tab.roots].some((id) => id >= minId && !told.has(id))) ||
+			(history.length === 0 && tab.roots.size > 0);
+		if (changed) {
+			const early = tab.items;
+			const oldIds = new Map<string, number>();
+			for (const item of early) {
+				const k = Store.itemKey(item);
+				if (k && !oldIds.has(k)) oldIds.set(k, item.id);
+			}
+			tab.running.clear();
+			for (const t of history) if (t.status === "running") tab.running.add(t.id);
+			for (const id of done) {
+				tab.answers.delete(id);
+				tab.streamed.delete(id);
+			}
+			if (!tab.running.size) {
+				tab.work = undefined;
+				tab.said = undefined;
+				tab.tools.clear();
+				tab.thoughts.clear();
+				tab.lastThought = undefined;
+				tab.children.clear();
+				tab.thinking = false;
+			} else {
+				tab.startedAt = history.find((t) => t.status === "running")?.started ?? tab.startedAt;
+			}
+			tab.items = [];
+			for (const t of history) this.past(tab, t);
+			for (const item of tab.items) {
+				const k = Store.itemKey(item);
+				const prev = k ? oldIds.get(k) : undefined;
+				if (prev !== undefined) item.id = prev;
+			}
+			for (const item of early) {
+				if (this.inHistory(item, told, done)) continue;
+				if (item.t === "work" && (item.done || !tab.running.size)) continue;
+				if (item.t === "answer" && (!item.live || !tab.running.has(item.task))) continue;
+				if (item.t === "note" || item.t === "event" || item.t === "model" || item.t === "questions" || item.t === "steps" || item.t === "goal" || item.t === "swarm") continue;
+				if (item.t === "approval" && item.state !== "open") continue;
+				tab.items.push(item);
+			}
+			if (minId !== undefined) for (const id of [...tab.roots]) if (id >= minId && !told.has(id)) tab.roots.delete(id);
+			else if (history.length === 0) tab.roots.clear();
+			for (const id of told) tab.roots.add(id);
+			this.takeStats(tab, history.at(-1)?.meta?.stats);
+			if (tab.goal && !tab.items.some((i) => i.t === "goal")) tab.add({ t: "goal", goal: tab.goal, full: true });
+			if (tab.swarm && tab.swarm.status !== "done" && !tab.items.some((i) => i.t === "swarm")) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
+		}
+		const held = tab.held ?? [];
+		tab.held = undefined;
+		for (const e of held) {
+			const p = (e.payload ?? {}) as any;
+			const kind = e.topic.split("/")[2];
+			if (!done.has(Number(p.root ?? p.task))) this.turnEvent(kind, p, e);
+			else if (kind === "started" && p.depth === 0) tab.awaiting = tab.awaiting.filter((x) => !ownMessage(p.prompt, x));
+		}
+		for (const m of this.dirty) m.touch();
+		this.dirty.clear();
+		if (changed) {
+			this.rehome(tab);
+			tab.touch();
+		}
 	}
 
 	/** Whether the history shows this item of a tab already: the owner's message once it is a task, a turn's questions, the rest of a turn that is over. */

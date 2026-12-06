@@ -202,9 +202,28 @@ class PairedPinesTest {
 		pines.check()
 		assertEquals(1, computer.connections(device), "one that answers is kept")
 		daemon.routes["/health"] = { x -> x.sendResponseHeaders(503, -1) }
+		val mark = page.states.size
 		pines.check()
 		sees("ready again") { it.optString("status") == "ready" }
 		assertTrue(computer.connections(device) >= 2, "made again whole")
+		assertTrue(page.states.drop(mark).all { it.optString("status") == "ready" }, "stay in conversations: never flash the gate")
+	}
+
+	@Test
+	fun `a passing trouble while paused in the background never flashes the gate, and check on return reconnects quietly`() {
+		paired()
+		val device = device()
+		within(5_000, "the event stream is up") { pines.connected }
+		val mark = page.states.size
+		pines.pause()
+		computer.command("meeting limits")
+		computer.command("cut $device")
+		Thread.sleep(400)
+		assertTrue(page.states.drop(mark).all { it.optString("status") == "ready" }, "background drop never leaves ready")
+		computer.command("meeting normal")
+		pines.check()
+		within(5_000, "connected again quietly") { page.last?.optString("status") == "ready" && computer.connections(device) >= 2 }
+		assertTrue(page.states.drop(mark).all { it.optString("status") == "ready" }, "never sent to starting or error")
 	}
 
 	@Test

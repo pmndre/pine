@@ -147,8 +147,10 @@ class PinesTest {
 		pines.check()
 		assertEquals(1, rig.machine.commands.size, "a pine that answers is kept")
 		rig.daemon.routes["/health"] = { x -> x.sendResponseHeaders(503, -1) }
+		val mark = page.states.size
 		pines.check()
 		assertEquals("ready", page.status())
+		assertTrue(page.states.drop(mark).all { it.optString("status") == "ready" }, "stay in conversations: never flash the gate")
 		assertEquals(2, rig.machine.commands.size, "connected again")
 	}
 

@@ -50,6 +50,7 @@ public class PinePlugin: CAPPlugin, CAPBridgedPlugin {
 		observers.append(centre.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
 			// Looking for computers stops in the back, and starts again on the return if the page still asks.
 			self?.browser?.pause()
+			self?.pines?.pause()
 			self?.notifyListeners("focus", data: ["focused": false])
 		})
 		observers.append(centre.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in

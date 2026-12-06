@@ -110,3 +110,38 @@ test("the job of a swarm and the objective of a goal, given while the conversati
 	await goal.read();
 	assert.deepEqual(mine(goal.tab), ["objective-given-before-it-was-read"]);
 });
+
+test("a quiet reconnect catches up missed answers without flashing the gate or changing existing item ids", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	const tab = p.tab();
+	await p.store.submit(tab, mockMsg([{ text: "first-answer" }], "first-question "));
+	await p.until(() => p.answers(tab).length === 1 && !tab.busy, "the first answer");
+	const firstUserId = tab.items.find((i) => i.t === "user")!.id;
+	const firstAnswerId = tab.items.find((i) => i.t === "answer")!.id;
+	tab.draft = "unsent draft";
+
+	// Idle disconnect & reconnect: nothing changed, so existing item ids and draft stay untouched.
+	p.setConnected(false);
+	assert.equal(p.store.service.status, "ready");
+	assert.equal(p.store.opened, true);
+	p.setConnected(true);
+	await p.until(() => p.store.connected, "stream back up");
+	assert.equal(tab.items.find((i) => i.t === "user")!.id, firstUserId);
+	assert.equal(tab.items.find((i) => i.t === "answer")!.id, firstAnswerId);
+	assert.equal(tab.draft, "unsent draft");
+
+	// Disconnect, another turn finishes on the daemon while disconnected, then reconnect quietly.
+	p.setConnected(false);
+	await p.call("POST", "/agents/main/prompt", { session: tab.session, prompt: mockMsg([{ text: "missed-while-away" }], "sent-while-away "), wait: false });
+	await p.until(async () => (await p.api.history("main", tab.session)).some((x) => x.status === "done" && x.result === "missed-while-away"), "the offline turn to finish");
+	assert.deepEqual(p.answers(tab), ["first-answer"], "the disconnected page has not seen it yet");
+
+	p.setConnected(true);
+	await p.until(() => p.answers(tab).includes("missed-while-away"), "the missed answer to catch up on reconnect");
+	assert.equal(p.store.service.status, "ready");
+	assert.equal(p.store.opened, true);
+	assert.equal(tab.draft, "unsent draft");
+	assert.equal(tab.items.find((i) => i.t === "user" && i.text.includes("first-question"))!.id, firstUserId, "existing owner message keeps its id");
+	assert.equal(tab.items.find((i) => i.t === "answer" && i.text === "first-answer")!.id, firstAnswerId, "existing answer keeps its id");
+});

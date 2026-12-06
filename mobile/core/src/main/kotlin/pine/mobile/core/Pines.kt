@@ -56,6 +56,8 @@ class Pines(
 	private var shown: String? = null
 	private var begun = false
 	private var closed = false
+	/** Whether the app is in the background: passing troubles wait for `check()` on return instead of flashing the gate. */
+	private var paused = false
 
 	/** Whether each held machine's event stream is up, by machine: what the page is told when it is shown again. */
 	private val streams = mutableMapOf<String, Boolean>()
@@ -274,26 +276,41 @@ class Pines(
 		if (state.optString("status") != "ready") null else held[shown]?.service
 	}
 
+	/** The app went to the background: passing troubles wait for `check()` on return instead of flipping a ready page to the gate. */
+	fun pause() = synchronized(lock) { paused = true }
+
 	/**
 	 * The app came back to the front: the pine in use is asked whether it still answers (Android may
-	 * have cut the link meanwhile), and connected to again when it does not. A machine that could not
-	 * be reached is tried again, except when its host key waits for the owner's yes. Returns when that is known.
+	 * have cut the link meanwhile), and connected to again when it does not. A ready page stays in its
+	 * conversations while connecting again instead of flashing the gate. A machine that could not be
+	 * reached is tried again, except when its host key waits for the owner's yes. Returns when that is known.
 	 */
 	fun check() {
+		var wasReady = false
 		val (host, mine, service) = synchronized(lock) {
+			paused = false
 			val host = shown ?: return
 			val status = state.optString("status")
+			wasReady = status == "ready"
 			val again = status == "error" && host == use && state.optString("kind") in listOf("ssh", "failed") && !state.has("fingerprint") && host !in stuck
-			if (status != "ready" && !again) return
-			Triple(host, round, if (status == "ready") held[host]?.service else null)
+			if (!wasReady && !again) return
+			Triple(host, round, if (wasReady) held[host]?.service else null)
 		}
 		if (service != null && service.isOpen && answers(service)) return
-		val again = synchronized(lock) {
+		val (again, notifyDown) = synchronized(lock) {
 			if (mine != round) return
-			++round
+			val next = ++round
+			val down = if (wasReady) {
+				streams[host] = false
+				val was = connected
+				connected = false
+				was
+			} else false
+			next to down
 		}
-		show(again, starting(host), host)
-		connect(host, again)
+		if (notifyDown) page.connection(false)
+		if (!wasReady) show(again, starting(host), host)
+		connect(host, again, quiet = wasReady)
 	}
 
 	private fun start(host: String?) {
@@ -305,8 +322,8 @@ class Pines(
 		thread(isDaemon = true, name = "pine-connect") { connect(host, mine) }
 	}
 
-	/** Connects to `host` for the connection `mine`; `tries` is how many attempts failed before, for a paired computer tried again. */
-	private fun connect(host: String, mine: Int, tries: Int = 0) {
+	/** Connects to `host` for the connection `mine`; `tries` is how many attempts failed before, `quiet` keeps a ready page in its conversations across passing troubles. */
+	private fun connect(host: String, mine: Int, tries: Int = 0, quiet: Boolean = false) {
 		try {
 			val h = synchronized(lock) {
 				if (closed) return
@@ -316,9 +333,26 @@ class Pines(
 			synchronized(lock) { stuck.remove(host) }
 			show(mine, ready(s), host)
 		} catch (e: Exception) {
-			show(mine, failure(host, e), host)
-			later(host, mine, tries, e)
+			fault(host, mine, e, tries, quiet)
 		}
+	}
+
+	private fun fault(host: String, mine: Int, e: Exception, tries: Int, quiet: Boolean) {
+		val paired = host.startsWith(PAIRED)
+		val passing = e is RemoteError && e.passing
+		val finalSecurity = e is HostKeyError || (paired && !passing)
+		val stayQuietInBackground = synchronized(lock) {
+			if (paired) {
+				if (passing) stuck.remove(host) else stuck.add(host)
+			}
+			paused && state.optString("status") == "ready" && !finalSecurity
+		}
+		if (stayQuietInBackground) return
+		// A paired computer retries passing troubles by itself: keep the page in its conversations for the first
+		// quiet tries (as web/src/host.ts's QUIET_TRIES) before showing the gate.
+		val keepQuiet = quiet && paired && passing && tries + 1 < QUIET_TRIES
+		if (!keepQuiet) show(mine, failure(host, e), host)
+		later(host, mine, tries, quiet, e)
 	}
 
 	/**
@@ -327,11 +361,11 @@ class Pines(
 	 * `reconnect`. One that only the owner can fix (the phone is no longer known there, its host key
 	 * is not its machine id) is not. A machine reached over SSH is not tried again by itself, as before.
 	 */
-	private fun later(host: String, mine: Int, tries: Int, e: Exception) {
+	private fun later(host: String, mine: Int, tries: Int, quiet: Boolean, e: Exception) {
 		if (!host.startsWith(PAIRED) || !(e is RemoteError && e.passing)) return
 		thread(isDaemon = true, name = "pine-reconnect") {
 			Thread.sleep(backoffMs(tries))
-			if (synchronized(lock) { round == mine && !closed }) connect(host, mine, tries + 1)
+			if (synchronized(lock) { round == mine && !closed && !paused && shown == host }) connect(host, mine, tries + 1, quiet)
 		}
 	}
 
@@ -368,9 +402,8 @@ class Pines(
 
 	/** A held machine whose session could not be made again after its stream was lost. */
 	private fun lost(host: String, e: Exception) {
-		val mine = synchronized(lock) { if (shown != host) return else round }
-		show(mine, failure(host, e), host)
-		later(host, mine, 0, e)
+		val (mine, wasReady) = synchronized(lock) { if (shown != host) return else round to (state.optString("status") == "ready") }
+		fault(host, mine, e, tries = 0, quiet = wasReady)
 	}
 
 	private fun failure(host: String, e: Exception): JSONObject {
@@ -414,6 +447,8 @@ class Pines(
 		const val PREFS = "prefs"
 		/** What is kept beside each paired computer of the list, by machine: `{service, name}`. */
 		const val PAIRED_ENTRIES = "paired"
+		/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
+		const val QUIET_TRIES = 3
 
 		fun starting(host: String) = JSONObject().put("status", "starting").put("host", host)
 

@@ -68,6 +68,8 @@ export type WebBridgeDeps = {
 	save?(name: string, text: string): void;
 	/** Opens `pine://pair`, the Pine app on this computer (ADR 0005); none where the browser is not on a computer. */
 	openApp?(): void;
+	/** Whether the page is hidden right now (another app or tab is in front): passing troubles wait until it is shown instead of flipping a ready page to the gate. */
+	hidden?(): boolean;
 };
 
 /** How long to wait before the attempt after the `n`th failed one to connect again: doubling from a second, at most half a minute. */
@@ -416,14 +418,19 @@ export function webBridge(deps: WebBridgeDeps) {
 	const reconnect = async (host: string, failed = 0) => {
 		const me = ++loops;
 		nudge?.();
+		// Count passing failures only while the tab is shown so background/sleep drops never flip a ready page to the gate.
+		let shownFails = 0;
 		for (let n = failed; ; n++) {
 			if (n > 0) {
 				const before = round;
 				await Promise.race([wait(backoff(n - 1)), new Promise<void>((r) => (nudge = r))]);
 				if (me !== loops || round !== before) return;
 			}
-			const outcome = await connectTo(host, { say: failed > 0 || n >= QUIET_TRIES - 1 });
+			const hidden = deps.hidden?.() === true;
+			const say = failed > 0 || (!hidden && shownFails >= QUIET_TRIES - 1);
+			const outcome = await connectTo(host, { say });
 			if (outcome !== "passing" || me !== loops) return;
+			if (!hidden && deps.hidden?.() !== true) shownFails++;
 		}
 	};
 

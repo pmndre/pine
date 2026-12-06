@@ -42,6 +42,8 @@ export interface Page {
 	load<T>(module: string): Promise<T>;
 	/** The window came to the front (true) or went behind (false), as the app tells the page. */
 	focus(on: boolean): void;
+	/** Emulate the event stream dropping (false) or coming back up (true) during a quiet reconnect. */
+	setConnected(up: boolean): void;
 	/** The toasts that are open. */
 	toasts: Said[];
 	/** What the page asked of the world outside itself, in order. */
@@ -199,8 +201,19 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 		from: "a test",
 		...(currentHost ? { host: currentHost, label: isLocalHome(currentHost) ? localHomeLabel(currentHost) : currentHost } : {}),
 	});
-	const following = new AbortController();
+	let following = new AbortController();
 	let up = false;
+	const follow = () => {
+		following.abort();
+		following = new AbortController();
+		followEvents(daemon, following.signal, {
+			batch: (events) => listeners.events.forEach((fn) => fn(events)),
+			connection: (now) => {
+				up = now;
+				listeners.connection.forEach((fn) => fn(now));
+			},
+		});
+	};
 	const notHere = (what: string) => async () => {
 		throw new Error(`${what} is in the Pine app only.`);
 	};
@@ -227,13 +240,7 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 				}
 			: {}),
 		ready: () => {
-			followEvents(daemon, following.signal, {
-				batch: (events) => listeners.events.forEach((fn) => fn(events)),
-				connection: (now) => {
-					up = now;
-					listeners.connection.forEach((fn) => fn(now));
-				},
-			});
+			follow();
 		},
 		call: (method: "GET" | "POST", url: string, body?: unknown) => callDaemon(daemon, method, url, body),
 		retry: async () => listeners.service.forEach((fn) => fn(state())),
@@ -299,6 +306,15 @@ async function attach(h: Harness, spec: Options, storage?: Map<string, string>):
 		api,
 		load: (module) => import(`../../src/${module}?page=${n}`),
 		focus: (now) => listeners.focus.forEach((fn) => fn(now)),
+		setConnected: (now) => {
+			if (!now) {
+				following.abort();
+				up = false;
+				listeners.connection.forEach((fn) => fn(false));
+			} else {
+				follow();
+			}
+		},
 		toasts: said,
 		outside,
 		prefs: () => ({ ...prefs }),

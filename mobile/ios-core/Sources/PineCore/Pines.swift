@@ -59,6 +59,8 @@ public final class Pines: @unchecked Sendable {
 	private var pairingNow: Pairing?
 	/** Paired computers whose last trouble only the owner can fix: neither tried again nor checked on return. */
 	private var finals: Set<String> = []
+	/** Whether the app is in the background: passing troubles wait for `check()` on return instead of flashing the gate. */
+	private var paused = false
 
 	public init(remote: Remote, shelf: Shelf, page: Page, retry: Duration = .seconds(1), batch: Duration = .milliseconds(24)) {
 		self.remote = remote
@@ -236,30 +238,45 @@ public final class Pines: @unchecked Sendable {
 		}
 	}
 
+	/** The app went to the background: passing troubles wait for `check()` on return instead of flipping a ready page to the gate. */
+	public func pause() {
+		lock.withLock { paused = true }
+	}
+
 	/**
 	 * The app came back to the front: the pine in use is asked whether it still answers (iOS may have
-	 * cut the link meanwhile), and connected to again when it does not. A machine that could not be
+	 * cut the link meanwhile), and connected to again when it does not. A ready page stays in its
+	 * conversations while connecting again instead of flashing the gate. A machine that could not be
 	 * reached is tried again, except when its host key waits for the owner's yes. Returns when that is known.
 	 */
 	public func check() async {
-		let found = lock.withLock { () -> (String, Int, RemoteService?)? in
+		let found = lock.withLock { () -> (String, Int, RemoteService?, Bool)? in
+			paused = false
 			guard let host = shown else { return nil }
 			let status = current["status"] as? String
 			let kind = current["kind"] as? String ?? ""
+			let wasReady = status == "ready"
 			let again = status == "error" && host == inUse && ["ssh", "failed"].contains(kind) && current["fingerprint"] == nil && !finals.contains(host)
-			if status != "ready" && !again { return nil }
-			return (host, round, status == "ready" ? held[host]?.service : nil)
+			if !wasReady && !again { return nil }
+			return (host, round, wasReady ? held[host]?.service : nil, wasReady)
 		}
-		guard let (host, mine, service) = found else { return }
+		guard let (host, mine, service, wasReady) = found else { return }
 		if let service, service.isOpen, await answers(service) { return }
-		let again = lock.withLock { () -> Int? in
+		let next = lock.withLock { () -> (Int, Bool)? in
 			if mine != round { return nil }
 			round += 1
-			return round
+			if wasReady {
+				streams[host] = false
+				let wasUp = up
+				up = false
+				return (round, wasUp)
+			}
+			return (round, false)
 		}
-		guard let again else { return }
-		show(again, Self.starting(host), host)
-		await connect(host, again)
+		guard let (again, notifyDown) = next else { return }
+		if notifyDown { page.connection(false) }
+		if !wasReady { show(again, Self.starting(host), host) }
+		await connect(host, again, quiet: wasReady)
 	}
 
 	private func start(_ host: String?) {
@@ -275,8 +292,8 @@ public final class Pines: @unchecked Sendable {
 		Task.detached { await self.connect(host, mine) }
 	}
 
-	/** `tries`: attempts in a row that failed for a trouble that may pass, before this one. */
-	private func connect(_ host: String, _ mine: Int, tries: Int = 0) async {
+	/** `tries`: attempts in a row that failed for a trouble that may pass, before this one. `quiet`: stay in conversations across passing troubles while reconnecting. */
+	private func connect(_ host: String, _ mine: Int, tries: Int = 0, quiet: Bool = false) async {
 		let h = lock.withLock { () -> HeldRemote? in
 			if closed { return nil }
 			if let h = held[host] { return h }
@@ -290,7 +307,7 @@ public final class Pines: @unchecked Sendable {
 			lock.withLock { _ = finals.remove(host) }
 			show(mine, Self.ready(s), host)
 		} catch {
-			fault(host, mine, error, tries: tries)
+			fault(host, mine, error, tries: tries, quiet: quiet)
 		}
 	}
 
@@ -299,21 +316,30 @@ public final class Pines: @unchecked Sendable {
 	 * pass (it sleeps, the network, the meeting service's limits), with a wait that doubles from
 	 * `retry` up to thirty times it, until it is reached, the owner does something else, or a trouble
 	 * only the owner can fix comes (the computer no longer knows the phone, another key): that one
-	 * is final. A user@host machine waits for the owner or the app's return to the front, as before.
+	 * is final. When reconnecting quietly from a ready page, the first `QUIET_TRIES` passing failures
+	 * keep the page in its conversations instead of flashing the gate (as web/src/host.ts does); while
+	 * paused in the background, passing troubles wait for `check()` on return. A user@host machine
+	 * waits for the owner or the app's return to the front, as before.
 	 */
-	private func fault(_ host: String, _ mine: Int, _ e: Error, tries: Int) {
-		show(mine, failure(host, e), host)
-		guard host.hasPrefix(PAIRED) else { return }
+	private func fault(_ host: String, _ mine: Int, _ e: Error, tries: Int, quiet: Bool) {
+		let paired = host.hasPrefix(PAIRED)
 		let passing = (e as? RemoteError)?.passing == true
-		lock.withLock {
-			if passing { finals.remove(host) } else { finals.insert(host) }
+		let finalSecurity = (e as? RemoteError)?.hostKey != nil || (paired && !passing)
+		let stayQuietInBackground = lock.withLock {
+			if paired {
+				if passing { finals.remove(host) } else { finals.insert(host) }
+			}
+			return paused && current["status"] as? String == "ready" && !finalSecurity
 		}
-		guard passing else { return }
+		if stayQuietInBackground { return }
+		let keepQuiet = quiet && paired && passing && tries + 1 < Self.QUIET_TRIES
+		if !keepQuiet { show(mine, failure(host, e), host) }
+		guard paired && passing else { return }
 		let wait = min(retryEvery * (1 << min(tries, 5)), retryEvery * 30)
 		Task.detached { [weak self] in
 			try? await Task.sleep(for: wait)
-			guard let self, self.lock.withLock({ mine == self.round && !self.closed && self.shown == host }) else { return }
-			await self.connect(host, mine, tries: tries + 1)
+			guard let self, self.lock.withLock({ mine == self.round && !self.closed && !self.paused && self.shown == host }) else { return }
+			await self.connect(host, mine, tries: tries + 1, quiet: quiet)
 		}
 	}
 
@@ -433,8 +459,8 @@ public final class Pines: @unchecked Sendable {
 
 	/** A held machine whose session could not be made again after its stream was lost. */
 	private func lost(_ host: String, _ e: Error) {
-		guard let mine = lock.withLock({ shown == host ? round : nil }) else { return }
-		fault(host, mine, e, tries: 0)
+		guard let (mine, wasReady) = lock.withLock({ shown == host ? (round, current["status"] as? String == "ready") : nil }) else { return }
+		fault(host, mine, e, tries: 0, quiet: wasReady)
 	}
 
 	private func failure(_ host: String, _ e: Error) -> [String: Any] {
@@ -495,6 +521,8 @@ public final class Pines: @unchecked Sendable {
 	private static let PREFS = "prefs"
 	/** What is kept beside each paired computer of the list, by machine: `{service, name}`, the same key as on Android. */
 	private static let PAIRED_ENTRIES = "paired"
+	/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
+	private static let QUIET_TRIES = 3
 
 	private static func text(_ value: Any) -> String {
 		String(decoding: try! JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes]), as: UTF8.self)

@@ -363,6 +363,7 @@ class PinePlugin : Plugin() {
 	override fun handleOnPause() {
 		// Looking for computers costs the network's multicast and the battery: never while in the back.
 		if (::browser.isInitialized) browser.stop()
+		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
 	}
 
