@@ -114,8 +114,10 @@ export async function modelRuntime(home: string, warn: (problem: string) => void
 	noteOrigins(home);
 	// Loaded here so that commands which only look at the keys (pine check) do not load pi.
 	const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
+	const { registerSubq } = await import("./subq.ts");
 	const modelsPath = path.join(home, "models.json");
 	const runtime = await ModelRuntime.create({ authPath: path.join(home, "auth.json"), modelsPath });
+	await registerSubq(runtime);
 	const { keys, problems } = modelKeys(home);
 	for (const [provider, key] of Object.entries(keys)) await runtime.setRuntimeApiKey(provider, key);
 	for (const problem of problems) warn(problem);

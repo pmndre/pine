@@ -208,7 +208,8 @@ The main agent changes them with `update_agent`, you with `pine agent update`
 ## models.json
 
 pi's own file, which pine passes on. Your own model servers need it, and a model you added to a
-provider; hosted providers are built into pi and signed in with `pine login`. `pine model add` and
+provider; hosted providers are built into pi (SubQ into pine, `src/subq.ts`) and signed in with
+`pine login`. `pine model add` and
 `add_model_server` ask the server and write the entry; `add_model`, `configure_model` and
 `remove_model` change it ([setup.md](setup.md), "Setting up a model"):
 

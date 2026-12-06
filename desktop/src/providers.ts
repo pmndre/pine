@@ -42,6 +42,7 @@ const KNOWN: Record<string, { title?: string; about?: string; words: string }> =
 	zai: { words: "glm zhipu" },
 	"zai-coding-cn": { words: "glm zhipu" },
 	meta: { words: "llama" },
+	subq: { words: "savant subquadratic" },
 	"qwen-token-plan": { words: "qwen alibaba" },
 	"qwen-token-plan-individual": { words: "qwen alibaba" },
 };

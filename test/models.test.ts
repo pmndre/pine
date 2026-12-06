@@ -5,8 +5,10 @@ import http from "node:http";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
+import { getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import { loadConfig } from "../src/config.ts";
 import { addModelServer, checkServerName, effortMap, listModelServers, lookAt, modelKeyName, modelKeys, removeModelServer, serverUrl } from "../src/models.ts";
+import { SUBQ_PROVIDER_ID } from "../src/subq.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg } from "./support/harness.ts";
 
 const run = promisify(execFile);
@@ -804,5 +806,45 @@ test("watcher does not double-reload after pine's own reloadModels, nor reload o
 	await new Promise((r) => setTimeout(r, 250));
 	unsub();
 	assert.equal(events, 1, "OAuth rotation and unrelated .env edits must not reload models");
+	await h.close();
+});
+
+test("SubQ is a provider of pine's own: signed in with a key, Savant is offered and is sent what SubQ's chat API takes", async () => {
+	assert.ok(!new Set<string>(getBuiltinProviders()).has(SUBQ_PROVIDER_ID), "pi ships SubQ now: take src/subq.ts out and use pi's");
+	const h = await harness({ agents: { main: {} }, start: false });
+	const KEY = "sk-subq-test-40417";
+	const file = path.join(h.home, "models.json");
+	const models = JSON.parse(fs.readFileSync(file, "utf8"));
+	models.providers.subq = { baseUrl: h.mock.baseUrl };
+	fs.writeFileSync(file, JSON.stringify(models));
+	await h.restart();
+	h.pine.bus.subscribe("approval/requested", () => {
+		for (const request of h.pine.approvals.pending()) h.pine.approvals.decide(request.id, true, "test", false, request.inputs ? { answer: KEY } : undefined);
+	});
+
+	assert.ok(!(await h.pine.agents.availableModels()).some((m) => m.startsWith("subq/")), "not offered before the sign-in");
+	assert.throws(() => checkServerName("subq", h.pine.agents.models.getProviders().map((p) => p.id)), /subq/, "a model server of the owner's cannot take its name");
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "sign_in", args: { provider: "subq", way: "key" } }] }]), trust: "owner" });
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "auth.json"), "utf8")).subq.type, "api_key");
+	assert.deepEqual((await h.pine.agents.availableModels()).filter((m) => m.startsWith("subq/")), ["subq/subq-savant-1.4", "subq/subq-savant-latest"]);
+
+	await h.pine.agents.setModel("main", "subq/subq-savant-latest");
+	const sent: Record<string, string> = {};
+	for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+		h.pine.agents.setThinking("main", level);
+		const result = await h.pine.agents.run({ agent: "main", prompt: `at ${level}`, trust: "owner" });
+		assert.equal(result.status, "done");
+		sent[level] = h.mock.state.requests.at(-1).wire.reasoning_effort;
+	}
+	assert.deepEqual(sent, { off: "low", minimal: "low", low: "low", medium: "high", high: "high", xhigh: "max", max: "max" }, "Savant always reasons, at low, high or max");
+
+	const last = h.mock.state.requests.at(-1);
+	const roles = new Set<string>(last.wire.messages.map((m: { role: string }) => m.role));
+	assert.equal(last.auth, `Bearer ${KEY}`);
+	assert.equal(last.wire.model, "subq-savant-latest");
+	assert.equal(last.wire.temperature, undefined, "Savant refuses any temperature but 1");
+	assert.equal(last.wire.store, undefined);
+	assert.equal(last.wire.max_completion_tokens, undefined, "SubQ takes max_tokens");
+	assert.ok(roles.has("system") && !roles.has("developer"), "SubQ has no developer role");
 	await h.close();
 });

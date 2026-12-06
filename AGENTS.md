@@ -80,6 +80,7 @@ src/
   extensions.ts       pi extensions/packages installed under <home>/packages and agents/<id>/packages
   models.ts           pi model runtime, "$NAME" .env key interpolation, local model server discovery
   login.ts            pine login (pi auth flows in <home>/auth.json)
+  subq.ts             SubQ as a provider pi does not ship: Savant on its chat API, registered on every model runtime
   acp.ts              ACP provider (acp-<id>): sandboxed external agent harnesses + MCP bridge
   acp-install.ts      ACP registry install/remove/sign-in (OFFERED)
   mcp-config.ts       MCP server config & pi mcp OAuth login

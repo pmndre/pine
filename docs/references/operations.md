@@ -76,7 +76,9 @@ pine login openai-codex
 
 The first asks for an API key; the other two open a browser sign-in for a Claude or ChatGPT
 subscription. Credentials go to `~/.pine/auth.json` (mode 600). `pine login <unknown>` lists every
-provider. Gemini is `google` with an API key from Google AI Studio. A plan that works through a
+provider. Gemini is `google` with an API key from Google AI Studio. SubQ is `subq` with a key from
+its API console: `subq/subq-savant-latest` is Savant, which always thinks (`low`, `high` or `max`;
+pine's other levels go as the next one up, and `off` as `low`). A plan that works through a
 vendor's own agent CLI (Antigravity, Gemini CLI, Claude Code, Codex or OpenCode) runs over the Agent
 Client Protocol (`pine acp add <id>`, then `pine acp login <id>`: [acp.md](acp.md)).
 
