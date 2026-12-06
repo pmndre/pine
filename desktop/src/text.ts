@@ -30,6 +30,15 @@ export const platform = (): string => (typeof document === "undefined" ? undefin
 /** Whether the app's keys are the Mac's (⌘ is the key of its shortcuts): a Mac, and an iPad with a keyboard. Elsewhere it is Ctrl. */
 export const macKeys = (p = platform()) => p === "darwin" || p === "ios";
 
+/** Whether Enter in a multiline input inserts a new line instead of sending: a phone/tablet app or a touch screen. */
+export const enterInsertsNewline = (touch: boolean, p = platform()): boolean => touch || p === "ios" || p === "android";
+
+/** Whether a keydown event submits a multiline input (Enter on desktop, Cmd/Ctrl+Enter on mobile/touch). */
+export function submitsOnEnter(e: { key: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }, newlineByDefault: boolean): boolean {
+	if (e.key !== "Enter" || e.shiftKey) return false;
+	return newlineByDefault ? e.metaKey || e.ctrlKey : true;
+}
+
 /** What a newer app is on the release's page for this system, and what to do with it. */
 export function newApp(p = platform()): { what: string; how: string } {
 	if (p === "win32") return { what: "an installer", how: "download it, quit Pine and run it" };

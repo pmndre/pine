@@ -1,5 +1,6 @@
 import { CheckIcon, QuoteIcon, ReplyIcon, XIcon } from "lucide-react";
 import type { KeyboardEvent, MouseEvent, Ref } from "react";
+import { useMediaQuery } from "usehooks-ts";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
@@ -8,6 +9,7 @@ import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { enterInsertsNewline, shortcut, submitsOnEnter } from "../text.ts";
 
 export function opening(text: string, max = 40): string {
 	const line = text.replace(/\s+/g, " ").trim();
@@ -60,9 +62,11 @@ export function QuoteChip({ text, reply, replying, onOpen, onReply, onRemove, cl
 }
 
 export function QuoteReply({ text, value, onChange, onDone, inputRef, autoFocus, className }: { text: string; value: string; onChange: (value: string) => void; onDone: () => void; inputRef?: Ref<HTMLTextAreaElement>; autoFocus?: boolean; className?: string }) {
+	const touch = useMediaQuery("(pointer: coarse)");
+	const newlineByDefault = enterInsertsNewline(touch);
 	const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
 		if (e.nativeEvent.isComposing) return;
-		if ((e.key === "Enter" && !e.shiftKey) || e.key === "Escape") {
+		if (submitsOnEnter(e, newlineByDefault) || e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
 			onDone();
@@ -83,7 +87,7 @@ export function QuoteReply({ text, value, onChange, onDone, inputRef, autoFocus,
 					<TooltipTrigger render={<InputGroupButton size="icon-xs" onClick={onDone} aria-label="Done with this reply" />}><CheckIcon /></TooltipTrigger>
 					<TooltipContent>
 						Done with this reply
-						<Kbd>↩</Kbd>
+						<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
 					</TooltipContent>
 				</HoverTooltip>
 			</InputGroupAddon>
@@ -91,6 +95,7 @@ export function QuoteReply({ text, value, onChange, onDone, inputRef, autoFocus,
 				ref={inputRef}
 				data-quote-reply-input=""
 				rows={1}
+				enterKeyHint={newlineByDefault ? "enter" : undefined}
 				autoFocus={autoFocus}
 				value={value}
 				onChange={(e) => onChange(e.target.value)}

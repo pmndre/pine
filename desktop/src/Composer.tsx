@@ -23,7 +23,7 @@ import { bridge } from "./bridge.ts";
 import { SHOW_IN } from "./FileActions.tsx";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { type Attachment, attachmentMention, REASONING_ABOUT, store, type Tab, useModel, useSignal } from "./model.ts";
-import { baseName, MODES, shortcut, size, tilde } from "./text.ts";
+import { baseName, enterInsertsNewline, MODES, shortcut, size, submitsOnEnter, tilde } from "./text.ts";
 import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
 
 const MAX_FILE = 20 * 1024 * 1024;
@@ -113,6 +113,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	// On a touch screen a focus nobody asked for raises the on-screen keyboard, which covers half the
 	// page and pushes it under the status bar: there the owner taps into the input when they write.
 	const touch = useMediaQuery("(pointer: coarse)");
+	const newlineByDefault = enterInsertsNewline(touch, store.platform);
 	useEffect(() => {
 		if (!touch) area.current?.focus();
 	}, [tab.id, touch]);
@@ -353,7 +354,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			}
 			// A command typed out whole is run, not picked again (namespace sub-menus always drill down).
 			const whole = e.key === "Enter" && !e.shiftKey && kind === "slash" && !s.submenu && s.value === text.slice(1).trim();
-			if (!whole && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Escape" || (e.key === "Enter" && !e.shiftKey))) return;
+			if (!whole && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Escape" || (e.key === "Enter" && !e.shiftKey && !newlineByDefault))) return;
 		}
 		// Tab when the popup was closed (e.g. after Escape or moving the cursor back) re-triggers completion for `/` or `@`.
 		if (!items.length && e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && area.current) {
@@ -380,7 +381,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			e.preventDefault();
 			return stash();
 		}
-		if (e.key === "Enter" && !e.shiftKey) {
+		if (submitsOnEnter(e, newlineByDefault)) {
 			e.preventDefault();
 			return void send(e.altKey ? "queue" : "steer");
 		}
@@ -590,7 +591,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					>
 						<ComboboxPrimitive.Input
 							ref={area as unknown as React.Ref<HTMLInputElement>}
-							render={<InputGroupTextarea rows={1} className="max-h-48 p-3 leading-snug" />}
+							render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="max-h-48 p-3 leading-snug" />}
 							data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
 							placeholder={card?.placeholder && (card.type || card.secret) ? card.placeholder : tab.busy ? `Say something to ${tab.agent} while it works…` : `Message ${tab.agent} · / for commands · @ for files`}
 							onChange={(e) => {
@@ -802,10 +803,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							<HoverTooltip>
 								{/* Said as disabled, not disabled: a disabled button inside an InputGroup dims the whole
 								    composer (`has-disabled:`). With nothing to send, `send` does nothing. */}
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full aria-disabled:opacity-50" onClick={() => void send("steer")} data-action="send" aria-disabled={(!text.trim() && !tab.quotes.length && !tab.attachments.length) || undefined} aria-label={tab.busy ? `Send to the agent while it works · ${shortcut("⌥↩")} queues it until the agent is done` : "Send"} />}><ArrowUpIcon /></TooltipTrigger>
+								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full aria-disabled:opacity-50" onClick={() => void send("steer")} data-action="send" aria-disabled={(!text.trim() && !tab.quotes.length && !tab.attachments.length) || undefined} aria-label={tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"} />}><ArrowUpIcon /></TooltipTrigger>
 								<TooltipContent>
-									{tab.busy ? `Send to the agent while it works · ${shortcut("⌥↩")} queues it until the agent is done` : "Send"}
-									<Kbd>{shortcut("↩")}</Kbd>
+									{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+									<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
 						)}
