@@ -348,14 +348,18 @@ test("when main has its own broken model override while defaults.model already w
 	await p.store.refreshAgents();
 	assert.equal(p.store.hasModel, false);
 	assert.equal(main(p).model, ownModel);
+	assert.equal(main(p).ownModel, true);
 	assert.ok(main(p).modelProblem, "main's own override cannot answer");
 	assert.equal(p.store.agent("dev")!.modelProblem, undefined, "dev still works on defaults.model");
-	await inSetup(p);
+	assert.equal(p.store.shouldAutoOpenSetup, false, "Onboarding does not hijack the window while other agents still work");
+	assert.equal(setupTab(p), undefined, "Onboarding was not opened");
 
-	// The no-model notice shows on dev's tab while main cannot answer.
+	// The no-model notice shows on dev's tab with a direct "Use default model" action instead of Onboarding.
 	await p.store.openTab("dev", "main");
 	p.store.noModelNotice({ title: "MAIN-BROKEN-NOTICE", description: "main cannot answer" });
-	assert.ok(p.toasts.some((x) => x.title === "MAIN-BROKEN-NOTICE"));
+	const notice = p.toasts.find((x) => x.title === "MAIN-BROKEN-NOTICE");
+	assert.ok(notice);
+	assert.equal((notice!.actionProps as { children: string }).children, "Use default model");
 
 	// Choosing the model that is ALREADY defaults.model still clears main's broken override and dismisses the notice.
 	const current = defaultModel(p);
@@ -376,6 +380,39 @@ test("when main has its own broken model override while defaults.model already w
 	assert.equal(main(p).model, "mock/m2");
 	assert.equal(await p.store.setDefaultModel("mock/m"), true);
 	assert.equal(main(p).model, "mock/m2");
+});
+
+test("once past onboarding, losing all models does not reopen Onboarding on refresh or reload, and the notice opens Model settings", async (t) => {
+	let p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	// Answer one owner message so this pine has moved past onboarding.
+	await p.store.submit(p.tab(), "hello");
+	await p.until(() => p.answers(p.tab()).length === 1, "first answer");
+	await p.store.refreshAgents();
+	assert.equal(main(p).onboarded, true);
+
+	// Lose the only model: Onboarding must NOT open automatically.
+	await p.call("POST", "/settings", { key: "defaults.model", value: null });
+	await p.until(() => !p.store.hasModel, "page hears that no model answers");
+	assert.equal(p.store.shouldAutoOpenSetup, false);
+	assert.equal(setupTab(p), undefined, "Onboarding did not auto-open on model loss");
+
+	// Reloading the app also must NOT open Onboarding.
+	p = await p.reload();
+	assert.equal(p.store.hasModel, false);
+	assert.equal(main(p).onboarded, true);
+	assert.equal(p.store.shouldAutoOpenSetup, false);
+	assert.equal(setupTab(p), undefined, "Onboarding did not auto-open on reload");
+
+	// The no-model notice points to Model settings instead of Onboarding.
+	p.store.noModelNotice({ title: "PAST-ONBOARDING-NOTICE", description: "no model answers" });
+	const notice = p.toasts.find((x) => x.title === "PAST-ONBOARDING-NOTICE");
+	assert.ok(notice);
+	assert.equal((notice!.actionProps as { children: string }).children, "Model settings…");
+	(notice!.actionProps as { onClick: () => void }).onClick();
+	assert.equal(p.store.active?.kind, "settings");
+	assert.equal(p.store.settingsSection, "models");
+	assert.equal(setupTab(p), undefined, "clicking the notice did not open Onboarding");
 });
 
 test("settleModel clears main's broken per-agent override when settling defaults.model from a new model server", async (t) => {

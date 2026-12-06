@@ -70,7 +70,7 @@ app's pine says that the app updates itself.
 |---|---|
 | No pine home | Runs `pine init` without asking: copies the example home and fetches the browser (about 600 MB, once), and shows what it prints. If the browser cannot be fetched (offline), the app opens all the same and offers it again later. On Linux the sandbox needs an administrator (bubblewrap, sometimes an AppArmor rule): the app shows the commands, then **Try again**. Until then pine runs without the sandbox |
 | The welcome | The main agent's own conversation opens with pine's welcome: the main agent is the administrator to ask; make one agent per purpose (coding, work, automation, chat); the first conversation is kept, others are cleared after a while unless pinned; what pine is for; a prompt to try (watching the Downloads folder); where pine keeps everything. pine wrote it and no model sees it |
-| Nothing to answer with | While the main agent has no model that answers, the app opens **Onboarding**. Conversations show **Connect a model first** with **Set up a model…**, and Settings > Models lists each agent that cannot answer, and why. A message you send meanwhile says it was not answered. Send it again once a model is there |
+| Nothing to answer with | Before onboarding is done, while no agent has a model that answers, the app opens **Onboarding**. Once you have moved past onboarding (or while other agents still work), Onboarding does not open by itself: conversations and toasts point to **Model settings…** (or **Use default model** when only an agent's own override broke), and Settings > Models lists each agent that cannot answer, and why. A message you send meanwhile says it was not answered. Send it again once a model is there |
 | Skills that could not be loaded | One warning in the corner for all of them, with their names. It stays until you close it or the files are right, and comes back when other files fail. The agent is told with your next message ([agents.md](agents.md), "A skill that cannot be loaded") |
 | A sign-in in Settings > Models | Sign in to a Claude, ChatGPT or Copilot subscription in the browser, or any provider with an API key. If the current model cannot answer, pine switches to the provider's usual one and says which (**Another one…**); else it offers **Choose the model your agents run on**. The choice is `defaults.model` |
 | The first message | No agent writes first. Each introduces itself once, in its answer to your first message; `defaults.introduce` turns this off ([agents.md](agents.md), "Meeting an agent") |
@@ -81,10 +81,12 @@ app's pine says that the app updates itself.
 
 ### Onboarding: getting started
 
-**Onboarding** is where you set pine up and the one place to connect a model: the main agent's
-conversation `setup`, pinned in the side bar. The app brings it to the front after pine is set up
-and whenever the main agent has no model that answers (a new home, a sign-out, a removed model
-server). It works the same in the Pine app, the mobile app and the web client.
+**Onboarding** is where you set pine up and the one place to connect a model on a new home: the
+main agent's conversation `setup`, pinned in the side bar. The app brings it to the front while
+no agent has a model that answers and you have not yet moved past onboarding (a new home, or a
+sign-out before your first conversation). Once pine has answered you — or while another agent's
+model still works — Onboarding does not reopen by itself; model notices point to Settings instead.
+It works the same in the Pine app, the mobile app and the web client.
 
 Until a model answers, pine runs the steps itself as question cards above the input. No model reads
 them and nothing of them is kept; a reload draws them again, finished steps marked done. Typing

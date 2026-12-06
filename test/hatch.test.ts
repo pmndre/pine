@@ -133,3 +133,61 @@ test("where the agents' model cannot answer, pine runs on one that can: at the s
 	await call("/models/logout", { provider: "opencode" });
 	await h.close();
 });
+
+test("settleModel and POST /settings clear main's broken override even when defaults.model already works, and /agents reports ownModel and onboarded", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, dev: {} } });
+	const call = async (url: string, body?: unknown) => (await (await fetch(`http://127.0.0.1:${h.pine.http!.port}${url}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined })).json()) as any;
+	const agents = () => call("/agents") as Promise<Array<{ id: string; main: boolean; model: string; ownModel?: boolean; onboarded?: boolean; modelProblem?: string }>>;
+
+	// Fresh pine: not onboarded yet, neither agent has ownModel.
+	let list = await agents();
+	assert.equal(list.find((a) => a.main)!.onboarded, undefined);
+	assert.equal(list.find((a) => a.main)!.ownModel, undefined);
+
+	// Give main its own provider model, then sign out so main breaks while defaults.model (mock/m) still works.
+	const { id } = await call("/models/login", { provider: "opencode", type: "api_key" });
+	let view: any;
+	await until(async () => (view = await call(`/models/login/${id}`)).question || view.done, 5000, "pi's question for the key");
+	await call(`/models/login/${id}`, { answer: "sk-opencode-test-settle-already-working" });
+	await until(async () => (view = await call(`/models/login/${id}`)).done, 5000, "the sign-in to end");
+	const ownModel = view.models[0];
+	await call("/agents/main/update", { model: ownModel });
+	await call("/models/logout", { provider: "opencode" });
+
+	list = await agents();
+	assert.equal(list.find((a) => a.main)!.ownModel, true);
+	assert.ok(list.find((a) => a.main)!.modelProblem, "main's own override is broken");
+	assert.equal(list.find((a) => a.id === "dev")!.modelProblem, undefined, "dev still works on defaults.model");
+
+	// POST /models/refresh (settleModel) heals main even though defaults.model already works.
+	const refreshed = await call("/models/refresh", {});
+	assert.equal(refreshed.chosen, undefined, "defaults.model itself did not change");
+	list = await agents();
+	assert.equal(list.find((a) => a.main)!.model, "mock/m");
+	assert.equal(list.find((a) => a.main)!.ownModel, undefined);
+	assert.equal(list.find((a) => a.main)!.modelProblem, undefined);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).model, undefined);
+
+	// Same via POST /settings (e.g. Settings > General or CLI) when main has a broken override.
+	const { id: id2 } = await call("/models/login", { provider: "opencode", type: "api_key" });
+	await until(async () => (view = await call(`/models/login/${id2}`)).question || view.done, 5000, "pi's question for the key");
+	await call(`/models/login/${id2}`, { answer: "sk-opencode-test-settings-clear" });
+	await until(async () => (view = await call(`/models/login/${id2}`)).done, 5000, "the sign-in to end");
+	await call("/agents/main/update", { model: view.models[0] });
+	await call("/models/logout", { provider: "opencode" });
+	assert.ok((await agents()).find((a) => a.main)!.modelProblem);
+	await call("/settings", { key: "defaults.model", value: "mock/m" });
+	list = await agents();
+	assert.equal(list.find((a) => a.main)!.model, "mock/m");
+	assert.equal(list.find((a) => a.main)!.ownModel, undefined);
+	assert.equal(list.find((a) => a.main)!.modelProblem, undefined);
+
+	// Once any agent answers an owner prompt, main reports onboarded: true and keeps it across restarts.
+	await h.pine.agents.run({ agent: "dev", session: "main", prompt: "hello dev", ...owner });
+	list = await agents();
+	assert.equal(list.find((a) => a.main)!.onboarded, true);
+	await h.restart();
+	list = await agents();
+	assert.equal(list.find((a) => a.main)!.onboarded, true, "onboarded persists across restarts");
+	await h.close();
+});

@@ -27,3 +27,8 @@ export const AfterAMessage: Story = {
 export const InSettings: Story = {
 	args: { agent: "books", model: "opencode/big-pickle", problem: "opencode/big-pickle needs a sign-in to opencode or a key for it, and there is none.", onSetup: undefined },
 };
+
+/** In Settings > Models when an agent has its own broken override while the default model works. */
+export const OwnOverrideWithDefault: Story = {
+	args: { agent: "main", model: "anthropic/claude-opus-5-5", problem: "anthropic/claude-opus-5-5 needs a sign-in to anthropic or a key for it, and there is none.", actionLabel: "Use default model" },
+};

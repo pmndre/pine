@@ -12,7 +12,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 | Request | Purpose |
 |---|---|
 | `GET /health` | Liveness (no token) |
-| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; `modelProblem` says why an agent's model cannot answer. `/status` has `approvals` (open approvals) and `questions` (open questions of agents: those of a conversation's latest turn, until you write again) |
+| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; on `/agents`, `modelProblem` says why an agent's model cannot answer, `ownModel` marks a per-agent override in `agent.json`, and `onboarded` is `true` on the main agent once any agent has answered an owner prompt. `/status` has `approvals` (open approvals) and `questions` (open questions of agents: those of a conversation's latest turn, until you write again) |
 | `GET /models` | Models with credentials, as `provider/id` |
 | `POST /models/refresh` | Reads `models.json` and `.env` again |
 | `GET /acp` | The ACP programs installed: id, name, version, models, whether it runs, which agents use it ([acp.md](acp.md)); while one is installed or asked, `progress` by its id: `step` (`download`, `unpack`, `npm`, `ask`) and of a download the bytes `done` of `total`; while one signs in, `signIn` (`POST /acp/login`); `limit`, its usage limit as it reported it last |

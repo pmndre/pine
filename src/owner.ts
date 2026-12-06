@@ -10,7 +10,7 @@ import { ACP_API } from "./acp.ts";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
+import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting, checkModelLimit, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, type ModelPlan, planModelAdd, planModelChange, planModelRemove, type RouteInput, SETTINGS, settleModel } from "./admin.ts";
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
@@ -432,8 +432,10 @@ export class OwnerApi {
 
 		if (at === "settings") {
 			const key = String(body.key ?? "");
-			const checked = checkSetting(cfg, key, body.value, SETTINGS[key]?.kind === "model" ? await manager.availableModels() : []);
+			const available = SETTINGS[key]?.kind === "model" ? await manager.availableModels() : [];
+			const checked = checkSetting(cfg, key, body.value, available);
 			applySetting(cfg, checked);
+			if (checked.key === "defaults.model") clearBrokenMainModel(cfg, manager, new Set(available));
 			if (checked.setting.live) await manager.refreshSessions();
 			manager.settingChanged(checked.key);
 			this.log.info(`setting ${checked.key} set to ${checked.text} through the control API`);

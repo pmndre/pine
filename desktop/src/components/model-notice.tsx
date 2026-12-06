@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
  * With no model at all it says what to do; with a model that cannot answer, why first. Its button leads to the
  * one way to connect a model, the setup conversation ("Onboarding").
  */
-export function ModelNotice({ agent, model, problem, retry, onSetup }: {
+export function ModelNotice({ agent, model, problem, retry, onSetup, actionLabel }: {
 	agent: string;
 	/** The model it is set to run on, if any. */
 	model?: string;
@@ -16,8 +16,10 @@ export function ModelNotice({ agent, model, problem, retry, onSetup }: {
 	problem: string;
 	/** A message was not answered for it: say to send it again. */
 	retry?: boolean;
-	/** The way to the setup conversation; left out where it would lead nowhere new (Settings > Models). */
+	/** Action to fix the model (Onboarding during initial setup, Settings or "Use default model" afterwards). */
 	onSetup?: () => void;
+	/** Label for the action button (defaults to "Set up a model…"). */
+	actionLabel?: string;
 }) {
 	return (
 		<Alert className="select-text" data-slot="model-notice" data-agent={agent}>
@@ -35,7 +37,7 @@ export function ModelNotice({ agent, model, problem, retry, onSetup }: {
 			</AlertDescription>
 			{onSetup ? (
 				<AlertAction>
-					<Button variant="outline" size="xs" onClick={onSetup}>Set up a model…</Button>
+					<Button variant="outline" size="xs" onClick={onSetup}>{actionLabel ?? "Set up a model…"}</Button>
 				</AlertAction>
 			) : null}
 		</Alert>

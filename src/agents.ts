@@ -49,7 +49,7 @@ import { type BrowserState, BrowserViews, keptAddress, VISITED } from "./browser
 import { chromeFile } from "./chrome.ts";
 import { Goals } from "./goals.ts";
 import { Swarms } from "./swarm.ts";
-import { INTRODUCE, introducedKey } from "./hatch.ts";
+import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
 import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
@@ -1334,13 +1334,26 @@ export class AgentManager {
 						: undefined;
 	}
 
+	/** Whether this pine has moved past initial onboarding (at least one owner prompt answered). */
+	onboarded(): boolean {
+		return Boolean(this.kv.get(ONBOARDED_KEY));
+	}
+
 	/** An agent that answered its owner before met them, before agents introduced themselves: it does not do so now. */
 	private introducedBefore(): void {
+		let metAny = false;
 		for (const id of Object.keys(this.cfg.agents)) {
-			if (this.kv.get(introducedKey(id))) continue;
+			if (this.kv.get(introducedKey(id))) {
+				metAny = true;
+				continue;
+			}
 			const met = this.tasks.list({ agent: id, status: "done", limit: 500 }).some((t) => t.meta?.trust === "owner" && t.kind === "prompt");
-			if (met) this.kv.set(introducedKey(id), Date.now());
+			if (met) {
+				this.kv.set(introducedKey(id), Date.now());
+				metAny = true;
+			}
 		}
+		if (!this.kv.get(ONBOARDED_KEY) && (metAny || this.tasks.hasOwnerAnswer())) this.kv.set(ONBOARDED_KEY, Date.now());
 	}
 
 	/**
@@ -5055,6 +5068,7 @@ export class AgentManager {
 			if (!this.stopping) await this.turns.ended(task, top !== task.id && this.running.has(top) ? 0 : stats.tools.length);
 			// Met once it answered: a model that failed has met nobody.
 			if (status === "done" && introducing) this.kv.set(introducedKey(agent.id), Date.now());
+			if (status === "done" && task.kind === "prompt" && task.meta.trust === "owner" && !live?.leaf && !task.meta.compact && !this.kv.get(ONBOARDED_KEY)) this.kv.set(ONBOARDED_KEY, Date.now());
 			// The owner wrote, the agent answered and left an earlier turn's open steps as they were: that work was
 			// stopped (a restart, the owner's stop) or set aside, and a list nobody keeps would stand "in work" for good.
 			if (status === "done" && live && stepsBefore !== undefined && JSON.stringify(this.todos(live.perm)) === stepsBefore) this.dropSteps(live, task);

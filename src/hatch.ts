@@ -14,6 +14,9 @@
 
 export const introducedKey = (agent: string) => `introduced:${agent}`;
 
+/** Kept once any agent has answered an owner prompt, so UIs know this pine has moved past onboarding. */
+export const ONBOARDED_KEY = "onboarded";
+
 /** Put into the note in front of the owner's first message to an agent. */
 export const INTRODUCE =
 	"This is the first time your owner has written to you. Start by introducing yourself in two or three sentences: your name, what you're for (from your instructions), and how you can help. Then answer their message.";

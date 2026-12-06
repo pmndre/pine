@@ -1902,8 +1902,8 @@ export class Store extends Model {
 		void this.refreshViews();
 		void this.refreshToolCalls();
 		this.touch();
-		// A pine whose agents cannot answer is set up first (a window opened for one conversation is left to it).
-		if (!this.hasModel && !initialTab && !startNoTab) await this.openSetup();
+		// A fresh pine whose agents cannot answer is set up first (a window opened for one conversation, or a pine past onboarding, is left as is).
+		if (this.shouldAutoOpenSetup && !initialTab && !startNoTab) await this.openSetup();
 	}
 
 	/**
@@ -2013,16 +2013,17 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
 		const had = this.hasModel;
 		this.agents = list;
-		// The model was lost (signed out, a server removed): the setup conversation comes again, to connect one;
-		// behind the settings, where the owner may be setting it up already.
-		if (had && !this.hasModel && this.opened) void this.openSetup(this.active?.kind !== "settings");
+		// The model was lost while still in initial setup (signed out, a server removed): the setup conversation
+		// comes again, behind Settings if Settings is in front. Once past onboarding or while other agents still
+		// work, do not hijack the window back into Onboarding.
+		if (had && this.shouldAutoOpenSetup && this.opened) void this.openSetup(this.active?.kind !== "settings");
 		if (this.hasModel) this.endNoModelNotice();
 		for (const a of list) learnHome(a.workspace);
 		// The pine had no agents when the page was loaded and has one now: the page is loaded, not left on that screen.
@@ -3058,11 +3059,18 @@ export class Store extends Model {
 		this.noModel.text = text;
 		if (this.noModel.id || (this.active && this.isSetup(this.active))) return;
 		const shown = this.noModel;
+		const main = this.agents.find((a) => a.main);
+		const useDefault = Boolean(main?.ownModel && this.agents.some((a) => !a.modelProblem));
+		const actionProps = this.shouldAutoOpenSetup
+			? { children: "Set up a model…", onClick: () => void this.openSetup() }
+			: useDefault && main
+				? { children: "Use default model", onClick: () => void this.useDefaultModel(main.id) }
+				: { children: "Model settings…", onClick: () => this.openSettings("models") };
 		shown.id = toast.add({
 			...text,
 			type: "warning",
 			timeout: 0,
-			actionProps: { children: "Set up a model…", onClick: () => void this.openSetup() },
+			actionProps,
 			onClose: () => {
 				// Closed by the owner, not because a model answers.
 				if (shown.id) shown.closed = true;
@@ -3093,6 +3101,40 @@ export class Store extends Model {
 	get hasModel(): boolean {
 		const main = this.agents.find((a) => a.main);
 		return !main || !main.modelProblem;
+	}
+
+	/**
+	 * Whether Onboarding should open by itself when the main agent cannot answer: only while this
+	 * pine is still in initial setup (no agent has a working model, and the owner has not already
+	 * moved past onboarding).
+	 */
+	get shouldAutoOpenSetup(): boolean {
+		if (this.hasModel) return false;
+		if (this.agents.some((a) => !a.modelProblem)) return false;
+		if (this.agents.some((a) => a.onboarded)) return false;
+		return true;
+	}
+
+	/** Reset an agent's broken per-agent model override back to the default model. */
+	async useDefaultModel(agentId: string): Promise<boolean> {
+		if (!(await this.attempt(() => api.updateAgent(agentId, { model: "default" })))) return false;
+		await this.refreshAgents();
+		this.flash(`${agentId} now uses the default model.`, "good", 4000);
+		return true;
+	}
+
+	/**
+	 * Where a model notice sends the owner: Onboarding while this pine is still in initial setup,
+	 * else the agent's settings when only its own override broke, else Settings › Models.
+	 */
+	openModelSetup(agentId?: string): void {
+		if (this.shouldAutoOpenSetup) return void this.openSetup();
+		const info = agentId ? this.agent(agentId) : undefined;
+		if (info?.ownModel && this.agents.some((a) => !a.modelProblem)) {
+			this.openSettings("agents", info.id);
+			return;
+		}
+		this.openSettings("models");
 	}
 
 	/** Where there is no model to choose from yet: the way to Settings › Models, in place of an empty list. */

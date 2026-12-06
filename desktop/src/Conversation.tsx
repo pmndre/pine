@@ -815,7 +815,18 @@ export const Row = memo(function Row({ item, tab, last, openQuestions }: { item:
 		case "model": {
 			// Drawn from what is known now: once a model answers, the notice is gone.
 			const problem = store.modelProblemOf(tab);
-			return problem ? <ModelNotice agent={item.agent} model={store.modelOf(tab)} problem={problem} retry onSetup={() => void store.openSetup()} /> : null;
+			const info = store.agent(item.agent);
+			const canUseDefault = !tab.model && Boolean(info?.ownModel && store.agents.some((a) => !a.modelProblem));
+			return problem ? (
+				<ModelNotice
+					agent={item.agent}
+					model={store.modelOf(tab)}
+					problem={problem}
+					retry
+					actionLabel={canUseDefault ? "Use default model" : store.shouldAutoOpenSetup ? "Set up a model…" : "Model settings…"}
+					onSetup={canUseDefault ? () => void store.useDefaultModel(item.agent) : () => store.openModelSetup(item.agent)}
+				/>
+			) : null;
 		}
 		case "event":
 			return (
@@ -1028,7 +1039,15 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 					{asked === tab.agent ? counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>) : <WelcomeBadgesSkeleton count={2} />}
 				</div>
 				{/* The main agent's says it in a toast (above); another agent's (or a conversation's own model) on its card. */}
-				{tabProblem && !problem ? <ModelNotice agent={tab.agent} model={store.modelOf(tab)} problem={tabProblem} onSetup={() => void store.openSetup()} /> : null}
+				{tabProblem && !problem ? (
+					<ModelNotice
+						agent={tab.agent}
+						model={store.modelOf(tab)}
+						problem={tabProblem}
+						actionLabel={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? "Use default model" : store.shouldAutoOpenSetup ? "Set up a model…" : "Model settings…"}
+						onSetup={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? () => void store.useDefaultModel(tab.agent) : () => store.openModelSetup(tab.agent)}
+					/>
+				) : null}
 				{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
 				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
 			</EmptyContent>

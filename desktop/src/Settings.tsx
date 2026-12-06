@@ -456,8 +456,7 @@ function SettingRow({ s, models, reload }: { s: Setting; models?: string[]; relo
 		store.flash(done.live ? `${name}: ${done.now}.` : `${name} is saved. It takes effect when pine restarts.`, "good", 3000);
 		reload();
 		void store.refreshTaints();
-		store.agents = await store.askAgents().catch(() => store.agents);
-		store.touch();
+		await store.refreshAgents();
 	};
 	const k = s.kind;
 	const saved = (s as Setting & { saved?: string }).saved;
@@ -1843,13 +1842,21 @@ function Models() {
 	const rank = (p: Provider) => (p.signedIn ? 0 : SUBSCRIPTIONS[p.id] ? 1 : p.oauth ? 2 : 3);
 	const listed = (q ? hosted.filter((p) => providerWords(p).includes(q)) : hosted.filter((p) => rank(p) < 2)).sort((a, b) => rank(a) - rank(b) || providerName(a).localeCompare(providerName(b)));
 	const more = hosted.length - listed.length;
-	const anyModel = Boolean(fallback.data) && !stuck.some((a) => !a.model);
+	const anyModel = Boolean(fallback.data && fallback.data !== "none") && !stuck.some((a) => !a.model);
+	const fallbackWorks = anyModel && !stuck.some((a) => !a.ownModel);
 	return (
 		<Page title="Models" lead="Connect the AI models that power your agents using a subscription, an API key, a local server on your computer, or a coding agent you already pay for.">
 			{/* With no model at all, connecting one is said once, not for every agent. */}
 			{stuck.some((a) => !a.model) ? <ModelNotice agent="" problem="" /> : null}
 			{stuck.filter((a) => a.model).map((a) => (
-				<ModelNotice key={a.id} agent={a.id} model={a.model} problem={a.modelProblem!} />
+				<ModelNotice
+					key={a.id}
+					agent={a.id}
+					model={a.model}
+					problem={a.modelProblem!}
+					actionLabel={a.ownModel && fallbackWorks && a.model !== fallback.data ? "Use default model" : undefined}
+					onSetup={a.ownModel && fallbackWorks && a.model !== fallback.data ? () => void store.useDefaultModel(a.id).then(reload) : undefined}
+				/>
 			))}
 
 			<PageTabs

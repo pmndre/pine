@@ -1272,28 +1272,43 @@ export function applyModelLimit(cfg: PineConfig, checked: { name: string; model:
 }
 
 /**
+ * When the default model can answer and the main agent still carries a broken per-agent override
+ * of its own, clear that override so main inherits the working default instead of leaving model
+ * notices and Onboarding stuck. A working per-agent override on main is preserved.
+ */
+export function clearBrokenMainModel(cfg: PineConfig, manager: AgentManager, known: Set<string>, claude = onPath("claude")): boolean {
+	if (manager.modelProblem(cfg.defaults.model, known, claude)) return false;
+	const main = cfg.agents[mainAgentId(cfg)];
+	if (!main?.model || !manager.modelProblem(main.model, known, claude)) return false;
+	applyAgentChange(cfg, main, checkAgentChange(cfg, main, { model: "default" }, []));
+	return true;
+}
+
+/**
  * When the model the agents run on by default cannot answer and one can now, the default becomes
  * one that answers: pi's choice for the provider just signed in to (or the model server just
  * added), else for any. So a sign-in is all it takes to bring the agents to life. A default that
- * answers is the owner's choice and stays. Returns the model chosen, if one was.
+ * answers is the owner's choice and stays (while a broken per-agent override on main is cleared
+ * so main inherits that working default). Returns the model chosen, if one was.
  */
 export async function settleModel(cfg: PineConfig, manager: AgentManager, log: Logger, provider?: string): Promise<string | undefined> {
 	try {
 		const available = await manager.availableModels();
 		const known = new Set(available);
 		const claude = onPath("claude");
-		if (!manager.modelProblem(cfg.defaults.model, known, claude)) return undefined;
+		if (!manager.modelProblem(cfg.defaults.model, known, claude)) {
+			if (!clearBrokenMainModel(cfg, manager, known, claude)) return undefined;
+			await manager.refreshSessions();
+			manager.settingChanged("defaults.model");
+			log.info(`${mainAgentId(cfg)} now uses the default model (${cfg.defaults.model}): its own model could not answer`);
+			return undefined;
+		}
 		const usable = available.filter((m) => !manager.modelProblem(m, known, claude));
 		const choices = await piDefaults();
 		const chosen = suggestModel(usable, choices, provider) ?? suggestModel(usable, choices);
 		if (!chosen) return undefined;
 		applySetting(cfg, checkSetting(cfg, "defaults.model", chosen, available));
-		// If the main agent also has a broken per-agent override of its own, clear it so main
-		// inherits the new default instead of leaving Onboarding and "Connect a model first" stuck.
-		const main = cfg.agents[mainAgentId(cfg)];
-		if (main?.model && manager.modelProblem(main.model, known, claude)) {
-			applyAgentChange(cfg, main, checkAgentChange(cfg, main, { model: "default" }, []));
-		}
+		clearBrokenMainModel(cfg, manager, known, claude);
 		await manager.refreshSessions();
 		manager.settingChanged("defaults.model");
 		log.info(`agents now run on ${chosen} by default: the model before could not answer`);

@@ -309,6 +309,11 @@ export class TaskStore {
 		return this.db.prepare(sql).all(...args, Math.min(q.limit ?? 50, 1000)).map((r) => this.fromRow(r));
 	}
 
+	/** Whether any owner prompt has ever succeeded (proving this pine has already been used past onboarding). */
+	hasOwnerAnswer(): boolean {
+		return Boolean(this.db.prepare("SELECT 1 FROM tasks WHERE status = 'done' AND kind = 'prompt' AND json_extract(meta, '$.trust') = 'owner' LIMIT 1").get());
+	}
+
 	/** The latest turn of each conversation, or of one conversation: its latest top-level task (or message from another conversation) that is not steered into running work. */
 	latestTurns(agent?: string, session?: string): Task[] {
 		const where = ["(parent IS NULL OR kind = 'thread')", "json_extract(meta, '$.steered') IS NULL", ...(agent ? ["agent = ?"] : []), ...(session ? ["session = ?"] : [])];

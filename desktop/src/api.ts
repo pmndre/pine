@@ -142,6 +142,10 @@ export interface AgentInfo {
 	scroll?: Scroll;
 	workspace: string;
 	model: string;
+	/** True when this agent has its own per-agent model override in agent.json rather than inheriting defaults.model. */
+	ownModel?: boolean;
+	/** True on the main agent once this pine has answered at least one owner prompt (past initial onboarding). */
+	onboarded?: boolean;
 	mode: Mode;
 	thinking: string;
 	delegates: string[];
