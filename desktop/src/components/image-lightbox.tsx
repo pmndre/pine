@@ -8,6 +8,7 @@ import {
 	SquareIcon,
 	Trash2Icon,
 	Undo2Icon,
+	XIcon,
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
@@ -15,7 +16,7 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -552,65 +553,81 @@ export function LightboxDialog({
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			{trigger}
-			<DialogContent className="inset-0 m-auto flex h-[calc(100dvh-1.5rem)] w-[calc(100vw-1rem)] max-w-none translate-x-0 translate-y-0 flex-col sm:h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none">
-				<DialogHeader className="flex-row items-center justify-between pe-9">
-					<DialogTitle className="truncate">{heading}</DialogTitle>
-					<ButtonGroup className="shrink-0">
+			<DialogContent
+				showCloseButton={false}
+				className="inset-0 m-auto flex h-[calc(100dvh-1.5rem)] w-[calc(100vw-1rem)] max-w-none translate-x-0 translate-y-0 flex-col sm:h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none"
+			>
+				<DialogHeader className="flex-row items-center justify-between gap-2">
+					<DialogTitle className="min-w-0 flex-1 truncate">{heading}</DialogTitle>
+					<div className="flex shrink-0 items-center gap-1">
+						<ButtonGroup>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											aria-label="Zoom out"
+											disabled={!canZoomOut}
+											onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "out"))}
+										/>
+									}
+								>
+									<ZoomOutIcon />
+								</TooltipTrigger>
+								<TooltipContent side="bottom">
+									Zoom out<Kbd>-</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											variant="ghost"
+											size="xs"
+											aria-label={`Zoom ${relZoomPct}%, reset to fit`}
+											className="min-w-11 px-1.5"
+											onClick={() => fitToViewport()}
+										/>
+									}
+								>
+									<span className="font-mono tabular-nums">{relZoomPct}%</span>
+								</TooltipTrigger>
+								<TooltipContent side="bottom">
+									Fit to screen<Kbd>0</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											aria-label="Zoom in"
+											disabled={!canZoomIn}
+											onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "in"))}
+										/>
+									}
+								>
+									<ZoomInIcon />
+								</TooltipTrigger>
+								<TooltipContent side="bottom">
+									Zoom in<Kbd>+</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+						</ButtonGroup>
+						<Separator orientation="vertical" className="mx-0.5 my-auto h-4" />
 						<HoverTooltip>
 							<TooltipTrigger
-								render={
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										aria-label="Zoom out"
-										disabled={!canZoomOut}
-										onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "out"))}
-									/>
-								}
+								render={<DialogClose render={<Button variant="ghost" size="icon-xs" aria-label="Close" />} />}
 							>
-								<ZoomOutIcon />
+								<XIcon />
 							</TooltipTrigger>
 							<TooltipContent side="bottom">
-								Zoom out<Kbd>-</Kbd>
+								Close<Kbd>esc</Kbd>
 							</TooltipContent>
 						</HoverTooltip>
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Button
-										variant="ghost"
-										size="xs"
-										aria-label={`Zoom ${relZoomPct}%, reset to fit`}
-										className="min-w-11 px-1.5"
-										onClick={() => fitToViewport()}
-									/>
-								}
-							>
-								<span className="font-mono tabular-nums">{relZoomPct}%</span>
-							</TooltipTrigger>
-							<TooltipContent side="bottom">
-								Fit to screen<Kbd>0</Kbd>
-							</TooltipContent>
-						</HoverTooltip>
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										aria-label="Zoom in"
-										disabled={!canZoomIn}
-										onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "in"))}
-									/>
-								}
-							>
-								<ZoomInIcon />
-							</TooltipTrigger>
-							<TooltipContent side="bottom">
-								Zoom in<Kbd>+</Kbd>
-							</TooltipContent>
-						</HoverTooltip>
-					</ButtonGroup>
+					</div>
 				</DialogHeader>
 
 				<div
@@ -667,8 +684,14 @@ export function LightboxDialog({
 					</div>
 				</div>
 
-				<DialogFooter className="flex-row flex-wrap items-center justify-between sm:justify-between">
-					<div className="flex flex-wrap items-center gap-2">
+				<DialogFooter
+					className={
+						showPalette
+							? "flex-col items-stretch gap-2.5 sm:flex-row sm:items-center sm:justify-between"
+							: "flex-row items-center justify-between sm:justify-between"
+					}
+				>
+					<div className="flex shrink-0 items-center justify-between gap-2 sm:justify-start">
 						<ToggleGroup
 							variant="outline"
 							size="sm"
@@ -716,10 +739,10 @@ export function LightboxDialog({
 
 						{showPalette ? (
 							<>
-								<Separator orientation="vertical" className="h-5" />
+								<Separator orientation="vertical" className="my-auto hidden h-5 sm:block" />
 								<ToggleGroup
 									size="sm"
-									spacing={1}
+									spacing={0.5}
 									value={[color]}
 									onValueChange={(next) => {
 										const picked = next[0];
@@ -744,10 +767,17 @@ export function LightboxDialog({
 								</ToggleGroup>
 							</>
 						) : null}
+					</div>
 
+					<div
+						className={cn(
+							"flex items-center gap-2 sm:flex-1 sm:justify-between",
+							annotations.length > 0 ? "justify-between" : "justify-end",
+						)}
+					>
 						{annotations.length > 0 ? (
-							<>
-								<Separator orientation="vertical" className="hidden h-5 sm:block" />
+							<div className="flex items-center gap-2">
+								<Separator orientation="vertical" className="my-auto hidden h-5 sm:block" />
 								<ButtonGroup>
 									<HoverTooltip>
 										<TooltipTrigger
@@ -777,32 +807,34 @@ export function LightboxDialog({
 										<TooltipContent>Clear annotations</TooltipContent>
 									</HoverTooltip>
 								</ButtonGroup>
-							</>
-						) : null}
-					</div>
+							</div>
+						) : (
+							<span className="hidden sm:block" />
+						)}
 
-					<div className="flex items-center gap-1.5">
-						<Button variant="ghost" size="xs" disabled={!ready || busy !== null} onClick={() => void handleCopy()}>
-							{busy === "copy" ? (
-								<Spinner data-icon="inline-start" />
-							) : copied ? (
-								<CheckIcon data-icon="inline-start" />
-							) : (
-								<CopyIcon data-icon="inline-start" />
-							)}
-							{copied ? "Copied" : "Copy"}
-						</Button>
-						{onAttach ? (
-							<Button
-								variant={annotations.length > 0 ? "default" : "secondary"}
-								size="xs"
-								disabled={!ready || busy !== null}
-								onClick={() => void handleAttach()}
-							>
-								{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
-								{annotations.length > 0 ? "Attach annotated" : "Attach"}
+						<div className="flex items-center gap-1.5">
+							<Button variant="ghost" size="xs" disabled={!ready || busy !== null} onClick={() => void handleCopy()}>
+								{busy === "copy" ? (
+									<Spinner data-icon="inline-start" />
+								) : copied ? (
+									<CheckIcon data-icon="inline-start" />
+								) : (
+									<CopyIcon data-icon="inline-start" />
+								)}
+								{copied ? "Copied" : "Copy"}
 							</Button>
-						) : null}
+							{onAttach ? (
+								<Button
+									variant={annotations.length > 0 ? "default" : "secondary"}
+									size="xs"
+									disabled={!ready || busy !== null}
+									onClick={() => void handleAttach()}
+								>
+									{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
+									{annotations.length > 0 ? "Attach annotated" : "Attach"}
+								</Button>
+							) : null}
+						</div>
 					</div>
 				</DialogFooter>
 			</DialogContent>
