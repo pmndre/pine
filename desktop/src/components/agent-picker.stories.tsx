@@ -134,12 +134,11 @@ export const AgentPickerMany: Story = {
 	},
 };
 
-/** Single-select mode (used on the draft welcome card): mutualized Popover > Command without search or multi-select. */
+/** Single-select mode (used on the draft welcome card): mutualized Popover > Command with search, without multi-select. */
 export const AgentPickerSingleMenu: Story = {
 	args: {
 		agents: AGENTS,
 		scope: ["scout"],
-		searchable: false,
 		showActivity: false,
 		multiple: false,
 		showNewAgent: false,
@@ -164,7 +163,7 @@ export const AgentPickerSingleMenu: Story = {
 	play: async ({ canvas, userEvent, args }) => {
 		await userEvent.click(canvas.getByRole("button", { name: /Agent: scout/ }));
 		const body = within(document.body);
-		await expect(body.queryByRole("combobox")).toBeNull();
+		await body.findByRole("combobox");
 		const coder = await body.findByRole("option", { name: /coder/ });
 		await userEvent.click(coder);
 		await expect(args.onPick).toHaveBeenCalledWith(["coder"]);

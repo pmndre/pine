@@ -1116,7 +1116,6 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 								agents={store.agents}
 								scope={[tab.agent]}
 								onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
-								searchable={false}
 								showActivity={false}
 								multiple={false}
 								showNewAgent={false}
