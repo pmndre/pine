@@ -66,7 +66,7 @@ export function AutomationsNew() {
 	return (
 		<SidebarMenuItem>
 			<DropdownMenu>
-				<DropdownMenuTrigger render={<SidebarMenuButton variant="outline" data-actions="lens" />}>
+				<DropdownMenuTrigger render={<SidebarMenuButton data-actions="lens" />}>
 					<PlusIcon />
 					<span className="min-w-0 flex-1 truncate">New automation</span>
 					<ChevronDownIcon className="text-muted-foreground" />

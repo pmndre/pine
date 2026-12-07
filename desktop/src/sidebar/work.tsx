@@ -70,7 +70,7 @@ export function WorkNew() {
 	return (
 		<SidebarMenuItem>
 			<DropdownMenu>
-				<DropdownMenuTrigger render={<SidebarMenuButton variant="outline" data-actions="lens" disabled={store.loadingWorkspace} />}>
+				<DropdownMenuTrigger render={<SidebarMenuButton data-actions="lens" disabled={store.loadingWorkspace} />}>
 					<PlusIcon />
 					<span className="min-w-0 flex-1 truncate">New work</span>
 					<ChevronDownIcon className="text-muted-foreground" />

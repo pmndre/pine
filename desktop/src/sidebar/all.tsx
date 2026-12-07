@@ -3,7 +3,9 @@ import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { type ConversationNode, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
@@ -20,13 +22,16 @@ export function AllNew() {
 	const s = store;
 	return (
 		<SidebarMenuItem>
-			<SidebarMenuButton variant="outline" data-lens-action="conversation" disabled={s.loadingWorkspace} className="pr-10" onClick={() => void s.openDraft()}>
-				<PlusIcon />
-				<span>New conversation</span>
-			</SidebarMenuButton>
-			<SidebarMenuBadge className="right-1.5">
-				<Kbd>{shortcut("⌘T")}</Kbd>
-			</SidebarMenuBadge>
+			<HoverTooltip>
+				<TooltipTrigger render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} onClick={() => void s.openDraft()} />}>
+					<PlusIcon />
+					<span>New conversation</span>
+				</TooltipTrigger>
+				<TooltipContent side="right">
+					New conversation
+					<Kbd>{shortcut("⌘T")}</Kbd>
+				</TooltipContent>
+			</HoverTooltip>
 		</SidebarMenuItem>
 	);
 }
