@@ -163,9 +163,9 @@ conversations that wait for you.
 **The side bar.** At the top sits a drag bar holding the activity row (active agents beside the
 window buttons, as many as fit while keeping drag space next to the collapse button) and the
 collapse button (`⌘B`) at its upper right. Below it sit the lens bar (Agents, Work, Automations,
-Search), each lens's full-width primary creation button (`New conversation` with `⌘T`, `New work`,
-or `New automation`), and the agent picker paired with the view menu (Group by, Sort by, Show, Reset
-to defaults); in Search, a search box for agents, conversations, open tabs and projects. The
+Search), the agent picker paired with the view menu (Group by, Sort by, Show, Reset to defaults),
+and each lens's full-width primary creation button (`New conversation`, `New work`, or `New
+automation`); in Search, a search box for agents, conversations, open tabs and projects. The
 footer stays the same across lenses, showing pine's status, version, and active machine (adapting
 to the side bar's width). Drag the right edge to resize.
 
