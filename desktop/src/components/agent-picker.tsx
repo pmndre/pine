@@ -1,9 +1,9 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { ChevronsUpDownIcon, PlusIcon } from "lucide-react";
+import { CheckIcon, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
-import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -255,16 +255,22 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{standing ? <StatusMark standing={standing} /> : null}
 			{multiple && onToggle ? (
-				<Checkbox
-					checked={picked}
-					onCheckedChange={() => onToggle()}
+				<Button
+					variant="ghost"
+					size="icon-xs"
 					tabIndex={-1}
 					aria-label={label}
+					aria-pressed={picked}
 					data-scope-toggle={agent.id}
-					className="hidden group-hover/command-item:flex group-data-selected/command-item:flex pointer-coarse:flex"
+					className={cn(
+						"hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex",
+						!picked && "text-muted-foreground hover:text-foreground",
+					)}
 					onPointerDown={(e) => e.preventDefault()}
-					onClick={(e) => e.stopPropagation()}
-				/>
+					onClick={(e) => (e.stopPropagation(), onToggle())}
+				>
+					<CheckIcon />
+				</Button>
 			) : null}
 		</CommandItem>
 	);

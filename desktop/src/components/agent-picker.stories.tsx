@@ -107,7 +107,7 @@ export const AgentPickerToggle: Story = {
 		// The button shows on the row the pointer is over.
 		const coder = await body.findByRole("option", { name: /coder/ });
 		await userEvent.hover(coder);
-		await userEvent.click(within(coder).getByRole("checkbox", { name: "Show coder too" }));
+		await userEvent.click(within(coder).getByRole("button", { name: "Show coder too" }));
 		await expect(args.onToggle).toHaveBeenCalledWith("coder");
 		await expect(args.onPick).not.toHaveBeenCalled();
 		await waitFor(() => expect(document.querySelector("[data-slot=agent-option][data-agent=coder]")).toHaveAttribute("data-checked", "true"));
