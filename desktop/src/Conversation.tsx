@@ -1314,13 +1314,14 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * The conversation's title in `ConvHead`: hovering or focusing shows the full opening prompt
- * when it adds something beyond the visible title (truncated, multi-line, renamed, or carrying
- * quotes/attachments); clicking always jumps back to it.
+ * The conversation's title in `ConvHead`: hovering or focusing opens a compact shadcn `HoverCard`
+ * with the full opening prompt when it adds unseen content (truncated, multi-line, renamed, or
+ * carrying quotes/attachments); clicking always jumps back to it.
  */
 function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
 	const [open, setOpen] = useState(false);
 	const label = useRef<HTMLSpanElement>(null);
+	useTick(60_000, Boolean(open && prompt.at));
 	const body = prompt.text.trim();
 	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
 	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
@@ -1352,45 +1353,56 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 			>
 				<span ref={label} className="truncate">{title}</span>
 			</HoverCardTrigger>
-			<HoverCardContent align="start" data-slot="first-prompt-card" className="w-fit max-w-[min(32rem,calc(100vw-2rem))]">
-				<ScrollArea className="flex max-h-80 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<ScrollContent className="flex flex-col gap-2 text-sm leading-relaxed select-text">
-						{prompt.quotes?.length ? (
-							<div className="flex flex-col gap-1.5">
-								{prompt.quotes.map((q, i) => (
-									<p key={i} className="border-s-2 border-border ps-2 text-xs whitespace-pre-wrap break-words text-muted-foreground">
-										{q.text}
-									</p>
-								))}
-							</div>
-						) : null}
-						{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
-						{hasMedia ? (
-							<div className="flex flex-wrap gap-2 pt-0.5">
-								{prompt.images?.map((img, i) => (
-									<Attachment key={`img:${i}`} size="xs" orientation="vertical">
-										<AttachmentMedia variant="image">
-											<img src={img.url} alt={img.name} draggable={false} />
-										</AttachmentMedia>
-										<AttachmentContent>
-											<AttachmentTitle>{img.name}</AttachmentTitle>
-										</AttachmentContent>
-									</Attachment>
-								))}
-								{prompt.files?.map((file, i) => (
-									<Attachment key={`file:${i}`} size="xs">
-										<AttachmentMedia>
-											<PaperclipIcon />
-										</AttachmentMedia>
-										<AttachmentContent>
-											<AttachmentTitle>{file}</AttachmentTitle>
-										</AttachmentContent>
-									</Attachment>
-								))}
-							</div>
-						) : null}
-					</ScrollContent>
-				</ScrollArea>
+			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2.5 p-3">
+				<div className="flex items-center justify-between gap-2 text-xs">
+					<span className="font-medium text-foreground">First prompt</span>
+					{prompt.at ? (
+						<time dateTime={new Date(prompt.at).toISOString()} title={new Date(prompt.at).toLocaleString()} className="shrink-0 text-muted-foreground tabular-nums">
+							{ago(prompt.at)}
+						</time>
+					) : null}
+				</div>
+				<Separator />
+				{body || prompt.quotes?.length ? (
+					<ScrollArea className="flex max-h-60 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+						<ScrollContent className="flex flex-col gap-2 text-xs leading-relaxed text-popover-foreground select-text">
+							{prompt.quotes?.length ? (
+								<div className="flex flex-col gap-1.5">
+									{prompt.quotes.map((q, i) => (
+										<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground">
+											{q.text}
+										</p>
+									))}
+								</div>
+							) : null}
+							{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
+						</ScrollContent>
+					</ScrollArea>
+				) : null}
+				{hasMedia ? (
+					<AttachmentGroup className="gap-2 py-0">
+						{prompt.images?.map((img, i) => (
+							<Attachment key={`img:${i}`} size="xs" className="max-w-44">
+								<AttachmentMedia variant="image">
+									<img src={img.url} alt={img.name} draggable={false} />
+								</AttachmentMedia>
+								<AttachmentContent>
+									<AttachmentTitle>{img.name}</AttachmentTitle>
+								</AttachmentContent>
+							</Attachment>
+						))}
+						{prompt.files?.map((file, i) => (
+							<Attachment key={`file:${i}`} size="xs" className="max-w-44">
+								<AttachmentMedia>
+									<PaperclipIcon />
+								</AttachmentMedia>
+								<AttachmentContent>
+									<AttachmentTitle>{file}</AttachmentTitle>
+								</AttachmentContent>
+							</Attachment>
+						))}
+					</AttachmentGroup>
+				) : null}
 			</HoverCardContent>
 		</HoverCard>
 	);
@@ -1426,9 +1438,10 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 	const group = !where ? conv?.group : undefined;
 	const ancestors = above(tab);
 	const titleKnown = !chat || store.titleKnown(tab.agent, tab.session);
+	const firstLine = firstPrompt?.text.split(/\r?\n/).find((l) => l.trim())?.trim();
 	const title =
-		chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstPrompt?.text.trim()
-			? oneLine(firstPrompt.text.trim())
+		chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstLine
+			? oneLine(firstLine)
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
