@@ -84,7 +84,7 @@ test("conversationTree partitions recursively across Folder, Time, Agent, and si
 		now,
 		order: ["dev"],
 		sole: "dev",
-		groupsOf: () => ({ order: "recent", groups: [{ name: "Core" }] }),
+		groupsOf: () => ({ order: "recent", groups: [{ name: "Core", conversations: 1 }] }),
 		pins: new Set(),
 	});
 	assert.equal(byFolderGroups.length, 1);
@@ -106,7 +106,7 @@ test("workSections and automationSections support nested Kind <-> Agent grouping
 				{ id: 2, scope: "global", agent: "main", session: "main", name: "shared", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } },
 			],
 			todos: [],
-			goals: [{ agent: "scout", session: "main", objective: "ship", status: "active", round: 1, until: 5, started: 1 }],
+			goals: [{ agent: "scout", session: "main", objective: "ship", status: "active", round: 1, until: 5, note: "" }],
 			swarms: [],
 		},
 		{ scope: [], order: ["main", "dev", "scout"], filters: [] },
@@ -122,8 +122,8 @@ test("workSections and automationSections support nested Kind <-> Agent grouping
 	const auto = automationSections(
 		["agent", "kind"],
 		{
-			sources: [{ name: "mail", type: "mail", scope: "dev", description: "", subscribers: ["dev"], running: true }],
-			schedules: [{ name: "daily", scope: "dev", task: "check", every: "1d" }],
+			sources: [{ name: "mail", type: "mail", scope: "dev", trust: "untrusted", topic: "mail", events: 0, description: "", subscribers: ["dev"], running: true }],
+			schedules: [{ name: "daily", scope: "dev", when: "every 1d", task: "check", every: "1d", topic: "timer/daily" }],
 			routes: [{ name: "r1", on: ["mail"], agent: "scout" }],
 		},
 		{ scope: [], order: ["main", "dev", "scout"], filters: [], main: "main" },

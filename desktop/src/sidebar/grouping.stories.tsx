@@ -10,8 +10,8 @@ import { LENS_VIEW } from "./index.tsx";
 
 const AGENTS: AgentInfo[] = [
 	{ id: "main", main: true, color: "#6366f1", description: "General assistant", workspace: "/home/agents/main", model: "claude-sonnet", mode: "auto", thinking: "medium", delegates: [] },
-	{ id: "dev", color: "#3b82f6", description: "Coding agent", workspace: "/home/agents/dev", model: "claude-opus", mode: "auto", thinking: "high", delegates: [] },
-	{ id: "finance", color: "#10b981", description: "Financial advisor", workspace: "/home/agents/finance", model: "claude-sonnet", mode: "safe", thinking: "medium", delegates: [] },
+	{ id: "dev", main: false, color: "#3b82f6", description: "Coding agent", workspace: "/home/agents/dev", model: "claude-opus", mode: "auto", thinking: "high", delegates: [] },
+	{ id: "finance", main: false, color: "#10b981", description: "Financial advisor", workspace: "/home/agents/finance", model: "claude-sonnet", mode: "safe", thinking: "medium", delegates: [] },
 ];
 
 const MINUTE = 60_000;
@@ -101,7 +101,7 @@ const meta = {
 		store.gitFolders = new Map(FOLDERS);
 		store.gitWorktrees = new Map(WORKTREES);
 		store.prefs = { ...prefs, sidebarLayout: "curved" };
-		store.service = { ...service, status: "ready" };
+		store.service = { status: "ready", mode: "started here", started: true, home: "~/.pine", from: "preview" };
 		store.connected = true;
 		return () => void Object.assign(store, { agents, conversations, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs, service, connected });
 	},
