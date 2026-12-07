@@ -1365,17 +1365,19 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 				<Separator />
 				{body || prompt.quotes?.length ? (
 					<ScrollArea className="flex max-h-60 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-						<ScrollContent className="flex flex-col gap-2 text-xs leading-relaxed text-popover-foreground select-text">
-							{prompt.quotes?.length ? (
-								<div className="flex flex-col gap-1.5">
-									{prompt.quotes.map((q, i) => (
-										<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground">
-											{q.text}
-										</p>
-									))}
-								</div>
-							) : null}
-							{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
+						<ScrollContent>
+							<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-xs leading-relaxed text-muted-foreground italic select-text">
+								{prompt.quotes?.length ? (
+									<div className="flex flex-col gap-1.5">
+										{prompt.quotes.map((q, i) => (
+											<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground/80">
+												{q.text}
+											</p>
+										))}
+									</div>
+								) : null}
+								{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
+							</blockquote>
 						</ScrollContent>
 					</ScrollArea>
 				) : null}
