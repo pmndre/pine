@@ -357,8 +357,52 @@ const CHECKERBOARD_STYLE: CSSProperties = {
 	backgroundPosition: "0 0, 0 3px, 3px -3px, -3px 0",
 };
 
+const MASONRY_ROW_PX = 2;
+const MASONRY_SECTION_CLASS =
+	"py-2.5 first:pt-0 last:pb-0 @xl/inspector:py-0 @xl/inspector:[grid-row-end:span_var(--masonry-span,1)]";
 const SECTION_CARD_CLASS =
-	"py-2.5 first:pt-0 last:pb-0 @xl/inspector:rounded-lg @xl/inspector:border @xl/inspector:border-line-soft @xl/inspector:bg-card @xl/inspector:p-2.5 @xl/inspector:first:pt-2.5 @xl/inspector:last:pb-2.5";
+	"@xl/inspector:rounded-lg @xl/inspector:border @xl/inspector:border-line-soft @xl/inspector:bg-card @xl/inspector:p-2.5";
+
+function MasonryItem({
+	gap,
+	className,
+	children,
+}: {
+	gap: number;
+	className?: string;
+	children: ReactNode;
+}) {
+	const outerRef = useRef<HTMLDivElement>(null);
+	const innerRef = useRef<HTMLDivElement>(null);
+
+	useLayoutEffect(() => {
+		const outer = outerRef.current;
+		const inner = innerRef.current;
+		if (!outer || !inner) return;
+		let prev = 0;
+		const sync = () => {
+			const h = inner.getBoundingClientRect().height;
+			const span = h > 0 ? Math.max(1, Math.ceil((h + gap) / MASONRY_ROW_PX)) : 1;
+			if (span !== prev) {
+				prev = span;
+				outer.style.setProperty("--masonry-span", String(span));
+			}
+		};
+		sync();
+		if (typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(sync);
+		ro.observe(inner);
+		return () => ro.disconnect();
+	}, [gap]);
+
+	return (
+		<div ref={outerRef} className={cn("min-w-0", className)}>
+			<div ref={innerRef} className="min-w-0">
+				{children}
+			</div>
+		</div>
+	);
+}
 
 function ColorInput({
 	label,
@@ -4041,9 +4085,10 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																This element is rendered by JavaScript. Pin a note above or ask the agent in chat to change it in source.
 															</p>
 														) : (
-															<div className="grid grid-cols-1 items-start divide-y divide-line-soft @xl/inspector:grid-cols-2 @xl/inspector:gap-2.5 @xl/inspector:divide-y-0 @4xl/inspector:grid-cols-3">
+															<div className="grid grid-cols-1 items-start divide-y divide-line-soft @xl/inspector:-mb-2.5 @xl/inspector:auto-rows-[2px] @xl/inspector:grid-cols-2 @xl/inspector:gap-x-2.5 @xl/inspector:gap-y-0 @xl/inspector:divide-y-0 @4xl/inspector:grid-cols-3">
 																{/* Content & Attributes */}
-																<InspectorSection title="Content & Attributes" defaultOpen className={SECTION_CARD_CLASS}>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Content & Attributes" defaultOpen className={SECTION_CARD_CLASS}>
 																	{selectedNode && !selectedNode.void && !selectedNode.selfClosing && selectedNode.children.length === 0 ? (
 																		<LiveTextInput
 																			nodeId={`${selection.file}:${selection.nodeId}`}
@@ -4130,10 +4175,12 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			) : null}
 																		</div>
 																	) : null}
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Layout & Spacing */}
-																<InspectorSection title="Layout & Spacing" defaultOpen className={SECTION_CARD_CLASS}>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Layout & Spacing" defaultOpen className={SECTION_CARD_CLASS}>
 																	<div className="grid grid-cols-2 items-end gap-2">
 																		<SelectField
 																			label="Display"
@@ -4294,10 +4341,12 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			/>
 																		</div>
 																	) : null}
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Typography */}
-																<InspectorSection title="Typography" defaultOpen className={SECTION_CARD_CLASS}>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Typography" defaultOpen className={SECTION_CARD_CLASS}>
 																	<div className="grid grid-cols-1 items-end gap-2 @xs/sec:grid-cols-2">
 																		<PropInput
 																			label="Font family"
@@ -4412,10 +4461,12 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			onChange={(v) => commitStyles({ "white-space": v || null })}
 																		/>
 																	</div>
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Fill & Background */}
-																<InspectorSection title="Fill & Background" defaultOpen className={SECTION_CARD_CLASS}>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Fill & Background" defaultOpen className={SECTION_CARD_CLASS}>
 																	<div className="grid grid-cols-1 items-end gap-2 @[240px]/sec:grid-cols-2 @sm/sec:grid-cols-3">
 																		<ColorInput
 																			label="Background"
@@ -4443,10 +4494,12 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																		onLive={(v) => liveStyle("background-image", v)}
 																		onCommit={(v) => commitStyles({ "background-image": v || null })}
 																	/>
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Border & Radius */}
-																<InspectorSection title="Border & Radius" defaultOpen className={SECTION_CARD_CLASS}>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection title="Border & Radius" defaultOpen className={SECTION_CARD_CLASS}>
 																	<div className="grid grid-cols-2 items-end gap-2 @sm/sec:grid-cols-4">
 																		<PropInput
 																			label="Width"
@@ -4498,16 +4551,18 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			onCommit={commitStyles}
 																		/>
 																	</div>
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Effects & Transform */}
-																<InspectorSection
-																	key={`fx:${selection.file}:${selection.nodeId}`}
-																	title="Effects & Transform"
-																	active={hasEffects}
-																	defaultOpen={hasEffects}
-																	className={SECTION_CARD_CLASS}
-																>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection
+																		key={`fx:${selection.file}:${selection.nodeId}`}
+																		title="Effects & Transform"
+																		active={hasEffects}
+																		defaultOpen={hasEffects}
+																		className={SECTION_CARD_CLASS}
+																	>
 																	<div className="flex flex-col gap-1">
 																		<Label className="text-[11px] leading-none font-normal text-muted-foreground">Shadow presets</Label>
 																		<ToggleGroup
@@ -4574,16 +4629,18 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																		onLive={(v) => liveStyle("transform", v)}
 																		onCommit={(v) => commitStyles({ transform: v || null })}
 																	/>
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Position */}
-																<InspectorSection
-																	key={`pos:${selection.file}:${selection.nodeId}`}
-																	title="Position"
-																	active={isPositioned}
-																	defaultOpen={isPositioned}
-																	className={SECTION_CARD_CLASS}
-																>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection
+																		key={`pos:${selection.file}:${selection.nodeId}`}
+																		title="Position"
+																		active={isPositioned}
+																		defaultOpen={isPositioned}
+																		className={SECTION_CARD_CLASS}
+																	>
 																	<div className="grid grid-cols-2 items-end gap-2">
 																		<SelectField
 																			label="Position"
@@ -4634,29 +4691,32 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 																			onCommit={(v) => commitStyles({ left: v || null })}
 																		/>
 																	</div>
-																</InspectorSection>
+																	</InspectorSection>
+																</MasonryItem>
 
 																{/* Custom Inline CSS (any arbitrary CSS property) */}
-																<InspectorSection
-																	title="Custom CSS"
-																	badge={inlineStyleEntries.length || undefined}
-																	defaultOpen={false}
-																	className={SECTION_CARD_CLASS}
-																>
-																	<InlineStylesEditor
-																		entries={inlineStyleEntries}
-																		onLive={liveStyle}
-																		onCommit={commitStyles}
-																		onClearAll={() => {
-																			const clearMap: Record<string, string | null> = {};
-																			for (const [k] of inlineStyleEntries) {
-																				liveStyle(k, "");
-																				clearMap[k] = null;
-																			}
-																			commitStyles(clearMap);
-																		}}
-																	/>
-																</InspectorSection>
+																<MasonryItem gap={10} className={MASONRY_SECTION_CLASS}>
+																	<InspectorSection
+																		title="Custom CSS"
+																		badge={inlineStyleEntries.length || undefined}
+																		defaultOpen={false}
+																		className={SECTION_CARD_CLASS}
+																	>
+																		<InlineStylesEditor
+																			entries={inlineStyleEntries}
+																			onLive={liveStyle}
+																			onCommit={commitStyles}
+																			onClearAll={() => {
+																				const clearMap: Record<string, string | null> = {};
+																				for (const [k] of inlineStyleEntries) {
+																					liveStyle(k, "");
+																					clearMap[k] = null;
+																				}
+																				commitStyles(clearMap);
+																			}}
+																		/>
+																	</InspectorSection>
+																</MasonryItem>
 															</div>
 														)}
 													</>
@@ -4768,35 +4828,34 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 												</Button>
 											</div>
 										</div>
-										<div className="grid grid-cols-1 gap-2 @md/inspector:grid-cols-2 @2xl/inspector:grid-cols-3">
+										<div className="grid grid-cols-1 items-start gap-y-2 @md/inspector:-mb-2 @md/inspector:auto-rows-[2px] @md/inspector:grid-cols-2 @md/inspector:gap-x-2 @md/inspector:gap-y-0 @2xl/inspector:grid-cols-3">
 											{workspacePins.map((pin: DesignPin, idx: number) => (
-												<div
-													key={pin.id}
-													className="flex min-w-0 flex-col gap-1 rounded-lg border border-line-soft bg-muted/30 p-2.5"
-												>
-													<div className="flex items-center justify-between gap-1.5">
-														<button
-															type="button"
-															className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-															onClick={() => store.focusDesignElement(tab, pin.file, pin.nodeId)}
-														>
-															<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
-															<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
-														</button>
-														<Button
-															variant="ghost"
-															size="icon-xs"
-															aria-label="Remove pin"
-															onClick={() => void store.removeDesignPin(tab, pin.id)}
-														>
-															<XIcon />
-														</Button>
+												<MasonryItem key={pin.id} gap={8} className="@md/inspector:[grid-row-end:span_var(--masonry-span,1)]">
+													<div className="flex min-w-0 flex-col gap-1 rounded-lg border border-line-soft bg-muted/30 p-2.5">
+														<div className="flex items-center justify-between gap-1.5">
+															<button
+																type="button"
+																className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+																onClick={() => store.focusDesignElement(tab, pin.file, pin.nodeId)}
+															>
+																<Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">#{idx + 1}</Badge>
+																<span className="truncate font-mono text-xs">&lt;{pin.tag}&gt; {pin.selector}</span>
+															</button>
+															<Button
+																variant="ghost"
+																size="icon-xs"
+																aria-label="Remove pin"
+																onClick={() => void store.removeDesignPin(tab, pin.id)}
+															>
+																<XIcon />
+															</Button>
+														</div>
+														<p className="text-xs text-foreground">{pin.note}</p>
+														<span className="truncate font-mono text-[10px] text-muted-foreground">
+															{pin.file}{pin.lines ? ` · L${pin.lines.start}–${pin.lines.end}` : ""}
+														</span>
 													</div>
-													<p className="text-xs text-foreground">{pin.note}</p>
-													<span className="truncate font-mono text-[10px] text-muted-foreground">
-														{pin.file}{pin.lines ? ` · L${pin.lines.start}–${pin.lines.end}` : ""}
-													</span>
-												</div>
+												</MasonryItem>
 											))}
 										</div>
 									</div>
