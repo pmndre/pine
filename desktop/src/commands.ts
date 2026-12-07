@@ -82,17 +82,39 @@ export const COMMANDS: Command[] = [
 		},
 	},
 	{
-		name: "code", title: "Code panel", about: "Agent, files, changes, tool output, running programs, board, terminal and browser for the current conversation", hint: "[agent|files|changes|turn|output|running|board|terminal|browser|off]", keys: "⌥⌘B",
+		name: "code", title: "Code panel", about: "Agent, files, changes, tool output, running programs, board, terminal, browser and design for the current conversation", hint: "[agent|files|changes|turn|output|running|board|terminal|browser|design|off]", keys: "⌥⌘B",
 		run: (args) => {
 			const word = args.trim().toLowerCase();
 			if (!word) return store.command("code");
 			if (word === "off") return void (store.close("code"), store.touch());
-			if (!["agent", "changes", "turn", "files", "output", "running", "board", "terminal", "browser"].includes(word)) return store.flash("The panel shows: agent, files, changes, turn, output, running, board, terminal, browser.");
+			if (!["agent", "changes", "turn", "files", "output", "running", "board", "terminal", "browser", "design"].includes(word)) return store.flash("The panel shows: agent, files, changes, turn, output, running, board, terminal, browser, design.");
 			return store.command(`code-${word}`);
 		},
 	},
 	{ name: "terminal", title: "Terminal", about: "Your own shell in the conversation's folder, in the code panel", keys: "⌃`", chat: true, run: () => store.command("code-terminal") },
 	{ name: "browser", title: "Browser", about: "The agent's browser, in the code panel", keys: "⇧⌘B", run: menu("browser") },
+	{
+		name: "design",
+		title: "Design",
+		about: "Visual HTML design canvas, in the code panel (`file`, `folder`, `~/path`, `off`)",
+		hint: "[workspace|off]",
+		keys: "⇧⌘U",
+		chat: true,
+		run: async (args, tab) => {
+			const t = chat(tab);
+			if (!t) return;
+			const raw = args.trim().replace(/^["']|["']$/g, "");
+			if (!raw) return store.command("design");
+			const lower = raw.toLowerCase();
+			if (lower === "off") {
+				if (store.shown("code") && store.codeView === "design") store.close("code");
+				void store.updateDesign(t, { open: false });
+				return;
+			}
+			const cleaned = raw.replace(/^@/, "");
+			await store.openDesign(t, cleaned);
+		},
+	},
 	{ name: "view", title: "View", about: "All of pine at a glance in a panel on the right, drawn by the view in pine's views folder", keys: "⇧⌘O", run: menu("view") },
 	{ name: "goal", title: "Goal", about: "Keep the agent working until a goal is met", hint: "[objective|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? (args.trim() ? store.setGoal(tab!, args) : store.askGoal(tab!)) : undefined) },
 	{ name: "swarm", title: "Swarm", about: "Have the agent lead a job. Sub-agents work through it on the board, and the answer is checked", hint: "[what is to be done|pause|resume|clear]", chat: true, run: (args, tab) => (chat(tab) ? store.setSwarm(tab!, args) : undefined) },

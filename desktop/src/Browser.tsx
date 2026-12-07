@@ -3,13 +3,16 @@
 // page that the daemon hands over again and again, and what is done in the picture (a click, the
 // wheel, keys, an address) goes back to it through the daemon. Nothing of a web page is loaded
 // into this window: the picture is drawn, and its address and title are text.
-import { ChevronLeftIcon, ChevronRightIcon, EyeIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, CrosshairIcon, EyeIcon, MapPinIcon, PlusIcon, RotateCwIcon, ShieldIcon, XIcon } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useEffect, useRef, useState } from "react";
 import { api, type BrowserState, media } from "./api.ts";
+import type { DesignSelection } from "../../src/design.ts";
 import { bridge } from "./bridge.ts";
 import { store, type Tab, useModel } from "./model.ts";
 import { errText, macKeys, shortcut } from "./text.ts";
@@ -49,6 +52,10 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const [address, setAddress] = useState<string>();
 	const [busy, setBusy] = useState(false);
 	const [drawn, setDrawn] = useState(false);
+	const [inspecting, setInspecting] = useState(false);
+	const [inspected, setInspected] = useState<(Omit<DesignSelection, "file"> & { url: string }) | undefined>();
+	const [pinNote, setPinNote] = useState("");
+	const [inspectBusy, setInspectBusy] = useState(false);
 	/** What was done and is not sent yet: typing and the wheel come in bursts, and go as one. */
 	const pending = useRef<{ ops: Op[]; timer?: number; sending: boolean }>({ ops: [], sending: false });
 	/** When the owner last did something in the page: pictures come one right after another for a while after it. */
@@ -61,8 +68,15 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	/** The app could not lay its own browser over the panel (another machine's pine, or another window owns the tab): pictures, then. */
 	const [noPage, setNoPage] = useState(false);
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
-	const inApp = state?.open && state.room && bridge?.browserShow && !noPage ? state.room : undefined;
+	const inApp = state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
+
+	// Reset inspect state when the browser closes or changes tab/conversation.
+	useEffect(() => {
+		setInspecting(false);
+		setInspected(undefined);
+		setPinNote("");
+	}, [tab.agent, tab.session, state?.current]);
 
 	// Reset canvas fallback when switching conversation, browser room, or browser tab.
 	useEffect(() => {
@@ -252,6 +266,60 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		setBusy(false);
 	};
 
+	const inspectAt = async (pt: { x: number; y: number }) => {
+		if (inspectBusy) return;
+		setInspectBusy(true);
+		try {
+			const res = await api.browserInspect(tab.agent, tab.session, pt.x, pt.y);
+			if (!res.element) {
+				setInspected(undefined);
+				store.flash("No element found at that point.", "warn", 2000);
+				return;
+			}
+			const el = res.element;
+			setInspected(el);
+			await store.updateDesign(tab, {
+				selection: {
+					source: "browser",
+					file: el.url || front?.url || "",
+					selector: el.selector,
+					tag: el.tag,
+					id: el.id,
+					classes: el.classes,
+					text: el.text,
+					html: el.html,
+					attrs: el.attrs,
+					rect: el.rect,
+					styles: el.styles,
+				},
+			});
+		} catch (e) {
+			store.flash(errText(e), "bad");
+		} finally {
+			setInspectBusy(false);
+		}
+	};
+
+	const saveBrowserPin = async () => {
+		if (!inspected || !pinNote.trim()) return;
+		const rect = inspected.rect;
+		await store.addDesignPin(tab, {
+			source: "browser",
+			file: inspected.url || front?.url || "",
+			selector: inspected.selector,
+			tag: inspected.tag,
+			note: pinNote.trim(),
+			text: inspected.text,
+			html: inspected.html,
+			styles: inspected.styles,
+			rect,
+			x: rect ? Math.round(rect.x + rect.width / 2) : 0,
+			y: rect ? Math.round(rect.y + rect.height / 2) : 0,
+		});
+		setPinNote("");
+		store.flash("Pinned browser element to chat.", "good", 1800);
+	};
+
 	return (
 		<div data-slot="browser" className="flex min-h-0 flex-1 flex-col overflow-hidden text-sm">
 			{open && state.tabs.length ? (
@@ -315,7 +383,54 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					/>
 					{busy ? <InputGroupAddon align="inline-end"><Pulse label="Loading" /></InputGroupAddon> : null}
 				</InputGroup>
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<Button
+								variant={inspecting ? "secondary" : "ghost"}
+								size="icon-xs"
+								data-action="inspect"
+								aria-label="Inspect element for agent"
+								aria-pressed={inspecting}
+								disabled={!open}
+								onClick={() => (setInspecting((v) => !v), setInspected(undefined), setPinNote(""))}
+							/>
+						}
+					>
+						<CrosshairIcon />
+					</TooltipTrigger>
+					<TooltipContent>{inspecting ? "Stop inspecting page elements" : "Inspect & point out an element to the agent"}</TooltipContent>
+				</HoverTooltip>
 			</div>
+			{inspecting && open ? (
+				<div className="flex flex-none flex-wrap items-center gap-1.5 border-b border-line-soft bg-muted/40 px-2.5 py-1.5 text-xs">
+					{inspected ? (
+						<>
+							<Badge variant="secondary" className="font-mono text-xs">&lt;{inspected.tag}&gt;</Badge>
+							<span className="max-w-44 truncate font-mono text-muted-foreground" title={inspected.selector}>{inspected.selector}</span>
+							<Input
+								value={pinNote}
+								onChange={(e) => setPinNote(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter") void saveBrowserPin();
+									if (e.key === "Escape") (setInspected(undefined), setPinNote(""));
+								}}
+								placeholder="Point out what to change…"
+								className="h-6 min-w-36 flex-1 text-xs"
+							/>
+							<Button size="xs" disabled={!pinNote.trim()} onClick={() => void saveBrowserPin()}>
+								<MapPinIcon data-icon="inline-start" />
+								Pin
+							</Button>
+						</>
+					) : (
+						<span className="text-muted-foreground">{inspectBusy ? "Inspecting…" : "Click any element on the page to inspect it and point it out to the agent."}</span>
+					)}
+					<Button variant="ghost" size="xs" className="ml-auto" onClick={() => (setInspecting(false), setInspected(undefined), setPinNote(""))}>
+						Done
+					</Button>
+				</div>
+			) : null}
 			{inApp ? (
 				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={() => setNoPage(true)} />
 			) : open ? (
@@ -323,17 +438,24 @@ export function BrowserView({ tab }: { tab: Tab }) {
 					{/* The page keeps its shape: as wide as the panel, and scrolled down to when it is taller than the room. White under
 					    it, as a web page is where it says no color of its own. Reached by the keyboard, it shows the stock focus ring. */}
 					<ScrollContent>
+						<div className="relative">
 						<canvas
 							ref={canvas}
 							tabIndex={0}
 							data-drawn={drawn || undefined}
-							className={cn("block h-auto w-full cursor-default bg-white ring-ring ring-inset outline-none focus-visible:ring-1", !drawn && "invisible")}
+							className={cn("block h-auto w-full bg-white ring-ring ring-inset outline-none focus-visible:ring-1", inspecting ? "cursor-crosshair" : "cursor-default", !drawn && "invisible")}
 							title={front?.title}
 							onMouseDown={(e) => {
+								if (inspecting) {
+									e.preventDefault();
+									void inspectAt(at(e));
+									return;
+								}
 								e.currentTarget.focus();
 								down.current = at(e);
 							}}
 							onMouseUp={(e) => {
+								if (inspecting) return;
 								const from = down.current;
 								down.current = undefined;
 								if (!from) return;
@@ -342,15 +464,20 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								if (Math.abs(to.x - from.x) + Math.abs(to.y - from.y) > 8) act({ do: "drag", ...from, x2: to.x, y2: to.y });
 								else act({ do: "click", ...to, button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left", count: Math.min(3, Math.max(1, e.detail)) });
 							}}
-							onMouseMove={(e) => !down.current && !pending.current.sending && act({ do: "move", ...at(e) }, 200)}
+							onMouseMove={(e) => !inspecting && !down.current && !pending.current.sending && act({ do: "move", ...at(e) }, 200)}
 							onContextMenu={(e) => e.preventDefault()}
-							onWheel={(e) => act({ do: "wheel", dx: e.deltaX, dy: e.deltaY }, 60)}
+							onWheel={(e) => !inspecting && act({ do: "wheel", dx: e.deltaX, dy: e.deltaY }, 60)}
 							onPaste={(e) => {
+								if (inspecting) return;
 								e.preventDefault();
 								const text = e.clipboardData.getData("text/plain");
 								if (text) act({ do: "text", text });
 							}}
 							onKeyDown={(e) => {
+								if (inspecting) {
+									if (e.key === "Escape") (setInspecting(false), setInspected(undefined));
+									return;
+								}
 								// Pasting is the window's own business: what is in the clipboard arrives as text (onPaste).
 								if ((e.metaKey || e.ctrlKey) && e.code === "KeyV") return;
 								const key = keyOf(e);
@@ -358,6 +485,19 @@ export function BrowserView({ tab }: { tab: Tab }) {
 								else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) (e.preventDefault(), act({ do: "text", text: e.key }, 90));
 							}}
 						/>
+						{inspecting && inspected?.rect && canvas.current && canvas.current.width > 0 && canvas.current.height > 0 ? (
+							<div
+								aria-hidden
+								className="pointer-events-none absolute border-2 border-primary bg-primary/10"
+								style={{
+									left: `${(inspected.rect.x / (canvas.current.width / scale.current)) * 100}%`,
+									top: `${(inspected.rect.y / (canvas.current.height / scale.current)) * 100}%`,
+									width: `${(inspected.rect.width / (canvas.current.width / scale.current)) * 100}%`,
+									height: `${(inspected.rect.height / (canvas.current.height / scale.current)) * 100}%`,
+								}}
+							/>
+						) : null}
+						</div>
 						{drawn ? null : <BrowserSkeleton className="absolute inset-0" />}
 					</ScrollContent>
 				</ScrollArea>

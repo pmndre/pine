@@ -17,7 +17,7 @@ import { createAnnouncer, pairAddress } from "./access/nearby.ts";
 import { startStandIn } from "./access/stand-in.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
-import { callDaemon, cleanDownloadName, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
+import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
 import { NotificationCenter, type NotifyOptions } from "./notifications.ts";
 import { droppedHosts, notePrefs, readPrefsFile, setAside, writePrefsFile } from "./prefs-file.ts";
 import { connect, connectSsh, expandHomePath, findPine, hostOf, type Launch, listLocalDaemons, type LocalDaemon, loginEnv, onPath, pineRoot, pineVersion, readHosts, runPine, samePath, type Service, ServiceError } from "./service.ts";
@@ -885,8 +885,8 @@ const accessOn = () => {
 
 // ---- the page ----------------------------------------------------------------------------------
 
-// The page may hold one kind of frame: the app's own view.html, which runs a view (View.tsx).
-const CSP = pageCsp({ frame: ["app://pine/view.html"] });
+// The page may hold two sandboxed frame types: view.html (View.tsx) and design.html (Design.tsx).
+const CSP = pageCsp({ frame: ["app://pine/view.html", "app://pine/design.html"] });
 
 const TYPES: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json", ".map": "application/json" };
 
@@ -901,10 +901,11 @@ function page(request: Request): Response {
 	}
 	const file = path.normalize(path.join(dist, rel));
 	if (!file.startsWith(dist + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return new Response("not found", { status: 404 });
-	// Check the normalized relative file path case-insensitively so //view.html or /View.html cannot bypass VIEW_CSP.
+	// Check the normalized relative file path case-insensitively so //view.html or /Design.html cannot bypass frame CSP.
 	const view = path.relative(dist, file).toLowerCase() === "view.html";
-	// The view frame's own document gets its own policy; its scripts are read across its opaque origin.
-	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
+	const design = path.relative(dist, file).toLowerCase() === "design.html";
+	// Sandboxed frame documents get their own strict policy; their scripts are read across their opaque origin.
+	return new Response(fs.readFileSync(file), { headers: { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream", "content-security-policy": view ? VIEW_CSP : design ? DESIGN_CSP : CSP, "x-content-type-options": "nosniff", ...(/\.(js|css)$/.test(file) ? { "access-control-allow-origin": "*" } : {}) } });
 }
 
 /** Resolves and validates the calling ManagedWindow for any IPC event (main frame at app origin only). */
@@ -973,8 +974,8 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		height: b?.height ?? 820,
 		x: b?.x,
 		y: b?.y,
-		// As narrow as a phone: below the page's breakpoint the side bar and the panel beside a conversation lie over it.
-		minWidth: 360,
+		// Room for a conversation's composer and all of its toolbar buttons on one row at full icon size.
+		minWidth: 440,
 		minHeight: 480,
 		show: false,
 		title: "Pine",
@@ -1481,6 +1482,7 @@ function buildMenu(): void {
 				item("Changes", "code-changes", "CmdOrCtrl+Shift+G"),
 				item("Terminal", "code-terminal", "Ctrl+`"),
 				item("Toggle Browser", "browser", "CmdOrCtrl+Shift+B"),
+				item("Toggle Design", "design", "CmdOrCtrl+Shift+U"),
 				item("Toggle View", "view", "CmdOrCtrl+Shift+O"),
 				item("Events", "events", "CmdOrCtrl+Shift+L"),
 				{ type: "separator" },

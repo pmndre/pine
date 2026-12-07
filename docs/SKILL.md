@@ -38,6 +38,7 @@ The manual has six parts. Each chapter is one file in `references/`.
 | Chapter | What it holds |
 |---|---|
 | [The Pine app](references/desktop.md) | The app on a computer: window, tabs, code panel, settings, Manual tab, browser access |
+| [Design](references/design.md) | Per-agent design workspaces and multi-frame infinite canvas for HTML artboards and reference images |
 | [Views for the Pine app](references/views.md) | A script of yours that draws pine in the app's panel |
 | [The terminal UI](references/tui.md) | Tabs, slash commands, keys, modes, approvals, pictures, dictation |
 | [The phone app](references/mobile.md) | Android, iPhone and iPad, over SSH or paired with the Pine app; TestFlight or sideloading |

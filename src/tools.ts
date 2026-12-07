@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type AgentConfig, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { AGENT_TOOLS, checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, type Profile, subtaskReport, THINKING_LEVELS } from "./agents.ts";
@@ -27,6 +27,8 @@ import { localTime } from "./timers.ts";
 import { agoText, sizeText } from "./cleanup.ts";
 import { CLEANUP_TITLES, cleanupValue } from "./admin.ts";
 import { type ReviewEntry, reviewTask } from "./agents.ts";
+import { cleanDesignFile, type DesignPreset, formatDesignStatus, isDesignPreset, slugifyWorkspaceName } from "./design.ts";
+import { ensureDesignWorkspace, listDesignWorkspaces, readDesignWorkspace, resolveWorkspaceDir, syncWorkspaceFrames } from "./design-store.ts";
 import { cleanName, errText, matchesAny, parseDuration, programName, safeName, since, truncate } from "./util.ts";
 
 const ok = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
@@ -750,7 +752,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				label: "Cleanup",
 				description: `Your cleanup: what pine deletes by itself for you and after how long, what it never touches, and cleaning up now. Without anything it shows what holds. Give only what changes. A number of days (or MB for cacheMb); 0 is never (for trashDays: at once; for idleDays: no waiting); "default" takes your owner's setting for all agents again. Keeping things longer, or protecting them, holds at once. Deleting sooner is put to your owner. "protect": paths in your workspace that are never removed by anything. "now": clean up now by your settings. "remove": take files of your own workspace into its trash now.${agent.id === mainAgentId(cfg) ? ' "review": go through all agents\' workspaces now, with the agents themselves, the tidying pine runs every week; with "dry" it only shows what would go.' : ""}`,
 				parameters: Type.Object({
-					conversationDays: num, runDays: num, scratchDays: num, cacheMb: num, idleDays: num, trashDays: num, receivedDays: num,
+					conversationDays: num, runDays: num, scratchDays: num, cacheMb: num, idleDays: num, trashDays: num, receivedDays: num, designDays: num,
 					tidy: Type.Optional(Type.String({ description: `How your workspace is tidied: ${TIDY.join(", ")}, or default` })),
 					sweep: Type.Optional(Type.String({ description: 'Folders of your workspace whose files are deleted by age, with days, added or changed: "audio: 3, exports: 14"' })),
 					unsweep: Type.Optional(Type.Array(Type.String(), { description: "Folders to stop emptying by age" })),
@@ -848,7 +850,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 							if (!decision.allow) throw new Error(`not cleaned up (${decision.by}). Do not retry; tell your owner what you proposed.`);
 						}
 						const t = await manager.tidyNow(agent.id, self ? (r.task.meta.root ?? r.task.id) : undefined);
-						const bits = [t.conversations && `${t.conversations} conversation${t.conversations === 1 ? "" : "s"} that had reached their time`, t.runs && `${t.runs} sub-agent record${t.runs === 1 ? "" : "s"}`, t.scratch && `${t.scratch} old temp file${t.scratch === 1 ? "" : "s"}`, t.caches && `${sizeText(t.caches)} of caches`, t.folders && `${t.folders} old file${t.folders === 1 ? "" : "s"} in folders emptied by age`, t.trash && `${t.trash} old trashed item${t.trash === 1 ? "" : "s"}`, t.sources && `${t.sources} received file${t.sources === 1 ? "" : "s"}`].filter(Boolean);
+						const bits = [t.conversations && `${t.conversations} conversation${t.conversations === 1 ? "" : "s"} that had reached their time`, t.runs && `${t.runs} sub-agent record${t.runs === 1 ? "" : "s"}`, t.scratch && `${t.scratch} old temp file${t.scratch === 1 ? "" : "s"}`, t.caches && `${sizeText(t.caches)} of caches`, t.folders && `${t.folders} old file${t.folders === 1 ? "" : "s"} in folders emptied by age`, t.trash && `${t.trash} old trashed item${t.trash === 1 ? "" : "s"}`, t.designs && `${t.designs} old design workspace${t.designs === 1 ? "" : "s"}`, t.sources && `${t.sources} received file${t.sources === 1 ? "" : "s"}`].filter(Boolean);
 						said.push(bits.length ? `Cleaned up now: ${bits.join(", ")}.` : "Cleaned up now: nothing was due by your settings. Files in your workspace go only when you name them (remove) or release them (release_files).");
 					}
 					if (p.review === true) {
@@ -1218,6 +1220,119 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// What comes next is said here, where the list was just sent: the owner watches it, and a list
 					// that is sent once and never again says "0 of 6" to the end of the work.
 					return ok(`${list.map((t) => `- [${t.status === "done" ? "x" : t.status === "in_progress" ? "~" : " "}] ${t.text}`).join("\n")}\n${open ? `${open} of ${list.length} still to do. Send the list again each time a step is done, and once more before your final answer, so that it does not end with steps open that are finished.` : "All done."}`);
+				},
+			}),
+			defineTool({
+				name: "design",
+				label: "Design pane",
+				description:
+					'Open or inspect the interactive Design pane for design workspaces in your designs folder (agents/<your-id>/designs/<workspace>/). Each workspace is a folder containing HTML artboards and/or reference image frames displayed side-by-side on one infinite canvas. Write HTML/CSS files (using :root CSS variables for theme tokens and optional <meta name="pine-artboard" content="WxH" data-label="Name">) or images into a workspace folder, then call design with action "open" (passing workspace and optional file/files) to show them side by side. Call action "list" to see existing workspaces and your exact designs directory path. Call action "status" to read the open workspace, frames, currently selected element (selector, lines, HTML, styles), and pinned annotations. Call action "clear_pins" after applying annotations.',
+				parameters: Type.Object({
+					action: Type.Union([Type.Literal("open"), Type.Literal("status"), Type.Literal("list"), Type.Literal("clear_pins"), Type.Literal("close")], { description: '"open", "status", "list", "clear_pins", or "close"' }),
+					workspace: Type.Optional(Type.String({ description: 'Workspace slug or name inside your designs folder (for "open"), e.g. "gnosis-flyer". Omit to use the currently open workspace.' })),
+					file: Type.Optional(Type.String({ description: 'Relative path of an HTML or image frame inside the workspace to focus/add (for "open"), e.g. "index.html", "landscape.html", or "mood-1.png"' })),
+					files: Type.Optional(Type.Array(Type.String(), { description: 'Relative paths of multiple HTML or image frames inside the workspace to register and display side by side (for "open")' })),
+					preset: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("desktop"), Type.Literal("tablet"), Type.Literal("mobile"), Type.Literal("flyer-a4"), Type.Literal("flyer-letter"), Type.Literal("square"), Type.Literal("story"), Type.Literal("slide")], { description: "Viewport or print format preset for the focused frame" })),
+					ids: Type.Optional(Type.Array(Type.String(), { description: 'Pin IDs to clear (for "clear_pins"); leave out to clear all pins' })),
+				}),
+				execute: async (_id, p) => {
+					const session = live.key;
+					const designsRoot = agentDesignsDir(agent);
+					if (p.action === "list") {
+						const workspaces = listDesignWorkspaces(designsRoot);
+						if (!workspaces.length) {
+							return ok(
+								`No design workspaces yet.\nDesigns folder: ${designsRoot}\nCreate a workspace by calling design with action "open" and a workspace name (e.g. "my-flyer"), or write HTML/image files into ${designsRoot}/<workspace-slug>/ and call design with action "open".`,
+							);
+						}
+						const lines = [`Designs folder: ${designsRoot}`, "", "Workspaces:"];
+						for (const ws of workspaces) {
+							const frames = ws.frames.length
+								? ws.frames.map((f) => `${f.file} (${f.kind}, ${f.width}×${f.height})`).join(", ")
+								: "no frames yet";
+							lines.push(`- ${ws.slug} ("${ws.name}") — ${path.join(designsRoot, ws.slug)} — ${frames}`);
+						}
+						return ok(lines.join("\n"));
+					}
+					if (p.action === "status") {
+						const cur = manager.designOf(agent.id, session);
+						const wsDir = cur.workspace ? resolveWorkspaceDir(designsRoot, cur.workspace) : undefined;
+						return ok(formatDesignStatus(cur, wsDir));
+					}
+					if (p.action === "close") {
+						manager.setDesign(agent.id, session, { open: false }, "agent");
+						return ok("Design pane closed.");
+					}
+					if (p.action === "clear_pins") {
+						const cur = manager.designOf(agent.id, session);
+						const ids = Array.isArray(p.ids) && p.ids.length ? new Set(p.ids) : undefined;
+						const nextPins = ids ? cur.pins.filter((pin) => !ids.has(pin.id)) : [];
+						const cleared = cur.pins.length - nextPins.length;
+						manager.setDesign(agent.id, session, { pins: nextPins }, "agent");
+						return ok(cleared ? `Cleared ${cleared} pinned annotation${cleared === 1 ? "" : "s"}.` : "No matching pins to clear.");
+					}
+					// action === "open"
+					const cur = manager.designOf(agent.id, session);
+					const wantedFiles: string[] = [];
+					if (Array.isArray(p.files)) {
+						for (const f of p.files) {
+							const clean = cleanDesignFile(f);
+							if (!clean) throw new Error(`invalid design frame path: ${f}`);
+							wantedFiles.push(clean);
+						}
+					}
+					let active = p.file ? cleanDesignFile(p.file) : undefined;
+					if (p.file && !active) throw new Error(`invalid design frame path: ${p.file}`);
+					if (active && !wantedFiles.includes(active)) wantedFiles.unshift(active);
+
+					let wsName = typeof p.workspace === "string" && p.workspace.trim() ? p.workspace.trim() : undefined;
+					if (!wsName && cur.workspace && readDesignWorkspace(designsRoot, cur.workspace)) {
+						wsName = cur.workspace;
+					}
+					if (!wsName && wantedFiles.length) {
+						const first = wantedFiles[0];
+						const slash = first.indexOf("/");
+						if (slash > 0 && readDesignWorkspace(designsRoot, first.slice(0, slash))) {
+							wsName = first.slice(0, slash);
+							for (let i = 0; i < wantedFiles.length; i++) {
+								if (wantedFiles[i].startsWith(`${wsName}/`)) wantedFiles[i] = wantedFiles[i].slice(wsName.length + 1);
+							}
+							if (active?.startsWith(`${wsName}/`)) active = active.slice(wsName.length + 1);
+						} else {
+							wsName = slugifyWorkspaceName(path.posix.basename(first));
+						}
+					}
+					if (!wsName) {
+						const existing = listDesignWorkspaces(designsRoot);
+						wsName = existing[0]?.slug ?? "design";
+					}
+
+					const preset = p.preset && isDesignPreset(p.preset) ? (p.preset as DesignPreset) : undefined;
+					const ensured = await ensureDesignWorkspace(designsRoot, wsName);
+					const synced = wantedFiles.length
+						? await syncWorkspaceFrames(designsRoot, ensured.slug, wantedFiles, preset)
+						: (readDesignWorkspace(designsRoot, ensured.slug) ?? ensured);
+					const wsDir = path.join(designsRoot, synced.slug);
+					const allFrameFiles = synced.frames.map((f) => f.file);
+					const activeFile = (active && allFrameFiles.includes(active) ? active : undefined) ?? active ?? allFrameFiles[0];
+					const missing = wantedFiles.filter((f) => !fs.existsSync(path.join(wsDir, f)));
+					const next = manager.setDesign(
+						agent.id,
+						session,
+						{
+							open: true,
+							workspace: synced.slug,
+							files: allFrameFiles.length ? allFrameFiles : wantedFiles,
+							...(activeFile ? { activeFile } : { activeFile: null }),
+							...(preset ? { preset } : {}),
+						},
+						"agent",
+					);
+					const framesDesc = synced.frames.length
+						? `Frames on canvas (${synced.frames.length}): ${synced.frames.map((f) => `${f.file} [${f.kind} ${f.width}×${f.height}]`).join(", ")}.`
+						: `Workspace folder is empty — write HTML or image files into ${wsDir} and call design open again.`;
+					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
+					return ok(`Opened Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
 				},
 			}),
 		);
@@ -2726,10 +2841,10 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 							const folders = Object.entries(r.folders).map(([f, d]) => `${f} (${d} ${d === 1 ? "day" : "days"})`).join(", ");
 							const protect = r.protect.length ? ` · protected: ${r.protect.join(", ")}` : "";
 							const after = (n: number, k: string) => `${n ? `after ${n} ${n === 1 ? "day" : "days"}` : "never"}${own(k)}`;
-							return `removed by itself: unused conversations ${after(r.conversationDays, "conversationDays")} · sub-agent records ${after(r.runDays, "runDays")} · temp files ${after(r.scratchDays, "scratchDays")} · caches ${r.cacheMb ? `above ${r.cacheMb} MB` : "never"}${own("cacheMb")} · trash ${r.trashDays ? after(r.trashDays, "trashDays") : `at once${own("trashDays")}`}${folders ? ` · files in the workspace folders ${folders}` : ""} · received files ${after(r.receivedDays, "receivedDays")}${protect}\n    its workspace is tidied: ${r.tidy === "off" ? "never (off)" : r.tidy === "ask" ? "with your owner's yes to each list" : `without a question, what it released and nothing used for ${r.idleDays} days`}${own("tidy")}`;
+							return `removed by itself: unused conversations ${after(r.conversationDays, "conversationDays")} · sub-agent records ${after(r.runDays, "runDays")} · temp files ${after(r.scratchDays, "scratchDays")} · caches ${r.cacheMb ? `above ${r.cacheMb} MB` : "never"}${own("cacheMb")} · trash ${r.trashDays ? after(r.trashDays, "trashDays") : `at once${own("trashDays")}`} · designs ${after(r.designDays, "designDays")}${folders ? ` · files in the workspace folders ${folders}` : ""} · received files ${after(r.receivedDays, "receivedDays")}${protect}\n    its workspace is tidied: ${r.tidy === "off" ? "never (off)" : r.tidy === "ask" ? "with your owner's yes to each list" : `without a question, what it released and nothing used for ${r.idleDays} days`}${own("tidy")}`;
 						};
 						const agentsText = st.agents
-							.map((a) => `- ${a.id}: ${sizeText(a.conversations + a.runs + a.workspace + a.trash + a.scratch + a.caches + a.home)}. conversations ${sizeText(a.conversations)} · sub-agent runs ${sizeText(a.runs)} · workspace ${sizeText(a.workspace)} · trash ${sizeText(a.trash)} · temp files ${sizeText(a.scratch)} · caches ${sizeText(a.caches)} · rest of its private home ${sizeText(a.home)}\n    ${rules(a)}`)
+							.map((a) => `- ${a.id}: ${sizeText(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}. conversations ${sizeText(a.conversations)} · sub-agent runs ${sizeText(a.runs)} · workspace ${sizeText(a.workspace)} · designs ${sizeText(a.designs)} · trash ${sizeText(a.trash)} · temp files ${sizeText(a.scratch)} · caches ${sizeText(a.caches)} · rest of its private home ${sizeText(a.home)}\n    ${rules(a)}`)
 							.join("\n");
 						const orphans = st.orphans.length ? `\n\nWorktrees no conversation works in any more (their work is not merged; pine removes one once it is, and folds it after cleanup.worktreeDays = ${cfg.cleanup.worktreeDays}${cfg.cleanup.worktreeDays ? "" : ", which is never"}):\n${st.orphans.map((o) => `- ${o.branch} in ${o.repo}: ${sizeText(o.bytes)}${o.left ? `, left ${agoText(o.left)}` : ", not one this pine made a note of: it stays until your owner settles it"}`).join("\n")}\nYour owner folds or discards one in Settings > Storage, or with: pine storage fold <folder>, pine storage discard <folder>.` : "";
 						return ok(

@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CpuIcon, EyeIcon, FileIcon, FolderIcon, MicIcon, PlusIcon, ShieldCheckIcon, ShieldIcon, SparkleIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CpuIcon, CrosshairIcon, EyeIcon, FileIcon, FolderIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, ShieldIcon, SparkleIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -224,6 +224,35 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			}
 			return;
 		}
+		const designArg = /^\/design\s+([^\s@]*)$/i.exec(before);
+		if (designArg) {
+			const q = designArg[1].toLowerCase();
+			const buildDesignItems = (workspaces: Array<{ slug: string; name: string; frames: unknown[] }>): Suggestion[] => {
+				const out: Suggestion[] = [];
+				for (const w of workspaces) {
+					if (q && !w.slug.toLowerCase().includes(q) && !w.name.toLowerCase().includes(q)) continue;
+					const frames = w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`;
+					out.push({
+						value: `design ${w.slug}`,
+						label: w.slug,
+						about: w.slug === tab.design.workspace ? `${w.name} · open in Design` : `${w.name} · ${frames}`,
+					});
+				}
+				if (!q || "off".includes(q)) out.push({ value: "design off", label: "off", about: "Close Design in the code panel" });
+				return out.slice(0, 12);
+			};
+			const known = tab.design.workspace ? [{ slug: tab.design.workspace, name: tab.design.workspace, frames: tab.design.files }] : [];
+			setKind("slash");
+			setItems(buildDesignItems(known));
+			clearTimeout(findTimer.current);
+			findTimer.current = setTimeout(async () => {
+				const res = await api.designWorkspaces(tab.agent).catch(() => ({ workspaces: [] }));
+				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
+				setKind("slash");
+				setItems(buildDesignItems(res.workspaces));
+			}, 60);
+			return;
+		}
 		const mention = /(?:^|\s)@([^\s@]*)$/.exec(before);
 		if (mention) {
 			const query = mention[1].split("#")[0];
@@ -294,6 +323,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			void suggest(whole, whole.length);
 			return;
 		}
+		if (activeKind === "slash" && s.value === "design") {
+			const whole = "/design ";
+			set(whole);
+			highlighted.current = undefined;
+			focusAt(el, whole, whole.length);
+			void suggest(whole, whole.length);
+			return;
+		}
 		const next = activeKind === "slash" ? `/${s.value} ` : `${before.replace(/@([^\s@]*)$/, `@${s.value} `)}`;
 		const whole = activeKind === "slash" ? next : next + text.slice(cursor);
 		const pos = activeKind === "slash" ? whole.length : next.length;
@@ -309,7 +346,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
-		if (!value && !tab.quotes.length && !tab.attachments.length) return;
+		if (!value && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length) return;
 		recall.current = -1;
 		close();
 		const above = host?.card;
@@ -510,11 +547,72 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						))}
 					</div>
 				) : null}
-				<InputGroup ref={anchor} className="has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read">
-					{tab.attachments.length || tab.quotes.length || over ? (
+				<InputGroup ref={anchor} className="overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read">
+					{tab.attachments.length || tab.quotes.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className="flex-col items-stretch">
-							{/* The quotes and files, as a stock row of attachments; the reply being written under them. */}
+							{/* The quotes, design pins/selection and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup className="empty:hidden">
+							{tab.design.open && tab.design.selection ? (
+								<Chip size="sm" data-slot="design-selection-chip">
+									<HoverTooltip>
+										<TooltipTrigger
+											render={
+												<AttachmentTrigger
+													onMouseDown={(e) => e.preventDefault()}
+													onClick={() => {
+														const sel = tab.design.selection!;
+														if (sel.source !== "browser") store.focusDesignElement(tab, sel.file, sel.nodeId);
+														else (store.setCodeView("browser"), store.open("code"));
+													}}
+													aria-label="Jump to selected element"
+												/>
+											}
+										/>
+										<TooltipContent>Selected in Design ({tab.design.selection.selector}) — the agent sees this automatically</TooltipContent>
+									</HoverTooltip>
+									<AttachmentMedia><CrosshairIcon /></AttachmentMedia>
+									<AttachmentContent>
+										<AttachmentTitle>&lt;{tab.design.selection.tag}&gt;{tab.design.selection.id ? `#${tab.design.selection.id}` : ""}</AttachmentTitle>
+										<AttachmentDescription>{tab.design.selection.source === "browser" ? (tab.design.selection.file || "browser") : `${tab.design.selection.file}${tab.design.selection.lines ? `:${tab.design.selection.lines.start}` : ""}`}</AttachmentDescription>
+									</AttachmentContent>
+									<AttachmentActions>
+										<HoverTooltip>
+											<TooltipTrigger render={<AttachmentAction onClick={() => void store.updateDesign(tab, { selection: null })} aria-label="Clear selected element" />}><XIcon /></TooltipTrigger>
+											<TooltipContent>Clear selection</TooltipContent>
+										</HoverTooltip>
+									</AttachmentActions>
+								</Chip>
+							) : null}
+							{tab.design.pins.map((pin, idx) => (
+								<Chip size="sm" key={`pin:${pin.id}`} data-slot="design-pin-chip" data-pin={idx + 1}>
+									<HoverTooltip>
+										<TooltipTrigger
+											render={
+												<AttachmentTrigger
+													onMouseDown={(e) => e.preventDefault()}
+													onClick={() => {
+														if (pin.source !== "browser") store.focusDesignElement(tab, pin.file, pin.nodeId);
+														else (store.setCodeView("browser"), store.open("code"));
+													}}
+													aria-label={`Jump to annotation #${idx + 1}`}
+												/>
+											}
+										/>
+										<TooltipContent>#{idx + 1} {pin.selector}: {pin.note}</TooltipContent>
+									</HoverTooltip>
+									<AttachmentMedia><MapPinIcon /></AttachmentMedia>
+									<AttachmentContent>
+										<AttachmentTitle>#{idx + 1} &lt;{pin.tag}&gt; · {pin.note}</AttachmentTitle>
+										<AttachmentDescription>{pin.source === "browser" ? (pin.file || "browser") : `${pin.file}${pin.lines ? `:${pin.lines.start}` : ""}`}</AttachmentDescription>
+									</AttachmentContent>
+									<AttachmentActions>
+										<HoverTooltip>
+											<TooltipTrigger render={<AttachmentAction onClick={() => void store.removeDesignPin(tab, pin.id)} aria-label={`Remove annotation #${idx + 1}`} />}><XIcon /></TooltipTrigger>
+											<TooltipContent>Remove annotation #{idx + 1}</TooltipContent>
+										</HoverTooltip>
+									</AttachmentActions>
+								</Chip>
+							))}
 							{tab.quotes.map((q, i) => (
 								<QuoteChip
 									key={`quote:${q.id}`}
@@ -622,194 +720,201 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							</ComboboxList>
 						</ComboboxContent>
 					</Combobox>
-					{/* A narrow input keeps every button on one line and whole: only the model's and the folder's
-					    names are cut, and what has no room for its words stands as its sign alone, with the words in its tooltip. */}
-					<InputGroupAddon align="block-end" className="@container/bar">
-						<HoverTooltip>
-							<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
-							<TooltipContent>Attach files (or drop them here)</TooltipContent>
-						</HoverTooltip>
-						<HoverTooltip>
-							<TooltipTrigger render={<InputGroupButton size="sm" className="@max-md/bar:size-8 @max-md/bar:px-0! min-w-0 shrink" onClick={() => void store.pickModel(tab)} data-control="model" data-value={model} aria-label={`Model: ${model}`} />}>
-								<CpuIcon data-icon="inline-start" />
-								<span className="truncate @max-md/bar:hidden">{currentModel?.split("/").pop() ?? "model"}</span>
-							</TooltipTrigger>
-							<TooltipContent>Model: {model}{tab.model ? ` (for this conversation; ${tab.agent}'s default is ${info?.model ?? "none"})` : ""}</TooltipContent>
-						</HoverTooltip>
-						<DropdownMenu>
+					{/* Principled progressive disclosure across `@container/bar` widths:
+					    each control hides its label and chevron at the exact same breakpoint where its button
+					    becomes icon-only, so labels never collapse into 1-letter fragments and chevrons never orphan.
+					    < @xs (320px): wraps onto two rows inside the input; @xs–@sm: compact 28px icons on one row;
+					    @sm: full 32px icons; @md: +Model; @lg: +Folder; @xl: +Reasoning; @2xl: +Mode; @[46rem]: +Tainted label. */}
+					<InputGroupAddon align="block-end" className="@container/bar min-w-0 justify-between gap-x-2 gap-y-1.5 @max-xs/bar:flex-wrap @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
+						<div className="flex min-w-0 flex-1 items-center gap-1 @max-xs/bar:basis-full @max-xs/bar:flex-wrap @max-sm/bar:gap-0.5">
 							<HoverTooltip>
-								<TooltipTrigger render={<DropdownMenuTrigger render={<InputGroupButton size="sm" className="@max-md/bar:size-8 @max-md/bar:px-0!" data-control="reasoning" data-value={thinking} aria-label={`Reasoning: ${thinking}, how much the model thinks before answering`} />} />}>
-									<SparkleIcon data-icon="inline-start" />
-									<span className="@max-md/bar:hidden">{thinking}</span>
-									<ChevronDownIcon data-icon="inline-end" className="@max-md/bar:hidden" />
-								</TooltipTrigger>
-								<TooltipContent>Reasoning: {thinking}{tab.reasoning ? ` (for this conversation; ${tab.agent}'s default is ${info?.thinking ?? "medium"})` : ""}, how much the model thinks before answering</TooltipContent>
+								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
+								<TooltipContent>Attach files (or drop them here)</TooltipContent>
 							</HoverTooltip>
-							<DropdownMenuContent side="top" className="w-72" onClick={inMenu}>
-								<DropdownMenuGroup>
-									<DropdownMenuLabel>Reasoning for this conversation</DropdownMenuLabel>
-									<DropdownMenuRadioGroup value={thinking} onValueChange={(level: string) => void store.setReasoning(tab, level)}>
-										{/* Two columns, each row on one line: the level, and what it means beside it. */}
-										{Object.entries(REASONING_ABOUT).map(([level, about]) => (
-											<DropdownMenuRadioItem key={level} value={level} closeOnClick>
-												<span className="w-16 shrink-0">{level}</span>
-												<span className="truncate text-muted-foreground">{about}</span>
-											</DropdownMenuRadioItem>
-										))}
-									</DropdownMenuRadioGroup>
-								</DropdownMenuGroup>
-							</DropdownMenuContent>
-						</DropdownMenu>
-						<DropdownMenu>
 							<HoverTooltip>
-								<TooltipTrigger render={<DropdownMenuTrigger render={<InputGroupButton size="sm" className="@max-md/bar:size-8 @max-md/bar:px-0!" variant={mode === "bypass" && !paused ? "destructive" : "ghost"} aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`} />} />}>
-									<ShieldIcon data-icon="inline-start" />
-									<span className="@max-xl/bar:hidden">{mode}{paused ? " (paused)" : ""}</span>
-									<ChevronDownIcon data-icon="inline-end" className="@max-md/bar:hidden" />
+								<TooltipTrigger render={<InputGroupButton size="sm" className="min-w-0 shrink max-w-44 @max-md/bar:size-8 @max-md/bar:shrink-0 @max-md/bar:px-0! @max-sm/bar:size-7" onClick={() => void store.pickModel(tab)} data-control="model" data-value={model} aria-label={`Model: ${model}`} />}>
+									<CpuIcon data-icon="inline-start" />
+									<span className="truncate @max-md/bar:hidden">{currentModel?.split("/").pop() ?? "model"}</span>
 								</TooltipTrigger>
-								<TooltipContent>Mode: {mode}{paused ? " (paused)" : ""}{tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${info?.mode ?? "auto"})` : ""}, how much this agent does without asking</TooltipContent>
+								<TooltipContent>Model: {model}{tab.model ? ` (for this conversation; ${tab.agent}'s default is ${info?.model ?? "none"})` : ""}</TooltipContent>
 							</HoverTooltip>
-							<DropdownMenuContent side="top" className="w-80" onClick={inMenu}>
-								<DropdownMenuGroup>
-									<DropdownMenuLabel>Mode for this conversation</DropdownMenuLabel>
-									<DropdownMenuRadioGroup value={mode} onValueChange={(next: string) => void store.setMode(tab, next)}>
-										{MODES.map((m) => (
-											<DropdownMenuRadioItem key={m.value} value={m.value} closeOnClick>
-												<span className="flex flex-col">
-													{m.label}
-													<span className="text-muted-foreground">{m.about}</span>
-												</span>
-											</DropdownMenuRadioItem>
-										))}
-									</DropdownMenuRadioGroup>
-								</DropdownMenuGroup>
-								{tainted && !untrusted ? (
-									<>
-										<DropdownMenuSeparator />
-										<DropdownMenuGroup>
-											<DropdownMenuItem data-action="untaint" onClick={() => void store.untaint(tab.agent, tab.session)}>
-												<ShieldCheckIcon />
-												<span className="flex flex-col">
-													Trust thread
-													<span className="text-muted-foreground">Clear the outside-content mark ({tainted})</span>
-												</span>
-											</DropdownMenuItem>
-										</DropdownMenuGroup>
-									</>
-								) : null}
-							</DropdownMenuContent>
-						</DropdownMenu>
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<InputGroupButton
-										size="sm"
-										className="@max-md/bar:size-8 @max-md/bar:px-0! min-w-0 shrink"
-										onClick={() => void store.pickFolder(tab)}
-										onContextMenu={(e) => {
-											const dir = tab.folder ?? tab.workspace;
-											const branch = store.branchOf(tab);
-											if (!dir && !branch) return;
-											e.preventDefault();
-											const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
-											void contextMenu([
-												...(branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
-												...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
-												...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
-												{ id: "sep", label: "", separator: true },
-												{ id: "change", label: "Change Folder…" },
-											]).then((picked) => {
-												if (picked === "copy-branch" && branch) void store.copyText(branch, `Copied ${branch}.`);
-												else if (picked === "copy-path" && dir) void store.copyText(dir, "Copied the path.");
-												else if (picked === "reveal" && dir) void bridge.reveal(dir);
-												else if (picked === "change") void store.pickFolder(tab);
-											});
-										}}
-										aria-label={tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}
-									/>
-								}
-							>
-								<FolderIcon data-icon="inline-start" />
-								<span className="truncate @max-sm/bar:hidden">{tab.folder ? baseName(tab.folder) : "workspace"}</span>
-							</TooltipTrigger>
-							<TooltipContent>{tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}</TooltipContent>
-						</HoverTooltip>
-						{tainted ? (
-							<div className="flex shrink-0 items-center gap-1" data-mark="tainted">
+							<DropdownMenu>
 								<HoverTooltip>
-									<TooltipTrigger
-										render={
-											<Badge
-												variant="secondary"
-												className={untrusted ? "@max-2xl/bar:px-1.5" : "px-1.5"}
-												tabIndex={0}
-												aria-label={`Outside content: ${tainted}`}
-											/>
-										}
-									>
-										<EyeIcon data-icon="inline-start" />
-										{untrusted ? <span className="@max-2xl/bar:hidden">outside content</span> : null}
+									<TooltipTrigger render={<DropdownMenuTrigger render={<InputGroupButton size="sm" className="@max-xl/bar:size-8 @max-xl/bar:px-0! @max-sm/bar:size-7" data-control="reasoning" data-value={thinking} aria-label={`Reasoning: ${thinking}, how much the model thinks before answering`} />} />}>
+										<SparkleIcon data-icon="inline-start" />
+										<span className="@max-xl/bar:hidden">{thinking}</span>
+										<ChevronDownIcon data-icon="inline-end" className="@max-xl/bar:hidden" />
 									</TooltipTrigger>
-									<TooltipContent>This conversation has read outside content ({tainted}), so the agent asks before sending anything out.</TooltipContent>
+									<TooltipContent>Reasoning: {thinking}{tab.reasoning ? ` (for this conversation; ${tab.agent}'s default is ${info?.thinking ?? "medium"})` : ""}, how much the model thinks before answering</TooltipContent>
 								</HoverTooltip>
-								{!untrusted ? (
+								<DropdownMenuContent side="top" className="w-72" onClick={inMenu}>
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>Reasoning for this conversation</DropdownMenuLabel>
+										<DropdownMenuRadioGroup value={thinking} onValueChange={(level: string) => void store.setReasoning(tab, level)}>
+											{/* Two columns, each row on one line: the level, and what it means beside it. */}
+											{Object.entries(REASONING_ABOUT).map(([level, about]) => (
+												<DropdownMenuRadioItem key={level} value={level} closeOnClick>
+													<span className="w-16 shrink-0">{level}</span>
+													<span className="truncate text-muted-foreground">{about}</span>
+												</DropdownMenuRadioItem>
+											))}
+										</DropdownMenuRadioGroup>
+									</DropdownMenuGroup>
+								</DropdownMenuContent>
+							</DropdownMenu>
+							<DropdownMenu>
+								<HoverTooltip>
+									<TooltipTrigger render={<DropdownMenuTrigger render={<InputGroupButton size="sm" className="@max-2xl/bar:size-8 @max-2xl/bar:px-0! @max-sm/bar:size-7" variant={mode === "bypass" && !paused ? "destructive" : "ghost"} aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`} />} />}>
+										<ShieldIcon data-icon="inline-start" />
+										<span className="@max-2xl/bar:hidden">{mode}{paused ? " (paused)" : ""}</span>
+										<ChevronDownIcon data-icon="inline-end" className="@max-2xl/bar:hidden" />
+									</TooltipTrigger>
+									<TooltipContent>Mode: {mode}{paused ? " (paused)" : ""}{tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${info?.mode ?? "auto"})` : ""}, how much this agent does without asking</TooltipContent>
+								</HoverTooltip>
+								<DropdownMenuContent side="top" className="w-80" onClick={inMenu}>
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>Mode for this conversation</DropdownMenuLabel>
+										<DropdownMenuRadioGroup value={mode} onValueChange={(next: string) => void store.setMode(tab, next)}>
+											{MODES.map((m) => (
+												<DropdownMenuRadioItem key={m.value} value={m.value} closeOnClick>
+													<span className="flex flex-col">
+														{m.label}
+														<span className="text-muted-foreground">{m.about}</span>
+													</span>
+												</DropdownMenuRadioItem>
+											))}
+										</DropdownMenuRadioGroup>
+									</DropdownMenuGroup>
+									{tainted && !untrusted ? (
+										<>
+											<DropdownMenuSeparator />
+											<DropdownMenuGroup>
+												<DropdownMenuItem data-action="untaint" onClick={() => void store.untaint(tab.agent, tab.session)}>
+													<ShieldCheckIcon />
+													<span className="flex flex-col">
+														Trust thread
+														<span className="text-muted-foreground">Clear the outside-content mark ({tainted})</span>
+													</span>
+												</DropdownMenuItem>
+											</DropdownMenuGroup>
+										</>
+									) : null}
+								</DropdownMenuContent>
+							</DropdownMenu>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<InputGroupButton
+											size="sm"
+											className="min-w-0 shrink max-w-36 @max-lg/bar:size-8 @max-lg/bar:shrink-0 @max-lg/bar:px-0! @max-sm/bar:size-7"
+											data-control="folder"
+											onClick={() => void store.pickFolder(tab)}
+											onContextMenu={(e) => {
+												const dir = tab.folder ?? tab.workspace;
+												const branch = store.branchOf(tab);
+												if (!dir && !branch) return;
+												e.preventDefault();
+												const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
+												void contextMenu([
+													...(branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
+													...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
+													...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
+													{ id: "sep", label: "", separator: true },
+													{ id: "change", label: "Change Folder…" },
+												]).then((picked) => {
+													if (picked === "copy-branch" && branch) void store.copyText(branch, `Copied ${branch}.`);
+													else if (picked === "copy-path" && dir) void store.copyText(dir, "Copied the path.");
+													else if (picked === "reveal" && dir) void bridge.reveal(dir);
+													else if (picked === "change") void store.pickFolder(tab);
+												});
+											}}
+											aria-label={tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}
+										/>
+									}
+								>
+									<FolderIcon data-icon="inline-start" />
+									<span className="truncate @max-lg/bar:hidden">{tab.folder ? baseName(tab.folder) : "workspace"}</span>
+								</TooltipTrigger>
+								<TooltipContent>{tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}</TooltipContent>
+							</HoverTooltip>
+							{tainted ? (
+								<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>
 										<TooltipTrigger
 											render={
-												<InputGroupButton
-													size="xs"
-													variant="ghost"
-													className="@max-2xl/bar:size-6 @max-2xl/bar:px-0!"
-													data-action="untaint"
-													aria-label="Trust thread"
-													onClick={() => void store.untaint(tab.agent, tab.session)}
+												<Badge
+													variant="secondary"
+													className={untrusted ? "@max-[46rem]/bar:px-1.5" : "px-1.5"}
+													tabIndex={0}
+													aria-label={`Outside content: ${tainted}`}
 												/>
 											}
 										>
-											<ShieldCheckIcon data-icon="inline-start" />
-											<span className="@max-2xl/bar:hidden">Trust thread</span>
+											<EyeIcon data-icon="inline-start" />
+											{untrusted ? <span className="@max-[46rem]/bar:hidden">outside content</span> : null}
 										</TooltipTrigger>
-										<TooltipContent>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
+										<TooltipContent>This conversation has read outside content ({tainted}), so the agent asks before sending anything out.</TooltipContent>
 									</HoverTooltip>
-								) : null}
-							</div>
-						) : null}
-						<span className="ml-auto" />
-						<HoverTooltip>
-							<TooltipTrigger render={<InputGroupButton size="icon-sm" className="aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
-							<TooltipContent>
-								Stash the message to bring it back later
-								<Kbd>{shortcut("⇧⌘S")}</Kbd>
-							</TooltipContent>
-						</HoverTooltip>
-						{DICTATES.includes(store.platform) ? (
+									{!untrusted ? (
+										<HoverTooltip>
+											<TooltipTrigger
+												render={
+													<InputGroupButton
+														size="xs"
+														variant="ghost"
+														className="@max-[46rem]/bar:size-6 @max-[46rem]/bar:px-0!"
+														data-action="untaint"
+														aria-label="Trust thread"
+														onClick={() => void store.untaint(tab.agent, tab.session)}
+													/>
+												}
+											>
+												<ShieldCheckIcon data-icon="inline-start" />
+												<span className="@max-[46rem]/bar:hidden">Trust thread</span>
+											</TooltipTrigger>
+											<TooltipContent>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
+										</HoverTooltip>
+									) : null}
+								</div>
+							) : null}
+						</div>
+						<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
+								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent>
-									{voice === "off" ? "Dictate the message" : "Stop listening"}
-									{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
+									Stash the message to bring it back later
+									<Kbd>{shortcut("⇧⌘S")}</Kbd>
 								</TooltipContent>
 							</HoverTooltip>
-						) : null}
-						{tab.busy && !text.trim() && !tab.quotes.length && !tab.attachments.length ? (
-							<HoverTooltip>
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full" onClick={() => void store.stop(tab)} data-action="stop" aria-label="Stop" />}><SquareIcon /></TooltipTrigger>
-								<TooltipContent>
-									Stop
-									<Kbd>esc</Kbd>
-								</TooltipContent>
-							</HoverTooltip>
-						) : (
-							<HoverTooltip>
-								{/* Said as disabled, not disabled: a disabled button inside an InputGroup dims the whole
-								    composer (`has-disabled:`). With nothing to send, `send` does nothing. */}
-								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full aria-disabled:opacity-50" onClick={() => void send("steer")} data-action="send" aria-disabled={(!text.trim() && !tab.quotes.length && !tab.attachments.length) || undefined} aria-label={tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"} />}><ArrowUpIcon /></TooltipTrigger>
-								<TooltipContent>
-									{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
-									<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
-								</TooltipContent>
-							</HoverTooltip>
-						)}
+							{DICTATES.includes(store.platform) ? (
+								<HoverTooltip>
+									<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7" variant={voice !== "off" ? "destructive" : "ghost"} onClick={() => void dictate()} aria-label={voice === "off" ? "Dictate the message" : "Stop listening"} />}><MicIcon /></TooltipTrigger>
+									<TooltipContent>
+										{voice === "off" ? "Dictate the message" : "Stop listening"}
+										{voice === "off" ? <Kbd>{shortcut("⌃R")}</Kbd> : null}
+									</TooltipContent>
+								</HoverTooltip>
+							) : null}
+							{tab.busy && !text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length ? (
+								<HoverTooltip>
+									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label="Stop" />}><SquareIcon /></TooltipTrigger>
+									<TooltipContent>
+										Stop
+										<Kbd>esc</Kbd>
+									</TooltipContent>
+								</HoverTooltip>
+							) : (
+								<HoverTooltip>
+									{/* Said as disabled, not disabled: a disabled button inside an InputGroup dims the whole
+									    composer (`has-disabled:`). With nothing to send, `send` does nothing. */}
+									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50" onClick={() => void send("steer")} data-action="send" aria-disabled={(!text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length) || undefined} aria-label={tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"} />}><ArrowUpIcon /></TooltipTrigger>
+									<TooltipContent>
+										{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+										<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
+									</TooltipContent>
+								</HoverTooltip>
+							)}
+						</div>
 					</InputGroupAddon>
 				</InputGroup>
 			</div>

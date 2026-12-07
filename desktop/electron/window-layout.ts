@@ -97,7 +97,7 @@ export type NonChatTab = (typeof NON_CHAT_TABS)[number];
 export const isNonChatTab = (value: unknown): value is NonChatTab => typeof value === "string" && (NON_CHAT_TABS as readonly string[]).includes(value);
 
 /** Side panel views that can be persisted across restarts. */
-export const CODE_VIEWS = ["agent", "files", "changes", "turn", "output", "running", "board", "terminal", "browser"] as const;
+export const CODE_VIEWS = ["agent", "files", "changes", "turn", "output", "running", "board", "terminal", "browser", "design"] as const;
 
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
@@ -112,7 +112,7 @@ export interface WindowSettingsState {
 	agent?: string;
 }
 
-/** An item of a kept arrangement: a conversation, a non-chat tab, or one of the two panes. */
+/** An item of a kept arrangement: a conversation, a non-chat tab, or one of the panes. */
 export type DockItem = WindowTabRef | NonChatTab | "code" | "view";
 
 /** Sanitizes an active tab reference. */

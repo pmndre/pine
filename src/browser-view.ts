@@ -157,6 +157,14 @@ export class BrowserViews {
 		return this.said(await this.ask(perm, "POST", "/open", { url }, 90_000), perm);
 	}
 
+	/** Owner-only element inspection at (x, y) in the conversation's live browser tab. */
+	async inspect(perm: string, x: number, y: number): Promise<unknown> {
+		const res = await this.ask(perm, "POST", "/inspect", { x, y }, 20_000);
+		if (!res?.ok) return undefined;
+		const data = (await res.json().catch(() => undefined)) as { element?: unknown } | undefined;
+		return data?.element ?? undefined;
+	}
+
 	/** Tell a conversation's browser that the owner's own window shows it (or no longer does). */
 	async embed(perm: string, on: boolean): Promise<void> {
 		await this.ask(perm, "POST", "/embed", { on }, 5000);

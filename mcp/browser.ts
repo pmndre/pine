@@ -383,6 +383,19 @@ export interface ViewState {
 	error?: string;
 }
 
+export interface BrowserInspectResult {
+	url: string;
+	tag: string;
+	id?: string;
+	classes: string[];
+	selector: string;
+	text?: string;
+	html?: string;
+	attrs?: Record<string, string>;
+	styles?: Record<string, string>;
+	rect?: { x: number; y: number; width: number; height: number };
+}
+
 export interface BrowserView {
 	state(): Promise<ViewState>;
 	/** The page as a picture (JPEG), or nothing while no page is open. */
@@ -390,6 +403,8 @@ export interface BrowserView {
 	input(ops: unknown): Promise<ViewState>;
 	/** The owner opens an address. It goes through the guard like any other. */
 	open(address: unknown): Promise<ViewState>;
+	/** The owner inspects the element at (x, y) in the current page (fixed script, bounded sanitized result). */
+	inspect?(x: unknown, y: unknown): Promise<BrowserInspectResult | undefined>;
 	/** The owner's own window shows this browser from now on (or no longer). */
 	embed(on: boolean): void;
 }
@@ -460,6 +475,72 @@ const OWNER_HAND = `async (page) => {
 }`;
 
 /**
+ * The owner's element inspector in the live browser tab: fixed script, parameterized by numeric (x, y)
+ * alone, returning a bounded JSON descriptor of the element at that point. Never exposed to the agent.
+ */
+const OWNER_INSPECT = `async (page) => {
+	const pt = __PT__;
+	return await page.evaluate(({ x, y }) => {
+		let el = document.elementFromPoint(x, y);
+		while (el && el.shadowRoot) {
+			const inner = el.shadowRoot.elementFromPoint(x, y);
+			if (!inner || inner === el) break;
+			el = inner;
+		}
+		if (!el) return null;
+		const tag = el.tagName.toLowerCase();
+		const id = el.id ? String(el.id).slice(0, 120) : undefined;
+		const classes = typeof el.className === "string" ? el.className.trim().split(/\\s+/).filter(Boolean).slice(0, 20) : [];
+		const parts = [];
+		let cur = el;
+		while (cur && cur.nodeType === 1 && parts.length < 4) {
+			const t = cur.tagName.toLowerCase();
+			if (cur.id && /^[A-Za-z_][\\w-]*$/.test(cur.id)) {
+				parts.unshift("#" + cur.id);
+				break;
+			}
+			const cls = typeof cur.className === "string" ? cur.className.trim().split(/\\s+/).filter((c) => /^[A-Za-z_][\\w-]*$/.test(c)).slice(0, 2) : [];
+			parts.unshift(cls.length ? t + "." + cls.join(".") : t);
+			if (t === "body" || t === "html") break;
+			cur = cur.parentElement;
+		}
+		const r = el.getBoundingClientRect();
+		const cs = getComputedStyle(el);
+		const styles = {
+			color: cs.color,
+			backgroundColor: cs.backgroundColor,
+			fontFamily: cs.fontFamily,
+			fontSize: cs.fontSize,
+			fontWeight: cs.fontWeight,
+			lineHeight: cs.lineHeight,
+			padding: cs.padding,
+			margin: cs.margin,
+			borderRadius: cs.borderRadius,
+			display: cs.display,
+		};
+		const attrs = {};
+		for (const k of ["href", "src", "alt", "type", "role", "placeholder", "aria-label"]) {
+			const v = el.getAttribute(k);
+			if (v) attrs[k] = v.slice(0, 200);
+		}
+		const text = (el.innerText || el.textContent || "").trim().slice(0, 400);
+		const html = (el.outerHTML || "").slice(0, 1200);
+		return {
+			url: location.href,
+			tag,
+			...(id ? { id } : {}),
+			classes,
+			selector: parts.join(" > "),
+			...(text ? { text } : {}),
+			...(html ? { html } : {}),
+			attrs,
+			styles,
+			rect: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) },
+		};
+	}, pt);
+}`;
+
+/**
  * The door for the owner's own window. A small server on the loopback that answers the daemon
  * and nobody else: it writes where it listens and the word to say into `file`, which lies in
  * pine's home where no agent reads, and whoever does not say the word gets nothing. The browser
@@ -500,6 +581,10 @@ export async function startViewDoor(view: BrowserView, file: string): Promise<{ 
 			}
 			if (at === "POST /input") return json(await view.input((await body(req)).ops));
 			if (at === "POST /open") return json(await view.open((await body(req)).url));
+			if (at === "POST /inspect") {
+				const b = await body(req);
+				return json({ element: (await view.inspect?.(b.x, b.y)) ?? null });
+			}
 			if (at === "POST /embed") return view.embed((await body(req)).on === true), json({ ok: true });
 			json({ error: "not found" }, 404);
 		} catch (e) {
@@ -953,6 +1038,26 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				const msg = await ask("tools/call", { name: "browser_navigate", arguments: { url } }, 60_000);
 				const error = failure(msg);
 				return where(error && io.refused.length ? `the browser was refused ${io.refused.at(-1)}` : error);
+			}),
+		inspect: (rawX, rawY) =>
+			between(async () => {
+				if (inChrome || page === undefined) return undefined;
+				const x = typeof rawX === "number" && Number.isFinite(rawX) ? Math.min(20_000, Math.max(0, Math.round(rawX))) : undefined;
+				const y = typeof rawY === "number" && Number.isFinite(rawY) ? Math.min(20_000, Math.max(0, Math.round(rawY))) : undefined;
+				if (x === undefined || y === undefined) return undefined;
+				const msg = await ask("tools/call", { name: "browser_run_code_unsafe", arguments: { code: OWNER_INSPECT.replace("__PT__", () => literal({ x, y })) } }, 15_000);
+				if (failure(msg)) return undefined;
+				const out = textOf(msg);
+				// Playwright MCP wraps the return value under "### Result\n<json>" (or raw JSON).
+				const m = /### Result\s*\n([\s\S]*?)(?:\n### |\s*$)/.exec(out);
+				const raw = (m ? m[1] : out).trim();
+				try {
+					const parsed = JSON.parse(raw);
+					if (!parsed || typeof parsed !== "object" || typeof parsed.tag !== "string") return undefined;
+					return parsed as BrowserInspectResult;
+				} catch {
+					return undefined;
+				}
 			}),
 	};
 

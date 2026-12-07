@@ -14,6 +14,25 @@ import { type Approvals, timingSafeEqual } from "./security.ts";
 import type { Bus, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
 import { changes, diffOf, DownloadError, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
+import { isDesignPreset, type DesignPreset } from "./design.ts";
+import {
+	bundleWorkspaceFrame,
+	createDesignFrame,
+	createDesignWorkspace,
+	deleteDesignFrame,
+	deleteDesignWorkspace,
+	duplicateDesignFrame,
+	exportWorkspaceFrame,
+	importDesignFile,
+	importDesignFolder,
+	listDesignWorkspaces,
+	readDesignWorkspace,
+	readWorkspaceAsset,
+	renameDesignFrame,
+	renameDesignWorkspace,
+	updateWorkspaceLayout,
+	writeDesignFrame,
+} from "./design-store.ts";
 import { writeZip } from "./zip.ts";
 import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
@@ -21,10 +40,13 @@ import type { SourceHost } from "./sources.ts";
 import { pineVersion } from "./service.ts";
 import { readQuotes } from "./quotes.ts";
 import type { Scheduler } from "./timers.ts";
+import type { PineEvent } from "./types.ts";
 import { errText, type Logger, matchesAny, topicMatches } from "./util.ts";
 import { inRepo } from "./worktrees.ts";
 
 const MAX_BODY = 1024 * 1024;
+/** Live events held for one event stream while it replays what its client missed. */
+const MAX_HELD = 2000;
 
 class HttpError extends Error {
 	status: number;
@@ -269,7 +291,7 @@ export class HttpServer {
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {
 					const running = new Set(this.manager.acp.running());
-					const installed = Object.entries(readAcp(this.cfg.home).harnesses).map(([id, e]) => ({ id, name: e.name, version: e.version, models: modelsOf(e).map((m) => `acp-${id}/${m.id}`), auth: (e.auth ?? []).map((m) => m.name ?? m.id), running: running.has(id), users: acpUsers(this.cfg, id), login: `pine acp login ${id}`, ...(e.signIn ? { signIn: e.signIn } : {}), ...this.acpLimit(id) }));
+					const installed = Object.entries(readAcp(this.cfg.home).harnesses).map(([id, e]) => ({ id, name: e.name, version: e.version, models: modelsOf(e).map((m) => `acp-${id}/${m.id}`), auth: (e.auth ?? []).map((m) => m.name ?? m.id), running: running.has(id), users: acpUsers(this.cfg, id), login: `pine acp login ${id}`, ...(e.sha256 ? { sha256: e.sha256 } : {}), ...(e.local ? { local: e.local } : {}), ...(e.signIn ? { signIn: e.signIn } : {}), ...this.acpLimit(id) }));
 					return send(200, { installed, offered: Object.keys(ACP_OFFERED), ...(this.acpBusy.size ? { progress: Object.fromEntries(this.acpBusy) } : {}), signIn: this.acpSignIns.all(), ...(acpCannot() ? { cannot: acpCannot() } : {}) });
 				}
 				if (url.pathname === "/acp/available") return send(200, await acpAvailable(this.cfg.home, q.get("any") === "1"));
@@ -329,6 +351,7 @@ export class HttpServer {
 						if (sub === "swarm") return send(200, { swarm: this.manager.swarms.get(needAgent(), session) });
 						if (sub === "worktree") return send(200, { worktree: (await this.manager.worktreeStatus(needAgent(), session)) ?? null });
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
+						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
 					} else if (parts.length === 4) {
 						if (sub === "browser" && parts[3] === "frame") {
@@ -348,6 +371,29 @@ export class HttpServer {
 							if (!found) throw new HttpError(404, "nothing there");
 							return send(200, found);
 						}
+						if (sub === "design") {
+							const designsRoot = this.manager.designsDir(needAgent());
+							if (!designsRoot) throw new HttpError(404, "no such agent");
+							if (parts[3] === "workspaces") return send(200, { root: designsRoot, workspaces: listDesignWorkspaces(designsRoot) });
+							if (parts[3] === "workspace") {
+								const ws = readDesignWorkspace(designsRoot, q.get("name") ?? "");
+								if (!ws) throw new HttpError(404, "no such design workspace");
+								return send(200, { workspace: ws });
+							}
+							if (parts[3] === "bundle") {
+								const bundled = bundleWorkspaceFrame(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
+								if (!bundled) throw new HttpError(404, "no such design file");
+								return send(200, bundled);
+							}
+							if (parts[3] === "export") {
+								const exported = exportWorkspaceFrame(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
+								if (!exported) throw new HttpError(404, "no such design file");
+								return send(200, exported);
+							}
+							if (parts[3] === "asset") {
+								return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
+							}
+						}
 					}
 				}
 				// pine's home for the owner's file browser: a folder, a file. What holds a secret is listed, never shown.
@@ -363,7 +409,7 @@ export class HttpServer {
 					return t ? send(200, t) : send(404, { error: "no such task" });
 				}
 				if (url.pathname === "/events") return send(200, this.bus.query({ topic: q.get("topic") ?? undefined, after: num("after"), limit: num("limit") }));
-				if (url.pathname === "/events/stream") return this.stream(req, res, q.get("topic") ?? "#");
+				if (url.pathname === "/events/stream") return this.stream(req, res, q);
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
 				const found = await this.owner.get(parts, q);
@@ -374,9 +420,12 @@ export class HttpServer {
 			if (method !== "POST") throw new HttpError(405, "method not allowed");
 			// A message may carry attached files; everything else stays small.
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
-			// (So does a file's text from an editor: what it may hold, and room for how JSON writes it.)
-			const isFile = (parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) || (parts[0] === "home" && parts[1] === "write" && parts.length === 2);
-			const body = (await this.json(req, isPrompt ? 64 * MAX_BODY : isFile ? 8 * MAX_BODY : MAX_BODY)) as any;
+			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
+			const isFile =
+				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
+				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
+				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
+			const body = (await this.json(req, isPrompt || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -456,11 +505,16 @@ export class HttpServer {
 						return send(200, { ok: true });
 					}
 					const progress = (p: AcpProgress) => this.acpBusy.set(id, p);
-					const entry = url.pathname === "/acp/add" ? await acpInstall(this.cfg, id, { any: body.any === true, scripts: body.scripts === true, progress }) : readAcp(this.cfg.home).harnesses[id];
+					let entry;
+					if (url.pathname === "/acp/add") {
+						if (body.local !== undefined && typeof body.local !== "string") throw new Error("local must be a path string");
+						if (body.args !== undefined && (!Array.isArray(body.args) || body.args.some((a: unknown) => typeof a !== "string"))) throw new Error("args must be a list of strings");
+						entry = await acpInstall(this.cfg, id, { any: body.any === true, scripts: body.scripts === true, local: typeof body.local === "string" ? body.local : undefined, args: Array.isArray(body.args) ? body.args : undefined, progress });
+					} else entry = readAcp(this.cfg.home).harnesses[id];
 					if (!entry) throw new Error(`no ACP program "${id}" is installed`);
 					progress({ step: "ask" });
 					const { probe, chosen } = await this.reloadAcp(id, (e) => ({ models: [], auth: [], signIn: errText(e) }));
-					return send(200, { name: entry.name, version: entry.version, ...probe, login: `pine acp login ${id}`, ...(chosen ? { chosen } : {}) });
+					return send(200, { name: entry.name, version: entry.version, ...(entry.sha256 ? { sha256: entry.sha256 } : {}), ...(entry.local ? { local: entry.local } : {}), ...probe, login: `pine acp login ${id}`, ...(chosen ? { chosen } : {}) });
 				} catch (e) {
 					throw new HttpError(400, errText(e));
 				} finally {
@@ -682,12 +736,103 @@ export class HttpServer {
 			}
 			// What the owner does in a conversation's browser, in a UI that shows it: clicks and keys, or an address.
 			// Only here: no agent has a tool for it, and the browser's own server checks every piece.
-			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open") && parts.length === 4) {
+			if (parts[0] === "agents" && parts[2] === "browser" && (parts[3] === "input" || parts[3] === "open" || parts[3] === "inspect") && parts.length === 4) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				const session = String(body.session ?? "main");
 				if (parts[3] === "input") return send(200, await this.manager.browserInput(parts[1], session, body.ops));
+				if (parts[3] === "inspect") return send(200, { element: (await this.manager.browserInspect(parts[1], session, body.x, body.y)) ?? null });
 				if (typeof body.url !== "string" || !body.url.trim()) throw new HttpError(400, "url required");
 				return send(200, await this.manager.browserOpen(parts[1], session, body.url));
+			}
+			// Conversation Design pane state synced between the owner's UI and the daemon (so the agent knows what is open/selected/pinned).
+			if (parts[0] === "agents" && parts[2] === "design" && parts.length === 3) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = String(body.session ?? "main");
+				return send(200, this.manager.setDesign(parts[1], session, body, "owner"));
+			}
+			// Design workspace and frame CRUD + file/folder import under `agents/<id>/designs/`.
+			if (parts[0] === "agents" && parts[2] === "design" && parts.length >= 4) {
+				const designsRoot = this.manager.designsDir(parts[1]);
+				if (!designsRoot) throw new HttpError(404, "no such agent");
+				try {
+					if (parts[3] === "workspace" && parts.length === 4) {
+						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
+						const ws = await createDesignWorkspace(designsRoot, {
+							name: typeof body.name === "string" ? body.name : undefined,
+							slug: typeof body.slug === "string" ? body.slug : undefined,
+							preset,
+							blank: body.blank !== false,
+						});
+						return send(200, { workspace: ws });
+					}
+					if (parts[3] === "workspace" && parts[4] === "rename" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || typeof body.name !== "string") throw new HttpError(400, "workspace and name required");
+						return send(200, { workspace: await renameDesignWorkspace(designsRoot, body.workspace, body.name) });
+					}
+					if (parts[3] === "workspace" && parts[4] === "delete" && parts.length === 5) {
+						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
+						await deleteDesignWorkspace(designsRoot, body.workspace);
+						return send(200, { ok: true });
+					}
+					if (parts[3] === "workspace" && parts[4] === "layout" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || !Array.isArray(body.frames)) throw new HttpError(400, "workspace and frames required");
+						return send(200, { workspace: await updateWorkspaceLayout(designsRoot, body.workspace, body.frames) });
+					}
+					if (parts[3] === "frame" && parts[4] === "create" && parts.length === 5) {
+						if (typeof body.workspace !== "string") throw new HttpError(400, "workspace required");
+						const preset = isDesignPreset(body.preset) ? (body.preset as DesignPreset) : undefined;
+						return send(
+							200,
+							await createDesignFrame(designsRoot, body.workspace, {
+								title: typeof body.title === "string" ? body.title : undefined,
+								preset,
+								file: typeof body.file === "string" ? body.file : undefined,
+							}),
+						);
+					}
+					if (parts[3] === "frame" && parts[4] === "write" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.text !== "string") {
+							throw new HttpError(400, "workspace, file, and text required");
+						}
+						return send(200, await writeDesignFrame(designsRoot, body.workspace, body.file, body.text));
+					}
+					if (parts[3] === "frame" && parts[4] === "duplicate" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
+						return send(200, await duplicateDesignFrame(designsRoot, body.workspace, body.file));
+					}
+					if (parts[3] === "frame" && parts[4] === "rename" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || typeof body.file !== "string" || typeof body.to !== "string") {
+							throw new HttpError(400, "workspace, file, and to required");
+						}
+						return send(200, await renameDesignFrame(designsRoot, body.workspace, body.file, body.to));
+					}
+					if (parts[3] === "frame" && parts[4] === "delete" && parts.length === 5) {
+						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
+						return send(200, { workspace: await deleteDesignFrame(designsRoot, body.workspace, body.file) });
+					}
+					if (parts[3] === "import-file" && parts.length === 4) {
+						if (typeof body.name !== "string" || typeof body.data !== "string") throw new HttpError(400, "name and data required");
+						const bytes = body.encoding === "base64" ? Buffer.from(body.data, "base64") : Buffer.from(body.data, "utf8");
+						return send(
+							200,
+							await importDesignFile(designsRoot, {
+								workspace: typeof body.workspace === "string" ? body.workspace : undefined,
+								name: body.name,
+								bytes,
+								width: typeof body.width === "number" ? body.width : undefined,
+								height: typeof body.height === "number" ? body.height : undefined,
+							}),
+						);
+					}
+					if (parts[3] === "import-folder" && parts.length === 4) {
+						if (typeof body.sourceDir !== "string" || !body.sourceDir.trim()) throw new HttpError(400, "sourceDir required");
+						const ws = await importDesignFolder(designsRoot, body.sourceDir.trim(), typeof body.name === "string" ? body.name : undefined);
+						return send(200, { workspace: ws });
+					}
+				} catch (e) {
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
+				}
 			}
 			// A UI that shows the browser itself says so, again and again while it runs: browser_show then opens no window.
 			// The Pine app on this computer also says where its own browser is (`host`), which the agents' browsers become.
@@ -896,16 +1041,102 @@ export class HttpServer {
 		return { id: e.id };
 	}
 
-	private stream(req: http.IncomingMessage, res: http.ServerResponse, pattern: string): void {
+	/**
+	 * Every event as it happens. A client that asks for ids (`?ids=1`) gets `id:` on each stored event; one that resumes
+	 * (`?after=` or `Last-Event-ID`) first gets the stored events it missed, a page at a time, then the live ones, nothing
+	 * twice. Without either the frames are what they always were. Streamed text and other unstored events have no id.
+	 */
+	private stream(req: http.IncomingMessage, res: http.ServerResponse, q: URLSearchParams): void {
+		const pattern = q.get("topic") ?? "#";
+		const flag = (name: string) => q.get(name) === "1" || q.get(name) === "true";
+		const persistedOnly = flag("persisted");
+		const cursor = (v: string | null | undefined) => {
+			if (!v || !/^\d+$/.test(v.trim())) return undefined;
+			const n = Number(v.trim());
+			return Number.isSafeInteger(n) ? n : undefined;
+		};
+		const header = req.headers["last-event-id"];
+		const after = q.has("after") ? cursor(q.get("after")) : cursor(Array.isArray(header) ? header[0] : header);
+		if (q.has("after") && after === undefined) throw new HttpError(400, `after must be an event id, a whole number 0 or more: got ${JSON.stringify(q.get("after"))}`);
+		const withIds = after !== undefined || flag("ids");
 		res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 		res.write(": connected\n\n");
-		const off = this.bus.subscribe("#", (e) => {
-			if (topicMatches(pattern, e.topic)) res.write(`data: ${JSON.stringify(e)}\n\n`);
-		}, "http-stream");
-		const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
-		req.on("close", () => {
+
+		let closed = false;
+		let wake: (() => void) | undefined;
+		const gone = () => closed || res.destroyed || res.writableEnded;
+		const cleanup = () => {
+			if (closed) return;
+			closed = true;
 			off();
 			clearInterval(ping);
+			wake?.();
+		};
+		const end = () => {
+			cleanup();
+			if (!res.writableEnded) res.end();
+		};
+		let lastId = 0;
+		/** Writes one event unless it was sent already (or is not stored and only stored ones are asked for); false when the socket is full. */
+		const send = (e: PineEvent) => {
+			if (e.id ? after !== undefined && e.id <= lastId : persistedOnly) return true;
+			if (e.id) lastId = e.id;
+			return res.write(`${withIds && e.id ? `id: ${e.id}\n` : ""}data: ${JSON.stringify(e)}\n\n`);
+		};
+		const drained = () =>
+			new Promise<void>((resolve) => {
+				if (gone()) return resolve();
+				const done = () => {
+					res.off("drain", done);
+					wake = undefined;
+					resolve();
+				};
+				wake = done;
+				res.on("drain", done);
+			});
+		const put = async (e: PineEvent) => {
+			if (!send(e)) await drained();
+		};
+
+		// Subscribed before the replay: what comes live meanwhile waits in `held`, and goes out after it, past what was replayed.
+		let replaying = after !== undefined;
+		const held: PineEvent[] = [];
+		const off = this.bus.subscribe("#", (e) => {
+			if (closed || !topicMatches(pattern, e.topic)) return;
+			if (!replaying) return void send(e);
+			// A client that cannot keep up with the replay is let go, and comes back from the last id it has.
+			if (held.length >= MAX_HELD) return end();
+			held.push(e);
+		}, "http-stream");
+		const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
+		req.on("close", cleanup);
+		res.on("close", cleanup);
+		if (after === undefined) return;
+
+		void (async () => {
+			const bounds = this.bus.bounds();
+			// An id from before the log was cleared, or from another pine, would hide every event to come.
+			lastId = Math.min(after, bounds?.max ?? 0);
+			if (bounds && after < bounds.min - 1) res.write(": gap\n\n");
+			for (let at = lastId; ; ) {
+				if (gone()) return;
+				const page = this.bus.replayPage(at, pattern);
+				for (const e of page.events) {
+					if (gone()) return;
+					await put(e);
+				}
+				if (page.done) break;
+				at = page.cursor;
+				await new Promise((r) => setImmediate(r));
+			}
+			while (held.length) {
+				if (gone()) return;
+				await put(held.shift()!);
+			}
+			replaying = false;
+		})().catch((e) => {
+			this.log.warn("event stream replay failed", errText(e));
+			end();
 		});
 	}
 }

@@ -5,9 +5,10 @@ import type React from "react";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { api } from "./api.ts";
 import { bridge, MEDIA_BASE } from "./bridge.ts";
+import { attach } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
-import { copyImagePng, mediaPathOf } from "./image-copy.ts";
-import { store } from "./model.ts";
+import { copyImagePng, imageToPng, mediaPathOf } from "./image-copy.ts";
+import { store, type Tab } from "./model.ts";
 
 export type MediaMenuKind = "image" | "video" | "audio";
 
@@ -53,3 +54,46 @@ export const onMediaContextMenu =
 		e.stopPropagation();
 		void mediaMenu(kind, src, e.currentTarget instanceof HTMLImageElement ? e.currentTarget : undefined);
 	};
+
+function chatTabFor(where?: { agent: string; session?: string }): Tab | undefined {
+	if (where) {
+		const match = store.tabs.find(
+			(t) => t.kind === "chat" && t.agent === where.agent && (where.session ? t.session === where.session : true),
+		);
+		if (match) return match;
+	}
+	return store.active?.kind === "chat" ? store.active : undefined;
+}
+
+/** Shared copy/attach/source-blob actions for `LightboxDialog` inside conversations. */
+export function lightboxActions(src: string, where?: { agent: string; session?: string }) {
+	const hasMediaPath = Boolean(mediaPathOf(src, MEDIA_BASE));
+	const target = chatTabFor(where);
+	return {
+		resolveSourceBlob: hasMediaPath
+			? () => imageToPng(src, { mediaBase: MEDIA_BASE, fetchMedia: api.mediaBytes })
+			: undefined,
+		onCopy: async (blob: Blob) => {
+			try {
+				if (bridge.copyImage) {
+					await bridge.copyImage(new Uint8Array(await blob.arrayBuffer()));
+				} else if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+					await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+				} else {
+					throw new Error("clipboard image write is not supported");
+				}
+				store.flash("Copied the image.");
+			} catch {
+				store.flash("Could not copy the image.", "warn");
+				throw new Error("copy failed");
+			}
+		},
+		onAttach: target
+			? async (file: File) => {
+					const tab = chatTabFor(where) ?? target;
+					await attach(tab, [file]);
+					store.flash("Attached to the message.");
+				}
+			: undefined,
+	};
+}

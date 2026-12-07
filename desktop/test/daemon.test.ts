@@ -85,6 +85,7 @@ test("a call that is not one of the control API reaches nothing", async () => {
 
 test("media: only the listed paths, and only what is drawn or played", async () => {
 	assert.ok(MEDIA.some((m) => m.test("/media/tool/pic")));
+	assert.ok(MEDIA.some((m) => m.test("/agents/main/design/asset")));
 	// pine's home is reached as media by its one media path, never by the paths that read a file or a folder as data.
 	assert.ok(MEDIA.some((m) => m.test("/home/media")));
 	for (const p of ["/home/file", "/home/tree", "/home/media/x", "/home"]) assert.ok(!MEDIA.some((m) => m.test(p)), p);

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import rehypeSanitize from "rehype-sanitize";
-import { pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
+import { DESIGN_CSP, pageCsp, pagePermits, VIEW_CSP } from "../electron/daemon.ts";
 import { MERMAID_SECURITY_CONFIG, prepareMermaidSource, sanitizeMermaidSvg } from "../src/lib/mermaid-safe.ts";
 import { CLEAN } from "../src/markdown-clean.ts";
 
@@ -78,17 +78,33 @@ test("CSP and Electron webPreferences isolate renderer and sandbox view frames",
 	assert.match(VIEW_CSP, /connect-src 'none'/);
 	assert.match(VIEW_CSP, /img-src data: blob:/);
 
+	assert.match(DESIGN_CSP, /default-src 'none'/);
+	assert.match(DESIGN_CSP, /script-src 'self' blob:/);
+	assert.doesNotMatch(DESIGN_CSP, /script-src[^;]*'unsafe-inline'/, "DESIGN_CSP must never allow inline scripts");
+	assert.doesNotMatch(DESIGN_CSP, /script-src[^;]*https?:/, "DESIGN_CSP must never allow remote scripts");
+	assert.match(DESIGN_CSP, /connect-src 'none'/);
+	assert.match(DESIGN_CSP, /frame-src 'none'/);
+	assert.match(DESIGN_CSP, /object-src 'none'/);
+	assert.match(DESIGN_CSP, /img-src data: blob:/);
+
 	const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
 	assert.match(main, /contextIsolation:\s*true/);
 	assert.match(main, /sandbox:\s*true/);
 	assert.match(main, /nodeIntegration:\s*false/);
 	assert.match(main, /path\.relative\(dist, file\)\.toLowerCase\(\) === "view\.html"/, "case-insensitive view.html CSP check");
+	assert.match(main, /path\.relative\(dist, file\)\.toLowerCase\(\) === "design\.html"/, "case-insensitive design.html CSP check");
+	assert.match(main, /app:\/\/pine\/design\.html/, "page CSP allows design.html frame");
 	assert.match(main, /return pagePermits\(permission,/, "Electron permission handler delegates to pagePermits");
 
 	const view = fs.readFileSync(path.join(root, "src/View.tsx"), "utf8");
 	assert.match(view, /<iframe[^>]*src="view\.html"[^>]*sandbox="allow-scripts"/, "view iframe must be sandboxed with allow-scripts only");
 	assert.doesNotMatch(view, /sandbox="[^"]*allow-same-origin/, "view iframe must never allow-same-origin");
 	assert.doesNotMatch(view, /<iframe[^>]*src="view\.html"[^>]*allow=/, "view iframe must not delegate browser features");
+
+	const design = fs.readFileSync(path.join(root, "src/Design.tsx"), "utf8");
+	assert.match(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?sandbox="allow-scripts"/, "design iframe must be sandboxed with allow-scripts only");
+	assert.doesNotMatch(design, /sandbox="[^"]*allow-same-origin/, "design iframe must never allow-same-origin");
+	assert.doesNotMatch(design, /<iframe[\s\S]*?src="design\.html"[\s\S]*?allow=/, "design iframe must not delegate browser features");
 });
 
 test("pagePermits allows only clipboard-sanitized-write and user-initiated fullscreen for the app main frame", () => {

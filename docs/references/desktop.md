@@ -500,11 +500,12 @@ change in real time.
 
 | View | Shows |
 |---|---|
-| Files | The folder as a tree, a search by name or content, and the editor; changed files colored in a git repository ("Files") |
 | Changes | **All changes** since the last commit, with diffs. **Last turn**: what your last message changed, with "Undo" (`/undo`, `/code turn`) |
-| Output | The last messages' tool calls with all they printed |
+| Files | The folder as a tree, a search by name or content, and the editor; changed files colored in a git repository ("Files") |
 | Terminal | A shell of your own in the folder (`` ⌃` ``, View > Terminal, `/terminal`; "The terminal") |
 | Browser | The conversation's browser (`⇧⌘B`; "The browser") |
+| Design | Interactive HTML design canvas with visual selection and pinned notes (`/design`; [design.md](design.md)) |
+| Output | The last messages' tool calls with all they printed |
 | Agent | The agent's purpose, model, reasoning and mode (a click changes each), delegates and current work. Then what this conversation has, in the order of the agent's page in Settings: skills, MCP servers, sources it listens to, schedules, routes (when one concerns the agent), then **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md` and `MEMORY.md` as on the agent's page: read, change, **Save changes**; `MEMORY.md` is read only) and the workspace. A row says "all agents" or "this conversation" when the thing is not the agent's own. A skill, schedule or route opens from its row in the dialog Settings opens it in; a source or server row goes to its place in Settings; **Manage** goes to that part of the agent's page |
 | Running | What the conversation's commands left running (a dev server): ports as links, last output, Stop. Shown while something runs, or with `/code running` |
 | Board | The conversation's board ("The Board tab"). Shown while there is one, or with `/code board` |

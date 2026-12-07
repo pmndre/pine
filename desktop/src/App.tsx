@@ -739,7 +739,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					}}
 					onClick={() => s.front(item)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal and browser for the most recent conversation" : "View: all of pine at a glance"}
+					title={tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
 					{kept ? <StarIcon className="text-warn" /> : null}
@@ -1025,7 +1025,7 @@ class TabBoundary extends Component<{ what: string; close: () => void; children:
 function Body({ item }: { item: string }) {
 	const s = useModel(store);
 	const pane = paneOf(item);
-	if (pane === "code") return s.codeTab ? <CodePanel key={`code:${s.codeTab.id}`} tab={s.codeTab} /> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal and browser for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
+	if (pane === "code") return s.codeTab ? <TabBoundary key={`code:${s.codeTab.id}`} what="code panel" close={() => (s.close("code"), s.touch())}><CodePanel tab={s.codeTab} /></TabBoundary> : <PaneFrame><Empty><EmptyHeader><EmptyMedia variant="icon"><CodeXmlIcon /></EmptyMedia><EmptyTitle>No conversation is open</EmptyTitle><EmptyDescription>The code panel shows the files, changes, terminal, browser and design canvas for the most recent conversation. Open a conversation to use it.</EmptyDescription></EmptyHeader></Empty></PaneFrame>;
 	if (pane === "view") return <ViewAside />;
 	const tab = s.tabOf(item);
 	if (!tab) return <NoTab />;
@@ -1098,10 +1098,12 @@ const GAP = 6;
 const rem = () => parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
 /**
  * The least a group is wide or tall, in pixels, however its edges are dragged or its tabs are moved: room for a
- * conversation's input and its buttons on one row. A window too small for every group at that size makes them all
- * smaller alike: what a group shows then fits itself to the group, and nothing is drawn past its edge.
+ * conversation's input and all its toolbar controls on one row at full icon size (420px - 32px padding - 2px border = 386px >= @sm).
+ * A window too small for every group at that size makes them all smaller alike: the composer switches to compact icons
+ * and wraps if pushed below @xs, so nothing is ever drawn past its edge.
  */
-const least = (): dock.Least => ({ row: 21.25 * rem(), column: 10 * rem() });
+export const PANE_MIN = 420;
+const least = (): dock.Least => ({ row: (PANE_MIN / 16) * rem(), column: 10 * rem() });
 /** How tall a group's bar is (h-11 along the top of the window, h-9 elsewhere), in pixels at the page's root font size. */
 const barHeight = (top: boolean) => (top ? 2.75 : 2.25) * rem();
 
@@ -1461,6 +1463,8 @@ const SIDE_WIDTH = 280;
 // Room for the Mac's window buttons and top bar, and the toolbar's agent picker (overlapping avatars + chevron) beside its action buttons.
 export const SIDE_MIN = 240;
 const SIDE_MAX = 460;
+// Keeps the main conversation/dock column at least as wide as one pane's floor when dragging the sidebar wider (`SIDE_MIN + MAIN_MIN <= 768`).
+export const MAIN_MIN = PANE_MIN;
 
 const PANEL_WIDTH_KEYS = { "sidebar-panel": "sidebar" } as const;
 
@@ -1526,7 +1530,7 @@ export function App() {
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
 						) : null}
-						<ResizablePanel id="main" className="flex">
+						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
 							<SidebarSignals />
 							{s.sheets ? (
 								// A narrow window: one row of all the tabs, the one in front under it, and a pane as a sheet over it.

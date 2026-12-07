@@ -58,6 +58,18 @@ export function compact(db: DatabaseSync): boolean {
 	return true;
 }
 
+/**
+ * Narrow the events read for a topic: an exact topic by `=`, a pattern by its literal prefix
+ * (`a/#` covers `a` itself too; `#` and `+/x` have none). A pattern still has to be matched after.
+ */
+function topicFilter(topic?: string): { sql: string; arg: string } | undefined {
+	if (!topic) return undefined;
+	if (!/[+#]/.test(topic)) return { sql: "topic = ?", arg: topic };
+	let prefix = topic.split(/[+#]/)[0];
+	if (`${prefix}#` === topic) prefix = prefix.replace(/\/$/, "");
+	return prefix ? { sql: "topic LIKE ? ESCAPE '\\'", arg: `${prefix.replace(/[\\%_]/g, "\\$&")}%` } : undefined;
+}
+
 const parse = (s: unknown) => (typeof s === "string" && s.length ? JSON.parse(s) : undefined);
 
 type Handler = (event: PineEvent) => void | Promise<void>;
@@ -162,18 +174,62 @@ export class Bus {
 	}
 
 	query(q: { topic?: string; after?: number; limit?: number } = {}): PineEvent[] {
-		const limit = Math.min(q.limit ?? 100, 1000);
-		// Patterns are matched in JS; a literal prefix narrows the scan.
-		const prefix = q.topic ? q.topic.split(/[+#]/)[0] : "";
-		const rows = q.after !== undefined
-			? this.db.prepare("SELECT * FROM events WHERE id > ? AND topic LIKE ? ESCAPE '\\' ORDER BY id ASC LIMIT ?").all(q.after, `${prefix.replace(/[\\%_]/g, "\\$&")}%`, limit * 20)
-			: this.db.prepare("SELECT * FROM events WHERE topic LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT ?").all(`${prefix.replace(/[\\%_]/g, "\\$&")}%`, limit * 20);
-		const events = rows.map((r) => this.fromRow(r)).filter((e) => !q.topic || topicMatches(q.topic, e.topic)).slice(0, limit);
+		const n = q.limit ?? 100;
+		const limit = Number.isNaN(n) ? 100 : Math.min(Math.max(Math.floor(n), 0), 1000);
+		if (!limit) return [];
+		const where: string[] = [];
+		const args: (string | number)[] = [];
+		if (q.after !== undefined) {
+			where.push("id > ?");
+			args.push(q.after);
+		}
+		const filter = topicFilter(q.topic);
+		if (filter) {
+			where.push(filter.sql);
+			args.push(filter.arg);
+		}
+		const tail = `${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${q.after !== undefined ? "ASC" : "DESC"}`;
+		const pattern = q.topic && /[+#]/.test(q.topic) ? q.topic : undefined;
+		let events: PineEvent[];
+		if (!pattern) events = this.db.prepare(`SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
+		else {
+			// No fixed scan window: rows that do not match are skipped, however many there are, and
+			// only their id and topic are read. The payloads of the matches are fetched after.
+			const ids: number[] = [];
+			for (const r of this.db.prepare(`SELECT id, topic FROM events${tail}`).iterate(...args) as Iterable<{ id: number; topic: string }>) {
+				if (!topicMatches(pattern, r.topic)) continue;
+				ids.push(r.id);
+				if (ids.length >= limit) break;
+			}
+			events = ids.flatMap((id) => this.get(id) ?? []);
+		}
 		return q.after !== undefined ? events : events.reverse();
 	}
 
 	prune(olderThanMs: number): number {
 		return Number(this.db.prepare("DELETE FROM events WHERE ts < ?").run(Date.now() - olderThanMs).changes);
+	}
+
+	/** The first and last id stored, or `undefined` when nothing is. */
+	bounds(): { min: number; max: number } | undefined {
+		const r = this.db.prepare("SELECT min(id) AS min, max(id) AS max FROM events").get() as { min: number | null; max: number | null } | undefined;
+		return r?.max == null || r.min == null ? undefined : { min: Number(r.min), max: Number(r.max) };
+	}
+
+	/**
+	 * One page of the stored events after `after` whose topic matches, oldest first. `cursor` is the last id looked at,
+	 * matched or not, so a pattern that matches little still moves on; `done` once nothing is left to look at.
+	 */
+	replayPage(after: number, topic: string, size = 500): { events: PineEvent[]; cursor: number; done: boolean } {
+		const filter = topicFilter(topic);
+		const rows = this.db.prepare(`SELECT id, topic FROM events WHERE id > ?${filter ? ` AND ${filter.sql}` : ""} ORDER BY id ASC LIMIT ?`).all(after, ...(filter ? [filter.arg] : []), size) as Array<{ id: number; topic: string }>;
+		const events: PineEvent[] = [];
+		for (const r of rows) {
+			if (!topicMatches(topic, r.topic)) continue;
+			const e = this.get(Number(r.id));
+			if (e) events.push(e);
+		}
+		return { events, cursor: rows.length ? Number(rows[rows.length - 1].id) : after, done: rows.length < size };
 	}
 
 	private fromRow(r: any): PineEvent {

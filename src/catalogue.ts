@@ -30,7 +30,7 @@ import { SETTINGS } from "./admin.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -395,6 +395,7 @@ const SHORT: Record<string, string> = {
 	subagent: "Start sub-agents: copies of you that run independent sub-tasks in parallel, as many as the job has pieces. When a task says \"sub-agents\", also \"create new sub-agents\", this is the tool: you start them yourself, nothing is created. Each has an empty context and returns only the answer, so each task must be self-contained. Split a job only after you know the pieces: list the folders or files yourself first, then give one task per piece, each naming one piece by path. Never one task for the whole job, and never \"the first folder\". For research or checks that would fill your context. With \"model\" the copies run on another model than yours, for work it does better (models lists them). With \"worktree\" (true, \"<name>\", or a list of names) each runs in a separate checkout (for parallel edits or different git states like PR reviews; works with pool/check); changed worktrees stay open with no auto-commit so you can re-enter, merge, or remove them with remove_worktree.",
 	todo: "Keep a short list of the steps of a task that has several. Send the whole list each time: at the start, when a step begins (in_progress, one at a time) and when one is done. Your owner sees it. An empty list clears it.",
 	question: "Ask your owner one question you cannot go on without. Offer two to six options when you can, each a short label with a line on what it means, the one you recommend first; multiSelect when several may be picked. One question per call. It returns at once: then end your turn unless you can go on without the answer, which comes as your owner's next message. Not for permission: that is asked by itself.",
+	design: 'Open or inspect the interactive Design pane for workspaces in your designs folder (agents/<id>/designs/<workspace>/), where HTML and image frames sit side-by-side on one canvas. Actions: "open" (open/create workspace and focus or add frame file/files, optional preset), "status" (read active workspace, frames, selected element HTML/styles/lines, and pinned annotations), "list" (list design workspaces and their frames), "clear_pins", "close".',
 	manual: 'Search pine\'s own manual: how pine works and is set up (your tools, event sources and their options, schedules, MCP servers, skills, agents, every configuration key, modes and approvals, the sandbox, the terminal UI, the pine command). "search": short queries in plain words, one thing each. "read": ids of parts to read in full. Search first, then read the part that fits.',
 };
 
@@ -489,7 +490,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**

@@ -1,0 +1,1180 @@
+// Design mode: pure shared types, source-mapped HTML parser/instrumenter/patcher, and prompt
+// formatters used by both the daemon (tools, contextNote, HTTP API) and the UI (Design pane,
+// sandboxed artboard frame, Composer chips). No Node imports so the renderer can import it directly.
+
+export type DesignPreset = "auto" | "desktop" | "tablet" | "mobile" | "flyer-a4" | "flyer-letter" | "square" | "story" | "slide";
+
+export interface DesignPresetInfo {
+	id: DesignPreset;
+	label: string;
+	width?: number;
+	height?: number;
+}
+
+export const DESIGN_PRESETS: DesignPresetInfo[] = [
+	{ id: "auto", label: "Auto" },
+	{ id: "desktop", label: "Desktop", width: 1440, height: 900 },
+	{ id: "tablet", label: "Tablet", width: 768, height: 1024 },
+	{ id: "mobile", label: "Mobile", width: 390, height: 844 },
+	{ id: "flyer-a4", label: "A4 Flyer", width: 794, height: 1123 },
+	{ id: "flyer-letter", label: "US Letter", width: 816, height: 1056 },
+	{ id: "square", label: "Square Post", width: 1080, height: 1080 },
+	{ id: "story", label: "Story 9:16", width: 1080, height: 1920 },
+	{ id: "slide", label: "Slide 16:9", width: 1280, height: 720 },
+];
+
+export const isDesignPreset = (v: unknown): v is DesignPreset => DESIGN_PRESETS.some((p) => p.id === v);
+
+export interface DesignRect {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+export interface DesignSelection {
+	/** Relative POSIX path in the conversation folder, or page URL for browser inspect. */
+	file: string;
+	/** Transient node id assigned by parseHtmlSource/instrumentHtml (e.g. "n12"). */
+	nodeId?: string;
+	tag: string;
+	id?: string;
+	classes: string[];
+	selector: string;
+	lines?: { start: number; end: number };
+	text?: string;
+	html?: string;
+	attrs?: Record<string, string>;
+	styles?: Record<string, string>;
+	rect?: DesignRect;
+	/** "canvas" for HTML design files, "browser" for live Browser tab inspection. */
+	source?: "canvas" | "browser";
+}
+
+export interface DesignPin {
+	id: string;
+	/** Relative POSIX path in the conversation folder, or page URL for browser inspect. */
+	file: string;
+	nodeId?: string;
+	tag: string;
+	selector: string;
+	lines?: { start: number; end: number };
+	text?: string;
+	html?: string;
+	styles?: Record<string, string>;
+	note: string;
+	/** Pin coordinates in the artboard / viewport coordinate space. */
+	x: number;
+	y: number;
+	rect?: DesignRect;
+	source?: "canvas" | "browser";
+	at: number;
+}
+
+export type DesignFrameKind = "html" | "image";
+
+export const DESIGN_IMAGE_RE = /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|ico)$/i;
+export const DESIGN_HTML_RE = /\.html?$/i;
+
+export const isDesignImageFile = (file: string): boolean => DESIGN_IMAGE_RE.test(file);
+export const isDesignHtmlFile = (file: string): boolean => DESIGN_HTML_RE.test(file);
+export const designFrameKind = (file: string): DesignFrameKind | undefined =>
+	isDesignHtmlFile(file) ? "html" : isDesignImageFile(file) ? "image" : undefined;
+
+/** A single frame (HTML artboard or reference image) positioned on a workspace's infinite canvas. */
+export interface DesignFrameLayout {
+	/** Relative POSIX path inside the workspace folder (e.g. "index.html", "landscape.html", "ref.png"). */
+	file: string;
+	kind: DesignFrameKind;
+	label?: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	preset?: DesignPreset;
+}
+
+/** Manifest saved as `workspace.json` inside `agents/<agent>/designs/<slug>/`. */
+export interface DesignWorkspaceManifest {
+	name: string;
+	createdAt: number;
+	updatedAt: number;
+	/** True when created by importing a folder indexed through `index.html` (don't auto-pull sibling files as frames). */
+	indexed?: boolean;
+	frames: DesignFrameLayout[];
+}
+
+/** Workspace summary returned to the UI and agent. */
+export interface DesignWorkspaceInfo {
+	slug: string;
+	name: string;
+	createdAt: number;
+	updatedAt: number;
+	frames: DesignFrameLayout[];
+}
+
+export interface DesignState {
+	open: boolean;
+	/** Active workspace slug inside `agents/<agent>/designs/<workspace>/`. */
+	workspace?: string;
+	files: string[];
+	activeFile?: string;
+	preset?: DesignPreset;
+	selection?: DesignSelection;
+	pins: DesignPin[];
+	updatedAt: number;
+}
+
+export interface DesignToken {
+	name: string;
+	value: string;
+	valueStart: number;
+	valueEnd: number;
+	line: number;
+}
+
+export interface DesignArtboardMeta {
+	width?: number;
+	height?: number;
+	label?: string;
+}
+
+export interface HtmlAttr {
+	name: string;
+	value: string;
+	/** Full attribute span including name and value. */
+	start: number;
+	end: number;
+	nameStart: number;
+	nameEnd: number;
+	valStart?: number;
+	valEnd?: number;
+	quote?: '"' | "'";
+}
+
+export interface HtmlNode {
+	nodeId: string;
+	tag: string;
+	parentId?: string;
+	start: number;
+	end: number;
+	openStart: number;
+	openEnd: number;
+	/** Index right before `>` or `/>` in the opening tag (for inserting attributes). */
+	openInsert: number;
+	selfClosing: boolean;
+	void: boolean;
+	closeStart?: number;
+	closeEnd?: number;
+	lineStart: number;
+	lineEnd: number;
+	attrs: HtmlAttr[];
+	children: HtmlNode[];
+	/** Trimmed text snippet directly inside this node (for layer tree & summaries). */
+	textPreview: string;
+}
+
+export type DesignPatchOp =
+	| { op: "setText"; nodeId: string; text: string }
+	| { op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
+	| { op: "setAttr"; nodeId: string; name: string; value: string | null }
+	| { op: "setToken"; name: string; value: string }
+	| { op: "delete"; nodeId: string }
+	| { op: "duplicate"; nodeId: string }
+	| { op: "move"; nodeId: string; direction: "up" | "down" };
+
+export const EMPTY_DESIGN: DesignState = { open: false, files: [], pins: [], updatedAt: 0 };
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+const RAW_TAGS = new Set(["script", "style", "textarea", "title"]);
+const MAX_FILES = 30;
+const MAX_PINS = 50;
+
+const cleanLine = (v: unknown, max: number): string =>
+	typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim().slice(0, max) : "";
+
+const cleanBlock = (v: unknown, max: number): string =>
+	typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]+/g, "").trim().slice(0, max) : "";
+
+const cleanNum = (v: unknown, min = -100_000, max = 100_000): number | undefined =>
+	typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v * 100) / 100)) : undefined;
+
+const cleanRect = (raw: unknown): DesignRect | undefined => {
+	if (!raw || typeof raw !== "object") return undefined;
+	const r = raw as Record<string, unknown>;
+	const x = cleanNum(r.x);
+	const y = cleanNum(r.y);
+	const width = cleanNum(r.width, 0);
+	const height = cleanNum(r.height, 0);
+	if (x === undefined || y === undefined || width === undefined || height === undefined) return undefined;
+	return { x, y, width, height };
+};
+
+const cleanRecord = (raw: unknown, maxEntries: number, maxVal: number): Record<string, string> | undefined => {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	let count = 0;
+	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+		if (count >= maxEntries) break;
+		const key = cleanLine(k, 80);
+		const val = cleanLine(v, maxVal);
+		if (!key || !val) continue;
+		out[key] = val;
+		count++;
+	}
+	return count ? out : undefined;
+};
+
+const cleanLines = (raw: unknown): { start: number; end: number } | undefined => {
+	if (!raw || typeof raw !== "object") return undefined;
+	const r = raw as Record<string, unknown>;
+	const start = typeof r.start === "number" && Number.isInteger(r.start) && r.start > 0 ? r.start : undefined;
+	const end = typeof r.end === "number" && Number.isInteger(r.end) && r.end >= (start ?? 1) ? r.end : start;
+	return start !== undefined ? { start, end: end! } : undefined;
+};
+
+/** Normalizes a relative POSIX file path for a design artboard; rejects traversal and absolute paths. */
+export function cleanDesignFile(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const norm = raw.trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+/g, "/");
+	if (!norm || norm.length > 400 || norm.startsWith("/") || /^[A-Za-z]:/.test(norm)) return undefined;
+	const parts = norm.split("/");
+	if (parts.some((p) => !p || p === "." || p === ".." || /[\u0000-\u001f\u007f]/.test(p))) return undefined;
+	return norm;
+}
+
+const cleanTarget = (raw: unknown, source?: "canvas" | "browser"): string | undefined => {
+	if (source === "browser") {
+		const url = cleanLine(raw, 2000);
+		return /^https?:\/\//i.test(url) ? url : undefined;
+	}
+	return cleanDesignFile(raw) ?? (/^https?:\/\//i.test(cleanLine(raw, 2000)) ? cleanLine(raw, 2000) : undefined);
+};
+
+export function sanitizeSelection(raw: unknown): DesignSelection | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const r = raw as Record<string, unknown>;
+	const source = r.source === "browser" ? "browser" : "canvas";
+	const file = cleanTarget(r.file, source);
+	const tag = cleanLine(r.tag, 40).toLowerCase();
+	const selector = cleanLine(r.selector, 300);
+	if (!file || !tag || !selector) return undefined;
+	const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
+	const id = cleanLine(r.id, 120) || undefined;
+	const classes = Array.isArray(r.classes) ? r.classes.map((c) => cleanLine(c, 80)).filter(Boolean).slice(0, 30) : [];
+	const lines = cleanLines(r.lines);
+	const text = cleanBlock(r.text, 600) || undefined;
+	const html = cleanBlock(r.html, 1600) || undefined;
+	const attrs = cleanRecord(r.attrs, 24, 300);
+	const styles = cleanRecord(r.styles, 80, 300);
+	const rect = cleanRect(r.rect);
+	return { file, ...(nodeId ? { nodeId } : {}), tag, ...(id ? { id } : {}), classes, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(attrs ? { attrs } : {}), ...(styles ? { styles } : {}), ...(rect ? { rect } : {}), source };
+}
+
+export function sanitizePin(raw: unknown): DesignPin | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const r = raw as Record<string, unknown>;
+	const source = r.source === "browser" ? "browser" : "canvas";
+	const id = cleanLine(r.id, 64);
+	const file = cleanTarget(r.file, source);
+	const tag = cleanLine(r.tag, 40).toLowerCase();
+	const selector = cleanLine(r.selector, 300);
+	const note = cleanBlock(r.note, 2000);
+	if (!id || !file || !tag || !selector || !note) return undefined;
+	const nodeId = typeof r.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(r.nodeId) ? r.nodeId : undefined;
+	const lines = cleanLines(r.lines);
+	const text = cleanBlock(r.text, 400) || undefined;
+	const html = cleanBlock(r.html, 1200) || undefined;
+	const styles = cleanRecord(r.styles, 24, 160);
+	const x = cleanNum(r.x, -10_000, 50_000) ?? 0;
+	const y = cleanNum(r.y, -10_000, 50_000) ?? 0;
+	const rect = cleanRect(r.rect);
+	const at = typeof r.at === "number" && Number.isFinite(r.at) && r.at > 0 ? Math.round(r.at) : Date.now();
+	return { id, file, ...(nodeId ? { nodeId } : {}), tag, selector, ...(lines ? { lines } : {}), ...(text ? { text } : {}), ...(html ? { html } : {}), ...(styles ? { styles } : {}), note, x, y, ...(rect ? { rect } : {}), source, at };
+}
+
+/** Validates a workspace folder slug under `agents/<agent>/designs/`. No slashes, dots-only, or leading dot. */
+export function cleanWorkspaceSlug(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const s = raw.trim();
+	if (!s || s.length > 80 || s.startsWith(".") || s.includes("/") || s.includes("\\") || s.includes("..") || /[\u0000-\u001f\u007f]/.test(s)) return undefined;
+	return s;
+}
+
+/** Turns a human workspace title into a clean directory slug. */
+export function slugifyWorkspaceName(raw: string, fallback = "design"): string {
+	const cleaned = raw
+		.trim()
+		.toLowerCase()
+		.replace(/\.html?$/i, "")
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 64);
+	return cleaned || fallback;
+}
+
+/** Places a new frame neatly to the right of existing frames on the canvas. */
+export function nextFramePosition(frames: ReadonlyArray<Pick<DesignFrameLayout, "x" | "y" | "width" | "height">>, gap = 80): { x: number; y: number } {
+	if (!frames.length) return { x: 0, y: 0 };
+	let right = -Infinity;
+	let top = 0;
+	for (const f of frames) {
+		const edge = f.x + f.width;
+		if (edge > right) {
+			right = edge;
+			top = f.y;
+		}
+	}
+	return { x: Math.round(right + gap), y: Math.round(top) };
+}
+
+export function sanitizeFrameLayout(raw: unknown): DesignFrameLayout | undefined {
+	if (!raw || typeof raw !== "object") return undefined;
+	const r = raw as Record<string, unknown>;
+	const file = cleanDesignFile(r.file);
+	if (!file) return undefined;
+	const detected = designFrameKind(file);
+	const kind: DesignFrameKind | undefined = r.kind === "html" || r.kind === "image" ? r.kind : detected;
+	if (!kind) return undefined;
+	const x = cleanNum(r.x, -50_000, 50_000) ?? 0;
+	const y = cleanNum(r.y, -50_000, 50_000) ?? 0;
+	const width = Math.max(80, Math.min(8000, cleanNum(r.width, 80, 8000) ?? (kind === "image" ? 640 : 1280)));
+	const height = Math.max(80, Math.min(8000, cleanNum(r.height, 80, 8000) ?? (kind === "image" ? 480 : 900)));
+	const label = cleanLine(r.label, 120) || undefined;
+	const preset = isDesignPreset(r.preset) ? r.preset : undefined;
+	return { file, kind, ...(label ? { label } : {}), x, y, width, height, ...(preset ? { preset } : {}) };
+}
+
+export function sanitizeWorkspaceManifest(raw: unknown, fallbackName: string): DesignWorkspaceManifest {
+	const now = Date.now();
+	const r = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const name = cleanLine(r.name, 120) || fallbackName;
+	const createdAt = typeof r.createdAt === "number" && Number.isFinite(r.createdAt) && r.createdAt > 0 ? Math.round(r.createdAt) : now;
+	const updatedAt = typeof r.updatedAt === "number" && Number.isFinite(r.updatedAt) && r.updatedAt > 0 ? Math.round(r.updatedAt) : now;
+	const indexed = r.indexed === true ? true : undefined;
+	const seen = new Set<string>();
+	const frames: DesignFrameLayout[] = [];
+	if (Array.isArray(r.frames)) {
+		for (const item of r.frames) {
+			const f = sanitizeFrameLayout(item);
+			if (!f || seen.has(f.file)) continue;
+			seen.add(f.file);
+			frames.push(f);
+			if (frames.length >= MAX_FILES) break;
+		}
+	}
+	return { name, createdAt, updatedAt, ...(indexed ? { indexed } : {}), frames };
+}
+
+export function sanitizeDesignState(raw: unknown, base: DesignState = EMPTY_DESIGN): DesignState {
+	if (!raw || typeof raw !== "object") return { ...base };
+	const r = raw as Record<string, unknown>;
+	const workspace = r.workspace === null ? undefined : r.workspace !== undefined ? cleanWorkspaceSlug(r.workspace) : base.workspace;
+	const files = Array.isArray(r.files)
+		? [...new Set(r.files.map(cleanDesignFile).filter((f): f is string => Boolean(f)))].slice(0, MAX_FILES)
+		: [...base.files];
+	let activeFile = r.activeFile === null ? undefined : r.activeFile !== undefined ? cleanDesignFile(r.activeFile) : base.activeFile;
+	if (activeFile && !files.includes(activeFile)) files.unshift(activeFile);
+	if (r.activeFile !== null && !activeFile && files.length) activeFile = files[0];
+	const preset = r.preset === null ? undefined : isDesignPreset(r.preset) ? r.preset : base.preset;
+	const selection = r.selection === null ? undefined : r.selection !== undefined ? sanitizeSelection(r.selection) : base.selection;
+	const pins = Array.isArray(r.pins)
+		? r.pins.map(sanitizePin).filter((p): p is DesignPin => Boolean(p)).slice(0, MAX_PINS)
+		: [...base.pins];
+	const open = typeof r.open === "boolean" ? r.open : base.open;
+	return { open, ...(workspace ? { workspace } : {}), files, ...(activeFile ? { activeFile } : {}), ...(preset ? { preset } : {}), ...(selection ? { selection } : {}), pins, updatedAt: Date.now() };
+}
+
+// ---- Source-mapped HTML parser -----------------------------------------------------------------
+
+function buildLineIndex(src: string): number[] {
+	const starts = [0];
+	for (let i = 0; i < src.length; i++) if (src.charCodeAt(i) === 10) starts.push(i + 1);
+	return starts;
+}
+
+function lineAt(starts: number[], offset: number): number {
+	let lo = 0;
+	let hi = starts.length - 1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >> 1;
+		if (starts[mid] <= offset) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	return Math.max(1, hi + 1);
+}
+
+export function decodeHtmlEntities(text: string): string {
+	return text
+		.replace(/&nbsp;/g, " ")
+		.replace(/&amp;/g, "&")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, '"')
+		.replace(/&#39;|&apos;/g, "'");
+}
+
+export function escapeHtmlText(text: string): string {
+	return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function escapeHtmlAttr(text: string): string {
+	return escapeHtmlText(text).replace(/"/g, "&quot;");
+}
+
+export interface ParsedHtml {
+	roots: HtmlNode[];
+	nodes: HtmlNode[];
+	byId: Map<string, HtmlNode>;
+}
+
+/**
+ * Parses HTML with exact UTF-16 character offsets and 1-indexed line numbers for every element and
+ * attribute. Pure JS with zero dependencies; handles comments, doctypes, raw-text elements
+ * (<style>/<script>/<textarea>/<title>), void elements, and self-closing SVG tags.
+ */
+export function parseHtmlSource(html: string): ParsedHtml {
+	const lineStarts = buildLineIndex(html);
+	const roots: HtmlNode[] = [];
+	const nodes: HtmlNode[] = [];
+	const byId = new Map<string, HtmlNode>();
+	const stack: HtmlNode[] = [];
+	let i = 0;
+	const n = html.length;
+
+	const skipWs = () => {
+		while (i < n && /\s/.test(html[i])) i++;
+	};
+
+	const closeNode = (node: HtmlNode, closeStart?: number, closeEnd?: number) => {
+		if (closeStart !== undefined && closeEnd !== undefined) {
+			node.closeStart = closeStart;
+			node.closeEnd = closeEnd;
+			node.end = closeEnd;
+		} else {
+			node.end = node.children.length ? node.children[node.children.length - 1].end : node.openEnd;
+		}
+		node.lineEnd = lineAt(lineStarts, Math.max(node.start, node.end - 1));
+		if (!RAW_TAGS.has(node.tag) && !node.void && !node.selfClosing) {
+			const innerEnd = node.closeStart ?? node.end;
+			const rawInner = html.slice(node.openEnd, innerEnd);
+			const plain = decodeHtmlEntities(rawInner.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+			node.textPreview = plain.slice(0, 120);
+		}
+	};
+
+	while (i < n) {
+		const lt = html.indexOf("<", i);
+		if (lt < 0) break;
+		i = lt;
+
+		// HTML comment <!-- ... -->
+		if (html.startsWith("<!--", i)) {
+			const end = html.indexOf("-->", i + 4);
+			i = end < 0 ? n : end + 3;
+			continue;
+		}
+
+		// DOCTYPE / declaration <! ... > or processing instruction <? ... ?>
+		if (html[i + 1] === "!" || html[i + 1] === "?") {
+			const end = html.indexOf(">", i + 2);
+			i = end < 0 ? n : end + 1;
+			continue;
+		}
+
+		// Closing tag </tag>
+		if (html[i + 1] === "/") {
+			const closeStart = i;
+			i += 2;
+			const nameStart = i;
+			while (i < n && /[A-Za-z0-9:_-]/.test(html[i])) i++;
+			const tag = html.slice(nameStart, i).toLowerCase();
+			const gt = html.indexOf(">", i);
+			const closeEnd = gt < 0 ? n : gt + 1;
+			i = closeEnd;
+			if (!tag) continue;
+			// Match nearest open tag on stack.
+			let match = -1;
+			for (let s = stack.length - 1; s >= 0; s--) {
+				if (stack[s].tag === tag) {
+					match = s;
+					break;
+				}
+			}
+			if (match >= 0) {
+				while (stack.length - 1 > match) closeNode(stack.pop()!);
+				closeNode(stack.pop()!, closeStart, closeEnd);
+			}
+			continue;
+		}
+
+		// Opening tag <tag ...>
+		if (!/[A-Za-z]/.test(html[i + 1] ?? "")) {
+			i++;
+			continue;
+		}
+
+		const openStart = i;
+		i++;
+		const nameStart = i;
+		while (i < n && /[A-Za-z0-9:_-]/.test(html[i])) i++;
+		const tag = html.slice(nameStart, i).toLowerCase();
+		const attrs: HtmlAttr[] = [];
+		let selfClosing = false;
+		let openInsert = i;
+
+		while (i < n) {
+			skipWs();
+			if (i >= n) break;
+			if (html[i] === ">") {
+				openInsert = i;
+				i++;
+				break;
+			}
+			if (html[i] === "/" && html[i + 1] === ">") {
+				selfClosing = true;
+				openInsert = i;
+				i += 2;
+				break;
+			}
+			const aStart = i;
+			while (i < n && !/[\s=/>"']/.test(html[i])) i++;
+			const aNameEnd = i;
+			const aName = html.slice(aStart, aNameEnd);
+			if (!aName) {
+				i++;
+				continue;
+			}
+			skipWs();
+			let aValue = "";
+			let valStart: number | undefined;
+			let valEnd: number | undefined;
+			let quote: '"' | "'" | undefined;
+			if (html[i] === "=") {
+				i++;
+				skipWs();
+				if (html[i] === '"' || html[i] === "'") {
+					quote = html[i] as '"' | "'";
+					i++;
+					valStart = i;
+					const closeQ = html.indexOf(quote, i);
+					valEnd = closeQ < 0 ? n : closeQ;
+					aValue = html.slice(valStart, valEnd);
+					i = closeQ < 0 ? n : closeQ + 1;
+				} else {
+					valStart = i;
+					while (i < n && !/[\s>]/.test(html[i])) i++;
+					valEnd = i;
+					aValue = html.slice(valStart, valEnd);
+				}
+			}
+			attrs.push({ name: aName.toLowerCase(), value: decodeHtmlEntities(aValue), start: aStart, end: i, nameStart: aStart, nameEnd: aNameEnd, valStart, valEnd, quote });
+		}
+
+		const openEnd = i;
+		const isVoid = VOID_TAGS.has(tag);
+		const parent = stack[stack.length - 1];
+		const nodeId = `n${nodes.length}`;
+		const node: HtmlNode = {
+			nodeId,
+			tag,
+			...(parent ? { parentId: parent.nodeId } : {}),
+			start: openStart,
+			end: openEnd,
+			openStart,
+			openEnd,
+			openInsert,
+			selfClosing,
+			void: isVoid,
+			lineStart: lineAt(lineStarts, openStart),
+			lineEnd: lineAt(lineStarts, Math.max(openStart, openEnd - 1)),
+			attrs,
+			children: [],
+			textPreview: "",
+		};
+		nodes.push(node);
+		byId.set(nodeId, node);
+		if (parent) parent.children.push(node);
+		else roots.push(node);
+
+		if (isVoid || selfClosing) continue;
+
+		// Raw-text elements (<script>, <style>, <textarea>, <title>): jump straight to matching closing tag.
+		if (RAW_TAGS.has(tag)) {
+			const re = new RegExp(`</${tag}\\s*>`, "gi");
+			re.lastIndex = i;
+			const m = re.exec(html);
+			if (m) {
+				closeNode(node, m.index, m.index + m[0].length);
+				i = m.index + m[0].length;
+			} else {
+				closeNode(node, n, n);
+				i = n;
+			}
+			continue;
+		}
+
+		stack.push(node);
+	}
+
+	while (stack.length) closeNode(stack.pop()!);
+	return { roots, nodes, byId };
+}
+
+/** Builds a readable CSS selector for a parsed node (e.g. `header > h1.hero` or `#cta`). */
+export function selectorOf(node: HtmlNode, byId: Map<string, HtmlNode>): string {
+	const parts: string[] = [];
+	let cur: HtmlNode | undefined = node;
+	while (cur && parts.length < 4) {
+		const idAttr = cur.attrs.find((a) => a.name === "id")?.value.trim();
+		if (idAttr && /^[A-Za-z_][\w-]*$/.test(idAttr)) {
+			parts.unshift(`#${idAttr}`);
+			break;
+		}
+		const cls = (cur.attrs.find((a) => a.name === "class")?.value ?? "")
+			.trim()
+			.split(/\s+/)
+			.filter((c) => /^[A-Za-z_][\w-]*$/.test(c))
+			.slice(0, 2);
+		let part = cls.length ? `${cur.tag}.${cls.join(".")}` : cur.tag;
+		const parent = cur.parentId ? byId.get(cur.parentId) : undefined;
+		if (parent) {
+			const sameTag = parent.children.filter((c) => c.tag === cur!.tag);
+			if (sameTag.length > 1 && !cls.length) part += `:nth-of-type(${sameTag.indexOf(cur) + 1})`;
+		}
+		parts.unshift(part);
+		if (cur.tag === "body" || cur.tag === "html") break;
+		cur = parent;
+	}
+	return parts.join(" > ");
+}
+
+/** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from `<style>` blocks. */
+export function extractTokens(html: string): DesignToken[] {
+	const parsed = parseHtmlSource(html);
+	const lineStarts = buildLineIndex(html);
+	const tokens: DesignToken[] = [];
+	const seen = new Set<string>();
+	for (const node of parsed.nodes) {
+		if (node.tag !== "style" || node.closeStart === undefined) continue;
+		const cssStart = node.openEnd;
+		const css = html.slice(cssStart, node.closeStart);
+		const blockRe = /(?::root|html)\s*\{([^}]*)\}/gi;
+		let bm: RegExpExecArray | null;
+		while ((bm = blockRe.exec(css))) {
+			const bodyOffset = cssStart + bm.index + bm[0].indexOf("{") + 1;
+			const body = bm[1];
+			const propRe = /(--[A-Za-z0-9_-]+)\s*:\s*([^;{}]+);/g;
+			let pm: RegExpExecArray | null;
+			while ((pm = propRe.exec(body))) {
+				const name = pm[1].trim();
+				if (seen.has(name)) continue;
+				seen.add(name);
+				const valRaw = pm[2];
+				const leading = valRaw.length - valRaw.trimStart().length;
+				const trimmed = valRaw.trim();
+				const colonPos = pm[0].indexOf(":");
+				const afterColon = bodyOffset + pm.index + colonPos + 1;
+				const spaceAfterColon = pm[0].slice(colonPos + 1).indexOf(valRaw);
+				const valueStart = afterColon + Math.max(0, spaceAfterColon) + leading;
+				const valueEnd = valueStart + trimmed.length;
+				tokens.push({ name, value: trimmed, valueStart, valueEnd, line: lineAt(lineStarts, valueStart) });
+			}
+		}
+	}
+	return tokens;
+}
+
+/** Reads `<meta name="pine-artboard" content="1080x1350" data-label="Flyer">` if present. */
+export function extractArtboardMeta(html: string): DesignArtboardMeta {
+	const parsed = parseHtmlSource(html);
+	for (const node of parsed.nodes) {
+		if (node.tag !== "meta") continue;
+		const name = node.attrs.find((a) => a.name === "name")?.value.trim().toLowerCase();
+		if (name !== "pine-artboard") continue;
+		const content = node.attrs.find((a) => a.name === "content")?.value.trim() ?? "";
+		const m = /^(\d{2,4})\s*[x×]\s*(\d{2,4})$/i.exec(content);
+		const label = node.attrs.find((a) => a.name === "data-label" || a.name === "title")?.value.trim() || undefined;
+		if (m) return { width: Math.min(4096, Math.max(200, Number(m[1]))), height: Math.min(4096, Math.max(200, Number(m[2]))), ...(label ? { label } : {}) };
+		return label ? { label } : {};
+	}
+	return {};
+}
+
+// ---- Relative path resolution & instrumentation ------------------------------------------------
+
+const URL_ATTRS = new Set(["src", "href", "poster", "xlink:href"]);
+
+/** Resolves a relative URL against a design file's POSIX path (e.g. `designs/flyer.html` + `../img/a.png` -> `img/a.png`). */
+export function resolveRelativeAsset(baseFile: string, ref: string): string | undefined {
+	const trimmed = ref.trim();
+	if (!trimmed || /^(?:https?:|data:|blob:|mailto:|tel:|#|javascript:|vbscript:|\/\/)/i.test(trimmed)) return undefined;
+	const cleanRef = trimmed.split(/[?#]/)[0];
+	if (!cleanRef || cleanRef.startsWith("/")) return undefined;
+	const dirParts = baseFile.replace(/\\/g, "/").split("/").slice(0, -1);
+	for (const seg of cleanRef.replace(/\\/g, "/").split("/")) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") {
+			if (!dirParts.length) return undefined;
+			dirParts.pop();
+		} else {
+			dirParts.push(seg);
+		}
+	}
+	return cleanDesignFile(dirParts.join("/"));
+}
+
+/** Collects every relative asset path referenced by an HTML document (`src`, `<link rel="stylesheet" href>`, CSS `url(...)`). */
+export function collectRelativeAssets(html: string, baseFile: string): string[] {
+	const found = new Set<string>();
+	const parsed = parseHtmlSource(html);
+	for (const node of parsed.nodes) {
+		for (const attr of node.attrs) {
+			if (attr.name === "src" || attr.name === "poster" || attr.name === "xlink:href") {
+				const p = resolveRelativeAsset(baseFile, attr.value);
+				if (p) found.add(p);
+			} else if (attr.name === "href" && node.tag === "link") {
+				const rel = node.attrs.find((a) => a.name === "rel")?.value.toLowerCase() ?? "";
+				if (!rel || rel.includes("stylesheet") || rel.includes("icon")) {
+					const p = resolveRelativeAsset(baseFile, attr.value);
+					if (p) found.add(p);
+				}
+			} else if (attr.name === "style" && attr.value.includes("url(")) {
+				for (const u of extractCssUrls(attr.value)) {
+					const p = resolveRelativeAsset(baseFile, u);
+					if (p) found.add(p);
+				}
+			}
+		}
+		if (node.tag === "style" && node.closeStart !== undefined) {
+			const css = html.slice(node.openEnd, node.closeStart);
+			for (const u of extractCssUrls(css)) {
+				const p = resolveRelativeAsset(baseFile, u);
+				if (p) found.add(p);
+			}
+		}
+	}
+	return [...found];
+}
+
+export function extractCssUrls(css: string): string[] {
+	const urls: string[] = [];
+	const re = /url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(css))) if (m[2]) urls.push(m[2].trim());
+	return urls;
+}
+
+export function rewriteCssUrls(css: string, baseFile: string, assetMap: Record<string, string>): string {
+	return css.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, q: string, raw: string) => {
+		const resolved = resolveRelativeAsset(baseFile, raw);
+		if (!resolved || !assetMap[resolved]) return full;
+		return `url(${q || '"'}${assetMap[resolved]}${q || '"'})`;
+	});
+}
+
+export interface InstrumentedHtml {
+	html: string;
+	parsed: ParsedHtml;
+	tokens: DesignToken[];
+	meta: DesignArtboardMeta;
+}
+
+interface TextEdit {
+	start: number;
+	end: number;
+	replace: string;
+}
+
+function applyEdits(src: string, edits: TextEdit[]): string {
+	const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
+	let out = src;
+	for (const e of sorted) out = out.slice(0, e.start) + e.replace + out.slice(e.end);
+	return out;
+}
+
+/**
+ * Prepares an HTML design document for rendering inside the sandboxed artboard frame:
+ * - Injects ephemeral `data-pine-id="nX"` on every element for round-trip selection & patching.
+ * - Strips `<script>` blocks, `on*` inline handlers, and `javascript:` URLs so untrusted design
+ *   HTML never runs script inside the frame or spoofs postMessage events.
+ * - Rewrites relative local asset URLs to `blob:`/`data:` URLs supplied in `assetMap`.
+ */
+export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap?: Record<string, string>; stripScripts?: boolean } = {}): InstrumentedHtml {
+	const parsed = parseHtmlSource(html);
+	const tokens = extractTokens(html);
+	const meta = extractArtboardMeta(html);
+	const stripScripts = opts.stripScripts !== false;
+	const assetMap = opts.assetMap ?? {};
+	const baseFile = opts.baseFile ?? "index.html";
+	const edits: TextEdit[] = [];
+
+	for (const node of parsed.nodes) {
+		if (stripScripts && node.tag === "script") {
+			edits.push({ start: node.start, end: node.end, replace: "" });
+			continue;
+		}
+		// Rewrite CSS url(...) inside <style> blocks.
+		if (node.tag === "style" && node.closeStart !== undefined && Object.keys(assetMap).length) {
+			const css = html.slice(node.openEnd, node.closeStart);
+			const next = rewriteCssUrls(css, baseFile, assetMap);
+			if (next !== css) edits.push({ start: node.openEnd, end: node.closeStart, replace: next });
+		}
+		// Inspect attributes on this element.
+		let hasPineId = false;
+		for (const attr of node.attrs) {
+			if (attr.name === "data-pine-id") {
+				hasPineId = true;
+				edits.push({ start: attr.start, end: attr.end, replace: `data-pine-id="${node.nodeId}"` });
+				continue;
+			}
+			if (stripScripts && attr.name.startsWith("on")) {
+				edits.push({ start: attr.start, end: attr.end, replace: "" });
+				continue;
+			}
+			if (URL_ATTRS.has(attr.name)) {
+				const val = attr.value.trim();
+				if (stripScripts && /^\s*(?:javascript|vbscript):/i.test(val)) {
+					edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="#"` });
+					continue;
+				}
+				const resolved = resolveRelativeAsset(baseFile, val);
+				if (resolved && assetMap[resolved]) {
+					edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="${escapeHtmlAttr(assetMap[resolved])}"` });
+				}
+			} else if (attr.name === "style" && attr.value.includes("url(") && Object.keys(assetMap).length) {
+				const next = rewriteCssUrls(attr.value, baseFile, assetMap);
+				if (next !== attr.value) edits.push({ start: attr.start, end: attr.end, replace: `style="${escapeHtmlAttr(next)}"` });
+			}
+		}
+		if (!hasPineId && node.tag !== "html" && node.tag !== "head" && node.tag !== "meta" && node.tag !== "title" && node.tag !== "link" && node.tag !== "style" && node.tag !== "script" && node.tag !== "noscript") {
+			edits.push({ start: node.openInsert, end: node.openInsert, replace: ` data-pine-id="${node.nodeId}"` });
+		}
+	}
+
+	return { html: applyEdits(html, edits), parsed, tokens, meta };
+}
+
+// ---- Surgical HTML Source Patcher --------------------------------------------------------------
+
+/** Parses an inline CSS `style="..."` string into ordered `[prop, value]` pairs, preserving `url(...)` / `rgb(...)`. */
+export function parseInlineStyle(raw: string): Array<[string, string]> {
+	const out: Array<[string, string]> = [];
+	let cur = "";
+	let quote: string | undefined;
+	let parens = 0;
+	const push = (decl: string) => {
+		const colon = decl.indexOf(":");
+		if (colon < 1) return;
+		const k = decl.slice(0, colon).trim().toLowerCase();
+		const v = decl.slice(colon + 1).trim();
+		if (!k || !v) return;
+		const at = out.findIndex(([name]) => name === k);
+		if (at >= 0) out[at] = [k, v];
+		else out.push([k, v]);
+	};
+	for (let i = 0; i < raw.length; i++) {
+		const ch = raw[i];
+		if (quote) {
+			cur += ch;
+			if (ch === quote && raw[i - 1] !== "\\") quote = undefined;
+		} else if (ch === '"' || ch === "'") {
+			quote = ch;
+			cur += ch;
+		} else if (ch === "(") {
+			parens++;
+			cur += ch;
+		} else if (ch === ")" && parens > 0) {
+			parens--;
+			cur += ch;
+		} else if (ch === ";" && parens === 0) {
+			push(cur);
+			cur = "";
+		} else {
+			cur += ch;
+		}
+	}
+	if (cur.trim()) push(cur);
+	return out;
+}
+
+function serializeInlineStyle(entries: Array<[string, string]>): string {
+	return entries.map(([k, v]) => `${k}: ${v}`).join("; ");
+}
+
+const SAFE_ATTR_NAME = /^(?:id|class|href|src|alt|title|placeholder|target|type|value|name|width|height|role|aria-[a-z0-9-]+|data-[a-z0-9-]+)$/i;
+const SAFE_CSS_PROP = /^(?:--[A-Za-z0-9_-]+|[a-z]+(?:-[a-z0-9]+)*)$/;
+
+/**
+ * Applies a single surgical direct-edit operation to an HTML source document, touching only the
+ * exact byte/character range of the affected element, attribute, or CSS token.
+ */
+export function patchHtml(html: string, op: DesignPatchOp): { html: string; changed: boolean } {
+	if (op.op === "setToken") {
+		if (!/^--[A-Za-z0-9_-]+$/.test(op.name)) return { html, changed: false };
+		const cleanVal = op.value.replace(/[;{}<>]/g, "").trim();
+		if (!cleanVal) return { html, changed: false };
+		const token = extractTokens(html).find((t) => t.name === op.name);
+		if (!token || token.value === cleanVal) return { html, changed: false };
+		return { html: html.slice(0, token.valueStart) + cleanVal + html.slice(token.valueEnd), changed: true };
+	}
+
+	const parsed = parseHtmlSource(html);
+	const node = parsed.byId.get(op.nodeId);
+	if (!node) return { html, changed: false };
+
+	if (op.op === "setText") {
+		if (node.void || node.selfClosing || node.closeStart === undefined) return { html, changed: false };
+		const escaped = escapeHtmlText(op.text);
+		const cur = html.slice(node.openEnd, node.closeStart);
+		// Preserve leading/trailing whitespace indentation if the element wrapped text on lines.
+		const lead = /^\s*\n\s*/.exec(cur)?.[0] ?? "";
+		const trail = /\n\s*$/.exec(cur)?.[0] ?? "";
+		const next = lead || trail ? `${lead}${escaped}${trail}` : escaped;
+		if (cur === next) return { html, changed: false };
+		return { html: html.slice(0, node.openEnd) + next + html.slice(node.closeStart), changed: true };
+	}
+
+	if (op.op === "setStyle") {
+		const styleAttr = node.attrs.find((a) => a.name === "style");
+		const entries = styleAttr ? parseInlineStyle(styleAttr.value) : [];
+		for (const [rawKey, rawVal] of Object.entries(op.styles)) {
+			const key = rawKey.trim().toLowerCase();
+			if (!SAFE_CSS_PROP.test(key)) continue;
+			const at = entries.findIndex(([k]) => k === key);
+			const val = rawVal === null ? "" : rawVal.replace(/[;<>]/g, "").trim();
+			if (!val) {
+				if (at >= 0) entries.splice(at, 1);
+			} else if (at >= 0) {
+				entries[at] = [key, val];
+			} else {
+				entries.push([key, val]);
+			}
+		}
+		const serialized = serializeInlineStyle(entries);
+		if (styleAttr) {
+			if (!serialized) {
+				const start = styleAttr.start > 0 && html[styleAttr.start - 1] === " " ? styleAttr.start - 1 : styleAttr.start;
+				return { html: html.slice(0, start) + html.slice(styleAttr.end), changed: true };
+			}
+			const nextAttr = `style="${escapeHtmlAttr(serialized)}"`;
+			if (html.slice(styleAttr.start, styleAttr.end) === nextAttr) return { html, changed: false };
+			return { html: html.slice(0, styleAttr.start) + nextAttr + html.slice(styleAttr.end), changed: true };
+		}
+		if (!serialized) return { html, changed: false };
+		const insert = ` style="${escapeHtmlAttr(serialized)}"`;
+		return { html: html.slice(0, node.openInsert) + insert + html.slice(node.openInsert), changed: true };
+	}
+
+	if (op.op === "setAttr") {
+		const name = op.name.trim().toLowerCase();
+		if (!SAFE_ATTR_NAME.test(name) || name.startsWith("on") || name === "data-pine-id") return { html, changed: false };
+		const existing = node.attrs.find((a) => a.name === name);
+		const val = op.value === null ? null : op.value.trim();
+		if (val && URL_ATTRS.has(name) && /^\s*(?:javascript|vbscript):/i.test(val)) return { html, changed: false };
+		if (val === null || val === "") {
+			if (!existing) return { html, changed: false };
+			const start = existing.start > 0 && html[existing.start - 1] === " " ? existing.start - 1 : existing.start;
+			return { html: html.slice(0, start) + html.slice(existing.end), changed: true };
+		}
+		const nextAttr = `${name}="${escapeHtmlAttr(val)}"`;
+		if (existing) {
+			if (html.slice(existing.start, existing.end) === nextAttr) return { html, changed: false };
+			return { html: html.slice(0, existing.start) + nextAttr + html.slice(existing.end), changed: true };
+		}
+		return { html: html.slice(0, node.openInsert) + ` ${nextAttr}` + html.slice(node.openInsert), changed: true };
+	}
+
+	if (op.op === "delete") {
+		if (node.tag === "html" || node.tag === "head" || node.tag === "body") return { html, changed: false };
+		let start = node.start;
+		let end = node.end;
+		// Clean up the line if the deleted node stood alone on it.
+		const lineStart = html.lastIndexOf("\n", start - 1) + 1;
+		const before = html.slice(lineStart, start);
+		const afterEnd = html[end] === "\r" && html[end + 1] === "\n" ? end + 2 : html[end] === "\n" ? end + 1 : end;
+		if (/^[ \t]*$/.test(before) && afterEnd > end) {
+			start = lineStart;
+			end = afterEnd;
+		}
+		return { html: html.slice(0, start) + html.slice(end), changed: true };
+	}
+
+	if (op.op === "duplicate") {
+		if (node.tag === "html" || node.tag === "head" || node.tag === "body") return { html, changed: false };
+		const snippet = html.slice(node.start, node.end);
+		const lineStart = html.lastIndexOf("\n", node.start - 1) + 1;
+		const indent = /^[ \t]*/.exec(html.slice(lineStart, node.start))?.[0] ?? "";
+		return { html: html.slice(0, node.end) + `\n${indent}${snippet}` + html.slice(node.end), changed: true };
+	}
+
+	if (op.op === "move") {
+		const parent = node.parentId ? parsed.byId.get(node.parentId) : undefined;
+		const siblings = parent ? parent.children : parsed.roots;
+		const idx = siblings.findIndex((s) => s.nodeId === node.nodeId);
+		const otherIdx = op.direction === "up" ? idx - 1 : idx + 1;
+		if (idx < 0 || otherIdx < 0 || otherIdx >= siblings.length) return { html, changed: false };
+		const a = idx < otherIdx ? siblings[idx] : siblings[otherIdx];
+		const b = idx < otherIdx ? siblings[otherIdx] : siblings[idx];
+		const aText = html.slice(a.start, a.end);
+		const bText = html.slice(b.start, b.end);
+		const between = html.slice(a.end, b.start);
+		return { html: html.slice(0, a.start) + bText + between + aText + html.slice(b.end), changed: true };
+	}
+
+	return { html, changed: false };
+}
+
+// ---- Context & Prompt Formatters ---------------------------------------------------------------
+
+/** Concise lines appended to `<pine-note>` (contextNote) when the Design pane is active or has selection/pins. */
+export function formatDesignNote(state: DesignState | undefined, workspaceDir?: string): string | undefined {
+	if (!state) return undefined;
+	if (!state.open && !state.selection && !state.pins.length) return undefined;
+	const lines: string[] = [];
+	if (state.open) {
+		const ws = state.workspace ? ` on workspace "${state.workspace}"${workspaceDir ? ` (${workspaceDir})` : ""}` : "";
+		const active = state.activeFile ? `, focused frame: ${state.activeFile}` : "";
+		const others = state.files.filter((f) => f !== state.activeFile);
+		const more = others.length ? ` (other frames on canvas: ${others.slice(0, 6).join(", ")}${others.length > 6 ? ` +${others.length - 6}` : ""})` : "";
+		lines.push(`Design pane is open${ws}${active}${more}.`);
+	}
+	if (state.selection) {
+		const s = state.selection;
+		const loc = s.lines ? ` (lines ${s.lines.start}–${s.lines.end})` : "";
+		const txt = s.text ? ` — "${s.text.replace(/\s+/g, " ").slice(0, 120)}"` : "";
+		lines.push(`Selected element in design pane: <${s.tag}> \`${s.selector}\` in ${s.file}${loc}${txt}. Call design with action "status" for its full HTML and computed styles.`);
+	}
+	if (state.pins.length) {
+		lines.push(`Design pane has ${state.pins.length} pinned annotation${state.pins.length === 1 ? "" : "s"} waiting. Call design with action "status" to read all pins, and action "clear_pins" after applying them.`);
+	}
+	return lines.join("\n");
+}
+
+/** Detailed structured summary returned by the agent's `design` tool (`action: "status"`). */
+export function formatDesignStatus(state: DesignState, workspaceDir?: string): string {
+	const out: string[] = [];
+	out.push(`Design pane: ${state.open ? "open" : "closed"}`);
+	if (state.workspace) out.push(`Workspace: ${state.workspace}${workspaceDir ? ` (${workspaceDir})` : ""}`);
+	if (state.activeFile) out.push(`Focused frame: ${state.activeFile}`);
+	if (state.preset) out.push(`Viewport preset: ${state.preset}`);
+	if (state.files.length) out.push(`Frames on canvas: ${state.files.join(", ")}`);
+	if (state.selection) {
+		const s = state.selection;
+		out.push("");
+		out.push("## Selected element");
+		out.push(`- File: ${s.file}${s.lines ? ` (lines ${s.lines.start}–${s.lines.end})` : ""}`);
+		out.push(`- Selector: ${s.selector} (<${s.tag}>${s.id ? `#${s.id}` : ""}${s.classes.length ? `.${s.classes.join(".")}` : ""})`);
+		if (s.rect) out.push(`- Box: ${Math.round(s.rect.width)}×${Math.round(s.rect.height)} at (${Math.round(s.rect.x)}, ${Math.round(s.rect.y)})`);
+		if (s.text) out.push(`- Text: ${s.text}`);
+		if (s.attrs && Object.keys(s.attrs).length) out.push(`- Attributes: ${Object.entries(s.attrs).map(([k, v]) => `${k}="${v}"`).join(" ")}`);
+		if (s.styles && Object.keys(s.styles).length) out.push(`- Computed styles: ${Object.entries(s.styles).map(([k, v]) => `${k}: ${v}`).join("; ")}`);
+		if (s.html) out.push(`- HTML:\n\`\`\`html\n${s.html}\n\`\`\``);
+	} else {
+		out.push("\nNo element currently selected.");
+	}
+	if (state.pins.length) {
+		out.push("");
+		out.push(`## Pinned annotations (${state.pins.length})`);
+		state.pins.forEach((p, i) => {
+			const loc = p.lines ? ` (lines ${p.lines.start}–${p.lines.end})` : "";
+			out.push(`${i + 1}. [${p.id}] ${p.file}${loc} — \`${p.selector}\` (<${p.tag}>): ${p.note}`);
+			if (p.text) out.push(`   Text: "${p.text.replace(/\s+/g, " ").slice(0, 140)}"`);
+			if (p.html) out.push(`   HTML: ${p.html.replace(/\s+/g, " ").slice(0, 240)}`);
+		});
+	}
+	return out.join("\n");
+}
+
+/** Formats pinned annotations (and an optional pointed-out selection) into a clean message prefix for the agent. */
+export function formatDesignPinsForPrompt(pins: ReadonlyArray<DesignPin>, selection?: DesignSelection): string {
+	const blocks: string[] = [];
+	if (pins.length) {
+		blocks.push(
+			[
+				"[Design annotations]",
+				...pins.map((p, i) => {
+					const loc = p.lines ? `:${p.lines.start}-${p.lines.end}` : "";
+					const text = p.text ? ` | text: "${p.text.replace(/\s+/g, " ").slice(0, 100)}"` : "";
+					return `${i + 1}. ${p.file}${loc} \`${p.selector}\` (<${p.tag}>)${text}\n   Note: ${p.note}`;
+				}),
+			].join("\n"),
+		);
+	} else if (selection) {
+		const loc = selection.lines ? `:${selection.lines.start}-${selection.lines.end}` : "";
+		const text = selection.text ? ` | text: "${selection.text.replace(/\s+/g, " ").slice(0, 120)}"` : "";
+		blocks.push(`[Design selection] ${selection.file}${loc} \`${selection.selector}\` (<${selection.tag}>)${text}`);
+	}
+	return blocks.join("\n\n");
+}
+
+/** Clean starter HTML template when the owner creates a new blank artboard from the Design pane. */
+export function blankDesignHtml(title = "Untitled Design", preset: DesignPreset = "desktop"): string {
+	const info = DESIGN_PRESETS.find((p) => p.id === preset);
+	const meta = info?.width && info?.height ? `\n\t<meta name="pine-artboard" content="${info.width}x${info.height}" data-label="${escapeHtmlAttr(title)}" />` : "";
+	return `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />${meta}
+	<title>${escapeHtmlText(title)}</title>
+	<style>
+		:root {
+			--bg: #faf9f6;
+			--surface: #ffffff;
+			--ink: #18181b;
+			--muted: #52525b;
+			--accent: #0f766e;
+			--border: #e4e4e7;
+		}
+		* { box-sizing: border-box; }
+		body {
+			margin: 0;
+			min-height: 100vh;
+			display: grid;
+			place-items: center;
+			padding: 48px;
+			background: var(--bg);
+			color: var(--ink);
+			font-family: system-ui, -apple-system, sans-serif;
+		}
+		.card {
+			max-width: 640px;
+			width: 100%;
+			padding: 48px;
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: 20px;
+		}
+		.eyebrow {
+			margin: 0 0 12px;
+			font-size: 13px;
+			font-weight: 600;
+			letter-spacing: 0.08em;
+			text-transform: uppercase;
+			color: var(--accent);
+		}
+		h1 {
+			margin: 0 0 16px;
+			font-size: 40px;
+			line-height: 1.1;
+			letter-spacing: -0.02em;
+		}
+		p {
+			margin: 0;
+			font-size: 18px;
+			line-height: 1.6;
+			color: var(--muted);
+		}
+	</style>
+</head>
+<body>
+	<main class="card">
+		<p class="eyebrow">Design Canvas</p>
+		<h1>${escapeHtmlText(title)}</h1>
+		<p>Click any element to inspect or edit it directly, drop a pin to annotate it, or ask the agent to redesign this page.</p>
+	</main>
+</body>
+</html>
+`;
+}

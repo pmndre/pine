@@ -16,6 +16,7 @@ pine tidies in the background on its own. `pine storage tidy` does it now.
 | Files in an agent's temp folder (`$TMPDIR`) | Some days after they were last written. The output of a command that still runs in the background stays | `cleanup.scratchDays` |
 | Caches in an agent's private home (npm, pnpm, pip, Go, a browser an agent installed, OS cache folders) | When they hold more than a number of megabytes: the ones written longest ago go first | `cleanup.cacheMb` |
 | Files in workspace folders you named for an agent | Some days after they were last written | `cleanup.folders` |
+| Saved design workspaces (`agents/<agent>/designs`) | Some days after their files were last modified. Workspaces open in a conversation are never removed | `cleanup.designDays` |
 | Other files in a workspace | When the agent released them, the main agent agreed and nothing used them for a while ("Tidying a workspace") | `cleanup.tidy`, `cleanup.idleDays`, `cleanup.reviewDays` |
 | What was tidied out of a workspace (`~/.pine/trash/<agent>`) | Some days after it was put there | `cleanup.trashDays` |
 | Files an event source received (mail attachments, Telegram pictures, FTP uploads) | After some days, even when the source is stopped. Removing a source deletes its received files at once | `cleanup.receivedDays` |
@@ -42,6 +43,7 @@ once; for `idleDays`: no waiting). `cleanup.folders` takes whole days from `1` t
 | `cleanup.idleDays` | `14` | With `auto`: a file goes only when nothing wrote or used it for this many days. |
 | `cleanup.trashDays` | `7` | Days a tidied file waits in pine's trash (`~/.pine/trash/<agent>`). `0`: deleted at once. |
 | `cleanup.receivedDays` | `7` | Days a file an event source received is kept. A source's own `keepDays`, where it has one, comes first. |
+| `cleanup.designDays` | `30` | Days an untouched design workspace in `agents/<id>/designs` is kept before automatic removal. `0`: keep forever. |
 | `cleanup.folders` | none | For one agent only: folders of its workspace and after how many days a file there is deleted, e.g. `{ "audio": 2 }`. |
 | `cleanup.protect` | none | For one agent only: files and folders of its workspace that nothing ever removes, e.g. `["projects", "contacts.csv"]`. |
 | `cleanup.reviewDays` | `7` | For all agents only: every so many days pine has the main agent tidy the workspaces. `0`: never by itself. |
@@ -49,7 +51,7 @@ once; for `idleDays`: no waiting). `cleanup.folders` takes whole days from `1` t
 | `cleanup.eventDays` | `30` | For all agents only: days the event log reaches back. |
 | `cleanup.logMb` | `10` | For all agents only: most megabytes of the log file. |
 
-The first eight hold for every agent, and an agent can have its own.
+The first nine hold for every agent, and an agent can have its own.
 
 | Where | For all agents | For one agent |
 |---|---|---|
@@ -87,7 +89,7 @@ Every agent has the `cleanup` tool for itself. Tell it in your own words; it tur
 
 | Argument | What it does |
 |---|---|
-| `conversationDays`, `runDays`, `scratchDays`, `cacheMb`, `idleDays`, `trashDays`, `receivedDays` | A whole number, or `default` for your setting for all agents |
+| `conversationDays`, `runDays`, `scratchDays`, `cacheMb`, `idleDays`, `trashDays`, `receivedDays`, `designDays` | A whole number, or `default` for your setting for all agents |
 | `tidy` | `auto`, `ask`, `off` or `default` |
 | `sweep` | Folders cleared by age, added or changed: `"audio: 3, exports: 14"` (whole days, `1`–`3650`) |
 | `unsweep` | Folders to stop emptying by age |
@@ -121,10 +123,10 @@ For another agent's files the main agent uses `clean_workspace` ("Tidying a work
 
 | Where | What you get |
 |---|---|
-| `pine storage` | What pine's home holds: for each agent its conversations, sub-agent records, workspace, trash, temp files and caches, with what goes by itself for it; pine's database and log; worktrees nobody works in |
-| `pine storage tidy` | Runs the same full pass pine runs every six hours (conversations, runs, temp files, caches, swept folders, trash, received files, worktrees, event log, tool pictures and log rotation) |
+| `pine storage` | What pine's home holds: for each agent its conversations, sub-agent records, workspace, designs, trash, temp files and caches, with what goes by itself for it; pine's database and log; worktrees nobody works in |
+| `pine storage tidy` | Runs the same full pass pine runs every six hours (conversations, runs, temp files, caches, swept folders, designs, trash, received files, worktrees, event log, tool pictures and log rotation) |
 | `pine storage review` | Has the main agent go through the agents' workspaces with them now |
-| `pine storage clear <agent> caches\|temp\|trash` | Empties one of an agent's places that hold nothing it relies on |
+| `pine storage clear <agent> caches\|temp\|trash\|designs` | Empties one of an agent's places that hold nothing it relies on (or clears saved design workspaces) |
 | `pine storage fold <folder>`, `pine storage discard <folder>` | A worktree nobody works in: keep its work on its branch and remove the folder, or drop both |
 | Settings > Storage in the Pine app | The same, with Tidy now, Review workspaces, a Clear button per agent, and a Trash viewer (inspect files, Put back, Delete, Delete all) |
 | `storage` (the main agent's tool) | The same list, for the agent to read when you ask about disk space |

@@ -104,7 +104,8 @@ export function gitTitle(git: GitBrief, kind: "folder" | "worktree"): string {
 export function FolderGitChip({ git, className }: { git: GitBrief; className?: string }) {
 	if (!git.branch) return null;
 	const hasPr = Boolean(git.pr);
-	const hasSync = hasPr ? git.behind > 0 : git.ahead > 0 || git.behind > 0;
+	const prActive = git.pr?.state === "open" || git.pr?.state === "draft";
+	const hasSync = hasPr ? prActive && git.behind > 0 : git.ahead > 0 || git.behind > 0;
 	const ciTone = ciDotTone(git.pr?.ci);
 	const collapsedSyncTone = !git.dirty && !ciTone && hasSync ? (git.behind > 0 ? "bg-warn" : "bg-add") : undefined;
 	if (hasPr && git.pr) {
@@ -168,8 +169,8 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
 
 /**
  * Unified secondary-badge git chip for a worktree conversation row, matching `FolderGitChip`:
- * - With PR: `[#42 ● 2/3]` (plus `↓N` if behind base; `+added −removed` deferred to `@[340px]/row`, tooltip & CodePanel)
- * - Without PR: `[↑3 +184 −42]` (plus `•` if dirty) or `[merged]`
+ * - With PR: `[#42 ● 2/3]` (plus `↓N` if open/draft and behind base; `+added −removed` deferred to `@[340px]/row`, tooltip & CodePanel)
+ * - Without PR: `[+184 −42]` (plus `•` if dirty; `↑↓` stays in tooltip & CodePanel and takes over when diff sheds below 232px) or `[↑3]` when no diff, or `[merged]`
  * Sheds progressively via `@container/row` and never renders an empty pill at any width.
  */
 export function GitCounts({ git, className }: { git: GitBrief; className?: string }) {
@@ -184,9 +185,10 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 	}
 	const added = git.added ?? 0;
 	const removed = git.removed ?? 0;
-	const hasDiff = added > 0 || removed > 0;
 	const hasPr = Boolean(git.pr);
-	const hasSync = hasPr ? git.behind > 0 : git.ahead > 0 || git.behind > 0;
+	const prActive = git.pr?.state === "open" || git.pr?.state === "draft";
+	const hasDiff = (added > 0 || removed > 0) && (!hasPr || prActive);
+	const hasSync = hasPr ? prActive && git.behind > 0 : git.ahead > 0 || git.behind > 0;
 	const hasRemote = Boolean(git.pr || git.stack);
 	const showMerged = Boolean(git.merged && !git.dirty && git.pr?.state !== "merged");
 	if (!hasSync && !git.dirty && !hasDiff && !hasRemote && !showMerged) return null;
@@ -202,11 +204,13 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 					: git.stack || hasDiff
 						? SHOW_DIFF
 						: SHOW_ROW_GIT;
+	// Without a PR, keep the pill compact: show `+added −removed` at >=232px and fall back to `↑↓` only when diff sheds.
+	const syncShow = !hasPr && hasDiff ? `${SHOW_SYNC} @[232px]/row:hidden` : SHOW_SYNC;
 	return (
 		<Badge variant="secondary" data-slot="row-git" className={cn(rowShow, "shrink-0 justify-start font-mono tabular-nums", className)}>
 			{showMerged ? <span className="text-add">merged</span> : null}
 			{hasSync ? (
-				<span data-slot="git-sync" className={cn(SHOW_SYNC, "items-center gap-1")}>
+				<span data-slot="git-sync" className={cn(syncShow, "items-center gap-1")}>
 					{!hasPr && git.ahead > 0 ? <span className="text-add">↑{count(git.ahead)}</span> : null}
 					{git.behind > 0 ? <span className="text-warn">↓{count(git.behind)}</span> : null}
 				</span>

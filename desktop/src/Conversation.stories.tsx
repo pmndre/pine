@@ -1,9 +1,11 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { expect, waitFor } from "storybook/test";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
 import type { Approval } from "./api.ts";
+import { Composer } from "./Composer.tsx";
 import { ConversationSkeleton as ConversationSkeletonView, OwnerActions, OwnerTurn, Row, Welcome } from "./Conversation.tsx";
-import { type Item, Tab } from "./model.ts";
+import { type Item, store, Tab } from "./model.ts";
 
 // A conversation as the app draws it: each item is a Row, the way the transcript lists them.
 // The items are made by hand, as the model would make them from what the daemon says.
@@ -212,3 +214,55 @@ export const OwnerTurnSkeleton: Story = { args: { items: [] }, render: () => <Ow
 
 /** Where a conversation begins, while the agent is not known yet. */
 export const WelcomeSkeleton: Story = { args: { items: [] }, render: () => <Welcome skeleton /> };
+
+const COMPOSER_WIDTHS = [280, 320, 384, 448, 512, 576, 672, 766] as const;
+
+function ComposerAtWidths() {
+	store.platform = "darwin";
+	store.agents = [{ id: "dev", description: "Coding", model: "anthropic/claude-sonnet-4-5", mode: "auto", thinking: "medium", main: false, workspace: "/tmp/dev", delegates: [] }];
+	store.taints = new Map([["dev:story-responsive", "web_fetch"]]);
+	const tab = new Tab("chat", "dev", "story-responsive");
+	tab.folder = "/Users/dev/dev/_test/pine/.pine/worktrees/smxcb3ed3";
+	tab.running.add(1);
+	return (
+		<div className="flex flex-col gap-6">
+			{COMPOSER_WIDTHS.map((w) => (
+				<div key={w} data-width={w} style={{ width: w }} className="flex flex-col gap-1">
+					<span className="font-mono text-xs text-muted-foreground">{w}px</span>
+					<Composer tab={tab} />
+				</div>
+			))}
+		</div>
+	);
+}
+
+/**
+ * The composer toolbar across widths (from sub-minimum 280px up to full max-w-3xl 766px) with every control
+ * shown (tainted + Trust thread + mic + stop + worktree folder): buttons stay strictly inside the input border
+ * and visible labels never collapse into 1-letter fragments.
+ */
+export const ComposerResponsive: Story = {
+	args: { items: [] },
+	render: () => <ComposerAtWidths />,
+	play: async () => {
+		for (const w of COMPOSER_WIDTHS) {
+			const group = await waitFor(() => document.querySelector<HTMLElement>(`[data-width="${w}"] [data-slot="input-group"]`)!);
+			const box = group.getBoundingClientRect();
+			const controls = group.querySelectorAll<HTMLElement>('[data-slot="input-group-addon"][data-align="block-end"] button, [data-slot="input-group-addon"][data-align="block-end"] [data-slot="badge"]');
+			await expect(controls.length).toBeGreaterThanOrEqual(8);
+			for (const el of controls) {
+				const r = el.getBoundingClientRect();
+				await expect(r.left).toBeGreaterThanOrEqual(box.left - 0.5);
+				await expect(r.right).toBeLessThanOrEqual(box.right + 0.5);
+				await expect(r.bottom).toBeLessThanOrEqual(box.bottom + 0.5);
+			}
+			// Whenever the folder or model text label is visible, it keeps meaningful width (never a 1-letter sliver).
+			for (const ctl of ["model", "folder"] as const) {
+				const label = group.querySelector<HTMLElement>(`[data-control="${ctl}"] span`);
+				if (label && getComputedStyle(label).display !== "none") {
+					await expect(label.getBoundingClientRect().width).toBeGreaterThanOrEqual(32);
+				}
+			}
+		}
+	},
+};

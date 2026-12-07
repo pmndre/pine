@@ -123,7 +123,8 @@ test("zulip: filters, expired queue and a bad key", async (t) => {
 	t.after(() => z.close());
 	const source = { type: "zulip", site: z.apiBase, email: EMAIL, key: KEY, keywords: ["release"], mentions: true, streams: ["general"], local: true };
 	const h = await harness({ pine: { sources: { team: source, broken: { ...source, key: "wrong" } }, subscribe: ["team", "broken"] }, agents: { main: {} } });
-	await until(() => h.pine.sources.list().find((s) => s.name === "team")?.running, 4000, "the source to run");
+	t.after(() => h.close());
+	await until(() => /^connected since/.test(h.pine.sources.list().find((s) => s.name === "team")?.status ?? ""), 4000, "the queue to be registered");
 	await until(() => /Zulip refused|Unauthorized/.test(h.pine.sources.list().find((s) => s.name === "broken")!.status ?? ""), 4000, "the bad key to be refused");
 	assert.match(h.pine.sources.list().find((s) => s.name === "broken")!.status ?? "", /Unauthorized/);
 	// A message that neither mentions the bot nor has the word is not reported.
@@ -138,7 +139,6 @@ test("zulip: filters, expired queue and a bad key", async (t) => {
 	z.message("alex@example.com", "another release", { flags: ["mentioned"] });
 	await until(() => h.pine.sources.list().find((s) => s.name === "team")?.events === 2, 5000, "the event after the new queue");
 	assert.ok(z.calls.filter((c) => c.url === "/api/v1/register").length >= 2, "a queue was registered again");
-	await h.close();
 });
 
 test("zulip: an answer to what somebody wrote is never posted by itself, and the bot joins nothing", async (t) => {

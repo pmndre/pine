@@ -19,7 +19,7 @@ import {
 import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, renameConversationSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
@@ -30,6 +30,8 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
+import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState } from "./design.ts";
+import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, Kv, State, TaskStore } from "./store.ts";
@@ -56,7 +58,7 @@ import * as worktrees from "./worktrees.ts";
 import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type WorkspaceEntry } from "./cleanup.ts";
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
-import { computeStacks, fetchRepoPrs, repoGitHubSlug } from "./github.ts";
+import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { branchFile, onBranchEntries, ownerMessage, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun } from "./acp.ts";
@@ -415,6 +417,8 @@ export interface Storage {
 		/** What its sub-agents and the tasks handed to it did, step by step. */
 		runs: number;
 		workspace: number;
+		/** Saved design workspaces under `agents/<id>/designs`. */
+		designs: number;
 		/** What was tidied out of its workspace and waits to be deleted. */
 		trash: number;
 		/** Its temp folder. */
@@ -995,6 +999,15 @@ export class AgentManager {
 		if (local) this.allowLocal(perm, local.key);
 		this.stir(perm);
 		return this.withVisited(perm, await this.views.open(perm, url));
+	}
+
+	/** Owner-only element inspection at (x, y) in the conversation's live browser tab. */
+	async browserInspect(agentId: string, session: string, x: unknown, y: unknown): Promise<unknown> {
+		const perm = this.browserOf(agentId, session);
+		const nx = typeof x === "number" && Number.isFinite(x) ? x : undefined;
+		const ny = typeof y === "number" && Number.isFinite(y) ? y : undefined;
+		if (nx === undefined || ny === undefined) return undefined;
+		return this.views.inspect(perm, nx, ny);
 	}
 
 	/** The programs a conversation's commands left running (a development server, a watcher). */
@@ -2548,7 +2561,7 @@ export class AgentManager {
 		const tip = (await worktrees.status(tree)).head;
 		const r = await worktrees.merge(tree, how, message);
 		this.gitCache = undefined;
-		if (r.how === "squash") this.kv.set(`worktree:${agentId}:${key}`, { ...tree, squashed: tip });
+		if (tip) this.kv.set(`worktree:${agentId}:${key}`, { ...tree, ...(r.how === "squash" ? { squashed: tip } : {}), mergedCommit: tip });
 		this.log.info(`${tree.branch} of the conversation ${key} of ${agentId} was merged into ${tree.base} (${r.how}, ${r.commits} commit${r.commits === 1 ? "" : "s"})`);
 		return r;
 	}
@@ -2662,6 +2675,7 @@ export class AgentManager {
 		this.prCache.clear();
 		this.prPending.clear();
 		this.slugCache.clear();
+		clearGhTokenCache();
 		this.gitCacheGen++;
 		this.gitCache = undefined;
 		for (const slug of had) this.bus.publish("pine/git-remote", { slug }, { persist: false, source: "pine" });
@@ -2670,7 +2684,7 @@ export class AgentManager {
 	/** Invalidate cached remote PR state and trigger a fresh background refresh (after sign-in). */
 	triggerRemoteRefresh(): void {
 		this.clearPrCache();
-		if (!this.cfg.githubToken || this.stopping) return;
+		if (this.stopping) return;
 		void this.gitStatus(true).catch(() => {});
 	}
 
@@ -2710,16 +2724,25 @@ export class AgentManager {
 		return age >= (hasPending ? 20_000 : 60_000);
 	}
 
-	private refreshRemotePrs(slug: string, branches: string[]): void {
-		const token = this.cfg.githubToken;
+	private refreshRemotePrs(slug: string, branches: string[], token: string, source: "env" | "gh"): void {
 		if (!token || this.stopping || this.prPending.has(slug)) return;
 		const epoch = this.prEpoch;
 		const run = (async () => {
 			try {
 				const res = await fetchRepoPrs(slug, branches, token);
-				if (this.stopping || epoch !== this.prEpoch || !this.cfg.githubToken) return;
+				if (this.stopping || epoch !== this.prEpoch) return;
 				const prev = this.prCache.get(slug);
 				const now = Date.now();
+				if (res.unauthorized) {
+					if (source === "gh") clearGhTokenCache();
+					this.prCache.set(slug, { at: now, prs: new Map(), rateLimitedUntil: now + 5 * 60_000, limited: true });
+					if (prev && prev.prs.size > 0) {
+						this.gitCacheGen++;
+						this.gitCache = undefined;
+						this.bus.publish("pine/git-remote", { slug }, { persist: false, source: "pine" });
+					}
+					return;
+				}
 				if (res.rateLimitedUntil && res.prs.size === 0 && prev && prev.prs.size > 0) {
 					this.prCache.set(slug, { at: prev.at, prs: prev.prs, rateLimitedUntil: res.rateLimitedUntil, limited: true });
 					return;
@@ -2748,7 +2771,15 @@ export class AgentManager {
 	private async collectGitStatus(fresh: boolean): Promise<{ folders: Record<string, GitBrief>; worktrees: Record<string, GitBrief>; remote: { configured: boolean } }> {
 		const folders: Record<string, GitBrief> = {};
 		const trees: Record<string, GitBrief> = {};
-		const records = this.worktreeRecords().filter((r) => Boolean(this.cfg.agents[r.agent])).slice(0, 50);
+		const allRecords = this.worktreeRecords().filter((r) => Boolean(this.cfg.agents[r.agent]));
+		// Prioritize most recently active worktrees so active/recently-merged PRs never fall past the 30-branch GraphQL cap.
+		const lastBySession = new Map<string, number>();
+		for (const agentId of new Set(allRecords.map((r) => r.agent))) {
+			for (const s of this.tasks.sessions(agentId)) lastBySession.set(`${agentId}:${sessionKey(s.session)}`, s.last);
+		}
+		const records = allRecords
+			.sort((a, b) => (lastBySession.get(`${b.agent}:${sessionKey(b.session)}`) ?? 0) - (lastBySession.get(`${a.agent}:${sessionKey(a.session)}`) ?? 0))
+			.slice(0, 50);
 		const treeKeys = new Set(records.map((r) => `${r.agent}:${r.session}`));
 		const repoFolders = new Set<string>();
 		for (const r of records) if (fs.existsSync(r.tree.repo)) repoFolders.add(r.tree.repo);
@@ -2763,7 +2794,8 @@ export class AgentManager {
 			if (ok) repoFolders.add(dir);
 		}
 		const folderDirs = [...repoFolders].slice(0, 30);
-		const configured = Boolean(this.cfg.githubToken);
+		const auth = await resolveGitHubToken(this.cfg);
+		const configured = Boolean(auth);
 		const now = Date.now();
 		const slugTargets = new Map<string, string>();
 		if (configured) {
@@ -2785,6 +2817,7 @@ export class AgentManager {
 						: s.dirty > 0
 							? await uncommittedDiffStat(r.tree.path).catch(() => undefined)
 							: undefined;
+				const merged = s.gone ? false : await worktrees.wasMerged(r.tree, s).catch(() => false);
 				trees[`${r.agent}:${r.session}`] = {
 					branch: r.tree.branch,
 					base: r.tree.base,
@@ -2793,7 +2826,7 @@ export class AgentManager {
 					dirty: s.dirty,
 					...(stat && stat.added > 0 ? { added: stat.added } : {}),
 					...(stat && stat.removed > 0 ? { removed: stat.removed } : {}),
-					...(s.merged && s.head !== r.tree.from ? { merged: true } : {}),
+					...(merged ? { merged: true } : {}),
 					...(s.gone ? { gone: true } : {}),
 				};
 			}),
@@ -2817,19 +2850,20 @@ export class AgentManager {
 
 		const branchesBySlug = new Map<string, Set<string>>();
 		if (configured) {
-			const recordBranch = (slug: string, branch: string) => {
+			const ensureSlug = (slug: string) => {
 				let set = branchesBySlug.get(slug);
 				if (!set) branchesBySlug.set(slug, (set = new Set()));
-				set.add(branch);
+				return set;
 			};
 			for (const dir of folderDirs) {
 				const b = folders[dir];
 				if (!b?.branch) continue;
 				const slug = this.slugCache.get(realish(dir))?.slug;
 				if (!slug) continue;
-				recordBranch(slug, b.branch);
+				// Register the slug so open PRs are polled without querying historical merged/closed PRs on long-lived folder branches (e.g. next -> main).
+				ensureSlug(slug);
 				const pr = this.prCache.get(slug)?.prs.get(b.branch);
-				if (pr) b.pr = pr;
+				if (pr && (pr.state === "open" || pr.state === "draft")) b.pr = pr;
 			}
 			for (const r of records) {
 				const wtKey = `${r.agent}:${r.session}`;
@@ -2837,21 +2871,28 @@ export class AgentManager {
 				if (!b?.branch) continue;
 				const slug = this.slugCache.get(realish(r.tree.repo))?.slug;
 				if (!slug) continue;
-				recordBranch(slug, b.branch);
+				ensureSlug(slug).add(b.branch);
 				const pr = this.prCache.get(slug)?.prs.get(b.branch);
 				if (pr) b.pr = pr;
 			}
 		}
 
+		// Only active (open/draft/local-unmerged) branches form stacks; integration branches stay stack roots.
+		const integrationBranches = new Set(["main", "master", "next", "develop", "dev", "trunk"]);
 		const stackEntries: Array<{ key: string; repo: string; branch?: string; parent?: string }> = [];
 		for (const dir of folderDirs) {
 			const b = folders[dir];
-			if (b?.branch) stackEntries.push({ key: `folder:${dir}`, repo: realish(dir), branch: b.branch, parent: b.pr?.base });
+			if (b?.branch && b.pr && (b.pr.state === "open" || b.pr.state === "draft") && !integrationBranches.has(b.branch)) {
+				stackEntries.push({ key: `folder:${dir}`, repo: realish(dir), branch: b.branch, parent: b.pr.base });
+			}
 		}
 		for (const r of records) {
 			const wtKey = `${r.agent}:${r.session}`;
 			const b = trees[wtKey];
-			if (b?.branch) stackEntries.push({ key: `wt:${wtKey}`, repo: realish(r.tree.repo), branch: b.branch, parent: b.pr?.base ?? r.tree.base });
+			const activePr = !b?.pr || b.pr.state === "open" || b.pr.state === "draft";
+			if (b?.branch && !b.merged && activePr) {
+				stackEntries.push({ key: `wt:${wtKey}`, repo: realish(r.tree.repo), branch: b.branch, parent: b.pr?.base ?? r.tree.base });
+			}
 		}
 		const stacks = computeStacks(stackEntries);
 		for (const dir of folderDirs) {
@@ -2864,10 +2905,10 @@ export class AgentManager {
 			if (st && trees[wtKey]) trees[wtKey].stack = st;
 		}
 
-		if (configured) {
+		if (auth) {
 			for (const [slug, branches] of branchesBySlug) {
 				const list = [...branches];
-				if (this.prNeedsRefresh(slug, list, fresh)) this.refreshRemotePrs(slug, list);
+				if (this.prNeedsRefresh(slug, list, fresh)) this.refreshRemotePrs(slug, list, auth.token, auth.source);
 			}
 		}
 
@@ -2924,6 +2965,7 @@ export class AgentManager {
 			todos: this.todosOf(agentId, session),
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
+			design: this.designOf(agentId, session),
 		};
 	}
 
@@ -3420,7 +3462,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "folder", "model", "thinking", "mode", "group", "name"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 		}
 		// Drop references to the removed conversation from workspace release records.
@@ -3690,7 +3732,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "name"]) {
+			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "design", "name"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -4008,8 +4050,8 @@ export class AgentManager {
 	 * has waited long enough in pine's trash. Not while it is working: a cache or a temp
 	 * file may be in use.
 	 */
-	async tidyAgent(agent: AgentConfig, except?: number): Promise<{ scratch: number; caches: number; folders: number; trash: number }> {
-		const out = { scratch: 0, caches: 0, folders: 0, trash: 0 };
+	async tidyAgent(agent: AgentConfig, except?: number): Promise<{ scratch: number; caches: number; folders: number; trash: number; designs: number }> {
+		const out = { scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0 };
 		if (this.workingNow(agent.id, except)) return out;
 		const rules = cleanupOf(this.cfg, agent);
 		const home = path.join(this.cfg.home, "sandbox", agent.id);
@@ -4027,16 +4069,22 @@ export class AgentManager {
 			out.folders += await removeOld(workspace, dir, days, rules.protect.map((p) => path.join(workspace, p)));
 		}
 		out.trash = await emptyTrash(trashDir(this.cfg.home), agent.id, rules.trashDays, trashMetaFile(this.cfg));
+		const activeDesigns = new Set<string>();
+		for (const key of this.kv.keys(`design:${agent.id}:`)) {
+			const state = this.kv.get<DesignState>(key);
+			if (state?.open && state.workspace) activeDesigns.add(state.workspace);
+		}
+		out.designs = await pruneOldDesigns(agentDesignsDir(agent), rules.designDays, activeDesigns);
 		return out;
 	}
 
 	/**
 	 * Everything the cleanup settings say goes for one agent, now instead of at the next tidying: its
 	 * conversations that have reached their time, what its sub-agents did, old temp files, caches above the
-	 * cap, the folders emptied by age and what has waited long enough in pine's trash. `except`: the run that
-	 * asks for it, which does not count as the agent working.
+	 * cap, the folders emptied by age, old design workspaces and what has waited long enough in pine's trash.
+	 * `except`: the run that asks for it, which does not count as the agent working.
 	 */
-	async tidyNow(agentId: string, except?: number): Promise<{ conversations: number; runs: number; scratch: number; caches: number; folders: number; trash: number; sources: number }> {
+	async tidyNow(agentId: string, except?: number): Promise<{ conversations: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; sources: number }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`there is no agent "${agentId}". Agents: ${Object.keys(this.cfg.agents).join(", ")}`);
 		if (this.workingNow(agentId, except)) throw new Error(`${agentId} is working right now. Clean up when it is done`);
@@ -4044,7 +4092,7 @@ export class AgentManager {
 		const runs = this.tidyRuns(agent);
 		const a = await this.tidyAgent(agent, except);
 		const sources = this.sources?.pruneReceived(agentId) ?? 0;
-		this.log.info(`cleaned up for ${agentId} now: ${conversations} conversations, ${runs} sub-agent records, ${a.scratch} temp files, ${sizeText(a.caches)} of caches, ${a.folders} files in folders emptied by age, ${a.trash} trashed item${a.trash === 1 ? "" : "s"}${sources ? `, ${sources} received files` : ""}`);
+		this.log.info(`cleaned up for ${agentId} now: ${conversations} conversations, ${runs} sub-agent records, ${a.scratch} temp files, ${sizeText(a.caches)} of caches, ${a.folders} files in folders emptied by age, ${a.trash} trashed item${a.trash === 1 ? "" : "s"}${a.designs ? `, ${a.designs} design workspace${a.designs === 1 ? "" : "s"}` : ""}${sources ? `, ${sources} received files` : ""}`);
 		return { conversations, runs, ...a, sources };
 	}
 
@@ -4198,13 +4246,13 @@ export class AgentManager {
 	 * (`pruneConversations`), then what each agent left behind, then the worktrees that are nobody's.
 	 * One step that fails says so and does not stop the others.
 	 */
-	async tidy(): Promise<{ conversations: number; runs: number; scratch: number; caches: number; folders: number; trash: number; worktrees: number; sources: number }> {
+	async tidy(): Promise<{ conversations: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; worktrees: number; sources: number }> {
 		// One at a time: a second call waits for the one that runs, then does its own pass.
 		const before = this.tidying;
 		let done!: () => void;
 		this.tidying = new Promise<void>((r) => (done = r));
 		await before;
-		const out = { conversations: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, worktrees: 0, sources: 0 };
+		const out = { conversations: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, worktrees: 0, sources: 0 };
 		if (this.stopping) {
 			done();
 			return out;
@@ -4220,6 +4268,7 @@ export class AgentManager {
 					out.caches += a.caches;
 					out.folders += a.folders;
 					out.trash += a.trash;
+					out.designs += a.designs;
 				} catch (e) {
 					this.log.warn(`could not tidy what ${agent.id} left behind: ${errText(e)}`);
 				}
@@ -4259,6 +4308,7 @@ export class AgentManager {
 			const runs = await of(tasksDir);
 			const conversations = (await sizeOf(sessions, (f) => f === tasksDir)).bytes;
 			const workspace = realish(agent.workspace);
+			const designs = await of(agentDesignsDir(agent));
 			const trash = await of(trashDir(this.cfg.home, agent.id));
 			const workspaceBytes = (await sizeOf(workspace)).bytes;
 			const cacheList = await caches(home);
@@ -4272,6 +4322,7 @@ export class AgentManager {
 				conversations,
 				runs,
 				workspace: workspaceBytes,
+				designs,
 				trash,
 				scratch,
 				caches: kept,
@@ -4283,28 +4334,45 @@ export class AgentManager {
 		const orphans: Storage["orphans"] = [];
 		for (const o of this.orphans()) orphans.push({ path: o.tree.path, branch: o.tree.branch, repo: o.tree.repo, bytes: await of(o.tree.path), left: o.left });
 		for (const x of await this.strangers()) orphans.push({ path: x.path, branch: x.branch ?? "(no branch)", repo: x.repo, bytes: await of(x.path) });
-		const total = Object.values(pine).reduce((a, b) => a + b, 0) + agents.reduce((n, a) => n + a.conversations + a.runs + a.workspace + a.trash + a.scratch + a.caches + a.home, 0);
+		const total = Object.values(pine).reduce((a, b) => a + b, 0) + agents.reduce((n, a) => n + a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home, 0);
 		return { total, pine, agents, orphans };
 	}
 
 	/**
 	 * Empty one of the places of an agent that hold nothing it relies on, by the owner's own hand
-	 * (the storage page's Clear, `pine storage clear`): its caches, its temp folder, or its folder
-	 * in pine's trash. Returns the bytes that went.
+	 * (the storage page's Clear, `pine storage clear`): its caches, its temp folder, its folder
+	 * in pine's trash, or its design workspaces. Returns the bytes that went.
 	 */
-	async clearStorage(agentId: string, what: "caches" | "scratch" | "trash"): Promise<number> {
+	async clearStorage(agentId: string, what: "caches" | "scratch" | "trash" | "designs"): Promise<number> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		if (this.workingNow(agentId)) throw new Error(`${agentId} is working right now; clear it when it is done`);
 		const home = path.join(this.cfg.home, "sandbox", agentId);
 		if (what === "caches") return clearCaches(home);
+		if (what === "designs") {
+			const dir = agentDesignsDir(agent);
+			const before = (await sizeOf(dir)).bytes;
+			if (fs.existsSync(dir)) {
+				const entries = fs.readdirSync(dir).map((n) => path.join(dir, n));
+				await removeAll(dir, entries);
+			}
+			// Reset any open canvas design state for this agent so open tabs reflect the cleared folder immediately.
+			for (const key of this.kv.keys(`design:${agentId}:`)) {
+				const session = key.slice(`design:${agentId}:`.length);
+				const cur = this.designOf(agentId, session);
+				const browserPins = cur.pins.filter((p) => p.source === "browser");
+				const browserSel = cur.selection?.source === "browser" ? cur.selection : null;
+				this.setDesign(agentId, session, { workspace: null, files: [], activeFile: null, selection: browserSel, pins: browserPins }, "owner");
+			}
+			return Math.max(0, before - (await sizeOf(dir)).bytes);
+		}
 		if (what === "trash") {
 			const dir = trashDir(this.cfg.home, agentId);
 			const before = (await sizeOf(dir)).bytes;
 			await emptyTrash(trashDir(this.cfg.home), agentId, 0, trashMetaFile(this.cfg));
 			return Math.max(0, before - (await sizeOf(dir)).bytes);
 		}
-		if (what !== "scratch") throw new Error('what: "caches", "scratch" or "trash"');
+		if (what !== "scratch") throw new Error('what: "caches", "scratch", "trash" or "designs"');
 		const tmp = path.join(home, "tmp");
 		const before = (await sizeOf(tmp)).bytes;
 		const keep = this.programs.outputs(agentId).map((p) => realish(p));
@@ -5721,32 +5789,35 @@ export class AgentManager {
 	boardAct(itemId: number, action: unknown, text?: unknown): { ok: true } {
 		const item = this.boards.item(itemId);
 		if (!item) throw new Error("there is nothing with that number on a board");
-		// A sub-agent that was started for this task alone is stopped when the task is taken from it.
+		// A sub-agent that was started for this task alone is stopped when the task is taken from it, after the board
+		// change: a pending sub-agent ends at once and then holds nothing for `boardsAfter` to give out again.
 		const stopWorker = () => {
 			const worker = this.poolWorker(item);
 			if (worker) this.cancel(worker.id);
 		};
-		if (action === "remove") return stopWorker(), this.boards.removeItem(itemId), { ok: true };
+		if (action === "remove") return this.boards.removeItem(itemId), stopWorker(), { ok: true };
 		if (item.kind !== "task") throw new Error("that is a note: it can only be removed");
 		if (action === "reopen" || action === "answer") {
 			if (action === "answer" && !String(text ?? "").trim()) throw new Error("give the answer");
-			stopWorker();
 			if (action === "answer") this.boards.answer(itemId, String(text), { by: "owner", trust: "owner" });
 			else this.boards.reopen(itemId);
+			stopWorker();
 			return { ok: true };
 		}
-		if (action === "done") return this.boards.settle(itemId, "done", String(text ?? "").trim() || "settled by the owner"), { ok: true };
+		if (action === "done") return this.boards.settle(itemId, "done", String(text ?? "").trim() || "settled by the owner"), stopWorker(), { ok: true };
 		throw new Error('"action" is one of reopen, answer, done, remove');
 	}
 
-	/** Remove a board with everything on it: the owner's hand, and `board_remove`. A pool's sub-agent at work on one of its tasks is stopped first. */
+	/**
+	 * Remove a board with everything on it: the owner's hand, and `board_remove`. A pool's sub-agent at work on one of
+	 * its tasks is stopped after the board is gone, as in `boardAct`: its tasks are not given out again on the way.
+	 */
 	boardRemove(id: number): { removed: boolean } {
-		for (const item of this.boards.items(id, { kind: "task" })) {
-			const worker = this.poolWorker(item);
-			if (worker) this.cancel(worker.id);
-		}
+		const workers = this.boards.items(id, { kind: "task" }).map((item) => this.poolWorker(item)).filter((w): w is Task => !!w);
 		this.poolTold.delete(id);
-		return { removed: this.boards.remove(id) };
+		const removed = this.boards.remove(id);
+		for (const worker of workers) this.cancel(worker.id);
+		return { removed };
 	}
 
 	// ---- sessions ------------------------------------------------------------------------------
@@ -6380,9 +6451,36 @@ export class AgentManager {
 		this.appendLive(this.liveTurns.has(task.id) ? task.id : (task.meta.root ?? task.id), ev);
 	}
 
+	/** The Design pane state for a conversation (open artboards, selected element, pinned annotations). */
+	designOf(agentId: string, session: string): DesignState {
+		if (!this.cfg.agents[agentId]) return EMPTY_DESIGN;
+		const key = sessionKey(session);
+		const kept = this.kv.get<DesignState>(`design:${agentId}:${key}`);
+		return kept ? sanitizeDesignState(kept, EMPTY_DESIGN) : { ...EMPTY_DESIGN, files: [], pins: [] };
+	}
+
+	/** Returns `agents/<id>/designs`, where this agent's Design workspaces live. */
+	designsDir(agentId: string): string | undefined {
+		const agent = this.cfg.agents[agentId];
+		return agent ? agentDesignsDir(agent) : undefined;
+	}
+
+	/** Updates a conversation's Design pane state and notifies UIs on `pine/design`. */
+	setDesign(agentId: string, session: string, patch: unknown, source: "owner" | "agent"): DesignState {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		const perm = `${agentId}:${key}`;
+		const cur = this.designOf(agentId, key);
+		const next = sanitizeDesignState(patch, cur);
+		this.kv.set(`design:${perm}`, next);
+		this.bus.publish("pine/design", { agent: agentId, session: key, source, state: next }, { persist: false, source: source === "agent" ? `agent:${agentId}` : "pine" });
+		return next;
+	}
+
 	/** Forget what a conversation was granted. */
 	private dropGrants(perm: string): void {
 		if (this.todos(perm).length) this.kv.set(`todos:${perm}`, []);
+		if (this.kv.get(`design:${perm}`)) this.kv.set(`design:${perm}`, null);
 		this.grants.delete(perm);
 		this.ownAllowed.delete(perm);
 		this.handed.delete(perm);
@@ -7340,6 +7438,10 @@ export class AgentManager {
 		// The steps it listed for itself and has not finished: a small model picks its work up again from them.
 		const open = live.trust === "owner" ? this.todos(live.perm) : [];
 		if (open.some((t) => t.status !== "done")) lines.push(`Your list of steps in this conversation (kept with your todo tool; update it as you go):\n${open.map((t) => `- [${t.status === "done" ? "x" : t.status === "in_progress" ? "~" : " "}] ${t.text}`).join("\n")}`);
+		const designState = live.trust === "owner" ? this.designOf(agent.id, live.key) : undefined;
+		const designWsDir = designState?.workspace ? resolveWorkspaceDir(agentDesignsDir(agent), designState.workspace) : undefined;
+		const designNote = designState ? formatDesignNote(designState, designWsDir) : undefined;
+		if (designNote) lines.push(designNote);
 		// Where the owner reads the answer decides what a code block is there: in the Pine app a shell block runs with a press.
 		if (via === "app") lines.push("Your owner is in the Pine app. To give them a command to run, write it in your answer as a code block marked bash: the app shows a Run button on it that runs it in your owner's own terminal beside this conversation, in the conversation's folder. Do not run it yourself for them, and do not make a script file for them to open. When they have run it, pine tells you how it went (and once, after about 10 seconds, if it is still running), so you can go on from there. When they have to run a series of commands one after another, give only the next one, with a line on what it does, and give the one after it when pine has told you how it went: a long list would make them scroll back up for every next command.");
 		if (live.folder) lines.push(`Your owner opened the folder ${live.folder} for this conversation. Your shell and file tools start there, and you may read and change what is in it without asking. Your own workspace (${agent.workspace}) is still yours, for notes that should outlive this conversation.`);

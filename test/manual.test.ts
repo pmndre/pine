@@ -48,6 +48,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["node_modules worktreeinclude", /^coding($|#)/],
 		["remove_worktree", /^(coding|setup)($|#)/],
 		["desktop app", /^desktop($|#)/],
+		["design flyer artboard annotate", /^design($|#)/],
 	];
 	const missed = landmarks.filter(([q, want]) => !top(q).some((id) => want.test(id))).map(([q]) => `${q} → ${top(q).join(", ")}`);
 	assert.deepEqual(missed, []);

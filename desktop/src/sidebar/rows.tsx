@@ -331,7 +331,7 @@ const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agen
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
-	const pad = elapsed
+	const pad = elapsed?.includes("h")
 		? showAgent
 			? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
 			: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"

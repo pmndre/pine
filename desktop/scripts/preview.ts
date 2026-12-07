@@ -321,7 +321,23 @@ function previewServer(service: Service, nonce: string): Plugin {
 					// The page and everything Vite serves for it: the app's policy, with the nonce of the
 					// scripts Vite writes into the page and its socket for reloading.
 					const host = req.headers.host ?? "localhost";
-					res.setHeader("content-security-policy", pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`] }));
+					const isDesign = url.pathname.toLowerCase().endsWith("/design.html");
+					const isView = url.pathname.toLowerCase().endsWith("/view.html");
+					res.setHeader(
+						"content-security-policy",
+						isDesign || isView
+							? pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`, "blob:"], frame: [] })
+							: pageCsp({ media: [], connect: [`ws://${host}`], script: [`'nonce-${nonce}'`], frame: ["'self'"] }),
+					);
+					// Sandboxed view.html / design.html iframes run with an opaque origin ("null") and load Vite ESM modules cross-origin.
+					if (req.headers.origin === "null") {
+						res.setHeader("access-control-allow-origin", "*");
+						const origSet = res.setHeader.bind(res);
+						res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+							if (name.toLowerCase() === "access-control-allow-origin") return origSet(name, "*");
+							return origSet(name, value);
+						}) as typeof res.setHeader;
+					}
 					return next();
 				}
 				const route = url.pathname.slice("/__pine".length);

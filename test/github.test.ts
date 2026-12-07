@@ -6,7 +6,16 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
-import { computeStacks, fetchRepoPrs, GITHUB, githubTokenWorks, parseGitHubSlug, repoGitHubSlug } from "../src/github.ts";
+import {
+	clearGhTokenCache,
+	computeStacks,
+	fetchRepoPrs,
+	GITHUB,
+	githubTokenWorks,
+	parseGitHubSlug,
+	repoGitHubSlug,
+	resolveGitHubToken,
+} from "../src/github.ts";
 import { rootsFor, sandboxAvailable, shellEnv } from "../src/security.ts";
 import { assertPrivate, harness, until } from "./support/harness.ts";
 
@@ -155,8 +164,8 @@ test("fetchRepoPrs and githubTokenWorks reject redirects and filter non-github.c
 			return;
 		}
 		if (req.url === "/graphql") {
-			// Verify tracked branches are capped at 20.
-			assert.equal(Object.keys(body.variables).filter((k) => k.startsWith("b")).length, 20);
+			// Verify tracked branches are capped at 30.
+			assert.equal(Object.keys(body.variables).filter((k) => k.startsWith("b")).length, 30);
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(
 				JSON.stringify({
@@ -260,7 +269,7 @@ test("fetchRepoPrs and githubTokenWorks reject redirects and filter non-github.c
 	assert.equal(redirectTargetHit, false, "token must never be sent across a redirect");
 
 	// Non-github.com URLs are dropped; valid PR states and CI rollups are normalized.
-	const branches = ["feat-merged", "feat-closed", ...Array.from({ length: 25 }, (_, i) => `extra-${i}`)];
+	const branches = ["feat-merged", "feat-closed", ...Array.from({ length: 35 }, (_, i) => `extra-${i}`)];
 	const result = await fetchRepoPrs("pmndre/pine", branches, GOOD_TOKEN);
 	assert.equal(server.seen.at(-1)!.headers.authorization, `Bearer ${GOOD_TOKEN}`);
 	assert.deepEqual(result.prs.get("feat-open"), {
@@ -372,7 +381,12 @@ test("GitHub token stays in .env, is redacted, never enters process.env or shell
 	t.after(() => server.close());
 	const was = { ...GITHUB };
 	GITHUB.url = server.url;
-	t.after(() => Object.assign(GITHUB, was));
+	GITHUB.readGhToken = async () => undefined;
+	clearGhTokenCache();
+	t.after(() => {
+		Object.assign(GITHUB, was);
+		clearGhTokenCache();
+	});
 
 	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
 	t.after(() => h.close());
@@ -497,7 +511,12 @@ test("GET /git/status attaches cached PRs, computes offline/online stacks, emits
 	t.after(() => server.close());
 	const was = { ...GITHUB };
 	GITHUB.url = server.url;
-	t.after(() => Object.assign(GITHUB, was));
+	GITHUB.readGhToken = async () => undefined;
+	clearGhTokenCache();
+	t.after(() => {
+		Object.assign(GITHUB, was);
+		clearGhTokenCache();
+	});
 
 	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
 	t.after(() => h.close());
@@ -584,4 +603,239 @@ test("GET /git/status attaches cached PRs, computes offline/online stacks, emits
 	assert.deepEqual(afterOut.body.remote, { configured: false });
 	assert.equal(afterOut.body.worktrees["main:wt1"].pr, undefined);
 	assert.deepEqual(afterOut.body.worktrees["main:wt1"].stack, { index: 1, size: 2, root: "main", parent: "main" });
+});
+
+test("gh auth token fallback detects PRs without .env, redacts token, prefers .env, and backs off on 401", boxed, async (t) => {
+	const GH_TOKEN = "gho_cli_fallback_token_1234567890";
+	const { dir } = makeRepo(t, "git@github.com:pmndre/pine.git");
+
+	let graphqlCalls = 0;
+	let lastAuth = "";
+	let rejectGhToken = false;
+	const server = await mockGitHub((req, _body, res) => {
+		lastAuth = String(req.headers.authorization ?? "");
+		if (req.url === "/user") {
+			res.writeHead(lastAuth === `Bearer ${GOOD_TOKEN}` ? 200 : 401, { "content-type": "application/json" });
+			res.end(JSON.stringify({ login: "owner" }));
+			return;
+		}
+		if (req.url === "/graphql") {
+			graphqlCalls++;
+			if (rejectGhToken && lastAuth === `Bearer ${GH_TOKEN}`) {
+				res.writeHead(401, { "content-type": "application/json" });
+				res.end(JSON.stringify({ message: "Bad credentials" }));
+				return;
+			}
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({
+					data: {
+						repository: {
+							open: { nodes: [] },
+							b0: {
+								nodes: [
+									{
+										number: 208,
+										title: "Merged via gh fallback",
+										url: "https://github.com/pmndre/pine/pull/208",
+										state: "MERGED",
+										isDraft: false,
+										headRefName: "pine/wt1",
+										baseRefName: "main",
+										commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+									},
+								],
+							},
+						},
+					},
+				}),
+			);
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	t.after(() => server.close());
+
+	let ghReads = 0;
+	const was = { ...GITHUB };
+	GITHUB.url = server.url;
+	GITHUB.readGhToken = async () => {
+		ghReads++;
+		return GH_TOKEN;
+	};
+	clearGhTokenCache();
+	t.after(() => {
+		Object.assign(GITHUB, was);
+		clearGhTokenCache();
+	});
+
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const api = async (url: string, body?: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${url}`, {
+			method: body !== undefined ? "POST" : "GET",
+			headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+		});
+		return { status: res.status, body: (await res.json()) as any };
+	};
+
+	await h.pine.agents.setFolder("main", "wt1", dir);
+	await h.pine.agents.makeWorktree("main", "wt1");
+
+	// Without .env GITHUB_TOKEN, gh fallback reports configured + source: "gh" and is cached in memory.
+	const ghState = await api("/git/github");
+	assert.equal(ghState.status, 200);
+	assert.equal(ghState.body.configured, true);
+	assert.equal(ghState.body.source, "gh");
+	assert.equal(ghReads, 1);
+
+	// Token is never persisted to .env, never in process.env or shellEnv, and is redacted from events.
+	const envFile = path.join(h.home, ".env");
+	assert.equal(fs.existsSync(envFile), false);
+	assert.notEqual(process.env.GITHUB_TOKEN, GH_TOKEN);
+	assert.ok(h.pine.cfg.secrets.includes(GH_TOKEN));
+	const agent = h.pine.cfg.agents.main;
+	const roots = rootsFor(h.pine.cfg, agent);
+	for (const env of [shellEnv(agent, roots, {}, false), shellEnv(agent, roots, {}, true)]) {
+		assert.equal(env.GITHUB_TOKEN, undefined);
+		assert.ok(!Object.values(env).some((v) => v?.includes(GH_TOKEN)));
+	}
+
+	const remoteEvents: Array<{ slug?: string }> = [];
+	h.pine.bus.subscribe("pine/git-remote", (ev) => {
+		remoteEvents.push(ev.payload as { slug?: string });
+	});
+
+	// GET /git/status triggers background PR polling using the gh token and attaches the merged PR.
+	const first = await api("/git/status?fresh=1");
+	assert.equal(first.status, 200);
+	assert.deepEqual(first.body.remote, { configured: true });
+	await until(() => remoteEvents.some((e) => e.slug === "pmndre/pine"), 5000, "pine/git-remote event via gh fallback");
+	assert.equal(graphqlCalls, 1);
+	assert.equal(lastAuth, `Bearer ${GH_TOKEN}`);
+	assert.equal(ghReads, 1, "gh auth token should be cached in memory");
+
+	const second = await api("/git/status");
+	assert.deepEqual(second.body.worktrees["main:wt1"].pr, {
+		number: 208,
+		state: "merged",
+		url: "https://github.com/pmndre/pine/pull/208",
+		title: "Merged via gh fallback",
+		base: "main",
+		ci: "pass",
+	});
+
+	// Explicit .env token takes precedence over gh fallback and triggers a fresh poll with GOOD_TOKEN.
+	const signedIn = await api("/git/github/key", { key: GOOD_TOKEN });
+	assert.equal(signedIn.status, 200);
+	assert.equal(signedIn.body.configured, true);
+	assert.equal(signedIn.body.source, "env");
+	assert.deepEqual(await resolveGitHubToken(h.pine.cfg), { token: GOOD_TOKEN, source: "env" });
+	await until(() => graphqlCalls >= 2 && (h.pine.agents as any).prPending.size === 0, 5000, "env token refresh");
+	assert.equal(lastAuth, `Bearer ${GOOD_TOKEN}`);
+
+	// Removing .env token falls back to gh again; 401 from GitHub clears gh cache and backs off.
+	const callsBefore401 = graphqlCalls;
+	await api("/git/github/key/remove", {});
+	rejectGhToken = true;
+	await api("/git/status?fresh=1");
+	await until(() => graphqlCalls > callsBefore401 && (h.pine.agents as any).prPending.size === 0, 5000, "401 backoff to settle");
+	const callsAfter401 = graphqlCalls;
+	await api("/git/status?fresh=1");
+	assert.equal(graphqlCalls, callsAfter401, "must back off after 401 on gh fallback token");
+});
+
+test("folder checkouts ignore historical merged PRs and integration branches stay stack roots", boxed, async (t) => {
+	const { dir, git } = makeRepo(t, "git@github.com:pmndre/pine.git");
+	git("checkout", "-q", "-b", "next");
+
+	const seenBranches: string[][] = [];
+	const server = await mockGitHub((req, body, res) => {
+		if (req.url === "/graphql") {
+			seenBranches.push(Object.entries<string>(body.variables).filter(([k]) => k.startsWith("b")).map(([, v]) => v));
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({
+					data: {
+						repository: {
+							open: {
+								nodes: [
+									// Even an open release PR next -> main must not turn next into a stacked child of main.
+									{
+										number: 99,
+										title: "Release next to main",
+										url: "https://github.com/pmndre/pine/pull/99",
+										state: "OPEN",
+										isDraft: false,
+										headRefName: "next",
+										baseRefName: "main",
+										commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+									},
+								],
+							},
+							b0: {
+								nodes: [
+									{
+										number: 208,
+										title: "Feature on next",
+										url: "https://github.com/pmndre/pine/pull/208",
+										state: "MERGED",
+										isDraft: false,
+										headRefName: "pine/wt1",
+										baseRefName: "next",
+										commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+									},
+								],
+							},
+						},
+					},
+				}),
+			);
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	t.after(() => server.close());
+	const was = { ...GITHUB };
+	GITHUB.url = server.url;
+	GITHUB.readGhToken = async () => GOOD_TOKEN;
+	clearGhTokenCache();
+	t.after(() => {
+		Object.assign(GITHUB, was);
+		clearGhTokenCache();
+	});
+
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const api = async (url: string) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${url}`, {
+			headers: { authorization: `Bearer ${h.pine.token}` },
+		});
+		return { status: res.status, body: (await res.json()) as any };
+	};
+
+	await h.pine.agents.setFolder("main", "wt1", dir);
+	await h.pine.agents.makeWorktree("main", "wt1");
+	await h.pine.agents.setFolder("main", "wt2", dir);
+	await h.pine.agents.makeWorktree("main", "wt2");
+
+	const remoteEvents: string[] = [];
+	h.pine.bus.subscribe("pine/git-remote", (ev) => {
+		remoteEvents.push(String((ev.payload as any)?.slug ?? ""));
+	});
+
+	await api("/git/status?fresh=1");
+	await until(() => remoteEvents.includes("pmndre/pine"), 5000, "remote event");
+	// Folder branch `next` is not queried as a historical alias (only worktree branches are).
+	assert.equal(seenBranches[0]?.includes("next"), false);
+
+	const res = await api("/git/status");
+	// Integration branch `next` stays a stack root so worktrees branched from `next` never get bogus 2/2 stacks.
+	assert.equal(res.body.folders[dir]?.stack, undefined);
+	assert.equal(res.body.worktrees["main:wt1"]?.pr?.number, 208);
+	assert.equal(res.body.worktrees["main:wt1"]?.stack, undefined);
+	assert.equal(res.body.worktrees["main:wt2"]?.stack, undefined);
 });

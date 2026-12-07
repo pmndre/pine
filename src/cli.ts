@@ -71,7 +71,7 @@ Talking to a running daemon
   pine storage                    how much pine's home holds and where, with what pine removes by itself
   pine storage tidy               remove now what the cleanup settings say goes
   pine storage review             have the main agent go through the agents' workspaces with them now
-  pine storage clear <agent> caches|temp|trash
+  pine storage clear <agent> caches|temp|trash|designs
   pine storage fold <folder> | pine storage discard <folder>
                                   a worktree no conversation works in: keep its work on its branch, or drop it
   pine mode <agent> [auto|safe|manual|bypass|plan]
@@ -113,8 +113,8 @@ Agents (the main agent does the same when you ask it: create_agent, update_agent
 
 Agent Client Protocol (another vendor's agent program as the model, signed in with your plan)
   pine acp available [--any]      what the ACP Registry offers that pine runs (--any: every program it lists)
-  pine acp add <id> [--any] [--scripts]
-                                  install it into pine's home, checked against the registry
+  pine acp add <id> [--any] [--scripts] [--local <path> [-- args...]]
+                                  install from the registry (checked by checksum) or copy a local binary
   pine acp login <id> [--method m]   sign in, the program's own way; the sign-in stays in its home
   pine acp list                   what is installed, with its models (acp-<id>/<model>)
   pine acp models <id>            ask it again which models it has
@@ -138,9 +138,13 @@ function parseArgs(argv: string[]) {
 	const rest: string[] = [];
 	for (let i = 0; i < argv.length; i++) {
 		const a = argv[i];
+		if (a === "--") {
+			rest.push(...argv.slice(i));
+			break;
+		}
 		if (a === "-f") flags.follow = true;
 		else if (a.startsWith("--no-")) flags[a.slice(5)] = false;
-		else if (a.startsWith("--")) flags[a.slice(2)] = argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !["follow", "json", "api-key", "oauth", "taints", "offline", "always", "separate", "fresh", "global", "yes", "keep-files", "network", "keep", "detach-stdin", "next", "release", "check", "images", "reasoning"].includes(a.slice(2)) ? argv[++i] : true;
+		else if (a.startsWith("--")) flags[a.slice(2)] = argv[i + 1] !== undefined && !argv[i + 1].startsWith("--") && !["follow", "json", "api-key", "oauth", "taints", "offline", "always", "separate", "fresh", "global", "yes", "keep-files", "network", "keep", "detach-stdin", "next", "release", "check", "images", "reasoning", "any", "scripts"].includes(a.slice(2)) ? argv[++i] : true;
 		else rest.push(a);
 	}
 	return { flags, rest };
@@ -1013,11 +1017,11 @@ async function main(): Promise<void> {
 					num("media") && `${num("media")} tool pictures`,
 					t.logRolled && "log rolled",
 				].filter(Boolean);
-				return out(`Tidied: ${num("conversations")} conversations, what ${num("runs")} sub-agent runs did, ${num("scratch")} temp files, ${mb(num("caches"))} of caches, ${num("folders")} files in swept workspace folders, ${num("trash")} trashed items, ${num("worktrees")} worktrees${extra.length ? `, ${extra.join(", ")}` : ""}.`);
+				return out(`Tidied: ${num("conversations")} conversations, what ${num("runs")} sub-agent runs did, ${num("scratch")} temp files, ${mb(num("caches"))} of caches, ${num("folders")} files in swept workspace folders, ${num("trash")} trashed items, ${num("designs")} design workspaces, ${num("worktrees")} worktrees${extra.length ? `, ${extra.join(", ")}` : ""}.`);
 			}
 			if (sub === "clear") {
 				const what = rest[2] === "temp" ? "scratch" : rest[2];
-				if (!rest[1] || !["caches", "scratch", "trash"].includes(String(what))) throw new Error("usage: pine storage clear <agent> caches|temp|trash");
+				if (!rest[1] || !["caches", "scratch", "trash", "designs"].includes(String(what))) throw new Error("usage: pine storage clear <agent> caches|temp|trash|designs");
 				const r = (await api.post("/storage/clear", { agent: rest[1], what })) as { freed: number };
 				return out(`Cleared ${mb(r.freed)}.`);
 			}
@@ -1030,7 +1034,7 @@ async function main(): Promise<void> {
 				const r = (await api.post("/storage/review", {})) as { started: boolean; task?: number };
 				return out(r.started ? `The main agent goes through the agents' workspaces with them (task #${r.task}; pine task ${r.task} shows what it did).` : "Nothing to go through: no workspace holds a file old enough to be tidied.");
 			}
-			if (sub) throw new Error("usage: pine storage [tidy | review | clear <agent> caches|temp|trash | fold <folder> | discard <folder>]");
+			if (sub) throw new Error("usage: pine storage [tidy | review | clear <agent> caches|temp|trash|designs | fold <folder> | discard <folder>]");
 			const st = (await api.get("/storage")) as import("./agents.ts").Storage;
 			out(`pine's home holds ${mb(st.total)}.`);
 			out(`  pine itself  database ${mb(st.pine.database)} · log ${mb(st.pine.log)} · tool pictures ${mb(st.pine.media)} · folder states for undo ${mb(st.pine.snapshots)} · files sources received ${mb(st.pine.sources)}`);
@@ -1040,8 +1044,8 @@ async function main(): Promise<void> {
 				const after = (n: number, k: string) => (n > 0 ? `after ${n}${own(k)} days` : `never${own(k)}`);
 				const trash = c.trashDays > 0 ? `after ${c.trashDays}${own("trashDays")} days` : `at once${own("trashDays")}`;
 				const idle = c.idleDays > 0 ? `nothing used for ${c.idleDays}${own("idleDays")} days` : `with no wait${own("idleDays")}`;
-				out(`  ${a.id}  ${mb(a.conversations + a.runs + a.workspace + a.trash + a.scratch + a.caches + a.home)}\n    conversations ${mb(a.conversations)} · sub-agent runs ${mb(a.runs)} · workspace ${mb(a.workspace)} · trash ${mb(a.trash)} · temp ${mb(a.scratch)} · caches ${mb(a.caches)} · rest of its home ${mb(a.home)}`);
-				out(`    removed by itself: conversations ${after(c.conversationDays, "conversationDays")} · runs ${after(c.runDays, "runDays")} · temp ${after(c.scratchDays, "scratchDays")} · caches ${c.cacheMb > 0 ? `above ${c.cacheMb}${own("cacheMb")} MB` : `no cap${own("cacheMb")}`} · trash ${trash}${Object.keys(c.folders).length ? ` · folders: ${Object.entries(c.folders).map(([f, d]) => `${f} (${d}d)`).join(", ")}` : ""} · received files ${after(c.receivedDays, "receivedDays")}${c.protect.length ? ` · protected: ${c.protect.join(", ")}` : ""}`);
+				out(`  ${a.id}  ${mb(a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home)}\n    conversations ${mb(a.conversations)} · sub-agent runs ${mb(a.runs)} · workspace ${mb(a.workspace)} · designs ${mb(a.designs)} · trash ${mb(a.trash)} · temp ${mb(a.scratch)} · caches ${mb(a.caches)} · rest of its home ${mb(a.home)}`);
+				out(`    removed by itself: conversations ${after(c.conversationDays, "conversationDays")} · runs ${after(c.runDays, "runDays")} · temp ${after(c.scratchDays, "scratchDays")} · caches ${c.cacheMb > 0 ? `above ${c.cacheMb}${own("cacheMb")} MB` : `no cap${own("cacheMb")}`} · trash ${trash} · designs ${after(c.designDays, "designDays")}${Object.keys(c.folders).length ? ` · folders: ${Object.entries(c.folders).map(([f, d]) => `${f} (${d}d)`).join(", ")}` : ""} · received files ${after(c.receivedDays, "receivedDays")}${c.protect.length ? ` · protected: ${c.protect.join(", ")}` : ""}`);
 				out(`    its workspace is tidied: ${c.tidy === "off" ? "never (off)" : c.tidy === "ask" ? "with your yes to each list" : `without a question, what it released and ${idle}`}${own("tidy")}`);
 			}
 			if (st.agents.some((a) => a.own.length)) out("  (* the agent's own setting)");
@@ -1073,7 +1077,7 @@ function progressLine(): (p?: { step: string; done?: number; total?: number }) =
 	let last = "";
 	let open = false;
 	const mb = (n: number) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
-	const words: Record<string, string> = { unpack: "Unpacking", npm: "Installing the npm package", ask: "Starting it and asking for its models" };
+	const words: Record<string, string> = { unpack: "Unpacking", npm: "Installing the npm package", copy: "Copying", ask: "Starting it and asking for its models" };
 	return (p) => {
 		if (!p) {
 			if (open) process.stderr.write("\n");
@@ -1095,8 +1099,12 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 	const { AcpHost, limitLine, modelsOf, readAcp } = await import("./acp.ts");
 	const { available, install, login, remove } = await import("./acp-install.ts");
 	const { createLogger } = await import("./util.ts");
-	const sub = rest.shift() ?? "list";
-	const id = rest[0];
+	// Everything after "--" overrides the arguments of a --local binary.
+	const dashes = rest.indexOf("--");
+	const extraArgs = dashes >= 0 ? rest.slice(dashes + 1) : undefined;
+	const pos = dashes >= 0 ? rest.slice(0, dashes) : rest;
+	const sub = pos[0] ?? "list";
+	const id = pos[1];
 	const need = () => {
 		if (!id) throw new Error(`usage: pine acp ${sub} <id>   (pine acp available lists them)`);
 		return id;
@@ -1128,6 +1136,14 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 			if (r.chosen) out(`Your agents run on ${r.chosen} now: the model before could not answer.`);
 		}
 	};
+	const sayInstalled = (r: { name: string; version?: string; sha256?: string; local?: { from: string; signature?: string } }) => {
+		out(`Installed ${r.name}${r.version ? ` ${r.version}` : ""}.`);
+		if (r.local) {
+			out(`    from: ${r.local.from}`);
+			if (r.sha256) out(`    sha256: ${r.sha256}`);
+			if (r.local.signature) out(`    signature: ${r.local.signature}`);
+		}
+	};
 	if (sub === "available") {
 		for (const a of await available(cfg.home, flags.any === true)) out(`${a.id}  ${a.name} ${a.version}${a.vendor ? ` (${a.vendor})` : ""}${a.installed ? `  [installed: ${a.installed}]` : ""}${a.cannot ? `  [cannot: ${a.cannot}]` : ""}${a.description ? `\n    ${a.description}` : ""}`);
 		out("\nThis runs the vendor's own program on your computer, signed in with your account. Your plan's terms decide whether this use is allowed. pine keeps the program in a sandbox and refuses it its own tools: it acts only through pine's.");
@@ -1135,6 +1151,10 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 	}
 	if (sub === "add") {
 		const which = need();
+		if (flags.local === true) throw new Error("--local takes a path to the program binary");
+		if (flags.local !== undefined && flags.scripts === true) throw new Error("--scripts is for npm packages from the registry, not --local");
+		if (extraArgs !== undefined && flags.local === undefined) throw new Error("extra arguments after -- are only used with --local");
+		const local = typeof flags.local === "string" ? path.resolve(expandHome(flags.local)) : undefined;
 		const shown = progressLine();
 		// While a daemon installs it, what it is at is asked of the daemon.
 		const watch = setInterval(() => {
@@ -1145,17 +1165,17 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 		}, 500);
 		let told: any;
 		try {
-			told = await daemon("/acp/add", { id: which, any: flags.any === true, scripts: flags.scripts === true });
+			told = await daemon("/acp/add", { id: which, any: flags.any === true, scripts: flags.scripts === true, ...(local !== undefined ? { local } : {}), ...(extraArgs !== undefined ? { args: extraArgs } : {}) });
 		} finally {
 			clearInterval(watch);
 			shown();
 		}
 		if (told) {
-			out(`Installed ${told.name} ${told.version ?? ""}.`);
+			sayInstalled(told);
 			return say(which, told);
 		}
-		const e = await install(cfg, which, { any: flags.any === true, scripts: flags.scripts === true, progress: shown }).finally(() => shown());
-		out(`Installed ${e.name} ${e.version ?? ""}.`);
+		const e = await install(cfg, which, { any: flags.any === true, scripts: flags.scripts === true, local, args: extraArgs, progress: shown }).finally(() => shown());
+		sayInstalled(e);
 		return say(which, await probe(which));
 	}
 	if (sub === "login") {
@@ -1183,8 +1203,9 @@ async function acpCommand(cfg: PineConfig, rest: string[], flags: Record<string,
 			}
 		})();
 		for (const [which, e] of all) {
-			out(`${which}  ${e.name}${e.version ? ` ${e.version}` : ""}`);
+			out(`${which}  ${e.name}${e.version ? ` ${e.version}` : ""}${e.local ? "  [local]" : ""}`);
 			out(`    models: ${modelsOf(e).map((m) => `acp-${which}/${m.id}`).join(", ")}`);
+			if (e.local) out(`    local: ${e.local.from} (${[e.sha256 ? `sha256 ${e.sha256.slice(0, 12)}` : undefined, e.local.signature].filter(Boolean).join(", ")})`);
 			const limit = told?.installed?.find((p: any) => p.id === which)?.limit;
 			if (limit) out(`    ${limitLine(limit)}`);
 		}

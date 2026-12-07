@@ -1,12 +1,10 @@
-import { CodeIcon, EyeIcon, FileCodeIcon, Maximize2Icon, RotateCcwIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
+import { CodeIcon, EyeIcon, FileCodeIcon, Maximize2Icon } from "lucide-react";
 import { memo, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { LightboxDialog } from "@/components/image-lightbox";
 import { Button } from "@/components/ui/button";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import { MERMAID_SECURITY_CONFIG, mermaidThemeVariables, prepareMermaidSource, repairMermaidSource, sanitizeMermaidSvg, svgToDataUrl, type MermaidPalette } from "@/lib/mermaid-safe";
-import { cn } from "@/lib/utils";
 
 type MermaidApi = typeof import("mermaid")["default"];
 
@@ -140,8 +138,6 @@ function formatError(err: unknown): string {
 	return line.length > 180 ? `${line.slice(0, 179)}…` : line;
 }
 
-const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3] as const;
-
 /**
  * Renders a Mermaid diagram (flowchart, sequence, state, class, ER, gantt, etc.) inside a stock
  * `CodeBlock` frame as an inert `<img>` SVG data URI (no raw HTML injection and no inline `<svg>`
@@ -154,6 +150,8 @@ export const MermaidBlock = memo(function MermaidBlock({
 	incomplete = false,
 	fallback,
 	className,
+	onCopy,
+	onAttach,
 }: {
 	code: string;
 	language?: string;
@@ -162,6 +160,8 @@ export const MermaidBlock = memo(function MermaidBlock({
 	/** Rendered when an auto-detected unlabeled fence fails to parse as Mermaid. */
 	fallback?: ReactNode;
 	className?: string;
+	onCopy?: (blob: Blob) => Promise<void>;
+	onAttach?: (file: File) => Promise<void>;
 }) {
 	const themeKey = useSyncExternalStore(subscribeTheme, getThemeKey, () => "dark");
 	const cacheKey = `${themeKey}\0${code}`;
@@ -170,7 +170,6 @@ export const MermaidBlock = memo(function MermaidBlock({
 	const [result, setResult] = useState<{ key: string; url?: string; error?: string } | undefined>();
 	const [showSource, setShowSource] = useState(false);
 	const [open, setOpen] = useState(false);
-	const [zoom, setZoom] = useState(1);
 
 	useEffect(() => {
 		if (incomplete || cached) return;
@@ -197,8 +196,6 @@ export const MermaidBlock = memo(function MermaidBlock({
 
 	const lines = code.split("\n");
 	const showingCode = incomplete || showSource || Boolean(error);
-	const zoomIn = () => setZoom((z) => ZOOM_STEPS.find((s) => s > z) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1]);
-	const zoomOut = () => setZoom((z) => [...ZOOM_STEPS].reverse().find((s) => s < z) ?? ZOOM_STEPS[0]);
 
 	return (
 		<CodeBlock data-mermaid="" data-language={language || "mermaid"} className={className}>
@@ -229,10 +226,7 @@ export const MermaidBlock = memo(function MermaidBlock({
 									size="icon-xs"
 									aria-label="Enlarge diagram"
 									title="Enlarge diagram"
-									onClick={() => {
-										setZoom(1);
-										setOpen(true);
-									}}
+									onClick={() => setOpen(true)}
 								>
 									<Maximize2Icon />
 								</Button>
@@ -261,10 +255,7 @@ export const MermaidBlock = memo(function MermaidBlock({
 						type="button"
 						aria-label={file ? `Enlarge ${file} diagram` : "Enlarge Mermaid diagram"}
 						className="flex w-full cursor-zoom-in justify-center rounded-md p-1 outline-none focus-visible:ring-1 focus-visible:ring-ring"
-						onClick={() => {
-							setZoom(1);
-							setOpen(true);
-						}}
+						onClick={() => setOpen(true)}
 					>
 						<img src={url} alt={file || "Mermaid diagram"} draggable={false} className="block max-h-[32rem] max-w-full object-contain" />
 					</button>
@@ -275,40 +266,7 @@ export const MermaidBlock = memo(function MermaidBlock({
 				</div>
 			)}
 
-			{url ? (
-				<Dialog open={open} onOpenChange={setOpen}>
-					<DialogContent className="flex max-h-[90vh] w-auto max-w-[92vw] flex-col gap-3 sm:max-w-[92vw]">
-						<DialogHeader className="flex flex-row items-center justify-between gap-2 pe-8">
-							<DialogTitle className="truncate text-sm font-medium">{file || "Diagram"}</DialogTitle>
-							<div className="flex shrink-0 items-center gap-1">
-								<Button variant="ghost" size="icon-xs" aria-label="Zoom out" title="Zoom out" disabled={zoom <= ZOOM_STEPS[0]} onClick={zoomOut}>
-									<ZoomOutIcon />
-								</Button>
-								<span className="min-w-10 text-center font-mono text-xs text-muted-foreground">{Math.round(zoom * 100)}%</span>
-								<Button variant="ghost" size="icon-xs" aria-label="Zoom in" title="Zoom in" disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} onClick={zoomIn}>
-									<ZoomInIcon />
-								</Button>
-								<Button variant="ghost" size="icon-xs" aria-label="Reset zoom" title="Reset zoom" disabled={zoom === 1} onClick={() => setZoom(1)}>
-									<RotateCcwIcon />
-								</Button>
-							</div>
-						</DialogHeader>
-						<ScrollArea className="min-h-0 w-full min-w-0 flex-1 rounded-md border bg-background">
-							<div className="flex min-h-40 items-center justify-center p-4">
-								<img
-									src={url}
-									alt={file || "Mermaid diagram"}
-									draggable={false}
-									style={{ width: zoom === 1 ? undefined : `${Math.round(zoom * 100)}%` }}
-									className={cn("block max-w-none", zoom === 1 && "max-h-[72vh] max-w-full object-contain")}
-								/>
-							</div>
-							<ScrollBar orientation="horizontal" />
-							<ScrollBar orientation="vertical" />
-						</ScrollArea>
-					</DialogContent>
-				</Dialog>
-			) : null}
+			{url ? <LightboxDialog open={open} onOpenChange={setOpen} src={url} alt={file || "Mermaid diagram"} title={file || "Diagram"} surface onCopy={onCopy} onAttach={onAttach} /> : null}
 		</CodeBlock>
 	);
 });

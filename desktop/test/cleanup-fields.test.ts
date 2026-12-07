@@ -11,7 +11,7 @@ test("cleanup fields: a typed number is a change only when it says something new
 	assert.deepEqual(numberChange("cacheMb", "512", undefined), { value: 512 });
 	for (const bad of ["-1", "0.5", "three", "1e3", "3 days", "4000"]) assert.deepEqual(numberChange("trashDays", bad, undefined), { invalid: true }, bad);
 	assert.deepEqual(numberChange("cacheMb", "0.5", undefined), { invalid: true }, "only whole numbers");
-	assert.deepEqual(CLEANUP_FIELDS.map((f) => f.key), ["conversationDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays"]);
+	assert.deepEqual(CLEANUP_FIELDS.map((f) => f.key), ["conversationDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays"]);
 	assert.deepEqual(TIDY.map((t) => t.value), ["auto", "ask", "off"]);
 });
 

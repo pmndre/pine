@@ -33,13 +33,13 @@ export { CLEAN };
 import type { HighlightResult } from "@streamdown/code";
 import { defaultComponents, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
+import { ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { PINE_CODE_THEME } from "@/lib/code-theme";
 import { isMermaidLanguage, looksLikeMermaid } from "@/lib/mermaid-safe";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollContent } from "@/components/scroll-content";
@@ -55,7 +55,7 @@ import { mediaKind, store } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
 import { baseName, errText, localAddress, short } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
-import { onMediaContextMenu } from "./media-menu.ts";
+import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 
 interface HastNode {
 	type: string;
@@ -221,16 +221,20 @@ export const MEDIA = {
 	cap: "mt-1 block text-xs text-faint",
 };
 
-/** Clickable image that opens enlarged in a lightbox dialog. */
+/** Clickable image that opens enlarged in a zoomable, annotatable lightbox dialog. */
 export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: string; alt?: string; ariaLabel?: string; draggable?: boolean }) {
+	const where = useContext(WhereContext);
+	const actions = lightboxActions(src, where);
 	return (
-		<Dialog>
-			<DialogTrigger nativeButton={false} aria-label={ariaLabel} render={<img className={MEDIA.image} src={src} alt={alt} draggable={draggable} onContextMenu={onMediaContextMenu("image", src)} />} />
-			<DialogContent showCloseButton={false} className="flex max-h-11/12 w-auto max-w-11/12 flex-col items-center sm:max-w-11/12">
-				<DialogTitle className="sr-only">Enlarged picture</DialogTitle>
-				<DialogClose nativeButton={false} aria-label="Close the picture" render={<img src={src} alt="" className="min-h-0 max-w-full rounded-md object-contain" onContextMenu={onMediaContextMenu("image", src)} />} />
-			</DialogContent>
-		</Dialog>
+		<ImageLightboxTrigger
+			src={src}
+			alt={alt}
+			ariaLabel={ariaLabel}
+			draggable={draggable}
+			imageClassName={MEDIA.image}
+			onContextMenu={onMediaContextMenu("image", src)}
+			{...actions}
+		/>
 	);
 }
 
@@ -419,11 +423,16 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
  * still being written it waits.
  */
 function AnswerCode({ code, language, file }: { code: string; language: string; file?: string }) {
+	const where = useContext(WhereContext);
 	const incomplete = useIsCodeFenceIncomplete();
 	if (language === "diff" || language === "patch") return <DiffBlock text={code} language={language} file={file} />;
-	if (isMermaidLanguage(language)) return <MermaidBlock code={code} language={language} file={file} incomplete={incomplete} />;
+	if (isMermaidLanguage(language)) {
+		const { onCopy, onAttach } = lightboxActions("", where);
+		return <MermaidBlock code={code} language={language} file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} />;
+	}
 	if ((language === "" || language === "flowchart") && looksLikeMermaid(code)) {
-		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} fallback={<HighlightedCode code={code} language={language} file={file} />} />;
+		const { onCopy, onAttach } = lightboxActions("", where);
+		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} />} />;
 	}
 	return <HighlightedCode code={code} language={language} file={file} />;
 }

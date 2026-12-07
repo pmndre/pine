@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { sandboxAvailable } from "../src/security.ts";
-import { Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, worktreeName } from "../src/worktrees.ts";
-import { gitBrief, parsePorcelainV2, parseShortStat } from "../src/workspace-view.ts";
+import { Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, wasMerged, worktreeName } from "../src/worktrees.ts";
+import { gitBrief, parsePorcelainV2, parseShortStat, worktreeDiffStat } from "../src/workspace-view.ts";
 import { harness, mockMsg, refused } from "./support/harness.ts";
 
 // Everything pine does to a repository it does through git in its helper sandbox, so it needs one.
@@ -747,4 +747,102 @@ test("gitBrief and GET /git/status report branch, dirty line counts, and worktre
 	await h.pine.agents.mergeWorktree("main", "wt", "merge");
 	const mergedBody = await fetchGit();
 	assert.deepEqual(mergedBody.worktrees["main:wt"], { branch: "pine/wt", base: "main", ahead: 0, behind: 2, dirty: 0, merged: true });
+});
+
+test("worktreeDiffStat picks the closest merge-base across local base and its upstream/origin ref", boxed, async (t) => {
+	const { dir, git } = repository(t);
+	const bare = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-remote-")));
+	t.after(() => fs.rmSync(bare, { recursive: true, force: true }));
+	execFileSync("git", ["init", "--bare", "-q", bare], { stdio: "pipe" });
+	git("remote", "add", "origin", bare);
+	git("push", "-q", "-u", "origin", "main");
+	const initial = git("rev-parse", "HEAD").trim();
+
+	// Advance origin/main with a large commit, then rewind local main so it is stale behind origin/main.
+	fs.writeFileSync(path.join(dir, "upstream.txt"), Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n") + "\n");
+	git("add", "upstream.txt");
+	git("commit", "-qm", "upstream advance");
+	git("push", "-q", "origin", "main");
+	git("reset", "--hard", "-q", initial);
+
+	// Make a worktree from stale local main, rebase it onto origin/main, and make a small commit.
+	const wt = await make({ folder: dir, name: "rebased", kind: "conversation" });
+	execFileSync("git", ["-C", wt.path, "reset", "--hard", "-q", "origin/main"], { stdio: "pipe" });
+	fs.writeFileSync(path.join(wt.path, "src", "app.ts"), "export const answer = 42;\nexport const extra = 1;\n");
+	commitIn(wt.path, "wt change");
+
+	// Must compare against origin/main (-1 +2), not stale local main (+40 from upstream.txt).
+	assert.deepEqual(await worktreeDiffStat(wt.path, wt.base, wt.from, false), { added: 2, removed: 1 });
+
+	// Still works via refs/remotes/origin/<base> even if local main has no configured upstream.
+	git("branch", "--unset-upstream", "main");
+	assert.deepEqual(await worktreeDiffStat(wt.path, wt.base, wt.from, false), { added: 2, removed: 1 });
+
+	// Works with a non-origin remote configured as upstream (`@{upstream}`).
+	git("remote", "rename", "origin", "upstream");
+	git("branch", "--set-upstream-to=upstream/main", "main");
+	assert.deepEqual(await worktreeDiffStat(wt.path, wt.base, wt.from, false), { added: 2, removed: 1 });
+
+	// Conversely, when local main has unpushed commits ahead of upstream/main and a worktree branches
+	// from local main, local main is the closer merge-base and is preferred over stale upstream/main.
+	git("reset", "--hard", "-q", "upstream/main");
+	fs.writeFileSync(path.join(dir, "local-base.txt"), "a\nb\nc\nd\ne\n");
+	git("add", "local-base.txt");
+	git("commit", "-qm", "local unpushed commit");
+	const wtLocal = await make({ folder: dir, name: "local-ahead", kind: "conversation" });
+	fs.writeFileSync(path.join(wtLocal.path, "feature.txt"), "only\nthis\n");
+	execFileSync("git", ["-C", wtLocal.path, "add", "feature.txt"], { stdio: "pipe" });
+	commitIn(wtLocal.path, "local wt commit");
+	assert.deepEqual(await worktreeDiffStat(wtLocal.path, wtLocal.base, wtLocal.from, false), { added: 2, removed: 0 });
+});
+
+test("wasMerged ignores worktrees manually fast-forwarded along base, while marking real merges", boxed, async (t) => {
+	const { dir, git } = repository(t);
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const fetchGit = async () => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/git/status?fresh=1`, { headers: { authorization: `Bearer ${h.pine.token}` } });
+		assert.equal(res.status, 200);
+		return (await res.json()) as { folders: Record<string, any>; worktrees: Record<string, any> };
+	};
+
+	// 1. Worktree manually fast-forwarded along main (e.g. `git reset --hard origin/next`), then main advances further.
+	await h.pine.agents.setFolder("main", "ff-only", dir);
+	const wtReset = await h.pine.agents.makeWorktree("main", "ff-only");
+	fs.writeFileSync(path.join(dir, "base1.txt"), "one\n");
+	git("add", "base1.txt");
+	git("commit", "-qm", "base commit 1");
+	const base1 = git("rev-parse", "HEAD").trim();
+	execFileSync("git", ["-C", wtReset.path, "reset", "--hard", "-q", base1], { stdio: "pipe" });
+	assert.equal((await fetchGit()).worktrees["main:ff-only"].merged, undefined, "reset to base tip is not merged");
+
+	fs.writeFileSync(path.join(dir, "base2.txt"), "two\n");
+	git("add", "base2.txt");
+	git("commit", "-qm", "base commit 2");
+	const afterBase2 = (await fetchGit()).worktrees["main:ff-only"];
+	assert.equal(afterBase2.ahead, 0);
+	assert.equal(afterBase2.behind, 1);
+	assert.equal(afterBase2.merged, undefined, "worktree on base first-parent spine behind base must not show merged");
+
+	// 2. Worktree merged externally via a non-FF merge commit is detected as merged even without mergeWorktree.
+	const wtExt = await make({ folder: dir, name: "ext-merge", kind: "conversation" });
+	fs.writeFileSync(path.join(wtExt.path, "ext.txt"), "feature\n");
+	execFileSync("git", ["-C", wtExt.path, "add", "ext.txt"], { stdio: "pipe" });
+	commitIn(wtExt.path, "external feature");
+	git("merge", "--no-ff", "--no-edit", "-q", wtExt.branch);
+	assert.equal(await wasMerged(wtExt, await status(wtExt)), true, "side branch merged via merge commit is marked merged");
+	fs.writeFileSync(path.join(dir, "base3.txt"), "three\n");
+	git("add", "base3.txt");
+	git("commit", "-qm", "base commit 3");
+	assert.equal(await wasMerged(wtExt, await status(wtExt)), true, "stays merged after base advances further");
+
+	// 3. Worktree merged via pine's mergeWorktree as a fast-forward is still marked merged via mergedCommit.
+	await h.pine.agents.setFolder("main", "ff-merge", dir);
+	const wtFf = await h.pine.agents.makeWorktree("main", "ff-merge");
+	fs.writeFileSync(path.join(wtFf.path, "ff.txt"), "fast-forward\n");
+	execFileSync("git", ["-C", wtFf.path, "add", "ff.txt"], { stdio: "pipe" });
+	commitIn(wtFf.path, "ff feature");
+	const ffRes = await h.pine.agents.mergeWorktree("main", "ff-merge", "merge");
+	assert.equal(ffRes.how, "ff");
+	assert.equal((await fetchGit()).worktrees["main:ff-merge"].merged, true, "FF merge through mergeWorktree shows merged");
 });

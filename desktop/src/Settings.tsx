@@ -57,7 +57,7 @@ import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { BrowserAccess } from "./BrowserAccess.tsx";
 import { Control, CONTROL, Disclosure, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, Section, SettingsRows, Wrapped } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
-import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeOf, routeSaid, span, wakes } from "./things.ts";
+import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, TIMEOUT_KEYS } from "./settings-index.ts";
 import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./providers.ts";
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
@@ -877,6 +877,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	// What is typed into the cleanup fields, as it is typed: a number half written is no change yet.
 	const [cleaning, setCleaning] = useState<Record<string, string>>({});
 	const [busy, setBusy] = useState(false);
+	const [clearingDesigns, setClearingDesigns] = useState(false);
 	const field = useId();
 	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", ["overview", "instructions", "permissions", "capabilities", "cleanup"], s.settingsFind?.tab);
 	const d = detail.data;
@@ -1065,6 +1066,36 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 									</Control>
 								)}
 							</Field>
+							{d.designsDir ? (
+								<Field orientation="responsive" data-find="agent-designs">
+									<FieldContent className="min-w-0">
+										<FieldTitle>Designs</FieldTitle>
+										<FieldDescription className="wrap-anywhere"><span className="font-mono">{`${tilde(d.designsDir)} · ${plural(d.holdings.designs?.length ?? 0, "workspace")}`}</span></FieldDescription>
+									</FieldContent>
+									<Control>
+										<div className="flex flex-wrap gap-1.5">
+											{store.remote ? null : (
+												<Button variant="outline" onClick={() => void bridge.reveal(d.designsDir!)}><ExternalLinkIcon data-icon="inline-start" />Show</Button>
+											)}
+											{d.holdings.designs?.length ? (
+												<Button variant="outline" data-action="clear-designs" onClick={() => setClearingDesigns(true)}><Trash2Icon data-icon="inline-start" />Clear…</Button>
+											) : null}
+										</div>
+									</Control>
+								</Field>
+							) : null}
+							<ConfirmDialog
+								open={clearingDesigns}
+								onOpenChange={setClearingDesigns}
+								title={`Clear designs for ${d.id}?`}
+								description={`Deletes all ${plural(d.holdings.designs?.length ?? 0, "design workspace")} in ${tilde(d.designsDir ?? "")}. You can't undo this.`}
+								confirmLabel="Clear"
+								onConfirm={async () => {
+									const done = await store.attempt(() => api.clearStorage(d.id, "designs"));
+									if (done) store.flash(`Cleared ${sizeText(done.freed)} of designs.`, "good", 3500);
+									detail.reload();
+								}}
+							/>
 						</SettingsRows>
 					</Section>
 					{d.main ? null : (
@@ -1372,6 +1403,7 @@ function Agents() {
 // ---- storage ----------------------------------------------------------------------------------------
 
 const CLEARABLE = [
+	{ what: "designs", label: "Designs", field: "designs", about: "Saved design workspaces in agents/<agent>/designs. Clearing this deletes all design workspaces for this agent." },
 	{ what: "caches", label: "Caches", field: "caches", about: "Saved downloads (caches) that can always be downloaded again. The agent will grab anything it needs next time." },
 	{ what: "scratch", label: "Temp files", field: "scratch", about: "Temporary files in the agent's scratch folder. Output from background commands that are still running won't be touched." },
 	{ what: "trash", label: "Trash", field: "trash", about: "Files moved to pine's trash (~/.pine/trash/<agent>) during cleanup. Clearing this deletes them for good." },
@@ -1422,7 +1454,7 @@ function StoragePage() {
 		if (done) store.flash(how === "discard" ? `Discarded ${o.branch}.` : done.branch ? `Folded. Its work is on the branch ${done.branch}.` : "Folded. It held nothing.", "good", 5000);
 		storage.reload();
 	};
-	const total = (a: StorageReport["agents"][number]) => a.conversations + a.runs + a.workspace + a.trash + a.scratch + a.caches + a.home;
+	const total = (a: StorageReport["agents"][number]) => a.conversations + a.runs + a.workspace + a.designs + a.trash + a.scratch + a.caches + a.home;
 	const own = [
 		["Database", st?.pine.database, "Saved events, tasks, and shared data that agents pass around."],
 		["Log", st?.pine.log, "Pine's behind-the-scenes activity log."],
@@ -1434,7 +1466,7 @@ function StoragePage() {
 	const cleanupList = (settings.data ?? []).filter((x) => x.key.startsWith("cleanup."));
 	const byKey = new Map(cleanupList.map((x) => [x.key, x]));
 	const pick = (keys: string[]) => keys.map((k) => byKey.get(k)).filter((x): x is Setting => Boolean(x));
-	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.trashDays", "cleanup.reviewDays"];
+	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.designDays", "cleanup.trashDays", "cleanup.reviewDays"];
 	const historyKeys = ["cleanup.conversationDays", "cleanup.runDays", "cleanup.worktreeDays"];
 	const seen = new Set([...workspaceKeys, ...historyKeys]);
 	const workspaceCleanup = pick(workspaceKeys);
@@ -1472,7 +1504,7 @@ function StoragePage() {
 								{[...st.agents].sort((x, y) => total(y) - total(x)).map((a, idx) => {
 									const can = CLEARABLE.filter((c) => a[c.field] > 0);
 									// Only what holds something is named: a row of "empty" says nothing.
-									const parts = ([["Conversations", a.conversations], ["sub-agent history", a.runs], ["workspace", a.workspace], ["temp files", a.scratch], ["caches", a.caches], ["trash", a.trash], ["other files in the agent's home", a.home]] as const).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${sizeText(n)}`);
+									const parts = ([["Conversations", a.conversations], ["sub-agent history", a.runs], ["workspace", a.workspace], ["designs", a.designs], ["temp files", a.scratch], ["caches", a.caches], ["trash", a.trash], ["other files in the agent's home", a.home]] as const).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${sizeText(n)}`);
 									const said = parts.join(" · ");
 									return (
 										<Fragment key={a.id}>
@@ -3649,8 +3681,8 @@ export function RouteForm({ route: was, agent, made, does: first = "wake" }: { r
 			if (f.decide_by) body.ask_model = f.decide_by;
 		}
 		setBusy(true);
-		// A route that changes keeps what the form does not show: whether its events count as yours.
-		if (was?.trust) body.trust = was.trust;
+		// A route that changes keeps what the form does not show.
+		Object.assign(body, routeKept(was, Boolean(body.agent?.trim())));
 		if (was) body.replace = was.name;
 		const done = await store.attempt(() => api.addRoute(Object.fromEntries(Object.entries(body).map(([k, v]) => [k, v.trim() || undefined]))));
 		setBusy(false);

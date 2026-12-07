@@ -147,10 +147,10 @@ export const PLACES: Static[] = [
 	{ id: "safety-limits", section: "safety", title: "Limits & timeouts", about: "How many tasks and helpers can run at once, download limits, and time limits.", words: "concurrent parallel subagents pool download timeout bash task", find: at("safety-limits") },
 
 	// Storage
-	{ id: "storage-agents", section: "storage", tab: "usage", title: "What each agent takes", about: "Disk space used by each agent's chats, workspace files, temp files, caches, and trash.", words: "disk space size room full cache trash temp clear tidy clean conversations", find: at("storage-agents") },
+	{ id: "storage-agents", section: "storage", tab: "usage", title: "What each agent takes", about: "Disk space used by each agent's chats, workspace files, designs, temp files, caches, and trash.", words: "disk space size room full cache trash temp clear tidy clean conversations designs", find: at("storage-agents") },
 	{ id: "storage-pine", section: "storage", tab: "usage", title: "What pine itself takes", about: "Disk space used by pine's database, logs, saved pictures, and undo history.", words: "database log events pictures undo disk space size", find: at("storage-pine") },
 	{ id: "storage-trash", section: "storage", tab: "trash", title: "Trash", about: "Inspect files tidied out of agents' workspaces, put them back, or delete them permanently.", words: "trash bin restore put back delete empty file viewer preview", find: at("storage-trash") },
-	{ id: "storage-cleanup", section: "storage", tab: "cleanup", title: "Automatic cleanup rules", about: "Rules for what old files, logs, and chats pine deletes automatically.", words: "cleanup tidy retention days cache trash temp logs events worktree", find: at("storage-cleanup") },
+	{ id: "storage-cleanup", section: "storage", tab: "cleanup", title: "Automatic cleanup rules", about: "Rules for what old files, designs, logs, and chats pine deletes automatically.", words: "cleanup tidy retention days cache trash temp logs events worktree designs", find: at("storage-cleanup") },
 
 	// Environments & Browser access
 	{ id: "add-machine", section: "environments", title: "Add a machine", about: "Connect to pine running on another computer over SSH (secure remote login).", words: "ssh remote server host computer", find: at("add-machine") },
@@ -170,6 +170,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "scroll", tab: "overview", path: "Overview", title: "When you send a message", about: "Control how the chat scrolls when you send a new message.", words: "scroll conversation" },
 	{ id: "subagent-wait", tab: "overview", path: "Overview", title: "Wait for sub-agents", about: "Decide if this agent waits for its helper sub-agents to finish or moves on.", words: "subagent background wait" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
+	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },
 	{ id: "remove", tab: "overview", path: "Overview", title: "Remove this agent", about: "Delete this agent along with its chats, skills, sources, schedules, and routes.", words: "delete", main: false },
 	{ id: "instructions", tab: "instructions", path: "Instructions", title: "Instructions", about: "Edit the instruction and memory files this agent reads before replying.", words: "AGENTS.md SOUL.md TOOLS.md MEMORY.md prompt files" },
 	{ id: "network", tab: "permissions", path: "Permissions", title: "Network for shell commands", about: "Let shell commands reach the internet in safe or manual mode.", words: "internet offline" },

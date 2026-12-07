@@ -14,7 +14,7 @@ import { addRoute, applyAgentChange, replaceRoute, applyModelLimit, applySetting
 import { AGENT_TOOLS } from "./agent-admin.ts";
 import type { AgentManager } from "./agents.ts";
 import { browserReady } from "./browser-build.ts";
-import { type AgentConfig, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, loadConfig, mainAgentId, ownText, PINE_ROOT, type PineConfig, purposeOf, SHARED_FILES, WORKSPACE_FILES } from "./config.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { findServer, piMcp, serverStates } from "./mcp-config.ts";
 import { isKeyed, KEYED, searchState, signInSearch, signOutSearch } from "./search.ts";
@@ -333,9 +333,9 @@ export class OwnerApi {
 			const file = (name: string) => { const t = textOf(path.join(a.workspace, name)); return t === undefined ? t : ownText(t); };
 			const files = { instructions: file("AGENTS.md"), soul: file("SOUL.md"), tooling: file("TOOLS.md"), memory: file("MEMORY.md"), rules: textOf(path.join(a.dir, "AGENTS.md")) };
 			return {
-				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, workspace: a.workspace, dir: a.dir,
+				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, workspace: a.workspace, designsDir: agentDesignsDir(a), dir: a.dir,
 				...(a.model ? { model: a.model } : {}), defaultModel: cfg.defaults.model, thinking: a.thinking, mode: a.mode,
-				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
+				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, publish: a.publish, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
 				holdings: { ...this.manager.holdings(a.id, { files: q.get("brief") !== "1" }), routes: cfg.routes.filter((r) => r.agent === a.id).map((r) => r.name) },
 				files: Object.fromEntries(Object.entries(files).filter(([, text]) => text !== undefined)),
 			};
@@ -378,7 +378,7 @@ export class OwnerApi {
 			return inPi().map((x) => ({ ...x, installed: have.has(x.name) }));
 		}
 		if (at === "schedules") return this.need(this.schedules, "a scheduler").list();
-		if (at === "routes") return cfg.routes.map((r) => ({ name: r.name, on: r.on, when: r.when, throttleMs: r.throttleMs, debounceMs: r.debounceMs, agent: r.agent, prompt: r.prompt, session: r.session, set: r.set, publish: r.publish, call: r.call, ask: r.ask, run: r.run, trust: r.trust, of: r.of }));
+		if (at === "routes") return cfg.routes.map((r) => ({ name: r.name, on: r.on, when: r.when, throttleMs: r.throttleMs, debounceMs: r.debounceMs, agent: r.agent, prompt: r.prompt, session: r.session, whenBusy: r.whenBusy, reply: r.reply, set: r.set, publish: r.publish, call: r.call, ask: r.ask, run: r.run, trust: r.trust, of: r.of }));
 		if (at === "sources/types") return this.need(this.sources, "event sources").typeList().map((t) => ({ name: t.name, summary: t.summary, options: t.options, own: t.name in cfg.sourceTypes }));
 		// (Each model with its own number of runs at a time, where it has one; and what holds for the others.)
 		if (at === "decisions")
@@ -404,7 +404,7 @@ export class OwnerApi {
 		}
 		if (at === "mcp/states") return serverStates(cfg);
 		if (at === "search") return searchState(cfg);
-		if (at === "git/github") return githubState(cfg);
+		if (at === "git/github") return await githubState(cfg);
 		if (parts[0] === "models" && parts[1] === "login" && parts.length === 3) {
 			const view = this.logins.view(parts[2]);
 			if (!view) throw new Refusal(404, "there is no such sign-in (it ended a while ago, or pine was restarted). Start it again");
@@ -458,7 +458,7 @@ export class OwnerApi {
 		// One of an agent's places that hold nothing it relies on, emptied by the owner's hand.
 		if (at === "storage/clear") {
 			const agent = this.agent(body.agent);
-			if (!["caches", "scratch", "trash"].includes(body.what)) throw new Refusal(400, 'what: "caches", "scratch" (the temp folder) or "trash"');
+			if (!["caches", "scratch", "trash", "designs"].includes(body.what)) throw new Refusal(400, 'what: "caches", "scratch" (the temp folder), "trash" or "designs"');
 			long();
 			return { freed: await conflict(manager.clearStorage(agent.id, body.what)) };
 		}
@@ -733,9 +733,10 @@ export class OwnerApi {
 				} catch (e) {
 					throw new Refusal(409, errText(e));
 				}
+				manager.clearPrCache();
 				manager.triggerRemoteRefresh();
 			}
-			return githubState(cfg);
+			return await githubState(cfg);
 		}
 		if (at === "decisions/typesafe/remove") {
 			signOutTypesafe(cfg);

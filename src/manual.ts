@@ -186,6 +186,7 @@ const SYNONYMS: string[][] = [
 	["plan", "propose", "proposal", "outline", "preview", "dry"],
 	["todo", "step", "checklist", "track", "progress", "tasklist"],
 	["question", "choose", "choice", "decide", "decision", "pick", "option"],
+	["design", "designs", "artboard", "artboards", "canvas", "frame", "frames", "flyer", "poster", "slide", "layout", "annotate", "annotation", "inspector", "mockup", "wireframe"],
 	["export", "save", "transcript", "markdown", "copy"],
 	["notify", "notification", "bell", "sound", "alert", "ping", "finished", "done"],
 	["compact", "shorten", "summarise", "summarize", "full"],

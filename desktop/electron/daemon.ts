@@ -37,7 +37,7 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 }
 
 /** What the page may show straight from the daemon: pictures, videos and sounds. Nothing else is served this way. */
-export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/, /^\/home\/media$/];
+export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/, /^\/agents\/[^/]+\/design\/asset$/, /^\/home\/media$/];
 
 /** What the page may download as raw bytes or a ZIP archive from the daemon. Nothing else is downloaded this way. */
 export const DOWNLOAD = [/^\/agents\/[^/]+\/view\/download$/, /^\/home\/download$/];
@@ -337,6 +337,29 @@ export const VIEW_CSP = [
 	"font-src 'self' data:",
 	"connect-src 'none'",
 	"media-src 'none'",
+	"worker-src 'none'",
+	"base-uri 'none'",
+	"form-action 'none'",
+	"frame-src 'none'",
+	"object-src 'none'",
+].join("; ");
+
+/**
+ * The policy of the sandboxed artboard frame (design.html, src/design-frame.ts): pine's own
+ * bundled frame script (`'self'`) plus local `blob:` scripts created by the frame for the design's
+ * own JavaScript (and `'unsafe-eval'` for single-file React/template exports), matching VIEW_CSP's
+ * opaque-origin sandbox model. No remote scripts, no network access at all (`connect-src 'none'`),
+ * no nested frames, no workers, no forms. All parent communication runs over a private MessageChannel
+ * port transferred at boot so design scripts cannot spoof host messages.
+ */
+export const DESIGN_CSP = [
+	"default-src 'none'",
+	"script-src 'self' blob: 'unsafe-eval'",
+	"style-src 'self' 'unsafe-inline' blob: data:",
+	"img-src data: blob:",
+	"font-src 'self' data: blob:",
+	"connect-src 'none'",
+	"media-src data: blob:",
 	"worker-src 'none'",
 	"base-uri 'none'",
 	"form-action 'none'",

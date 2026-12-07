@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { SHARED_FILES } from "./config.ts";
+import { cleanDesignFile, collectRelativeAssets, extractCssUrls, resolveRelativeAsset, rewriteCssUrls } from "./design.ts";
 import { bin, findTools, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
 import type { ZipEntry } from "./zip.ts";
 
@@ -201,17 +202,47 @@ export async function uncommittedDiffStat(dir: string): Promise<{ added: number;
 
 /**
  * Total added and removed lines of a worktree compared to its base (committed branch changes plus
- * any uncommitted tracked/untracked changes), measured from merge-base(base, HEAD) so unrelated
- * commits added to `base` later do not pollute the count.
+ * any uncommitted tracked/untracked changes), measured from the closest merge-base with `HEAD`
+ * across the local base branch and its upstream/origin tracking ref so neither commits added to
+ * `base` later nor a stale local `base` branch behind `origin/<base>` pollute the count.
  */
 export async function worktreeDiffStat(dir: string, base: string, from: string, includeUntracked: boolean): Promise<{ added: number; removed: number }> {
 	let ref = "HEAD";
-	for (const candidate of [`refs/heads/${base}`, base, from]) {
-		if (!candidate || candidate.startsWith("-")) continue;
-		const mb = await git(dir, ["merge-base", candidate, "HEAD"]);
-		if (mb.code === 0 && mb.out.trim()) {
-			ref = mb.out.trim();
-			break;
+	const branchRefs =
+		base && !base.startsWith("-") && !base.includes("..") && !base.includes("@{")
+			? [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`]
+			: [];
+	const bases: string[] = [];
+	if (branchRefs.length > 0) {
+		const results = await Promise.all(branchRefs.map((candidate) => git(dir, ["merge-base", candidate, "HEAD"])));
+		for (const mb of results) {
+			const sha = mb.code === 0 ? mb.out.trim() : "";
+			if (/^[0-9a-f]{40,}$/i.test(sha) && !bases.includes(sha)) bases.push(sha);
+		}
+	}
+	if (bases.length === 1) {
+		ref = bases[0];
+	} else if (bases.length > 1) {
+		// Pick the merge-base closest to HEAD: handles both a stale local `base` behind its upstream
+		// and a local `base` with unpushed commits ahead of its upstream.
+		const counts = await Promise.all(
+			bases.map(async (sha) => {
+				const r = await git(dir, ["rev-list", "--count", `${sha}..HEAD`]);
+				const n = r.code === 0 ? Number(r.out.trim()) : Number.POSITIVE_INFINITY;
+				return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+			}),
+		);
+		let best = 0;
+		for (let i = 1; i < counts.length; i++) if (counts[i] < counts[best]) best = i;
+		ref = bases[best];
+	} else {
+		for (const candidate of [base, from]) {
+			if (!candidate || candidate.startsWith("-")) continue;
+			const mb = await git(dir, ["merge-base", candidate, "HEAD"]);
+			if (mb.code === 0 && mb.out.trim()) {
+				ref = mb.out.trim();
+				break;
+			}
 		}
 	}
 	return diffStatAgainst(dir, ref, includeUntracked);
@@ -453,8 +484,8 @@ export function listDir(root: string, rel: string): { entries: Entry[]; more: bo
 }
 
 /** A file's text, for reading. Binary files and very large ones are only described. */
-/** The most text one read or one write of a file carries: what an editor in a UI works on. */
-export const MAX_EDIT = 2 * 1024 * 1024;
+/** The most text one read or one write of a file carries: what an editor or Design import works on. */
+export const MAX_EDIT = 32 * 1024 * 1024;
 
 export function readText(root: string, rel: string, max = 256 * 1024): { text?: string; size: number; binary: boolean; truncated: boolean } | undefined {
 	const file = inside(root, rel);
@@ -990,4 +1021,180 @@ export function prepareHomeDownload(places: HomePlaces, rel: unknown, opts?: { m
 	const plan = prepareDownload(places.home, [cleaned], { skip: (p) => secretIn(places.home, p), maxBytes: opts?.maxBytes });
 	if (plan.kind !== "file") throw new DownloadError(400, "only a single file can be downloaded from pine's home");
 	return plan;
+}
+
+// ---- Design mode: read-only HTML discovery, local asset bundling & standalone export -----------
+
+const DESIGN_SKIP_DIRS = new Set([".git", "node_modules", ".pine", "dist", "build", ".next", ".nuxt", ".svelte-kit", ".cache", "coverage", "out"]);
+const DESIGN_MIME: Record<string, string> = {
+	".css": "text/css; charset=utf-8",
+	".js": "text/javascript; charset=utf-8",
+	".mjs": "text/javascript; charset=utf-8",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif": "image/gif",
+	".webp": "image/webp",
+	".avif": "image/avif",
+	".ico": "image/x-icon",
+	".woff": "font/woff",
+	".woff2": "font/woff2",
+	".ttf": "font/ttf",
+	".otf": "font/otf",
+	".json": "application/json",
+};
+
+/** Discovers HTML design files in a conversation's folder, strictly inside `root` (no symlink escapes). */
+export function listDesignFiles(root: string, opts: { limit?: number; maxDepth?: number } = {}): string[] {
+	const base = realish(root);
+	const limit = opts.limit ?? 100;
+	const maxDepth = opts.maxDepth ?? 5;
+	const found: string[] = [];
+	const seen = new Set<string>();
+
+	const walk = (dir: string, relDir: string, depth: number) => {
+		if (depth > maxDepth || found.length >= limit) return;
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		entries.sort((a, b) => a.name.localeCompare(b.name));
+		for (const d of entries) {
+			if (found.length >= limit) return;
+			if (d.name.startsWith(".") && d.name !== ".well-known") continue;
+			if (d.isDirectory() && DESIGN_SKIP_DIRS.has(d.name)) continue;
+			const full = path.join(dir, d.name);
+			const rel = relDir ? `${relDir}/${d.name}` : d.name;
+			let stat: fs.Stats;
+			let real: string;
+			try {
+				stat = fs.statSync(full);
+				real = realish(full);
+			} catch {
+				continue;
+			}
+			if (real !== base && !isInside(base, real)) continue;
+			if (stat.isDirectory()) {
+				if (!seen.has(real)) {
+					seen.add(real);
+					walk(full, rel, depth + 1);
+				}
+			} else if (stat.isFile() && /\.html?$/i.test(d.name)) {
+				found.push(rel);
+			}
+		}
+	};
+
+	walk(base, "", 0);
+	// Prioritize designs/ folder and root index.html so the most relevant artboard opens first.
+	found.sort((a, b) => {
+		const rank = (p: string) => (p.startsWith("designs/") ? 0 : p === "index.html" ? 1 : !p.includes("/") ? 2 : 3);
+		return rank(a) - rank(b) || a.localeCompare(b);
+	});
+	return found;
+}
+
+export interface DesignBundle {
+	file: string;
+	html: string;
+	assets: Record<string, { mime: string; data: string }>;
+	truncated?: boolean;
+}
+
+/**
+ * Reads an HTML design file and its referenced local relative assets (CSS, images, fonts) inside
+ * `root`, bounded by asset count and total bytes. Safe to transfer over HTTP, SSH, or WebRTC.
+ */
+export function bundleDesignFile(root: string, rel: string, opts: { maxAssets?: number; maxTotalBytes?: number } = {}): DesignBundle | undefined {
+	const cleaned = cleanDesignFile(rel);
+	if (!cleaned) return undefined;
+	const doc = readText(root, cleaned, MAX_EDIT);
+	if (!doc || doc.binary || doc.text === undefined) return undefined;
+	const maxAssets = opts.maxAssets ?? 60;
+	const maxTotalBytes = opts.maxTotalBytes ?? 64 * 1024 * 1024;
+	const assets: Record<string, { mime: string; data: string }> = {};
+	const queue = collectRelativeAssets(doc.text, cleaned);
+	const visited = new Set<string>();
+	let totalBytes = Buffer.byteLength(doc.text, "utf8");
+	let truncated = doc.truncated;
+
+	while (queue.length && Object.keys(assets).length < maxAssets) {
+		const assetRel = queue.shift()!;
+		if (visited.has(assetRel)) continue;
+		visited.add(assetRel);
+		const full = inside(root, assetRel);
+		if (!full) continue;
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(full);
+		} catch {
+			continue;
+		}
+		if (!stat.isFile()) continue;
+		if (totalBytes + stat.size > maxTotalBytes) {
+			truncated = true;
+			continue;
+		}
+		const ext = path.extname(assetRel).toLowerCase();
+		const mime = DESIGN_MIME[ext];
+		if (!mime) continue;
+		try {
+			const bytes = fs.readFileSync(full);
+			totalBytes += bytes.length;
+			assets[assetRel] = { mime, data: bytes.toString("base64") };
+			// Also resolve url(...) references inside linked CSS files.
+			if (ext === ".css") {
+				const cssText = bytes.toString("utf8");
+				for (const u of extractCssUrls(cssText)) {
+					const nested = resolveRelativeAsset(assetRel, u);
+					if (nested && !visited.has(nested)) queue.push(nested);
+				}
+			}
+		} catch {
+			// skip unreadable asset
+		}
+	}
+
+	return { file: cleaned, html: doc.text, assets, ...(truncated ? { truncated: true } : {}) };
+}
+
+/** Builds a self-contained single-file HTML export with local CSS and image/font assets inlined as data URIs. */
+export function exportStandaloneHtml(root: string, rel: string): { name: string; html: string } | undefined {
+	const bundle = bundleDesignFile(root, rel);
+	if (!bundle) return undefined;
+	const dataUrls: Record<string, string> = {};
+	for (const [assetRel, info] of Object.entries(bundle.assets)) {
+		if (!assetRel.toLowerCase().endsWith(".css")) {
+			dataUrls[assetRel] = `data:${info.mime};base64,${info.data}`;
+		}
+	}
+	// Resolve CSS files with inlined url(...) references.
+	const cssTextByPath: Record<string, string> = {};
+	for (const [assetRel, info] of Object.entries(bundle.assets)) {
+		if (assetRel.toLowerCase().endsWith(".css")) {
+			const rawCss = Buffer.from(info.data, "base64").toString("utf8");
+			cssTextByPath[assetRel] = rewriteCssUrls(rawCss, assetRel, dataUrls);
+		}
+	}
+	let out = bundle.html;
+	// Inline <link rel="stylesheet" href="..."> referencing local CSS files.
+	out = out.replace(/<link\b([^>]*?)>/gi, (full, attrs: string) => {
+		if (!/rel\s*=\s*["']?stylesheet/i.test(attrs)) return full;
+		const hm = /href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
+		const href = hm?.[1] ?? hm?.[2] ?? hm?.[3];
+		const resolved = href ? resolveRelativeAsset(bundle.file, href) : undefined;
+		if (!resolved || cssTextByPath[resolved] === undefined) return full;
+		return `<style>\n${cssTextByPath[resolved]}\n</style>`;
+	});
+	// Rewrite <style> url(...) and attribute src/poster/xlink:href.
+	out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open: string, css: string, close: string) => `${open}${rewriteCssUrls(css, bundle.file, dataUrls)}${close}`);
+	out = out.replace(/(\b(?:src|poster|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix: string, q: string, raw: string) => {
+		const resolved = resolveRelativeAsset(bundle.file, raw);
+		if (!resolved || !dataUrls[resolved]) return full;
+		return `${prefix}${q}${dataUrls[resolved]}${q}`;
+	});
+	return { name: path.basename(bundle.file), html: out };
 }
