@@ -299,10 +299,10 @@ test("running sub-agents appear under their parent conversation, open in a task 
 	await p.until(() => p.answers(tab).includes("both audited") && !tab.busy, "parent turn completes");
 });
 
-test("sidebarLayout defaults to tree, persists via prefs, and stays independent of view reset", async (t) => {
+test("sidebarLayout defaults to curved, persists via prefs, and stays independent of view reset", async (t) => {
 	const p = await openPage({ agents: { main: {} } });
 	t.after(() => p.close());
-	assert.equal(p.store.sidebarLayout, "tree");
+	assert.equal(p.store.sidebarLayout, "curved");
 	assert.equal(p.store.viewAtDefault("all"), true);
 
 	await p.store.setSidebarLayout("flush");
@@ -321,4 +321,8 @@ test("sidebarLayout defaults to tree, persists via prefs, and stays independent 
 	await p.store.setSidebarLayout("tree");
 	assert.equal(p.store.sidebarLayout, "tree");
 	assert.equal(p.prefs().sidebarLayout, "tree");
+
+	await p.store.setSidebarLayout("curved");
+	assert.equal(p.store.sidebarLayout, "curved");
+	assert.equal(p.prefs().sidebarLayout, "curved");
 });

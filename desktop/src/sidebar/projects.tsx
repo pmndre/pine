@@ -15,7 +15,7 @@ import { store } from "../model.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { EntryRows, TREE_RAIL } from "./rows.tsx";
+import { EntryRows, treeRail } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
 
 /**
@@ -123,7 +123,7 @@ function ProjectLine({ project }: { project: Project }) {
 					</StartWith>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent data-rail={s.sidebarLayout === "tree" || undefined} className={cn("flex flex-col", s.sidebarLayout === "tree" && TREE_RAIL)}>
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", treeRail(s.sidebarLayout))}>
 				{project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null}
 			</CollapsibleContent>
 		</Collapsible>

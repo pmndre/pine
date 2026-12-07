@@ -23,7 +23,8 @@ const SORTS = [
 ];
 
 const LAYOUTS = [
-	{ value: "tree", label: "Tree rail" },
+	{ value: "curved", label: "Curved rail" },
+	{ value: "tree", label: "Straight rail" },
 	{ value: "flush", label: "Flush" },
 ];
 
@@ -44,7 +45,7 @@ function Held(args: Args) {
 	const [active, setActive] = useState(args.active);
 	const [by, setBy] = useState("last");
 	const [up, setUp] = useState(false);
-	const [layout, setLayout] = useState("tree");
+	const [layout, setLayout] = useState("curved");
 	return (
 		<SidebarProvider className="min-h-0 w-64">
 			<SidebarMenu>
@@ -75,7 +76,7 @@ export const ViewMenuOpen: Story = {
 		await userEvent.click(canvas.getByRole("button"));
 		const body = within(document.body);
 		await expect(await body.findByRole("menuitem", { name: /Group by/ })).toHaveTextContent("Agent");
-		await expect(body.getByRole("menuitem", { name: /Layout/ })).toHaveTextContent("Tree rail");
+		await expect(body.getByRole("menuitem", { name: /Layout/ })).toHaveTextContent("Curved rail");
 		await expect(body.getByRole("menuitem", { name: "Reset to defaults" })).toHaveAttribute("aria-disabled", "true");
 	},
 };

@@ -21,7 +21,8 @@ import { openSelectedWorktreeMenu } from "./rows.tsx";
 import { SearchHeader } from "./search.tsx";
 
 const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
-	{ value: "tree", label: "Tree rail" },
+	{ value: "curved", label: "Curved rail" },
+	{ value: "tree", label: "Straight rail" },
 	{ value: "flush", label: "Flush" },
 ];
 

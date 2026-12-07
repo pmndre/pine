@@ -578,7 +578,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "tree" };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -6163,7 +6163,8 @@ export class Store extends Model {
 
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
 	get sidebarLayout(): SidebarLayout {
-		return this.prefs.sidebarLayout === "flush" ? "flush" : "tree";
+		const v = this.prefs.sidebarLayout;
+		return v === "tree" || v === "flush" ? v : "curved";
 	}
 
 	/** Switch the sidebar layout between flush-left and tree rail, keeping Settings and the view menu in sync. */

@@ -76,7 +76,7 @@ const meta = {
 		store.lensPins = new Set();
 		store.gitFolders = new Map(FOLDERS);
 		store.gitWorktrees = new Map(WORKTREES);
-		store.prefs = { ...prefs, sidebarLayout: "tree" };
+		store.prefs = { ...prefs, sidebarLayout: "curved" };
 		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs });
 	},
 } satisfies Meta<typeof Projects>;

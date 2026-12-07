@@ -11,7 +11,7 @@ import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugi
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "tree" };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
 
 /** pmndre's page color (index.css), which the page draws with no theme: the system bars' until one is known. */
 const PMNDRE_BG = "#1b1e28";
@@ -124,7 +124,7 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 		// Checked as main.ts checks the owner's change; the machines are changed by their own methods only.
 		prefs: async (change: Record<string, unknown>) => {
 			const flag = (key: "notify" | "updates" | "keepRunning" | "questionCards" | "worktreeByDefault") => (typeof change[key] === "boolean" ? change[key] : (prefs[key] ?? DEFAULTS[key]));
-			const sidebarLayout = change.sidebarLayout === "flush" || change.sidebarLayout === "tree" ? change.sidebarLayout : (prefs.sidebarLayout ?? DEFAULTS.sidebarLayout);
+			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : (prefs.sidebarLayout ?? DEFAULTS.sidebarLayout);
 			const next: PagePrefs = {
 				notify: flag("notify"),
 				updates: flag("updates"),

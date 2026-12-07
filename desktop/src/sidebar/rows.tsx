@@ -11,7 +11,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
-import { bridge } from "../bridge.ts";
+import { bridge, type SidebarLayout } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
@@ -25,11 +25,24 @@ import { GitCounts, gitTitle, hasGitCounts } from "./git.tsx";
 /** Guards async context menus against overlapping clicks while worktree statuses load. */
 let menuSeq = 0;
 
+const RAIL_STRAIGHT = "border-l border-sidebar-border pl-1";
+const RAIL_CURVED = "relative pl-[5px] before:pointer-events-none before:absolute before:top-0 before:bottom-4 before:left-0 before:w-[9px] before:rounded-bl-[6px] before:border-b before:border-l before:border-sidebar-border before:content-['']";
+
 /** Subtle left vertical rail centered beneath a 16px leading icon (p-2 + 8px - 0.5px border), keeping the right edge flush. */
-export const TREE_RAIL = "ml-[15.5px] border-l border-sidebar-border pl-1";
+export const TREE_RAIL = `ml-[15.5px] ${RAIL_STRAIGHT}`;
+export const TREE_RAIL_CURVED = `ml-[15.5px] ${RAIL_CURVED}`;
 
 /** Subtle left vertical rail centered beneath a 24px `AgentAvatar size="sm"` (p-2 + 12px - 0.5px border), keeping the right edge flush. */
-export const AGENT_RAIL = "ml-[19.5px] border-l border-sidebar-border pl-1";
+export const AGENT_RAIL = `ml-[19.5px] ${RAIL_STRAIGHT}`;
+export const AGENT_RAIL_CURVED = `ml-[19.5px] ${RAIL_CURVED}`;
+
+/** Rail classes for a 16px-icon parent (`ProjectLine`, `ConversationGroup`); `always` keeps level-2 nesting visible in `flush` mode. */
+export const treeRail = (layout: SidebarLayout, always = false): string | undefined =>
+	layout === "curved" ? TREE_RAIL_CURVED : layout === "tree" ? TREE_RAIL : always ? TREE_RAIL_CURVED : undefined;
+
+/** Rail classes for a 24px-avatar parent (`AgentSection`); `always` keeps level-2 nesting visible in `flush` mode. */
+export const agentRail = (layout: SidebarLayout, always = false): string | undefined =>
+	layout === "curved" ? AGENT_RAIL_CURVED : layout === "tree" ? AGENT_RAIL : always ? AGENT_RAIL_CURVED : undefined;
 
 /**
  * Nested rail offsets for rows inside the same Listbox (conversation branches and running sub-tasks), capped at four

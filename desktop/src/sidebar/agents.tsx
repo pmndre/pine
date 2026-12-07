@@ -15,7 +15,7 @@ import { store } from "../model.ts";
 import { plural, shortAgo } from "../text.ts";
 import { agentItems, agentMenu, agentPicked, pickFolder } from "./agent-menu.ts";
 import { DROP_TARGET, endDrag, startDrag, useDrop } from "./drag.ts";
-import { AGENT_RAIL, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, rowsPick, SubtaskRow, TREE_RAIL, UNDER_ACTIONS } from "./rows.tsx";
+import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, rowsPick, SubtaskRow, treeRail, UNDER_ACTIONS } from "./rows.tsx";
 
 /**
  * A group of an agent's conversations: its line folds it, by the chevron at its start as every line does (Enter or
@@ -62,7 +62,7 @@ function ConversationGroup({ agent, name, rows }: { agent: string; name: string;
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover data-group-action="new" onClick={() => void s.newConversationIn(agent, name)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 					</SidebarMenuItem>
 				</SidebarMenu>
-				<CollapsibleContent className={TREE_RAIL}>
+				<CollapsibleContent className={treeRail(s.sidebarLayout, true)}>
 					<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
 						{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
 					</Listbox>
@@ -188,7 +188,7 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 			<div data-slot="agent-section" data-section={key} data-agent={a.id} data-only="" className="flex flex-col">
 				{line}
 				{subs.length ? (
-					<div className={AGENT_RAIL}>
+					<div className={agentRail(s.sidebarLayout, true)}>
 						<Listbox aria-label={`Running sub-tasks of ${a.id}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
 							{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} />)}
 						</Listbox>
@@ -200,7 +200,7 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 	return (
 		<Collapsible open={open} onOpenChange={() => s.toggleSection(key)} render={<div data-slot="agent-section" data-section={key} data-agent={a.id} data-state={open ? "open" : "closed"} className="flex flex-col" />}>
 			{line}
-			<CollapsibleContent data-rail={s.sidebarLayout === "tree" || undefined} className={s.sidebarLayout === "tree" ? AGENT_RAIL : undefined}>
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={agentRail(s.sidebarLayout)}>
 				<Conversations a={a} />
 			</CollapsibleContent>
 		</Collapsible>
