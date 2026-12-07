@@ -8,12 +8,12 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, errText, eventBody, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, errText, eventBody, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
@@ -21,6 +21,7 @@ import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
+import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
@@ -110,6 +111,7 @@ export type Item = Base &
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
+		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
 		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
 		| { t: "model"; agent: string }
@@ -663,12 +665,18 @@ export class Store extends Model {
 	scope: string[] = [...(storedSideView().shown ?? [])];
 	/** Each lens's group-by and filters (`LensView`), kept with the window like the agents shown: the side bar comes back as it was left. */
 	lensViews: Record<string, LensView> = storedLensViews(storedSideView());
-	/** The agent whose name or color is being changed in the side bar: on its own line where it has one, else at the picker (`agentLineShown`). */
-	editingAgent?: { id: string; what: "rename" | "color" };
+	/** The agent whose name, avatar, or section color is being changed in the side bar: on its own line where it has one, else at the picker (`agentLineShown`). */
+	editingAgent?: { id: string; what: "rename" | "color" | "tint" };
 	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
 	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
+	/** The colors the owner gave sidebar collapsible sections (folders, groups, agents), by section key (`#rrggbb`, clamped for readability). */
+	sectionColors = new Map<string, string>(
+		Object.entries(localJson("pine.sectionColors", {} as Record<string, string>, isStringRecord))
+			.map(([k, v]) => [k, clampSectionColor(v)] as const)
+			.filter((entry): entry is [string, string] => Boolean(entry[1])),
+	);
 	/** Project folder waiting to be scrolled into view in the list by folder. */
 	pendingProjectReveal?: string;
 	/** True while the native folder picker is open. */
@@ -873,6 +881,7 @@ export class Store extends Model {
 			folded: [...this.folded],
 			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
+			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...this.sideView(),
 		};
 	}
@@ -884,6 +893,11 @@ export class Store extends Model {
 		this.folded = new Set(saved?.folded ?? []);
 		this.lensPins = new Set(saved?.pinned ?? []);
 		this.projectNames = new Map(Object.entries(saved?.named ?? {}));
+		this.sectionColors = new Map(
+			Object.entries(saved?.colored ?? {})
+				.map(([k, v]) => [k, clampSectionColor(v)] as const)
+				.filter((entry): entry is [string, string] => Boolean(entry[1])),
+		);
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -893,6 +907,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
 			localStorage.setItem("pine.lensPins", JSON.stringify([...this.lensPins]));
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
+			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -1142,6 +1157,8 @@ export class Store extends Model {
 		for (const key of [...this.scrolls.keys()]) if (key.startsWith(`chat:${id}:`) || key.startsWith(`file:${id}:`)) this.scrolls.delete(key);
 		const drafts = this.envDrafts();
 		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
+		this.sectionColors.delete(agentSectionKey(id));
+		for (const key of [...this.sectionColors.keys()]) if (key.startsWith(`${id}:group:`)) this.sectionColors.delete(key);
 		this.scope = this.scope.filter((x) => x !== id);
 		this.dropAgentViews((agent) => agent === id);
 		this.keepSidebar(false);
@@ -1182,6 +1199,16 @@ export class Store extends Model {
 			this.scrolls.set(next, value);
 		}
 		for (const set of [this.pins, this.folded]) for (const key of [...set]) if (moved(key) !== key) set.delete(key), set.add(moved(key));
+		for (const [key, value] of [...this.sectionColors]) {
+			const next = key === agentSectionKey(from)
+				? agentSectionKey(to)
+				: key.startsWith(`${from}:group:`)
+					? `${to}${key.slice(from.length)}`
+					: key;
+			if (next === key) continue;
+			this.sectionColors.delete(key);
+			this.sectionColors.set(next, value);
+		}
 		if (this.settingsAgent === from) this.settingsAgent = to;
 		// Renamed here first, so that the side bar finds the agent it shows under its new name before the daemon's list comes.
 		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
@@ -2698,6 +2725,20 @@ export class Store extends Model {
 		if (to?.trim()) this.nameProject(folder, to);
 	}
 
+	/** The color the owner gave a sidebar collapsible section (folder, group, or agent), if any. */
+	sectionColor(key: string): string | undefined {
+		return this.sectionColors.get(key);
+	}
+
+	/** Sets or clears a sidebar collapsible section's color (clamped to stay restrained and readable). */
+	setSectionColor(key: string, color?: string): void {
+		const safe = color && color !== "none" ? clampSectionColor(color) : undefined;
+		if (safe) this.sectionColors.set(key, safe);
+		else this.sectionColors.delete(key);
+		this.keepSidebar();
+		this.touch();
+	}
+
 	/** The Agents lens by folder, for the scope and its filters: projects with their worktrees, then what works in no folder. */
 	folderView(): FolderView {
 		const m = this.sideState();
@@ -2725,8 +2766,8 @@ export class Store extends Model {
 		return this.conversationTree().some((node) => node.kind === "agent" && node.agent === id);
 	}
 
-	/** Start changing an agent's name or color where the side bar shows it (`editingAgent`). */
-	editAgent(id: string, what: "rename" | "color"): void {
+	/** Start changing an agent's name, avatar, or section color where the side bar shows it (`editingAgent`). */
+	editAgent(id: string, what: "rename" | "color" | "tint"): void {
 		this.editingAgent = { id, what };
 		this.touch();
 	}
@@ -3779,6 +3820,7 @@ export class Store extends Model {
 				lens: this.lens,
 				...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
+				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
@@ -4371,7 +4413,28 @@ export class Store extends Model {
 	private past(tab: Tab, t: Task): void {
 		// One that has not started, or was steered into running work and not read yet, waits below that work (`waits`).
 		const waits = t.status === "pending" || (t.meta?.steered !== undefined && !t.meta.read && tab.running.has(t.meta.steered)) ? { waits: t.id } : {};
-		if (t.meta?.compact) return void tab.note(t.status === "done" ? (t.result ?? "The earlier part of the conversation was summarised.") : `Shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`, "muted", waits);
+		if (t.meta?.compact) {
+			const status = t.status === "done" ? "done" : t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : "running";
+			const c = t.meta.compaction;
+			const parsed = !c && status === "done" ? parseCompactionTokens(t.result) : undefined;
+			const text = status === "done"
+				? (t.result ?? "The earlier part of the conversation was summarised.")
+				: status === "running"
+					? "Shortening the conversation: the earlier part becomes a summary…"
+					: `Shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
+			return void tab.add({
+				t: "compact",
+				task: t.id,
+				status,
+				text,
+				summary: c?.summary,
+				tokensBefore: c?.tokensBefore ?? parsed?.tokensBefore,
+				tokensAfter: c?.tokensAfter ?? parsed?.tokensAfter,
+				hasSummary: Boolean(c?.summary) || (status === "done" && Boolean(parsed)),
+				error: t.error,
+				...waits,
+			});
+		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
 		if (t.kind === "event" && t.meta?.label) {
 			tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt), ...waits });
@@ -4836,11 +4899,20 @@ export class Store extends Model {
 		if (!to?.trim() || to.trim() === name) return;
 		const done = await this.attempt(() => api.renameGroup(agent, name, to.trim()));
 		if (!done) return;
-		const folded = `${agent}:group:${name}`;
+		const folded = groupSectionKey(agent, name);
+		const movedKey = groupSectionKey(agent, done.group);
+		let sidebarChanged = false;
 		if (this.folded.delete(folded)) {
-			this.folded.add(`${agent}:group:${done.group}`);
-			this.keepSidebar();
+			this.folded.add(movedKey);
+			sidebarChanged = true;
 		}
+		const prevColor = this.sectionColors.get(folded);
+		if (prevColor) {
+			this.sectionColors.delete(folded);
+			this.sectionColors.set(movedKey, prevColor);
+			sidebarChanged = true;
+		}
+		if (sidebarChanged) this.keepSidebar();
 		for (const [key, value] of this.placed) if (key.startsWith(`${agent}:`) && value === name) this.placed.set(key, done.group);
 		await this.refreshConversations(agent);
 	}
@@ -4859,7 +4931,10 @@ export class Store extends Model {
 			return;
 		}
 		for (const session of gone.removed) this.dropTabs(agent, session);
-		if (this.folded.delete(`${agent}:group:${name}`)) {
+		const groupKey = groupSectionKey(agent, name);
+		const droppedFold = this.folded.delete(groupKey);
+		const droppedColor = this.sectionColors.delete(groupKey);
+		if (droppedFold || droppedColor) {
 			this.keepSidebar();
 		}
 		this.flash(`Removed the group ${name}${gone.removed.length ? ` with ${plural(gone.removed.length, "conversation")}` : ""}.`, "muted", 4000);
@@ -5768,14 +5843,14 @@ export class Store extends Model {
 	}
 
 	/** Switch one conversation to another model, or with `null` back to its agent's default. */
-	async setSessionModel(tab: Tab, model: string | null): Promise<boolean> {
+	async setSessionModel(tab: Tab, model: string | null, opts?: { quiet?: boolean }): Promise<boolean> {
 		const info = this.agent(tab.agent);
 		if (!info) return false;
 		const res = await this.attempt(() => api.setModel(tab.agent, model, tab.session));
 		if (!res) return false;
 		tab.model = res.override;
 		tab.modelProblem = undefined;
-		tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
 		tab.touch();
 		this.touch();
 		return true;
@@ -5811,7 +5886,7 @@ export class Store extends Model {
 		if (level) await this.setReasoning(tab, level === "default" ? null : level);
 	}
 
-	async setReasoning(tab: Tab, level: string | null): Promise<void> {
+	async setReasoning(tab: Tab, level: string | null, opts?: { quiet?: boolean }): Promise<void> {
 		const info = this.agent(tab.agent);
 		if (!info) return;
 		const next = level === "default" ? null : level;
@@ -5820,7 +5895,7 @@ export class Store extends Model {
 		if (!res) return;
 		tab.reasoning = res.override;
 		const effective = res.thinking ?? res.level ?? info.thinking;
-		tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
 		tab.touch();
 		this.touch();
 	}
@@ -6069,6 +6144,21 @@ export class Store extends Model {
 		await this.copyText(tab.lastAnswer, "Copied the last answer as Markdown.");
 	}
 
+	/** Lazily fetch the summary of an older compaction task from its session file via `/tasks/:id/transcript`. */
+	async loadCompactionSummary(tab: Tab, item: Of<"compact">): Promise<void> {
+		if (item.summary || item.missing) return;
+		try {
+			const data = await api.transcript(item.task);
+			const text = data.entries.find((e) => e.kind === "text" && e.text?.trim())?.text?.trim();
+			if (text) item.summary = text;
+			else item.missing = true;
+		} catch {
+			item.missing = true;
+		}
+		item.v++;
+		tab.touch();
+	}
+
 	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
 	async markdownOf(tab: Tab, full: boolean): Promise<string> {
 		const tasks = (await api.history(tab.agent, tab.session, 500)).filter((t) => isConversationTurn(t)).reverse();
@@ -6076,6 +6166,10 @@ export class Store extends Model {
 		for (const t of tasks) {
 			if (t.meta?.compact) {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
+				if (full && t.status === "done") {
+					const summary = t.meta.compaction?.summary || (await api.transcript(t.id).catch(() => undefined))?.entries.find((e) => e.kind === "text" && e.text?.trim())?.text;
+					if (summary?.trim()) out.push("", "<details><summary>Summary</summary>", "", summary.trim(), "", "</details>");
+				}
 				continue;
 			}
 			out.push("", t.kind === "prompt" ? (t.meta?.steered !== undefined ? "## You, while the agent worked" : "## You") : t.kind === "thread" ? `## Message ${threadFrom(t.meta?.from, t.agent)}` : `## ${t.kind === "event" ? `Event${t.meta?.label ? `: ${t.meta.label}` : ""}` : `pine (${t.kind})`}`, "", ownerSaid(t).trim());
@@ -6975,8 +7069,9 @@ export class Store extends Model {
 						own.stopped.waiting--;
 						own.stopped.spared.add(p.task);
 					}
-				} else if (p.compact) own.note("Shortening the conversation: the earlier part becomes a summary…");
-				else if (p.requeued) {
+				} else if (p.compact) {
+					own.add({ t: "compact", task: Number(p.task), status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" });
+				} else if (p.requeued) {
 					// An unread steered message was requeued when its turn ended: it lands here as its own turn starts.
 					const mine = own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
 					if (mine) this.unwait(own, mine);
@@ -7438,7 +7533,30 @@ export class Store extends Model {
 						this.attention(n.title, n.body, tab, n.options);
 					}
 				}
-				if (p.status === "done") {
+				const compactItem = tab.items.findLast((it): it is Of<"compact"> => it.t === "compact" && it.task === p.task);
+				if (compactItem || p.compact) {
+					const c: CompactionMeta | undefined = p.compaction && typeof p.compaction.summary === "string" ? p.compaction : undefined;
+					const status = p.status === "done" ? "done" : p.status === "cancelled" ? "cancelled" : "failed";
+					const parsed = !c && status === "done" ? parseCompactionTokens(typeof p.text === "string" ? p.text : undefined) : undefined;
+					const text = status === "done"
+						? (typeof p.text === "string" && p.text ? p.text : "The earlier part of the conversation was summarised.")
+						: `Shortening the conversation: ${p.status}${p.error ? ` (${p.error})` : ""}`;
+					const tokensBefore = c?.tokensBefore ?? parsed?.tokensBefore;
+					const tokensAfter = c?.tokensAfter ?? parsed?.tokensAfter;
+					const hasSummary = Boolean(c?.summary) || (status === "done" && Boolean(parsed));
+					if (compactItem) {
+						compactItem.status = status;
+						compactItem.text = text;
+						compactItem.summary = c?.summary;
+						compactItem.tokensBefore = tokensBefore;
+						compactItem.tokensAfter = tokensAfter;
+						compactItem.hasSummary = hasSummary;
+						compactItem.error = typeof p.error === "string" ? p.error : undefined;
+						compactItem.v++;
+					} else {
+						tab.add({ t: "compact", task: p.task, status, text, summary: c?.summary, tokensBefore, tokensAfter, hasSummary, error: typeof p.error === "string" ? p.error : undefined });
+					}
+				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
 					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });

@@ -20,21 +20,22 @@ export function agentItems(a: AgentInfo): MenuEntry[] {
 		{ id: "sep-own", label: "", separator: true },
 		{ id: "rename", label: "Rename…" },
 		{ id: "color", label: "Avatar…" },
+		{ id: "tint", label: "Section Color…" },
 		{ id: "settings", label: "Agent Settings…" },
 		// The main agent administers pine and stays.
 		...(a.main ? [] : [{ id: "sep-remove", label: "", separator: true }, { id: "remove", label: `Remove ${a.id}…`, danger: true }]),
 	];
 }
 
-export type AgentEdit = "rename" | "color";
+export type AgentEdit = "rename" | "color" | "tint";
 
-/** Does what was picked from an agent's menu. Its name and its color are changed where the side bar shows the agent (`store.editAgent`), unless `edit` says where. */
+/** Does what was picked from an agent's menu. Its name, avatar, and section color are changed where the side bar shows the agent (`store.editAgent`), unless `edit` says where. */
 export async function agentPicked(a: AgentInfo, picked: string | undefined | null, edit: (what: AgentEdit) => void = (what) => store.editAgent(a.id, what)): Promise<void> {
 	const s = store;
 	if (picked === "new") await s.newConversation(a.id);
 	if (picked === "folder") await pickFolder(a.id);
 	if (picked === "group") await s.newGroup(a.id);
-	if (picked === "rename" || picked === "color") edit(picked);
+	if (picked === "rename" || picked === "color" || picked === "tint") edit(picked);
 	if (picked === "settings") s.openSettings("agents", a.id);
 	if (picked === "remove") await s.removeAgent(a.id);
 }

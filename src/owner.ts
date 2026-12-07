@@ -22,6 +22,7 @@ import { githubState, signInGitHub, signOutGitHub } from "./github.ts";
 import { addDecision, checkDecision, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, typesafeSignedIn, usersOf, whereIs } from "./decisions.ts";
 import { addModelServer, checkServerName, listModelServers, lookAround, lookAt, modelKeys, modelRuntime, modelServerUsers, removeModelServer, serverUrl } from "./models.ts";
 import type { Router } from "./router.ts";
+import { pineVersion } from "./service.ts";
 import { audit, isInside, realish, sandboxAvailable, skillFolders } from "./security.ts";
 import { inPi, install as installExtension, listExtensions, newer as newerExtension, propose as proposeExtension, uninstall as uninstallExtension } from "./extensions.ts";
 import { allSkills, allSkillsWithExtensions, allUnreadSkills, checkSkill, checkSkillFolder, deleteSkill, findSkillFolder, skillDir, skillFolderChange, skillsBeside, writeSkill } from "./skills.ts";
@@ -306,8 +307,7 @@ export class OwnerApi {
 		const cfg = this.cfg;
 		const at = parts.join("/");
 		if (at === "overview") {
-			const pkg = JSON.parse(fs.readFileSync(path.join(PINE_ROOT, "package.json"), "utf8"));
-			return { version: String(pkg.version), home: cfg.home, main: mainAgentId(cfg), platform: process.platform, sandbox: sandboxAvailable(), browser: await browserReady(), warnings: audit(cfg), modelNotes: modelKeys(cfg.home).problems, log: path.join(cfg.dataDir, "pine.log") };
+			return { version: pineVersion(), home: cfg.home, main: mainAgentId(cfg), platform: process.platform, sandbox: sandboxAvailable(), browser: await browserReady(), warnings: audit(cfg), modelNotes: modelKeys(cfg.home).problems, log: path.join(cfg.dataDir, "pine.log") };
 		}
 		if (at === "settings") {
 			// What is saved and holds only from the next start is said beside what is in force.

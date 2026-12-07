@@ -24,6 +24,7 @@ import {
 	sanitizeWorkspaceManifest,
 	slugifyWorkspaceName,
 } from "./design.ts";
+import { type DesignExportFormat, type DesignExportResult, exportFileName, renderDesignExport } from "./design-export.ts";
 import { helperArgv, isInside, realish } from "./security.ts";
 import { bundleDesignFile, type DesignBundle, exportStandaloneHtml, MAX_EDIT, putInto } from "./workspace-view.ts";
 
@@ -867,6 +868,51 @@ export function exportWorkspaceFrame(designsRoot: string, slug: string, file: st
 	const dir = resolveWorkspaceDir(designsRoot, slug);
 	if (!dir) return undefined;
 	return exportStandaloneHtml(dir, file);
+}
+
+/** Renders an HTML frame inside a workspace to PDF or PNG bytes using its canvas/artboard dimensions. */
+export async function exportWorkspaceFrameFile(
+	designsRoot: string,
+	slug: string,
+	file: string,
+	format: DesignExportFormat,
+	opts: { width?: number; height?: number; scale?: number; tmpDir?: string; signal?: AbortSignal } = {},
+): Promise<DesignExportResult | undefined> {
+	const clean = cleanDesignFile(file);
+	if (!clean || !isDesignHtmlFile(clean)) return undefined;
+	const exported = exportWorkspaceFrame(designsRoot, slug, clean);
+	if (!exported) return undefined;
+	const ws = readDesignWorkspace(designsRoot, slug);
+	const frame = ws?.frames.find((f) => f.file === clean);
+	const meta = extractArtboardMeta(exported.html.slice(0, 64 * 1024));
+	const width = Number.isFinite(opts.width) && (opts.width ?? 0) > 0 ? opts.width! : (frame?.width ?? meta.width ?? 1280);
+	const height = Number.isFinite(opts.height) && (opts.height ?? 0) > 0 ? opts.height! : (frame?.height ?? meta.height ?? 900);
+	return renderDesignExport({
+		html: exported.html,
+		fileName: exported.name,
+		format,
+		width,
+		height,
+		scale: opts.scale,
+		tmpDir: opts.tmpDir,
+		signal: opts.signal,
+	});
+}
+
+/** Writes an exported PDF or PNG safely into `<workspace>/exports/<name>` via sandboxed file helpers. */
+export async function saveWorkspaceExport(
+	designsRoot: string,
+	slug: string,
+	file: string,
+	format: DesignExportFormat,
+	bytes: Buffer,
+): Promise<{ path: string; relativePath: string; name: string }> {
+	const dir = resolveWorkspaceDir(designsRoot, slug);
+	if (!dir) throw new Error("no such design workspace");
+	const name = exportFileName(file, format);
+	const target = path.join(dir, "exports", name);
+	await safeWriteFile(designsRoot, target, bytes, 0o644);
+	return { path: target, relativePath: `exports/${name}`, name };
 }
 
 /** Reads an image asset strictly inside a workspace directory. */

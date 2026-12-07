@@ -12,7 +12,7 @@ import { createAgent } from "../src/agent-admin.ts";
 import { loadConfig } from "../src/config.ts";
 import { login, readSecret } from "../src/login.ts";
 import { Kv, openDb, TaskStore } from "../src/store.ts";
-import { appNews, channelOf, installKind, newer, newestOf, noteChannel, notedChannel, outcome, upToDate, update, whatCame, whatChanged } from "../src/update.ts";
+import { appNews, channelOf, describedVersion, installed, installKind, newer, newestOf, noteChannel, notedChannel, outcome, upToDate, update, versionOf, whatCame, whatChanged } from "../src/update.ts";
 import { assertPrivate, harness, until } from "./support/harness.ts";
 
 const run = promisify(execFile);
@@ -380,6 +380,38 @@ function updateSandbox(t: { after(fn: () => void): void }) {
 	const git = async (...args: string[]) => (await run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args])).stdout.trim();
 	return { dir, npm, git };
 }
+
+test("pine version: a checkout says the release tag it stands on, not the version in its package.json", async (t) => {
+	const s = updateSandbox(t);
+	const root = path.join(s.dir, "pine");
+	fs.mkdirSync(path.join(root, "src"), { recursive: true });
+	// As on next: package.json keeps the version releases count up from; the tags have the real ones.
+	fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "@pmndre/pine", version: "0.22.2" }));
+	fs.writeFileSync(path.join(root, "src", "cli.ts"), "export const answer = 1;\n");
+	await s.git("init", "-q", "-b", "next", root);
+	await s.git("-C", root, "add", ".");
+	await s.git("-C", root, "commit", "-q", "-m", "one");
+	assert.equal(versionOf(root), "0.22.2", "no release tag: package.json's version");
+
+	await s.git("-C", root, "tag", "other-tag");
+	await s.git("-C", root, "tag", "v0.80.1-next.2");
+	assert.equal(versionOf(root), "0.80.1-next.2");
+	assert.equal(installed(root).version, "0.80.1-next.2", "pine version says the same");
+
+	fs.writeFileSync(path.join(root, "src", "cli.ts"), "export const answer = 2;\n");
+	await s.git("-C", root, "commit", "-q", "-am", "two");
+	const head = (await s.git("-C", root, "rev-parse", "--short=7", "HEAD")).slice(0, 7);
+	assert.equal(versionOf(root), `0.80.1-next.2+1.g${head}`, "commits past the tag are marked as a build of it");
+	// What the Pine app 0.78.0 compares: a checkout past 0.80.1-next.2 is newer, never older.
+	assert.equal(newer("0.78.0", versionOf(root)), false);
+	assert.equal(newer(versionOf(root), "0.78.0"), true);
+	assert.equal(newer("0.80.1", versionOf(root)), true, "the release a preview leads up to is still ahead of it");
+
+	assert.equal(versionOf(root, "global"), "0.22.2", "a package built for a release keeps its package.json's version");
+	assert.equal(describedVersion("v1.2.3-0-gabcdef0"), "1.2.3");
+	assert.equal(describedVersion("v1.2.3-4-gabcdef0"), "1.2.3+4.gabcdef0");
+	assert.equal(describedVersion("other-tag-0-gabcdef0"), undefined);
+});
 
 test("pine update: failed install after git pull fails with git reset hint; malformed npm version is refused before command execution", posix, async (t) => {
 	const s = updateSandbox(t);

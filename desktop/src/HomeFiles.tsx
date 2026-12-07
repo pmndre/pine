@@ -155,17 +155,20 @@ export function HomeFiles() {
 			<FileView key={file} source={source} at="home" file={file} close={wide ? undefined : () => pick(undefined)} />
 		</div>
 	) : null;
+	const treeWidth = Math.min(TREE_MAX, Math.max(TREE_MIN, store.widthOf("files") ?? (Number(localStorage.getItem(TREE_KEY)) || TREE_WIDTH)));
 	return (
 		<div ref={frame} data-slot="home-files" className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border bg-background text-sm">
 			<SidebarProvider open className="min-h-0 w-full min-w-0 flex-1">
-				{wide ? (
-					// The edge between the tree and the file is dragged, as the side bar's is; a double click puts it back.
-					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && kept(layout)}>
-						<ResizablePanel id="files-tree" className="flex" panelRef={panel} defaultSize={store.widthOf("files") ?? (Number(localStorage.getItem(TREE_KEY)) || TREE_WIDTH)} minSize={TREE_MIN} maxSize={TREE_MAX} groupResizeBehavior="preserve-pixel-size">
+				{/* One stable panel group across the `42rem` breakpoint so crossing it keeps the open `<FileView>` (or `<Tree>`) mounted in place. */}
+				<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => wide && meta.isUserInteraction && kept(layout)}>
+					{wide || !shown ? (
+						<ResizablePanel id="files-tree" className="flex" panelRef={panel} defaultSize={wide ? treeWidth : undefined} minSize={wide ? TREE_MIN : undefined} maxSize={wide ? TREE_MAX : undefined} groupResizeBehavior="preserve-pixel-size">
 							{tree}
 						</ResizablePanel>
-						<ResizableHandle data-slot="files-edge" disableDoubleClick onDoubleClick={() => (panel.current?.resize(TREE_WIDTH), keep(TREE_WIDTH))} title="Drag to resize the list of files" />
-						<ResizablePanel id="files-file" className="flex min-w-0" minSize={240}>
+					) : null}
+					{wide ? <ResizableHandle data-slot="files-edge" disableDoubleClick onDoubleClick={() => (panel.current?.resize(TREE_WIDTH), keep(TREE_WIDTH))} title="Drag to resize the list of files" /> : null}
+					{wide || shown ? (
+						<ResizablePanel id="files-file" className="flex min-w-0" minSize={wide ? 240 : undefined}>
 							{shown ?? (
 								<Empty>
 									<EmptyHeader>
@@ -176,10 +179,8 @@ export function HomeFiles() {
 								</Empty>
 							)}
 						</ResizablePanel>
-					</ResizablePanelGroup>
-				) : (
-					(shown ?? tree)
-				)}
+					) : null}
+				</ResizablePanelGroup>
 			</SidebarProvider>
 		</div>
 	);

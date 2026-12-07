@@ -296,3 +296,36 @@ export function localAddress(url: string): string | undefined {
 	if (!named && !private4 && !host.includes(":")) return undefined;
 	return host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`;
 }
+
+/** Extract token counts from a compaction result line written before `meta.compaction` was stored. */
+export function parseCompactionTokens(text?: string): { tokensBefore?: number; tokensAfter?: number } | undefined {
+	if (!text) return undefined;
+	const before = /about\s+(\d+)\s+tokens before/i.exec(text);
+	if (!before) return undefined;
+	const after = /about\s+(\d+)\s+after/i.exec(text);
+	return { tokensBefore: Number(before[1]), ...(after ? { tokensAfter: Number(after[1]) } : {}) };
+}
+
+/** Short token reduction label for a compaction row (e.g. `646k → 62k tokens`). */
+export function formatCompactionTokens(tokensBefore?: number, tokensAfter?: number): string {
+	if (tokensBefore === undefined) return "";
+	if (tokensAfter !== undefined) return `${count(tokensBefore)} → ${count(tokensAfter)} tokens`;
+	return `${count(tokensBefore)} tokens before`;
+}
+
+const compactionFileSection = (heading: string, body: string): string => {
+	const files = body
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter(Boolean);
+	if (!files.length) return "";
+	return `\n\n### ${heading}\n\n${files.map((f) => `- \`${f.replace(/`/g, "\\`")}\``).join("\n")}`;
+};
+
+/** Turn pi's XML `<read-files>` / `<modified-files>` compaction sections into plain Markdown lists. */
+export function formatCompactionSummary(summary: string): string {
+	return summary
+		.replace(/\n*<read-files>\s*([\s\S]*?)\s*<\/read-files>/g, (_, body: string) => compactionFileSection("Read files", body))
+		.replace(/\n*<modified-files>\s*([\s\S]*?)\s*<\/modified-files>/g, (_, body: string) => compactionFileSection("Modified files", body))
+		.trim();
+}

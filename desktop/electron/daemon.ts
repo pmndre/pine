@@ -40,7 +40,7 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 export const MEDIA = [/^\/media\/tool\/[^/]+$/, /^\/tasks\/\d+\/images\/\d+$/, /^\/agents\/[^/]+\/image$/, /^\/agents\/[^/]+\/browser\/frame$/, /^\/agents\/[^/]+\/design\/asset$/, /^\/home\/media$/];
 
 /** What the page may download as raw bytes or a ZIP archive from the daemon. Nothing else is downloaded this way. */
-export const DOWNLOAD = [/^\/agents\/[^/]+\/view\/download$/, /^\/home\/download$/];
+export const DOWNLOAD = [/^\/agents\/[^/]+\/view\/download$/, /^\/agents\/[^/]+\/design\/export$/, /^\/home\/download$/];
 
 /** Whether a path is an allowed daemon download endpoint (no traversal, query, or control characters). */
 export const isDownloadPath = (url: unknown): url is string =>
@@ -170,7 +170,7 @@ export async function downloadFromDaemon(daemon: Daemon | undefined, url: string
 		if (res.status === 404 && msg === "not found") return fallbackDownload(daemon, url, body);
 		throw new Error(msg);
 	}
-	if (!contentType.startsWith("application/octet-stream") && !contentType.startsWith("application/zip")) {
+	if (!["application/octet-stream", "application/zip", "application/pdf", "image/png"].some((m) => contentType.startsWith(m))) {
 		throw new Error("the daemon did not return a downloadable file");
 	}
 	return { response: res, filename: dispositionName(res.headers.get("content-disposition")), contentType };

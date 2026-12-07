@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
+import { LightboxGalleryProvider } from "@/components/image-lightbox";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
 import type { Approval } from "./api.ts";
@@ -20,6 +21,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
+				<LightboxGalleryProvider>
 				<MessageScrollArea>
 					<MessageScrollViewport>
 						<MessageScrollContent className="gap-3.5">
@@ -32,6 +34,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 					</MessageScrollViewport>
 					<MessageScrollerButton />
 				</MessageScrollArea>
+				</LightboxGalleryProvider>
 			</MessageScrollerProvider>
 		</div>
 	);
@@ -144,6 +147,8 @@ const notes: Made[] = [
 	{ t: "note", tone: "bad", text: "The model server did not answer.", action: { label: "Settings", run: () => {} } },
 	{ t: "note", tone: "muted", kind: "undo", text: "Went back to here", action: { label: "Redo", aria: "Redo “fix the header”", run: () => {} }, more: ["Taken back: “fix the header”, and 1 later message with it", "2 files restored in ~/site (2 changed back): header.tsx, styles.css", "Not undone: changes outside this folder, files git ignores or over 2 MB, anything sent out."], lines: [{ text: "Left unchanged, too large to track: hero.mp4", tone: "warn" }] },
 	{ t: "note", tone: "muted", kind: "undo", text: "Withdrawn before the agent started on it", more: ["Withdrawn: “fix the header”", "Nothing had been done yet. Your message is back in the message box."] },
+	{ t: "compact", task: 90, status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" },
+	{ t: "compact", task: 91, status: "done", text: "The earlier part of this conversation is now a summary: about 645925 tokens before, about 61993 after.", tokensBefore: 645925, tokensAfter: 61993, hasSummary: true, summary: "## Goal\nExpose the compaction summary inline so it is no longer a black box.\n\n## Progress\n- Persisted `meta.compaction` on compact tasks\n- Rendered an expandable `TraceCollapsible` row in the conversation\n\n<read-files>\nsrc/agents.ts\ndesktop/src/Conversation.tsx\n</read-files>\n\n<modified-files>\nsrc/agents.ts\n</modified-files>" },
 	{ t: "event", label: "folder · changed", body: "~/notes/today.md was written" },
 	{ t: "event", label: "terminal: ended", body: "Command: gh secret set TOKEN\nHow it went: it finished without an error after 2 s (exit code 0).\nThe last lines:\n| ✓ Set Actions secret TOKEN", pine: true },
 	{ t: "goal", goal: { agent: "main", session: "main", objective: "Every link in the notes works", status: "met", note: "met after 2 rounds", round: 2, until: 5, reason: "All twelve links answer." } },
@@ -152,6 +157,48 @@ const notes: Made[] = [
 ];
 export const Notes: Story = { args: { items: notes } };
 
+/** Compaction in a conversation: running, done (expandable inline summary), and nothing-to-shorten. */
+const compaction: Made[] = [
+	{ t: "user", text: "Can we make the compaction summary visible instead of a black box?", at: now - 300_000 },
+	{ t: "answer", task: 89, agent: "dev", text: "Yes — `live.session.compact()` already returns the full Markdown summary. I'll persist it on the compaction task and render it inline.", live: false },
+	{
+		t: "compact",
+		task: 91,
+		status: "done",
+		text: "The earlier part of this conversation is now a summary: about 645925 tokens before, about 61993 after.",
+		tokensBefore: 645925,
+		tokensAfter: 61993,
+		hasSummary: true,
+		summary: [
+			"## Goal",
+			"Expose the conversation compaction summary inline so `/compact` is no longer a black box.",
+			"",
+			"## Accomplished",
+			"- Persisted `meta.compaction` (`summary`, `tokensBefore`, `tokensAfter`) on compact tasks and emitted it on `done`",
+			"- Added `/tasks/:id/transcript` fallback reading `type: \"compaction\"` entries from the session JSONL for older compactions",
+			"- Replaced the duplicated note + assistant answer with one expandable `TraceCollapsible` row (`CompactionRow`)",
+			"",
+			"## Next Steps",
+			"- Run full test suite and open PR with before/after screenshots",
+			"",
+			"<read-files>",
+			"src/agents.ts",
+			"desktop/src/model.ts",
+			"desktop/src/Conversation.tsx",
+			"</read-files>",
+			"",
+			"<modified-files>",
+			"src/agents.ts",
+			"src/types.ts",
+			"desktop/src/Conversation.tsx",
+			"</modified-files>",
+		].join("\n"),
+	},
+	{ t: "compact", task: 92, status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" },
+	{ t: "compact", task: 93, status: "done", text: "Nothing to shorten yet: this conversation is still small." },
+];
+export const Compaction: Story = { args: { items: compaction } };
+
 // A picture of 480 by 320, drawn here: the page loads nothing from the web.
 const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320"><rect width="480" height="320" fill="#5de4c7"/><circle cx="240" cy="160" r="90" fill="#1b1e28"/></svg>')}`;
 
@@ -159,11 +206,22 @@ const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www
 const picture: Made[] = [{ t: "media", kind: "image", name: "okapi.svg", url: PICTURE }];
 export const Picture: Story = { args: { items: picture } };
 
-/** Pictures sent by the owner stay on the owner's side (with text, alone, or alongside other files), while agent media stays on the agent's side. */
+/** Pictures and files sent by the owner stay on the owner's side as stock Attachments above the bubble (single or grouped), while agent media stays on the agent's side. */
 const ownerPicture: Made[] = [
 	{ t: "user", text: "What does this screenshot show?", images: [{ name: "CleanShot 2026-12-05 at 4.02.46 PM@2x.png", url: PICTURE }], steer: { task: 2, into: 1, read: now }, at: now },
 	{ t: "answer", task: 1, agent: "main", live: false, text: "It shows a mint rectangle with a dark circle in the center." },
 	{ t: "user", text: "", files: ["notes.md"], images: [{ name: "diagram.png", url: PICTURE }], task: 3, at: now },
+	{
+		t: "user",
+		text: "Compare both drafts with the spec and CSV.",
+		images: [
+			{ name: "desktop-draft.png", url: PICTURE },
+			{ name: "mobile-draft.png", url: PICTURE },
+		],
+		files: ["spec.md", "metrics.csv"],
+		task: 4,
+		at: now,
+	},
 	{ t: "media", kind: "image", name: "from read", url: PICTURE },
 ];
 export const OwnerPicture: Story = { args: { items: ownerPicture } };

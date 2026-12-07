@@ -1385,6 +1385,7 @@
 		"plan": "#89ddff",
 		"add": "#5de4c7",
 		"del": "#d0679d",
+		"merged": "#b794f4",
 		"select": "#717cb44d",
 		"code-text": "#9ca2c2",
 		"code-gutter": "#7076958c",

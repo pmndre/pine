@@ -19,6 +19,7 @@ import {
 	EllipsisIcon,
 	EyeIcon,
 	FilePlus2Icon,
+	FileTextIcon,
 	FolderOpenIcon,
 	ImageIcon,
 	ItalicIcon,
@@ -72,6 +73,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
+import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -98,6 +100,7 @@ import {
 	selectorOf,
 } from "../../src/design.ts";
 import { api, media } from "./api.ts";
+import { bridge } from "./bridge.ts";
 import { DISK, store, type Tab, useModel } from "./model.ts";
 import { errText } from "./text.ts";
 
@@ -1070,6 +1073,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 	const [pinDraft, setPinDraft] = useState("");
 	const [quickNote, setQuickNote] = useState("");
 	const [saving, setSaving] = useState(false);
+	const [exporting, setExporting] = useState<string>();
 
 	// Live frame coordinates (updated during 60fps frame drag / image resize, synced from workspace.frames).
 	const liveFramesRef = useRef<DesignFrameLayout[]>([]);
@@ -2627,6 +2631,46 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 		}
 	};
 
+	const exportFrameFile = async (file: string, format: "pdf" | "png", scale?: number) => {
+		if (!workspace || exporting) return;
+		const frame = frameMap.get(file);
+		const stem = basenameOf(file).replace(/\.html?$/i, "") || "design";
+		const suggestedName = `${stem}.${format}`;
+		const body = {
+			workspace: workspace.slug,
+			file,
+			format,
+			...(frame ? { width: Math.round(frame.width), height: Math.round(frame.height) } : {}),
+			...(scale ? { scale } : {}),
+		};
+		setExporting(format.toUpperCase());
+		try {
+			if (typeof bridge.download === "function") {
+				const saved = await bridge.download(`/agents/${encodeURIComponent(tab.agent)}/design/export`, body, suggestedName);
+				if (!saved) return;
+				const label = saved.split(/[/\\]/).pop() || suggestedName;
+				store.flash(`Exported ${label}`, "good", 2400);
+				return;
+			}
+			const res = await api.designExportFile(tab.agent, body);
+			const raw = atob(res.base64);
+			const bytes = new Uint8Array(raw.length);
+			for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+			const blob = new Blob([bytes], { type: res.mime || (format === "pdf" ? "application/pdf" : "image/png") });
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement("a");
+			a.href = url;
+			a.download = suggestedName;
+			a.click();
+			URL.revokeObjectURL(url);
+			store.flash(`Exported ${suggestedName}`, "good", 2400);
+		} catch (e) {
+			store.flash(`Export failed: ${errText(e)}`, "bad", 6000);
+		} finally {
+			setExporting(undefined);
+		}
+	};
+
 	const updateFrameMeta = (file: string, patch: Partial<DesignFrameLayout>) => {
 		if (!workspace) return;
 		const next = workspace.frames.map((f) => (f.file === file ? { ...f, ...patch } : f));
@@ -3070,6 +3114,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 						<span className="flex-1" />
 
 						{saving ? <Badge variant="secondary" className="text-[11px]">Saving…</Badge> : null}
+						{exporting ? <Badge variant="secondary" className="text-[11px]">Exporting {exporting}…</Badge> : null}
 
 						{workspacePins.length ? (
 							<Button
@@ -3083,6 +3128,46 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 								<MessageSquarePlusIcon data-icon="inline-start" />
 								{workspacePins.length} {workspacePins.length === 1 ? "pin" : "pins"}
 							</Button>
+						) : null}
+
+						{activeFrame?.kind === "html" ? (
+							<DropdownMenu>
+								<DropdownMenuTrigger
+									render={
+										<Button
+											variant="ghost"
+											size="icon-xs"
+											data-action="design-export"
+											title={`Export ${activeFrame.label || activeFrame.file} (PDF, PNG, HTML)`}
+											aria-label={`Export ${activeFrame.label || activeFrame.file}`}
+											disabled={Boolean(exporting)}
+										/>
+									}
+								>
+									{exporting ? <Spinner /> : <DownloadIcon />}
+								</DropdownMenuTrigger>
+								<DropdownMenuContent align="end" className="w-fit min-w-52">
+									<DropdownMenuGroup>
+										<DropdownMenuLabel className="truncate">Export {activeFrame.label || activeFrame.file}</DropdownMenuLabel>
+										<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => void exportFrameFile(activeFrame.file, "pdf")}>
+											<FileTextIcon />
+											Export PDF
+										</DropdownMenuItem>
+										<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => void exportFrameFile(activeFrame.file, "png", 2)}>
+											<ImageIcon />
+											Export PNG (2×)
+										</DropdownMenuItem>
+										<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => void exportFrameFile(activeFrame.file, "png", 1)}>
+											<ImageIcon />
+											Export PNG (1×)
+										</DropdownMenuItem>
+										<DropdownMenuItem className="whitespace-nowrap" onClick={() => void exportFrameHtml(activeFrame.file)}>
+											<DownloadIcon />
+											Export standalone HTML
+										</DropdownMenuItem>
+									</DropdownMenuGroup>
+								</DropdownMenuContent>
+							</DropdownMenu>
 						) : null}
 
 						<HoverTooltip>
@@ -3352,13 +3437,30 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 															<CopyIcon />
 															Duplicate frame
 														</DropdownMenuItem>
-														{f.kind === "html" ? (
-															<DropdownMenuItem className="whitespace-nowrap" onClick={() => void exportFrameHtml(f.file)}>
-																<DownloadIcon />
-																Export standalone HTML
-															</DropdownMenuItem>
-														) : null}
 													</DropdownMenuGroup>
+													{f.kind === "html" ? (
+														<>
+															<DropdownMenuSeparator />
+															<DropdownMenuGroup>
+																<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => void exportFrameFile(f.file, "pdf")}>
+																	<FileTextIcon />
+																	Export PDF
+																</DropdownMenuItem>
+																<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => void exportFrameFile(f.file, "png", 2)}>
+																	<ImageIcon />
+																	Export PNG (2×)
+																</DropdownMenuItem>
+																<DropdownMenuItem className="whitespace-nowrap" disabled={Boolean(exporting)} onClick={() => void exportFrameFile(f.file, "png", 1)}>
+																	<ImageIcon />
+																	Export PNG (1×)
+																</DropdownMenuItem>
+																<DropdownMenuItem className="whitespace-nowrap" onClick={() => void exportFrameHtml(f.file)}>
+																	<DownloadIcon />
+																	Export standalone HTML
+																</DropdownMenuItem>
+															</DropdownMenuGroup>
+														</>
+													) : null}
 													<DropdownMenuSeparator />
 													<DropdownMenuGroup>
 														<DropdownMenuItem variant="destructive" className="whitespace-nowrap" onClick={() => setDeletingFrame(f.file)}>

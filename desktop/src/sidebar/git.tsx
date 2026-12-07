@@ -27,8 +27,9 @@ const SHOW_ROW_GIT = "hidden @[190px]/row:inline-flex";
 
 /** Semantic text color token for a pull request's state. */
 export function prTone(state: GitPrBrief["state"]): string {
-	if (state === "open") return "text-info";
-	if (state === "merged") return "text-add";
+	if (state === "open") return "text-add";
+	if (state === "merged") return "text-merged";
+	if (state === "closed") return "text-del";
 	return "text-faint";
 }
 
@@ -175,11 +176,11 @@ export function FolderGitChip({ git, className }: { git: GitBrief; className?: s
  */
 export function GitCounts({ git, className }: { git: GitBrief; className?: string }) {
 	if (git.gone) return null;
-	// A merged PR (`#number` in text-add) replaces the standalone merged badge so both never show together.
+	// A merged PR (`#number` in text-merged) replaces the standalone merged badge so both never show together.
 	if (git.merged && !git.dirty && !git.pr && !git.stack) {
 		return (
 			<Badge variant="secondary" data-slot="row-git" className={cn(SHOW_ROW_GIT, "font-mono tabular-nums", className)}>
-				<span className="text-add">merged</span>
+				<span className="text-merged">merged</span>
 			</Badge>
 		);
 	}
@@ -208,7 +209,7 @@ export function GitCounts({ git, className }: { git: GitBrief; className?: strin
 	const syncShow = !hasPr && hasDiff ? `${SHOW_SYNC} @[232px]/row:hidden` : SHOW_SYNC;
 	return (
 		<Badge variant="secondary" data-slot="row-git" className={cn(rowShow, "shrink-0 justify-start font-mono tabular-nums", className)}>
-			{showMerged ? <span className="text-add">merged</span> : null}
+			{showMerged ? <span className="text-merged">merged</span> : null}
 			{hasSync ? (
 				<span data-slot="git-sync" className={cn(syncShow, "items-center gap-1")}>
 					{!hasPr && git.ahead > 0 ? <span className="text-add">↑{count(git.ahead)}</span> : null}

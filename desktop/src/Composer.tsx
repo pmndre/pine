@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CpuIcon, CrosshairIcon, EyeIcon, FileIcon, FolderIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, ShieldIcon, SparkleIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CrosshairIcon, EyeIcon, FolderIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, ShieldIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +10,9 @@ import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, u
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
+import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { ModelEffortPicker } from "@/components/model-effort-picker";
 import { contextMenu } from "@/components/page-menu";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { StashChip } from "@/components/stash-chip";
@@ -22,7 +24,7 @@ import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { SHOW_IN } from "./FileActions.tsx";
 import { COMMANDS, runSlash } from "./commands.ts";
-import { type Attachment, attachmentMention, REASONING_ABOUT, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, store, type Tab, useModel, useSignal } from "./model.ts";
 import { baseName, enterInsertsNewline, MODES, shortcut, size, submitsOnEnter, tilde } from "./text.ts";
 import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
 
@@ -476,7 +478,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const swarm = tab.swarm && (tab.swarm.status === "paused" || tab.swarm.status === "limit") ? tab.swarm : undefined;
 
 	const currentModel = store.modelOf(tab);
-	const model = currentModel ?? "none";
 	const thinking = store.thinkingOf(tab);
 	// A menu's popup lies elsewhere on the page but inside the Input Group's addon for React, so a
 	// click in it would reach the addon's own handler (a click there puts focus into the input) and
@@ -630,13 +631,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							))}
 							{tab.attachments.map((f, i) => {
 								const token = attachmentMention(f.name);
+								const Kind = fileIconOf(f.name);
 								return (
 									<Chip size="sm" key={`${f.name}:${i}`}>
 										<HoverTooltip>
 											<TooltipTrigger render={<AttachmentTrigger onMouseDown={(e) => e.preventDefault()} onClick={() => callout(f.name)} data-action="callout" aria-label={`Mention ${token} in the message`} />} />
 											<TooltipContent>Insert {token} into the message</TooltipContent>
 										</HoverTooltip>
-										<AttachmentMedia variant={f.preview ? "image" : "icon"}>{f.preview ? <img src={f.preview} alt="" /> : <FileIcon />}</AttachmentMedia>
+										<AttachmentMedia variant={f.preview ? "image" : "icon"}>{f.preview ? <img src={f.preview} alt="" /> : <Kind />}</AttachmentMedia>
 										<AttachmentContent>
 											<AttachmentTitle>{f.name}</AttachmentTitle>
 											<AttachmentDescription>{size(f.size)}</AttachmentDescription>
@@ -724,44 +726,27 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					    each control hides its label and chevron at the exact same breakpoint where its button
 					    becomes icon-only, so labels never collapse into 1-letter fragments and chevrons never orphan.
 					    < @xs (320px): wraps onto two rows inside the input; @xs–@sm: compact 28px icons on one row;
-					    @sm: full 32px icons; @md: +Model; @lg: +Folder; @xl: +Reasoning; @2xl: +Mode; @[46rem]: +Tainted label. */}
+					    @sm: full 32px icons; @md: +Model · Reasoning; @lg: +Folder; @2xl: +Mode; @[46rem]: +Tainted label. */}
 					<InputGroupAddon align="block-end" className="@container/bar min-w-0 justify-between gap-x-2 gap-y-1.5 @max-xs/bar:flex-wrap @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
 						<div className="flex min-w-0 flex-1 items-center gap-1 @max-xs/bar:basis-full @max-xs/bar:flex-wrap @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
 								<TooltipContent>Attach files (or drop them here)</TooltipContent>
 							</HoverTooltip>
-							<HoverTooltip>
-								<TooltipTrigger render={<InputGroupButton size="sm" className="min-w-0 shrink max-w-44 @max-md/bar:size-8 @max-md/bar:shrink-0 @max-md/bar:px-0! @max-sm/bar:size-7" onClick={() => void store.pickModel(tab)} data-control="model" data-value={model} aria-label={`Model: ${model}`} />}>
-									<CpuIcon data-icon="inline-start" />
-									<span className="truncate @max-md/bar:hidden">{currentModel?.split("/").pop() ?? "model"}</span>
-								</TooltipTrigger>
-								<TooltipContent>Model: {model}{tab.model ? ` (for this conversation; ${tab.agent}'s default is ${info?.model ?? "none"})` : ""}</TooltipContent>
-							</HoverTooltip>
-							<DropdownMenu>
-								<HoverTooltip>
-									<TooltipTrigger render={<DropdownMenuTrigger render={<InputGroupButton size="sm" className="@max-xl/bar:size-8 @max-xl/bar:px-0! @max-sm/bar:size-7" data-control="reasoning" data-value={thinking} aria-label={`Reasoning: ${thinking}, how much the model thinks before answering`} />} />}>
-										<SparkleIcon data-icon="inline-start" />
-										<span className="@max-xl/bar:hidden">{thinking}</span>
-										<ChevronDownIcon data-icon="inline-end" className="@max-xl/bar:hidden" />
-									</TooltipTrigger>
-									<TooltipContent>Reasoning: {thinking}{tab.reasoning ? ` (for this conversation; ${tab.agent}'s default is ${info?.thinking ?? "medium"})` : ""}, how much the model thinks before answering</TooltipContent>
-								</HoverTooltip>
-								<DropdownMenuContent side="top" className="w-72" onClick={inMenu}>
-									<DropdownMenuGroup>
-										<DropdownMenuLabel>Reasoning for this conversation</DropdownMenuLabel>
-										<DropdownMenuRadioGroup value={thinking} onValueChange={(level: string) => void store.setReasoning(tab, level)}>
-											{/* Two columns, each row on one line: the level, and what it means beside it. */}
-											{Object.entries(REASONING_ABOUT).map(([level, about]) => (
-												<DropdownMenuRadioItem key={level} value={level} closeOnClick>
-													<span className="w-16 shrink-0">{level}</span>
-													<span className="truncate text-muted-foreground">{about}</span>
-												</DropdownMenuRadioItem>
-											))}
-										</DropdownMenuRadioGroup>
-									</DropdownMenuGroup>
-								</DropdownMenuContent>
-							</DropdownMenu>
+							<ModelEffortPicker
+								agent={tab.agent}
+								model={currentModel}
+								defaultModel={info?.model}
+								modelOverride={Boolean(tab.model)}
+								thinking={thinking}
+								defaultThinking={info?.thinking}
+								thinkingOverride={Boolean(tab.reasoning)}
+								loadModels={() => store.attempt(() => api.models())}
+								onPickModel={(next) => void store.setSessionModel(tab, next, { quiet: true })}
+								onPickThinking={(level) => void store.setReasoning(tab, level, { quiet: true })}
+								onConnectModel={() => void store.connectModel()}
+								onClickContent={inMenu}
+							/>
 							<DropdownMenu>
 								<HoverTooltip>
 									<TooltipTrigger render={<DropdownMenuTrigger render={<InputGroupButton size="sm" className="@max-2xl/bar:size-8 @max-2xl/bar:px-0! @max-sm/bar:size-7" variant={mode === "bypass" && !paused ? "destructive" : "ghost"} aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`} />} />}>

@@ -103,6 +103,21 @@ export function annotatedFilename(alt?: string): string {
 	return `${stem || "image"}-annotated.png`;
 }
 
+/** Deduplicate annotated filenames when batch-attaching several slides from a slideshow. */
+export function uniqueAnnotatedFilename(alt: string | undefined, used: Set<string>): string {
+	const base = annotatedFilename(alt);
+	if (!used.has(base)) {
+		used.add(base);
+		return base;
+	}
+	const stem = base.replace(/\.png$/i, "");
+	let n = 2;
+	while (used.has(`${stem}-${n}.png`)) n++;
+	const unique = `${stem}-${n}.png`;
+	used.add(unique);
+	return unique;
+}
+
 /** Render vector annotations onto a 2D canvas context in native image pixel coordinates. */
 export function drawAnnotationsToContext(ctx: CanvasRenderingContext2D, annotations: readonly Annotation[]): void {
 	ctx.save();
@@ -133,3 +148,51 @@ export function drawAnnotationsToContext(ctx: CanvasRenderingContext2D, annotati
 	}
 	ctx.restore();
 }
+
+export interface LightboxSlide {
+	/** Stable key within a gallery (used to preserve annotations across slides & match a clicked trigger). */
+	key?: string;
+	src: string;
+	alt?: string;
+	title?: string;
+	/** Optional message/turn group id: consecutive slides from different groups show a Separator in the filmstrip. */
+	groupId?: string;
+	/** Draw a bordered background surface behind transparent diagrams (e.g. Mermaid SVGs). */
+	surface?: boolean;
+}
+
+/** Clamp a slide index safely into `[0, count - 1]` (or `0` when empty). */
+export function clampSlideIndex(index: number, count: number): number {
+	if (!Number.isFinite(count) || count <= 0) return 0;
+	const n = Math.trunc(Number.isFinite(index) ? index : 0);
+	return Math.min(count - 1, Math.max(0, n));
+}
+
+/** Step one slide backward or forward, clamped at the ends of the gallery. */
+export function stepSlideIndex(index: number, count: number, direction: "prev" | "next"): number {
+	const cur = clampSlideIndex(index, count);
+	return clampSlideIndex(direction === "prev" ? cur - 1 : cur + 1, count);
+}
+
+/** Indices `i > 0` where consecutive slides belong to different named message groups (filmstrip separators). */
+export function slideGroupBreaks(slides: readonly Pick<LightboxSlide, "groupId">[]): Set<number> {
+	const breaks = new Set<number>();
+	for (let i = 1; i < slides.length; i++) {
+		const prev = slides[i - 1].groupId;
+		const cur = slides[i].groupId;
+		if (prev && cur && prev !== cur) breaks.add(i);
+	}
+	return breaks;
+}
+
+/**
+ * Resolve a touch swipe gesture into a slide navigation direction when horizontal motion clearly dominates.
+ * Swiping right (`dx > 0`) moves to the previous slide; swiping left (`dx < 0`) moves to the next slide.
+ */
+export function resolveSwipeDirection(dx: number, dy: number, minDistance = 48): "prev" | "next" | null {
+	if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+	if (Math.abs(dx) < minDistance) return null;
+	if (Math.abs(dx) <= Math.abs(dy) * 1.4) return null;
+	return dx > 0 ? "prev" : "next";
+}
+

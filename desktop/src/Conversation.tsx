@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -48,12 +48,14 @@ import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
-import { ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
+import { fileIconOf } from "@/components/file-icon";
+import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
+import { ImageAttachment, ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
 import { isQuotePart, sameSource } from "../../src/quotes.ts";
 
@@ -280,12 +282,26 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 }
 
 /** A picture in the conversation, clickable to enlarge in a dialog. */
-function Picture({ url, name, align = "start" }: { url: string; name: string; align?: "start" | "end" }) {
+function Picture({ url, name }: { url: string; name: string }) {
 	return (
-		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full", align === "end" && "flex flex-col items-end")}>
+		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full")}>
 			<ImageLightbox src={url} alt={name} draggable={false} />
-			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate", align === "end" && "text-right")}>{name}</div> : null}
+			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate")}>{name}</div> : null}
 		</div>
+	);
+}
+
+function FileAttachment({ name, className }: { name: string; className?: string }) {
+	const Kind = fileIconOf(name);
+	return (
+		<Attachment size="xs" className={className}>
+			<AttachmentMedia>
+				<Kind />
+			</AttachmentMedia>
+			<AttachmentContent>
+				<AttachmentTitle>{name}</AttachmentTitle>
+			</AttachmentContent>
+		</Attachment>
 	);
 }
 
@@ -305,7 +321,25 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				{/* Files sent without a word: no empty bubble above them. */}
+				{images?.length === 1 ? (
+					<ImageAttachment src={images[0].url} alt={images[0].name} />
+				) : images?.length ? (
+					<AttachmentGroup className="max-w-full">
+						{images.map((img, i) => (
+							<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} />
+						))}
+					</AttachmentGroup>
+				) : null}
+				{files?.length === 1 ? (
+					<FileAttachment name={files[0]} />
+				) : files?.length ? (
+					<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
+						{files.map((f) => (
+							<FileAttachment key={f} name={f} />
+						))}
+					</AttachmentGroup>
+				) : null}
+				{/* Files sent without a word: no empty bubble under them. */}
 				{body.trim() || quotes?.length ? (
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
@@ -333,27 +367,6 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 							{body}
 						</BubbleContent>
 					</Bubble>
-				) : null}
-				{images?.length ? (
-					<div data-slot="owner-images" className="flex max-w-[80%] flex-wrap justify-end gap-2">
-						{images.map((img, i) => (
-							<Picture key={`${img.url}:${i}`} url={img.url} name={img.name} align="end" />
-						))}
-					</div>
-				) : null}
-				{files?.length ? (
-					<AttachmentGroup>
-						{files.map((f) => (
-							<Attachment size="xs" key={f}>
-								<AttachmentMedia>
-									<PaperclipIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>{f}</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-					</AttachmentGroup>
 				) : null}
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
@@ -769,6 +782,66 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
 	);
 }
 
+/**
+ * A compaction boundary in the conversation: shows progress while shortening, and once done
+ * expands inline to reveal the Markdown summary that replaced earlier turns.
+ */
+function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; tab: Tab }) {
+	const [open, setOpen] = useState(false);
+	const [loading, setLoading] = useState(false);
+	const tokens = formatCompactionTokens(item.tokensBefore, item.tokensAfter);
+	const expandable = item.status === "done" && Boolean(item.summary || (item.hasSummary && !item.missing));
+	const onOpenChange = (next: boolean) => {
+		setOpen(next);
+		if (next && !item.summary && item.hasSummary && !item.missing && !loading) {
+			setLoading(true);
+			void store.loadCompactionSummary(tab, item).finally(() => setLoading(false));
+		}
+	};
+	if (!expandable) {
+		return (
+			<Trace data-item="compact" data-status={item.status}>
+				<TraceLine status={item.status === "running" ? "running" : item.status === "failed" ? "error" : undefined}>
+					<TraceIcon>
+						<FoldVerticalIcon />
+					</TraceIcon>
+					<TraceTitle className={STEPPED}>{item.status === "running" ? "Shortening the conversation…" : item.text}</TraceTitle>
+					{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+				</TraceLine>
+			</Trace>
+		);
+	}
+	return (
+		<Trace data-item="compact" data-status="done">
+			<TraceCollapsible open={open} onOpenChange={onOpenChange}>
+				<TraceCollapsibleTrigger>
+					<TraceLine>
+						<TraceIcon>
+							<FoldVerticalIcon />
+						</TraceIcon>
+						<TraceTitle className={STEPPED}>Conversation summarised</TraceTitle>
+						{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+					</TraceLine>
+				</TraceCollapsibleTrigger>
+				<TraceCollapsibleContent>
+					{item.summary ? (
+						<div data-part="compact-summary" className="select-text">
+							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} />
+						</div>
+					) : loading ? (
+						<div className="flex flex-col gap-2 py-1">
+							<Skeleton className="h-4 w-3/4" />
+							<Skeleton className="h-4 w-1/2" />
+						</div>
+					) : (
+						<p className="text-muted-foreground">Summary is no longer available.</p>
+					)}
+				</TraceCollapsibleContent>
+			</TraceCollapsible>
+		</Trace>
+	);
+}
+
 /** The menu of a message of the owner's: what can be done from it. */
 async function branchMenu(tab: Tab, task: number): Promise<void> {
 	const picked = await contextMenu([{ id: "branch", label: "Branch from here" }, ...(tab.repo || tab.worktree ? [{ id: "worktree", label: "Branch from here into a worktree" }] : [])]);
@@ -777,6 +850,11 @@ async function branchMenu(tab: Tab, task: number): Promise<void> {
 
 /** One item of a conversation, drawn as what it is. */
 export const Row = memo(function Row({ item, tab, last, openQuestions }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean }) {
+	const body = rowContent(item, tab, last, openQuestions);
+	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
+});
+
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
@@ -793,6 +871,8 @@ export const Row = memo(function Row({ item, tab, last, openQuestions }: { item:
 			);
 		case "work":
 			return <Work item={item} />;
+		case "compact":
+			return <CompactionRow item={item} tab={tab} />;
 		case "note": {
 			if (item.kind === "undo") return <UndoNote item={item} />;
 			const ToneIcon = TONE_ICON[item.tone];
@@ -886,7 +966,7 @@ export const Row = memo(function Row({ item, tab, last, openQuestions }: { item:
 		case "entry":
 			return <Entry entry={item.entry} agent={tab.agent} />;
 	}
-});
+}
 
 /** Memoized wrapper around `MessageScrollerItem` + `Row` so unchanged messages skip reconciliation entirely. */
 const TranscriptRow = memo(function TranscriptRow({ item, v, tab, scrollAnchor, last, openQuestions }: { item: Item; v: number; tab: Tab; scrollAnchor: boolean; last: boolean; openQuestions: boolean }) {
@@ -1382,7 +1462,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 					</ScrollArea>
 				) : null}
 				{hasMedia ? (
-					<AttachmentGroup className="gap-2 py-0">
+					<AttachmentGroup className="gap-2 py-0" tabIndex={0} role="group" aria-label="Attached files">
 						{prompt.images?.map((img, i) => (
 							<Attachment key={`img:${i}`} size="xs" className="max-w-44">
 								<AttachmentMedia variant="image">
@@ -1394,14 +1474,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 							</Attachment>
 						))}
 						{prompt.files?.map((file, i) => (
-							<Attachment key={`file:${i}`} size="xs" className="max-w-44">
-								<AttachmentMedia>
-									<PaperclipIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>{file}</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
+							<FileAttachment key={`file:${i}`} name={file} className="max-w-44" />
 						))}
 					</AttachmentGroup>
 				) : null}
@@ -1894,6 +1967,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<FollowSent sent={scroll === "follow" ? sent : undefined} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps a few lines of room above a card (`COMPOSER_QUESTION`). */}
+					<LightboxGalleryProvider>
 					<MessageScrollArea className="min-h-12 flex-1">
 						<MessageScrollViewport ref={scroller} data-glide={glide ? "" : undefined} onScrollEnd={() => setGlide(false)} className="motion-safe:data-glide:scroll-smooth">
 							{/* The column of the conversation, under the head and above the input. */}
@@ -1949,6 +2023,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 						</MessageScrollViewport>
 						<MessageScrollerButton />
 					</MessageScrollArea>
+					</LightboxGalleryProvider>
 					{/* After MessageScrollArea so its layout effect runs after MessageScrollContent applies defaultScrollPosition="start". */}
 					{chat ? <ScrollMemory tab={tab} root={scroller} initial={savedScroll} /> : null}
 				</MessageScrollerProvider>

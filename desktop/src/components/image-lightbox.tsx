@@ -1,8 +1,11 @@
 import {
 	ArrowUpRightIcon,
 	CheckIcon,
+	ChevronLeftIcon,
+	ChevronRightIcon,
 	CopyIcon,
 	HandIcon,
+	ImageOffIcon,
 	PaperclipIcon,
 	PencilIcon,
 	SquareIcon,
@@ -12,12 +15,28 @@ import {
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+	createContext,
+	Fragment,
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
+import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -30,12 +49,18 @@ import {
 	annotatedFilename,
 	arrowHeadPoints,
 	clampPointToImage,
+	clampSlideIndex,
 	drawAnnotationsToContext,
 	isMeaningfulAnnotation,
+	type LightboxSlide,
 	lightboxZoomBounds,
 	normalizeRect,
+	resolveSwipeDirection,
+	slideGroupBreaks,
+	stepSlideIndex,
 	strokeWidthForImage,
 	toggleRelZoom,
+	uniqueAnnotatedFilename,
 	ZOOM_STEPS,
 } from "@/lib/lightbox";
 import {
@@ -54,12 +79,28 @@ import {
 import { cn } from "@/lib/utils";
 import { shortcut } from "@/text";
 
+export interface LightboxSlideEntry extends LightboxSlide {
+	onContextMenu?: React.MouseEventHandler<HTMLImageElement>;
+	/** Optional resolver that fetches a clean untainted Blob for daemon media URLs before canvas export. */
+	resolveSourceBlob?: () => Promise<Blob>;
+	/** Optional copy handler (defaults to browser Clipboard API when omitted). */
+	onCopy?: (blob: Blob) => Promise<void>;
+	/** Optional handler to attach the (annotated) PNG image directly to the active conversation composer. */
+	onAttach?: (file: File) => Promise<void>;
+	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
+	onAttachMany?: (files: File[]) => Promise<void>;
+}
+
 export interface LightboxDialogProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	/** Optional stock `DialogTrigger` rendered inside the dialog root so clicking it opens the lightbox. */
 	trigger?: ReactNode;
-	src: string;
+	/** Optional slideshow list. When omitted (or empty), the single `src` prop is shown as a 1-slide dialog. */
+	slides?: readonly LightboxSlideEntry[];
+	/** Slide index to show when opening a slideshow. */
+	initialIndex?: number;
+	src?: string;
 	alt?: string;
 	title?: string;
 	/** Draw a bordered background surface behind transparent diagrams (e.g. Mermaid SVGs). */
@@ -71,6 +112,8 @@ export interface LightboxDialogProps {
 	onCopy?: (blob: Blob) => Promise<void>;
 	/** Optional handler to attach the (annotated) PNG image directly to the active conversation composer. */
 	onAttach?: (file: File) => Promise<void>;
+	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
+	onAttachMany?: (files: File[]) => Promise<void>;
 }
 
 const STAGE_PAD = 12;
@@ -82,6 +125,10 @@ function loadImageElement(url: string): Promise<HTMLImageElement> {
 		img.onerror = () => reject(new Error("could not load image"));
 		img.src = url;
 	});
+}
+
+function slideKeyOf(slide: LightboxSlideEntry, idx: number): string {
+	return slide.key ?? `${idx}:${slide.src}`;
 }
 
 function AnnotationSvg({ ann }: { ann: Annotation }) {
@@ -98,8 +145,86 @@ function AnnotationSvg({ ann }: { ann: Annotation }) {
 	return <polyline points={pts} fill="none" stroke={ann.color} strokeWidth={ann.strokeWidth} strokeLinecap="round" strokeLinejoin="round" />;
 }
 
+// ---- Conversation / group gallery context ----------------------------------------------------------
+
+interface RegisteredSlide {
+	id: string;
+	element: () => HTMLElement | null;
+	entry: LightboxSlideEntry;
+}
+
+interface GalleryContextValue {
+	register: (id: string, record: RegisteredSlide) => void;
+	unregister: (id: string) => void;
+	openSlide: (id: string) => void;
+}
+
+const LightboxGalleryContext = createContext<GalleryContextValue | null>(null);
+const LightboxGroupContext = createContext<string | undefined>(undefined);
+
+/** Tags descendant lightbox triggers with a shared message group id so the filmstrip separates different messages. */
+export function LightboxGroupProvider({ groupId, children }: { groupId: string; children: ReactNode }) {
+	return <LightboxGroupContext.Provider value={groupId}>{children}</LightboxGroupContext.Provider>;
+}
+
+function compareDomOrder(a: RegisteredSlide, b: RegisteredSlide): number {
+	const ea = a.element();
+	const eb = b.element();
+	if (!ea || !eb || ea === eb) return 0;
+	const pos = ea.compareDocumentPosition(eb);
+	if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+	if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+	return 0;
+}
+
 /**
- * Controlled zoomable, pannable, annotatable lightbox dialog for images and diagrams.
+ * Collects every mounted `ImageLightboxAttachment` and `ImageLightboxTrigger` inside a conversation
+ * into a single continuous slideshow ordered by DOM position, with zero re-renders while the dialog is closed.
+ */
+export function LightboxGalleryProvider({ children }: { children: ReactNode }) {
+	const recordsRef = useRef<Map<string, RegisteredSlide>>(new Map());
+	const [open, setOpen] = useState(false);
+	const [slides, setSlides] = useState<LightboxSlideEntry[]>([]);
+	const [initialIndex, setInitialIndex] = useState(0);
+
+	const register = useCallback((id: string, record: RegisteredSlide) => {
+		recordsRef.current.set(id, record);
+	}, []);
+
+	const unregister = useCallback((id: string) => {
+		recordsRef.current.delete(id);
+	}, []);
+
+	const openSlide = useCallback((id: string) => {
+		const ordered = [...recordsRef.current.values()]
+			.filter((r) => r.element()?.isConnected)
+			.sort(compareDomOrder);
+		const idx = ordered.findIndex((r) => r.id === id);
+		if (idx < 0) return;
+		setSlides(ordered.map((r) => ({ ...r.entry, key: r.id })));
+		setInitialIndex(idx);
+		setOpen(true);
+	}, []);
+
+	const value = useMemo<GalleryContextValue>(
+		() => ({ register, unregister, openSlide }),
+		[register, unregister, openSlide],
+	);
+
+	return (
+		<LightboxGalleryContext.Provider value={value}>
+			{children}
+			{open && slides.length > 0 ? (
+				<LightboxDialog open={open} onOpenChange={setOpen} slides={slides} initialIndex={initialIndex} />
+			) : null}
+		</LightboxGalleryContext.Provider>
+	);
+}
+
+// ---- LightboxDialog --------------------------------------------------------------------------------
+
+/**
+ * Controlled zoomable, pannable, annotatable lightbox dialog for single images, diagrams, or image slideshows.
  *
  * Uses a fixed viewport-sized frame centered via `inset-0 m-auto` and a single GPU-transformed
  * camera layer (`translate3d` + `scale` via `@/lib/pan-zoom`, shared with `Design.tsx`) so zooming
@@ -109,7 +234,9 @@ export function LightboxDialog({
 	open,
 	onOpenChange,
 	trigger,
-	src,
+	slides,
+	initialIndex = 0,
+	src = "",
 	alt = "",
 	title,
 	surface = false,
@@ -117,24 +244,76 @@ export function LightboxDialog({
 	resolveSourceBlob,
 	onCopy,
 	onAttach,
+	onAttachMany,
 }: LightboxDialogProps) {
+	const items = useMemo<readonly LightboxSlideEntry[]>(() => {
+		if (slides && slides.length > 0) return slides;
+		return [{ src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach, onAttachMany }];
+	}, [slides, src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach, onAttachMany]);
+
+	const isSlideshow = items.length > 1;
+	const [navState, setNavState] = useState<{ index: number; dir: -1 | 0 | 1 }>(() => ({
+		index: clampSlideIndex(initialIndex, items.length),
+		dir: 0,
+	}));
+	const safeIndex = clampSlideIndex(navState.index, items.length);
+	const slideDir = navState.dir;
+	const active = items[safeIndex] ?? items[0];
+	const activeKey = slideKeyOf(active, safeIndex);
+	const activeSrc = active.src;
+	const activeAlt = active.alt ?? "";
+	const activeTitle = active.title;
+	const activeSurface = active.surface ?? false;
+	const activeContextMenu = active.onContextMenu ?? onContextMenu;
+	const activeOnCopy = active.onCopy ?? onCopy;
+	const activeOnAttach = active.onAttach ?? onAttach;
+	const activeOnAttachMany = active.onAttachMany ?? onAttachMany;
+
+	const groupBreaks = useMemo(() => slideGroupBreaks(items), [items]);
+	const hasPrev = isSlideshow && safeIndex > 0;
+	const hasNext = isSlideshow && safeIndex < items.length - 1;
+
 	const [viewportEl, setViewportEl] = useState<HTMLDivElement | null>(null);
-	const [natural, setNatural] = useState<Size | null>(null);
-	const [ready, setReady] = useState(false);
+	const [naturalState, setNaturalState] = useState<{ key: string; size: Size } | null>(null);
+	const [loadedKey, setLoadedKey] = useState<string | null>(null);
+	const [errorKey, setErrorKey] = useState<string | null>(null);
+	const [failedKeys, setFailedKeys] = useState<Set<string>>(() => new Set());
 	const [relZoomPct, setRelZoomPct] = useState(100);
 	const [canZoomOut, setCanZoomOut] = useState(true);
 	const [canZoomIn, setCanZoomIn] = useState(true);
 	const [tool, setTool] = useState<AnnotationTool>("pan");
 	const [color, setColor] = useState<string>(ANNOTATION_COLORS[0].value);
-	const [annotations, setAnnotations] = useState<Annotation[]>([]);
+	const [annotationsByKey, setAnnotationsByKey] = useState<Record<string, Annotation[]>>({});
 	const [draft, setDraft] = useState<Annotation | null>(null);
 	const [spaceHeld, setSpaceHeld] = useState(false);
 	const [panning, setPanning] = useState(false);
 	const [busy, setBusy] = useState<"copy" | "attach" | null>(null);
 	const [copied, setCopied] = useState(false);
 
+	const loadError = !activeSrc || errorKey === activeKey || failedKeys.has(activeKey);
+	const ready = loadedKey === activeKey && !loadError;
+	const natural = naturalState?.key === activeKey && !loadError ? naturalState.size : null;
+
+	const annotations = annotationsByKey[activeKey] ?? [];
+	const setCurrentAnnotations = useCallback(
+		(updater: Annotation[] | ((prev: Annotation[]) => Annotation[])) => {
+			setAnnotationsByKey((map) => {
+				const prev = map[activeKey] ?? [];
+				const next = typeof updater === "function" ? updater(prev) : updater;
+				if (next.length === 0) {
+					if (!(activeKey in map)) return map;
+					const { [activeKey]: _, ...rest } = map;
+					return rest;
+				}
+				return { ...map, [activeKey]: next };
+			});
+		},
+		[activeKey],
+	);
+
 	const imgRef = useRef<HTMLImageElement>(null);
 	const layerRef = useRef<HTMLDivElement>(null);
+	const thumbRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 	const cameraRef = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
 	const fitZoomRef = useRef(1);
 	const naturalRef = useRef<Size | null>(null);
@@ -143,9 +322,13 @@ export function LightboxDialog({
 	const toolRef = useRef(tool);
 	const colorRef = useRef(color);
 	const spaceHeldRef = useRef(spaceHeld);
+	const loadErrorRef = useRef(loadError);
+	const activeKeyRef = useRef(activeKey);
+	const prevSessionRef = useRef({ open, initialIndex, slides });
 	const activePointersRef = useRef<Set<number>>(new Set());
 	const dragRef = useRef<
 		| { kind: "pan"; pointerId: number; lastX: number; lastY: number }
+		| { kind: "swipe"; pointerId: number; startX: number; startY: number }
 		| { kind: "draw"; pointerId: number; start: Point; strokeWidth: number; tool: Exclude<AnnotationTool, "pan">; color: string }
 		| null
 	>(null);
@@ -158,7 +341,66 @@ export function LightboxDialog({
 	toolRef.current = tool;
 	colorRef.current = color;
 	spaceHeldRef.current = spaceHeld;
+	loadErrorRef.current = loadError;
+	activeKeyRef.current = activeKey;
 	draftRef.current = draft;
+
+	const markFailed = useCallback((key: string) => {
+		setFailedKeys((prev) => {
+			if (prev.has(key)) return prev;
+			const next = new Set(prev);
+			next.add(key);
+			return next;
+		});
+	}, []);
+
+	const goToSlide = useCallback(
+		(nextIndex: number) => {
+			setNavState((cur) => {
+				const clamped = clampSlideIndex(nextIndex, items.length);
+				if (clamped === cur.index) return cur;
+				return { index: clamped, dir: clamped > cur.index ? 1 : -1 };
+			});
+		},
+		[items.length],
+	);
+
+	const goPrev = useCallback(() => {
+		setNavState((cur) => {
+			const next = stepSlideIndex(cur.index, items.length, "prev");
+			return next === cur.index ? cur : { index: next, dir: -1 };
+		});
+	}, [items.length]);
+
+	const goNext = useCallback(() => {
+		setNavState((cur) => {
+			const next = stepSlideIndex(cur.index, items.length, "next");
+			return next === cur.index ? cur : { index: next, dir: 1 };
+		});
+	}, [items.length]);
+
+	// Reset session-scoped state only when the dialog opens/closes or receives a new slideshow session.
+	// Skipping the initial mount avoids clearing synchronous image onError/onLoad events fired on first paint.
+	useEffect(() => {
+		const prev = prevSessionRef.current;
+		if (prev.open === open && prev.initialIndex === initialIndex && prev.slides === slides) return;
+		prevSessionRef.current = { open, initialIndex, slides };
+		setNavState({ index: clampSlideIndex(initialIndex, items.length), dir: 0 });
+		setTool("pan");
+		setAnnotationsByKey({});
+		setFailedKeys(new Set());
+		setLoadedKey(null);
+		setErrorKey(null);
+		setNaturalState(null);
+		setSpaceHeld(false);
+	}, [open, initialIndex, slides, items.length]);
+
+	// Keep active filmstrip thumbnail scrolled into view when navigating.
+	useEffect(() => {
+		if (!open || !isSlideshow) return;
+		const el = thumbRefs.current.get(safeIndex);
+		el?.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "center" });
+	}, [open, isSlideshow, safeIndex]);
 
 	const flushCamera = useCallback(() => {
 		rafRef.current = 0;
@@ -210,24 +452,19 @@ export function LightboxDialog({
 			);
 			fitZoomRef.current = fit.zoom;
 			commitCamera(fit, immediate);
-			setReady(true);
+			setLoadedKey(activeKeyRef.current);
 		},
 		[commitCamera],
 	);
 
-	// Reset state whenever the dialog opens, closes, or switches image.
+	// Reset transient per-slide interaction state whenever the dialog opens, closes, or switches slide.
 	useEffect(() => {
 		if (rafRef.current) {
 			cancelAnimationFrame(rafRef.current);
 			rafRef.current = 0;
 		}
-		setNatural(null);
-		setReady(false);
 		setRelZoomPct(100);
-		setTool("pan");
-		setAnnotations([]);
 		setDraft(null);
-		setSpaceHeld(false);
 		setPanning(false);
 		setCopied(false);
 		dragRef.current = null;
@@ -236,19 +473,25 @@ export function LightboxDialog({
 			if (rafRef.current) cancelAnimationFrame(rafRef.current);
 			if (copiedTimerRef.current) window.clearTimeout(copiedTimerRef.current);
 		};
-	}, [open, src]);
+	}, [open, activeKey, activeSrc]);
 
-	// Measure cached images synchronously before paint so the initial view has zero flash.
+	// Measure cached images (or catch synchronously-failed images) before paint so transitions have zero flash.
 	useLayoutEffect(() => {
-		if (!open || !viewportEl) return;
+		if (!open || !viewportEl || loadError) return;
 		const img = imgRef.current;
-		if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+		if (!img || !img.complete) return;
+		if (img.naturalWidth > 0 && img.naturalHeight > 0) {
 			const size = { width: img.naturalWidth, height: img.naturalHeight };
 			naturalRef.current = size;
-			setNatural(size);
+			setNaturalState({ key: activeKey, size });
+			setErrorKey((prev) => (prev === activeKey ? null : prev));
 			fitToViewport(size, true);
+		} else if (activeSrc) {
+			setLoadedKey((prev) => (prev === activeKey ? null : prev));
+			setErrorKey(activeKey);
+			markFailed(activeKey);
 		}
-	}, [open, src, viewportEl, fitToViewport]);
+	}, [open, activeKey, activeSrc, viewportEl, loadError, fitToViewport, markFailed]);
 
 	// Keep fitted images fitted (and zoomed images clamped) when the window or dialog resizes.
 	useEffect(() => {
@@ -278,6 +521,7 @@ export function LightboxDialog({
 
 	const zoomByFactorAt = useCallback(
 		(factor: number, focal: Point) => {
+			if (loadErrorRef.current) return;
 			const bounds = lightboxZoomBounds(fitZoomRef.current);
 			const next = zoomCameraAt(cameraRef.current, factor, { x: focal.x, y: focal.y, space: "viewport" }, bounds);
 			commitCamera(next);
@@ -287,6 +531,7 @@ export function LightboxDialog({
 
 	const panBy = useCallback(
 		(dx: number, dy: number) => {
+			if (loadErrorRef.current) return;
 			commitCamera(panCamera(cameraRef.current, dx, dy));
 		},
 		[commitCamera],
@@ -294,6 +539,7 @@ export function LightboxDialog({
 
 	const zoomToRelative = useCallback(
 		(nextRel: number, focal?: Point) => {
+			if (loadErrorRef.current) return;
 			const vp = viewportRef.current;
 			const fit = fitZoomRef.current || 1;
 			const target = fit * nextRel;
@@ -320,7 +566,7 @@ export function LightboxDialog({
 			onZoom: zoomByFactorAt,
 			onPan: panBy,
 			onDoubleTap: (focal) => {
-				if (toolRef.current !== "pan") return;
+				if (toolRef.current !== "pan" || loadErrorRef.current) return;
 				lastTouchToggleRef.current = Date.now();
 				const rel = cameraRef.current.zoom / (fitZoomRef.current || 1);
 				zoomToRelative(toggleRelZoom(rel), focal);
@@ -328,11 +574,41 @@ export function LightboxDialog({
 		});
 	}, [open, viewportEl, zoomByFactorAt, panBy, zoomToRelative]);
 
-	// Keyboard shortcuts (+/-/0 zoom, Cmd/Ctrl+Z undo, Space temporary pan, V/R/A/D tools).
+	// Keyboard shortcuts (←/→/Home/End slide nav, +/-/0 zoom, Cmd/Ctrl+Z undo, Space temporary pan, V/R/A/D tools).
 	useEffect(() => {
 		if (!open) return;
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.altKey) return;
+			const target = e.target as HTMLElement | null;
+			if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+				return;
+			}
+			if (isSlideshow && !e.metaKey && !e.ctrlKey) {
+				if (e.key === "ArrowLeft") {
+					e.preventDefault();
+					e.stopPropagation();
+					goPrev();
+					return;
+				}
+				if (e.key === "ArrowRight") {
+					e.preventDefault();
+					e.stopPropagation();
+					goNext();
+					return;
+				}
+				if (e.key === "Home") {
+					e.preventDefault();
+					e.stopPropagation();
+					goToSlide(0);
+					return;
+				}
+				if (e.key === "End") {
+					e.preventDefault();
+					e.stopPropagation();
+					goToSlide(items.length - 1);
+					return;
+				}
+			}
 			if (e.code === "Space" && !e.repeat && !e.metaKey && !e.ctrlKey) {
 				e.preventDefault();
 				setSpaceHeld(true);
@@ -340,7 +616,7 @@ export function LightboxDialog({
 			}
 			if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
 				e.preventDefault();
-				setAnnotations((prev) => (prev.length ? prev.slice(0, -1) : prev));
+				setCurrentAnnotations((prev) => (prev.length ? prev.slice(0, -1) : prev));
 				return;
 			}
 			if (e.metaKey || e.ctrlKey) return;
@@ -369,15 +645,15 @@ export function LightboxDialog({
 			if (e.code === "Space") setSpaceHeld(false);
 		};
 		const onBlur = () => setSpaceHeld(false);
-		window.addEventListener("keydown", onKeyDown);
+		window.addEventListener("keydown", onKeyDown, true);
 		window.addEventListener("keyup", onKeyUp);
 		window.addEventListener("blur", onBlur);
 		return () => {
-			window.removeEventListener("keydown", onKeyDown);
+			window.removeEventListener("keydown", onKeyDown, true);
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
 		};
-	}, [open, zoomToRelative, fitToViewport]);
+	}, [open, isSlideshow, items.length, goPrev, goNext, goToSlide, setCurrentAnnotations, zoomToRelative, fitToViewport]);
 
 	const pointerToImage = (clientX: number, clientY: number): Point | null => {
 		const vp = viewportRef.current;
@@ -391,7 +667,7 @@ export function LightboxDialog({
 	const onStagePointerDown: React.PointerEventHandler<HTMLDivElement> = (e) => {
 		if (e.pointerType === "mouse" && e.button !== 0) return;
 		activePointersRef.current.add(e.pointerId);
-		// Second touch finger starting a pinch cancels any single-finger drag/draw cleanly.
+		// Second touch finger starting a pinch cancels any single-finger drag/draw/swipe cleanly.
 		if (activePointersRef.current.size > 1) {
 			dragRef.current = null;
 			setDraft(null);
@@ -399,6 +675,14 @@ export function LightboxDialog({
 			return;
 		}
 		const effectiveTool = spaceHeldRef.current ? "pan" : toolRef.current;
+		const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
+		// On touch at 100% fit (or on a failed slide), horizontal swipe flips slides cleanly instead of panning a fitted image.
+		if (isSlideshow && effectiveTool === "pan" && e.pointerType === "touch" && (loadErrorRef.current || relZoom <= 1.05)) {
+			e.currentTarget.setPointerCapture(e.pointerId);
+			dragRef.current = { kind: "swipe", pointerId: e.pointerId, startX: e.clientX, startY: e.clientY };
+			return;
+		}
+		if (loadErrorRef.current) return;
 		if (effectiveTool === "pan") {
 			e.currentTarget.setPointerCapture(e.pointerId);
 			dragRef.current = { kind: "pan", pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
@@ -425,6 +709,7 @@ export function LightboxDialog({
 	const onStagePointerMove: React.PointerEventHandler<HTMLDivElement> = (e) => {
 		const drag = dragRef.current;
 		if (!drag || drag.pointerId !== e.pointerId) return;
+		if (drag.kind === "swipe") return;
 		if (drag.kind === "pan") {
 			const dx = e.clientX - drag.lastX;
 			const dy = e.clientY - drag.lastY;
@@ -455,6 +740,12 @@ export function LightboxDialog({
 		const drag = dragRef.current;
 		if (!drag || drag.pointerId !== e.pointerId) return;
 		dragRef.current = null;
+		if (drag.kind === "swipe") {
+			const dir = resolveSwipeDirection(e.clientX - drag.startX, e.clientY - drag.startY);
+			if (dir === "prev") goPrev();
+			else if (dir === "next") goNext();
+			return;
+		}
 		if (drag.kind === "pan") {
 			setPanning(false);
 			return;
@@ -462,12 +753,12 @@ export function LightboxDialog({
 		const finished = draftRef.current;
 		setDraft(null);
 		if (finished && isMeaningfulAnnotation(finished)) {
-			setAnnotations((prev) => [...prev, finished]);
+			setCurrentAnnotations((prev) => [...prev, finished]);
 		}
 	};
 
 	const onStageDoubleClick: React.MouseEventHandler<HTMLDivElement> = (e) => {
-		if (toolRef.current !== "pan" || spaceHeldRef.current) return;
+		if (toolRef.current !== "pan" || spaceHeldRef.current || loadErrorRef.current) return;
 		if (Date.now() - lastTouchToggleRef.current < 400) return;
 		const vp = viewportRef.current;
 		if (!vp) return;
@@ -476,48 +767,71 @@ export function LightboxDialog({
 		zoomToRelative(toggleRelZoom(rel), { x: e.clientX - rect.left, y: e.clientY - rect.top });
 	};
 
-	const renderPngBlob = useCallback(async (): Promise<Blob> => {
-		const liveImg = imgRef.current;
-		let sourceImg: HTMLImageElement;
-		let revokeUrl: string | undefined;
-		if (resolveSourceBlob) {
-			try {
-				const blob = await resolveSourceBlob();
-				revokeUrl = URL.createObjectURL(blob);
-				sourceImg = await loadImageElement(revokeUrl);
-			} catch {
-				if (!liveImg || !liveImg.complete || !liveImg.naturalWidth) throw new Error("image not ready");
+	const renderSlidePngBlob = useCallback(
+		async (slide: LightboxSlideEntry, slideAnnotations: readonly Annotation[], liveImg: HTMLImageElement | null): Promise<Blob> => {
+			const resolver = slide.resolveSourceBlob ?? resolveSourceBlob;
+			let sourceImg: HTMLImageElement;
+			let revokeUrl: string | undefined;
+			if (resolver) {
+				try {
+					const blob = await resolver();
+					revokeUrl = URL.createObjectURL(blob);
+					sourceImg = await loadImageElement(revokeUrl);
+				} catch {
+					if (liveImg && liveImg.complete && liveImg.naturalWidth) {
+						sourceImg = liveImg;
+					} else {
+						sourceImg = await loadImageElement(slide.src);
+					}
+				}
+			} else if (liveImg && liveImg.complete && liveImg.naturalWidth) {
 				sourceImg = liveImg;
+			} else {
+				sourceImg = await loadImageElement(slide.src);
 			}
-		} else {
-			if (!liveImg || !liveImg.complete || !liveImg.naturalWidth) throw new Error("image not ready");
-			sourceImg = liveImg;
-		}
-		try {
-			const w = sourceImg.naturalWidth || sourceImg.width;
-			const h = sourceImg.naturalHeight || sourceImg.height;
-			const canvas = document.createElement("canvas");
-			canvas.width = w;
-			canvas.height = h;
-			const ctx = canvas.getContext("2d");
-			if (!ctx) throw new Error("no canvas context");
-			ctx.drawImage(sourceImg, 0, 0, w, h);
-			if (annotations.length) drawAnnotationsToContext(ctx, annotations);
-			return await new Promise<Blob>((resolve, reject) => {
-				canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("could not encode png"))), "image/png");
-			});
-		} finally {
-			if (revokeUrl) URL.revokeObjectURL(revokeUrl);
-		}
-	}, [resolveSourceBlob, annotations]);
+			try {
+				const w = sourceImg.naturalWidth || sourceImg.width;
+				const h = sourceImg.naturalHeight || sourceImg.height;
+				const canvas = document.createElement("canvas");
+				canvas.width = w;
+				canvas.height = h;
+				const ctx = canvas.getContext("2d");
+				if (!ctx) throw new Error("no canvas context");
+				ctx.drawImage(sourceImg, 0, 0, w, h);
+				if (slideAnnotations.length) drawAnnotationsToContext(ctx, slideAnnotations);
+				return await new Promise<Blob>((resolve, reject) => {
+					canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("could not encode png"))), "image/png");
+				});
+			} finally {
+				if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+			}
+		},
+		[resolveSourceBlob],
+	);
+
+	const annotatedSlides = useMemo(
+		() =>
+			items
+				.map((slide, idx) => {
+					const key = slideKeyOf(slide, idx);
+					const notes = annotationsByKey[key];
+					const attachMany = slide.onAttachMany ?? onAttachMany;
+					const attachOne = slide.onAttach ?? onAttach;
+					return notes && notes.length > 0 && !failedKeys.has(key) && (attachMany || attachOne)
+						? { slide, idx, key, notes, attachMany, attachOne }
+						: null;
+				})
+				.filter((entry): entry is NonNullable<typeof entry> => entry !== null),
+		[items, annotationsByKey, failedKeys, onAttachMany, onAttach],
+	);
 
 	const handleCopy = async () => {
-		if (busy) return;
+		if (busy || loadError || !ready) return;
 		setBusy("copy");
 		try {
-			const blob = await renderPngBlob();
-			if (onCopy) {
-				await onCopy(blob);
+			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
+			if (activeOnCopy) {
+				await activeOnCopy(blob);
 			} else if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
 				await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
 			}
@@ -532,23 +846,53 @@ export function LightboxDialog({
 	};
 
 	const handleAttach = async () => {
-		if (!onAttach || busy) return;
+		if (busy) return;
+		if (annotatedSlides.length > 0) {
+			setBusy("attach");
+			try {
+				const usedNames = new Set<string>();
+				const files: Array<{ file: File; attachOne?: (file: File) => Promise<void> }> = [];
+				for (const entry of annotatedSlides) {
+					const blob = await renderSlidePngBlob(entry.slide, entry.notes, entry.key === activeKey ? imgRef.current : null);
+					const name = uniqueAnnotatedFilename(entry.slide.title || entry.slide.alt, usedNames);
+					files.push({ file: new File([blob], name, { type: "image/png" }), attachOne: entry.attachOne });
+				}
+				const batchAttach = annotatedSlides[0]?.attachMany;
+				if (batchAttach) {
+					await batchAttach(files.map((f) => f.file));
+				} else {
+					for (const { file, attachOne } of files) {
+						if (attachOne) await attachOne(file);
+					}
+				}
+				onOpenChange(false);
+			} finally {
+				setBusy(null);
+			}
+			return;
+		}
+		if ((!activeOnAttach && !activeOnAttachMany) || loadError || !ready) return;
 		setBusy("attach");
 		try {
-			const blob = await renderPngBlob();
-			const file = new File([blob], annotatedFilename(title || alt), { type: "image/png" });
-			await onAttach(file);
+			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
+			const file = new File([blob], annotatedFilename(activeTitle || activeAlt), { type: "image/png" });
+			if (activeOnAttachMany) await activeOnAttachMany([file]);
+			else if (activeOnAttach) await activeOnAttach(file);
 			onOpenChange(false);
 		} finally {
 			setBusy(null);
 		}
 	};
 
-	const heading = title ?? (alt || "Picture");
-	const annotating = tool !== "pan" && !spaceHeld;
-	const showPalette = tool !== "pan" || annotations.length > 0;
+	const heading = activeTitle ?? (activeAlt || "Picture");
+	const annotatedCount = annotatedSlides.length;
+	const hasAttachAction = annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
+	const attachLabel = annotatedCount > 1 ? `Attach ${annotatedCount} annotated` : annotatedCount === 1 ? "Attach annotated" : "Attach";
+	const annotating = tool !== "pan" && !spaceHeld && !loadError;
+	const showPalette = !loadError && (tool !== "pan" || annotations.length > 0);
 	const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
-	const stageCursor = annotating ? "cursor-crosshair" : panning ? "cursor-grabbing" : "cursor-grab";
+	const stageCursor = loadError ? "cursor-default" : annotating ? "cursor-crosshair" : panning ? "cursor-grabbing" : "cursor-grab";
+	const stopStageEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
@@ -558,7 +902,16 @@ export function LightboxDialog({
 				className="inset-0 m-auto flex h-[calc(100dvh-1.5rem)] w-[calc(100vw-1rem)] max-w-none translate-x-0 translate-y-0 flex-col sm:h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none"
 			>
 				<DialogHeader className="flex-row items-center justify-between gap-2">
-					<DialogTitle className="min-w-0 flex-1 truncate">{heading}</DialogTitle>
+					<div className="flex min-w-0 flex-1 items-center gap-2">
+						<DialogTitle className="min-w-0 truncate">{heading}</DialogTitle>
+						{isSlideshow ? (
+							<Badge variant="secondary" data-slot="lightbox-counter" className="shrink-0">
+								<span className="font-mono tabular-nums">
+									{safeIndex + 1} / {items.length}
+								</span>
+							</Badge>
+						) : null}
+					</div>
 					<div className="flex shrink-0 items-center gap-1">
 						<ButtonGroup>
 							<HoverTooltip>
@@ -568,7 +921,7 @@ export function LightboxDialog({
 											variant="ghost"
 											size="icon-xs"
 											aria-label="Zoom out"
-											disabled={!canZoomOut}
+											disabled={loadError || !ready || !canZoomOut}
 											onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "out"))}
 										/>
 									}
@@ -586,6 +939,7 @@ export function LightboxDialog({
 											variant="ghost"
 											size="xs"
 											aria-label={`Zoom ${relZoomPct}%, reset to fit`}
+											disabled={loadError || !ready}
 											className="min-w-11 px-1.5"
 											onClick={() => fitToViewport()}
 										/>
@@ -604,7 +958,7 @@ export function LightboxDialog({
 											variant="ghost"
 											size="icon-xs"
 											aria-label="Zoom in"
-											disabled={!canZoomIn}
+											disabled={loadError || !ready || !canZoomIn}
 											onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "in"))}
 										/>
 									}
@@ -635,7 +989,7 @@ export function LightboxDialog({
 					data-slot="lightbox-stage"
 					className={cn(
 						"relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-md select-none touch-none",
-						surface ? "border bg-background" : "bg-muted/30",
+						activeSurface ? "border bg-background" : "bg-muted/30",
 						stageCursor,
 					)}
 					onDoubleClick={onStageDoubleClick}
@@ -644,45 +998,225 @@ export function LightboxDialog({
 					onPointerUp={endStagePointer}
 					onPointerCancel={endStagePointer}
 				>
-					{!ready ? <Skeleton className="absolute inset-4 rounded-md" /> : null}
+					{isSlideshow ? (
+						<>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											variant="outline"
+											size="icon-sm"
+											data-action="lightbox-prev"
+											aria-label="Previous image"
+											disabled={!hasPrev}
+											onClick={goPrev}
+											onPointerDown={stopStageEvent}
+											onDoubleClick={stopStageEvent}
+											className="absolute inset-y-0 left-3 z-10 my-auto hidden rounded-full bg-card/95 shadow-xs sm:inline-flex"
+										/>
+									}
+								>
+									<ChevronLeftIcon />
+								</TooltipTrigger>
+								<TooltipContent side="right">
+									Previous<Kbd>←</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<Button
+											variant="outline"
+											size="icon-sm"
+											data-action="lightbox-next"
+											aria-label="Next image"
+											disabled={!hasNext}
+											onClick={goNext}
+											onPointerDown={stopStageEvent}
+											onDoubleClick={stopStageEvent}
+											className="absolute inset-y-0 right-3 z-10 my-auto hidden rounded-full bg-card/95 shadow-xs sm:inline-flex"
+										/>
+									}
+								>
+									<ChevronRightIcon />
+								</TooltipTrigger>
+								<TooltipContent side="left">
+									Next<Kbd>→</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+						</>
+					) : null}
+
 					<div
-						ref={layerRef}
-						style={{ transformOrigin: "0 0", willChange: "transform" }}
-						className={cn("absolute top-0 left-0", !ready && "opacity-0")}
+						key={activeKey}
+						data-slot="lightbox-slide"
+						data-direction={slideDir > 0 ? "next" : slideDir < 0 ? "prev" : "none"}
+						className={cn(
+							"absolute inset-0",
+							(ready || loadError) &&
+								slideDir > 0 &&
+								"motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-8 motion-safe:duration-200 motion-safe:ease-out",
+							(ready || loadError) &&
+								slideDir < 0 &&
+								"motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-left-8 motion-safe:duration-200 motion-safe:ease-out",
+						)}
 					>
-						<img
-							ref={imgRef}
-							src={src}
-							alt={alt}
-							draggable={false}
-							onContextMenu={onContextMenu}
-							onLoad={(e) => {
-								const el = e.currentTarget;
-								if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-									const size = { width: el.naturalWidth, height: el.naturalHeight };
-									naturalRef.current = size;
-									setNatural(size);
-									fitToViewport(size, true);
-								}
-							}}
-							className="block max-w-none rounded-md select-none"
-						/>
-						{natural && (annotations.length > 0 || draft) ? (
-							<svg
-								aria-hidden
-								viewBox={`0 0 ${natural.width} ${natural.height}`}
-								width={natural.width}
-								height={natural.height}
-								className="pointer-events-none absolute inset-0 size-full overflow-visible"
-							>
-								{annotations.map((ann, idx) => (
-									<AnnotationSvg key={idx} ann={ann} />
-								))}
-								{draft ? <AnnotationSvg ann={draft} /> : null}
-							</svg>
-						) : null}
+						{loadError ? (
+							<div className="flex size-full items-center justify-center p-6">
+								<Empty className="border-0">
+									<EmptyHeader>
+										<EmptyMedia variant="icon">
+											<ImageOffIcon />
+										</EmptyMedia>
+										<EmptyTitle>Could not load image</EmptyTitle>
+										<EmptyDescription>{heading}</EmptyDescription>
+									</EmptyHeader>
+								</Empty>
+							</div>
+						) : (
+							<>
+								{!ready ? <Skeleton className="absolute inset-4 rounded-md" /> : null}
+								<div
+									ref={layerRef}
+									style={{ transformOrigin: "0 0", willChange: "transform" }}
+									className={cn("absolute top-0 left-0", !ready && "opacity-0")}
+								>
+									<img
+										ref={imgRef}
+										src={activeSrc}
+										alt={activeAlt}
+										draggable={false}
+										onContextMenu={activeContextMenu}
+										onLoad={(e) => {
+											const el = e.currentTarget;
+											if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+												const size = { width: el.naturalWidth, height: el.naturalHeight };
+												naturalRef.current = size;
+												setNaturalState({ key: activeKey, size });
+												setErrorKey((prev) => (prev === activeKey ? null : prev));
+												fitToViewport(size, true);
+											}
+										}}
+										onError={() => {
+											setLoadedKey((prev) => (prev === activeKey ? null : prev));
+											setErrorKey(activeKey);
+											markFailed(activeKey);
+										}}
+										className="block max-w-none rounded-md select-none"
+									/>
+									{natural && (annotations.length > 0 || draft) ? (
+										<svg
+											aria-hidden
+											viewBox={`0 0 ${natural.width} ${natural.height}`}
+											width={natural.width}
+											height={natural.height}
+											className="pointer-events-none absolute inset-0 size-full overflow-visible"
+										>
+											{annotations.map((ann, idx) => (
+												<AnnotationSvg key={idx} ann={ann} />
+											))}
+											{draft ? <AnnotationSvg ann={draft} /> : null}
+										</svg>
+									) : null}
+								</div>
+							</>
+						)}
 					</div>
 				</div>
+
+				{isSlideshow ? (
+					<div data-slot="lightbox-filmstrip" className="flex shrink-0 items-center gap-1">
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							data-action="lightbox-prev-mobile"
+							aria-label="Previous image"
+							disabled={!hasPrev}
+							onClick={goPrev}
+							className="shrink-0 sm:hidden"
+						>
+							<ChevronLeftIcon />
+						</Button>
+						<ScrollArea className="min-w-0 flex-1">
+							<div role="tablist" aria-label="Images" className="mx-auto flex w-max items-center gap-2 px-1 py-0.5">
+								{items.map((slide, idx) => {
+									const key = slideKeyOf(slide, idx);
+									const isActive = idx === safeIndex;
+									const isFailed = !slide.src || failedKeys.has(key);
+									const hasNotes = (annotationsByKey[key]?.length ?? 0) > 0;
+									const label = slide.title ?? (slide.alt || `Image ${idx + 1}`);
+									return (
+										<Fragment key={key}>
+											{groupBreaks.has(idx) ? (
+												<Separator orientation="vertical" data-slot="lightbox-group-separator" className="my-auto h-6 shrink-0" />
+											) : null}
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<button
+															ref={(el) => {
+																if (el) thumbRefs.current.set(idx, el);
+																else thumbRefs.current.delete(idx);
+															}}
+															type="button"
+															role="tab"
+															aria-selected={isActive}
+															aria-label={`${label} (${idx + 1} of ${items.length})`}
+															data-slot="lightbox-thumb"
+															data-active={isActive ? "" : undefined}
+															onClick={() => goToSlide(idx)}
+															className={cn(
+																"relative flex size-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border bg-muted outline-none transition-[opacity,border-color,box-shadow] duration-150 focus-visible:ring-1 focus-visible:ring-ring sm:size-12",
+																isFailed
+																	? "border-dashed border-destructive/30 bg-destructive/10 text-destructive"
+																	: "border-border",
+																isActive
+																	? "border-primary opacity-100 ring-1 ring-primary"
+																	: "opacity-60 hover:opacity-100",
+															)}
+														/>
+													}
+												>
+													{isFailed ? (
+														<ImageOffIcon className="size-4 shrink-0" aria-hidden />
+													) : (
+														<img
+															src={slide.src}
+															alt=""
+															draggable={false}
+															onError={() => markFailed(key)}
+															className="size-full object-cover select-none"
+														/>
+													)}
+													{hasNotes ? (
+														<span
+															aria-hidden
+															data-slot="lightbox-thumb-annotated"
+															className="absolute top-1 right-1 size-1.5 rounded-full bg-primary ring-1 ring-background"
+														/>
+													) : null}
+												</TooltipTrigger>
+												<TooltipContent side="top">{label}</TooltipContent>
+											</HoverTooltip>
+										</Fragment>
+									);
+								})}
+							</div>
+							<ScrollBar orientation="horizontal" />
+						</ScrollArea>
+						<Button
+							variant="ghost"
+							size="icon-sm"
+							data-action="lightbox-next-mobile"
+							aria-label="Next image"
+							disabled={!hasNext}
+							onClick={goNext}
+							className="shrink-0 sm:hidden"
+						>
+							<ChevronRightIcon />
+						</Button>
+					</div>
+				) : null}
 
 				<DialogFooter
 					className={
@@ -697,6 +1231,7 @@ export function LightboxDialog({
 							size="sm"
 							spacing={0}
 							value={[tool]}
+							disabled={loadError}
 							onValueChange={(next) => {
 								const picked = next[0] as AnnotationTool | undefined;
 								if (picked) setTool(picked);
@@ -772,10 +1307,10 @@ export function LightboxDialog({
 					<div
 						className={cn(
 							"flex items-center gap-2 sm:flex-1 sm:justify-between",
-							annotations.length > 0 ? "justify-between" : "justify-end",
+							annotations.length > 0 && !loadError ? "justify-between" : "justify-end",
 						)}
 					>
-						{annotations.length > 0 ? (
+						{annotations.length > 0 && !loadError ? (
 							<div className="flex items-center gap-2">
 								<Separator orientation="vertical" className="my-auto hidden h-5 sm:block" />
 								<ButtonGroup>
@@ -786,7 +1321,7 @@ export function LightboxDialog({
 													variant="ghost"
 													size="icon-xs"
 													aria-label="Undo annotation"
-													onClick={() => setAnnotations((prev) => prev.slice(0, -1))}
+													onClick={() => setCurrentAnnotations((prev) => prev.slice(0, -1))}
 												/>
 											}
 										>
@@ -799,7 +1334,7 @@ export function LightboxDialog({
 									<HoverTooltip>
 										<TooltipTrigger
 											render={
-												<Button variant="ghost" size="icon-xs" aria-label="Clear annotations" onClick={() => setAnnotations([])} />
+												<Button variant="ghost" size="icon-xs" aria-label="Clear annotations" onClick={() => setCurrentAnnotations([])} />
 											}
 										>
 											<Trash2Icon />
@@ -813,7 +1348,7 @@ export function LightboxDialog({
 						)}
 
 						<div className="flex items-center gap-1.5">
-							<Button variant="ghost" size="xs" disabled={!ready || busy !== null} onClick={() => void handleCopy()}>
+							<Button variant="ghost" size="xs" disabled={loadError || busy !== null} onClick={() => void handleCopy()}>
 								{busy === "copy" ? (
 									<Spinner data-icon="inline-start" />
 								) : copied ? (
@@ -823,15 +1358,16 @@ export function LightboxDialog({
 								)}
 								{copied ? "Copied" : "Copy"}
 							</Button>
-							{onAttach ? (
+							{hasAttachAction ? (
 								<Button
-									variant={annotations.length > 0 ? "default" : "secondary"}
+									key={annotatedCount > 0 ? "annotated" : "plain"}
+									variant={annotatedCount > 0 ? "default" : "secondary"}
 									size="xs"
-									disabled={!ready || busy !== null}
+									disabled={busy !== null || (annotatedCount === 0 && loadError)}
 									onClick={() => void handleAttach()}
 								>
 									{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
-									{annotations.length > 0 ? "Attach annotated" : "Attach"}
+									{attachLabel}
 								</Button>
 							) : null}
 						</div>
@@ -839,6 +1375,113 @@ export function LightboxDialog({
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+/** Shared registration hook for triggers mounted inside a `LightboxGalleryProvider`. */
+function useGalleryRegistration(
+	elementRef: React.RefObject<HTMLElement | null>,
+	entry: LightboxSlideEntry,
+): { gallery: GalleryContextValue | null; id: string } {
+	const gallery = useContext(LightboxGalleryContext);
+	const groupId = useContext(LightboxGroupContext);
+	const id = useId();
+	const entryRef = useRef<LightboxSlideEntry>(entry);
+	entryRef.current = groupId && !entry.groupId ? { ...entry, groupId } : entry;
+
+	useLayoutEffect(() => {
+		if (!gallery) return;
+		gallery.register(id, {
+			id,
+			element: () => elementRef.current,
+			entry: entryRef.current,
+		});
+		return () => gallery.unregister(id);
+	}, [gallery, id, elementRef, entry.src, entry.alt, entry.title, entry.surface, entry.groupId, groupId, entry.onContextMenu, entry.resolveSourceBlob, entry.onCopy, entry.onAttach, entry.onAttachMany]);
+
+	return { gallery, id };
+}
+
+/** Clickable image attachment card (stock `Attachment` + `AttachmentTrigger`) that opens in the lightbox dialog. */
+export function ImageLightboxAttachment({
+	src,
+	alt = "",
+	ariaLabel,
+	size,
+	orientation = "vertical",
+	className,
+	onContextMenu,
+	resolveSourceBlob,
+	onCopy,
+	onAttach,
+	onAttachMany,
+}: {
+	src: string;
+	alt?: string;
+	ariaLabel?: string;
+	size?: "default" | "sm" | "xs";
+	orientation?: "horizontal" | "vertical";
+	className?: string;
+	onContextMenu?: React.MouseEventHandler<HTMLElement>;
+	resolveSourceBlob?: () => Promise<Blob>;
+	onCopy?: (blob: Blob) => Promise<void>;
+	onAttach?: (file: File) => Promise<void>;
+	onAttachMany?: (files: File[]) => Promise<void>;
+}) {
+	const [open, setOpen] = useState(false);
+	const triggerRef = useRef<HTMLDivElement>(null);
+	const { gallery, id } = useGalleryRegistration(triggerRef, {
+		src,
+		alt,
+		onContextMenu,
+		resolveSourceBlob,
+		onCopy,
+		onAttach,
+		onAttachMany,
+	});
+	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
+
+	if (gallery) {
+		return (
+			<Attachment ref={triggerRef} size={size} orientation={orientation} className={className} onContextMenu={onContextMenu}>
+				<AttachmentMedia variant="image">
+					<img src={src} alt={alt} draggable={false} />
+				</AttachmentMedia>
+				{alt ? (
+					<AttachmentContent>
+						<AttachmentTitle>{alt}</AttachmentTitle>
+					</AttachmentContent>
+				) : null}
+				<AttachmentTrigger aria-label={label} onClick={() => gallery.openSlide(id)} />
+			</Attachment>
+		);
+	}
+
+	return (
+		<LightboxDialog
+			open={open}
+			onOpenChange={setOpen}
+			trigger={
+				<Attachment size={size} orientation={orientation} className={className} onContextMenu={onContextMenu}>
+					<AttachmentMedia variant="image">
+						<img src={src} alt={alt} draggable={false} />
+					</AttachmentMedia>
+					{alt ? (
+						<AttachmentContent>
+							<AttachmentTitle>{alt}</AttachmentTitle>
+						</AttachmentContent>
+					) : null}
+					<DialogTrigger render={<AttachmentTrigger aria-label={label} />} />
+				</Attachment>
+			}
+			src={src}
+			alt={alt}
+			onContextMenu={onContextMenu}
+			resolveSourceBlob={resolveSourceBlob}
+			onCopy={onCopy}
+			onAttach={onAttach}
+			onAttachMany={onAttachMany}
+		/>
 	);
 }
 
@@ -853,6 +1496,7 @@ export function ImageLightboxTrigger({
 	resolveSourceBlob,
 	onCopy,
 	onAttach,
+	onAttachMany,
 }: {
 	src: string;
 	alt?: string;
@@ -863,8 +1507,35 @@ export function ImageLightboxTrigger({
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
 	onAttach?: (file: File) => Promise<void>;
+	onAttachMany?: (files: File[]) => Promise<void>;
 }) {
 	const [open, setOpen] = useState(false);
+	const buttonRef = useRef<HTMLButtonElement>(null);
+	const { gallery, id } = useGalleryRegistration(buttonRef, {
+		src,
+		alt,
+		onContextMenu,
+		resolveSourceBlob,
+		onCopy,
+		onAttach,
+		onAttachMany,
+	});
+	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
+
+	if (gallery) {
+		return (
+			<button
+				ref={buttonRef}
+				type="button"
+				aria-label={label}
+				onClick={() => gallery.openSlide(id)}
+				className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+			>
+				<img className={imageClassName} src={src} alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
+			</button>
+		);
+	}
+
 	return (
 		<LightboxDialog
 			open={open}
@@ -874,7 +1545,7 @@ export function ImageLightboxTrigger({
 					render={
 						<button
 							type="button"
-							aria-label={ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture")}
+							aria-label={label}
 							className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
 						/>
 					}
@@ -888,6 +1559,7 @@ export function ImageLightboxTrigger({
 			resolveSourceBlob={resolveSourceBlob}
 			onCopy={onCopy}
 			onAttach={onAttach}
+			onAttachMany={onAttachMany}
 		/>
 	);
 }

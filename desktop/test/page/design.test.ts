@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { designExporting } from "../../../src/design-export.ts";
 import { mockMsg, textOf } from "../../../test/support/harness.ts";
 import { openPage, type Page } from "../support/page.ts";
 
@@ -192,4 +193,42 @@ test("switching between a session without a design and back restores the last ac
 	p.store.closeTab(tabA);
 	await p.store.openTab(tabB.agent, savedSession, true, true);
 	await p.until(() => p.tab().session === savedSession && p.tab().loaded && p.tab().design.workspace === created.workspace.slug, "reopened session loaded last active design workspace from /open");
+});
+
+test("api.designExportFile exports PDF and PNG through the control API", async (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-page-export-")));
+	const standIn = path.join(dir, "standin.mjs");
+	fs.writeFileSync(
+		standIn,
+		`import fs from "node:fs";
+let raw = "";
+for await (const c of process.stdin) raw += c;
+const job = JSON.parse(raw.split("\\n")[0]);
+const data = job.format === "pdf" ? Buffer.from("%PDF-1.4\\n%page\\n") : Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+fs.writeFileSync(job.output, data);
+process.stdout.write(JSON.stringify({ ok: true, bytes: data.length }) + "\\n");
+`,
+	);
+	designExporting.program = [process.execPath, standIn];
+	t.after(() => {
+		designExporting.program = undefined;
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "tab loaded");
+
+	const { api } = await p.load<typeof import("../../src/api.ts")>("api.ts");
+	const created = await api.createDesignWorkspace(tab.agent, { name: "Flyer Out", preset: "flyer-a4" });
+	const file = created.workspace.frames[0].file;
+
+	const pdf = await api.designExportFile(tab.agent, { workspace: created.workspace.slug, file, format: "pdf", width: 794, height: 1123 });
+	assert.equal(pdf.mime, "application/pdf");
+	assert.equal(Buffer.from(pdf.base64, "base64").toString("utf8"), "%PDF-1.4\n%page\n");
+
+	const png = await api.designExportFile(tab.agent, { workspace: created.workspace.slug, file, format: "png", width: 794, height: 1123, scale: 2 });
+	assert.equal(png.mime, "image/png");
+	assert.deepEqual([...Buffer.from(png.base64, "base64")], [0x89, 0x50, 0x4e, 0x47]);
 });
