@@ -4,6 +4,7 @@ import { ChevronsUpDownIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucid
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -97,6 +98,42 @@ export function AgentPicker({
 				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
 				: `All agents (${plural(agents.length, "agent")})`;
 	const tip = tooltip ?? defaultTip;
+	// Simple single-select list without search/actions: stock DropdownMenu + RadioGroup so margins and row density
+	// match Folder and Mode menus (single p-1 inset instead of Command + CommandGroup double p-1).
+	if (!searchable && !multiple && !showNewAgent && !children) {
+		return (
+			<DropdownMenu modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
+				<HoverTooltip disabled={shown}>
+					{trigger ? (
+						<TooltipTrigger render={<DropdownMenuTrigger render={trigger} />} />
+					) : (
+						<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu} />} />}>
+							<Shown picked={picked} />
+							<ChevronsUpDownIcon className="text-muted-foreground" />
+						</TooltipTrigger>
+					)}
+					<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
+				</HoverTooltip>
+				<DropdownMenuContent side={side} align={align} className="w-fit max-h-72 min-w-48" data-agent-menu="">
+					<DropdownMenuGroup>
+						<DropdownMenuLabel>Agents</DropdownMenuLabel>
+						<DropdownMenuRadioGroup value={scope[0] ?? ""} onValueChange={(id) => id && onPick([id])}>
+							{agents.map((a) => {
+								const st = showActivity ? standing?.(a.id) : undefined;
+								return (
+									<DropdownMenuRadioItem key={a.id} value={a.id} data-slot="agent-option" data-agent={a.id}>
+										<AgentAvatar agent={a} size="xs" />
+										<span className="min-w-0 flex-1 truncate">{a.id}</span>
+										{st ? <StatusMark standing={st} className="shrink-0" /> : null}
+									</DropdownMenuRadioItem>
+								);
+							})}
+						</DropdownMenuRadioGroup>
+					</DropdownMenuGroup>
+				</DropdownMenuContent>
+			</DropdownMenu>
+		);
+	}
 	return (
 		// Modal so Base UI's portal backdrop covers the window's drag regions and iframes, letting any click outside close it.
 		<Popover modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
