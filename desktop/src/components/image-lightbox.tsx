@@ -5,18 +5,23 @@ import {
 	HandIcon,
 	PaperclipIcon,
 	PencilIcon,
-	RotateCcwIcon,
 	SquareIcon,
 	Trash2Icon,
 	Undo2Icon,
 	ZoomInIcon,
 	ZoomOutIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ButtonGroup } from "@/components/ui/button-group";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
 	ANNOTATION_COLORS,
 	type Annotation,
@@ -46,10 +51,13 @@ import {
 	zoomCameraAt,
 } from "@/lib/pan-zoom";
 import { cn } from "@/lib/utils";
+import { shortcut } from "@/text";
 
 export interface LightboxDialogProps {
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
+	/** Optional stock `DialogTrigger` rendered inside the dialog root so clicking it opens the lightbox. */
+	trigger?: ReactNode;
 	src: string;
 	alt?: string;
 	title?: string;
@@ -99,6 +107,7 @@ function AnnotationSvg({ ann }: { ann: Annotation }) {
 export function LightboxDialog({
 	open,
 	onOpenChange,
+	trigger,
 	src,
 	alt = "",
 	title,
@@ -542,42 +551,66 @@ export function LightboxDialog({
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
-			<DialogContent className="inset-0 m-auto flex h-[calc(100dvh-1.5rem)] w-[calc(100vw-1rem)] max-w-none translate-x-0 translate-y-0 flex-col gap-2 p-2 sm:h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none sm:p-3">
-				<DialogHeader className="flex flex-row items-center justify-between gap-2 pe-9">
-					<DialogTitle className="truncate text-sm font-medium">{heading}</DialogTitle>
-					<div className="flex shrink-0 items-center gap-1">
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							aria-label="Zoom out"
-							title="Zoom out (-)"
-							disabled={!canZoomOut}
-							onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "out"))}
-						>
-							<ZoomOutIcon />
-						</Button>
-						<span className="min-w-10 text-center font-mono text-xs tabular-nums text-muted-foreground">{relZoomPct}%</span>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							aria-label="Zoom in"
-							title="Zoom in (+)"
-							disabled={!canZoomIn}
-							onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "in"))}
-						>
-							<ZoomInIcon />
-						</Button>
-						<Button
-							variant="ghost"
-							size="icon-xs"
-							aria-label="Reset zoom"
-							title="Reset zoom (0)"
-							disabled={relZoomPct === 100 && Math.abs(relZoom - 1) < 0.02}
-							onClick={() => fitToViewport()}
-						>
-							<RotateCcwIcon />
-						</Button>
-					</div>
+			{trigger}
+			<DialogContent className="inset-0 m-auto flex h-[calc(100dvh-1.5rem)] w-[calc(100vw-1rem)] max-w-none translate-x-0 translate-y-0 flex-col sm:h-[calc(100dvh-2rem)] sm:w-[calc(100vw-2rem)] sm:max-w-none">
+				<DialogHeader className="flex-row items-center justify-between pe-9">
+					<DialogTitle className="truncate">{heading}</DialogTitle>
+					<ButtonGroup className="shrink-0">
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										aria-label="Zoom out"
+										disabled={!canZoomOut}
+										onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "out"))}
+									/>
+								}
+							>
+								<ZoomOutIcon />
+							</TooltipTrigger>
+							<TooltipContent side="bottom">
+								Zoom out<Kbd>-</Kbd>
+							</TooltipContent>
+						</HoverTooltip>
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="xs"
+										aria-label={`Zoom ${relZoomPct}%, reset to fit`}
+										className="min-w-11 px-1.5"
+										onClick={() => fitToViewport()}
+									/>
+								}
+							>
+								<span className="font-mono tabular-nums">{relZoomPct}%</span>
+							</TooltipTrigger>
+							<TooltipContent side="bottom">
+								Fit to screen<Kbd>0</Kbd>
+							</TooltipContent>
+						</HoverTooltip>
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="icon-xs"
+										aria-label="Zoom in"
+										disabled={!canZoomIn}
+										onClick={() => zoomToRelative(stepZoom(relZoom, ZOOM_STEPS, "in"))}
+									/>
+								}
+							>
+								<ZoomInIcon />
+							</TooltipTrigger>
+							<TooltipContent side="bottom">
+								Zoom in<Kbd>+</Kbd>
+							</TooltipContent>
+						</HoverTooltip>
+					</ButtonGroup>
 				</DialogHeader>
 
 				<div
@@ -594,6 +627,7 @@ export function LightboxDialog({
 					onPointerUp={endStagePointer}
 					onPointerCancel={endStagePointer}
 				>
+					{!ready ? <Skeleton className="absolute inset-4 rounded-md" /> : null}
 					<div
 						ref={layerRef}
 						style={{ transformOrigin: "0 0", willChange: "transform" }}
@@ -633,7 +667,7 @@ export function LightboxDialog({
 					</div>
 				</div>
 
-				<div className="flex flex-wrap items-center justify-between gap-2">
+				<DialogFooter className="flex-row flex-wrap items-center justify-between sm:justify-between">
 					<div className="flex flex-wrap items-center gap-2">
 						<ToggleGroup
 							variant="outline"
@@ -646,78 +680,116 @@ export function LightboxDialog({
 							}}
 							aria-label="Lightbox tool"
 						>
-							<ToggleGroupItem value="pan" aria-label="Pan and zoom" title="Pan & zoom (V)">
-								<HandIcon />
-							</ToggleGroupItem>
-							<ToggleGroupItem value="rect" aria-label="Rectangle" title="Draw rectangle (R)">
-								<SquareIcon />
-							</ToggleGroupItem>
-							<ToggleGroupItem value="arrow" aria-label="Arrow" title="Draw arrow (A)">
-								<ArrowUpRightIcon />
-							</ToggleGroupItem>
-							<ToggleGroupItem value="draw" aria-label="Freehand draw" title="Freehand draw (D)">
-								<PencilIcon />
-							</ToggleGroupItem>
+							<HoverTooltip>
+								<TooltipTrigger render={<ToggleGroupItem value="pan" aria-label="Pan and zoom" />}>
+									<HandIcon />
+								</TooltipTrigger>
+								<TooltipContent>
+									Pan & zoom<Kbd>V</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger render={<ToggleGroupItem value="rect" aria-label="Rectangle" />}>
+									<SquareIcon />
+								</TooltipTrigger>
+								<TooltipContent>
+									Draw rectangle<Kbd>R</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger render={<ToggleGroupItem value="arrow" aria-label="Arrow" />}>
+									<ArrowUpRightIcon />
+								</TooltipTrigger>
+								<TooltipContent>
+									Draw arrow<Kbd>A</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
+							<HoverTooltip>
+								<TooltipTrigger render={<ToggleGroupItem value="draw" aria-label="Freehand draw" />}>
+									<PencilIcon />
+								</TooltipTrigger>
+								<TooltipContent>
+									Freehand draw<Kbd>D</Kbd>
+								</TooltipContent>
+							</HoverTooltip>
 						</ToggleGroup>
 
 						{showPalette ? (
 							<>
 								<Separator orientation="vertical" className="h-5" />
-								<div className="flex items-center gap-1" role="radiogroup" aria-label="Annotation color">
-									{ANNOTATION_COLORS.map((c) => {
-										const active = color === c.value;
-										return (
-											<button
-												key={c.id}
-												type="button"
-												role="radio"
-												aria-checked={active}
-												aria-label={c.label}
-												title={c.label}
-												onClick={() => setColor(c.value)}
-												className={cn(
-													"flex size-6 items-center justify-center rounded-full outline-none focus-visible:ring-1 focus-visible:ring-ring",
-													active && "ring-1 ring-ring",
-												)}
-											>
-												<span className="size-3.5 rounded-full border border-foreground/20" style={{ backgroundColor: c.value }} />
-											</button>
-										);
-									})}
-								</div>
+								<ToggleGroup
+									size="sm"
+									spacing={1}
+									value={[color]}
+									onValueChange={(next) => {
+										const picked = next[0];
+										if (picked) setColor(picked);
+									}}
+									aria-label="Annotation color"
+								>
+									{ANNOTATION_COLORS.map((c) => (
+										<HoverTooltip key={c.id}>
+											<TooltipTrigger render={<ToggleGroupItem value={c.value} aria-label={c.label} className="px-0" />}>
+												<span
+													className={cn(
+														"size-3.5 rounded-full border border-foreground/20",
+														color === c.value && "ring-1 ring-ring ring-offset-1 ring-offset-background",
+													)}
+													style={{ backgroundColor: c.value }}
+												/>
+											</TooltipTrigger>
+											<TooltipContent>{c.label}</TooltipContent>
+										</HoverTooltip>
+									))}
+								</ToggleGroup>
 							</>
 						) : null}
 
 						{annotations.length > 0 ? (
 							<>
-								<Separator orientation="vertical" className="h-5" />
-								<div className="flex items-center gap-1">
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										aria-label="Undo annotation"
-										title="Undo (⌘Z)"
-										onClick={() => setAnnotations((prev) => prev.slice(0, -1))}
-									>
-										<Undo2Icon />
-									</Button>
-									<Button
-										variant="ghost"
-										size="icon-xs"
-										aria-label="Clear annotations"
-										title="Clear annotations"
-										onClick={() => setAnnotations([])}
-									>
-										<Trash2Icon />
-									</Button>
-								</div>
+								<Separator orientation="vertical" className="hidden h-5 sm:block" />
+								<ButtonGroup>
+									<HoverTooltip>
+										<TooltipTrigger
+											render={
+												<Button
+													variant="ghost"
+													size="icon-xs"
+													aria-label="Undo annotation"
+													onClick={() => setAnnotations((prev) => prev.slice(0, -1))}
+												/>
+											}
+										>
+											<Undo2Icon />
+										</TooltipTrigger>
+										<TooltipContent>
+											Undo<Kbd>{shortcut("⌘Z")}</Kbd>
+										</TooltipContent>
+									</HoverTooltip>
+									<HoverTooltip>
+										<TooltipTrigger
+											render={
+												<Button variant="ghost" size="icon-xs" aria-label="Clear annotations" onClick={() => setAnnotations([])} />
+											}
+										>
+											<Trash2Icon />
+										</TooltipTrigger>
+										<TooltipContent>Clear annotations</TooltipContent>
+									</HoverTooltip>
+								</ButtonGroup>
 							</>
 						) : null}
 					</div>
 
 					<div className="flex items-center gap-1.5">
 						<Button variant="ghost" size="xs" disabled={!ready || busy !== null} onClick={() => void handleCopy()}>
-							{copied ? <CheckIcon data-icon="inline-start" /> : <CopyIcon data-icon="inline-start" />}
+							{busy === "copy" ? (
+								<Spinner data-icon="inline-start" />
+							) : copied ? (
+								<CheckIcon data-icon="inline-start" />
+							) : (
+								<CopyIcon data-icon="inline-start" />
+							)}
 							{copied ? "Copied" : "Copy"}
 						</Button>
 						{onAttach ? (
@@ -727,12 +799,12 @@ export function LightboxDialog({
 								disabled={!ready || busy !== null}
 								onClick={() => void handleAttach()}
 							>
-								<PaperclipIcon data-icon="inline-start" />
+								{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
 								{annotations.length > 0 ? "Attach annotated" : "Attach"}
 							</Button>
 						) : null}
 					</div>
-				</div>
+				</DialogFooter>
 			</DialogContent>
 		</Dialog>
 	);
@@ -762,25 +834,28 @@ export function ImageLightboxTrigger({
 }) {
 	const [open, setOpen] = useState(false);
 	return (
-		<>
-			<button
-				type="button"
-				aria-label={ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture")}
-				className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
-				onClick={() => setOpen(true)}
-			>
-				<img className={imageClassName} src={src} alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
-			</button>
-			<LightboxDialog
-				open={open}
-				onOpenChange={setOpen}
-				src={src}
-				alt={alt}
-				onContextMenu={onContextMenu}
-				resolveSourceBlob={resolveSourceBlob}
-				onCopy={onCopy}
-				onAttach={onAttach}
-			/>
-		</>
+		<LightboxDialog
+			open={open}
+			onOpenChange={setOpen}
+			trigger={
+				<DialogTrigger
+					render={
+						<button
+							type="button"
+							aria-label={ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture")}
+							className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+						/>
+					}
+				>
+					<img className={imageClassName} src={src} alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
+				</DialogTrigger>
+			}
+			src={src}
+			alt={alt}
+			onContextMenu={onContextMenu}
+			resolveSourceBlob={resolveSourceBlob}
+			onCopy={onCopy}
+			onAttach={onAttach}
+		/>
 	);
 }
