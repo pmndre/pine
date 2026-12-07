@@ -697,7 +697,7 @@ boards ([views.md](views.md) describes the layout).
 | A line between two boxes | Something happening between them now (trigger to agent, agent to tool or delegate, agent waiting on you), with a dot running the way things go. Hover a box for all its lines |
 | A click; a double click | Shows an agent, board or task under the view; opens it |
 | Dragging, scrolling, pinching | Moves and zooms (pinch, or scroll with `ctrl` or `cmd`); the camera stays put |
-| The eye, at the top right | Follow activity (on at first), as does a double click on the empty board; the button beside it shows the whole board |
+| The eye and fit button, at the top right | Opens fitted to the whole board (as does the fit button, a double click on the empty board, or resizing the panel); the eye follows activity |
 | Zooming out; zooming in | Far out, a name and state per box (`working`, `waiting`, `asks you`, `idle`); close in, every piece of work with time and tools, every task with its worker |
 
 ### Stashing a message
