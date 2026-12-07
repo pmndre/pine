@@ -314,12 +314,12 @@ of it.
   `titleBarOverlay` in `electron/main.ts`.
 - Every color is one of pine's roles in `index.css` (`--bg`, `--surface`, `--raised`, `--sunk`,
   `--side`, `--hover`, `--press`, `--line`, `--line-soft`, `--text`, `--text-muted`, `--faint`,
-  `--brand`, `--warn`, `--warn-soft`, `--bad`, `--info`, `--plan`, `--add`, `--del`, `--select`).
+  `--brand`, `--warn`, `--warn-soft`, `--bad`, `--info`, `--plan`, `--add`, `--del`, `--merged`, `--select`).
   shadcn's tokens point at them (`--background` `--bg`, `--primary` `--brand`, `--secondary`
   `--raised`, `--muted` `--sunk`, `--accent` `--hover`, `--sidebar-accent` `--press`, `--ring`
   `--faint`), and components use shadcn's tokens. Roles shadcn has no name for have utilities:
   `text-warn`, `bg-warn-soft`, `text-info`, `text-faint`, `border-line-soft`, `text-add`,
-  `text-del`. A new color points at a role, never a literal. `index.css`'s values are pmndre's.
+  `text-del`, `text-merged`. A new color points at a role, never a literal. `index.css`'s values are pmndre's.
 - `index.css` holds only what cannot be a `className`: the window buttons' room, the chrome on
   `body`, `::selection`, find highlights, and `-webkit-app-region: no-drag` on Base UI's portals. No
   rule there restyles a stock component. Drag regions are written where they apply

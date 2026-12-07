@@ -69,3 +69,15 @@ export const ChangesPrAndStack: Story = {
 		</div>
 	),
 };
+
+/** All four pull request states (`open`, `merged`, `closed`, `draft`) with GitHub-aligned tones. */
+export const ChangesPrStates: Story = {
+	render: () => (
+		<div className="flex w-[340px] flex-col rounded-lg border border-line bg-surface">
+			<ChangesGitDetail git={{ branch: "pine/open", base: "next", ahead: 1, behind: 0, dirty: 0, pr: { number: 219, state: "open", url: "https://github.com/pmndre/pine/pull/219", title: "Open pull request", base: "next", ci: "pass" } }} />
+			<ChangesGitDetail git={{ branch: "pine/merged", base: "next", ahead: 0, behind: 0, dirty: 0, merged: true, pr: { number: 218, state: "merged", url: "https://github.com/pmndre/pine/pull/218", title: "Merged pull request", base: "next", ci: "pass" } }} />
+			<ChangesGitDetail git={{ branch: "pine/closed", base: "next", ahead: 1, behind: 0, dirty: 0, pr: { number: 217, state: "closed", url: "https://github.com/pmndre/pine/pull/217", title: "Closed without merging", base: "next", ci: "fail" } }} />
+			<ChangesGitDetail git={{ branch: "pine/draft", base: "next", ahead: 2, behind: 0, dirty: 1, pr: { number: 220, state: "draft", url: "https://github.com/pmndre/pine/pull/220", title: "Work in progress draft", base: "next", ci: "pending" } }} />
+		</div>
+	),
+};

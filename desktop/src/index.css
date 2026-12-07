@@ -35,6 +35,7 @@
 	--plan: #89ddff;
 	--add: #5de4c7;
 	--del: #d0679d;
+	--merged: #b794f4;
 	--select: #717cb44d;
 	/* The colors of code: the code editor's (CodePanel.tsx: its CodeMirror theme and highlight style read only these) and
 	   the answers' (markdown.tsx: the highlighter's theme reads them too). */
@@ -180,6 +181,7 @@
 	--color-line-soft: var(--line-soft);
 	--color-add: var(--add);
 	--color-del: var(--del);
+	--color-merged: var(--merged);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);

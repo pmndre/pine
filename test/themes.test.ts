@@ -27,8 +27,10 @@ test("bundled themes resolve into every role as valid colors across dark and lig
 		const bg = parseHex(t.colors.bg)!;
 		const add = parseHex(t.colors.add)!;
 		const del = parseHex(t.colors.del)!;
+		const merged = parseHex(t.colors.merged)!;
 		assert.ok(chroma(add) >= 0.07 && contrast(add, bg) >= 2.9, `${f} add (${t.colors.add}) is colorful and readable`);
 		assert.ok(chroma(del) >= 0.07 && contrast(del, bg) >= 2.9, `${f} del (${t.colors.del}) is colorful and readable`);
+		assert.ok(chroma(merged) >= 0.05 && contrast(merged, bg) >= 2.9, `${f} merged (${t.colors.merged}) is colorful and readable`);
 		kinds.add(t.kind);
 	}
 	assert.deepEqual([...kinds].sort(), ["dark", "light"]);
@@ -36,6 +38,8 @@ test("bundled themes resolve into every role as valid colors across dark and lig
 	assert.equal(pmndre.name, "pmndre");
 	assert.equal(pmndre.kind, "dark");
 	assert.equal(pmndre.colors["code-inserted"], pmndre.colors.add, "pmndre code-inserted matches add (green)");
+	assert.notEqual(pmndre.colors.merged, pmndre.colors.add, "pmndre merged is distinct from add");
+	assert.notEqual(pmndre.colors.merged, pmndre.colors.del, "pmndre merged is distinct from del");
 	assert.ok(isResolved(pmndre));
 });
 
