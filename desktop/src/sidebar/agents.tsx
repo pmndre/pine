@@ -1,6 +1,5 @@
 import { Listbox } from "@ui-sdk/react/listbox";
 import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderInputIcon, PlusIcon } from "lucide-react";
-import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -16,15 +15,15 @@ import { store } from "../model.ts";
 import { plural, shortAgo } from "../text.ts";
 import { agentItems, agentMenu, agentPicked, pickFolder } from "./agent-menu.ts";
 import { DROP_TARGET, endDrag, startDrag, useDrop } from "./drag.ts";
-import { conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, indent, rowsPick, slot, SubtaskRow, UNDER_ACTIONS } from "./rows.tsx";
+import { conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, rowsPick, SubtaskRow, TREE_RAIL, UNDER_ACTIONS } from "./rows.tsx";
 
 /**
  * A group of an agent's conversations: its line folds it, by the chevron at its start as every line does (Enter or
- * Space where the keyboard is on it), and is where conversations are dropped; under it its conversations, one step
- * in, each with its branches. Its right click and More are the group's menu. Folded, its line shows what its
+ * Space where the keyboard is on it), and is where conversations are dropped; under it its conversations sit along a
+ * tree rail, each with its branches. Its right click and More are the group's menu. Folded, its line shows what its
  * conversations call for; open, only that one waits, since its rows show the rest.
  */
-function ConversationGroup({ agent, name, rows, wide = false }: { agent: string; name: string; rows: Threaded[]; wide?: boolean }) {
+function ConversationGroup({ agent, name, rows }: { agent: string; name: string; rows: Threaded[] }) {
 	const s = store;
 	const folded = s.folded.has(`${agent}:group:${name}`);
 	const drop = useDrop(agent, name);
@@ -53,8 +52,8 @@ function ConversationGroup({ agent, name, rows, wide = false }: { agent: string;
 					{/* The group is picked up by its line, and takes its conversations along: onto another group, out of any (the agent's line), onto Pinned. */}
 					<SidebarMenuItem onContextMenu={(e) => (e.preventDefault(), void menu())} draggable onDragStart={(e) => startDrag(e, held, name, name)} onDragEnd={endDrag}>
 							{/* Room for both buttons with the pointer or the keyboard on the line (see the agent's line). */}
-							<CollapsibleTrigger render={<SidebarMenuButton className={cn(indent(0, wide), "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!")} title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`} />}>
-								<span className={slot(wide)}>{folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}</span>
+							<CollapsibleTrigger render={<SidebarMenuButton className="group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!" title={`${name}: ${count === 1 ? "1 conversation" : `${count} conversations`}, kept even when unused`} />}>
+								{folded ? <ChevronRightIcon className="text-faint" /> : <ChevronDownIcon className="text-faint" />}
 								<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
 								{standing ? <StatusMark standing={standing} /> : null}
 							</CollapsibleTrigger>
@@ -63,9 +62,9 @@ function ConversationGroup({ agent, name, rows, wide = false }: { agent: string;
 							<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover data-group-action="new" onClick={() => void s.newConversationIn(agent, name)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 					</SidebarMenuItem>
 				</SidebarMenu>
-				<CollapsibleContent>
+				<CollapsibleContent className={TREE_RAIL}>
 					<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-						{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} inset={1} wide={wide} />)}
+						{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
 					</Listbox>
 				</CollapsibleContent>
 			</Collapsible>
@@ -79,11 +78,7 @@ export function AgentConversations(props: { skeleton?: false; a: AgentInfo } | {
 	return <Conversations a={props.a} />;
 }
 
-/**
- * `wide` says that the list hangs under the agent's own line: what it holds then stands under that line column by
- * column (`WIDE_INDENT`). Where the picker is the agent's line there is none, and the list starts at the edge.
- */
-function Conversations({ a, wide = false }: { a: AgentInfo; wide?: boolean }) {
+function Conversations({ a }: { a: AgentInfo }) {
 	const s = store;
 	const { head, groups, rest } = s.agentBody(a.id);
 	const looseDrop = useDrop(a.id, null);
@@ -94,15 +89,15 @@ function Conversations({ a, wide = false }: { a: AgentInfo; wide?: boolean }) {
 			{head.length ? (
 				<div data-slot="own-conversation" {...ownDrop} className={DROP_TARGET}>
 					<Listbox aria-label={`${a.id}'s own conversation`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-						{head.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} wide={wide} />)}
+						{head.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
 					</Listbox>
 				</div>
 			) : null}
-			{groups.map((g) => <ConversationGroup key={g.name} agent={a.id} name={g.name} rows={g.rows} wide={wide} />)}
+			{groups.map((g) => <ConversationGroup key={g.name} agent={a.id} name={g.name} rows={g.rows} />)}
 			{rest.length ? (
 				<div data-slot="loose-conversations" {...looseDrop} className={DROP_TARGET}>
 					<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-						{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} wide={wide} />)}
+						{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
 					</Listbox>
 				</div>
 			) : null}
@@ -147,8 +142,9 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 		await agentPicked(a, picked);
 	};
 	const label = (
-		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-baseline gap-2">
+		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
 			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold">{a.id}</span>
+			{!only ? (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />) : null}
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : null}
 		</span>
 	);
@@ -157,10 +153,9 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 	const line = (
 		<SidebarMenu>
 			<SidebarMenuItem {...drop} className={DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
-				<AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-8 size-6" />} />
+				<AgentAvatarPicker agent={a} open={editing === "color"} onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(a.id, c)} onInitials={(i) => void s.initialsAgent(a.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 				{editing === "rename" ? (
 					<div className="flex h-8 items-center gap-2 px-2">
-						<span aria-hidden className="size-4 flex-none" />
 						<AgentAvatar agent={a} size="sm" />
 						<AgentNameInput id={a.id} className="h-7" onDone={(to) => (s.doneEditingAgent(), to && void s.renameAgent(a.id, to))} />
 					</div>
@@ -168,15 +163,12 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 					<>
 						{only ? (
 							<SidebarMenuButton data-slot="agent-line" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={room} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
-								{/* Where the chevron of a line that folds stands, so that the avatars stay in one column. */}
-								<span aria-hidden className="size-4 flex-none" />
 								<AgentAvatar agent={a} size="sm" />
 								{label}
 								{mark ? <StatusMark standing={mark} /> : only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
 							</SidebarMenuButton>
 						) : (
 							<CollapsibleTrigger render={<SidebarMenuButton data-slot="agent-line" className={room} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}`} />}>
-								{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 								<AgentAvatar agent={a} size="sm" />
 								{label}
 								{mark ? <StatusMark standing={mark} /> : null}
@@ -196,9 +188,11 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 			<div data-slot="agent-section" data-section={key} data-agent={a.id} data-only="" className="flex flex-col">
 				{line}
 				{subs.length ? (
-					<Listbox aria-label={`Running sub-tasks of ${a.id}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-						{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} depth={0} wide />)}
-					</Listbox>
+					<div className={TREE_RAIL}>
+						<Listbox aria-label={`Running sub-tasks of ${a.id}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+							{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} />)}
+						</Listbox>
+					</div>
 				) : null}
 			</div>
 		);
@@ -206,8 +200,8 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 	return (
 		<Collapsible open={open} onOpenChange={() => s.toggleSection(key)} render={<div data-slot="agent-section" data-section={key} data-agent={a.id} data-state={open ? "open" : "closed"} className="flex flex-col" />}>
 			{line}
-			<CollapsibleContent>
-				<Conversations a={a} wide />
+			<CollapsibleContent data-rail={s.sidebarLayout === "tree" || undefined} className={s.sidebarLayout === "tree" ? TREE_RAIL : undefined}>
+				<Conversations a={a} />
 			</CollapsibleContent>
 		</Collapsible>
 	);

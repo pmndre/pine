@@ -12,12 +12,18 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
+import type { SidebarLayout } from "../bridge.ts";
 import { FILTER_LABEL, FILTERS, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
 import { openSelectedWorktreeMenu } from "./rows.tsx";
 import { SearchHeader } from "./search.tsx";
+
+const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
+	{ value: "flush", label: "Flush" },
+	{ value: "tree", label: "Tree rail" },
+];
 
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */
 let focusPickerUntil = 0;
@@ -113,6 +119,7 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 							active={view.filters}
 							count={counts}
 							onToggle={(f) => s.toggleLensFilter(f)}
+							layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
 							atDefault={atDefault}
 							onReset={() => s.resetView()}
 							disabled={empty && unfilteredEmpty && atDefault}

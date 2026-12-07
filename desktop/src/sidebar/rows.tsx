@@ -25,22 +25,26 @@ import { GitCounts, gitTitle, hasGitCounts } from "./git.tsx";
 /** Guards async context menus against overlapping clicks while worktree statuses load. */
 let menuSeq = 0;
 
-/** How far a conversation's row stands in: a branch one step under the one it was made from, four steps at most. */
-export const INDENT = ["pl-2", "pl-8", "pl-14", "pl-20", "pl-26"];
+/** Subtle left vertical rail matching shadcn's `SidebarMenuSub` inset, keeping the right edge flush for timestamps and avatars. */
+export const TREE_RAIL = "ml-4 border-l border-sidebar-border pl-1";
 
 /**
- * The same under an agent's or a folder's line (`wide`). Such a line is a chevron, then an icon as wide as an avatar,
- * then its name. What it holds stands under it column by column: a row's icon in a slot of the avatar's width under
- * the avatar (`WIDE_SLOT`), its words under the name. A step further in (a group's rows, a branch) starts where
- * those words start.
+ * Nested rail offsets for rows inside the same Listbox (conversation branches and running sub-tasks), capped at four
+ * levels. Each step aligns its vertical guide directly beneath its parent row's 16px icon center.
  */
-export const WIDE_INDENT = ["pl-8", "pl-16", "pl-22", "pl-28", "pl-34"];
+const NEST = [
+	"",
+	"ml-4 border-l border-sidebar-border pl-1",
+	"ml-9 border-l border-sidebar-border pl-1",
+	"ml-14 border-l border-sidebar-border pl-1",
+	"ml-19 border-l border-sidebar-border pl-1",
+] as const;
 
-/** The slot of a row's or a line's first mark: an icon's own width, or under a wide line's icon that icon's width. */
-export const slot = (wide: boolean) => (wide ? "grid size-6 flex-none place-items-center" : "grid size-4 flex-none place-items-center");
+/** Nesting classes for a row at `depth` inside a sidebar Listbox (`0` is flush-left). */
+export const nest = (depth: number) => NEST[Math.min(Math.max(depth, 0), NEST.length - 1)];
 
-/** The padding of what stands `steps` in, under a wide line or not. */
-export const indent = (steps: number, wide = false) => (wide ? WIDE_INDENT : INDENT)[Math.min(steps, INDENT.length - 1)];
+/** A row's leading 16px icon slot, so 8px status dots center on the same axis as 16px lucide icons. */
+export const ROW_SLOT = "grid size-4 flex-none place-items-center";
 
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
@@ -241,14 +245,14 @@ export function ConversationsSkeleton() {
 }
 
 export type ConversationRowProps =
-	| { skeleton?: false; agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean }
-	| { skeleton: true; agent?: string; c?: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean };
+	| { skeleton?: false; agent: string; c: Conv; depth?: number; showAgent?: boolean }
+	| { skeleton: true; agent?: string; c?: Conv; depth?: number; showAgent?: boolean };
 
 /** Key for a running sub-task row inside a sidebar Listbox (`#` cannot start an agent id, so it never collides with `conversationKey`). */
 export const subtaskKey = (task: number) => `#task:${task}`;
 
-/** A running sub-task (sub-agent or one-off delegated run) indented directly beneath its parent conversation; disappears when it finishes. */
-export function SubtaskRow({ sub, depth = 0, inset = 0, wide = false }: { sub: ActiveSubtask; depth?: number; inset?: number; wide?: boolean }) {
+/** A running sub-task (sub-agent or one-off delegated run) nested beneath its parent conversation; disappears when it finishes. */
+export function SubtaskRow({ sub, depth = 0 }: { sub: ActiveSubtask; depth?: number }) {
 	const s = store;
 	const { setOpenMobile } = useSidebar();
 	const on = s.active?.kind === "task" && s.active.task === sub.task;
@@ -258,16 +262,16 @@ export function SubtaskRow({ sub, depth = 0, inset = 0, wide = false }: { sub: A
 	const title = other ? `${sub.agent} · ${label}` : label;
 	const tip = `${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`;
 	return (
-		<SidebarMenuItem role="none" data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
+		<SidebarMenuItem role="none" className={nest(depth)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton
 				size="sm"
 				isActive={on}
 				data-subtask={sub.task}
 				onClick={() => setOpenMobile(false)}
-				className={cn(indent(depth + inset, wide), "pr-14")}
+				className="pr-14"
 				render={<ListboxItem value={subtaskKey(sub.task)} label={title} title={tip} />}
 			>
-				<span className={slot(wide && depth + inset === 0)}><StatusMark standing="working" /></span>
+				<span className={ROW_SLOT}><StatusMark standing="working" /></span>
 				<span data-slot="row-title" className="min-w-0 flex-1 truncate">{title}</span>
 			</SidebarMenuButton>
 			{elapsed ? (
@@ -279,9 +283,9 @@ export function SubtaskRow({ sub, depth = 0, inset = 0, wide = false }: { sub: A
 	);
 }
 
-/** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. `inset` is the steps in of a group's rows. */
+/** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. */
 export function ConversationRow(props: ConversationRowProps) {
-	if (props.skeleton) return <SidebarMenuItem role="none"><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} className={INDENT[Math.min((props.depth ?? 0) + (props.inset ?? 0), INDENT.length - 1)]} /></SidebarMenuItem>;
+	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
 	return <Row {...props} />;
 }
 
@@ -291,7 +295,7 @@ function useElapsed(started: number | undefined): string | undefined {
 	return started === undefined ? undefined : shortElapsed(started, Date.now());
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, inset = 0, wide = false, showAgent = false }: { agent: string; c: Conv; depth?: number; inset?: number; wide?: boolean; showAgent?: boolean }) {
+const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agent: string; c: Conv; depth?: number; showAgent?: boolean }) {
 	const s = store;
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
 	const movable = depth === 0 && !c.session.endsWith("~u");
@@ -340,7 +344,7 @@ const Row = memo(function Row({ agent, c, depth = 0, inset = 0, wide = false, sh
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
-				className="@container/row"
+				className={cn("@container/row", nest(depth))}
 				data-agent={agent}
 				data-session={c.session}
 				data-branch-of={c.branch?.from}
@@ -361,9 +365,8 @@ const Row = memo(function Row({ agent, c, depth = 0, inset = 0, wide = false, sh
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn(indent(depth + inset, wide), pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-					{/* Directly under a wide line, the icon stands in a slot of that line's icon. */}
-					<span className={slot(wide && depth + inset === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
+				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn(pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+					<span className={ROW_SLOT}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
 					<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
 					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
 					{showGit && git ? <GitCounts git={git} /> : null}
@@ -381,7 +384,7 @@ const Row = memo(function Row({ agent, c, depth = 0, inset = 0, wide = false, sh
 					<TooltipContent>Pin, rename, branch, remove and more</TooltipContent>
 				</HoverTooltip>
 			</SidebarMenuItem>
-			{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} inset={inset} wide={wide} />)}
+			{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} />)}
 		</>
 	);
 });
@@ -400,10 +403,10 @@ export function rowsPick() {
 }
 
 /** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list (`showAgent` says so for a list that is across agents whatever the grouping: Pinned). */
-export function EntryRows({ label, entries, inset = 0, wide = false, showAgent = store.rowShowsAgent() }: { label: string; entries: Entry[]; inset?: number; wide?: boolean; showAgent?: boolean }) {
+export function EntryRows({ label, entries, showAgent = store.rowShowsAgent() }: { label: string; entries: Entry[]; showAgent?: boolean }) {
 	return (
 		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} inset={inset} wide={wide} showAgent={showAgent} />)}
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={showAgent} />)}
 		</Listbox>
 	);
 }

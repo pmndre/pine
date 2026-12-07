@@ -560,6 +560,24 @@ function General() {
 					<ThemePicker />
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowBackdropField /> : null}
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowOpacityField /> : null}
+					<Field orientation="responsive" data-find="sidebar-layout">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-sidebar-layout`}>Sidebar layout</FieldLabel>
+							<FieldDescription>Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Choose
+								id={`${field}-sidebar-layout`}
+								row
+								value={s.sidebarLayout}
+								items={[
+									{ value: "flush", label: "Flush" },
+									{ value: "tree", label: "Tree rail" },
+								]}
+								onChange={(sidebarLayout) => void setPref({ sidebarLayout })}
+							/>
+						</Control>
+					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>

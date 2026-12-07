@@ -15,7 +15,7 @@ import { store } from "../model.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { EntryRows } from "./rows.tsx";
+import { EntryRows, TREE_RAIL } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
 
 /**
@@ -83,9 +83,14 @@ function ProjectLine({ project }: { project: Project }) {
 				<SidebarMenuItem className="@container/row" onContextMenu={(e) => (e.preventDefault(), void menu())}>
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
 					<CollapsibleTrigger render={<SidebarMenuButton data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`} />}>
-						{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
-						{/* The icon stands where an agent's avatar stands, so that names start at the same place in both lists. */}
-						<span className="grid size-6 flex-none place-items-center"><Icon className="text-faint" /></span>
+						{open ? (
+							<>
+								<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
+								<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
+							</>
+						) : (
+							<ChevronRightIcon className="text-faint" />
+						)}
 						<span className="flex min-w-0 flex-1 items-center gap-2">
 							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (
@@ -118,8 +123,8 @@ function ProjectLine({ project }: { project: Project }) {
 					</StartWith>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent className="flex flex-col">
-				{project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} wide /> : null}
+			<CollapsibleContent data-rail={s.sidebarLayout === "tree" || undefined} className={cn("flex flex-col", s.sidebarLayout === "tree" && TREE_RAIL)}>
+				{project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null}
 			</CollapsibleContent>
 		</Collapsible>
 	);
@@ -140,7 +145,7 @@ export function FolderSections({ view }: { view: FolderView }) {
 			{view.projects.length ? <SidebarGroup data-slot="lens-section" data-section="folders" className="gap-2 pt-0">{view.projects.map((p) => <ProjectLine key={p.folder} project={p} />)}</SidebarGroup> : null}
 			{view.loose.length ? (
 				<LensSection name="no-folder" label={view.projects.length ? "No folder" : undefined} standing={s.entriesStanding(view.loose)}>
-					<EntryRows label={view.projects.length ? "Conversations that work in no folder" : "Conversations"} entries={view.loose} inset={view.projects.length ? 1 : 0} />
+					<EntryRows label={view.projects.length ? "Conversations that work in no folder" : "Conversations"} entries={view.loose} />
 				</LensSection>
 			) : null}
 		</div>

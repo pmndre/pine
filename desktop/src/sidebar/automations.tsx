@@ -1,6 +1,5 @@
 import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
 import { useEffect, useState } from "react";
-import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
@@ -12,7 +11,7 @@ import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { changed, goTo, LISTS, openThing, routeSaid, sourcePlace, whenShort } from "../things.ts";
 import { useLoad } from "../use-load.ts";
 import { AddButton, AddMenu, ForAgent } from "./add-menu.tsx";
-import { ConversationsSkeleton, EntryRows, INDENT, LensEmpty } from "./rows.tsx";
+import { ConversationsSkeleton, EntryRows, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 const SOURCE_ICON: Record<string, LucideIcon> = {
@@ -74,10 +73,10 @@ function routeTarget(r: Route): string | undefined {
 	return r.agent ?? r.run?.agent ?? (r.set ? "state" : r.ask ? (r.publish?.topic ?? "decide") : r.call ? (r.publish?.topic ?? "ask") : r.publish?.topic);
 }
 
-function AutomationRow({ kind, name, icon: Icon, to, about, trail, failed, inset = 0, onOpen, onMenu }: { kind: string; name: string; icon: LucideIcon; to?: string; about: string; trail?: string; failed?: boolean; inset?: number; onOpen: () => void; onMenu?: () => void }) {
+function AutomationRow({ kind, name, icon: Icon, to, about, trail, failed, onOpen, onMenu }: { kind: string; name: string; icon: LucideIcon; to?: string; about: string; trail?: string; failed?: boolean; onOpen: () => void; onMenu?: () => void }) {
 	return (
 		<SidebarMenuItem data-automation={kind} data-name={name} onContextMenu={onMenu ? (e) => (e.preventDefault(), onMenu()) : undefined}>
-			<SidebarMenuButton className={cn(INDENT[inset], (trail || failed) && "pr-16")} title={about} onClick={onOpen}>
+			<SidebarMenuButton className={trail || failed ? "pr-16" : undefined} title={about} onClick={onOpen}>
 				<Icon className="text-faint" />
 				<span className="truncate">{name}</span>
 				<span className="min-w-0 flex-1 truncate text-muted-foreground">{to ? `→ ${to}` : null}</span>
@@ -181,8 +180,7 @@ function AutomationsBodyLoaded() {
 		else if (picked === "chat" && r.agent) void s.openTab(r.agent, r.session ?? "main");
 		else if (picked === "remove") await removeOne("route", r.name, () => api.removeRoute(r.name));
 	};
-	// Under a title (a kind, an agent) a row stands one step in, under the title's words; in the one list it does not.
-	const row = (a: Automation, inset: number) => {
+	const row = (a: Automation) => {
 		if (a.kind === "source") {
 			const x = a.source;
 			const failing = sourceFailing(x);
@@ -192,7 +190,6 @@ function AutomationsBodyLoaded() {
 			return (
 				<AutomationRow
 					key={automationKey(a)}
-					inset={inset}
 					kind="source"
 					name={x.name}
 					icon={SOURCE_ICON[x.type] ?? RadarIcon}
@@ -211,7 +208,6 @@ function AutomationsBodyLoaded() {
 			return (
 				<AutomationRow
 					key={automationKey(a)}
-					inset={inset}
 					kind="schedule"
 					name={x.name}
 					icon={ClockIcon}
@@ -228,7 +224,6 @@ function AutomationsBodyLoaded() {
 		return (
 			<AutomationRow
 				key={automationKey(a)}
-				inset={inset}
 				kind="route"
 				name={r.name}
 				icon={WaypointsIcon}
@@ -275,10 +270,10 @@ function AutomationsBodyLoaded() {
 			)}
 			{sections.map((section) => (
 				<LensSection key={section.key} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && sourceFailing(a.source)) ? "failed" : undefined}>
-					<SidebarMenu>{section.items.map((a) => row(a, section.kind || section.agent ? 1 : 0))}</SidebarMenu>
+					<SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>
 				</LensSection>
 			))}
-			{woke.length ? <LensSection name="woke" label="Recently woke" standing={s.entriesStanding(woke)}><EntryRows label="Conversations that sources, schedules and routes wake" entries={woke} inset={1} /></LensSection> : null}
+			{woke.length ? <LensSection name="woke" label="Recently woke" standing={s.entriesStanding(woke)}><EntryRows label="Conversations that sources, schedules and routes wake" entries={woke} /></LensSection> : null}
 		</div>
 	);
 }

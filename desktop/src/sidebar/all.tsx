@@ -45,7 +45,7 @@ export function AllBody() {
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
 	return (
-		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={group} className="flex flex-col">
+		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={group} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
 			{empty ? (
 				<LensEmpty
 					icon={MessageSquareIcon}
@@ -78,7 +78,7 @@ export function AllBody() {
 						s.conversationSections().map((section) =>
 							"agent" in section ? null : (
 								<LensSection key={section.key} name={section.key} label={section.label} standing={s.entriesStanding(section.entries)}>
-									<EntryRows label={section.label ? `Conversations, ${section.label.toLowerCase()}` : "Conversations"} entries={section.entries} inset={section.label ? 1 : 0} />
+									<EntryRows label={section.label ? `Conversations, ${section.label.toLowerCase()}` : "Conversations"} entries={section.entries} />
 								</LensSection>
 							),
 						)
@@ -128,7 +128,7 @@ function Pinned() {
 	if (!entries.length) return null;
 	return (
 		<LensSection name="pinned" label="Pinned" standing={s.entriesStanding(entries)} {...drop} className={DROP_TARGET}>
-			<EntryRows label="Pinned conversations" entries={entries} inset={1} showAgent={!s.soleAgent()} />
+			<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} />
 		</LensSection>
 	);
 }

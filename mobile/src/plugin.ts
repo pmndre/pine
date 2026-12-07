@@ -47,6 +47,8 @@ export interface PagePrefs {
 	questionCards: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default (absent: on). */
 	worktreeByDefault: boolean;
+	/** How the sidebar indents rows under folders and agents (absent: "flush"). */
+	sidebarLayout: "flush" | "tree";
 	/** The theme the page was last drawn in, as cleanLook made it safe; none: pmndre. */
 	look?: Look;
 }

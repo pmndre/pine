@@ -46,6 +46,9 @@ export type ServiceState = {
 			changed?: boolean;
 	  };
 
+/** How the sidebar indents rows under folders and agents: flush-left for wider titles, or along a subtle tree rail. */
+export type SidebarLayout = "flush" | "tree";
+
 export interface Prefs {
 	home?: string;
 	keepRunning: boolean;
@@ -64,6 +67,8 @@ export interface Prefs {
 	questionCards?: boolean;
 	/** Whether a new conversation in a git repository starts in a worktree by default. Absent: on. */
 	worktreeByDefault?: boolean;
+	/** How the sidebar indents rows under folders and agents ("flush" by default, or "tree" for a subtle vertical rail). */
+	sidebarLayout?: SidebarLayout;
 	/** Whether the app downloads a newer release and installs it on a restart or a quit (the desktop app's own; the others leave it out). */
 	autoUpdate?: boolean;
 	/** The theme the window was last drawn in (theme.ts), so that it opens in it; none: pmndre. */

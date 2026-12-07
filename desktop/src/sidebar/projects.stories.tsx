@@ -66,7 +66,7 @@ const meta = {
 	component: Projects,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees } = store;
+		const { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs } = store;
 		store.agents = AGENTS;
 		store.titled = true;
 		store.scope = ["dev"];
@@ -76,7 +76,8 @@ const meta = {
 		store.lensPins = new Set();
 		store.gitFolders = new Map(FOLDERS);
 		store.gitWorktrees = new Map(WORKTREES);
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees });
+		store.prefs = { ...prefs, sidebarLayout: "flush" };
+		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs });
 	},
 } satisfies Meta<typeof Projects>;
 export default meta;
@@ -207,6 +208,20 @@ export const PrAndStackCompact: Story = {
 		await expect(getComputedStyle(authRow.querySelector("[data-slot=git-ci-dot]")!).display).not.toBe("none");
 		const chips = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=project-branch], [data-slot=row-git]")];
 		for (const chip of chips) await expect(chip.scrollWidth).toBeLessThanOrEqual(chip.clientWidth + 1);
+		const rights = new Set(chips.filter((el) => getComputedStyle(el).display !== "none").map((el) => Math.round(el.getBoundingClientRect().right)));
+		await expect(rights.size).toBe(1);
+	},
+};
+
+/** 320px sidebar in Tree rail mode: conversations indent along a subtle vertical rail while git chips stay aligned on the right edge. */
+export const TreeRail: Story = {
+	args: { width: 320 },
+	beforeEach: () => {
+		store.prefs = { ...store.prefs, sidebarLayout: "tree" };
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-rail]")).toHaveLength(4));
+		const chips = [...canvasElement.querySelectorAll<HTMLElement>("[data-slot=project-branch], [data-slot=row-git]")];
 		const rights = new Set(chips.filter((el) => getComputedStyle(el).display !== "none").map((el) => Math.round(el.getBoundingClientRect().right)));
 		await expect(rights.size).toBe(1);
 	},

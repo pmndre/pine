@@ -6,7 +6,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 
 type Option<T extends string> = { value: T; label: string };
 
-type ViewMenuProps<G extends string, S extends string, F extends string> = {
+type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string> = {
 	/** The ways the list can be cut into sections, the default first. */
 	groups: Option<G>[];
 	group: G;
@@ -18,6 +18,8 @@ type ViewMenuProps<G extends string, S extends string, F extends string> = {
 	/** How many rows each filter keeps, asked when its submenu opens. */
 	count: () => Partial<Record<F, number>>;
 	onToggle: (value: F) => void;
+	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings and independent of `atDefault` / `onReset`. */
+	layout?: { options: Option<L>[]; value: L; onChange: (value: L) => void };
 	/** Whether nothing was changed: the button is lit otherwise, and Reset to defaults has something to do. */
 	atDefault: boolean;
 	onReset: () => void;
@@ -25,11 +27,11 @@ type ViewMenuProps<G extends string, S extends string, F extends string> = {
 };
 
 /**
- * How the side bar's list is shown, in one menu as the apps beside pine have it: Group by, Sort by and Show, each a line
- * that says what it is at and opens its choices, then Reset to defaults. Its button in the toolbar is lit while
- * anything is not at its default, and counts the filters that are on.
+ * How the side bar's list is shown, in one menu as the apps beside pine have it: Group by, Sort by, Show and (where
+ * offered) Layout, each a line that says what it is at and opens its choices, then Reset to defaults. Its button in
+ * the toolbar is lit while anything in the view is not at its default, and counts the filters that are on.
  */
-export function ViewMenu<G extends string, S extends string, F extends string>({ groups, group, onGroup, sort, filters, active, count, onToggle, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F>) {
+export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onGroup, sort, filters, active, count, onToggle, layout, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
 	const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
 	const shown = active.length ? active.map((f) => labelOf(filters, f)).join(", ") : "All";
 	const label = `Grouped by ${labelOf(groups, group).toLowerCase()}${active.length ? `, ${active.length === 1 ? "1 filter" : `${active.length} filters`} on` : ""}. Group, sort and filter`;
@@ -73,6 +75,16 @@ export function ViewMenu<G extends string, S extends string, F extends string>({
 							<Counted filters={filters} active={active} count={count} onToggle={onToggle} />
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
+					{layout ? (
+						<DropdownMenuSub>
+							<Line data-view="layout" label="Layout" value={labelOf(layout.options, layout.value)} />
+							<DropdownMenuSubContent className="w-fit min-w-40">
+								<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
+									{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
+								</DropdownMenuRadioGroup>
+							</DropdownMenuSubContent>
+						</DropdownMenuSub>
+					) : null}
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
 				<DropdownMenuGroup>

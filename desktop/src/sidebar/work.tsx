@@ -1,6 +1,5 @@
 import { ClipboardListIcon, ListChecksIcon, type LucideIcon, TargetIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
-import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
@@ -13,7 +12,7 @@ import type { Standing } from "../standing.ts";
 import { oneLine, plural } from "../text.ts";
 import { useLoad } from "../use-load.ts";
 import { AddButton, AddMenu, ForAgent } from "./add-menu.tsx";
-import { ConversationsSkeleton, INDENT, LensEmpty } from "./rows.tsx";
+import { ConversationsSkeleton, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Last loaded work snapshot per host, so switching lenses back renders immediately while refreshing. */
@@ -96,11 +95,11 @@ function todosPreview(t: TodoEntry): string {
 	return t.items.map((i) => `${i.status === "done" ? "✓" : i.status === "in_progress" ? "▸" : "○"} ${i.text}`).join("\n");
 }
 
-function WorkRow({ kind, id, title, sub, icon: Icon, about, trail, standing, inset = 0, onOpen, onMenu }: { kind: string; id: string; title: string; sub?: string; icon: LucideIcon; about: string; trail?: string; standing?: Standing; inset?: number; onOpen: () => void; onMenu?: () => void }) {
+function WorkRow({ kind, id, title, sub, icon: Icon, about, trail, standing, onOpen, onMenu }: { kind: string; id: string; title: string; sub?: string; icon: LucideIcon; about: string; trail?: string; standing?: Standing; onOpen: () => void; onMenu?: () => void }) {
 	const hasBadge = Boolean(trail || standing);
 	return (
 		<SidebarMenuItem data-work={kind} data-work-id={id} onContextMenu={onMenu ? (e) => (e.preventDefault(), onMenu()) : undefined}>
-			<SidebarMenuButton className={cn(INDENT[inset], hasBadge && "pr-16")} title={about} onClick={onOpen}>
+			<SidebarMenuButton className={hasBadge ? "pr-16" : undefined} title={about} onClick={onOpen}>
 				<Icon className="text-faint" />
 				<span className="truncate">{title}</span>
 				{sub ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{sub}</span> : null}
@@ -198,7 +197,7 @@ function WorkBodyLoaded() {
 		if (picked === "open") void s.openTab(t.agent, t.session);
 	};
 
-	const row = (w: WorkItem, inset: number) => {
+	const row = (w: WorkItem) => {
 		const standing = workStanding(w);
 		if (w.kind === "board") {
 			const b = w.board;
@@ -208,7 +207,6 @@ function WorkBodyLoaded() {
 			return (
 				<WorkRow
 					key={workKey(w)}
-					inset={inset}
 					kind="board"
 					id={String(b.id)}
 					title={title}
@@ -232,7 +230,6 @@ function WorkBodyLoaded() {
 			return (
 				<WorkRow
 					key={workKey(w)}
-					inset={inset}
 					kind="todos"
 					id={`${t.agent}:${t.session}`}
 					title={title}
@@ -253,7 +250,6 @@ function WorkBodyLoaded() {
 			return (
 				<WorkRow
 					key={workKey(w)}
-					inset={inset}
 					kind="goal"
 					id={`${g.agent}:${g.session}`}
 					title={oneLine(g.objective)}
@@ -272,7 +268,6 @@ function WorkBodyLoaded() {
 		return (
 			<WorkRow
 				key={workKey(w)}
-				inset={inset}
 				kind="swarm"
 				id={`${sw.agent}:${sw.session}`}
 				title={oneLine(sw.objective)}
@@ -320,7 +315,7 @@ function WorkBodyLoaded() {
 			)}
 			{sections.map((section) => (
 				<LensSection key={section.key} name={section.key} label={section.kind ? WORK_KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={mostStanding(section.items.map(workStanding))}>
-					<SidebarMenu>{section.items.map((w) => row(w, section.kind || section.agent ? 1 : 0))}</SidebarMenu>
+					<SidebarMenu>{section.items.map((w) => row(w))}</SidebarMenu>
 				</LensSection>
 			))}
 		</div>

@@ -23,10 +23,10 @@ type LensSectionProps = {
 
 /**
  * A section under a title (a day, Pinned, a kind of automation), the same in every lens and grouping: the stock
- * side-bar group in a collapsible, its label the trigger. It folds as an agent's and a folder's line fold: the chevron
- * comes first and points down while it is open (`store.sectionOpen`, by the lens and `name`). Folded, its header shows
- * what its rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one
- * list, one agent's own) it is the group alone, which nothing folds.
+ * side-bar group in a collapsible, its label the trigger. Its chevron sits inline after the label so section titles
+ * and rows share one flush-left edge (`store.sectionOpen`, by the lens and `name`). Folded, its header shows what its
+ * rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one list, one
+ * agent's own) it is the group alone, which nothing folds.
  */
 export function LensSection({ name, label, standing, children, className, ...props }: LensSectionProps) {
 	const s = store;
@@ -39,9 +39,9 @@ export function LensSection({ name, label, standing, children, className, ...pro
 			onOpenChange={() => s.toggleSection(name)}
 			render={<SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />}
 		>
-			<SidebarGroupLabel render={<CollapsibleTrigger />} className="gap-2 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
-				{open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+			<SidebarGroupLabel render={<CollapsibleTrigger />} className="gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
 				{label}
+				{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 				{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
 			</SidebarGroupLabel>
 			<CollapsibleContent>

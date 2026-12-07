@@ -9,7 +9,7 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
@@ -574,7 +574,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "flush" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -6057,6 +6057,20 @@ export class Store extends Model {
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	get worktreeByDefault(): boolean {
 		return this.prefs.worktreeByDefault !== false;
+	}
+
+	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
+	get sidebarLayout(): SidebarLayout {
+		return this.prefs.sidebarLayout === "tree" ? "tree" : "flush";
+	}
+
+	/** Switch the sidebar layout between flush-left and tree rail, keeping Settings and the view menu in sync. */
+	async setSidebarLayout(sidebarLayout: SidebarLayout): Promise<void> {
+		if (this.sidebarLayout === sidebarLayout) return;
+		this.prefs = { ...this.prefs, sidebarLayout };
+		this.touch();
+		this.prefs = await bridge.prefs({ sidebarLayout }).catch(() => this.prefs);
+		this.touch();
 	}
 
 	/** The open questions whose card stands above the composer: those the owner did not fold away, while the card is on at all. */

@@ -298,3 +298,27 @@ test("running sub-agents appear under their parent conversation, open in a task 
 	await p.until(() => p.store.subtasksOf("main", tab.session).length === 0, "second finished sub-agent disappears");
 	await p.until(() => p.answers(tab).includes("both audited") && !tab.busy, "parent turn completes");
 });
+
+test("sidebarLayout defaults to flush, persists via prefs, and stays independent of view reset", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	assert.equal(p.store.sidebarLayout, "flush");
+	assert.equal(p.store.viewAtDefault("all"), true);
+
+	await p.store.setSidebarLayout("tree");
+	assert.equal(p.store.sidebarLayout, "tree");
+	assert.equal(p.prefs().sidebarLayout, "tree");
+	// Layout is a global presentation preference, not a lens filter or grouping override.
+	assert.equal(p.store.viewAtDefault("all"), true);
+
+	// Resetting the view (group/sort/filters) leaves sidebarLayout intact.
+	p.store.setGroupBy("time");
+	assert.equal(p.store.viewAtDefault("all"), false);
+	p.store.resetView();
+	assert.equal(p.store.viewAtDefault("all"), true);
+	assert.equal(p.store.sidebarLayout, "tree");
+
+	await p.store.setSidebarLayout("flush");
+	assert.equal(p.store.sidebarLayout, "flush");
+	assert.equal(p.prefs().sidebarLayout, "flush");
+});
