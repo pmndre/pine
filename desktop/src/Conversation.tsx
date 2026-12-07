@@ -1105,7 +1105,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 	const counts: Array<[string, number]> = h ? [["skill", h.skills.length], ["event source", h.sources.length], ["schedule", h.schedules.length], ["MCP server", h.servers.length], ["conversation", h.conversations.length]] : [];
 	return (
 		<Empty data-quote-source="welcome">
-			<EmptyHeader>
+			<EmptyHeader className="w-full max-w-lg">
 				{tab.isDraft ? (
 					<h1 data-slot="welcome-name" className="m-0">
 						<AgentPicker
@@ -1143,7 +1143,7 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 				{/* A long path is broken where the line ends, not pushed out of it. */}
 				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
 			</EmptyHeader>
-			<EmptyContent>
+			<EmptyContent className="max-w-2xl">
 				<div className="flex flex-wrap justify-center gap-1.5">
 					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
 					{asked === tab.agent ? counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>) : <WelcomeBadgesSkeleton count={2} />}
