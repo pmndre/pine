@@ -36,6 +36,8 @@ export interface Worktree {
 	kind: "conversation" | "task";
 	/** The last commit of the branch that was squashed into the base. */
 	squashed?: string;
+	/** The last commit of the branch that was merged into the base via pine (ff, merge, or squash). */
+	mergedCommit?: string;
 	/** Ignored directories from `.worktreeinclude` linked read-only into this worktree (relative paths in `repo`). */
 	linked?: string[];
 	/** For `kind: "task"`: the conversation that owns this worktree while it stays open. */
@@ -362,6 +364,29 @@ export async function status(w: Worktree): Promise<Status> {
 	}
 	const merged = Boolean(tip) && (ahead === 0 || tip === w.squashed);
 	return { gone: gone || undefined, dirty, ahead: tip === w.squashed ? 0 : ahead, behind, merged, mergeable: base.branch, head: tip };
+}
+
+/**
+ * Whether a worktree's own commits were actually merged into its base (for the sidebar `merged`
+ * badge), as opposed to merely having `ahead === 0` because the worktree was untouched or was
+ * manually fast-forwarded/reset along `base` (e.g. `git reset --hard origin/next`).
+ */
+export async function wasMerged(w: Worktree, s: Status): Promise<boolean> {
+	if (!s.merged || !s.head || s.head === w.from) return false;
+	if (s.head === w.mergedCommit || s.head === w.squashed) return true;
+	if (s.behind === 0) return false;
+	const base = (await baseCommit(w)).commit;
+	if (!base || base === s.head) return false;
+	// s.head is a proper ancestor of base (ahead === 0, behind > 0). It lies on base's first-parent
+	// spine iff the last commit walked by `rev-list --first-parent head..base` has `head` as its
+	// first parent. A side branch merged via a merge commit sits off that spine; a manual reset or
+	// fast-forward onto base / origin/base sits directly on it.
+	const r = await git(w.repo, ["rev-list", "--first-parent", "--parents", `${s.head}..${base}`]);
+	if (r.code !== 0) return false;
+	const lines = r.out.trimEnd().split("\n");
+	const last = lines[lines.length - 1];
+	if (!last) return false;
+	return last.split(" ")[1] !== s.head;
 }
 
 /** Where a branch is checked out, if anywhere: the main checkout or one of the worktrees. */
