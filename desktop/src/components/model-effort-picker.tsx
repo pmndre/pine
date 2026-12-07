@@ -222,7 +222,7 @@ function ModelEffortBody({
 										{g.items.map((item) => (
 											<CommandItem key={item.value} value={item.value} data-checked={item.value === model} onSelect={() => pickModel(item.value)}>
 												<span className="min-w-0 truncate">{item.label}</span>
-												{item.value === defaultModel ? <span className="shrink-0 text-xs text-muted-foreground">{agent}&apos;s default</span> : null}
+												{item.value === defaultModel ? <span className="shrink-0 text-xs text-muted-foreground">default</span> : null}
 											</CommandItem>
 										))}
 									</CommandGroup>
