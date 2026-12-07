@@ -253,7 +253,7 @@ export const PrAndStackMinimumWidth: Story = {
 	},
 };
 
-/** Colored inset folders alongside uncolored ones: uniform 1px border (no heavy left accent bar), restrained wash, and tinted running indicators. */
+/** Colored folders alongside uncolored ones: no box or padding shift, tinting only the header icon/label, tree rail, and subtle active row accent while keeping running indicators semantic. */
 export const Colored: Story = {
 	args: { width: 320 },
 	beforeEach: () => {
@@ -268,11 +268,10 @@ export const Colored: Story = {
 		await waitFor(() => expect(canvasElement.querySelectorAll("[data-section-tinted]")).toHaveLength(2));
 		const pine = canvasElement.querySelector<HTMLElement>(`[data-folder="${CSS.escape(PINE)}"]`)!;
 		const style = getComputedStyle(pine);
-		// Uniform 1px border on all four sides (never a thick left accent border).
-		await expect(style.borderTopWidth).toBe("1px");
-		await expect(style.borderLeftWidth).toBe("1px");
-		await expect(style.borderRightWidth).toBe("1px");
-		await expect(style.borderBottomWidth).toBe("1px");
+		// Flush with uncolored folders: no box border or inset padding.
+		await expect(style.borderTopWidth).toBe("0px");
+		await expect(style.borderLeftWidth).toBe("0px");
+		await expect(style.paddingLeft).toBe("0px");
 		const notes = canvasElement.querySelector<HTMLElement>(`[data-folder="${CSS.escape(NOTES)}"]`)!;
 		await expect(notes.hasAttribute("data-section-tinted")).toBe(false);
 	},

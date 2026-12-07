@@ -112,9 +112,9 @@ export function clampSectionColor(raw: unknown): string | undefined {
 
 /**
  * Resolves a section color into its three theme-safe hex values:
- * - `tint`: clamped mid-tone for the subtle surface wash and uniform 1px border
- * - `inkDark`: readable header/indicator ink for dark themes (OKLCH L = 0.78)
- * - `inkLight`: readable header/indicator ink for light themes (OKLCH L = 0.45)
+ * - `tint`: clamped mid-tone for the tree rail and subtle hover/active row accent
+ * - `inkDark`: readable header icon/label ink for dark themes (OKLCH L = 0.78)
+ * - `inkLight`: readable header icon/label ink for light themes (OKLCH L = 0.45)
  */
 export function sectionTintColors(raw: unknown): { tint: string; inkDark: string; inkLight: string } | undefined {
 	const tint = clampSectionColor(raw);

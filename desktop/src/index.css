@@ -534,38 +534,26 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	outline-style: none;
 }
 
-/* Colored sidebar collapsibles (folders, conversation groups, agent sections): an inset rounded
-   container with a restrained tinted wash and a uniform 1px border on all four sides (no thick
-   left accent bar). `--section-tint`, `--section-ink-light`, and `--section-ink-dark` are clamped
-   in OKLCH by `sectionTintStyle()` (src/section-colors.ts) so no color can look garish or hurt
-   readability in any light or dark theme. */
+/* Colored sidebar collapsibles (folders, conversation groups, agent sections): no box, border, or
+   extra padding, so colored and uncolored sections stay flush on the same grid. The color tints the
+   existing structure — header icon, label, tree rail (`--sidebar-border`), and a quiet wash on
+   hovered/active rows (`--sidebar-accent`) — while keeping semantic running/status colors intact.
+   `--section-tint`, `--section-ink-light`, and `--section-ink-dark` are clamped in OKLCH by
+   `sectionTintStyle()` (src/section-colors.ts) so every pick stays readable in light and dark themes. */
 [data-section-tinted] {
 	--section-ink: var(--section-ink-light);
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 26%, var(--line));
-	--sidebar-accent: color-mix(in srgb, var(--section-tint) 12%, var(--press));
-	border: 1px solid color-mix(in srgb, var(--section-tint) 28%, var(--line));
-	background-color: color-mix(in srgb, var(--section-tint) 7%, transparent);
-	border-radius: var(--radius-lg);
-	padding: 0.25rem;
+	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
+	--sidebar-accent: color-mix(in srgb, var(--section-tint) 11%, var(--press));
 }
 .dark [data-section-tinted] {
 	--section-ink: var(--section-ink-dark);
-	--sidebar-border: color-mix(in srgb, var(--section-tint) 24%, var(--line));
-	--sidebar-accent: color-mix(in srgb, var(--section-tint) 14%, var(--press));
-	border-color: color-mix(in srgb, var(--section-tint) 26%, var(--line));
-	background-color: color-mix(in srgb, var(--section-tint) 8%, transparent);
+	--sidebar-border: color-mix(in srgb, var(--section-tint) 52%, var(--line));
+	--sidebar-accent: color-mix(in srgb, var(--section-tint) 12%, var(--press));
 }
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="sidebar-menu-button"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
-	color: var(--section-ink);
-}
-[data-section-tinted] [data-slot="pulse"],
-[data-section-tinted] [data-slot="status-mark"][data-standing="unread"] [data-slot="badge"][data-variant="default"] {
-	background-color: var(--section-ink);
-}
-[data-section-tinted] [data-slot="row-time"][data-running] {
 	color: var(--section-ink);
 }
