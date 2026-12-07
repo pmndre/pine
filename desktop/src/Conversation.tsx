@@ -1158,9 +1158,9 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 						onSetup={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? () => void store.useDefaultModel(tab.agent) : () => store.openModelSetup(tab.agent)}
 					/>
 				) : null}
-				{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
-				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
 			</EmptyContent>
+			{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
+			<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
 		</Empty>
 	);
 }
