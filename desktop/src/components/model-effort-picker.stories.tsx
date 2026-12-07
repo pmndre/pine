@@ -1,7 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { fn } from "storybook/test";
-import { InputGroup, InputGroupAddon } from "@/components/ui/input-group";
 import { ModelEffortPicker, type ModelEffortPickerProps } from "./model-effort-picker.tsx";
 
 const MODELS = [
@@ -18,26 +17,22 @@ function Held(args: ModelEffortPickerProps) {
 	const modelOverride = Boolean(model && args.defaultModel && model !== args.defaultModel);
 	const thinkingOverride = Boolean(args.defaultThinking && thinking !== args.defaultThinking);
 	return (
-		<div className="flex h-112 w-120 items-end">
-			<InputGroup>
-				<InputGroupAddon align="block-end" className="@container/bar">
-					<ModelEffortPicker
-						{...args}
-						model={model}
-						modelOverride={args.modelOverride ?? modelOverride}
-						thinking={thinking}
-						thinkingOverride={args.thinkingOverride ?? thinkingOverride}
-						onPickModel={(next) => {
-							args.onPickModel(next);
-							setModel(next ?? args.defaultModel);
-						}}
-						onPickThinking={(next) => {
-							args.onPickThinking(next);
-							setThinking(next ?? args.defaultThinking ?? "medium");
-						}}
-					/>
-				</InputGroupAddon>
-			</InputGroup>
+		<div className="flex h-112 w-120 items-end justify-end">
+			<ModelEffortPicker
+				{...args}
+				model={model}
+				modelOverride={args.modelOverride ?? modelOverride}
+				thinking={thinking}
+				thinkingOverride={args.thinkingOverride ?? thinkingOverride}
+				onPickModel={(next) => {
+					args.onPickModel(next);
+					setModel(next ?? args.defaultModel);
+				}}
+				onPickThinking={(next) => {
+					args.onPickThinking(next);
+					setThinking(next ?? args.defaultThinking ?? "medium");
+				}}
+			/>
 		</div>
 	);
 }

@@ -1,7 +1,8 @@
-import { CheckIcon, ChevronDownIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitForkIcon, HomeIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitForkIcon, HomeIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -12,10 +13,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { ModelEffortPicker } from "@/components/model-effort-picker";
+import { api } from "../api.ts";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
 import { store, type Tab, useModel } from "../model.ts";
-import { baseName, tilde } from "../text.ts";
+import { baseName, MODES, tilde } from "../text.ts";
 
 /** Subtle attached mode strip directly above the composer for Goal / Swarm drafts. */
 export function DraftLoopStrip({ tab }: { tab: Tab }) {
@@ -55,37 +58,173 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 /**
  * Permanent borderless footer bar below the composer. Stays in the exact same position from draft
  * through active conversation so nothing jumps after the first prompt:
- * - Folder (`Agent workspace` default, known Pine folders, `Browse…`, active before & after).
- * - Git checkout mode (when Git repo): Option B unified `Local` / `Worktree · <base>` popover in
- *   draft, or worktree lifecycle / `Create worktree` menu once active.
+ * - Left: Folder (`Agent workspace` default, known Pine folders, `Browse…`) and Git checkout mode
+ *   (Option B unified `Local` / `Worktree · <base>` popover in draft, or worktree lifecycle menu).
+ * - Right: Homogenized Model + Effort popover and Security Mode popover.
  */
 export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	const s = useModel(store);
 	useModel(tab);
 	const draft = tab.draftSetup;
 	const isDraft = draft !== undefined;
+	const info = s.agent(tab.agent);
 	const folder = isDraft ? draft.folder : tab.folder;
 	const repo = isDraft ? draft.repo : tab.repo;
 	const activeBranch = s.branchOf(tab);
+	const currentModel = s.modelOf(tab);
+	const thinking = s.thinkingOf(tab);
 
 	return (
-		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center gap-1 px-1 text-muted-foreground">
-			{/* Slot 1: Folder */}
-			<FolderPopover tab={tab} folder={folder} isDraft={isDraft} />
+		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-muted-foreground">
+			{/* Left: Folder & Git checkout */}
+			<div className="flex min-w-0 items-center gap-1">
+				<FolderPopover tab={tab} folder={folder} isDraft={isDraft} />
+				{isDraft ? (
+					draft.probing ? (
+						<Skeleton data-control="checkout-loading" className="h-6 w-28" />
+					) : repo ? (
+						<DraftCheckoutPopover tab={tab} />
+					) : null
+				) : tab.worktree ? (
+					<ActiveWorktreeMenu tab={tab} />
+				) : folder && repo ? (
+					<ActiveLocalRepoMenu tab={tab} branch={activeBranch} />
+				) : null}
+			</div>
 
-			{/* Slot 2: Git Checkout Mode & Base Branch (Option B unified popover) */}
-			{isDraft ? (
-				draft.probing ? (
-					<Skeleton data-control="checkout-loading" className="h-6 w-28" />
-				) : repo ? (
-					<DraftCheckoutPopover tab={tab} />
-				) : null
-			) : tab.worktree ? (
-				<ActiveWorktreeMenu tab={tab} />
-			) : folder && repo ? (
-				<ActiveLocalRepoMenu tab={tab} branch={activeBranch} />
-			) : null}
+			{/* Right: Model/Effort & Security Mode (homogenized Command popovers) */}
+			<div className="ml-auto flex min-w-0 items-center gap-1">
+				<ModelEffortPicker
+					agent={tab.agent}
+					model={currentModel}
+					defaultModel={info?.model}
+					modelOverride={Boolean(tab.model)}
+					thinking={thinking}
+					defaultThinking={info?.thinking}
+					thinkingOverride={Boolean(tab.reasoning)}
+					loadModels={() => s.attempt(() => api.models())}
+					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}
+					onPickThinking={(level) => void s.setReasoning(tab, level, { quiet: true })}
+					onConnectModel={() => void s.connectModel()}
+					align="end"
+				/>
+				<ModePicker tab={tab} />
+			</div>
 		</div>
+	);
+}
+
+/** Homogenized SOTA security mode popover matching ModelEffortPicker's Command + reset anatomy. */
+function ModePicker({ tab }: { tab: Tab }) {
+	const s = store;
+	const [open, setOpen] = useState(false);
+	const info = s.agent(tab.agent);
+	const mode = s.modeOf(tab);
+	const defaultMode = info?.mode ?? "auto";
+	const paused = s.bypassPaused(tab);
+	const tainted = s.taints.get(`${tab.agent}:${tab.session}`);
+	const untrusted = tab.session.endsWith("~u");
+	const label = MODES.find((m) => m.value === mode)?.label ?? mode;
+	const danger = mode === "bypass" && !paused;
+
+	return (
+		<Popover modal open={open} onOpenChange={setOpen}>
+			<HoverTooltip disabled={open}>
+				<TooltipTrigger
+					render={
+						<PopoverTrigger
+							render={
+								<Button
+									variant={danger ? "destructive" : "ghost"}
+									size="xs"
+									data-control="mode"
+									data-value={mode}
+									className={cn(!danger && "text-muted-foreground hover:text-foreground")}
+									aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
+								/>
+							}
+						/>
+					}
+				>
+					<ShieldIcon data-icon="inline-start" />
+					<span>{label}{paused ? " (paused)" : ""}</span>
+					<ChevronDownIcon data-icon="inline-end" />
+				</TooltipTrigger>
+				<TooltipContent>
+					Mode: {label}{paused ? " (paused)" : ""}{tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking
+				</TooltipContent>
+			</HoverTooltip>
+			<PopoverContent side="top" align="end" className="w-80 max-w-[calc(100vw-2rem)] gap-0 p-0">
+				<Command loop value={mode}>
+					<CommandList className="max-h-none">
+						<CommandGroup heading="Security mode">
+							{MODES.map((m) => (
+								<CommandItem
+									key={m.value}
+									value={m.value}
+									data-checked={m.value === mode}
+									className="items-start py-2"
+									onSelect={() => {
+										setOpen(false);
+										void s.setMode(tab, m.value);
+									}}
+								>
+									<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+										<span className="flex items-center gap-1.5">
+											<span className={cn("font-medium", m.value === "bypass" && "text-destructive")}>{m.label}</span>
+											{m.value === defaultMode ? <span className="text-xs text-muted-foreground">{tab.agent}&apos;s default</span> : null}
+										</span>
+										<span className="text-xs leading-snug text-muted-foreground">{m.about}</span>
+									</span>
+								</CommandItem>
+							))}
+						</CommandGroup>
+					</CommandList>
+				</Command>
+				{tainted && !untrusted ? (
+					<>
+						<Separator />
+						<div className="p-2">
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								className="w-full justify-start"
+								data-action="untaint"
+								onClick={() => {
+									setOpen(false);
+									void s.untaint(tab.agent, tab.session);
+								}}
+							>
+								<ShieldCheckIcon data-icon="inline-start" />
+								Trust thread
+							</Button>
+						</div>
+					</>
+				) : null}
+				{tab.mode ? (
+					<>
+						<Separator />
+						<div className="p-2">
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								className="w-full justify-start"
+								data-action="reset-mode"
+								onClick={() => {
+									setOpen(false);
+									void s.setMode(tab, null);
+								}}
+							>
+								<RotateCcwIcon data-icon="inline-start" />
+								Reset to {tab.agent}&apos;s default
+							</Button>
+						</div>
+					</>
+				) : null}
+			</PopoverContent>
+		</Popover>
 	);
 }
 

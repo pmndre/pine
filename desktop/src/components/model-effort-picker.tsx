@@ -7,7 +7,6 @@ import { cn } from "cn";
 import { ChevronDownIcon, CpuIcon, RotateCcwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -35,8 +34,9 @@ export interface ModelEffortPickerProps {
 	onPickModel: (model: string | null) => void;
 	onPickThinking: (level: string | null) => void;
 	onConnectModel?: () => void;
-	/** Stops click events inside the portalled popover from reaching the composer's InputGroupAddon. */
+	/** Stops click events inside the portalled popover from reaching an outer container. */
 	onClickContent?: (e: MouseEvent) => void;
+	align?: "start" | "center" | "end";
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
 }
@@ -55,6 +55,7 @@ export function ModelEffortPicker({
 	onPickThinking,
 	onConnectModel,
 	onClickContent,
+	align = "end",
 	open,
 	onOpenChange,
 }: ModelEffortPickerProps) {
@@ -106,9 +107,10 @@ export function ModelEffortPicker({
 					render={
 						<PopoverTrigger
 							render={
-								<InputGroupButton
-									size="sm"
-									className="min-w-0 shrink max-w-56 @max-md/bar:size-8 @max-md/bar:shrink-0 @max-md/bar:px-0! @max-sm/bar:size-7"
+								<Button
+									variant="ghost"
+									size="xs"
+									className="max-w-56 text-muted-foreground hover:text-foreground"
 									data-control="model"
 									data-value={displayModel}
 									data-reasoning={thinking}
@@ -119,17 +121,16 @@ export function ModelEffortPicker({
 					}
 				>
 					<CpuIcon data-icon="inline-start" />
-					<span className="truncate @max-md/bar:hidden">{shortModel}</span>
-					<span className="shrink-0 text-muted-foreground @max-md/bar:hidden" aria-hidden="true">·</span>
-					<span className="shrink-0 text-muted-foreground @max-md/bar:hidden">{thinking}</span>
-					<ChevronDownIcon data-icon="inline-end" className="@max-md/bar:hidden" />
+					<span className="truncate font-medium text-foreground/85">{shortModel}</span>
+					<span className="shrink-0 text-muted-foreground">{thinking}</span>
+					<ChevronDownIcon data-icon="inline-end" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent
 				ref={popup}
 				side="top"
-				align="start"
+				align={align}
 				initialFocus={touch ? popup : find}
 				className="w-96 max-w-[calc(100vw-2rem)] gap-0 p-0"
 				onClick={onClickContent}
