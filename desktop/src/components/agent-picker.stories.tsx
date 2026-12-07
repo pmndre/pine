@@ -4,7 +4,7 @@ import { expect, fn, waitFor, within } from "storybook/test";
 import { ChevronDownIcon, PaletteIcon, PencilLineIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CommandGroup, CommandItem } from "@/components/ui/command";
-import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { toggledIn } from "../lenses.ts";
 import type { Standing } from "../standing.ts";
 import { AgentPicker as Picker } from "./agent-picker.tsx";
@@ -45,12 +45,8 @@ type Story = StoryObj<typeof meta>;
 function Held(args: Parameters<typeof Picker>[0]) {
 	const [scope, setScope] = useState(args.scope);
 	return (
-		<SidebarProvider className="min-h-0 w-64">
-			<SidebarMenu>
-				<SidebarMenuItem>
-					<Picker {...args} scope={scope} onPick={(to) => (args.onPick(to), setScope(to))} onToggle={(id) => (args.onToggle?.(id), setScope(toggledIn(scope, id)))} />
-				</SidebarMenuItem>
-			</SidebarMenu>
+		<SidebarProvider className="min-h-0 w-64 items-center">
+			<Picker {...args} scope={scope} onPick={(to) => (args.onPick(to), setScope(to))} onToggle={(id) => (args.onToggle?.(id), setScope(toggledIn(scope, id)))} />
 		</SidebarProvider>
 	);
 }
@@ -64,25 +60,21 @@ export const AgentPickerOne: Story = { args: { scope: ["scout"] } };
 /** Two picked: both avatars beside the count. */
 export const AgentPickerTwo: Story = { args: { scope: ["main", "scout"] } };
 
-/** Several picked: overlapping avatars fill the available width beside the count, with no "+X" while they all fit. */
+/** Several picked: stays compact at one avatar plus "+N" beside the count so the top bar keeps drag space. */
 export const AgentPickerSeveral: Story = {
 	args: { scope: ["main", "scout", "books", "coder"] },
 	play: async ({ canvasElement }) => {
-		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=avatar-group] [data-slot=avatar]")).toHaveLength(4));
-		await expect(canvasElement.querySelector("[data-slot=avatar-group-count]")).toBeNull();
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=avatar-group] [data-slot=avatar]")).toHaveLength(1));
+		await expect(canvasElement.querySelector("[data-slot=avatar-group-count]")?.textContent).toBe("+3");
 	},
 };
 
-/** More picked than fit beside the count: as many overlapping avatars as fit, then "+X" for the rest. */
+/** Many picked: still compact at one avatar plus "+11" beside the count. */
 export const AgentPickerOverflow: Story = {
 	args: { agents: MANY, scope: MANY.slice(0, 12).map((a) => a.id) },
 	play: async ({ canvasElement }) => {
-		await waitFor(() => expect(canvasElement.querySelector("[data-slot=avatar-group-count]")).not.toBeNull());
-		const shown = canvasElement.querySelectorAll("[data-slot=avatar-group] [data-slot=avatar]").length;
-		const rest = Number(canvasElement.querySelector("[data-slot=avatar-group-count]")?.textContent?.replace("+", ""));
-		await expect(shown).toBeGreaterThan(1);
-		await expect(rest).toBeGreaterThanOrEqual(2);
-		await expect(shown + rest).toBe(12);
+		await waitFor(() => expect(canvasElement.querySelector("[data-slot=avatar-group-count]")?.textContent).toBe("+11"));
+		await expect(canvasElement.querySelectorAll("[data-slot=avatar-group] [data-slot=avatar]")).toHaveLength(1);
 	},
 };
 

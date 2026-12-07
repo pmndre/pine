@@ -9,6 +9,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { AgentPicker } from "@/components/agent-picker";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
 import { SectionColorPicker } from "@/components/section-color-picker";
 import { ViewMenu } from "@/components/view-menu";
@@ -31,43 +32,28 @@ const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */
 let focusPickerUntil = 0;
 
-/** What every lens has at its top: agent filter + view menu toolbar, primary creation CTA, and selection bar. */
-export function LensHeader({ picking, setPicking }: { picking: boolean; setPicking: (open: boolean) => void }) {
+/** Whether an agent with no line of its own in the list is currently being renamed inline in the top bar. */
+export function isRenamingInHeader(): boolean {
 	const s = store;
-	if (s.lens === "search") return <SearchHeader />;
-	const { New } = LENS_VIEW[s.lens];
-	return (
-		<>
-			<AgentToolbar picking={picking} setPicking={setPicking} />
-			<SidebarMenu data-slot="lens-primary-action" className={cn(s.waitingForDaemon && "pointer-events-none opacity-50")} inert={s.waitingForDaemon || undefined}>
-				<New />
-			</SidebarMenu>
-			{s.selected.size ? <SelectionBar /> : null}
-		</>
-	);
+	const edit = s.editingAgent && !s.agentLineShown(s.editingAgent.id) ? s.editingAgent : undefined;
+	return Boolean(edit?.what === "rename" && s.agent(edit.id));
 }
 
 /**
- * The agent picker beside the lens's own actions (new, open folder, view menu) on one line. While the picker shows
+ * The agent picker in the sidebar's top bar, beside the window buttons and active agents. While the picker shows
  * one agent alone it is that agent's line: its right click is the agent's menu (`agentItems`), and the picker's list
  * has the agent's own actions under the agents. A right click on any agent in the list is that agent's menu too. An
- * agent that has no line of its own in the list below (`agentLineShown`) is renamed here, in place of the whole row,
+ * agent that has no line of its own in the list below (`agentLineShown`) is renamed here, in place of the picker,
  * and its color opens here.
  */
-function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (open: boolean) => void }) {
+export function SidebarAgentPicker({ picking, setPicking, noDrag }: { picking: boolean; setPicking: (open: boolean) => void; noDrag?: boolean }) {
 	const s = store;
 	const { setOpenMobile } = useSidebar();
-	const item = useRef<HTMLLIElement>(null);
+	const anchor = useRef<HTMLDivElement>(null);
 	const sole = s.soleAgent();
 	const edit = s.editingAgent && !s.agentLineShown(s.editingAgent.id) ? s.editingAgent : undefined;
 	const edited = edit ? s.agent(edit.id) : undefined;
-	const renaming = edited && edit?.what === "rename";
-	const lens = s.lens;
-	const view = s.lensView(lens);
-	const { counts, state } = LENS_VIEW[lens];
-	const { empty, unfilteredEmpty } = state();
-	const atDefault = s.viewAtDefault(lens);
-	const sort = s.sort();
+	const renaming = Boolean(edited && edit?.what === "rename");
 	// What was picked from the open picker waits until the picker is gone, so that the focus it gives back does not take the field's.
 	const [next, setNext] = useState<{ id: string; what: AgentEdit }>();
 	const open = useRef(picking);
@@ -75,7 +61,7 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 	useEffect(() => {
 		if (renaming || Date.now() > focusPickerUntil) return;
 		if (document.activeElement && document.activeElement !== document.body) return;
-		item.current?.querySelector<HTMLElement>("[data-slot=agent-picker]")?.focus();
+		anchor.current?.querySelector<HTMLElement>("[data-slot=agent-picker]")?.focus();
 	});
 	const closed = () => {
 		if (next) s.editAgent(next.id, next.what);
@@ -98,44 +84,80 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 	};
 	const pick = (scope: string[]) => {
 		setOpenMobile(false);
+		if (s.lens === "search") s.setLens("all");
 		s.setScope(scope);
+	};
+	const toggle = (id: string) => {
+		if (s.lens === "search") s.setLens("all");
+		s.toggleScope(id);
 	};
 	const waiting = s.waitingForDaemon;
 	return (
-		<SidebarMenu>
-			<SidebarMenuItem ref={item} data-slot="lens-toolbar" className={cn("flex items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
-				{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
-				{edited && edit?.what === "tint" ? <SectionColorPicker label={edited.id} color={s.sectionColor(agentSectionKey(edited.id))} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => s.setSectionColor(agentSectionKey(edited.id), c)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
-				{edited && renaming ? (
-					<div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2">
-						<AgentAvatar agent={edited} size="sm" />
-						<AgentNameInput id={edited.id} className="h-8" onDone={(to) => ((focusPickerUntil = Date.now() + 3000), s.doneEditingAgent(), to && void s.renameAgent(edited.id, to))} />
-					</div>
-				) : (
-					<>
-						<AgentPicker agents={s.agents} scope={s.scope} standing={(id) => s.standing(id)} onPick={pick} onToggle={(id) => s.toggleScope(id)} onMenu={(id) => void rowMenu(id)} onNewAgent={() => ((s.newAgent = true), s.touch())} onContextMenu={sole ? (e) => (e.preventDefault(), void agentMenu(sole)) : undefined} onClosed={closed} returnFocus={!next} open={picking} onOpenChange={setPicking}>
-							{sole ? (close) => <AgentActions a={sole} close={close} onEdit={(what) => later(sole.id, what)} /> : undefined}
-						</AgentPicker>
-						<ViewMenu
-							groups={groupByOptions(lens, s.scope)}
-							group={s.groupBys(lens)}
-							onGroup={(g) => s.setGroupBy(g)}
-							onToggleGroup={(g) => s.toggleGroupBy(g)}
-							// One order for the conversations, in every grouping; the automations have their own.
-							sort={lens === "all" ? { options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })), by: sort.by, up: sort.up, onBy: (by) => s.setSort({ by }), onUp: (up) => s.setSort({ up }) } : undefined}
-							filters={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))}
-							active={view.filters}
-							count={counts}
-							onToggle={(f) => s.toggleLensFilter(f)}
-							layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
-							atDefault={atDefault}
-							onReset={() => s.resetView()}
-							disabled={empty && unfilteredEmpty && atDefault}
-						/>
-					</>
-				)}
-			</SidebarMenuItem>
-		</SidebarMenu>
+		<div ref={anchor} className={cn("relative flex min-w-0 items-center", renaming ? "flex-1" : "shrink")}>
+			{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-0.5 left-1 size-6" />} /> : null}
+			{edited && edit?.what === "tint" ? <SectionColorPicker label={edited.id} color={s.sectionColor(agentSectionKey(edited.id))} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => s.setSectionColor(agentSectionKey(edited.id), c)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-0.5 left-1 size-6" />} /> : null}
+			{edited && renaming ? (
+				<div className={cn("flex h-6 min-w-0 flex-1 items-center gap-1.5", noDrag && "[-webkit-app-region:no-drag]")}>
+					<AgentAvatar agent={edited} size="xs" />
+					<AgentNameInput id={edited.id} className="h-6" onDone={(to) => ((focusPickerUntil = Date.now() + 3000), s.doneEditingAgent(), to && void s.renameAgent(edited.id, to))} />
+				</div>
+			) : (
+				<AgentPicker agents={s.agents} scope={s.scope} standing={(id) => s.standing(id)} onPick={pick} onToggle={toggle} onMenu={(id) => void rowMenu(id)} onNewAgent={() => ((s.newAgent = true), s.touch())} onContextMenu={sole ? (e) => (e.preventDefault(), void agentMenu(sole)) : undefined} onClosed={closed} returnFocus={!next} open={picking} onOpenChange={setPicking} noDrag={noDrag} disabled={waiting}>
+					{sole ? (close) => <AgentActions a={sole} close={close} onEdit={(what) => later(sole.id, what)} /> : undefined}
+				</AgentPicker>
+			)}
+		</div>
+	);
+}
+
+/** What every lens has at its top: the lens tabs beside the view menu, then the primary creation CTA (or search box) and selection bar. */
+export function LensHeader() {
+	const s = store;
+	const lens = s.lens;
+	const waiting = s.waitingForDaemon;
+	const view = s.lensView(lens);
+	const { New, counts, state } = LENS_VIEW[lens];
+	const { empty, unfilteredEmpty } = state();
+	const atDefault = s.viewAtDefault(lens);
+	const sort = s.sort();
+	return (
+		<>
+			<div data-slot="lens-toolbar" className="flex items-center justify-between gap-1">
+				<LensBar lens={lens} onChange={(next) => (next === "search" ? s.openSearch() : s.setLens(next))} />
+				{lens !== "search" ? (
+					<SidebarMenu className={cn("w-auto flex-none flex-row items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
+						<SidebarMenuItem className="flex items-center gap-0.5">
+							<ViewMenu
+								groups={groupByOptions(lens, s.scope)}
+								group={s.groupBys(lens)}
+								onGroup={(g) => s.setGroupBy(g)}
+								onToggleGroup={(g) => s.toggleGroupBy(g)}
+								// One order for the conversations, in every grouping; the automations have their own.
+								sort={lens === "all" ? { options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })), by: sort.by, up: sort.up, onBy: (by) => s.setSort({ by }), onUp: (up) => s.setSort({ up }) } : undefined}
+								filters={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))}
+								active={view.filters}
+								count={counts}
+								onToggle={(f) => s.toggleLensFilter(f)}
+								layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
+								atDefault={atDefault}
+								onReset={() => s.resetView()}
+								disabled={empty && unfilteredEmpty && atDefault}
+							/>
+						</SidebarMenuItem>
+					</SidebarMenu>
+				) : null}
+			</div>
+			{lens === "search" ? (
+				<SearchHeader />
+			) : (
+				<>
+					<SidebarMenu data-slot="lens-primary-action" className={cn(waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
+						<New />
+					</SidebarMenu>
+					{s.selected.size ? <SelectionBar /> : null}
+				</>
+			)}
+		</>
 	);
 }
 

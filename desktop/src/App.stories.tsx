@@ -297,15 +297,15 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 
 const side = { args: { local: true }, parameters: { layout: "centered" } } as const;
 
-/** The main agent, with one conversation: the picker names it, and the top bar's activity row says that another agent is at work while leaving drag space beside the collapse button. */
+/** The main agent, with one conversation: the top bar holds the picker, the activity row for another agent at work, drag space, and the collapse button. */
 export const OneAgentShown: Story = {
 	...side,
 	render: () => <Side conversations={{ main: [said("main", 2)], scout: [said("main", 0)] }} working={["scout:main"]} />,
 	play: async () => {
-		await waitFor(() => expect(document.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "main"));
 		const topBar = document.querySelector("[data-slot=sidebar-header]");
+		await waitFor(() => expect(topBar?.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "main"));
 		await expect(topBar?.querySelector("[data-slot=activity-row] [data-activity=scout]")).toHaveAttribute("data-standing", "working");
-		await expect(topBar?.querySelector<HTMLElement>("[data-slot=drag-space]")?.offsetWidth).toBeGreaterThanOrEqual(40);
+		await expect(topBar?.querySelector<HTMLElement>("[data-slot=drag-space]")?.offsetWidth).toBeGreaterThanOrEqual(48);
 		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(1);
 	},
 };
@@ -657,12 +657,13 @@ export const SearchLens: Story = {
 	},
 };
 
-/** At its minimum resizable width with multiple agents picked and a filter active, the picker's chevron and toolbar actions all remain visible without overlapping. */
+/** At its minimum resizable width with multiple agents picked, active agents calling, and a filter active, the top bar keeps drag space and the collapse button visible, and the lens toolbar fits below. */
 export const SidebarAtMinWidth: Story = {
 	...side,
 	render: () => (
 		<Side
 			width={SIDE_MIN}
+			working={["scout:main", "books:main"]}
 			view={{ scope: ["main", "scout", "books"], filters: ["pinned"] }}
 			conversations={{
 				main: [said("main", 2, { pinned: true })],
@@ -672,15 +673,23 @@ export const SidebarAtMinWidth: Story = {
 		/>
 	),
 	play: async () => {
-		const picker = await waitFor(() => document.querySelector<HTMLElement>("[data-slot=agent-picker]")!);
+		const topBar = await waitFor(() => document.querySelector<HTMLElement>("[data-slot=sidebar-header]")!);
+		const picker = await waitFor(() => topBar.querySelector<HTMLElement>("[data-slot=agent-picker]")!);
 		const group = await waitFor(() => picker.querySelector<HTMLElement>("[data-slot=avatar-group]")!);
-		const chevron = picker.querySelector<SVGElement>("svg:last-of-type")!;
+		const chevron = picker.querySelector<SVGElement>("[data-icon=inline-end]")!;
+		const drag = topBar.querySelector<HTMLElement>("[data-slot=drag-space]")!;
+		const collapse = topBar.querySelector<HTMLElement>("[data-sidebar=trigger]")!;
+		const topRect = topBar.getBoundingClientRect();
 		const pickerRect = picker.getBoundingClientRect();
 		const groupRect = group.getBoundingClientRect();
 		const chevronRect = chevron.getBoundingClientRect();
 		await expect(chevronRect.width).toBeGreaterThan(0);
 		await expect(chevronRect.left).toBeGreaterThanOrEqual(groupRect.right);
 		await expect(chevronRect.right).toBeLessThanOrEqual(pickerRect.right);
+		await expect(drag.offsetWidth).toBeGreaterThanOrEqual(48);
+		await expect(collapse.getBoundingClientRect().right).toBeLessThanOrEqual(topRect.right);
+		const lensToolbar = document.querySelector<HTMLElement>("[data-slot=lens-toolbar]")!;
+		await expect(lensToolbar.scrollWidth).toBeLessThanOrEqual(lensToolbar.clientWidth + 1);
 	},
 };
 

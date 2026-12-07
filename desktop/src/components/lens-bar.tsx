@@ -11,18 +11,18 @@ const LENS_ICON: Record<Lens, LucideIcon> = {
 	search: SearchIcon,
 };
 
-export function LensBar({ lens, onChange }: { lens: Lens; onChange: (lens: Lens) => void }) {
+export function LensBar({ lens, onChange, className }: { lens: Lens; onChange: (lens: Lens) => void; className?: string }) {
 	const picked = (value: string) => {
 		if (isLens(value)) onChange(value);
 	};
 	return (
-		<Tabs data-slot="lens-bar" data-lens={lens} value={lens} onValueChange={picked} className="w-full">
-			<TabsList aria-label="What the side bar lists" className="w-full">
+		<Tabs data-slot="lens-bar" data-lens={lens} value={lens} onValueChange={picked} className={className}>
+			<TabsList aria-label="What the side bar lists">
 				{LENSES.map((l) => {
 					const Icon = LENS_ICON[l];
 					return (
 						<HoverTooltip key={l}>
-							<TooltipTrigger render={<TabsTrigger value={l} data-lens={l} aria-label={LENS_LABEL[l]} className="min-w-7 px-0" onClick={() => l === lens && onChange(l)} />}>
+							<TooltipTrigger render={<TabsTrigger value={l} data-lens={l} aria-label={LENS_LABEL[l]} className="w-7 px-0" onClick={() => l === lens && onChange(l)} />}>
 								<Icon />
 							</TooltipTrigger>
 							<TooltipContent side="bottom">{`${LENS_LABEL[l]}: ${LENS_ABOUT[l]}`}</TooltipContent>

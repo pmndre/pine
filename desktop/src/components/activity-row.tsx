@@ -41,7 +41,7 @@ function Avatars({ calling, onOpen, onMore, className, noDrag }: { calling: Call
 				const label = `${agent.id} · ${STANDING_WORD[standing]}`;
 				return (
 					<HoverTooltip key={agent.id}>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={itemClass} data-activity={agent.id} data-standing={standing} aria-label={label} onClick={() => onOpen(agent.id)} />}>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={itemClass} data-activity={agent.id} data-standing={standing} aria-label={label} onClick={() => onOpen(agent.id)} />}>
 							<AgentAvatar agent={agent} size="sm">
 								<AvatarBadge className={BADGE[standing]} />
 							</AgentAvatar>
@@ -52,8 +52,8 @@ function Avatars({ calling, onOpen, onMore, className, noDrag }: { calling: Call
 			})}
 			{left ? (
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={itemClass} data-activity-more={left} aria-label={`${left} more agents`} onClick={onMore} />}>
-						<span className="text-muted-foreground tabular-nums">{`+${left}`}</span>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" className={itemClass} data-activity-more={left} aria-label={`${left} more agents`} onClick={onMore} />}>
+						<span className="text-xs text-muted-foreground tabular-nums">{`+${left}`}</span>
 					</TooltipTrigger>
 					<TooltipContent side="bottom">{`${left} more agents`}</TooltipContent>
 				</HoverTooltip>

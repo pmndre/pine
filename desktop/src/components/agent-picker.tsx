@@ -1,18 +1,17 @@
-import { cn } from "cn";
-import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-import { useResizeObserver } from "usehooks-ts";
+import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, useRef, useState } from "react";
 import { ChevronsUpDownIcon, PlusIcon } from "lucide-react";
-import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
+import { AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
+import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { BotsIcon } from "@/components/bots-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { StatusMark } from "@/components/status-mark";
+import { cn } from "@/lib/utils";
 import type { Standing } from "@/standing";
 import { macKeys, plural } from "@/text";
 
@@ -24,12 +23,13 @@ const AGENT_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewpor
 const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
 
 /**
- * Which agents the side bar shows (`scope`, none for all of them), or a single agent picked elsewhere
- * (such as the Empty draft welcome card). One mutualized `Popover > Command` for every caller; feature
- * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
- * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
+ * Which agents the side bar shows (`scope`, none for all of them), in the sidebar's top bar, or a single agent picked
+ * elsewhere (such as the Empty draft welcome card). One mutualized `Popover > Command` for every caller; feature flags
+ * toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents" (`multiple`), and the
+ * "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar. `noDrag` marks only the default
+ * trigger button as non-draggable so the surrounding top bar stays draggable.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, noDrag, disabled, className, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; noDrag?: boolean; disabled?: boolean; className?: string; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -52,10 +52,10 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
 				: `All agents (${plural(agents.length, "agent")})`);
 	const defaultTrigger = (
-		<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu}>
+		<Button variant="ghost" size="xs" disabled={disabled} data-slot="agent-picker" data-scope={scope.join(" ")} className={cn("min-w-0 shrink justify-start px-1.5", noDrag && "[-webkit-app-region:no-drag]", className)} aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu}>
 			<Shown picked={picked} />
-			<ChevronsUpDownIcon className="text-muted-foreground" />
-		</SidebarMenuButton>
+			<ChevronsUpDownIcon data-icon="inline-end" className="text-muted-foreground" />
+		</Button>
 	);
 	return (
 		// Modal so Base UI's portal backdrop covers the window's drag regions and iframes, letting any click outside close it.
@@ -132,77 +132,33 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 	);
 }
 
-/** What the trigger says: all agents, the one picked, or the several picked, on one line beside the lens's actions. */
+/** What the trigger says: all agents, the one picked, or the several picked (at most two overlapping circles so the top bar keeps drag room). */
 function Shown({ picked }: { picked: PickerAgent[] }) {
 	if (picked.length === 1) {
 		const a = picked[0];
 		return (
 			<>
-				<AgentAvatar agent={a} size="sm" />
-				<span data-slot="agent-name" className="min-w-0 flex-1 truncate font-medium">{a.id}</span>
+				<span data-icon="inline-start" className="flex shrink-0 items-center">
+					<AgentAvatar agent={a} size="xs" />
+				</span>
+				<span data-slot="agent-name" className="min-w-0 truncate font-medium">{a.id}</span>
 			</>
 		);
 	}
-	if (picked.length > 1) return <PickedGroup picked={picked} />;
-	return (
-		<>
-			<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
-			<span data-slot="agent-name" className="min-w-0 flex-1 truncate font-medium">All agents</span>
-		</>
-	);
-}
-
-/**
- * Several picked agents as overlapping circles beside their count: every picked agent shows while there is room, and
- * only once space runs out do the excess agents fold into `+X`.
- */
-function PickedGroup({ picked }: { picked: PickerAgent[] }) {
-	const row = useRef<HTMLSpanElement>(null);
-	const label = useRef<HTMLSpanElement>(null);
-	const { width } = useResizeObserver({ ref: row as RefObject<HTMLSpanElement> });
-	// Re-measure synchronously when the count label's digit count changes (e.g. "9 agents" -> "10 agents").
-	const [, setLabelW] = useState(0);
-	useLayoutEffect(() => {
-		setLabelW(label.current ? Math.ceil(label.current.getBoundingClientRect().width) : 0);
-	}, [picked.length]);
-	const visible = fittingAvatars(row.current, label.current, width, picked.length);
-	const rest = picked.length - visible;
-	return (
-		<span ref={row} className="flex min-w-0 flex-1 items-center gap-2">
-			<AvatarGroup>
-				{picked.slice(0, visible).map((a) => <AgentAvatar key={a.id} agent={a} size="sm" />)}
-				{rest ? <AvatarGroupCount>{`+${rest}`}</AvatarGroupCount> : null}
-			</AvatarGroup>
-			<span data-slot="agent-name" className="min-w-0 flex-1 truncate font-medium">
-				<span ref={label}>{plural(picked.length, "agent")}</span>
-			</span>
-		</span>
-	);
-}
-
-/**
- * How many overlapping avatars fit beside the count label (`"N agents"`) in `row`. Always shows both when two agents
- * are picked (one avatar plus `+1` takes the same width as two avatars), and otherwise shows as many as fit before
- * folding the rest into `+X`.
- */
-function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, width: number | undefined, count: number): number {
-	if (count <= 2) return count;
-	const group = row?.firstElementChild;
-	const first = group?.firstElementChild;
-	const second = first?.nextElementSibling;
-	if (!row || !label || !width || !(first instanceof HTMLElement) || !(second instanceof HTMLElement)) {
-		return Math.min(count, 2);
+	if (picked.length > 1) {
+		const shown = picked.length === 2 ? picked : picked.slice(0, 1);
+		const rest = picked.length - shown.length;
+		return (
+			<>
+				<AvatarGroup data-icon="inline-start" className="shrink-0">
+					{shown.map((a) => <AgentAvatar key={a.id} agent={a} size="sm" />)}
+					{rest ? <AvatarGroupCount>{`+${rest}`}</AvatarGroupCount> : null}
+				</AvatarGroup>
+				<span data-slot="agent-name" className="min-w-0 truncate font-medium">{plural(picked.length, "agent")}</span>
+			</>
+		);
 	}
-	const firstRect = first.getBoundingClientRect();
-	const avatarW = firstRect.width;
-	const step = Math.abs(second.getBoundingClientRect().left - firstRect.left);
-	if (!avatarW || step <= 0) return Math.min(count, 2);
-	const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
-	const labelW = Math.ceil(label.getBoundingClientRect().width);
-	const avail = width - labelW - gap;
-	if (avatarW + (count - 1) * step <= avail) return count;
-	const slots = Math.floor((avail - avatarW) / step) + 1;
-	return Math.max(1, Math.min(count - 2, slots - 1));
+	return <span data-slot="agent-name" className="min-w-0 truncate font-medium">All agents</span>;
 }
 
 /**

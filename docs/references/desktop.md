@@ -160,12 +160,13 @@ The menu button (☰) at the right of the tab bar opens the code panel, View, Ev
 type `Pine <folder>` in a terminal, for a conversation that works in it. The icon's badge counts
 conversations that wait for you.
 
-**The side bar.** At the top sits a drag bar holding the activity row (active agents beside the
-window buttons, as many as fit while keeping drag space next to the collapse button) and the
-collapse button (`⌘B`) at its upper right. Below it sit the lens bar (Agents, Work, Automations,
-Search), the agent picker paired with the view menu (Group by, Sort by, Show, Reset to defaults),
-and each lens's full-width primary creation button (`New conversation`, `New work`, or `New
-automation`); in Search, a search box for agents, conversations, open tabs and projects. The
+**The side bar.** At the top sits a drag bar holding the agent picker beside the window buttons,
+the activity row (active agents, as many as fit while keeping drag space next to the collapse
+button), and the collapse button (`⌘B`) at its upper right. Below it sits one compact row with the
+lens bar (Agents, Work, Automations, Search) beside the view menu (Group by, Sort by, Show, Reset
+to defaults), followed by each lens's full-width primary creation button (`New conversation`, `New
+work`, or `New automation`); in Search, a search box for agents, conversations, open tabs and
+projects appears directly below. The
 footer stays the same across lenses, showing pine's status, version, and active machine (adapting
 to the side bar's width). Drag the right edge to resize.
 
@@ -216,10 +217,11 @@ grouping by Agent). Hovering swaps the trailing slot for the More button.
 | New group…, Rename…, Avatar…, Agent settings…, Remove… | With one agent shown: for that agent |
 | New agent… | Name, instructions, model; its conversation opens in a tab |
 
-**Activity.** Under the picker sits a line of avatars: every agent that needs you, then those that
-work, failed, or have a new answer, each with a dot (red for needs you and failed). The one agent
-shown alone is left out. Clicking an avatar opens the conversation that needs attention. As many as
-fit show, followed by `+N`, which opens the picker. When nothing's going on, the row hides itself.
+**Activity.** Beside the agent picker in the top bar sits a line of avatars: every agent that needs
+you, then those that work, failed, or have a new answer, each with a dot (red for needs you and
+failed). The one agent shown alone is left out. Clicking an avatar opens the conversation that needs
+attention. As many as fit show, followed by `+N`, which opens the picker. When nothing's going on,
+the row hides itself.
 
 | Mark | What it means |
 |---|---|
@@ -267,8 +269,8 @@ Move to New Window, Pin or Unpin. Closing a tab keeps the conversation and your 
 side bar. With no tab open, `⌘W` closes the window. Close Others and the like keep a tab that waits
 for your answer, and an approval with no tab open opens the agent's main conversation.
 
-**With the keyboard.** In the side bar, Tab moves through the top bar (the activity row and the
-collapse button), the lens bar (arrows move, Enter or Space picks a lens), the agent picker, the
+**With the keyboard.** In the side bar, Tab moves through the top bar (the agent picker, the
+activity row and the collapse button), the lens bar (arrows move, Enter or Space picks a lens), the
 toolbar, then the list: each line or title, then its rows. Arrows move and Enter opens. A row of tabs is one Tab stop (arrows, then Enter or Space). A row's
 buttons (`⋯`, the folder button) show on hover or keyboard focus, always in a narrow window, and are
 Tab stops after their row. The toolbar always shows.
