@@ -49,6 +49,7 @@ import { Composer } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
+import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
 import { ImageAttachment, ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
@@ -789,6 +790,11 @@ async function branchMenu(tab: Tab, task: number): Promise<void> {
 
 /** One item of a conversation, drawn as what it is. */
 export const Row = memo(function Row({ item, tab, last, openQuestions }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean }) {
+	const body = rowContent(item, tab, last, openQuestions);
+	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
+});
+
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
@@ -898,7 +904,7 @@ export const Row = memo(function Row({ item, tab, last, openQuestions }: { item:
 		case "entry":
 			return <Entry entry={item.entry} agent={tab.agent} />;
 	}
-});
+}
 
 /** Memoized wrapper around `MessageScrollerItem` + `Row` so unchanged messages skip reconciliation entirely. */
 const TranscriptRow = memo(function TranscriptRow({ item, v, tab, scrollAnchor, last, openQuestions }: { item: Item; v: number; tab: Tab; scrollAnchor: boolean; last: boolean; openQuestions: boolean }) {
@@ -1899,6 +1905,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<FollowSent sent={scroll === "follow" ? sent : undefined} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps a few lines of room above a card (`COMPOSER_QUESTION`). */}
+					<LightboxGalleryProvider>
 					<MessageScrollArea className="min-h-12 flex-1">
 						<MessageScrollViewport ref={scroller} data-glide={glide ? "" : undefined} onScrollEnd={() => setGlide(false)} className="motion-safe:data-glide:scroll-smooth">
 							{/* The column of the conversation, under the head and above the input. */}
@@ -1954,6 +1961,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 						</MessageScrollViewport>
 						<MessageScrollerButton />
 					</MessageScrollArea>
+					</LightboxGalleryProvider>
 					{/* After MessageScrollArea so its layout effect runs after MessageScrollContent applies defaultScrollPosition="start". */}
 					{chat ? <ScrollMemory tab={tab} root={scroller} initial={savedScroll} /> : null}
 				</MessageScrollerProvider>

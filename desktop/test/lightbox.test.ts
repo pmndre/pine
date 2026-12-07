@@ -4,10 +4,14 @@ import {
 	annotatedFilename,
 	arrowHeadPoints,
 	clampPointToImage,
+	clampSlideIndex,
 	DOUBLE_TAP_ZOOM,
 	isMeaningfulAnnotation,
 	lightboxZoomBounds,
 	normalizeRect,
+	resolveSwipeDirection,
+	slideGroupBreaks,
+	stepSlideIndex,
 	strokeWidthForImage,
 	toggleRelZoom,
 	ZOOM_STEPS,
@@ -75,4 +79,37 @@ test("annotatedFilename produces safe PNG names", () => {
 	assert.equal(annotatedFilename("Changes panel — 3 states.png"), "changes-panel-3-states-annotated.png");
 	assert.equal(annotatedFilename(""), "image-annotated.png");
 	assert.equal(annotatedFilename(undefined), "image-annotated.png");
+});
+
+test("clampSlideIndex and stepSlideIndex clamp cleanly at gallery bounds", () => {
+	assert.equal(clampSlideIndex(-3, 4), 0);
+	assert.equal(clampSlideIndex(2, 4), 2);
+	assert.equal(clampSlideIndex(9, 4), 3);
+	assert.equal(clampSlideIndex(1, 0), 0);
+
+	assert.equal(stepSlideIndex(0, 4, "prev"), 0);
+	assert.equal(stepSlideIndex(0, 4, "next"), 1);
+	assert.equal(stepSlideIndex(3, 4, "next"), 3);
+	assert.equal(stepSlideIndex(3, 4, "prev"), 2);
+});
+
+test("slideGroupBreaks marks boundaries only between different named message groups", () => {
+	const breaks = slideGroupBreaks([
+		{ groupId: "msg-1" },
+		{ groupId: "msg-1" },
+		{ groupId: "msg-2" },
+		{ groupId: "msg-2" },
+		{ groupId: "msg-3" },
+		{},
+		{ groupId: "msg-4" },
+	]);
+	assert.deepEqual([...breaks], [2, 4]);
+});
+
+test("resolveSwipeDirection distinguishes intentional horizontal swipes from vertical/small gestures", () => {
+	assert.equal(resolveSwipeDirection(80, 10), "prev");
+	assert.equal(resolveSwipeDirection(-80, -12), "next");
+	assert.equal(resolveSwipeDirection(30, 0), null);
+	assert.equal(resolveSwipeDirection(60, 50), null);
+	assert.equal(resolveSwipeDirection(0, 120), null);
 });

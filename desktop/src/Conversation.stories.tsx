@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
+import { LightboxGalleryProvider } from "@/components/image-lightbox";
 import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
 import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider } from "@/components/ui/message-scroller";
 import type { Approval } from "./api.ts";
@@ -20,6 +21,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 	return (
 		<div className="flex h-160 w-full max-w-160 flex-col">
 			<MessageScrollerProvider defaultScrollPosition="start">
+				<LightboxGalleryProvider>
 				<MessageScrollArea>
 					<MessageScrollViewport>
 						<MessageScrollContent className="gap-3.5">
@@ -32,6 +34,7 @@ function Items({ items, running, turns, folded }: { items: Made[]; /** Tasks at 
 					</MessageScrollViewport>
 					<MessageScrollerButton />
 				</MessageScrollArea>
+				</LightboxGalleryProvider>
 			</MessageScrollerProvider>
 		</div>
 	);
