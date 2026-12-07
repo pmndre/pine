@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpIcon, ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -1315,8 +1315,7 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 
 /**
  * The conversation's title in `ConvHead`: hovering or focusing shows the full opening prompt
- * in blockquote style (scrollable if long, with quotes and attachments), plus a quiet button
- * (and clicking the title itself) to jump straight back to it.
+ * (scrollable if long, with quotes and attachments); clicking jumps back to it.
  */
 function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
 	const [open, setOpen] = useState(false);
@@ -1333,7 +1332,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 						size="xs"
 						data-slot="breadcrumb-page"
 						aria-current="page"
-						className="min-w-0 shrink font-normal text-foreground"
+						className="min-w-0 max-w-full shrink font-normal text-foreground"
 						onClick={onJump ? () => {
 							setOpen(false);
 							onJump();
@@ -1343,62 +1342,45 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 			>
 				<span className="truncate">{title}</span>
 			</HoverCardTrigger>
-			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-fit max-w-[min(32rem,calc(100vw-2rem))] flex-col gap-2">
+			<HoverCardContent align="start" data-slot="first-prompt-card" className="w-fit max-w-[min(32rem,calc(100vw-2rem))]">
 				<ScrollArea className="flex max-h-80 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<ScrollContent>
-						<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-sm leading-relaxed text-muted-foreground italic select-text">
-							{prompt.quotes?.length ? (
-								<div className="flex flex-col gap-1.5">
-									{prompt.quotes.map((q, i) => (
-										<p key={i} className="border-s-2 border-border ps-2 text-xs whitespace-pre-wrap break-words text-muted-foreground/80">
-											{q.text}
-										</p>
-									))}
-								</div>
-							) : null}
-							{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
-							{hasMedia ? (
-								<div className="flex flex-wrap gap-2 pt-0.5 not-italic">
-									{prompt.images?.map((img, i) => (
-										<Attachment key={`img:${i}`} size="xs" orientation="vertical">
-											<AttachmentMedia variant="image">
-												<img src={img.url} alt={img.name} draggable={false} />
-											</AttachmentMedia>
-											<AttachmentContent>
-												<AttachmentTitle>{img.name}</AttachmentTitle>
-											</AttachmentContent>
-										</Attachment>
-									))}
-									{prompt.files?.map((file, i) => (
-										<Attachment key={`file:${i}`} size="xs">
-											<AttachmentMedia>
-												<PaperclipIcon />
-											</AttachmentMedia>
-											<AttachmentContent>
-												<AttachmentTitle>{file}</AttachmentTitle>
-											</AttachmentContent>
-										</Attachment>
-									))}
-								</div>
-							) : null}
-						</blockquote>
+					<ScrollContent className="flex flex-col gap-2 text-sm leading-relaxed select-text">
+						{prompt.quotes?.length ? (
+							<div className="flex flex-col gap-1.5">
+								{prompt.quotes.map((q, i) => (
+									<p key={i} className="border-s-2 border-border ps-2 text-xs whitespace-pre-wrap break-words text-muted-foreground">
+										{q.text}
+									</p>
+								))}
+							</div>
+						) : null}
+						{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
+						{hasMedia ? (
+							<div className="flex flex-wrap gap-2 pt-0.5">
+								{prompt.images?.map((img, i) => (
+									<Attachment key={`img:${i}`} size="xs" orientation="vertical">
+										<AttachmentMedia variant="image">
+											<img src={img.url} alt={img.name} draggable={false} />
+										</AttachmentMedia>
+										<AttachmentContent>
+											<AttachmentTitle>{img.name}</AttachmentTitle>
+										</AttachmentContent>
+									</Attachment>
+								))}
+								{prompt.files?.map((file, i) => (
+									<Attachment key={`file:${i}`} size="xs">
+										<AttachmentMedia>
+											<PaperclipIcon />
+										</AttachmentMedia>
+										<AttachmentContent>
+											<AttachmentTitle>{file}</AttachmentTitle>
+										</AttachmentContent>
+									</Attachment>
+								))}
+							</div>
+						) : null}
 					</ScrollContent>
 				</ScrollArea>
-				{onJump ? (
-					<Button
-						variant="ghost"
-						size="xs"
-						data-action="jump-first-prompt"
-						className="self-end text-muted-foreground"
-						onClick={() => {
-							setOpen(false);
-							onJump();
-						}}
-					>
-						<ArrowUpIcon data-icon="inline-start" />
-						Go to first prompt
-					</Button>
-				) : null}
 			</HoverCardContent>
 		</HoverCard>
 	);
@@ -1447,26 +1429,26 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 				<BreadcrumbList className="flex-nowrap text-xs">
 					{where ? (
 						<>
-							<BreadcrumbItem className="min-w-0 max-w-64">{where}</BreadcrumbItem>
-							<BreadcrumbSeparator />
+							<BreadcrumbItem className="max-w-56 shrink-0">{where}</BreadcrumbItem>
+							<BreadcrumbSeparator className="shrink-0" />
 						</>
 					) : group ? (
 						<>
-							<BreadcrumbItem className="min-w-0 max-w-44">
+							<BreadcrumbItem className="max-w-40 shrink-0">
 								<span data-slot="conversation-group" className="truncate">{group}</span>
 							</BreadcrumbItem>
-							<BreadcrumbSeparator />
+							<BreadcrumbSeparator className="shrink-0" />
 						</>
 					) : null}
 					{ancestors.map((c) => (
 						<Fragment key={c.key}>
-							<BreadcrumbItem className="min-w-0 max-w-44">
+							<BreadcrumbItem className="max-w-40 shrink-0">
 								<BreadcrumbLink render={<button type="button" />} className="truncate" title={c.title} onClick={c.open}>{c.known ? c.label : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />}</BreadcrumbLink>
 							</BreadcrumbItem>
-							<BreadcrumbSeparator />
+							<BreadcrumbSeparator className="shrink-0" />
 						</Fragment>
 					))}
-					<BreadcrumbItem className="min-w-0">
+					<BreadcrumbItem className="min-w-0 shrink">
 						{!titleKnown ? (
 							// Not known yet: a bar in its place, at the line's height, as in the sidebar and the tabs.
 							<Skeleton data-slot="title-skeleton" className="h-3 w-28" />

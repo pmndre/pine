@@ -47,11 +47,11 @@ function Head(props: LocationMenuProps) {
 		<div className="flex h-10 max-w-xl items-center gap-2 rounded-xl border bg-background px-2 text-xs">
 			<Breadcrumb className="min-w-0 shrink">
 				<BreadcrumbList className="flex-nowrap text-xs">
-					<BreadcrumbItem className="min-w-0 max-w-64">
+					<BreadcrumbItem className="max-w-56 shrink-0">
 						<Menu {...props} />
 					</BreadcrumbItem>
-					<BreadcrumbSeparator />
-					<BreadcrumbItem className="min-w-0">
+					<BreadcrumbSeparator className="shrink-0" />
+					<BreadcrumbItem className="min-w-0 shrink">
 						<BreadcrumbPage className="truncate">new conversation</BreadcrumbPage>
 					</BreadcrumbItem>
 				</BreadcrumbList>
