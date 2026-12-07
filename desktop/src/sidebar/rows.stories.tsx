@@ -230,7 +230,7 @@ export const CornerMarks: Story = {
 			["main:working chat", new Set([2])],
 		]);
 		store.ended = new Map([
-			["main:unread worktree", "done"],
+			["main:unread worktree", "unread"],
 			["main:failed & pinned", "failed"],
 		]);
 		return () => void Object.assign(store, { ended });
