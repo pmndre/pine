@@ -20,7 +20,7 @@ import { agentSectionKey, groupSectionKey, sectionTintStyle } from "../section-c
 import { plural, shortAgo } from "../text.ts";
 import { agentItems, agentMenu, agentPicked, pickFolder } from "./agent-menu.ts";
 import { DROP_TARGET, endDrag, startDrag, useDrop } from "./drag.ts";
-import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, rowsPick, SubtaskRow, treeRail, UNDER_ACTIONS } from "./rows.tsx";
+import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, rowsPick, SubtaskRow, treeRail, UNDER_ACTIONS } from "./rows.tsx";
 
 /**
  * A group of an agent's conversations: its line folds it, by the chevron at its start as every line does (Enter or
@@ -90,7 +90,7 @@ export function ConversationGroup({ agent, name, rows, sectionKey, children }: {
 			<CollapsibleContent className={treeRail(s.sidebarLayout, true)}>
 				{children ?? (
 					<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-						{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
+						{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
 					</Listbox>
 				)}
 			</CollapsibleContent>
@@ -115,7 +115,7 @@ function Conversations({ a }: { a: AgentInfo }) {
 			{head.length ? (
 				<div data-slot="own-conversation" {...ownDrop} className={DROP_TARGET}>
 					<Listbox aria-label={`${a.id}'s own conversation`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-						{head.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
+						{head.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} last={isLastAtDepth(head, i)} hasChild={(head[i + 1]?.depth ?? 0) > depth} />)}
 					</Listbox>
 				</div>
 			) : null}
@@ -123,7 +123,7 @@ function Conversations({ a }: { a: AgentInfo }) {
 			{rest.length ? (
 				<div data-slot="loose-conversations" {...looseDrop} className={DROP_TARGET}>
 					<Listbox aria-label={`Conversations with ${a.id}`} className="outline-none" {...LISTBOX} {...pick} render={<SidebarMenu />}>
-						{rest.map(({ c, depth }) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} />)}
+						{rest.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={a.id} c={c} depth={depth} last={isLastAtDepth(rest, i)} hasChild={(rest[i + 1]?.depth ?? 0) > depth} />)}
 					</Listbox>
 				</div>
 			) : null}
@@ -216,7 +216,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 			<div data-slot="agent-section" data-section={key} data-agent={a.id} data-only="" data-section-tinted={color ? "" : undefined} style={sectionTintStyle(color)} className="flex flex-col">
 				{line}
 				{subs.length ? (
-					<div className={agentRail(s.sidebarLayout, true)}>
+					<div className={agentRail(s.sidebarLayout, true, true)}>
 						<Listbox aria-label={`Running sub-tasks of ${a.id}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
 							{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} />)}
 						</Listbox>

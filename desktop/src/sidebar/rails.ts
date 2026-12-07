@@ -1,0 +1,55 @@
+import type { SidebarLayout } from "../bridge.ts";
+
+const RAIL_STRAIGHT = "border-l border-sidebar-border pl-1";
+const RAIL_CURVED = "relative pl-[5px] before:pointer-events-none before:absolute before:top-0 before:bottom-4 before:left-0 before:w-[9px] before:rounded-bl-[6px] before:border-b before:border-l before:border-sidebar-border before:content-['']";
+/** Curved rail ending at the vertical center of a compact (`size="sm"`, `h-7`) row such as a running sub-task. */
+const RAIL_CURVED_SM = "relative pl-[5px] before:pointer-events-none before:absolute before:top-0 before:bottom-3.5 before:left-0 before:w-[9px] before:rounded-bl-[6px] before:border-b before:border-l before:border-sidebar-border before:content-['']";
+
+/** Subtle left vertical rail centered beneath a 16px leading icon (p-2 + 8px - 0.5px border), keeping the right edge flush. */
+export const TREE_RAIL = `ml-[15.5px] ${RAIL_STRAIGHT}`;
+export const TREE_RAIL_CURVED = `ml-[15.5px] ${RAIL_CURVED}`;
+
+/** Subtle left vertical rail centered beneath a 24px `AgentAvatar size="sm"` (p-2 + 12px - 0.5px border), keeping the right edge flush. */
+export const AGENT_RAIL = `ml-[19.5px] ${RAIL_STRAIGHT}`;
+export const AGENT_RAIL_CURVED = `ml-[19.5px] ${RAIL_CURVED}`;
+export const AGENT_RAIL_CURVED_SM = `ml-[19.5px] ${RAIL_CURVED_SM}`;
+
+/** Rail classes for a 16px-icon parent (`ProjectLine`, `ConversationGroup`); `always` keeps level-2 nesting visible in `flush` mode. */
+export const treeRail = (layout: SidebarLayout, always = false): string | undefined =>
+	layout === "curved" ? TREE_RAIL_CURVED : layout === "tree" ? TREE_RAIL : always ? TREE_RAIL_CURVED : undefined;
+
+/** Rail classes for a 24px-avatar parent (`AgentSection`); `always` keeps level-2 nesting visible in `flush` mode, `sm` centers the curve on `h-7` rows. */
+export const agentRail = (layout: SidebarLayout, always = false, sm = false): string | undefined => {
+	const curved = sm ? AGENT_RAIL_CURVED_SM : AGENT_RAIL_CURVED;
+	return layout === "curved" ? curved : layout === "tree" ? AGENT_RAIL : always ? curved : undefined;
+};
+
+/**
+ * Nested rail offsets for rows inside the same Listbox (conversation branches and running sub-tasks), capped at four
+ * levels. Each step adds 20.5px (border 1px + pl-1 4px + p-2 8px + icon/2 8px - 0.5px) so its 1px rail stays centered
+ * directly beneath its parent row's 16px icon.
+ */
+const NEST_OFFSET = ["", "ml-[15.5px]", "ml-9", "ml-[56.5px]", "ml-[77px]"] as const;
+
+/**
+ * Nesting classes for a row at `depth` inside a sidebar Listbox (`0` is flush-left). In curved and flush layouts, the
+ * last sibling at `depth` closes the rail with a curved tail (`last`); intermediate siblings and `tree` mode keep a
+ * straight vertical rail. `sm` centers the curve on compact `h-7` rows (`SubtaskRow`).
+ */
+export function nest(depth: number, layout: SidebarLayout = "curved", last = false, sm = false): string {
+	const offset = NEST_OFFSET[Math.min(Math.max(depth, 0), NEST_OFFSET.length - 1)];
+	if (!offset) return "";
+	const rail = last && layout !== "tree" ? (sm ? RAIL_CURVED_SM : RAIL_CURVED) : RAIL_STRAIGHT;
+	return `${offset} ${rail}`;
+}
+
+/** Whether a threaded row at `index` is the last sibling at its depth under its parent (no later row at the same depth before ascending). */
+export function isLastAtDepth(rows: ReadonlyArray<{ depth: number }>, index: number): boolean {
+	const d = rows[index]?.depth ?? 0;
+	if (d <= 0) return false;
+	for (let j = index + 1; j < rows.length; j++) {
+		if (rows[j].depth < d) return true;
+		if (rows[j].depth === d) return false;
+	}
+	return true;
+}

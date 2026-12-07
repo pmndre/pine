@@ -207,5 +207,10 @@ export const WithSubtasks: Story = {
 		await expect(parent.nextElementSibling).toBe(sub1);
 		await expect(sub1.nextElementSibling).toBe(sub2);
 		await expect(sub2.textContent).toContain("scout · check VAT filing deadline");
+		// First subtask keeps a straight vertical rail; last subtask closes with the compact curved tail.
+		await expect(sub1.className).toContain("border-l");
+		await expect(sub1.className).not.toContain("before:rounded-bl-");
+		await expect(sub2.className).toContain("before:rounded-bl-");
+		await expect(sub2.className).toContain("before:bottom-3.5");
 	},
 };
