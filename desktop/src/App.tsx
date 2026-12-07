@@ -1161,29 +1161,34 @@ function Edge({ h, next }: { h: dock.Handle; next?: string }) {
 }
 
 /**
- * The window's tabs arranged in groups, as the layout says (dock.ts): each group a bar of tabs over the content of the
- * one in front. Everything is laid out here and drawn in one flat layer each (bars, bodies, edges), keyed by what it
- * is and never by where it lies: a tab moved to another group, or a group split in two, moves on the screen without
- * being drawn anew, so that a conversation keeps its place, the terminal its shell and the view its frame.
+ * The window's tabs arranged in groups (dock.ts) in a wide window, or one row of all tabs over the active one with
+ * panes as sheets in a narrow one (`s.sheets`). Everything is drawn in one flat layer per kind (bars, bodies,
+ * edges/sheets), with the bodies layer always keyed by item (`t<id>`, `pane:*`, `g-none`) and never by mode or
+ * position: moving a tab to another group, splitting a group, or crossing the 1024px breakpoint keeps the active
+ * conversation mounted in place — no remount, no scroll flash, and no lost local state.
  */
 function DockArea({ column }: { column: boolean }) {
 	const s = useModel(store);
+	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
+	useMediaQuery(ROOM);
+	const sheets = s.sheets;
 	const [room, setRoom] = useState<{ width: number; height: number }>();
 	// A ref of a callback that stays the same, so that the room is observed once, from when it is there.
+	// Seeding from `getBoundingClientRect` keeps `room` ready even if the window starts narrow and widens before ResizeObserver fires.
 	const measure = useCallback((el: HTMLDivElement | null) => {
 		if (!el) return;
-		const observer = new ResizeObserver(([entry]) => {
-			const { width, height } = entry.contentRect;
-			setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
-		});
+		const update = (width: number, height: number) => setRoom((was) => (was && was.width === width && was.height === height ? was : { width, height }));
+		const rect = el.getBoundingClientRect();
+		if (rect.width || rect.height) update(rect.width, rect.height);
+		const observer = new ResizeObserver(([entry]) => update(entry.contentRect.width, entry.contentRect.height));
 		observer.observe(el);
 		return () => observer.disconnect();
 	}, []);
-	const dragging = s.dragging !== undefined || s.tabDragIn;
+	const dragging = !sheets && (s.dragging !== undefined || s.tabDragIn);
 	// With no tab open the window says so, whatever panes were open: they come back with the next tab.
 	const tree = s.tabs.length ? s.dock : NONE;
 	const groups = dock.groupsOf(tree);
-	const area = room ? { x: column ? 0 : GAP, y: 0, width: room.width - GAP - (column ? 0 : GAP), height: room.height - GAP } : undefined;
+	const area = !sheets && room ? { x: column ? 0 : GAP, y: 0, width: room.width - GAP - (column ? 0 : GAP), height: room.height - GAP } : undefined;
 	const at = area ? dock.layout(tree, area, GAP, least()) : undefined;
 	/** Where a group's body lies: under its bar. */
 	const bodyOf = (id: string): dock.Rect | undefined => {
@@ -1195,40 +1200,58 @@ function DockArea({ column }: { column: boolean }) {
 	// Each group's tab in front, drawn in its body; sorted by what it is, so that the order of the layer never changes.
 	const shown = groups.map((g) => ({ g, item: g.front && (paneOf(g.front) !== "view" || s.hasView) ? g.front : undefined })).sort((a, b) => (a.item ?? a.g.id).localeCompare(b.item ?? b.g.id));
 	const byId = [...groups].sort((a, b) => a.id.localeCompare(b.id));
+	const tab = s.active;
+	// Always one array at the same child position so React reconciles the active body's wrapper div and `<Body>` by key across `sheets` toggles.
+	const bodies: Array<{ key: string; item?: string; g?: dock.Group; rect?: dock.Rect }> = sheets
+		? [{ key: tab?.item ?? NONE.id, item: tab?.item }]
+		: at
+			? shown.map(({ g, item }) => ({ key: item ?? g.id, item, g, rect: bodyOf(g.id)! }))
+			: [];
 	return (
-		<div ref={measure} data-slot="dock" data-dropping={dragging || undefined} className="relative min-h-0 min-w-0 flex-1">
-			{at ? (
+		<div
+			ref={measure}
+			data-slot={sheets ? undefined : "dock"}
+			data-dropping={dragging || undefined}
+			className={sheets ? "flex min-h-0 min-w-0 flex-1 flex-col" : "relative min-h-0 min-w-0 flex-1"}
+		>
+			{sheets ? (
+				<TitleBar />
+			) : at ? (
+				byId.map((g) => {
+					const r = at.groups.get(g.id)!;
+					return (
+						<div key={g.id} className="absolute flex flex-col" style={{ left: r.x, top: r.y, width: r.width }}>
+							<GroupBar g={g} sides={at.sides.get(g.id)!} column={column} />
+						</div>
+					);
+				})
+			) : null}
+			{bodies.map((b) => (
+				<div
+					key={b.key}
+					id={!sheets ? (b.item === PANE.code ? "code-panel" : b.item === PANE.view ? "view-panel" : undefined) : undefined}
+					data-slot={sheets ? "room" : "group-body"}
+					data-group={b.g?.id}
+					data-index={b.g ? groups.indexOf(b.g) : undefined}
+					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
+					data-focus={(b.g && s.focus === b.g.id) || undefined}
+					// Clipped in dock mode: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
+					className={sheets ? cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && "pl-1.5") : "absolute flex overflow-hidden"}
+					style={b.rect ? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height } : undefined}
+					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
+					// into view focuses its input by itself, which would take the window from the tab just moved.
+					onPointerDownCapture={b.g ? () => s.focus !== b.g!.id && s.focusGroup(b.g!.id) : undefined}
+				>
+					{b.item ? <Body item={b.item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
+				</div>
+			))}
+			{sheets ? (
 				<>
-					{byId.map((g) => {
-						const r = at.groups.get(g.id)!;
-						return (
-							<div key={g.id} className="absolute flex flex-col" style={{ left: r.x, top: r.y, width: r.width }}>
-								<GroupBar g={g} sides={at.sides.get(g.id)!} column={column} />
-							</div>
-						);
-					})}
-					{shown.map(({ g, item }) => {
-						const r = bodyOf(g.id)!;
-						return (
-							<div
-								key={item ?? g.id}
-								id={item === PANE.code ? "code-panel" : item === PANE.view ? "view-panel" : undefined}
-								data-slot="group-body"
-								data-group={g.id}
-								data-index={groups.indexOf(g)}
-								data-edges={(["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(g.id)?.[e]).join(" ")}
-								data-focus={s.focus === g.id || undefined}
-								// Clipped: in a window too small for every group's least, a group's content is cut at its edge and never drawn over its neighbour.
-								className="absolute flex overflow-hidden"
-								style={{ left: r.x, top: r.y, width: r.width, height: r.height }}
-								// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
-								// into view focuses its input by itself, which would take the window from the tab just moved.
-								onPointerDownCapture={() => s.focus !== g.id && s.focusGroup(g.id)}
-							>
-								{item ? <Body item={item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
-							</div>
-						);
-					})}
+					{s.shown("code") ? <Body item={PANE.code} /> : null}
+					{s.shown("view") ? <ViewAside /> : null}
+				</>
+			) : at ? (
+				<>
 					{at.handles.map((h) => {
 						const after = dock.findNode(tree, h.split);
 						const panes = after?.kind === "split" ? dock.itemsOf(after.children[h.index + 1]).map(paneOf).filter(Boolean).join(" ") : "";
@@ -1507,8 +1530,6 @@ export function App() {
 	// own sheet. (The panel beside a conversation does the same below `lg`: CodePanel.tsx.)
 	const narrow = useIsMobile();
 	const column = s.sidebar && !narrow;
-	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
-	useMediaQuery(ROOM);
 	// The window itself: one continuous surface behind the sidebar, top tab bar, and panel gutters.
 	// When a backdrop material is active it uses --sidebar (frosted glass); otherwise solid --muted.
 	return (
@@ -1532,19 +1553,7 @@ export function App() {
 						) : null}
 						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
 							<SidebarSignals />
-							{s.sheets ? (
-								// A narrow window: one row of all the tabs, the one in front under it, and a pane as a sheet over it.
-								<div className="flex min-w-0 flex-1 flex-col">
-									<TitleBar />
-									<div data-slot="room" className={cn("flex min-h-0 flex-1 pr-1.5 pb-1.5", !column && "pl-1.5")}>
-										{tab ? <Body item={tab.item} /> : s.loadingWorkspace ? <PaneFrame><ConversationSkeleton /></PaneFrame> : <NoTab />}
-										{s.shown("code") ? <Body item={PANE.code} /> : null}
-										{s.shown("view") ? <ViewAside /> : null}
-									</div>
-								</div>
-							) : (
-								<DockArea column={column} />
-							)}
+							<DockArea column={column} />
 						</ResizablePanel>
 					</ResizablePanelGroup>
 				</SidebarProvider>
