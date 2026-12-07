@@ -263,7 +263,7 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 					tabIndex={-1}
 					aria-label={label}
 					data-scope-toggle={agent.id}
-					className="hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
+					className="-my-0.5 hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
 					onPointerEnter={() => setOver(true)}
 					onPointerLeave={() => setOver(false)}
 					onPointerDown={(e) => e.preventDefault()}
