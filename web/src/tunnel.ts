@@ -378,7 +378,7 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: { batch(ev
 							if (!block.startsWith("data: ")) continue;
 							try {
 								batch.push(JSON.parse(block.slice(6)));
-								timer ??= setTimeout(flush, 24);
+								timer ??= setTimeout(flush, 12);
 							} catch {
 								// A malformed frame is skipped; the stream goes on.
 							}

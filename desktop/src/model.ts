@@ -7250,6 +7250,18 @@ export class Store extends Model {
 	}
 
 	private dirty = new Set<Model>();
+	private streamDirty = new Set<Model>();
+	private streamFrame: number | undefined;
+
+	private flushStreams(): void {
+		if (this.streamFrame !== undefined && typeof cancelAnimationFrame === "function") {
+			cancelAnimationFrame(this.streamFrame);
+		}
+		this.streamFrame = undefined;
+		if (!this.streamDirty.size) return;
+		for (const m of this.streamDirty) m.touch();
+		this.streamDirty.clear();
+	}
 
 	onEvents(batch: PineEvent[]): void {
 		for (const tap of this.taps) {
@@ -7266,10 +7278,27 @@ export class Store extends Model {
 				console.error("event", e.topic, err);
 			}
 		}
-		for (const m of this.dirty) m.touch();
-		this.dirty.clear();
-		// Questions open and close with the turns of a conversation: the app's icon follows.
-		this.badge();
+		if (this.dirty.size > 0) {
+			// Structural change in this batch: flush any pending stream deltas synchronously in the same commit.
+			if (this.streamFrame !== undefined && typeof cancelAnimationFrame === "function") {
+				cancelAnimationFrame(this.streamFrame);
+				this.streamFrame = undefined;
+			}
+			for (const m of this.streamDirty) this.dirty.add(m);
+			this.streamDirty.clear();
+			for (const m of this.dirty) m.touch();
+			this.dirty.clear();
+			// Questions open and close with the turns of a conversation: the app's icon follows.
+			this.badge();
+		} else if (this.streamDirty.size > 0) {
+			// Steady-state streaming deltas: coalesce onto the next animation frame so we never parse/render
+			// faster than the display refreshes, while keeping Node tests synchronous.
+			if (typeof requestAnimationFrame === "function") {
+				this.streamFrame ??= requestAnimationFrame(() => this.flushStreams());
+			} else {
+				this.flushStreams();
+			}
+		}
 	}
 
 	/**
@@ -7295,11 +7324,13 @@ export class Store extends Model {
 		const [ns, , kind] = e.topic.split("/");
 		// A tool call or a task of any agent ended: a file may be another one now, whoever has it open, with a tab or without.
 		if (p.task !== undefined && ((kind === "tool" && p.phase !== "start") || kind === "done")) this.diskChanged();
-		const log = this.tabs.find((t) => t.kind === "events");
-		if (log && !/\/(delta|thinking|message)$/.test(e.topic)) {
-			log.log.push(e);
-			if (log.log.length > 1000) log.log.splice(0, log.log.length - 1000);
-			this.dirty.add(log);
+		if (kind !== "delta" && kind !== "thinking" && kind !== "message") {
+			const log = this.tabs.find((t) => t.kind === "events");
+			if (log) {
+				log.log.push(e);
+				if (log.log.length > 1000) log.log.splice(0, log.log.length - 1000);
+				this.dirty.add(log);
+			}
 		}
 
 		if (ns === "approval") {
@@ -7454,9 +7485,14 @@ export class Store extends Model {
 
 		// A conversation that is still being read takes what happens in it once its history stands (fill):
 		// until then nothing says which of it the history shows already. Other already-loaded tabs still get the event.
-		const held = new Set(this.tabs.filter((t) => t.kind === "chat" && t.held && (t.roots.has(p.root) || (t.agent === p.agent && t.session === p.session))));
-		for (const f of held) f.held!.push(e);
-		this.turnEvent(kind, p, e, held.size ? (t) => !held.has(t) : undefined);
+		let held: Set<Tab> | undefined;
+		for (const t of this.tabs) {
+			if (t.kind === "chat" && t.held && (t.roots.has(p.root) || (t.agent === p.agent && t.session === p.session))) {
+				t.held.push(e);
+				(held ??= new Set()).add(t);
+			}
+		}
+		this.turnEvent(kind, p, e, held ? (t) => !held.has(t) : undefined);
 	}
 
 	/** What happened in a turn of a conversation, for the tab(s) that show it. */
@@ -7797,13 +7833,13 @@ export class Store extends Model {
 	private live(tab: Tab, kind: string, p: any, depth: number, opts?: { replay?: boolean; ts?: number }): void {
 		const replay = opts?.replay === true;
 		const at = opts?.ts ?? Date.now();
-		// Fast path: steady-state streaming text deltas only touch `tab.streamModel` so only the single active row re-renders.
+		// Fast path: steady-state streaming text deltas only touch `tab.streamModel` (frame-coalesced) so only the single active row re-renders.
 		if (!replay && kind === "delta" && depth === 0 && !tab.thinking && !tab.thoughts.has(p.task)) {
 			const existing = tab.answers.get(p.task);
 			if (existing) {
 				existing.text += p.text;
 				existing.v++;
-				this.dirty.add(tab.streamModel);
+				this.streamDirty.add(tab.streamModel);
 				return;
 			}
 		}
@@ -7812,7 +7848,7 @@ export class Store extends Model {
 			if (existing) {
 				existing.text += p.text;
 				this.redraw(existing);
-				this.dirty.add(tab.streamModel);
+				this.streamDirty.add(tab.streamModel);
 				return;
 			}
 		}
