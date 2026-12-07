@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpIcon, ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, ImageIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -1314,14 +1314,136 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * What a conversation is, in one line at its top, as a path: where it came from, which it is, and where it works (its
- * worktree or folder); and how full its context is. Whose it is, its tab says.
+ * The conversation's title in `ConvHead`: hovering or focusing opens a card with the full opening prompt
+ * (scrollable if long, with any quotes or attachments), plus one-click Copy and Go to start actions.
  */
-function ConvHead({ tab }: { tab: Tab }) {
+function FirstPromptTitle({ title, customName, prompt, onJump }: { title: string; customName?: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
+	const [open, setOpen] = useState(false);
+	const [copied, setCopied] = useState(false);
+	useTick(60_000, Boolean(open && prompt.at));
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(false), 2000);
+		return () => clearTimeout(t);
+	}, [copied]);
+	const body = prompt.text.trim();
+	const copyText = body || prompt.quotes?.map((q) => q.text).join("\n\n").trim() || "";
+	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
+	return (
+		<HoverCard open={open} onOpenChange={setOpen}>
+			<HoverCardTrigger
+				delay={120}
+				closeDelay={150}
+				render={
+					<Button
+						variant="ghost"
+						size="xs"
+						data-slot="breadcrumb-page"
+						aria-current="page"
+						className="min-w-0 shrink font-normal text-foreground"
+						onClick={() => setOpen(true)}
+					/>
+				}
+			>
+				<span className="truncate">{title}</span>
+			</HoverCardTrigger>
+			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2.5 p-3">
+				<div className="flex flex-col gap-0.5">
+					{customName ? <div className="font-medium break-words text-foreground">{customName}</div> : null}
+					<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+						<span>First prompt</span>
+						{prompt.at ? (
+							<time dateTime={new Date(prompt.at).toISOString()} title={new Date(prompt.at).toLocaleString()}>
+								{ago(prompt.at)}
+							</time>
+						) : null}
+					</div>
+				</div>
+				<ScrollArea className="flex max-h-72 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ScrollContent className="flex flex-col gap-2 pr-1">
+						{prompt.quotes?.length ? (
+							<div className="flex flex-col gap-1.5">
+								{prompt.quotes.map((q, i) => (
+									<blockquote key={i} className="border-l-2 border-border pl-2 text-xs whitespace-pre-wrap break-words text-muted-foreground select-text">
+										{q.text}
+									</blockquote>
+								))}
+							</div>
+						) : null}
+						{body ? <p className="text-sm leading-relaxed whitespace-pre-wrap break-words text-foreground select-text">{body}</p> : null}
+						{hasMedia ? (
+							<div className="flex flex-wrap gap-1.5">
+								{prompt.images?.map((img, i) => (
+									<Badge key={`img:${i}`} variant="secondary" className="max-w-full">
+										<ImageIcon data-icon="inline-start" />
+										<span className="truncate">{img.name}</span>
+									</Badge>
+								))}
+								{prompt.files?.map((file, i) => (
+									<Badge key={`file:${i}`} variant="secondary" className="max-w-full">
+										<PaperclipIcon data-icon="inline-start" />
+										<span className="truncate">{file}</span>
+									</Badge>
+								))}
+							</div>
+						) : null}
+					</ScrollContent>
+				</ScrollArea>
+				{copyText || onJump ? (
+					<>
+						<Separator />
+						<div className="flex items-center justify-between gap-2">
+							{copyText ? (
+								<Button
+									variant="ghost"
+									size="xs"
+									data-action="copy-first-prompt"
+									onClick={() =>
+										void navigator.clipboard.writeText(copyText).then(
+											() => setCopied(true),
+											() => store.flash("Could not copy the prompt.", "warn"),
+										)
+									}
+								>
+									{copied ? <CheckIcon data-icon="inline-start" /> : <CopyIcon data-icon="inline-start" />}
+									{copied ? "Copied" : "Copy"}
+								</Button>
+							) : (
+								<span />
+							)}
+							{onJump ? (
+								<Button
+									variant="ghost"
+									size="xs"
+									data-action="jump-first-prompt"
+									onClick={() => {
+										setOpen(false);
+										onJump();
+									}}
+								>
+									<ArrowUpIcon data-icon="inline-start" />
+									Go to start
+								</Button>
+							) : null}
+						</div>
+					</>
+				) : null}
+			</HoverCardContent>
+		</HoverCard>
+	);
+}
+
+/**
+ * What a conversation is, in one line at its top, as a path from general to specific: where it works
+ * (its worktree, folder, or group), what it branched from, and which conversation or task it is; plus
+ * bookmarks and context usage on the right. Whose it is, its tab says.
+ */
+function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	const chat = tab.kind === "chat";
 	const branch = chat ? store.branchOf(tab) : undefined;
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
+	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
 	const where = chat && (tab.worktree || tab.folder) ? (
 		<LocationMenu
 			folder={tab.folder}
@@ -1338,35 +1460,54 @@ function ConvHead({ tab }: { tab: Tab }) {
 			onChangeFolder={() => void store.pickFolder(tab)}
 		/>
 	) : null;
+	const group = !where ? conv?.group : undefined;
+	const ancestors = above(tab);
+	const titleKnown = !chat || store.titleKnown(tab.agent, tab.session);
+	const title =
+		chat && !conv?.name && !conv?.branch?.from && !store.isSetup(tab) && firstPrompt?.text.trim()
+			? oneLine(firstPrompt.text.trim())
+			: chat
+				? store.titleOf(tab.agent, tab.session)
+				: `task #${tab.task}`;
+	const leadButton = Boolean(where || (!group && !ancestors.length && chat && titleKnown && firstPrompt));
 	return (
-		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className="flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 pl-4 text-xs">
+		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
 			<Breadcrumb className="min-w-0 shrink">
-				<BreadcrumbList className="flex-nowrap">
-					{above(tab).map((c) => (
+				<BreadcrumbList className="flex-nowrap text-xs">
+					{where ? (
+						<>
+							<BreadcrumbItem className="min-w-0 max-w-64">{where}</BreadcrumbItem>
+							<BreadcrumbSeparator />
+						</>
+					) : group ? (
+						<>
+							<BreadcrumbItem className="min-w-0 max-w-44">
+								<span data-slot="conversation-group" className="truncate">{group}</span>
+							</BreadcrumbItem>
+							<BreadcrumbSeparator />
+						</>
+					) : null}
+					{ancestors.map((c) => (
 						<Fragment key={c.key}>
-							<BreadcrumbItem className="min-w-0">
+							<BreadcrumbItem className="min-w-0 max-w-44">
 								<BreadcrumbLink render={<button type="button" />} className="truncate" title={c.title} onClick={c.open}>{c.known ? c.label : <Skeleton data-slot="title-skeleton" className="inline-block h-3 w-24 align-middle" />}</BreadcrumbLink>
 							</BreadcrumbItem>
 							<BreadcrumbSeparator />
 						</Fragment>
 					))}
 					<BreadcrumbItem className="min-w-0">
-						{chat && !store.titleKnown(tab.agent, tab.session) ? (
+						{!titleKnown ? (
 							// Not known yet: a bar in its place, at the line's height, as in the sidebar and the tabs.
 							<Skeleton data-slot="title-skeleton" className="h-3 w-28" />
+						) : chat && firstPrompt ? (
+							<FirstPromptTitle title={title} customName={conv?.name} prompt={firstPrompt} onJump={onJumpToFirstPrompt} />
 						) : (
-							<BreadcrumbPage className="truncate" title={chat ? `conversation ${tab.session}` : undefined}>{chat ? store.titleOf(tab.agent, tab.session) : `task #${tab.task}`}</BreadcrumbPage>
+							<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
 						)}
 					</BreadcrumbItem>
-					{where ? (
-						<>
-							<BreadcrumbSeparator />
-							<BreadcrumbItem className="min-w-0">{where}</BreadcrumbItem>
-						</>
-					) : null}
 				</BreadcrumbList>
 			</Breadcrumb>
-			{chat && store.pins.has(tab.key) ? <StarIcon className="size-3 text-faint" /> : null}
+			{chat && store.pins.has(tab.key) ? <StarIcon className="size-3 shrink-0 text-faint" /> : null}
 			<span className="min-w-0 flex-1" />
 			{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
 			{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
@@ -1606,6 +1747,21 @@ function FollowSent({ sent }: { sent?: number }) {
 	return null;
 }
 
+function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready: boolean; root: RefObject<HTMLElement | null>; done: () => void }) {
+	const { scrollToMessage, scrollToStart } = useMessageScroller();
+	useEffect(() => {
+		if (targetId === undefined || !ready) return;
+		done();
+		const id = String(targetId);
+		if (!scrollToMessage(id, { align: "start", behavior: "smooth" })) {
+			scrollToStart({ behavior: "smooth" });
+		}
+		const el = root.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+		if (el) flash(el);
+	}, [targetId, ready, root, done, scrollToMessage, scrollToStart]);
+	return null;
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -1732,9 +1888,15 @@ export function Conversation({ tab }: { tab: Tab }) {
 	}, [loaded, shownCount, tab.items.length]);
 	const visibleStart = shownCount >= tab.items.length ? 0 : Math.max(0, tab.items.length - shownCount);
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
+	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
+	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
+	const jumpToFirstPrompt = firstPrompt && loaded ? () => {
+		setShownCount(Infinity);
+		setJumpPromptId(firstPrompt.id);
+	} : undefined;
 	return (
 		<div data-slot="conversation" className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm">
-			<ConvHead tab={tab} />
+			<ConvHead tab={tab} firstPrompt={firstPrompt} onJumpToFirstPrompt={jumpToFirstPrompt} />
 			{selected && chat ? (
 				<SelectionToolbar rect={selected.rect}>
 					<SelectionToolbarButton icon={QuoteIcon} label="Quote" data-action="quote" onClick={() => quote(false)} />
@@ -1752,6 +1914,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<QuoteJump tab={tab} root={scroller} />
 					<BookmarkJump tab={tab} root={scroller} />
 					<FollowSent sent={scroll === "follow" ? sent : undefined} />
+					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps a few lines of room above a card (`COMPOSER_QUESTION`). */}
 					<MessageScrollArea className="min-h-12 flex-1">
 						<MessageScrollViewport ref={scroller} data-glide={glide ? "" : undefined} onScrollEnd={() => setGlide(false)} className="motion-safe:data-glide:scroll-smooth">
