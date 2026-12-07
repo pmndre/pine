@@ -31,17 +31,17 @@ const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */
 let focusPickerUntil = 0;
 
-/** What every lens has at its top: primary creation CTA directly below LensBar, agent filter + view menu toolbar, and selection bar. */
+/** What every lens has at its top: agent filter + view menu toolbar, primary creation CTA, and selection bar. */
 export function LensHeader({ picking, setPicking }: { picking: boolean; setPicking: (open: boolean) => void }) {
 	const s = store;
 	if (s.lens === "search") return <SearchHeader />;
 	const { New } = LENS_VIEW[s.lens];
 	return (
 		<>
+			<AgentToolbar picking={picking} setPicking={setPicking} />
 			<SidebarMenu data-slot="lens-primary-action" className={cn(s.waitingForDaemon && "pointer-events-none opacity-50")} inert={s.waitingForDaemon || undefined}>
 				<New />
 			</SidebarMenu>
-			<AgentToolbar picking={picking} setPicking={setPicking} />
 			{s.selected.size ? <SelectionBar /> : null}
 		</>
 	);
