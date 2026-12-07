@@ -724,7 +724,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					    each control hides its label and chevron at the exact same breakpoint where its button
 					    becomes icon-only, so labels never collapse into 1-letter fragments and chevrons never orphan.
 					    < @xs (320px): wraps onto two rows inside the input; @xs–@sm: compact 28px icons on one row;
-					    @sm: full 32px icons; @md: +Model; @lg: +Folder; @xl: +Reasoning; @2xl: +Mode; @[46rem]: +Tainted label. */}
+					    @sm: full 32px icons; @md: +Model · Reasoning; @lg: +Folder; @2xl: +Mode; @[46rem]: +Tainted label. */}
 					<InputGroupAddon align="block-end" className="@container/bar min-w-0 justify-between gap-x-2 gap-y-1.5 @max-xs/bar:flex-wrap @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
 						<div className="flex min-w-0 flex-1 items-center gap-1 @max-xs/bar:basis-full @max-xs/bar:flex-wrap @max-sm/bar:gap-0.5">
 							<HoverTooltip>

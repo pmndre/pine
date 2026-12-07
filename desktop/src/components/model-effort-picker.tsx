@@ -118,8 +118,8 @@ export function ModelEffortPicker({
 				>
 					<CpuIcon data-icon="inline-start" />
 					<span className="truncate @max-md/bar:hidden">{shortModel}</span>
-					<span className="shrink-0 text-muted-foreground @max-xl/bar:hidden" aria-hidden="true">·</span>
-					<span className="shrink-0 font-normal text-muted-foreground @max-xl/bar:hidden">{thinking}</span>
+					<span className="shrink-0 text-muted-foreground @max-md/bar:hidden" aria-hidden="true">·</span>
+					<span className="shrink-0 font-normal text-muted-foreground @max-md/bar:hidden">{thinking}</span>
 					<ChevronDownIcon data-icon="inline-end" className="@max-md/bar:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
