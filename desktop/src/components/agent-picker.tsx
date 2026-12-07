@@ -257,20 +257,21 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{standing ? <StatusMark standing={standing} /> : null}
 			{multiple && onToggle ? (
-				<Button
-					variant={over ? "outline" : "ghost"}
-					size="icon-xs"
-					tabIndex={-1}
-					aria-label={label}
-					data-scope-toggle={agent.id}
-					className="absolute top-1/2 right-1 -translate-y-1/2 hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
-					onPointerEnter={() => setOver(true)}
-					onPointerLeave={() => setOver(false)}
-					onPointerDown={(e) => e.preventDefault()}
-					onClick={toggle}
-				>
-					{picked ? <SquareCheckIcon /> : <SquareIcon />}
-				</Button>
+				<div className="absolute inset-y-0 right-1 hidden items-center group-hover/command-item:flex group-data-selected/command-item:flex pointer-coarse:flex">
+					<Button
+						variant={over ? "outline" : "ghost"}
+						size="icon-xs"
+						tabIndex={-1}
+						aria-label={label}
+						data-scope-toggle={agent.id}
+						onPointerEnter={() => setOver(true)}
+						onPointerLeave={() => setOver(false)}
+						onPointerDown={(e) => e.preventDefault()}
+						onClick={toggle}
+					>
+						{picked ? <SquareCheckIcon /> : <SquareIcon />}
+					</Button>
+				</div>
 			) : null}
 		</CommandItem>
 	);
