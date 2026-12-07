@@ -201,17 +201,47 @@ export async function uncommittedDiffStat(dir: string): Promise<{ added: number;
 
 /**
  * Total added and removed lines of a worktree compared to its base (committed branch changes plus
- * any uncommitted tracked/untracked changes), measured from merge-base(base, HEAD) so unrelated
- * commits added to `base` later do not pollute the count.
+ * any uncommitted tracked/untracked changes), measured from the closest merge-base with `HEAD`
+ * across the local base branch and its upstream/origin tracking ref so neither commits added to
+ * `base` later nor a stale local `base` branch behind `origin/<base>` pollute the count.
  */
 export async function worktreeDiffStat(dir: string, base: string, from: string, includeUntracked: boolean): Promise<{ added: number; removed: number }> {
 	let ref = "HEAD";
-	for (const candidate of [`refs/heads/${base}`, base, from]) {
-		if (!candidate || candidate.startsWith("-")) continue;
-		const mb = await git(dir, ["merge-base", candidate, "HEAD"]);
-		if (mb.code === 0 && mb.out.trim()) {
-			ref = mb.out.trim();
-			break;
+	const branchRefs =
+		base && !base.startsWith("-") && !base.includes("..") && !base.includes("@{")
+			? [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`]
+			: [];
+	const bases: string[] = [];
+	if (branchRefs.length > 0) {
+		const results = await Promise.all(branchRefs.map((candidate) => git(dir, ["merge-base", candidate, "HEAD"])));
+		for (const mb of results) {
+			const sha = mb.code === 0 ? mb.out.trim() : "";
+			if (/^[0-9a-f]{40,}$/i.test(sha) && !bases.includes(sha)) bases.push(sha);
+		}
+	}
+	if (bases.length === 1) {
+		ref = bases[0];
+	} else if (bases.length > 1) {
+		// Pick the merge-base closest to HEAD: handles both a stale local `base` behind its upstream
+		// and a local `base` with unpushed commits ahead of its upstream.
+		const counts = await Promise.all(
+			bases.map(async (sha) => {
+				const r = await git(dir, ["rev-list", "--count", `${sha}..HEAD`]);
+				const n = r.code === 0 ? Number(r.out.trim()) : Number.POSITIVE_INFINITY;
+				return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
+			}),
+		);
+		let best = 0;
+		for (let i = 1; i < counts.length; i++) if (counts[i] < counts[best]) best = i;
+		ref = bases[best];
+	} else {
+		for (const candidate of [base, from]) {
+			if (!candidate || candidate.startsWith("-")) continue;
+			const mb = await git(dir, ["merge-base", candidate, "HEAD"]);
+			if (mb.code === 0 && mb.out.trim()) {
+				ref = mb.out.trim();
+				break;
+			}
 		}
 	}
 	return diffStatAgainst(dir, ref, includeUntracked);
