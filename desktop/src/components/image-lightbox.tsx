@@ -797,7 +797,7 @@ export function LightboxDialog({
 	}, [activeResolveBlob, annotations]);
 
 	const handleCopy = async () => {
-		if (busy) return;
+		if (busy || loadError || !ready) return;
 		setBusy("copy");
 		try {
 			const blob = await renderPngBlob();
@@ -817,7 +817,7 @@ export function LightboxDialog({
 	};
 
 	const handleAttach = async () => {
-		if (!activeOnAttach || busy) return;
+		if (!activeOnAttach || busy || loadError || !ready) return;
 		setBusy("attach");
 		try {
 			const blob = await renderPngBlob();
@@ -830,6 +830,7 @@ export function LightboxDialog({
 	};
 
 	const heading = activeTitle ?? (activeAlt || "Picture");
+	const isAnnotated = annotations.length > 0 && !loadError;
 	const annotating = tool !== "pan" && !spaceHeld && !loadError;
 	const showPalette = !loadError && (tool !== "pan" || annotations.length > 0);
 	const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
@@ -1290,7 +1291,7 @@ export function LightboxDialog({
 						)}
 
 						<div className="flex items-center gap-1.5">
-							<Button variant="ghost" size="xs" disabled={loadError || !ready || busy !== null} onClick={() => void handleCopy()}>
+							<Button variant="ghost" size="xs" disabled={loadError || busy !== null} onClick={() => void handleCopy()}>
 								{busy === "copy" ? (
 									<Spinner data-icon="inline-start" />
 								) : copied ? (
@@ -1302,13 +1303,14 @@ export function LightboxDialog({
 							</Button>
 							{activeOnAttach ? (
 								<Button
-									variant={annotations.length > 0 && !loadError ? "default" : "secondary"}
+									key={isAnnotated ? "annotated" : "plain"}
+									variant={isAnnotated ? "default" : "secondary"}
 									size="xs"
-									disabled={loadError || !ready || busy !== null}
+									disabled={loadError || busy !== null}
 									onClick={() => void handleAttach()}
 								>
 									{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
-									{annotations.length > 0 && !loadError ? "Attach annotated" : "Attach"}
+									{isAnnotated ? "Attach annotated" : "Attach"}
 								</Button>
 							) : null}
 						</div>
