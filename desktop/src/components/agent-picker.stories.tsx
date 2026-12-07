@@ -134,7 +134,7 @@ export const AgentPickerMany: Story = {
 	},
 };
 
-/** Single-select menu mode (used on the draft welcome card): renders a stock DropdownMenu with radio items. */
+/** Single-select mode (used on the draft welcome card): mutualized Popover > Command without search or multi-select. */
 export const AgentPickerSingleMenu: Story = {
 	args: {
 		agents: AGENTS,
@@ -165,7 +165,7 @@ export const AgentPickerSingleMenu: Story = {
 		await userEvent.click(canvas.getByRole("button", { name: /Agent: scout/ }));
 		const body = within(document.body);
 		await expect(body.queryByRole("combobox")).toBeNull();
-		const coder = await body.findByRole("menuitemradio", { name: /coder/ });
+		const coder = await body.findByRole("option", { name: /coder/ });
 		await userEvent.click(coder);
 		await expect(args.onPick).toHaveBeenCalledWith(["coder"]);
 	},

@@ -4,7 +4,6 @@ import { useResizeObserver } from "usehooks-ts";
 import { ChevronsUpDownIcon, PlusIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -26,11 +25,9 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
 
 /**
  * Which agents the side bar shows (`scope`, none for all of them), or a single agent picked elsewhere
- * (such as the Empty draft avatar). Feature flags toggle search (`searchable`), activity dots
- * (`showActivity`), multi-select + "All agents" (`multiple`), and the "New agent…" footer (`showNewAgent`)
- * — all default to `true` for the side bar. In simple single-select mode (`!searchable && !multiple &&
- * !showNewAgent && !children`), renders a stock `DropdownMenu` + `DropdownMenuRadioGroup` matching `Folder`
- * and `Mode`.
+ * (such as the Empty draft welcome card). One mutualized `Popover > Command` for every caller; feature
+ * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
+ * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
 export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
@@ -60,50 +57,23 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 			<ChevronsUpDownIcon className="text-muted-foreground" />
 		</SidebarMenuButton>
 	);
-	const anchor = (Trigger: typeof PopoverTrigger | typeof DropdownMenuTrigger) => (
-		<HoverTooltip disabled={shown}>
-			<TooltipTrigger render={<Trigger render={trigger ?? defaultTrigger} />} />
-			<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
-		</HoverTooltip>
-	);
-	if (!searchable && !multiple && !showNewAgent && !children) {
-		return (
-			<DropdownMenu modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
-				{anchor(DropdownMenuTrigger)}
-				<DropdownMenuContent side={side} align={align} className="w-fit max-h-72 min-w-48" data-agent-menu="">
-					<DropdownMenuGroup>
-						<DropdownMenuLabel>Agents</DropdownMenuLabel>
-						<DropdownMenuRadioGroup value={scope[0] ?? ""} onValueChange={(id) => id && onPick([id])}>
-							{agents.map((a) => {
-								const st = showActivity ? standing?.(a.id) : undefined;
-								return (
-									<DropdownMenuRadioItem key={a.id} value={a.id} data-slot="agent-option" data-agent={a.id}>
-										<AgentAvatar agent={a} size="xs" />
-										<span className="min-w-0 flex-1 truncate">{a.id}</span>
-										{st ? <StatusMark standing={st} className="shrink-0" /> : null}
-									</DropdownMenuRadioItem>
-								);
-							})}
-						</DropdownMenuRadioGroup>
-					</DropdownMenuGroup>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		);
-	}
 	return (
 		// Modal so Base UI's portal backdrop covers the window's drag regions and iframes, letting any click outside close it.
 		<Popover modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
-			{anchor(PopoverTrigger)}
+			<HoverTooltip disabled={shown}>
+				<TooltipTrigger render={<PopoverTrigger render={trigger ?? defaultTrigger} />} />
+				<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
+			</HoverTooltip>
 			<PopoverContent
 				ref={popup}
 				side={side}
 				align={align}
-				className={trigger ? "w-56 p-0" : "w-(--anchor-width) min-w-56 p-0"}
+				className={trigger ? "w-52 p-0" : "w-(--anchor-width) min-w-56 p-0"}
 				initialFocus={searchable ? find : popup}
 				finalFocus={returnFocus}
 				data-agent-menu=""
 			>
-				<Command defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
+				<Command className="p-0" loop defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
 					{searchable ? <CommandInput ref={find} placeholder="Find an agent" aria-label="Find an agent" /> : null}
 					{/* The list is unbounded: the agents scroll inside it, the actions stay under them. */}
 					<CommandList className="max-h-none">
