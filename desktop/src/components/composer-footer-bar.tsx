@@ -1,11 +1,12 @@
-import { ChevronDownIcon, ClipboardListIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
-import { type ComponentProps, type ReactNode, useRef, useState } from "react";
+import { ChevronDownIcon, ClipboardListIcon, CopyIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -13,13 +14,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { WorktreeMenuItems } from "@/components/location-menu";
 import { ModelEffortPicker } from "@/components/model-effort-picker";
 import { ScrollContent } from "@/components/scroll-content";
-import { api } from "../api.ts";
+import { api, type WorktreeInfo } from "../api.ts";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
 import { store, type Tab, useModel } from "../model.ts";
 import { baseName, MODES, tilde } from "../text.ts";
+import { worktreeSummary } from "../worktree-actions.ts";
 
 const SCROLL_LIST_CLASS =
 	"min-w-0 *:data-[slot=scroll-area-viewport]:max-h-52 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100";
@@ -32,7 +35,7 @@ const MODE_SHORT: Record<string, string> = {
 	bypass: "No sandbox and no approval prompts.",
 };
 
-/** Stock Item mode strip directly above the composer for Goal / Swarm / Board task drafts. */
+/** Stock Alert mode strip directly above the composer for Goal / Swarm / Board task drafts, uniform with Goal/Swarm status Alerts. */
 export function DraftLoopStrip({ tab }: { tab: Tab }) {
 	useModel(tab);
 	const loop = tab.draftSetup?.loop;
@@ -46,17 +49,18 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 				? "Splits the job across sub-agents on a board and verifies the result"
 				: `Posts the first task on ${tab.agent}'s main board and opens it`;
 	return (
-		<Item variant="outline" size="xs" data-slot="draft-loop-strip" data-loop={loop} className="flex-nowrap">
-			<ItemMedia variant="icon">
-				<Icon className="text-muted-foreground" />
-			</ItemMedia>
-			<ItemContent className="min-w-0 flex-row items-center gap-2">
-				<ItemTitle className="shrink-0">{title}</ItemTitle>
-				<ItemDescription className="truncate">{about}</ItemDescription>
-			</ItemContent>
-			<ItemActions>
+		<Alert
+			data-slot="draft-loop-strip"
+			data-loop={loop}
+			className="has-[>svg]:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:pr-2.5"
+		>
+			<Icon />
+			<AlertTitle>{title}</AlertTitle>
+			<AlertDescription className="col-start-2">{about}</AlertDescription>
+			<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center">
 				<ToggleGroup
 					size="sm"
+					spacing={0}
 					variant="outline"
 					value={[loop]}
 					onValueChange={(next) => {
@@ -75,8 +79,8 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 					</TooltipTrigger>
 					<TooltipContent>Revert to plain conversation</TooltipContent>
 				</HoverTooltip>
-			</ItemActions>
-		</Item>
+			</AlertAction>
+		</Alert>
 	);
 }
 
@@ -234,7 +238,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 	const [open, setOpen] = useState(false);
 	const known = s.knownFolders();
 	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
-	const lockedToWorktree = !isDraft && Boolean(tab.worktree);
+	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
 	const browse = async () => {
 		const picked = s.remote
 			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
@@ -258,13 +262,13 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>Folder</DropdownMenuLabel>
 					<DropdownMenuRadioGroup value={folder ?? "__workspace__"} onValueChange={(next: string) => void s.setFolder(tab, next === "__workspace__" ? null : next)}>
-						<DropdownMenuRadioItem value="__workspace__" data-folder-option="workspace" disabled={lockedToWorktree} closeOnClick>
+						<DropdownMenuRadioItem value="__workspace__" data-folder-option="workspace" disabled={locked} closeOnClick>
 							<HomeIcon />
 							<span className="min-w-0 flex-1 truncate">Agent workspace</span>
 							<span className="shrink-0 text-xs text-muted-foreground">default</span>
 						</DropdownMenuRadioItem>
 						{known.map((dir) => (
-							<DropdownMenuRadioItem key={dir} value={dir} disabled={lockedToWorktree} closeOnClick title={tilde(dir)}>
+							<DropdownMenuRadioItem key={dir} value={dir} disabled={locked} closeOnClick title={tilde(dir)}>
 								<FolderIcon />
 								<span className="min-w-0 flex-1 truncate">{baseName(dir)}</span>
 								<span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{tilde(dir)}</span>
@@ -274,7 +278,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 				</DropdownMenuGroup>
 				<DropdownMenuSeparator />
 				<DropdownMenuGroup>
-					<DropdownMenuItem data-folder-option="browse" disabled={lockedToWorktree} onClick={() => void browse()}>
+					<DropdownMenuItem data-folder-option="browse" disabled={locked} onClick={() => void browse()}>
 						<FolderOpenIcon />
 						{s.remote ? `Enter path on ${s.remote}…` : "Browse…"}
 					</DropdownMenuItem>
@@ -385,12 +389,53 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
+	const [info, setInfo] = useState<WorktreeInfo | null | undefined>(undefined);
+	const [loading, setLoading] = useState(false);
+	const seq = useRef(0);
 	const wt = tab.worktree;
 	const shownBranch = wt?.branch ?? branch;
 	const label = wt ? `Worktree · ${wt.branch}` : branch ? `Local · ${branch}` : "Local";
+	const canMakeWorktree = !wt && Boolean(tab.folder && tab.repo) && !tab.session.endsWith("~u");
+
+	useEffect(() => {
+		seq.current++;
+		setInfo(undefined);
+		setLoading(false);
+	}, [wt?.branch, wt?.path]);
+
+	const handleOpenChange = (next: boolean) => {
+		setOpen(next);
+		if (!next) {
+			seq.current++;
+			setLoading(false);
+			return;
+		}
+		if (wt) {
+			const id = ++seq.current;
+			setLoading(true);
+			void api.worktree(tab.agent, tab.session).then(
+				(r) => {
+					if (seq.current !== id) return;
+					setInfo(r.worktree);
+					setLoading(false);
+				},
+				() => {
+					if (seq.current !== id) return;
+					setInfo(undefined);
+					setLoading(false);
+				},
+			);
+		}
+	};
+
+	const heading = wt
+		? `Worktree · ${info ? worktreeSummary(info) : `from ${wt.base}`}`
+		: branch
+			? `Local · on ${branch}`
+			: "Local checkout";
 
 	return (
-		<DropdownMenu open={open} onOpenChange={setOpen}>
+		<DropdownMenu open={open} onOpenChange={handleOpenChange}>
 			<FooterTrigger
 				Trigger={DropdownMenuTrigger}
 				open={open}
@@ -402,20 +447,40 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 				aria-label={wt ? `Worktree: ${wt.branch}` : `Checkout: ${label}`}
 				tip={wt ? `Worktree ${wt.branch} (branched from ${wt.base})` : "Working directly in the repository checkout"}
 			/>
-			<DropdownMenuContent side="top" align="start" className="w-fit min-w-52">
+			<DropdownMenuContent side="top" align="start" className="w-72">
 				<DropdownMenuGroup>
-					<DropdownMenuLabel>{wt ? `Worktree · ${wt.branch}` : "Git checkout"}</DropdownMenuLabel>
-					<DropdownMenuItem onClick={() => void s.worktreeMenu(tab)}>
-						<GitForkIcon />
-						{wt ? "Manage worktree…" : "Create worktree…"}
-					</DropdownMenuItem>
+					<DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
 					{shownBranch ? (
-						<DropdownMenuItem onClick={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)}>
-							<GitBranchIcon />
-							Copy branch name
+						<DropdownMenuItem data-action="copy-branch" onClick={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)}>
+							<CopyIcon />
+							<span className="flex min-w-0 flex-1 flex-col">
+								<span>Copy branch</span>
+								<code className="truncate font-mono text-xs text-muted-foreground">{shownBranch}</code>
+							</span>
 						</DropdownMenuItem>
 					) : null}
 				</DropdownMenuGroup>
+				{wt ? (
+					<>
+						<DropdownMenuSeparator />
+						<WorktreeMenuItems
+							info={info}
+							loading={loading}
+							onWorktreeAction={(w, action) => void s.runWorktreeAction(tab.agent, tab.session, w, action, tab)}
+							onManageWorktree={() => void s.worktreeMenu(tab)}
+						/>
+					</>
+				) : canMakeWorktree ? (
+					<>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="make-worktree" disabled={tab.busy} onClick={() => void s.makeWorktree(tab)}>
+								<GitBranchPlusIcon />
+								Move into a worktree
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
+					</>
+				) : null}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);

@@ -57,6 +57,98 @@ export interface LocationMenuProps {
 	defaultOpen?: boolean;
 }
 
+/** Inline worktree actions (merge, squash, update, commit, discard/keep) shared by header and footer repo menus. */
+export function WorktreeMenuItems({
+	info,
+	loading,
+	onWorktreeAction,
+	onManageWorktree,
+}: {
+	info: WorktreeInfo | null | undefined;
+	loading?: boolean;
+	onWorktreeAction?: (info: WorktreeInfo, action: WorktreeAction) => void;
+	onManageWorktree?: () => void;
+}) {
+	if (loading) {
+		return (
+			<div className="flex flex-col gap-1 px-1.5 py-1" aria-busy>
+				<Skeleton className="h-6 w-2/3" />
+				<Skeleton className="h-6 w-1/2" />
+			</div>
+		);
+	}
+	if (info && onWorktreeAction) {
+		const actions = worktreeActions(info);
+		const primary = actions.filter((a) => a !== "discard" && a !== "keep");
+		const closing = actions.filter((a) => a === "discard" || a === "keep");
+		const safe = worktreeSafeToDiscard(info);
+		return (
+			<>
+				{primary.length ? (
+					<DropdownMenuGroup>
+						{primary.includes("merge") ? (
+							<DropdownMenuItem data-action="worktree-merge" onClick={() => onWorktreeAction(info, "merge")}>
+								<GitMergeIcon />
+								<span>Merge into {info.base}</span>
+							</DropdownMenuItem>
+						) : null}
+						{primary.includes("squash") ? (
+							<DropdownMenuItem data-action="worktree-squash" onClick={() => onWorktreeAction(info, "squash")}>
+								<GitMergeIcon />
+								<span>Squash into {info.base}</span>
+							</DropdownMenuItem>
+						) : null}
+						{primary.includes("update") ? (
+							<DropdownMenuItem data-action="worktree-update" onClick={() => onWorktreeAction(info, "update")}>
+								<RotateCwIcon />
+								<span>Update from {info.base}</span>
+							</DropdownMenuItem>
+						) : null}
+						{primary.includes("commit") ? (
+							<DropdownMenuItem data-action="worktree-commit" onClick={() => onWorktreeAction(info, "commit")}>
+								<GitCommitHorizontalIcon />
+								<span>Ask the agent to commit</span>
+							</DropdownMenuItem>
+						) : null}
+					</DropdownMenuGroup>
+				) : null}
+				{primary.length && closing.length ? <DropdownMenuSeparator /> : null}
+				{closing.length ? (
+					<DropdownMenuGroup>
+						{closing.includes("discard") ? (
+							<DropdownMenuItem
+								data-action="worktree-discard"
+								variant={safe ? "default" : "destructive"}
+								onClick={() => onWorktreeAction(info, "discard")}
+							>
+								<Trash2Icon />
+								<span>{safe ? "Discard worktree" : "Discard worktree…"}</span>
+							</DropdownMenuItem>
+						) : null}
+						{closing.includes("keep") ? (
+							<DropdownMenuItem data-action="worktree-keep" onClick={() => onWorktreeAction(info, "keep")}>
+								<GitBranchIcon />
+								<span>Discard, keep branch</span>
+							</DropdownMenuItem>
+						) : null}
+					</DropdownMenuGroup>
+				) : null}
+			</>
+		);
+	}
+	if (onManageWorktree) {
+		return (
+			<DropdownMenuGroup>
+				<DropdownMenuItem data-action="worktree-manage" onClick={onManageWorktree}>
+					<GitBranchIcon />
+					<span>Manage worktree…</span>
+				</DropdownMenuItem>
+			</DropdownMenuGroup>
+		);
+	}
+	return null;
+}
+
 /**
  * The conversation header's working-location menu (worktree or folder): copy the branch or path,
  * reveal the folder, open a terminal, and run worktree or folder actions in place.
@@ -119,10 +211,6 @@ export function LocationMenu({
 
 	if (!worktree && !folder) return null;
 
-	const actions = info ? worktreeActions(info) : [];
-	const primary = actions.filter((a) => a !== "discard" && a !== "keep");
-	const closing = actions.filter((a) => a === "discard" || a === "keep");
-	const safe = info ? worktreeSafeToDiscard(info) : false;
 	const hasOpen = Boolean((onReveal && path) || onOpenTerminal);
 	const hasFolderActions = Boolean(!worktree && (onMakeWorktree || onChangeFolder));
 
@@ -234,71 +322,7 @@ export function LocationMenu({
 				{worktree ? (
 					<>
 						<DropdownMenuSeparator />
-						{loading ? (
-							<div className="flex flex-col gap-1 px-1.5 py-1" aria-busy>
-								<Skeleton className="h-6 w-2/3" />
-								<Skeleton className="h-6 w-1/2" />
-							</div>
-						) : info && onWorktreeAction ? (
-							<>
-								{primary.length ? (
-									<DropdownMenuGroup>
-										{primary.includes("merge") ? (
-											<DropdownMenuItem data-action="worktree-merge" onClick={() => onWorktreeAction(info, "merge")}>
-												<GitMergeIcon />
-												<span>Merge into {info.base}</span>
-											</DropdownMenuItem>
-										) : null}
-										{primary.includes("squash") ? (
-											<DropdownMenuItem data-action="worktree-squash" onClick={() => onWorktreeAction(info, "squash")}>
-												<GitMergeIcon />
-												<span>Squash into {info.base}</span>
-											</DropdownMenuItem>
-										) : null}
-										{primary.includes("update") ? (
-											<DropdownMenuItem data-action="worktree-update" onClick={() => onWorktreeAction(info, "update")}>
-												<RotateCwIcon />
-												<span>Update from {info.base}</span>
-											</DropdownMenuItem>
-										) : null}
-										{primary.includes("commit") ? (
-											<DropdownMenuItem data-action="worktree-commit" onClick={() => onWorktreeAction(info, "commit")}>
-												<GitCommitHorizontalIcon />
-												<span>Ask the agent to commit</span>
-											</DropdownMenuItem>
-										) : null}
-									</DropdownMenuGroup>
-								) : null}
-								{primary.length && closing.length ? <DropdownMenuSeparator /> : null}
-								{closing.length ? (
-									<DropdownMenuGroup>
-										{closing.includes("discard") ? (
-											<DropdownMenuItem
-												data-action="worktree-discard"
-												variant={safe ? "default" : "destructive"}
-												onClick={() => onWorktreeAction(info, "discard")}
-											>
-												<Trash2Icon />
-												<span>{safe ? "Discard worktree" : "Discard worktree…"}</span>
-											</DropdownMenuItem>
-										) : null}
-										{closing.includes("keep") ? (
-											<DropdownMenuItem data-action="worktree-keep" onClick={() => onWorktreeAction(info, "keep")}>
-												<GitBranchIcon />
-												<span>Discard, keep branch</span>
-											</DropdownMenuItem>
-										) : null}
-									</DropdownMenuGroup>
-								) : null}
-							</>
-						) : onManageWorktree ? (
-							<DropdownMenuGroup>
-								<DropdownMenuItem data-action="worktree-manage" onClick={onManageWorktree}>
-									<GitBranchIcon />
-									<span>Manage worktree…</span>
-								</DropdownMenuItem>
-							</DropdownMenuGroup>
-						) : null}
+						<WorktreeMenuItems info={info} loading={loading} onWorktreeAction={onWorktreeAction} onManageWorktree={onManageWorktree} />
 					</>
 				) : hasFolderActions ? (
 					<>
