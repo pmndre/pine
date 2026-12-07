@@ -121,7 +121,7 @@ export function ModelEffortPicker({
 					}
 				>
 					<CpuIcon data-icon="inline-start" />
-					<span className="truncate font-medium text-foreground/85">{shortModel}</span>
+					<span className="truncate font-medium text-foreground">{shortModel}</span>
 					<span className="shrink-0 text-muted-foreground">{thinking}</span>
 					<ChevronDownIcon data-icon="inline-end" />
 				</TooltipTrigger>

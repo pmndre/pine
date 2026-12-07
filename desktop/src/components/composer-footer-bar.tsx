@@ -1,11 +1,12 @@
 import { CheckIcon, ChevronDownIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitForkIcon, HomeIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
@@ -114,7 +115,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	);
 }
 
-/** Homogenized SOTA security mode popover matching ModelEffortPicker's Command + reset anatomy. */
+/** Stock shadcn DropdownMenu with RadioGroup + Item(size="xs") for the 5 security modes. */
 function ModePicker({ tab }: { tab: Tab }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
@@ -128,11 +129,11 @@ function ModePicker({ tab }: { tab: Tab }) {
 	const danger = mode === "bypass" && !paused;
 
 	return (
-		<Popover modal open={open} onOpenChange={setOpen}>
+		<DropdownMenu open={open} onOpenChange={setOpen}>
 			<HoverTooltip disabled={open}>
 				<TooltipTrigger
 					render={
-						<PopoverTrigger
+						<DropdownMenuTrigger
 							render={
 								<Button
 									variant={danger ? "destructive" : "ghost"}
@@ -154,77 +155,54 @@ function ModePicker({ tab }: { tab: Tab }) {
 					Mode: {label}{paused ? " (paused)" : ""}{tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking
 				</TooltipContent>
 			</HoverTooltip>
-			<PopoverContent side="top" align="end" className="w-80 max-w-[calc(100vw-2rem)] gap-0 p-0">
-				<Command loop value={mode}>
-					<CommandList className="max-h-none">
-						<CommandGroup heading="Security mode">
-							{MODES.map((m) => (
-								<CommandItem
-									key={m.value}
-									value={m.value}
-									data-checked={m.value === mode}
-									className="items-start py-2"
-									onSelect={() => {
-										setOpen(false);
-										void s.setMode(tab, m.value);
-									}}
-								>
-									<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-										<span className="flex items-center gap-1.5">
-											<span className={cn("font-medium", m.value === "bypass" && "text-destructive")}>{m.label}</span>
-											{m.value === defaultMode ? <span className="text-xs text-muted-foreground">{tab.agent}&apos;s default</span> : null}
-										</span>
-										<span className="text-xs leading-snug text-muted-foreground">{m.about}</span>
-									</span>
-								</CommandItem>
-							))}
-						</CommandGroup>
-					</CommandList>
-				</Command>
+			<DropdownMenuContent side="top" align="end" className="w-80">
+				<DropdownMenuGroup>
+					<DropdownMenuLabel>Security mode</DropdownMenuLabel>
+					<DropdownMenuRadioGroup value={mode} onValueChange={(next: string) => void s.setMode(tab, next)}>
+						{MODES.map((m) => (
+							<DropdownMenuRadioItem key={m.value} value={m.value} closeOnClick className="items-start py-1.5">
+								<Item size="xs">
+									<ItemContent>
+										<ItemTitle>
+											<span className={cn(m.value === "bypass" && "text-destructive")}>{m.label}</span>
+											{m.value === defaultMode ? <Badge variant="secondary">default</Badge> : null}
+										</ItemTitle>
+										<ItemDescription className="line-clamp-none">{m.about}</ItemDescription>
+									</ItemContent>
+								</Item>
+							</DropdownMenuRadioItem>
+						))}
+					</DropdownMenuRadioGroup>
+				</DropdownMenuGroup>
 				{tainted && !untrusted ? (
 					<>
-						<Separator />
-						<div className="p-2">
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								className="w-full justify-start"
-								data-action="untaint"
-								onClick={() => {
-									setOpen(false);
-									void s.untaint(tab.agent, tab.session);
-								}}
-							>
-								<ShieldCheckIcon data-icon="inline-start" />
-								Trust thread
-							</Button>
-						</div>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="untaint" onClick={() => void s.untaint(tab.agent, tab.session)}>
+								<ShieldCheckIcon />
+								<Item size="xs">
+									<ItemContent>
+										<ItemTitle>Trust thread</ItemTitle>
+										<ItemDescription className="line-clamp-none">Clear the outside-content mark ({tainted})</ItemDescription>
+									</ItemContent>
+								</Item>
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
 					</>
 				) : null}
 				{tab.mode ? (
 					<>
-						<Separator />
-						<div className="p-2">
-							<Button
-								type="button"
-								variant="ghost"
-								size="sm"
-								className="w-full justify-start"
-								data-action="reset-mode"
-								onClick={() => {
-									setOpen(false);
-									void s.setMode(tab, null);
-								}}
-							>
-								<RotateCcwIcon data-icon="inline-start" />
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							<DropdownMenuItem data-action="reset-mode" onClick={() => void s.setMode(tab, null)}>
+								<RotateCcwIcon />
 								Reset to {tab.agent}&apos;s default
-							</Button>
-						</div>
+							</DropdownMenuItem>
+						</DropdownMenuGroup>
 					</>
 				) : null}
-			</PopoverContent>
-		</Popover>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 
@@ -393,43 +371,40 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 				</TooltipTrigger>
 				<TooltipContent>{draft.worktree ? `Creates a Git worktree branched from ${baseLabel ?? "HEAD"} when you send` : "Works directly in the repository checkout"}</TooltipContent>
 			</HoverTooltip>
-			<PopoverContent side="top" align="start" className="w-72 p-2">
-				<div className="flex flex-col gap-2">
-					<div className="flex flex-col gap-0.5">
-						<Button
-							variant="ghost"
+			<PopoverContent side="top" align="start" className="w-72">
+				<FieldGroup className="gap-3">
+					<Field>
+						<FieldLabel>Checkout</FieldLabel>
+						<ToggleGroup
+							variant="outline"
 							size="sm"
-							data-checkout-mode="local"
-							className="h-auto w-full justify-start py-1.5 font-normal"
-							onClick={() => s.setDraftWorktree(tab, false)}
+							spacing={0}
+							className="w-full"
+							value={[draft.worktree ? "worktree" : "local"]}
+							onValueChange={(next) => {
+								const v = next[0];
+								if (v === "local") s.setDraftWorktree(tab, false);
+								else if (v === "worktree") s.setDraftWorktree(tab, true);
+							}}
 						>
-							<GitBranchIcon data-icon="inline-start" />
-							<span className="flex min-w-0 flex-1 flex-col text-left">
-								<span className="font-medium text-foreground">Local</span>
-								<span className="text-xs text-muted-foreground">Work directly in this checkout</span>
-							</span>
-							{!draft.worktree ? <CheckIcon data-icon="inline-end" /> : null}
-						</Button>
-						<Button
-							variant="ghost"
-							size="sm"
-							data-checkout-mode="worktree"
-							className="h-auto w-full justify-start py-1.5 font-normal"
-							onClick={() => s.setDraftWorktree(tab, true)}
-						>
-							<GitForkIcon data-icon="inline-start" />
-							<span className="flex min-w-0 flex-1 flex-col text-left">
-								<span className="font-medium text-foreground">Worktree</span>
-								<span className="text-xs text-muted-foreground">Isolated branch in .pine/worktrees</span>
-							</span>
-							{draft.worktree ? <CheckIcon data-icon="inline-end" /> : null}
-						</Button>
-					</div>
+							<ToggleGroupItem value="local" data-checkout-mode="local" className="min-w-0 flex-1">
+								<GitBranchIcon />
+								Local
+							</ToggleGroupItem>
+							<ToggleGroupItem value="worktree" data-checkout-mode="worktree" className="min-w-0 flex-1">
+								<GitForkIcon />
+								Worktree
+							</ToggleGroupItem>
+						</ToggleGroup>
+						<FieldDescription>
+							{draft.worktree ? "Isolated branch in .pine/worktrees" : "Work directly in this checkout"}
+						</FieldDescription>
+					</Field>
 					{items.length ? (
 						<>
 							<Separator />
 							<Field>
-								<FieldLabel className="text-xs text-muted-foreground">Branch from</FieldLabel>
+								<FieldLabel>Branch from</FieldLabel>
 								<Select
 									items={items}
 									value={selectedValue}
@@ -456,7 +431,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 							</Field>
 						</>
 					) : null}
-				</div>
+				</FieldGroup>
 			</PopoverContent>
 		</Popover>
 	);
