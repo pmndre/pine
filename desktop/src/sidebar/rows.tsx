@@ -25,19 +25,23 @@ import { GitCounts, gitTitle, hasGitCounts } from "./git.tsx";
 /** Guards async context menus against overlapping clicks while worktree statuses load. */
 let menuSeq = 0;
 
-/** Subtle left vertical rail matching shadcn's `SidebarMenuSub` inset, keeping the right edge flush for timestamps and avatars. */
-export const TREE_RAIL = "ml-4 border-l border-sidebar-border pl-1";
+/** Subtle left vertical rail centered beneath a 16px leading icon (p-2 + 8px - 0.5px border), keeping the right edge flush. */
+export const TREE_RAIL = "ml-[15.5px] border-l border-sidebar-border pl-1";
+
+/** Subtle left vertical rail centered beneath a 24px `AgentAvatar size="sm"` (p-2 + 12px - 0.5px border), keeping the right edge flush. */
+export const AGENT_RAIL = "ml-[19.5px] border-l border-sidebar-border pl-1";
 
 /**
  * Nested rail offsets for rows inside the same Listbox (conversation branches and running sub-tasks), capped at four
- * levels. Each step aligns its vertical guide directly beneath its parent row's 16px icon center.
+ * levels. Each step adds 20.5px (border 1px + pl-1 4px + p-2 8px + icon/2 8px - 0.5px) so its 1px rail stays centered
+ * directly beneath its parent row's 16px icon.
  */
 const NEST = [
 	"",
-	"ml-4 border-l border-sidebar-border pl-1",
+	"ml-[15.5px] border-l border-sidebar-border pl-1",
 	"ml-9 border-l border-sidebar-border pl-1",
-	"ml-14 border-l border-sidebar-border pl-1",
-	"ml-19 border-l border-sidebar-border pl-1",
+	"ml-[56.5px] border-l border-sidebar-border pl-1",
+	"ml-[77px] border-l border-sidebar-border pl-1",
 ] as const;
 
 /** Nesting classes for a row at `depth` inside a sidebar Listbox (`0` is flush-left). */
