@@ -177,8 +177,8 @@ agent): after a restart the side bar is as you left it.
 | Lens | What it shows | Group by | Show only | Its toolbar starts |
 |---|---|---|---|---|
 | `Agents` | The agents shown, with their conversations | Agent (the default; Folder with one agent shown), Folder, Time, None | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | `New conversation` (`⌘T`): opens a lazy draft tab where you can optionally change the agent, folder, and Git worktree/base branch before sending |
-| `Work` | Goals, swarms, and boards | Status, Agent, None | Active, Done | `New work`: starts a Goal or Swarm in the same unified draft screen, or creates a Board task |
-| `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | `New automation`: a source or a schedule (both also for All agents), or a route, each a submenu of the agents shown |
+| `Work` | Goals, swarms, and boards | Status, Agent, None | Active, Done | `New work`: starts a Goal, Swarm, or Board task in the same unified draft screen (switch mode or agent before sending) |
+| `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | `New automation`: opens the Source, Schedule, or Route dialog directly (pre-filling the scoped agent when one is shown, editable inside the dialog) |
 
 | Agents, grouped by | The list |
 |---|---|
