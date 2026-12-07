@@ -2,14 +2,15 @@ import { FolderInputIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } f
 import { type RefObject, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { SidebarGroup, SidebarMenuButton } from "@/components/ui/sidebar";
+import { type ConversationGroupNode } from "../lenses.ts";
 import { store } from "../model.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
 import { pickFolder } from "./agent-menu.ts";
 import { DROP_TARGET, useDragScroll, usePinDrop } from "./drag.ts";
 import { AgentConversations, AgentSection } from "./agents.tsx";
-import { FolderSections } from "./projects.tsx";
+import { FolderSections, ProjectLine } from "./projects.tsx";
 import { ConversationsSkeleton, EntryRows, LensEmpty } from "./rows.tsx";
-import { LensSection } from "./section.tsx";
+import { AgentLabel, LensSection } from "./section.tsx";
 
 /**
  * What the Agents lens starts from its toolbar: a new conversation, and a folder to open. With one agent shown both
@@ -38,14 +39,16 @@ export function AllBody() {
 	useRevealed(list);
 	useDragScroll(list);
 	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
-	const group = s.groupBy("all");
+	const groups = s.groupBys("all");
+	const multi = groups.length > 1;
+	const group = groups[0];
 	const sole = s.soleAgent();
 	const filtered = s.lensView("all").filters.length > 0;
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
 	return (
-		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={group} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
+		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
 			{empty ? (
 				<LensEmpty
 					icon={MessageSquareIcon}
@@ -70,7 +73,9 @@ export function AllBody() {
 			) : (
 				<>
 					<Pinned />
-					{group === "folder" ? (
+					{multi ? (
+						<ConversationTreeNodes nodes={s.conversationTree()} depth={0} />
+					) : group === "folder" ? (
 						<FolderSections view={s.folderView()} />
 					) : group === "agent" ? (
 						<ByAgent />
@@ -151,5 +156,98 @@ function ByAgent() {
 				return <AgentSection key={section.key} a={a} sessions={sessions} />;
 			})}
 		</SidebarGroup>
+	);
+}
+
+/** Recursive rendering for combined group-by levels (e.g. Folder › Time, Agent › Folder, Time › Folder). */
+function ConversationTreeNodes({ nodes, depth }: { nodes: ConversationGroupNode[]; depth: number }) {
+	const s = store;
+	const filtered = s.lensView("all").filters.length > 0;
+	const hasProjects = nodes.some((n) => n.kind === "folder" && Boolean(n.project));
+	const hasNamedGroups = nodes.some((n) => n.kind === "group" && Boolean(n.group));
+	const bodyOf = (node: ConversationGroupNode, ariaLabel: string) =>
+		node.children?.length ? <ConversationTreeNodes nodes={node.children} depth={depth + 1} /> : <EntryRows label={ariaLabel} entries={node.entries} />;
+
+	// Top-level Agent keeps each agent's own rich line; top-level Folder groups ProjectLines in one SidebarGroup.
+	if (depth === 0 && nodes[0]?.kind === "agent") {
+		return (
+			<SidebarGroup className="gap-2 pt-0">
+				{nodes.map((node) => {
+					if (node.kind !== "agent") return null;
+					const a = s.agent(node.agent);
+					if (!a) return null;
+					const sessions = filtered ? node.entries.map((e) => e.c.session) : undefined;
+					return (
+						<AgentSection key={node.key} a={a} sessions={sessions}>
+							{bodyOf(node, `Conversations with ${a.id}`)}
+						</AgentSection>
+					);
+				})}
+			</SidebarGroup>
+		);
+	}
+	if (depth === 0 && nodes[0]?.kind === "folder") {
+		const projects = nodes.filter((n): n is Extract<ConversationGroupNode, { kind: "folder" }> => n.kind === "folder" && Boolean(n.project));
+		const loose = nodes.find((n): n is Extract<ConversationGroupNode, { kind: "folder" }> => n.kind === "folder" && !n.project);
+		return (
+			<div className="flex flex-col">
+				{projects.length ? (
+					<SidebarGroup data-slot="lens-section" data-section="folders" className="gap-2 pt-0">
+						{projects.map((node) => (
+							<ProjectLine key={node.key} project={node.project!} sectionKey={node.key}>
+								{bodyOf(node, `Conversations in ${s.projectName(node.project!.folder)}`)}
+							</ProjectLine>
+						))}
+					</SidebarGroup>
+				) : null}
+				{loose ? (
+					<LensSection name={loose.key} label={projects.length ? "No folder" : undefined} standing={s.entriesStanding(loose.entries)}>
+						{bodyOf(loose, projects.length ? "Conversations that work in no folder" : "Conversations")}
+					</LensSection>
+				) : null}
+			</div>
+		);
+	}
+
+	const nested = depth > 0;
+	return (
+		<div className={nested ? "flex flex-col gap-1" : "flex flex-col"}>
+			{nodes.map((node) => {
+				if (node.kind === "folder") {
+					if (node.project) {
+						return (
+							<ProjectLine key={node.key} project={node.project} sectionKey={node.key}>
+								{bodyOf(node, `Conversations in ${s.projectName(node.project.folder)}`)}
+							</ProjectLine>
+						);
+					}
+					return (
+						<LensSection key={node.key} nested={nested} name={node.key} label={hasProjects ? "No folder" : undefined} standing={s.entriesStanding(node.entries)}>
+							{bodyOf(node, hasProjects ? "Conversations that work in no folder" : "Conversations")}
+						</LensSection>
+					);
+				}
+				if (node.kind === "agent") {
+					return (
+						<LensSection key={node.key} nested={nested} name={node.key} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
+							{bodyOf(node, `Conversations with ${node.agent}`)}
+						</LensSection>
+					);
+				}
+				if (node.kind === "group") {
+					const label = node.group ?? (hasNamedGroups ? "Ungrouped" : undefined);
+					return (
+						<LensSection key={node.key} nested={nested} name={node.key} label={label} standing={s.entriesStanding(node.entries)}>
+							{bodyOf(node, node.group ? `Conversations in ${node.group}` : "Conversations")}
+						</LensSection>
+					);
+				}
+				return (
+					<LensSection key={node.key} nested={nested} name={node.key} label={node.label} standing={s.entriesStanding(node.entries)}>
+						{bodyOf(node, `Conversations, ${node.label.toLowerCase()}`)}
+					</LensSection>
+				);
+			})}
+		</div>
 	);
 }

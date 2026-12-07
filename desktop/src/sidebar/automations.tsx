@@ -5,7 +5,7 @@ import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, Sidebar
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import { api, type Route, type Schedule, type SourceInfo } from "../api.ts";
-import { type Automation, automationKey, automationSections, EVERY, KIND_LABEL, sourceFailing, subscriber } from "../lenses.ts";
+import { type Automation, automationKey, type AutomationSection, automationSections, EVERY, KIND_LABEL, sourceFailing, subscriber } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { changed, goTo, LISTS, openThing, routeSaid, sourcePlace, whenShort } from "../things.ts";
@@ -241,8 +241,14 @@ function AutomationsBodyLoaded() {
 	const sole = s.soleAgent();
 	const filtered = view.filters.length > 0;
 	const scoped = s.scope.length > 0;
+	const renderSection = (section: AutomationSection, depth = 0) => (
+		<LensSection key={section.key} nested={depth > 0} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && sourceFailing(a.source)) ? "failed" : undefined}>
+			{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>}
+		</LensSection>
+	);
+
 	return (
-		<div data-slot="lens-list" data-lens="automations" className="flex flex-col">
+		<div data-slot="lens-list" data-lens="automations" data-group-by={s.groupBys("automations").join(",")} className="flex flex-col">
 			{nothing ? (
 				<LensEmpty icon={ZapIcon} title="Nothing runs by itself" actions={<NewAutomationButton />}>
 					Ask an agent to watch something or to do something at a time: “watch ~/Scans”, “every morning at 7, read my mail”.
@@ -268,11 +274,7 @@ function AutomationsBodyLoaded() {
 					{filtered ? "No source has an error right now." : sole ? `${sole.id} has no sources, schedules or routes yet.` : "None of the picked agents has sources, schedules or routes yet."}
 				</LensEmpty>
 			)}
-			{sections.map((section) => (
-				<LensSection key={section.key} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && sourceFailing(a.source)) ? "failed" : undefined}>
-					<SidebarMenu>{section.items.map((a) => row(a))}</SidebarMenu>
-				</LensSection>
-			))}
+			{sections.map((section) => renderSection(section))}
 			{woke.length ? <LensSection name="woke" label="Recently woke" standing={s.entriesStanding(woke)}><EntryRows label="Conversations that sources, schedules and routes wake" entries={woke} /></LensSection> : null}
 		</div>
 	);

@@ -326,3 +326,48 @@ test("sidebarLayout defaults to curved, persists via prefs, and stays independen
 	assert.equal(p.store.sidebarLayout, "curved");
 	assert.equal(p.prefs().sidebarLayout, "curved");
 });
+
+test("toggleGroupBy combines levels in order, persists across reload, updates rowShowsAgent/agentLineShown, and unfolds nested sections on reveal", async (t) => {
+	let p = await openPage({ agents: { main: {}, dev: {} } });
+	t.after(() => p.close());
+
+	// Default on All agents is ["agent"]; modifier-toggling "folder" makes ["agent", "folder"].
+	assert.deepEqual(p.store.groupBys("all"), ["agent"]);
+	p.store.toggleGroupBy("folder", "all");
+	assert.deepEqual(p.store.groupBys("all"), ["agent", "folder"]);
+	assert.equal(p.store.groupBy("all"), "agent");
+	assert.equal(p.store.viewAtDefault("all"), false);
+	assert.equal(p.store.rowShowsAgent("all"), false);
+
+	// Reordering by setting Folder then toggling Agent puts Folder first: rowShowsAgent still false, agentLineShown false.
+	p.store.setGroupBy("folder", "all");
+	p.store.toggleGroupBy("agent", "all");
+	assert.deepEqual(p.store.groupBys("all"), ["folder", "agent"]);
+	assert.equal(p.store.rowShowsAgent("all"), false);
+	assert.equal(p.store.agentLineShown("dev"), false);
+
+	// Work lens combines Kind + Agent uniformly.
+	p.store.toggleGroupBy("agent", "work");
+	assert.deepEqual(p.store.groupBys("work"), ["kind", "agent"]);
+
+	// Persists across reload.
+	p = await p.reload();
+	assert.deepEqual(p.store.groupBys("all"), ["folder", "agent"]);
+	assert.deepEqual(p.store.groupBys("work"), ["kind", "agent"]);
+
+	// Unfolding on reveal opens every ancestor section in a nested grouping.
+	p.store.setGroupBy(["folder", "time"], "all");
+	p.store.toggleSection("no-folder");
+	p.store.toggleSection("no-folder/never");
+	assert.equal(p.store.sectionOpen("no-folder"), false);
+	assert.equal(p.store.sectionOpen("no-folder/never"), false);
+	p.store.revealConversation("main", "main");
+	assert.equal(p.store.sectionOpen("no-folder"), true);
+	assert.equal(p.store.sectionOpen("no-folder/never"), true);
+
+	// Removing back to the scope's default returns viewAtDefault to true.
+	p.store.setGroupBy(["agent", "folder"], "all");
+	p.store.toggleGroupBy("folder", "all");
+	assert.deepEqual(p.store.groupBys("all"), ["agent"]);
+	assert.equal(p.store.viewAtDefault("all"), true);
+});

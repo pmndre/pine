@@ -112,8 +112,9 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 						<New />
 						<ViewMenu
 							groups={groupByOptions(lens, s.scope)}
-							group={s.groupBy(lens)}
+							group={s.groupBys(lens)}
 							onGroup={(g) => s.setGroupBy(g)}
+							onToggleGroup={(g) => s.toggleGroupBy(g)}
 							// One order for the conversations, in every grouping; the automations have their own.
 							sort={lens === "all" ? { options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })), by: sort.by, up: sort.up, onBy: (by) => s.setSort({ by }), onUp: (up) => s.setSort({ up }) } : undefined}
 							filters={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))}

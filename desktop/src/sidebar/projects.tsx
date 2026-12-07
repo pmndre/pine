@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, GitBranchIcon, PlusIcon, StarIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
@@ -25,13 +25,14 @@ import { LensSection } from "./section.tsx";
  * conversation in it — with an "As worktree" option for git repositories — and More). Its right click and More are
  * the folder's menu.
  */
-function ProjectLine({ project }: { project: Project }) {
+export function ProjectLine({ project, sectionKey, children }: { project: Project; sectionKey?: string; children?: ReactNode }) {
 	const s = store;
-	const key = projectKey(project.folder);
+	const pinKey = projectKey(project.folder);
+	const key = sectionKey ?? pinKey;
 	const open = s.sectionOpen(key);
 	const own = baseName(project.folder);
 	const name = s.projectName(project.folder);
-	const pinned = s.lensPins.has(key);
+	const pinned = s.lensPins.has(pinKey);
 	// Where it lies: the folders above it; under a name of the owner's, the whole path, since the name no longer says the last part.
 	const within = name === own ? tilde(project.folder).slice(0, -own.length).replace(/\/+$/, "") : tilde(project.folder);
 	const mark = sectionStanding(s.entriesStanding(projectEntries(project)), open);
@@ -75,7 +76,7 @@ function ProjectLine({ project }: { project: Project }) {
 		if (picked === "reveal") void bridge.reveal(project.folder);
 		if (picked === "rename") await s.renameProject(project.folder);
 		if (picked === "own-name") s.nameProject(project.folder);
-		if (picked === "pin") s.toggleLensPin(key);
+		if (picked === "pin") s.toggleLensPin(pinKey);
 	};
 	return (
 		<Collapsible open={open} onOpenChange={() => s.toggleSection(key)} render={<div data-slot="project" data-section={key} data-folder={project.folder} data-state={open ? "open" : "closed"} data-pinned={pinned || undefined} className="flex flex-col" />}>
@@ -124,7 +125,7 @@ function ProjectLine({ project }: { project: Project }) {
 				</SidebarMenuItem>
 			</SidebarMenu>
 			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", treeRail(s.sidebarLayout))}>
-				{project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null}
+				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
 			</CollapsibleContent>
 		</Collapsible>
 	);

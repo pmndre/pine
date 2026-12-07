@@ -44,7 +44,7 @@ const meta = {
 		store.titled = true;
 		store.scope = [];
 		store.lens = "all";
-		store.lensViews = { ...freshLensViews(), all: { group: "time", filters: [] } };
+		store.lensViews = { ...freshLensViews(), all: { group: ["time"], filters: [] } };
 		store.busy = new Map([["books:vat 2026", new Set([1])]]);
 		store.busySince = new Map();
 		store.subtasks = new Map();
@@ -94,7 +94,7 @@ export const WithAgents: Story = {
 export const OneAgent: Story = {
 	beforeEach: () => {
 		store.scope = ["main"];
-		store.lensViews = { ...freshLensViews(), all: { group: "time", filters: [] } };
+		store.lensViews = { ...freshLensViews(), all: { group: ["time"], filters: [] } };
 	},
 	play: async ({ canvasElement }) => {
 		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-time]")).toHaveLength(ENTRIES.filter((e) => e.c.tasks > 0).length));
@@ -111,7 +111,7 @@ export const OneAgent: Story = {
 export const WithGitStatus: Story = {
 	beforeEach: () => {
 		store.scope = ["scout"];
-		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
+		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
 		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
 		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
 		store.gitWorktrees = new Map([
@@ -142,7 +142,7 @@ export const WithPrAndStack: Story = {
 	args: { width: 320 },
 	beforeEach: () => {
 		store.scope = ["scout"];
-		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
+		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
 		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
 		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
 		store.gitWorktrees = new Map([
@@ -173,7 +173,7 @@ export const WithPrAndStack: Story = {
 export const WithPrAndStackDeferredDiff: Story = {
 	beforeEach: () => {
 		store.scope = ["scout"];
-		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
+		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
 		store.gitWorktrees = new Map([
 			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "pine/mv3-base", ahead: 2, behind: 0, dirty: 0, added: 214, removed: 1820, pr: { number: 24, state: "open", url: "https://github.com/org/zen-ext/pull/24", ci: "pending" }, stack: { index: 2, size: 3, root: "main", parent: "pine/mv3-base" } }],
 		]);
@@ -191,7 +191,7 @@ export const WithPrAndStackDeferredDiff: Story = {
 export const WithSubtasks: Story = {
 	beforeEach: () => {
 		store.scope = ["books"];
-		store.lensViews = { ...freshLensViews(), all: { group: "time", filters: [] } };
+		store.lensViews = { ...freshLensViews(), all: { group: ["time"], filters: [] } };
 		store.busy = new Map([["books:vat 2026", new Set([1])]]);
 		store.busySince = new Map([["books:vat 2026", Date.now() - 42_000]]);
 		store.subtasks = new Map([

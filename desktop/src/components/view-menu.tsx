@@ -1,16 +1,23 @@
-import { ListFilterIcon } from "lucide-react";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { CheckIcon, ListFilterIcon } from "lucide-react";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { macKeys } from "@/text";
 
 type Option<T extends string> = { value: T; label: string };
+
+/** The key held with a click or Return that adds or removes a group-by level instead of replacing it: ⌘ on a Mac, Ctrl elsewhere. */
+const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
 
 type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string> = {
 	/** The ways the list can be cut into sections, the default first. */
 	groups: Option<G>[];
-	group: G;
+	/** Active group-by level(s), in nesting order. */
+	group: G | readonly G[];
 	onGroup: (value: G) => void;
+	/** Adds or removes a group-by level on ⌘-click (Ctrl elsewhere) or ⌘-Return, keeping the menu open. */
+	onToggleGroup?: (value: G) => void;
 	/** What the list can be ordered by, which it is, and which way (`up` is ascending). Left out where a list has one order. */
 	sort?: { options: Option<S>[]; by: S; up: boolean; onBy: (value: S) => void; onUp: (up: boolean) => void };
 	filters: Option<F>[];
@@ -31,14 +38,17 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
  * offered) Layout, each a line that says what it is at and opens its choices, then Reset to defaults. Its button in
  * the toolbar is lit while anything in the view is not at its default, and counts the filters that are on.
  */
-export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onGroup, sort, filters, active, count, onToggle, layout, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
+export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onGroup, onToggleGroup, sort, filters, active, count, onToggle, layout, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
 	const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
+	const activeGroups = (Array.isArray(group) ? group : [group]) as readonly G[];
+	const groupValue = activeGroups.map((g) => labelOf(groups, g)).join(" › ");
+	const combinable = Boolean(onToggleGroup) && groups.filter((o) => o.value !== "none").length > 1;
 	const shown = active.length ? active.map((f) => labelOf(filters, f)).join(", ") : "All";
-	const label = `Grouped by ${labelOf(groups, group).toLowerCase()}${active.length ? `, ${active.length === 1 ? "1 filter" : `${active.length} filters`} on` : ""}. Group, sort and filter`;
+	const label = `Grouped by ${activeGroups.map((g) => labelOf(groups, g).toLowerCase()).join(" then ")}${active.length ? `, ${active.length === 1 ? "1 filter" : `${active.length} filters`} on` : ""}. Group, sort and filter`;
 	return (
 		<DropdownMenu>
 			<HoverTooltip>
-				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="view-menu" data-group-by={group} isActive={!atDefault} disabled={disabled} className="w-auto min-w-8 flex-none" aria-label={label} />} />}>
+				<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="view-menu" data-group-by={activeGroups.join(",")} isActive={!atDefault} disabled={disabled} className="w-auto min-w-8 flex-none" aria-label={label} />} />}>
 					<ListFilterIcon />
 					{active.length ? <span className="tabular-nums">{active.length}</span> : null}
 				</TooltipTrigger>
@@ -47,11 +57,53 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 			<DropdownMenuContent align="end" className="w-fit min-w-56">
 				<DropdownMenuGroup>
 					<DropdownMenuSub>
-						<Line data-view="group" label="Group by" value={labelOf(groups, group)} />
-						<DropdownMenuSubContent className="w-fit min-w-40">
-							<DropdownMenuRadioGroup value={group} onValueChange={(v) => onGroup(v as G)}>
-								{groups.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-group-by={o.value}>{o.label}</DropdownMenuRadioItem>)}
-							</DropdownMenuRadioGroup>
+						<Line data-view="group" label="Group by" value={groupValue} />
+						<DropdownMenuSubContent className="w-fit min-w-44">
+							<DropdownMenuGroup>
+								{groups.map((o) => {
+									const index = activeGroups.indexOf(o.value);
+									const canCombine = combinable && o.value !== "none";
+									return (
+										<DropdownMenuItem
+											key={o.value}
+											data-group-by={o.value}
+											data-checked={index >= 0 ? "" : undefined}
+											data-group-order={index >= 0 && activeGroups.length > 1 ? index + 1 : undefined}
+											className="pr-8"
+											onClick={(e) => {
+												if (canCombine && held(e)) {
+													e.preventBaseUIHandler();
+													onToggleGroup?.(o.value);
+													return;
+												}
+												onGroup(o.value);
+											}}
+											onKeyDown={(e) => {
+												if (canCombine && e.key === "Enter" && held(e)) {
+													e.preventDefault();
+													e.stopPropagation();
+													onToggleGroup?.(o.value);
+												}
+											}}
+										>
+											{o.label}
+											{index >= 0 ? (
+												<span className="pointer-events-none absolute right-2 flex items-center justify-center">
+													{activeGroups.length > 1 ? <span data-slot="group-order" className="text-xs font-medium text-muted-foreground tabular-nums">{index + 1}</span> : <CheckIcon />}
+												</span>
+											) : null}
+										</DropdownMenuItem>
+									);
+								})}
+							</DropdownMenuGroup>
+							{combinable ? (
+								<>
+									<DropdownMenuSeparator />
+									<DropdownMenuGroup>
+										<DropdownMenuLabel className="font-normal">{macKeys() ? "⌘-click to combine" : "Ctrl-click to combine"}</DropdownMenuLabel>
+									</DropdownMenuGroup>
+								</>
+							) : null}
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
 					{sort ? (

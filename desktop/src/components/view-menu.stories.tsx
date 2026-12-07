@@ -34,18 +34,29 @@ const meta = {
 	title: "Components/ViewMenu",
 	component: Menu,
 	parameters: { layout: "centered" },
-	args: { groups: GROUPS, group: "agent", onGroup: fn(), filters: FILTERS, active: [], count: () => ({ unread: 3, working: 1, pinned: 4 }), onToggle: fn(), atDefault: true, onReset: fn() },
+	args: { groups: GROUPS, group: ["agent"], onGroup: fn(), onToggleGroup: fn(), filters: FILTERS, active: [], count: () => ({ unread: 3, working: 1, pinned: 4 }), onToggle: fn(), atDefault: true, onReset: fn() },
 	render: (args) => <Held {...(args as Args)} />,
 } satisfies Meta<typeof Menu>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 
 function Held(args: Args) {
-	const [group, setGroup] = useState(args.group);
+	const initial = Array.isArray(args.group) ? [...args.group] : [args.group];
+	const [group, setGroup] = useState<string[]>(initial);
 	const [active, setActive] = useState(args.active);
 	const [by, setBy] = useState("last");
 	const [up, setUp] = useState(false);
 	const [layout, setLayout] = useState("curved");
+	const toggleGroup = (g: string) => {
+		args.onToggleGroup?.(g);
+		if (g === "none") return setGroup(["none"]);
+		const active = group.filter((x) => x !== "none");
+		if (active.includes(g)) {
+			const rest = active.filter((x) => x !== g);
+			return setGroup(rest.length ? rest : ["none"]);
+		}
+		setGroup([...active, g]);
+	};
 	return (
 		<SidebarProvider className="min-h-0 w-64">
 			<SidebarMenu>
@@ -53,13 +64,14 @@ function Held(args: Args) {
 					<Menu
 						{...args}
 						group={group}
-						onGroup={(g) => (args.onGroup(g), setGroup(g))}
+						onGroup={(g) => (args.onGroup(g), setGroup([g]))}
+						onToggleGroup={toggleGroup}
 						sort={{ options: SORTS, by, up, onBy: setBy, onUp: setUp }}
 						active={active}
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
 						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
-						atDefault={group === "agent" && by === "last" && !up && active.length === 0}
-						onReset={() => (args.onReset(), setGroup("agent"), setBy("last"), setUp(false), setActive([]))}
+						atDefault={group.length === 1 && group[0] === "agent" && by === "last" && !up && active.length === 0}
+						onReset={() => (args.onReset(), setGroup(["agent"]), setBy("last"), setUp(false), setActive([]))}
 					/>
 				</SidebarMenuItem>
 			</SidebarMenu>
@@ -89,5 +101,15 @@ export const ViewMenuFiltered: Story = {
 		const body = within(document.body);
 		await userEvent.click(await body.findByRole("menuitem", { name: "Reset to defaults" }));
 		await expect(canvas.getByRole("button")).not.toHaveAttribute("data-active");
+	},
+};
+
+/** Multiple group-by levels combined: shows the nesting order on the Group by line and numbered badges in the submenu. */
+export const ViewMenuMultiGroup: Story = {
+	args: { group: ["folder", "time"] },
+	play: async ({ canvas, userEvent }) => {
+		await userEvent.click(canvas.getByRole("button"));
+		const body = within(document.body);
+		await expect(await body.findByRole("menuitem", { name: /Group by/ })).toHaveTextContent("Folder › Time");
 	},
 };

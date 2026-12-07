@@ -147,11 +147,21 @@ test("cleanNewWindowOptions, cleanTabDrag, and cleanTabDragEnd sanitize IPC payl
 test("cleanWindowLayout keeps lens and per-agent grouped, sorted, and filtered views and drops invalid keys", () => {
 	const cleaned = cleanWindowLayout({
 		tabs: [],
-		grouped: { all: "time", "all:dev": "agent", "automations:main": "none", "bad:dev": "folder", "all:": "folder", [`all:${"a".repeat(61)}`]: "folder" },
+		grouped: {
+			all: "folder,time",
+			"all:dev": "agent,folder,time",
+			"automations:main": "none",
+			work: "kind,agent",
+			"bad:dev": "folder",
+			"all:": "folder",
+			[`all:${"a".repeat(61)}`]: "folder",
+			search: "folder,",
+			automations: "a,b,c,d,e",
+		},
 		sorted: { all: "name:up", "all:dev": "last:down", "other:dev": "name:up" },
 		filtered: { all: ["unread"], "all:dev": ["working", "pinned"], "bad:x": ["unread"], "all:": ["unread"] },
 	});
-	assert.deepEqual(cleaned?.grouped, { all: "time", "all:dev": "agent", "automations:main": "none" });
+	assert.deepEqual(cleaned?.grouped, { all: "folder,time", "all:dev": "agent,folder,time", "automations:main": "none", work: "kind,agent" });
 	assert.deepEqual(cleaned?.sorted, { all: "name:up", "all:dev": "last:down" });
 	assert.deepEqual(cleaned?.filtered, { all: ["unread"], "all:dev": ["working", "pinned"] });
 });

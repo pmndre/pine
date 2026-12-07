@@ -17,6 +17,8 @@ type LensSectionProps = {
 	label?: ReactNode;
 	/** What the section's rows call for; shown when folded, or when one waits. */
 	standing?: Standing;
+	/** True when rendered inside another grouping section: drops the outer `SidebarGroup` padding so edges stay aligned. */
+	nested?: boolean;
 	/** Section body rows. */
 	children: ReactNode;
 } & ComponentProps<"div">;
@@ -28,24 +30,26 @@ type LensSectionProps = {
  * rows call for (`standing`); open, only that one waits, since its rows show the rest. Without a label (one list, one
  * agent's own) it is the group alone, which nothing folds.
  */
-export function LensSection({ name, label, standing, children, className, ...props }: LensSectionProps) {
+export function LensSection({ name, label, standing, nested = false, children, className, ...props }: LensSectionProps) {
 	const s = store;
-	if (!label) return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
+	if (!label) {
+		if (nested) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
+		return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
+	}
 	const open = s.sectionOpen(name);
 	const mark = sectionStanding(standing, open);
+	const container = nested
+		? <div data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("flex flex-col py-0 data-[state=open]:pb-1", className)} {...props} />
+		: <SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />;
 	return (
-		<Collapsible
-			open={open}
-			onOpenChange={() => s.toggleSection(name)}
-			render={<SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />}
-		>
+		<Collapsible open={open} onOpenChange={() => s.toggleSection(name)} render={container}>
 			<SidebarGroupLabel render={<CollapsibleTrigger />} className="gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
 				{label}
 				{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 				{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
 			</SidebarGroupLabel>
 			<CollapsibleContent>
-				<SidebarGroupContent className="flex flex-col gap-1">{children}</SidebarGroupContent>
+				<SidebarGroupContent className={nested ? "flex flex-col gap-0.5 pl-2" : "flex flex-col gap-1"}>{children}</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
 	);

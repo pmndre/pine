@@ -1,4 +1,5 @@
 import { Listbox } from "@ui-sdk/react/listbox";
+import type { ReactNode } from "react";
 import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderInputIcon, PlusIcon } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -119,11 +120,11 @@ function Conversations({ a }: { a: AgentInfo }) {
  *
  * `sessions` are the conversations the filters keep, where a filter is on: the line's mark counts those alone.
  */
-export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[] }) {
+export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions?: string[]; children?: ReactNode }) {
 	const s = store;
 	const { setOpenMobile } = useSidebar();
 	const key = `agent:${a.id}`;
-	const only = s.soleConversation(a.id);
+	const only = children ? undefined : s.soleConversation(a.id);
 	const open = s.sectionOpen(key);
 	const standing = s.standing(a.id, sessions);
 	const mark = only ? standing : sectionStanding(standing, open);
@@ -201,7 +202,7 @@ export function AgentSection({ a, sessions }: { a: AgentInfo; sessions?: string[
 		<Collapsible open={open} onOpenChange={() => s.toggleSection(key)} render={<div data-slot="agent-section" data-section={key} data-agent={a.id} data-state={open ? "open" : "closed"} className="flex flex-col" />}>
 			{line}
 			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={agentRail(s.sidebarLayout)}>
-				<Conversations a={a} />
+				{children ?? <Conversations a={a} />}
 			</CollapsibleContent>
 		</Collapsible>
 	);

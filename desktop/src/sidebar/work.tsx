@@ -6,7 +6,7 @@ import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import { api, type BoardBrief, type GoalInfo, type SwarmInfo, type TodoEntry, type WorkLists } from "../api.ts";
 import { boardLabel } from "../Board.tsx";
-import { EVERY, mostStanding, WORK_KIND_LABEL, type WorkItem, workKey, workSections, workStanding } from "../lenses.ts";
+import { EVERY, mostStanding, WORK_KIND_LABEL, type WorkItem, workKey, type WorkSection, workSections, workStanding } from "../lenses.ts";
 import { store, useModel, WORK } from "../model.ts";
 import type { Standing } from "../standing.ts";
 import { oneLine, plural } from "../text.ts";
@@ -145,7 +145,7 @@ function WorkBodyLoaded() {
 	const lists: WorkLists = data ?? { boards: [], todos: [], goals: [], swarms: [] };
 	const sections = s.workSections(lists);
 	const sole = s.soleAgent();
-	const byAgent = s.groupBy("work") === "agent";
+	const byAgent = s.groupBys("work").includes("agent");
 	const showOwner = !byAgent && !sole;
 
 	const menuForBoard = async (b: BoardBrief) => {
@@ -286,8 +286,14 @@ function WorkBodyLoaded() {
 	const view = s.lensView("work");
 	const filtered = view.filters.length > 0;
 	const scoped = s.scope.length > 0;
+	const renderSection = (section: WorkSection, depth = 0) => (
+		<LensSection key={section.key} nested={depth > 0} name={section.key} label={section.kind ? WORK_KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={mostStanding(section.items.map(workStanding))}>
+			{section.children?.length ? section.children.map((child) => renderSection(child, depth + 1)) : <SidebarMenu>{section.items.map((w) => row(w))}</SidebarMenu>}
+		</LensSection>
+	);
+
 	return (
-		<div data-slot="lens-list" data-lens="work" className="flex flex-col">
+		<div data-slot="lens-list" data-lens="work" data-group-by={s.groupBys("work").join(",")} className="flex flex-col">
 			{nothing ? (
 				<LensEmpty icon={ClipboardListIcon} title="No ongoing work" actions={<NewWorkButton />}>
 					Boards, step lists, goals and swarms appear here as agents work on multi-step jobs.
@@ -313,11 +319,7 @@ function WorkBodyLoaded() {
 					{filtered ? (view.filters.includes("needs") ? "Nothing needs your attention right now." : "No active work right now.") : sole ? `${sole.id} has no boards, step lists, goals or swarms yet.` : "None of the picked agents has boards, step lists, goals or swarms yet."}
 				</LensEmpty>
 			)}
-			{sections.map((section) => (
-				<LensSection key={section.key} name={section.key} label={section.kind ? WORK_KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={mostStanding(section.items.map(workStanding))}>
-					<SidebarMenu>{section.items.map((w) => row(w))}</SidebarMenu>
-				</LensSection>
-			))}
+			{sections.map((section) => renderSection(section))}
 		</div>
 	);
 }
