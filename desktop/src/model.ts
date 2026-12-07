@@ -8,12 +8,12 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, errText, eventBody, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, errText, eventBody, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
@@ -110,6 +110,7 @@ export type Item = Base &
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
+		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
 		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
 		| { t: "model"; agent: string }
@@ -4342,7 +4343,28 @@ export class Store extends Model {
 	private past(tab: Tab, t: Task): void {
 		// One that has not started, or was steered into running work and not read yet, waits below that work (`waits`).
 		const waits = t.status === "pending" || (t.meta?.steered !== undefined && !t.meta.read && tab.running.has(t.meta.steered)) ? { waits: t.id } : {};
-		if (t.meta?.compact) return void tab.note(t.status === "done" ? (t.result ?? "The earlier part of the conversation was summarised.") : `Shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`, "muted", waits);
+		if (t.meta?.compact) {
+			const status = t.status === "done" ? "done" : t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : "running";
+			const c = t.meta.compaction;
+			const parsed = !c && status === "done" ? parseCompactionTokens(t.result) : undefined;
+			const text = status === "done"
+				? (t.result ?? "The earlier part of the conversation was summarised.")
+				: status === "running"
+					? "Shortening the conversation: the earlier part becomes a summary…"
+					: `Shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
+			return void tab.add({
+				t: "compact",
+				task: t.id,
+				status,
+				text,
+				summary: c?.summary,
+				tokensBefore: c?.tokensBefore ?? parsed?.tokensBefore,
+				tokensAfter: c?.tokensAfter ?? parsed?.tokensAfter,
+				hasSummary: Boolean(c?.summary) || (status === "done" && Boolean(parsed)),
+				error: t.error,
+				...waits,
+			});
+		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
 		if (t.kind === "event" && t.meta?.label) {
 			tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt), ...waits });
@@ -6040,6 +6062,21 @@ export class Store extends Model {
 		await this.copyText(tab.lastAnswer, "Copied the last answer as Markdown.");
 	}
 
+	/** Lazily fetch the summary of an older compaction task from its session file via `/tasks/:id/transcript`. */
+	async loadCompactionSummary(tab: Tab, item: Of<"compact">): Promise<void> {
+		if (item.summary || item.missing) return;
+		try {
+			const data = await api.transcript(item.task);
+			const text = data.entries.find((e) => e.kind === "text" && e.text?.trim())?.text?.trim();
+			if (text) item.summary = text;
+			else item.missing = true;
+		} catch {
+			item.missing = true;
+		}
+		item.v++;
+		tab.touch();
+	}
+
 	/** The conversation as Markdown: what was said, and with `full` what the agent thought and called. */
 	async markdownOf(tab: Tab, full: boolean): Promise<string> {
 		const tasks = (await api.history(tab.agent, tab.session, 500)).filter((t) => isConversationTurn(t)).reverse();
@@ -6047,6 +6084,10 @@ export class Store extends Model {
 		for (const t of tasks) {
 			if (t.meta?.compact) {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
+				if (full && t.status === "done") {
+					const summary = t.meta.compaction?.summary || (await api.transcript(t.id).catch(() => undefined))?.entries.find((e) => e.kind === "text" && e.text?.trim())?.text;
+					if (summary?.trim()) out.push("", "<details><summary>Summary</summary>", "", summary.trim(), "", "</details>");
+				}
 				continue;
 			}
 			out.push("", t.kind === "prompt" ? (t.meta?.steered !== undefined ? "## You, while the agent worked" : "## You") : t.kind === "thread" ? `## Message ${threadFrom(t.meta?.from, t.agent)}` : `## ${t.kind === "event" ? `Event${t.meta?.label ? `: ${t.meta.label}` : ""}` : `pine (${t.kind})`}`, "", ownerSaid(t).trim());
@@ -6946,8 +6987,9 @@ export class Store extends Model {
 						own.stopped.waiting--;
 						own.stopped.spared.add(p.task);
 					}
-				} else if (p.compact) own.note("Shortening the conversation: the earlier part becomes a summary…");
-				else if (p.requeued) {
+				} else if (p.compact) {
+					own.add({ t: "compact", task: Number(p.task), status: "running", text: "Shortening the conversation: the earlier part becomes a summary…" });
+				} else if (p.requeued) {
 					// An unread steered message was requeued when its turn ended: it lands here as its own turn starts.
 					const mine = own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
 					if (mine) this.unwait(own, mine);
@@ -7409,7 +7451,30 @@ export class Store extends Model {
 						this.attention(n.title, n.body, tab, n.options);
 					}
 				}
-				if (p.status === "done") {
+				const compactItem = tab.items.findLast((it): it is Of<"compact"> => it.t === "compact" && it.task === p.task);
+				if (compactItem || p.compact) {
+					const c: CompactionMeta | undefined = p.compaction && typeof p.compaction.summary === "string" ? p.compaction : undefined;
+					const status = p.status === "done" ? "done" : p.status === "cancelled" ? "cancelled" : "failed";
+					const parsed = !c && status === "done" ? parseCompactionTokens(typeof p.text === "string" ? p.text : undefined) : undefined;
+					const text = status === "done"
+						? (typeof p.text === "string" && p.text ? p.text : "The earlier part of the conversation was summarised.")
+						: `Shortening the conversation: ${p.status}${p.error ? ` (${p.error})` : ""}`;
+					const tokensBefore = c?.tokensBefore ?? parsed?.tokensBefore;
+					const tokensAfter = c?.tokensAfter ?? parsed?.tokensAfter;
+					const hasSummary = Boolean(c?.summary) || (status === "done" && Boolean(parsed));
+					if (compactItem) {
+						compactItem.status = status;
+						compactItem.text = text;
+						compactItem.summary = c?.summary;
+						compactItem.tokensBefore = tokensBefore;
+						compactItem.tokensAfter = tokensAfter;
+						compactItem.hasSummary = hasSummary;
+						compactItem.error = typeof p.error === "string" ? p.error : undefined;
+						compactItem.v++;
+					} else {
+						tab.add({ t: "compact", task: p.task, status, text, summary: c?.summary, tokensBefore, tokensAfter, hasSummary, error: typeof p.error === "string" ? p.error : undefined });
+					}
+				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
 					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });

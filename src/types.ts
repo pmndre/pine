@@ -110,6 +110,8 @@ export interface TaskMeta {
 	read?: number;
 	/** Not a message for the model: the conversation is to be shortened (its earlier part summarised). */
 	compact?: boolean;
+	/** Summary produced when `compact` shortened the conversation. */
+	compaction?: CompactionMeta;
 	/** The owner wrote this message in the Pine app, which draws a Run button on a shell code block (`via` of the control API). */
 	via?: "app";
 	/** A steered message that the work it was meant for did not read any more; it is answered as work of its own. */
@@ -149,6 +151,13 @@ export interface TaskMeta {
 	asked?: AskedQuestion[];
 	/** `input` is what the model server had to read anew; `cached` is what it took from its prompt cache. */
 	stats?: { input: number; output: number; cached?: number; reasoning?: number; turns: number; tools: string[]; ms: number; context?: ContextUse; timing?: CallTiming; cost?: CostUse };
+}
+
+/** Summary produced when `compact` shortened the conversation. */
+export interface CompactionMeta {
+	summary: string;
+	tokensBefore?: number;
+	tokensAfter?: number;
 }
 
 /** Reported cost of a turn and of the conversation so far, only present when the model or ACP program reports one. */

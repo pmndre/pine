@@ -133,6 +133,12 @@ export interface Quota {
 	at: number;
 }
 
+export interface CompactionMeta {
+	summary: string;
+	tokensBefore?: number;
+	tokensAfter?: number;
+}
+
 export interface Task {
 	id: number;
 	agent: string;
@@ -147,7 +153,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; compaction?: CompactionMeta; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {

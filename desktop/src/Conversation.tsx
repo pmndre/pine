@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -53,7 +53,7 @@ import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
 import { isQuotePart, sameSource } from "../../src/quotes.ts";
 
@@ -769,6 +769,66 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
 	);
 }
 
+/**
+ * A compaction boundary in the conversation: shows progress while shortening, and once done
+ * expands inline to reveal the Markdown summary that replaced earlier turns.
+ */
+function CompactionRow({ item, tab }: { item: Extract<Item, { t: "compact" }>; tab: Tab }) {
+	const [open, setOpen] = useState(false);
+	const [loading, setLoading] = useState(false);
+	const tokens = formatCompactionTokens(item.tokensBefore, item.tokensAfter);
+	const expandable = item.status === "done" && Boolean(item.summary || (item.hasSummary && !item.missing));
+	const onOpenChange = (next: boolean) => {
+		setOpen(next);
+		if (next && !item.summary && item.hasSummary && !item.missing && !loading) {
+			setLoading(true);
+			void store.loadCompactionSummary(tab, item).finally(() => setLoading(false));
+		}
+	};
+	if (!expandable) {
+		return (
+			<Trace data-item="compact" data-status={item.status}>
+				<TraceLine status={item.status === "running" ? "running" : item.status === "failed" ? "error" : undefined}>
+					<TraceIcon>
+						<FoldVerticalIcon />
+					</TraceIcon>
+					<TraceTitle className={STEPPED}>{item.status === "running" ? "Shortening the conversation…" : item.text}</TraceTitle>
+					{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+				</TraceLine>
+			</Trace>
+		);
+	}
+	return (
+		<Trace data-item="compact" data-status="done">
+			<TraceCollapsible open={open} onOpenChange={onOpenChange}>
+				<TraceCollapsibleTrigger>
+					<TraceLine>
+						<TraceIcon>
+							<FoldVerticalIcon />
+						</TraceIcon>
+						<TraceTitle className={STEPPED}>Conversation summarised</TraceTitle>
+						{tokens ? <TraceDescription>{tokens}</TraceDescription> : null}
+					</TraceLine>
+				</TraceCollapsibleTrigger>
+				<TraceCollapsibleContent>
+					{item.summary ? (
+						<div data-part="compact-summary" className="select-text">
+							<Markdown text={formatCompactionSummary(item.summary)} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} />
+						</div>
+					) : loading ? (
+						<div className="flex flex-col gap-2 py-1">
+							<Skeleton className="h-4 w-3/4" />
+							<Skeleton className="h-4 w-1/2" />
+						</div>
+					) : (
+						<p className="text-muted-foreground">Summary is no longer available.</p>
+					)}
+				</TraceCollapsibleContent>
+			</TraceCollapsible>
+		</Trace>
+	);
+}
+
 /** The menu of a message of the owner's: what can be done from it. */
 async function branchMenu(tab: Tab, task: number): Promise<void> {
 	const picked = await contextMenu([{ id: "branch", label: "Branch from here" }, ...(tab.repo || tab.worktree ? [{ id: "worktree", label: "Branch from here into a worktree" }] : [])]);
@@ -793,6 +853,8 @@ export const Row = memo(function Row({ item, tab, last, openQuestions }: { item:
 			);
 		case "work":
 			return <Work item={item} />;
+		case "compact":
+			return <CompactionRow item={item} tab={tab} />;
 		case "note": {
 			if (item.kind === "undo") return <UndoNote item={item} />;
 			const ToneIcon = TONE_ICON[item.tone];

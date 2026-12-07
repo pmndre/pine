@@ -1772,15 +1772,40 @@ export class AgentManager {
 		return agent ? (this.folderOf(agentId, session) ?? realish(agent.workspace)) : undefined;
 	}
 
-	/** Messages on the active branch of a session directory, parsed once. */
-	private readBranchMessages(dir: string): any[] {
+	/** Entries on the active branch of a session directory, parsed once. */
+	private readBranchEntries(dir: string): any[] {
 		const file = sessionFile(dir);
 		if (!file) return [];
 		try {
-			return onBranchEntries(fs.readFileSync(file, "utf8").split("\n")).map((e: any) => e?.message).filter(Boolean);
+			return onBranchEntries(fs.readFileSync(file, "utf8").split("\n"));
 		} catch {
 			return [];
 		}
+	}
+
+	/** Messages on the active branch of a session directory, parsed once. */
+	private readBranchMessages(dir: string): any[] {
+		return this.readBranchEntries(dir).map((e: any) => e?.message).filter(Boolean);
+	}
+
+	/** The summary stored for a compaction task, falling back to the session file for older tasks. */
+	private compactionSummary(task: Task, dir: string): string | undefined {
+		const stored = task.meta.compaction?.summary;
+		if (typeof stored === "string" && stored.trim()) return stored;
+		if (task.status !== "done") return undefined;
+		const before = /about\s+(\d+)\s+tokens before/i.exec(task.result ?? "");
+		if (!before) return undefined;
+		const entries = this.readBranchEntries(dir).filter((e: any) => e?.type === "compaction" && typeof e.summary === "string" && e.summary.trim() && Number(e.tokensBefore) === Number(before[1]));
+		if (!entries.length) return undefined;
+		const target = task.finished ?? task.created;
+		const pick = entries.reduce((best: any, cur: any) => {
+			const curAt = Date.parse(cur.timestamp);
+			const bestAt = Date.parse(best.timestamp);
+			if (!Number.isFinite(curAt)) return best;
+			if (!Number.isFinite(bestAt)) return cur;
+			return Math.abs(curAt - target) < Math.abs(bestAt - target) ? cur : best;
+		});
+		return typeof pick?.summary === "string" && pick.summary.trim() ? pick.summary : undefined;
 	}
 
 	/** What a task did, step by step. `full` keeps each tool's whole output (for reading it), not just its start. */
@@ -1790,6 +1815,11 @@ export class AgentManager {
 		if (!task || !agent) return undefined;
 		const ephemeral = task.session.startsWith("_t");
 		const dir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
+		if (task.meta.compact) {
+			const summary = this.compactionSummary(task, dir);
+			const entries: TranscriptEntry[] = summary ? [{ kind: "text", text: summary }] : [];
+			return { task, entries: this.bus.redact ? this.bus.redact(entries) : entries };
+		}
 		let entries: TranscriptEntry[] = [];
 		const calls = new Map<string, TranscriptEntry>();
 		let start = -1;
@@ -5226,6 +5256,14 @@ export class AgentManager {
 					try {
 						const done = await live.session.compact();
 						compacted = `The earlier part of this conversation is now a summary: about ${done.tokensBefore} tokens before${done.estimatedTokensAfter !== undefined ? `, about ${done.estimatedTokensAfter} after` : ""}.`;
+						if (typeof done.summary === "string" && done.summary.trim()) {
+							const summary = this.bus.redact ? this.bus.redact(done.summary) : done.summary;
+							task.meta.compaction = {
+								summary,
+								tokensBefore: done.tokensBefore,
+								...(done.estimatedTokensAfter !== undefined ? { tokensAfter: done.estimatedTokensAfter } : {}),
+							};
+						}
 					} catch (e) {
 						// A short conversation has nothing that could be put into fewer words. That is not a failure.
 						if (!/nothing to compact|too small|already compacted/i.test(errText(e))) throw e;
@@ -5505,7 +5543,7 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;

@@ -2475,8 +2475,17 @@ export class PineTui {
 		tab.asks = undefined;
 	}
 
+	private renderCompact(tab: Tab, id: number, text: string, hasSummary: boolean): void {
+		if (hasSummary) this.button(tab, `${c.gray(`⟲ ${text}`)} ${c.accent("▸ view summary")}`, () => void this.openTask(id));
+		else this.say(tab, c.gray(`⟲ ${text}`));
+	}
+
 	private renderPast(tab: Tab, t: Task): void {
-		if (t.meta?.compact) return void this.say(tab, c.gray(`⟲ ${t.status === "done" ? t.result : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`}`));
+		if (t.meta?.compact) {
+			const text = t.status === "done" ? (t.result || "The earlier part of the conversation was summarised.") : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
+			const hasSummary = t.status === "done" && (Boolean(t.meta.compaction?.summary) || /about\s+\d+\s+tokens before/i.test(t.result ?? ""));
+			return this.renderCompact(tab, t.id, text, hasSummary);
+		}
 		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
 		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
 		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
@@ -3031,6 +3040,10 @@ export class PineTui {
 		for (const t of tasks) {
 			if (t.meta?.compact) {
 				out.push("", "---", "", `*${t.result || "The earlier part of the conversation was summarised here."}*`);
+				if (full && t.status === "done") {
+					const summary = t.meta.compaction?.summary || (await this.client.transcript(t.id).catch(() => undefined))?.entries.find((e) => e.kind === "text" && e.text?.trim())?.text;
+					if (summary?.trim()) out.push("", "<details><summary>Summary</summary>", "", summary.trim(), "", "</details>");
+				}
 				continue;
 			}
 			out.push("", t.kind === "prompt" ? (t.meta?.steered !== undefined ? "## You, while the agent worked" : "## You") : `## ${t.kind === "event" ? `Event${t.meta?.label ? `: ${t.meta.label}` : ""}` : t.kind === "notify" && t.meta?.label ? `pine: ${t.meta.label}` : `pine (${t.kind})`}`, "", ownerWords(t.prompt, t.meta).trim());
@@ -4085,7 +4098,11 @@ export class PineTui {
 				tab.programsWatchUntil = Date.now() + 6000;
 				if (tab === this.active) void this.pollPrograms();
 				if (p.status !== "cancelled" && !tab.running.size) this.attention(`pine: ${tab.agent} ${p.status === "done" ? "is done" : "stopped with an error"}`);
-				if (p.status === "done") {
+				if (p.compact) {
+					if (p.status === "done") this.renderCompact(tab, p.task, p.text || "The earlier part of the conversation was summarised.", Boolean(p.compaction?.summary));
+					else if (p.status === "cancelled") this.say(tab, c.gray("■ stopped"));
+					else this.say(tab, c.red(asText(`✗ shortening the conversation: ${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`)));
+				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
 					if (!block && !tab.streamed.get(p.task) && p.text && !silent(p.text)) {
