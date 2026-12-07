@@ -104,7 +104,7 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 				finalFocus={returnFocus}
 				data-agent-menu=""
 			>
-				<Command className="p-0" defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
+				<Command defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
 					{searchable ? <CommandInput ref={find} placeholder="Find an agent" aria-label="Find an agent" /> : null}
 					{/* The list is unbounded: the agents scroll inside it, the actions stay under them. */}
 					<CommandList className="max-h-none">
@@ -115,7 +115,7 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 								<CommandGroup heading="Agents">
 									{multiple ? (
 										<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
-											<BotsIcon />
+											<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
 											<span className="min-w-0 flex-1 truncate">All agents</span>
 										</CommandItem>
 									) : null}
@@ -251,27 +251,26 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 			// cmdk takes the row's click for itself: with the key held, it is caught on the way down.
 			onClickCapture={onToggle ? (e) => held(e) && toggle(e) : undefined}
 			onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu()))}
-			className={multiple && onToggle ? "hover:*:[svg]:last:invisible data-selected:*:[svg]:last:invisible pointer-coarse:*:[svg]:last:invisible" : undefined}
+			className={multiple && onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden" : undefined}
 		>
-			<AgentAvatar agent={agent} size="xs" />
+			<AgentAvatar agent={agent} size="sm" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{standing ? <StatusMark standing={standing} /> : null}
 			{multiple && onToggle ? (
-				<div className="absolute inset-y-0 right-1 hidden items-center group-hover/command-item:flex group-data-selected/command-item:flex pointer-coarse:flex">
-					<Button
-						variant={over ? "outline" : "ghost"}
-						size="icon-xs"
-						tabIndex={-1}
-						aria-label={label}
-						data-scope-toggle={agent.id}
-						onPointerEnter={() => setOver(true)}
-						onPointerLeave={() => setOver(false)}
-						onPointerDown={(e) => e.preventDefault()}
-						onClick={toggle}
-					>
-						{picked ? <SquareCheckIcon /> : <SquareIcon />}
-					</Button>
-				</div>
+				<Button
+					variant={over ? "outline" : "ghost"}
+					size="icon-xs"
+					tabIndex={-1}
+					aria-label={label}
+					data-scope-toggle={agent.id}
+					className="hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
+					onPointerEnter={() => setOver(true)}
+					onPointerLeave={() => setOver(false)}
+					onPointerDown={(e) => e.preventDefault()}
+					onClick={toggle}
+				>
+					{picked ? <SquareCheckIcon /> : <SquareIcon />}
+				</Button>
 			) : null}
 		</CommandItem>
 	);
