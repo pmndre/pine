@@ -78,6 +78,36 @@ export function useModel<T extends Model>(model: T): T {
 	return model;
 }
 
+/** Structural comparison of DesignState ignoring `updatedAt`, to suppress redundant owner echo re-renders. */
+function sameDesignContent(a: DesignState, b: DesignState): boolean {
+	if (a === b) return true;
+	if (a.open !== b.open || a.workspace !== b.workspace || a.activeFile !== b.activeFile || a.preset !== b.preset) return false;
+	if (a.files.length !== b.files.length || a.pins.length !== b.pins.length) return false;
+	for (let i = 0; i < a.files.length; i++) if (a.files[i] !== b.files[i]) return false;
+	for (let i = 0; i < a.pins.length; i++) {
+		const pa = a.pins[i];
+		const pb = b.pins[i];
+		if (pa.id !== pb.id || pa.file !== pb.file || pa.nodeId !== pb.nodeId || pa.note !== pb.note || pa.x !== pb.x || pa.y !== pb.y) return false;
+	}
+	const sa = a.selection;
+	const sb = b.selection;
+	if (!sa && !sb) return true;
+	if (!sa || !sb) return false;
+	return (
+		sa.file === sb.file &&
+		sa.nodeId === sb.nodeId &&
+		sa.tag === sb.tag &&
+		sa.selector === sb.selector &&
+		sa.text === sb.text &&
+		sa.id === sb.id &&
+		sa.source === sb.source &&
+		sa.rect?.x === sb.rect?.x &&
+		sa.rect?.y === sb.rect?.y &&
+		sa.rect?.width === sb.rect?.width &&
+		sa.rect?.height === sb.rect?.height
+	);
+}
+
 let ids = 1;
 const uid = () => ids++;
 
@@ -400,6 +430,8 @@ export class Tab extends Model {
 	design: DesignState = { ...EMPTY_DESIGN, files: [], pins: [] };
 	/** Incremented when the Design pane should jump to & pulse a specific element/file. */
 	designFocus?: { file: string; nodeId?: string; seq: number };
+	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
+	designAgentTick = 0;
 	stashes: Stash[] = [];
 	inputs: string[] = [];
 	files = new Set<string>();
@@ -5817,13 +5849,19 @@ export class Store extends Model {
 		},
 	): Promise<void> {
 		if (tab.kind !== "chat") return;
-		tab.design = sanitizeDesignState(patch, tab.design);
+		const prev = tab.design;
+		const next = sanitizeDesignState(patch, prev);
+		tab.design = next;
 		tab.touch();
-		this.touch();
+		// Only wake store-level listeners when workspace/open visibility changed (not on every canvas click).
+		if (prev.open !== next.open || prev.workspace !== next.workspace) this.touch();
 		const saved = await api.setDesign(tab.agent, tab.session, patch).catch(() => undefined);
 		if (saved) {
-			tab.design = sanitizeDesignState(saved, EMPTY_DESIGN);
-			tab.touch();
+			const clean = sanitizeDesignState(saved, EMPTY_DESIGN);
+			if (!sameDesignContent(tab.design, clean)) {
+				tab.design = clean;
+				tab.touch();
+			}
 		}
 	}
 
@@ -7314,17 +7352,25 @@ export class Store extends Model {
 		if (e.topic === "pine/design") {
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			if (tab && p.state) {
-				tab.design = sanitizeDesignState(p.state, EMPTY_DESIGN);
-				tab.touch();
-				if (p.source === "agent" && tab === this.codeTab) {
+				const clean = sanitizeDesignState(p.state, EMPTY_DESIGN);
+				const fromAgent = p.source === "agent";
+				const changed = fromAgent || !sameDesignContent(tab.design, clean);
+				if (changed) {
+					tab.design = clean;
+					if (fromAgent) tab.designAgentTick++;
+					tab.touch();
+				}
+				if (fromAgent && tab === this.codeTab) {
 					if (tab.design.open) {
 						this.setCodeView("design");
 						if (!this.shown("code")) this.open("code");
 					} else if (this.isOpen("code") && this.codeView === "design") {
 						this.close("code");
 					}
+					this.dirty.add(this);
+				} else if (changed) {
+					this.dirty.add(this);
 				}
-				this.dirty.add(this);
 			}
 			return;
 		}

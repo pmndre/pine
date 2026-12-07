@@ -390,6 +390,10 @@ export class HttpServer {
 							if (parts[3] === "bundle") {
 								const bundled = bundleWorkspaceFrame(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
 								if (!bundled) throw new HttpError(404, "no such design file");
+								const clientEtag = q.get("etag");
+								if (clientEtag && bundled.etag && clientEtag === bundled.etag) {
+									return send(200, { unchanged: true, etag: bundled.etag });
+								}
 								return send(200, bundled);
 							}
 							if (parts[3] === "export") {

@@ -1102,20 +1102,62 @@ export interface DesignBundle {
 	html: string;
 	assets: Record<string, { mime: string; data: string }>;
 	truncated?: boolean;
+	/** Stat-based fingerprint for fast conditional reloads (avoids resending unchanged base64 assets). */
+	etag?: string;
+}
+
+interface CachedBundle {
+	files: Array<{ full: string; mtimeMs: number; size: number }>;
+	bundle: DesignBundle;
+}
+
+const BUNDLE_CACHE_MAX = 32;
+const bundleCache = new Map<string, CachedBundle>();
+
+function isCachedBundleFresh(entry: CachedBundle): boolean {
+	for (const f of entry.files) {
+		try {
+			const st = fs.statSync(f.full);
+			if (!st.isFile() || st.mtimeMs !== f.mtimeMs || st.size !== f.size) return false;
+		} catch {
+			return false;
+		}
+	}
+	return true;
 }
 
 /**
  * Reads an HTML design file and its referenced local relative assets (CSS, images, fonts) inside
  * `root`, bounded by asset count and total bytes. Safe to transfer over HTTP, SSH, or WebRTC.
+ * Uses a bounded stat-validated LRU cache so unchanged hot-reload polls avoid re-reading and
+ * base64-encoding megabytes of assets.
  */
 export function bundleDesignFile(root: string, rel: string, opts: { maxAssets?: number; maxTotalBytes?: number } = {}): DesignBundle | undefined {
 	const cleaned = cleanDesignFile(rel);
 	if (!cleaned) return undefined;
-	const doc = readText(root, cleaned, MAX_EDIT);
-	if (!doc || doc.binary || doc.text === undefined) return undefined;
 	const maxAssets = opts.maxAssets ?? 60;
 	const maxTotalBytes = opts.maxTotalBytes ?? 64 * 1024 * 1024;
+	const cacheKey = `${root}\0${cleaned}\0${maxAssets}\0${maxTotalBytes}`;
+	const hit = bundleCache.get(cacheKey);
+	if (hit && isCachedBundleFresh(hit)) {
+		bundleCache.delete(cacheKey);
+		bundleCache.set(cacheKey, hit);
+		return hit.bundle;
+	}
+
+	const htmlFull = inside(root, cleaned);
+	let htmlStat: fs.Stats | undefined;
+	if (htmlFull) {
+		try {
+			const st = fs.statSync(htmlFull);
+			if (st.isFile()) htmlStat = st;
+		} catch {}
+	}
+	const doc = readText(root, cleaned, MAX_EDIT);
+	if (!doc || doc.binary || doc.text === undefined) return undefined;
 	const assets: Record<string, { mime: string; data: string }> = {};
+	const tracked: Array<{ full: string; mtimeMs: number; size: number }> = [];
+	if (htmlFull && htmlStat) tracked.push({ full: htmlFull, mtimeMs: htmlStat.mtimeMs, size: htmlStat.size });
 	const queue = collectRelativeAssets(doc.text, cleaned);
 	const visited = new Set<string>();
 	let totalBytes = Buffer.byteLength(doc.text, "utf8");
@@ -1144,6 +1186,7 @@ export function bundleDesignFile(root: string, rel: string, opts: { maxAssets?: 
 		try {
 			const bytes = fs.readFileSync(full);
 			totalBytes += bytes.length;
+			tracked.push({ full, mtimeMs: stat.mtimeMs, size: stat.size });
 			assets[assetRel] = { mime, data: bytes.toString("base64") };
 			// Also resolve url(...) references inside linked CSS files.
 			if (ext === ".css") {
@@ -1158,7 +1201,16 @@ export function bundleDesignFile(root: string, rel: string, opts: { maxAssets?: 
 		}
 	}
 
-	return { file: cleaned, html: doc.text, assets, ...(truncated ? { truncated: true } : {}) };
+	const etag = tracked.map((f) => `${Math.round(f.mtimeMs)}:${f.size}`).join("|");
+	const bundle: DesignBundle = { file: cleaned, html: doc.text, assets, ...(truncated ? { truncated: true } : {}), ...(etag ? { etag } : {}) };
+	if (tracked.length) {
+		bundleCache.set(cacheKey, { files: tracked, bundle });
+		if (bundleCache.size > BUNDLE_CACHE_MAX) {
+			const oldest = bundleCache.keys().next().value;
+			if (oldest !== undefined) bundleCache.delete(oldest);
+		}
+	}
+	return bundle;
 }
 
 /** Builds a self-contained single-file HTML export with local CSS and image/font assets inlined as data URIs. */

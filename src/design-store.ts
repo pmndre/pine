@@ -237,6 +237,7 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 
 	const manifest = sanitizeWorkspaceManifest(rawManifest, humanizeSlug(clean));
 	const kept: DesignFrameLayout[] = [];
+	const frameMtimes: Record<string, number> = {};
 	const seen = new Set<string>();
 	let newestMtime = manifest.updatedAt;
 
@@ -244,16 +245,19 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 	for (const frame of manifest.frames) {
 		const full = path.join(dir, frame.file);
 		let real: string;
+		let mtime = 0;
 		try {
 			const st = fs.statSync(full);
 			if (!st.isFile()) continue;
 			real = realish(full);
 			if (!isInside(dir, real)) continue;
-			if (st.mtimeMs > newestMtime) newestMtime = Math.round(st.mtimeMs);
+			mtime = Math.round(st.mtimeMs);
+			if (mtime > newestMtime) newestMtime = mtime;
 		} catch {
 			continue;
 		}
 		seen.add(frame.file);
+		frameMtimes[frame.file] = mtime;
 		// Sync HTML meta label/dimensions only if frame didn't specify a custom label.
 		if (frame.kind === "html" && !frame.label) {
 			try {
@@ -295,6 +299,7 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 			if (st.mtimeMs > newestMtime) newestMtime = Math.round(st.mtimeMs);
 			if (!st.isFile() || !isDesignHtmlFile(entry.name) || seen.has(entry.name)) continue;
 			seen.add(entry.name);
+			frameMtimes[entry.name] = Math.round(st.mtimeMs);
 			const pos = nextFramePosition(kept, 80);
 			const dims = defaultFrameDimensions(dir, entry.name);
 			kept.push({
@@ -316,6 +321,7 @@ export function readDesignWorkspace(designsRoot: string, slug: string): DesignWo
 		createdAt: manifest.createdAt,
 		updatedAt: newestMtime,
 		frames: kept,
+		frameMtimes,
 	};
 }
 

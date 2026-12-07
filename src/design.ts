@@ -111,6 +111,8 @@ export interface DesignWorkspaceInfo {
 	createdAt: number;
 	updatedAt: number;
 	frames: DesignFrameLayout[];
+	/** Per-frame file modification timestamps (ms) for zero-flash image cache busting. */
+	frameMtimes?: Record<string, number>;
 }
 
 export interface DesignState {
@@ -405,6 +407,7 @@ function lineAt(starts: number[], offset: number): number {
 }
 
 export function decodeHtmlEntities(text: string): string {
+	if (!text.includes("&")) return text;
 	return text
 		.replace(/&nbsp;/g, " ")
 		.replace(/&amp;/g, "&")
@@ -426,6 +429,47 @@ export interface ParsedHtml {
 	roots: HtmlNode[];
 	nodes: HtmlNode[];
 	byId: Map<string, HtmlNode>;
+	/** Character offsets of each 1-indexed line start (reused by token extraction). */
+	lineStarts?: number[];
+}
+
+const isWsCode = (c: number) => c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
+const isAsciiAlpha = (c: number) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isTagNameCode = (c: number) =>
+	(c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 58 || c === 95 || c === 45;
+const isAttrNameEnd = (c: number) => isWsCode(c) || c === 61 || c === 47 || c === 62 || c === 34 || c === 39;
+
+/** Appends normalized plain text from a raw text span (no nested elements) up to `limit` chars. */
+function appendSpanText(html: string, start: number, end: number, acc: string, limit: number): string {
+	let out = acc;
+	let i = start;
+	while (i < end && out.length < limit) {
+		const c = html.charCodeAt(i);
+		// Skip HTML comments embedded inside text spans.
+		if (c === 60 && html.startsWith("<!--", i)) {
+			const close = html.indexOf("-->", i + 4);
+			i = close < 0 || close + 3 > end ? end : close + 3;
+			continue;
+		}
+		if (isWsCode(c)) {
+			if (out.length > 0 && out.charCodeAt(out.length - 1) !== 32) out += " ";
+			i++;
+			while (i < end && isWsCode(html.charCodeAt(i))) i++;
+			continue;
+		}
+		// Scan a contiguous non-whitespace, non-comment run.
+		const runStart = i;
+		i++;
+		while (i < end) {
+			const ch = html.charCodeAt(i);
+			if (isWsCode(ch) || (ch === 60 && html.startsWith("<!--", i))) break;
+			i++;
+		}
+		const remaining = limit - out.length;
+		const run = html.slice(runStart, Math.min(i, runStart + remaining + 32));
+		out += run.includes("&") ? decodeHtmlEntities(run) : run;
+	}
+	return out;
 }
 
 /**
@@ -443,7 +487,7 @@ export function parseHtmlSource(html: string): ParsedHtml {
 	const n = html.length;
 
 	const skipWs = () => {
-		while (i < n && /\s/.test(html[i])) i++;
+		while (i < n && isWsCode(html.charCodeAt(i))) i++;
 	};
 
 	const closeNode = (node: HtmlNode, closeStart?: number, closeEnd?: number) => {
@@ -456,10 +500,24 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		}
 		node.lineEnd = lineAt(lineStarts, Math.max(node.start, node.end - 1));
 		if (!RAW_TAGS.has(node.tag) && !node.void && !node.selfClosing) {
+			// O(1)-bounded bottom-up text preview: reuse children's textPreview so ancestors never re-scan subtrees.
 			const innerEnd = node.closeStart ?? node.end;
-			const rawInner = html.slice(node.openEnd, innerEnd);
-			const plain = decodeHtmlEntities(rawInner.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
-			node.textPreview = plain.slice(0, 120);
+			const LIMIT = 124;
+			let acc = "";
+			let cursor = node.openEnd;
+			for (let ci = 0; ci < node.children.length && acc.length < LIMIT; ci++) {
+				const child = node.children[ci];
+				if (child.start > cursor) acc = appendSpanText(html, cursor, child.start, acc, LIMIT);
+				if (child.textPreview && acc.length < LIMIT) {
+					if (acc.length > 0 && acc.charCodeAt(acc.length - 1) !== 32) acc += " ";
+					acc += child.textPreview;
+				}
+				cursor = Math.max(cursor, child.end);
+			}
+			if (cursor < innerEnd && acc.length < LIMIT) {
+				acc = appendSpanText(html, cursor, innerEnd, acc, LIMIT);
+			}
+			node.textPreview = acc.trim().slice(0, 120);
 		}
 	};
 
@@ -468,26 +526,28 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		if (lt < 0) break;
 		i = lt;
 
+		const next = i + 1 < n ? html.charCodeAt(i + 1) : 0;
+
 		// HTML comment <!-- ... -->
-		if (html.startsWith("<!--", i)) {
+		if (next === 33 && html.startsWith("<!--", i)) {
 			const end = html.indexOf("-->", i + 4);
 			i = end < 0 ? n : end + 3;
 			continue;
 		}
 
 		// DOCTYPE / declaration <! ... > or processing instruction <? ... ?>
-		if (html[i + 1] === "!" || html[i + 1] === "?") {
+		if (next === 33 || next === 63) {
 			const end = html.indexOf(">", i + 2);
 			i = end < 0 ? n : end + 1;
 			continue;
 		}
 
 		// Closing tag </tag>
-		if (html[i + 1] === "/") {
+		if (next === 47) {
 			const closeStart = i;
 			i += 2;
 			const nameStart = i;
-			while (i < n && /[A-Za-z0-9:_-]/.test(html[i])) i++;
+			while (i < n && isTagNameCode(html.charCodeAt(i))) i++;
 			const tag = html.slice(nameStart, i).toLowerCase();
 			const gt = html.indexOf(">", i);
 			const closeEnd = gt < 0 ? n : gt + 1;
@@ -509,7 +569,7 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		}
 
 		// Opening tag <tag ...>
-		if (!/[A-Za-z]/.test(html[i + 1] ?? "")) {
+		if (!isAsciiAlpha(next)) {
 			i++;
 			continue;
 		}
@@ -517,7 +577,7 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		const openStart = i;
 		i++;
 		const nameStart = i;
-		while (i < n && /[A-Za-z0-9:_-]/.test(html[i])) i++;
+		while (i < n && isTagNameCode(html.charCodeAt(i))) i++;
 		const tag = html.slice(nameStart, i).toLowerCase();
 		const attrs: HtmlAttr[] = [];
 		let selfClosing = false;
@@ -526,19 +586,20 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		while (i < n) {
 			skipWs();
 			if (i >= n) break;
-			if (html[i] === ">") {
+			const c = html.charCodeAt(i);
+			if (c === 62) {
 				openInsert = i;
 				i++;
 				break;
 			}
-			if (html[i] === "/" && html[i + 1] === ">") {
+			if (c === 47 && html.charCodeAt(i + 1) === 62) {
 				selfClosing = true;
 				openInsert = i;
 				i += 2;
 				break;
 			}
 			const aStart = i;
-			while (i < n && !/[\s=/>"']/.test(html[i])) i++;
+			while (i < n && !isAttrNameEnd(html.charCodeAt(i))) i++;
 			const aNameEnd = i;
 			const aName = html.slice(aStart, aNameEnd);
 			if (!aName) {
@@ -550,11 +611,12 @@ export function parseHtmlSource(html: string): ParsedHtml {
 			let valStart: number | undefined;
 			let valEnd: number | undefined;
 			let quote: '"' | "'" | undefined;
-			if (html[i] === "=") {
+			if (i < n && html.charCodeAt(i) === 61) {
 				i++;
 				skipWs();
-				if (html[i] === '"' || html[i] === "'") {
-					quote = html[i] as '"' | "'";
+				const q = i < n ? html.charCodeAt(i) : 0;
+				if (q === 34 || q === 39) {
+					quote = q === 34 ? '"' : "'";
 					i++;
 					valStart = i;
 					const closeQ = html.indexOf(quote, i);
@@ -563,7 +625,11 @@ export function parseHtmlSource(html: string): ParsedHtml {
 					i = closeQ < 0 ? n : closeQ + 1;
 				} else {
 					valStart = i;
-					while (i < n && !/[\s>]/.test(html[i])) i++;
+					while (i < n) {
+						const vc = html.charCodeAt(i);
+						if (isWsCode(vc) || vc === 62) break;
+						i++;
+					}
 					valEnd = i;
 					aValue = html.slice(valStart, valEnd);
 				}
@@ -618,7 +684,7 @@ export function parseHtmlSource(html: string): ParsedHtml {
 	}
 
 	while (stack.length) closeNode(stack.pop()!);
-	return { roots, nodes, byId };
+	return { roots, nodes, byId, lineStarts };
 }
 
 /** Builds a readable CSS selector for a parsed node (e.g. `header > h1.hero` or `#cta`). */
@@ -650,9 +716,9 @@ export function selectorOf(node: HtmlNode, byId: Map<string, HtmlNode>): string 
 }
 
 /** Extracts `:root` / `html` CSS custom properties (`--name: value;`) from `<style>` blocks. */
-export function extractTokens(html: string): DesignToken[] {
-	const parsed = parseHtmlSource(html);
-	const lineStarts = buildLineIndex(html);
+export function extractTokens(html: string, preParsed?: ParsedHtml): DesignToken[] {
+	const parsed = preParsed ?? parseHtmlSource(html);
+	const lineStarts = parsed.lineStarts ?? buildLineIndex(html);
 	const tokens: DesignToken[] = [];
 	const seen = new Set<string>();
 	for (const node of parsed.nodes) {
@@ -686,8 +752,8 @@ export function extractTokens(html: string): DesignToken[] {
 }
 
 /** Reads `<meta name="pine-artboard" content="1080x1350" data-label="Flyer">` if present. */
-export function extractArtboardMeta(html: string): DesignArtboardMeta {
-	const parsed = parseHtmlSource(html);
+export function extractArtboardMeta(html: string, preParsed?: ParsedHtml): DesignArtboardMeta {
+	const parsed = preParsed ?? parseHtmlSource(html);
 	for (const node of parsed.nodes) {
 		if (node.tag !== "meta") continue;
 		const name = node.attrs.find((a) => a.name === "name")?.value.trim().toLowerCase();
@@ -787,10 +853,19 @@ interface TextEdit {
 }
 
 function applyEdits(src: string, edits: TextEdit[]): string {
-	const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
-	let out = src;
-	for (const e of sorted) out = out.slice(0, e.start) + e.replace + out.slice(e.end);
-	return out;
+	if (!edits.length) return src;
+	const sorted = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
+	const parts: string[] = [];
+	let cursor = 0;
+	for (let i = 0; i < sorted.length; i++) {
+		const e = sorted[i];
+		if (e.start < cursor) continue;
+		if (e.start > cursor) parts.push(src.slice(cursor, e.start));
+		if (e.replace) parts.push(e.replace);
+		cursor = e.end;
+	}
+	if (cursor < src.length) parts.push(src.slice(cursor));
+	return parts.join("");
 }
 
 /**
@@ -802,10 +877,11 @@ function applyEdits(src: string, edits: TextEdit[]): string {
  */
 export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap?: Record<string, string>; stripScripts?: boolean } = {}): InstrumentedHtml {
 	const parsed = parseHtmlSource(html);
-	const tokens = extractTokens(html);
-	const meta = extractArtboardMeta(html);
+	const tokens = extractTokens(html, parsed);
+	const meta = extractArtboardMeta(html, parsed);
 	const stripScripts = opts.stripScripts !== false;
 	const assetMap = opts.assetMap ?? {};
+	const hasAssets = Object.keys(assetMap).length > 0;
 	const baseFile = opts.baseFile ?? "index.html";
 	const edits: TextEdit[] = [];
 
@@ -815,7 +891,7 @@ export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap
 			continue;
 		}
 		// Rewrite CSS url(...) inside <style> blocks.
-		if (node.tag === "style" && node.closeStart !== undefined && Object.keys(assetMap).length) {
+		if (node.tag === "style" && node.closeStart !== undefined && hasAssets) {
 			const css = html.slice(node.openEnd, node.closeStart);
 			const next = rewriteCssUrls(css, baseFile, assetMap);
 			if (next !== css) edits.push({ start: node.openEnd, end: node.closeStart, replace: next });
@@ -838,11 +914,13 @@ export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap
 					edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="#"` });
 					continue;
 				}
-				const resolved = resolveRelativeAsset(baseFile, val);
-				if (resolved && assetMap[resolved]) {
-					edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="${escapeHtmlAttr(assetMap[resolved])}"` });
+				if (hasAssets) {
+					const resolved = resolveRelativeAsset(baseFile, val);
+					if (resolved && assetMap[resolved]) {
+						edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="${escapeHtmlAttr(assetMap[resolved])}"` });
+					}
 				}
-			} else if (attr.name === "style" && attr.value.includes("url(") && Object.keys(assetMap).length) {
+			} else if (attr.name === "style" && hasAssets && attr.value.includes("url(")) {
 				const next = rewriteCssUrls(attr.value, baseFile, assetMap);
 				if (next !== attr.value) edits.push({ start: attr.start, end: attr.end, replace: `style="${escapeHtmlAttr(next)}"` });
 			}

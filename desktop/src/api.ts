@@ -997,9 +997,14 @@ export const api = {
 	importDesignFolder: (agent: string, sourceDir: string, name?: string) =>
 		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/import-folder`, { sourceDir, ...(name ? { name } : {}) }),
 	designBundle: (agent: string, workspace: string, file: string) =>
-		get<{ file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean }>(
+		get<{ file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }>(
 			`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}`,
 		),
+	designBundleIfChanged: (agent: string, workspace: string, file: string, etag?: string) =>
+		get<
+			| { unchanged: true; etag: string }
+			| { unchanged?: false; file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }
+		>(`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${etag ? `&etag=${e(etag)}` : ""}`),
 	designExport: (agent: string, workspace: string, file: string) =>
 		get<{ name: string; html: string }>(`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}`),
 	designExportFile: (

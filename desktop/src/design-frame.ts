@@ -7,16 +7,24 @@ import { rewriteCssUrls } from "../../src/design.ts";
 
 type ToolMode = "select" | "annotate" | "preview";
 
+type PatchDomMsg =
+	| { type: "patch-dom"; op: "setStyle"; nodeId: string; styles: Record<string, string | null> }
+	| { type: "patch-dom"; op: "setText"; nodeId: string; text: string }
+	| { type: "patch-dom"; op: "setAttr"; nodeId: string; name: string; value: string | null }
+	| { type: "patch-dom"; op: "setToken"; name: string; value: string };
+
 type InMsg =
 	| {
 			type: "render";
 			file: string;
 			html: string;
+			/** Omit when assets are unchanged from the previous render to reuse existing blob URLs with zero transfer. */
 			assets?: Record<string, { mime: string; data: string }>;
 			selectedId?: string;
 			mode: ToolMode;
 			pinNodeIds?: string[];
 	  }
+	| PatchDomMsg
 	| { type: "select"; nodeId?: string; scroll?: boolean }
 	| { type: "mode"; mode: ToolMode }
 	| { type: "hover"; x: number; y: number }
@@ -65,15 +73,21 @@ let editingEl: HTMLElement | undefined;
 let editingOrigText = "";
 let pinNodeIds: string[] = [];
 let renderSeq = 0;
+let hasRenderedOnce = false;
+let lastHadScripts = false;
 
-// Runtime IDs for dynamically JS-created DOM nodes (e.g. React/Vue/Chart elements without data-pine-id).
+// O(1) element lookup caches (validated via isConnected on access).
 let dynSeq = 0;
 const dynByEl = new WeakMap<Element, string>();
 const dynById = new Map<string, Element>();
+const staticById = new Map<string, HTMLElement | SVGElement>();
 
 function idOf(el: Element): { id: string; dynamic: boolean } {
 	const staticId = el.getAttribute("data-pine-id");
-	if (staticId) return { id: staticId, dynamic: false };
+	if (staticId) {
+		if (el instanceof HTMLElement || el instanceof SVGElement) staticById.set(staticId, el);
+		return { id: staticId, dynamic: false };
+	}
 	let dyn = dynByEl.get(el);
 	if (!dyn) {
 		dyn = `dyn${++dynSeq}`;
@@ -83,23 +97,31 @@ function idOf(el: Element): { id: string; dynamic: boolean } {
 	return { id: dyn, dynamic: true };
 }
 
-// Persistent asset blob cache keyed by relative path so edits that don't touch images/fonts
-// keep the exact same blob URLs (eliminating image flicker and redundant base64 decoding).
-const blobCache = new Map<string, { mime: string; data: string; url: string }>();
+// Persistent asset blob cache keyed by relative path so edits that don't touch images/fonts/CSS
+// keep the exact same blob URLs (zero image flicker, zero redundant base64 decoding).
+const blobCache = new Map<string, { mime: string; data: string; url: string; rawData?: string; depsSig?: string }>();
+let currentAssetMap: Record<string, string> = {};
 const scriptBlobUrls: string[] = [];
+const INLINE_HANDLER_RE = /\bon[a-z]+\s*=/i;
 
 // ---- Element inspection helpers ----------------------------------------------------------------
 
-const findEl = (nodeId: string | undefined): HTMLElement | SVGElement | undefined => {
+function findEl(nodeId: string | undefined): HTMLElement | SVGElement | undefined {
 	if (!nodeId) return undefined;
 	if (nodeId.startsWith("dyn")) {
 		const dyn = dynById.get(nodeId);
-		if (dyn && dyn.isConnected && (dyn instanceof HTMLElement || dyn instanceof SVGElement)) return dyn;
-		return undefined;
+		return dyn && dyn.isConnected && (dyn instanceof HTMLElement || dyn instanceof SVGElement) ? dyn : undefined;
 	}
+	const cached = staticById.get(nodeId);
+	if (cached && cached.isConnected && cached.getAttribute("data-pine-id") === nodeId) return cached;
 	const found = document.querySelector(`[data-pine-id="${CSS.escape(nodeId)}"]`);
-	return found instanceof HTMLElement || found instanceof SVGElement ? found : undefined;
-};
+	if (found instanceof HTMLElement || found instanceof SVGElement) {
+		staticById.set(nodeId, found);
+		return found;
+	}
+	staticById.delete(nodeId);
+	return undefined;
+}
 
 function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undefined {
 	let cur = raw instanceof Node ? raw : null;
@@ -110,9 +132,7 @@ function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undef
 			if (tag === "html" || tag === "body") break;
 			if (!fallback) fallback = cur;
 			if (cur.hasAttribute("data-pine-id")) {
-				// If we hit a small static element directly or an ancestor of a JS-rendered subtree,
-				// prefer the actual clicked JS element over an opaque `#root` wrapper so users can inspect
-				// React/JS-rendered components accurately!
+				// Prefer the actual clicked JS-rendered descendant over an opaque `#root`/`#app` wrapper.
 				if (fallback !== cur && (cur.id === "root" || cur.id === "app" || cur.children.length > 0)) {
 					return fallback;
 				}
@@ -125,18 +145,13 @@ function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undef
 }
 
 function elementAt(x: number, y: number): HTMLElement | SVGElement | undefined {
-	const raw = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
-	return designTarget(raw);
+	return designTarget(document.elementFromPoint(x, y));
 }
 
+/** Viewport-relative rect matching the iframe's rendered box on the parent canvas. */
 function rectOf(el: Element): BoxRect {
 	const r = el.getBoundingClientRect();
-	return {
-		x: r.left + window.scrollX,
-		y: r.top + window.scrollY,
-		width: r.width,
-		height: r.height,
-	};
+	return { x: r.left, y: r.top, width: r.width, height: r.height };
 }
 
 function labelOf(el: Element, rect: BoxRect): string {
@@ -158,8 +173,15 @@ function selectorFor(el: Element): string {
 			: [];
 		let part = cls.length ? `${tag}.${cls.join(".")}` : tag;
 		if (!cls.length && cur.parentElement) {
-			const same = [...cur.parentElement.children].filter((c) => c.tagName === cur!.tagName);
-			if (same.length > 1) part += `:nth-of-type(${same.indexOf(cur) + 1})`;
+			let sameCount = 0;
+			let sameIdx = 0;
+			for (const c of cur.parentElement.children) {
+				if (c.tagName === cur.tagName) {
+					sameCount++;
+					if (c === cur) sameIdx = sameCount;
+				}
+			}
+			if (sameCount > 1) part += `:nth-of-type(${sameIdx})`;
 		}
 		parts.unshift(part);
 		if (tag === "body" || tag === "html") break;
@@ -175,6 +197,8 @@ function rgbToHex(color: string): string {
 	return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
 }
 
+const INSPECTED_ATTRS = ["id", "class", "style", "href", "target", "src", "alt", "title", "placeholder", "type", "role"] as const;
+
 function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 	const { id: nodeId, dynamic } = idOf(el);
 	const tag = el.tagName.toLowerCase();
@@ -183,7 +207,6 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 	const rect = rectOf(el);
 	const cs = getComputedStyle(el);
 	const styles: Record<string, string> = {
-		// Typography
 		color: rgbToHex(cs.color),
 		fontFamily: cs.fontFamily,
 		fontSize: cs.fontSize,
@@ -195,12 +218,10 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 		textTransform: cs.textTransform,
 		textDecoration: cs.textDecorationLine || "none",
 		whiteSpace: cs.whiteSpace,
-		// Fill & Background
 		backgroundColor: cs.backgroundColor === "rgba(0, 0, 0, 0)" ? "transparent" : rgbToHex(cs.backgroundColor),
 		...(cs.backgroundImage && cs.backgroundImage !== "none" ? { backgroundImage: cs.backgroundImage } : {}),
 		opacity: cs.opacity,
 		mixBlendMode: cs.mixBlendMode,
-		// Border & Radius
 		border: cs.borderWidth !== "0px" ? `${cs.borderWidth} ${cs.borderStyle} ${rgbToHex(cs.borderColor)}` : "none",
 		borderWidth: cs.borderTopWidth,
 		borderStyle: cs.borderTopStyle,
@@ -210,7 +231,6 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 		borderTopRightRadius: cs.borderTopRightRadius,
 		borderBottomRightRadius: cs.borderBottomRightRadius,
 		borderBottomLeftRadius: cs.borderBottomLeftRadius,
-		// Layout & Size
 		display: cs.display,
 		flexDirection: cs.flexDirection,
 		flexWrap: cs.flexWrap,
@@ -228,7 +248,6 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 		overflow: cs.overflow,
 		aspectRatio: cs.aspectRatio,
 		objectFit: cs.objectFit,
-		// Spacing
 		padding: cs.padding,
 		paddingTop: cs.paddingTop,
 		paddingRight: cs.paddingRight,
@@ -239,13 +258,11 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 		marginRight: cs.marginRight,
 		marginBottom: cs.marginBottom,
 		marginLeft: cs.marginLeft,
-		// Effects & Transform
 		...(cs.boxShadow && cs.boxShadow !== "none" ? { boxShadow: cs.boxShadow } : {}),
 		...(cs.textShadow && cs.textShadow !== "none" ? { textShadow: cs.textShadow } : {}),
 		...(cs.filter && cs.filter !== "none" ? { filter: cs.filter } : {}),
 		...(cs.backdropFilter && cs.backdropFilter !== "none" ? { backdropFilter: cs.backdropFilter } : {}),
 		...(cs.transform && cs.transform !== "none" ? { transform: cs.transform } : {}),
-		// Position
 		position: cs.position,
 		top: cs.top,
 		right: cs.right,
@@ -254,14 +271,12 @@ function describeElement(el: HTMLElement | SVGElement): ElementInfo {
 		zIndex: cs.zIndex,
 	};
 	const attrs: Record<string, string> = {};
-	for (const k of ["id", "class", "style", "href", "target", "src", "alt", "title", "placeholder", "type", "role"]) {
+	for (const k of INSPECTED_ATTRS) {
 		const v = el.getAttribute(k);
 		if (v !== null) attrs[k] = v.slice(0, 300);
 	}
-	const clone = el.cloneNode(true) as Element;
-	clone.removeAttribute("data-pine-id");
-	for (const d of clone.querySelectorAll("[data-pine-id]")) d.removeAttribute("data-pine-id");
-	const html = clone.outerHTML.slice(0, 1400);
+	// Strip ephemeral data-pine-id attributes without deep-cloning large DOM subtrees.
+	const html = el.outerHTML.slice(0, 4000).replace(/\sdata-pine-id="[^"]*"/g, "").slice(0, 1400);
 	const text = (el instanceof HTMLElement ? el.innerText : el.textContent ?? "").trim().slice(0, 500);
 	return {
 		nodeId,
@@ -360,7 +375,6 @@ document.addEventListener(
 			if (tag !== "input" && tag !== "textarea" && !(e.target instanceof HTMLElement && e.target.isContentEditable)) {
 				e.preventDefault();
 				tell({ type: "space", held: true });
-				return;
 			}
 		}
 	},
@@ -388,8 +402,19 @@ document.addEventListener(
 	true,
 );
 
-// Forward wheel/pinch/middle-drag in preview mode or while inline-editing text (in select/annotate
-// modes, the parent canvas interaction shield receives all wheel/pointer events directly).
+let scrollRaf = 0;
+window.addEventListener(
+	"scroll",
+	() => {
+		if (scrollRaf || (!selectedId && !pinNodeIds.length)) return;
+		scrollRaf = requestAnimationFrame(() => {
+			scrollRaf = 0;
+			emitRects();
+		});
+	},
+	{ passive: true },
+);
+
 function canScrollInner(dx: number, dy: number): boolean {
 	const root = document.scrollingElement ?? document.documentElement;
 	if (!root) return false;
@@ -461,7 +486,7 @@ window.addEventListener(
 	{ passive: false, capture: true } as AddEventListenerOptions,
 );
 
-// ---- Rendering documents & safely executing local JavaScript inside the sandbox ----------------
+// ---- Asset blob caching & in-place DOM reconciliation ------------------------------------------
 
 function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
 	const bin = atob(b64);
@@ -478,30 +503,40 @@ function buildAssetUrls(assets: Record<string, { mime: string; data: string }>):
 		}
 	}
 	const map: Record<string, string> = {};
+	const nonCssParts: string[] = [];
 	for (const [rel, info] of Object.entries(assets)) {
 		if (rel.toLowerCase().endsWith(".css")) continue;
 		const prev = blobCache.get(rel);
 		if (prev && prev.data === info.data && prev.mime === info.mime) {
 			map[rel] = prev.url;
+			nonCssParts.push(`${rel}=${prev.url}`);
 			continue;
 		}
 		if (prev) URL.revokeObjectURL(prev.url);
 		const url = URL.createObjectURL(new Blob([base64ToBytes(info.data)], { type: info.mime }));
 		blobCache.set(rel, { mime: info.mime, data: info.data, url });
 		map[rel] = url;
+		nonCssParts.push(`${rel}=${url}`);
 	}
+	const depsSig = nonCssParts.join("|");
 	for (const [rel, info] of Object.entries(assets)) {
 		if (!rel.toLowerCase().endsWith(".css")) continue;
+		const prev = blobCache.get(rel);
+		if (prev && prev.rawData === info.data && prev.depsSig === depsSig) {
+			map[rel] = prev.url;
+			continue;
+		}
 		const rawCss = new TextDecoder().decode(base64ToBytes(info.data));
 		const rewritten = rewriteCssUrls(rawCss, rel, map);
-		const prev = blobCache.get(rel);
 		if (prev && prev.data === rewritten && prev.mime === "text/css; charset=utf-8") {
+			prev.rawData = info.data;
+			prev.depsSig = depsSig;
 			map[rel] = prev.url;
 			continue;
 		}
 		if (prev) URL.revokeObjectURL(prev.url);
 		const url = URL.createObjectURL(new Blob([rewritten], { type: "text/css; charset=utf-8" }));
-		blobCache.set(rel, { mime: "text/css; charset=utf-8", data: rewritten, url });
+		blobCache.set(rel, { mime: "text/css; charset=utf-8", data: rewritten, url, rawData: info.data, depsSig });
 		map[rel] = url;
 	}
 	return map;
@@ -540,7 +575,6 @@ function runBlobScript(src: string, isModule: boolean): Promise<void> {
 }
 
 function bindInlineEventHandlers(root: ParentNode) {
-	const all = root.querySelectorAll("*");
 	const check = (el: Element) => {
 		for (const attr of [...el.attributes]) {
 			const name = attr.name.toLowerCase();
@@ -562,41 +596,171 @@ function bindInlineEventHandlers(root: ParentNode) {
 		}
 	};
 	if (root instanceof Element) check(root);
-	for (const el of all) check(el);
+	for (const el of root.querySelectorAll("*")) check(el);
 }
 
-let lastHeadSignature = "";
+/** Syncs attributes from `src` onto `dst` without touching unchanged attributes (prevents <img> reload flashes). */
+function syncAttrs(dst: Element, src: Element, skipPrefix?: string, skipName?: string) {
+	for (let i = dst.attributes.length - 1; i >= 0; i--) {
+		const name = dst.attributes[i].name;
+		if (name === skipName) continue;
+		if (!src.hasAttribute(name)) dst.removeAttribute(name);
+	}
+	for (let i = 0; i < src.attributes.length; i++) {
+		const a = src.attributes[i];
+		if (skipPrefix && a.name.toLowerCase().startsWith(skipPrefix)) continue;
+		if (dst.getAttribute(a.name) !== a.value) dst.setAttribute(a.name, a.value);
+	}
+}
+
+/** Reconciles `<head>` styles/links in place so editing a `<style>` never reloads unchanged `<link>` stylesheets. */
+async function reconcileHead(nextHeadNodes: Element[], seq: number): Promise<boolean> {
+	const existing = [...document.head.querySelectorAll("[data-pine-design-head]")];
+	const reused = new Set<Element>();
+	const linkWaits: Promise<void>[] = [];
+	const desiredOrder: Element[] = [];
+
+	for (const src of nextHeadNodes) {
+		const tag = src.tagName;
+		let match: Element | undefined;
+		// 1. Prefer exact match (identical <link>, <style>, or data <script>) so nothing reloads.
+		if (tag === "LINK") {
+			const href = src.getAttribute("href");
+			const rel = src.getAttribute("rel");
+			match = existing.find((e) => !reused.has(e) && e.tagName === "LINK" && e.getAttribute("href") === href && e.getAttribute("rel") === rel);
+			if (match) syncAttrs(match, src, undefined, "data-pine-design-head");
+		} else if (tag === "STYLE") {
+			const text = src.textContent ?? "";
+			match = existing.find((e) => !reused.has(e) && e.tagName === "STYLE" && (e.textContent ?? "") === text);
+			if (!match) {
+				// Update an unused existing <style> in place instead of tearing it down and flashing FOUC.
+				match = existing.find((e) => !reused.has(e) && e.tagName === "STYLE");
+				if (match) {
+					syncAttrs(match, src, undefined, "data-pine-design-head");
+					match.textContent = text;
+				}
+			}
+		} else {
+			const raw = src.outerHTML;
+			match = existing.find((e) => !reused.has(e) && e.tagName === tag && e.textContent === src.textContent && e.getAttribute("type") === src.getAttribute("type") && raw.length > 0);
+		}
+
+		if (match) {
+			reused.add(match);
+			desiredOrder.push(match);
+		} else {
+			const adopted = document.importNode(src, true) as Element;
+			adopted.setAttribute("data-pine-design-head", "1");
+			if (adopted instanceof HTMLLinkElement && adopted.rel.toLowerCase().includes("stylesheet") && adopted.href.startsWith("blob:")) {
+				linkWaits.push(waitForLink(adopted));
+			}
+			document.head.appendChild(adopted);
+			desiredOrder.push(adopted);
+		}
+	}
+
+	if (linkWaits.length) await Promise.all(linkWaits);
+	if (seq !== renderSeq) return false;
+	for (const old of existing) {
+		if (!reused.has(old)) old.remove();
+	}
+	// Preserve cascade order only when order actually drifted.
+	let prev: Element | null = null;
+	for (const node of desiredOrder) {
+		if (prev && prev.nextElementSibling !== node) {
+			prev.after(node);
+		}
+		prev = node;
+	}
+	return true;
+}
+
+/** Morphs `dst`'s children in place against `src`'s children, preserving existing elements (`<img>`, animations, etc.). */
+function morphChildren(dst: Element, src: Element) {
+	const oldNodes = [...dst.childNodes];
+	const oldByPineId = new Map<string, Element>();
+	for (const n of oldNodes) {
+		if (n instanceof Element) {
+			const pid = n.getAttribute("data-pine-id");
+			if (pid) oldByPineId.set(pid, n);
+		}
+	}
+	const srcChildren = [...src.childNodes];
+	let cursor: ChildNode | null = dst.firstChild;
+
+	for (let i = 0; i < srcChildren.length; i++) {
+		const s = srcChildren[i];
+		if (s instanceof Element) {
+			const pid = s.getAttribute("data-pine-id");
+			let match: Element | undefined;
+			if (pid) {
+				const byId = oldByPineId.get(pid);
+				if (byId && byId.tagName === s.tagName && byId.namespaceURI === s.namespaceURI) {
+					match = byId;
+					oldByPineId.delete(pid);
+				}
+			}
+			if (!match && cursor instanceof Element && cursor.tagName === s.tagName && cursor.namespaceURI === s.namespaceURI && cursor.tagName !== "SCRIPT" && cursor.tagName !== "IFRAME") {
+				const curPid = cursor.getAttribute("data-pine-id");
+				if (!curPid || !pid || curPid === pid) match = cursor;
+			}
+			if (match) {
+				if (match !== cursor) dst.insertBefore(match, cursor);
+				else cursor = cursor.nextSibling;
+				syncAttrs(match, s);
+				if (match.tagName === "TEXTAREA" || match.tagName === "STYLE") {
+					if (match.textContent !== s.textContent) match.textContent = s.textContent;
+				} else {
+					morphChildren(match, s);
+				}
+				continue;
+			}
+			const imported = document.importNode(s, true);
+			dst.insertBefore(imported, cursor);
+			continue;
+		}
+		if (cursor && cursor.nodeType === s.nodeType) {
+			if (cursor.nodeValue !== s.nodeValue) cursor.nodeValue = s.nodeValue;
+			cursor = cursor.nextSibling;
+		} else {
+			const imported = document.importNode(s, true);
+			dst.insertBefore(imported, cursor);
+		}
+	}
+
+	while (cursor) {
+		const next = cursor.nextSibling;
+		cursor.remove();
+		cursor = next;
+	}
+}
 
 async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	const seq = ++renderSeq;
 	finishInlineEdit(false);
+	const sameFile = hasRenderedOnce && currentFile === msg.file;
 	currentFile = msg.file;
 	mode = msg.mode;
 	selectedId = msg.selectedId;
 	pinNodeIds = msg.pinNodeIds ?? [];
 	lastHoverId = undefined;
 	dynById.clear();
+	staticById.clear();
 	const scrollX = window.scrollX;
 	const scrollY = window.scrollY;
 
-	// Revoke any previous ephemeral inline-script blob URLs.
 	for (const u of scriptBlobUrls.splice(0)) URL.revokeObjectURL(u);
 	for (const old of document.querySelectorAll("[data-pine-design-script]")) old.remove();
 
 	let html = msg.html;
-	const assets = msg.assets ?? {};
-	const map = buildAssetUrls(assets);
+	const map = msg.assets !== undefined ? (currentAssetMap = buildAssetUrls(msg.assets)) : currentAssetMap;
 	for (const [rel, blobUrl] of Object.entries(map)) {
-		html = html.split(`pine-asset://${rel}`).join(blobUrl);
+		if (html.includes(rel)) html = html.split(`pine-asset://${rel}`).join(blobUrl);
 	}
 
 	const parsed = new DOMParser().parseFromString(html, "text/html");
-
-	// Scripting IS enabled in this frame — remove <noscript> fallback blocks so Claude/SPA exports
-	// never display "This page requires JavaScript to display."
 	for (const ns of parsed.querySelectorAll("noscript")) ns.remove();
 
-	// Collect executable <script> tags in document order (head + body), keeping data scripts in place.
 	interface PendingScript {
 		kind: "classic" | "module";
 		src?: string;
@@ -610,56 +774,35 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		const srcAttr = s.getAttribute("src")?.trim();
 		s.remove();
 		if (srcAttr) {
-			if (srcAttr.startsWith("blob:")) {
-				pendingScripts.push({ kind, src: srcAttr });
-			} else if (/^https?:\/\//i.test(srcAttr) || srcAttr.startsWith("//")) {
-				externalScripts.push(srcAttr);
-			}
+			if (srcAttr.startsWith("blob:")) pendingScripts.push({ kind, src: srcAttr });
+			else if (/^https?:\/\//i.test(srcAttr) || srcAttr.startsWith("//")) externalScripts.push(srcAttr);
 		} else {
 			const code = s.textContent ?? "";
 			if (code.trim()) pendingScripts.push({ kind, code });
 		}
 	}
 
-	// Copy <html> attributes (e.g. class="dark", style, data-theme) so theme selectors work cleanly.
-	for (const attr of [...document.documentElement.attributes]) {
-		if (attr.name !== "lang") document.documentElement.removeAttribute(attr.name);
-	}
-	for (const attr of [...parsed.documentElement.attributes]) {
-		if (!attr.name.toLowerCase().startsWith("on")) document.documentElement.setAttribute(attr.name, attr.value);
-	}
+	syncAttrs(document.documentElement, parsed.documentElement, "on", "lang");
 
-	// Compute a signature for <head> styles/links/data-scripts so unchanged CSS is NEVER re-parsed or flashed.
 	const headNodes = [...parsed.head.children].filter((c) => {
 		const tag = c.tagName.toLowerCase();
 		return tag === "style" || tag === "link" || tag === "script";
 	});
-	const nextHeadSig = headNodes.map((n) => n.outerHTML).join("\n");
-	if (nextHeadSig !== lastHeadSignature) {
-		const prevHead = [...document.head.querySelectorAll("[data-pine-design-head]")];
-		const linkWaits: Promise<void>[] = [];
-		for (const child of headNodes) {
-			const adopted = document.importNode(child, true);
-			adopted.setAttribute("data-pine-design-head", "1");
-			if (adopted instanceof HTMLLinkElement && adopted.rel.toLowerCase().includes("stylesheet") && adopted.href.startsWith("blob:")) {
-				linkWaits.push(waitForLink(adopted));
-			}
-			document.head.appendChild(adopted);
-		}
-		if (linkWaits.length) await Promise.all(linkWaits);
-		if (seq !== renderSeq) return;
-		for (const old of prevHead) old.remove();
-		lastHeadSignature = nextHeadSig;
+	if (!(await reconcileHead(headNodes, seq))) return;
+
+	syncAttrs(document.body, parsed.body);
+	const canMorph = sameFile && !pendingScripts.length && !lastHadScripts;
+	if (canMorph) {
+		morphChildren(document.body, parsed.body);
+	} else {
+		document.body.replaceChildren(...[...parsed.body.childNodes].map((n) => document.importNode(n, true)));
 	}
+	if (INLINE_HANDLER_RE.test(html)) bindInlineEventHandlers(document.body);
+	if (scrollX || scrollY) window.scrollTo(scrollX, scrollY);
 
-	// Copy body attributes and body contents.
-	for (const attr of [...document.body.attributes]) document.body.removeAttribute(attr.name);
-	for (const attr of [...parsed.body.attributes]) document.body.setAttribute(attr.name, attr.value);
-	document.body.replaceChildren(...[...parsed.body.childNodes].map((n) => document.importNode(n, true)));
-	bindInlineEventHandlers(document.body);
-	window.scrollTo(scrollX, scrollY);
+	hasRenderedOnce = true;
+	lastHadScripts = pendingScripts.length > 0;
 
-	// Execute design scripts sequentially via blob: URLs (allowed by DESIGN_CSP `script-src 'self' blob:`).
 	if (pendingScripts.length) {
 		for (const ps of pendingScripts) {
 			if (seq !== renderSeq) return;
@@ -678,10 +821,8 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		} catch {
 			// ignore design lifecycle errors
 		}
-		// Give React / JS scripts a frame to flush initial render before measuring.
 		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 		if (seq !== renderSeq) return;
-		// Re-bind any `on*` inline handlers inserted dynamically via innerHTML so they work cleanly under CSP.
 		bindInlineEventHandlers(document.body);
 	}
 
@@ -726,10 +867,51 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	}
 }
 
+/** Applies a surgical direct edit in place (works on both static and scripted pages with zero flicker). */
+function applyPatchDom(m: PatchDomMsg) {
+	if (m.op === "setToken") {
+		const escaped = m.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const re = new RegExp(`(${escaped}\\s*:\\s*)([^;{}]+)(;)`);
+		for (const styleEl of document.head.querySelectorAll("style[data-pine-design-head]")) {
+			const raw = styleEl.textContent ?? "";
+			if (re.test(raw)) {
+				styleEl.textContent = raw.replace(re, `$1${m.value}$3`);
+				break;
+			}
+		}
+		document.documentElement.style.setProperty(m.name, m.value);
+		const selEl = findEl(selectedId);
+		if (selEl) tell({ type: "selected", selection: describeElement(selEl), silent: true });
+		emitRects();
+		return;
+	}
+	const el = findEl(m.nodeId);
+	if (!el) return;
+	if (m.op === "setStyle") {
+		for (const [k, v] of Object.entries(m.styles)) {
+			if (v === null || v === "") el.style.removeProperty(k);
+			else el.style.setProperty(k, v);
+		}
+	} else if (m.op === "setText") {
+		el.textContent = m.text;
+	} else if (m.op === "setAttr") {
+		if (m.value === null || m.value === "") el.removeAttribute(m.name);
+		else el.setAttribute(m.name, m.value);
+	}
+	if (m.nodeId === selectedId) {
+		tell({ type: "selected", selection: describeElement(el), silent: true });
+	}
+	emitRects();
+}
+
 function handleMessage(m: InMsg) {
 	if (!m || typeof m !== "object") return;
 	if (m.type === "render") {
 		void renderDocument(m);
+		return;
+	}
+	if (m.type === "patch-dom") {
+		applyPatchDom(m);
 		return;
 	}
 	if (m.type === "select") {
