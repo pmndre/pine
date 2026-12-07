@@ -16,7 +16,7 @@ const samePlace = (a: string | undefined, b: string) => a !== undefined && path.
 const gitIn = (dir: string, ...args: string[]) =>
 	execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], {
 		stdio: "pipe",
-		env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+		env: { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_SYSTEM: os.devNull },
 	})
 		.toString()
 		.trim();
@@ -100,16 +100,24 @@ test("draft configuration is 100% lazy until first prompt and closing leaves zer
 	assert.ok(tab.draftSetup?.branches.includes("main"));
 	assert.ok(tab.draftSetup?.branches.includes("release"));
 
-	// Switching agent, base branch, and loop preserves composer text and writes nothing to daemon or Git.
+	// Switching agent, base branch, loop, reasoning, and mode stays purely in memory; agent switch resets overrides.
 	tab.draft = "unsent message";
+	await p.store.setReasoning(tab, "high");
+	await p.store.setMode(tab, "plan");
+	assert.equal(tab.reasoning, "high");
+	assert.equal(tab.mode, "plan");
 	p.store.setDraftBase(tab, "release");
 	p.store.setDraftLoop(tab, "goal");
 	p.store.setDraftAgent(tab, "dev");
 	assert.equal(tab.agent, "dev");
 	assert.equal(tab.draft, "unsent message");
+	assert.equal(tab.reasoning, undefined, "agent switch resets draft reasoning override");
+	assert.equal(tab.mode, undefined, "agent switch resets draft mode override");
 	assert.equal(tab.draftSetup?.base, "release");
 	assert.equal(tab.draftSetup?.loop, "goal");
 	assert.equal(tab.draftSetup?.worktree, true);
+	await p.store.setReasoning(tab, "low");
+	await p.store.setMode(tab, "plan");
 
 	// Switching to a plain non-Git folder clears repo/worktree/base; returning to workspace clears folder.
 	await p.store.setDraftFolder(tab, plain);
@@ -121,9 +129,11 @@ test("draft configuration is 100% lazy until first prompt and closing leaves zer
 	assert.equal(tab.draftSetup?.repo, true);
 	p.store.setDraftBase(tab, "release");
 
-	// Nothing written to daemon or Git while still a draft.
+	// Nothing written to daemon or Git while still a draft (including reasoning & mode overrides).
 	assert.deepEqual(await p.api.folders("main"), []);
 	assert.deepEqual(await p.api.folders("dev"), []);
+	assert.equal(((await p.call("GET", `/agents/dev/thinking?session=${encodeURIComponent(tab.session)}`)) as { override?: string }).override, undefined);
+	assert.equal(((await p.call("GET", `/agents/dev/mode?session=${encodeURIComponent(tab.session)}`)) as { override?: string }).override, undefined);
 	assert.equal(fs.existsSync(path.join(dir, ".pine", "worktrees")), false, "no worktree directory created lazily");
 	assert.equal(gitIn(dir, "branch", "--list", "pine/*"), "", "no pine/* branch created lazily");
 

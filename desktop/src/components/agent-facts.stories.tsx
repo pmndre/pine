@@ -21,3 +21,6 @@ export const DelegatesToAll: Story = { args: { agent: { thinking: "low", mode: "
 
 /** Each badge that says something changeable is the button that changes it. */
 export const Pickable: Story = { args: { pick: { model: () => {}, reasoning: () => {}, mode: () => {} }, agent: { model: "mock/m", thinking: "medium", mode: "bypass", delegates: ["scout", "books"] } } };
+
+/** Many explicit delegates collapse into a short summary with the full list in the tooltip. */
+export const ManyDelegates: Story = { args: { agent: { model: "mock/m", thinking: "medium", mode: "auto", main: true, delegates: ["coder", "finance", "writer", "research", "ops", "legal", "travel", "health", "garden"] }, mainId: "main" } };

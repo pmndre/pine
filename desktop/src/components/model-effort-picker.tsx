@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { ScrollContent } from "@/components/scroll-content";
+import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { useNamedLine } from "../lists.tsx";
 import { REASONING_ABOUT } from "../model.ts";
 import { EFFORT_SHORT, groupModels, resolveModelPick, resolveThinkingPick } from "../model-effort.ts";
@@ -206,7 +206,7 @@ function ModelEffortBody({
 			<Command {...line} shouldFilter={false} loop>
 				<CommandInput ref={findRef} placeholder="Search models…" aria-label="Search models" value={query} onValueChange={setQuery} />
 				<CommandList className="max-h-none" aria-busy={loading || undefined}>
-					<ScrollArea className="min-w-0 *:data-[slot=scroll-area-viewport]:max-h-56 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+					<ScrollArea className={cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-56")}>
 						<ScrollContent>
 							{loading ? (
 								<CommandGroup heading="Models">

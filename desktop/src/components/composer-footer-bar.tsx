@@ -1,12 +1,12 @@
-import { ChevronDownIcon, ClipboardListIcon, CopyIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
-import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
+import { ChevronDownIcon, ClipboardListIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
+import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -14,18 +14,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { WorktreeMenuItems } from "@/components/location-menu";
+import { CopyMenuItem, useWorktreeInfo, WorktreeMenuItems } from "@/components/location-menu";
 import { ModelEffortPicker } from "@/components/model-effort-picker";
-import { ScrollContent } from "@/components/scroll-content";
-import { api, type WorktreeInfo } from "../api.ts";
+import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
+import { api } from "../api.ts";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { store, type Tab, useModel } from "../model.ts";
+import { type DraftLoop, store, type Tab, useModel } from "../model.ts";
 import { baseName, MODES, tilde } from "../text.ts";
 import { worktreeSummary } from "../worktree-actions.ts";
 
-const SCROLL_LIST_CLASS =
-	"min-w-0 *:data-[slot=scroll-area-viewport]:max-h-52 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100";
+const BRANCH_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-52");
 
 const MODE_SHORT: Record<string, string> = {
 	auto: "Works freely; asks before risky actions.",
@@ -35,11 +34,18 @@ const MODE_SHORT: Record<string, string> = {
 	bypass: "No sandbox and no approval prompts.",
 };
 
-/** Stock Alert mode strip directly above the composer for Goal / Swarm / Board task drafts, uniform with Goal/Swarm status Alerts. */
-export function DraftLoopStrip({ tab }: { tab: Tab }) {
-	useModel(tab);
-	const loop = tab.draftSetup?.loop;
-	if (!loop) return null;
+/** Presentational Alert strip for Goal / Swarm / Board task drafts, uniform with Goal/Swarm status Alerts. */
+export function DraftLoopStripView({
+	loop,
+	agent,
+	onLoop,
+	onDismiss,
+}: {
+	loop: DraftLoop;
+	agent: string;
+	onLoop: (next: DraftLoop) => void;
+	onDismiss: () => void;
+}) {
 	const Icon = loop === "goal" ? TargetIcon : loop === "swarm" ? UsersIcon : ClipboardListIcon;
 	const title = loop === "goal" ? "Goal" : loop === "swarm" ? "Swarm" : "Board task";
 	const about =
@@ -47,7 +53,7 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 			? "Works across rounds until a judge confirms the goal is met"
 			: loop === "swarm"
 				? "Splits the job across sub-agents on a board and verifies the result"
-				: `Posts the first task on ${tab.agent}'s main board and opens it`;
+				: `Posts the first task on ${agent}'s main board and opens it`;
 	return (
 		<Alert
 			data-slot="draft-loop-strip"
@@ -65,7 +71,7 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 					value={[loop]}
 					onValueChange={(next) => {
 						const picked = next[0];
-						if (picked === "goal" || picked === "swarm" || picked === "board-task") store.setDraftLoop(tab, picked);
+						if (picked === "goal" || picked === "swarm" || picked === "board-task") onLoop(picked);
 					}}
 					aria-label="Work mode"
 				>
@@ -74,13 +80,28 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 					<ToggleGroupItem value="board-task">Board task</ToggleGroupItem>
 				</ToggleGroup>
 				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={() => store.setDraftLoop(tab, undefined)} />}>
+					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={onDismiss} />}>
 						<XIcon />
 					</TooltipTrigger>
 					<TooltipContent>Revert to plain conversation</TooltipContent>
 				</HoverTooltip>
 			</AlertAction>
 		</Alert>
+	);
+}
+
+/** Stock Alert mode strip directly above the composer for Goal / Swarm / Board task drafts. */
+export function DraftLoopStrip({ tab }: { tab: Tab }) {
+	useModel(tab);
+	const loop = tab.draftSetup?.loop;
+	if (!loop) return null;
+	return (
+		<DraftLoopStripView
+			loop={loop}
+			agent={tab.agent}
+			onLoop={(next) => store.setDraftLoop(tab, next)}
+			onDismiss={() => store.setDraftLoop(tab, undefined)}
+		/>
 	);
 }
 
@@ -102,10 +123,14 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 
 	if (isDraft && draft.loop === "board-task") {
 		return (
-			<div data-slot="composer-footer-bar" data-state="draft" className="flex min-h-6 items-center gap-1.5 px-2 text-xs text-muted-foreground">
-				<ClipboardListIcon className="size-3.5 shrink-0" />
-				<span className="truncate">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</span>
-			</div>
+			<Item size="xs" data-slot="composer-footer-bar" data-state="draft" className="min-h-6 flex-nowrap px-2 py-0">
+				<ItemMedia variant="icon" className="text-muted-foreground">
+					<ClipboardListIcon />
+				</ItemMedia>
+				<ItemContent className="min-w-0">
+					<ItemDescription className="truncate">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</ItemDescription>
+				</ItemContent>
+			</Item>
 		);
 	}
 
@@ -327,7 +352,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 							<CommandInput ref={find} placeholder="Filter branches…" aria-label="Filter branches" />
 							<CommandList className="max-h-none">
 								<CommandEmpty>No matching branch.</CommandEmpty>
-								<ScrollArea className={SCROLL_LIST_CLASS}>
+								<ScrollArea className={BRANCH_LIST_CLASS}>
 									<ScrollContent>
 										<CommandGroup heading="Branch from">
 											{branchList.map((b) => (
@@ -389,43 +414,15 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
-	const [info, setInfo] = useState<WorktreeInfo | null | undefined>(undefined);
-	const [loading, setLoading] = useState(false);
-	const seq = useRef(0);
 	const wt = tab.worktree;
+	const { info, loading, onOpenChange: syncWorktree } = useWorktreeInfo(wt, () => api.worktree(tab.agent, tab.session).then((r) => r.worktree));
 	const shownBranch = wt?.branch ?? branch;
 	const label = wt ? `Worktree · ${wt.branch}` : branch ? `Local · ${branch}` : "Local";
 	const canMakeWorktree = !wt && Boolean(tab.folder && tab.repo) && !tab.session.endsWith("~u");
 
-	useEffect(() => {
-		seq.current++;
-		setInfo(undefined);
-		setLoading(false);
-	}, [wt?.branch, wt?.path]);
-
 	const handleOpenChange = (next: boolean) => {
 		setOpen(next);
-		if (!next) {
-			seq.current++;
-			setLoading(false);
-			return;
-		}
-		if (wt) {
-			const id = ++seq.current;
-			setLoading(true);
-			void api.worktree(tab.agent, tab.session).then(
-				(r) => {
-					if (seq.current !== id) return;
-					setInfo(r.worktree);
-					setLoading(false);
-				},
-				() => {
-					if (seq.current !== id) return;
-					setInfo(undefined);
-					setLoading(false);
-				},
-			);
-		}
+		syncWorktree(next);
 	};
 
 	const heading = wt
@@ -450,15 +447,7 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 			<DropdownMenuContent side="top" align="start" className="w-72">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
-					{shownBranch ? (
-						<DropdownMenuItem data-action="copy-branch" onClick={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)}>
-							<CopyIcon />
-							<span className="flex min-w-0 flex-1 flex-col">
-								<span>Copy branch</span>
-								<code className="truncate font-mono text-xs text-muted-foreground">{shownBranch}</code>
-							</span>
-						</DropdownMenuItem>
-					) : null}
+					{shownBranch ? <CopyMenuItem action="copy-branch" label="Copy branch" value={shownBranch} onCopy={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)} /> : null}
 				</DropdownMenuGroup>
 				{wt ? (
 					<>

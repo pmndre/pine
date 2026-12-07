@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { ChevronsUpDownIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
@@ -6,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { ScrollContent } from "@/components/scroll-content";
+import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -19,8 +20,7 @@ import { macKeys, plural } from "@/text";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string };
 
-const AGENT_LIST_CLASS =
-	"min-w-0 *:data-[slot=scroll-area-viewport]:max-h-72 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100";
+const AGENT_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
 
 /** The key held with a click or Return that adds or takes away an agent instead of picking it alone: ⌘ on a Mac, Ctrl elsewhere. */
 const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
@@ -251,7 +251,7 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 			// cmdk takes the row's click for itself: with the key held, it is caught on the way down.
 			onClickCapture={onToggle ? (e) => held(e) && toggle(e) : undefined}
 			onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu()))}
-			className={multiple && onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden" : undefined}
+			className={multiple && onToggle ? "hover:*:[svg]:last:invisible data-selected:*:[svg]:last:invisible pointer-coarse:*:[svg]:last:invisible" : undefined}
 		>
 			<AgentAvatar agent={agent} size="xs" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
@@ -263,7 +263,7 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 					tabIndex={-1}
 					aria-label={label}
 					data-scope-toggle={agent.id}
-					className="-my-0.5 hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
+					className="absolute top-1/2 right-1 -translate-y-1/2 hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex"
 					onPointerEnter={() => setOver(true)}
 					onPointerLeave={() => setOver(false)}
 					onPointerDown={(e) => e.preventDefault()}

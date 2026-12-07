@@ -1,7 +1,7 @@
-import { ChevronDownIcon, ClipboardListIcon, ListChecksIcon, type LucideIcon, PlusIcon, TargetIcon, UsersIcon } from "lucide-react";
+import { ClipboardListIcon, ListChecksIcon, type LucideIcon, TargetIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
@@ -12,7 +12,7 @@ import { store, useModel, WORK } from "../model.ts";
 import type { Standing } from "../standing.ts";
 import { oneLine, plural } from "../text.ts";
 import { useLoad } from "../use-load.ts";
-import { AddButton } from "./add-menu.tsx";
+import { AddButton, LensNewMenu } from "./add-menu.tsx";
 import { ConversationsSkeleton, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
@@ -60,20 +60,9 @@ const NewWorkButton = () => <AddButton action="new-work" label="New work"><WorkI
 
 export function WorkNew() {
 	return (
-		<SidebarMenuItem>
-			<DropdownMenu>
-				<DropdownMenuTrigger render={<SidebarMenuButton data-actions="lens" disabled={store.loadingWorkspace} />}>
-					<PlusIcon />
-					<span className="min-w-0 flex-1 truncate">New work</span>
-					<ChevronDownIcon className="text-muted-foreground" />
-				</DropdownMenuTrigger>
-				<DropdownMenuContent align="start" className="w-(--anchor-width) min-w-52">
-					<DropdownMenuGroup>
-						<WorkItems />
-					</DropdownMenuGroup>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</SidebarMenuItem>
+		<LensNewMenu label="New work" disabled={store.loadingWorkspace}>
+			<WorkItems />
+		</LensNewMenu>
 	);
 }
 

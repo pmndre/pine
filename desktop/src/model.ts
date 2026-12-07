@@ -3841,12 +3841,14 @@ export class Store extends Model {
 	/** Reports this window's tabs and panel layout to the main process (desktop) or directly to the daemon (web/mobile/preview). */
 	private reportLayout(): void {
 		if (this.restoring || !this.opened || this.service.status !== "ready") return;
-		const chats = this.ordered.filter((t) => t.kind === "chat");
+		const chats = this.ordered.filter((t) => t.kind === "chat" && !t.draftSetup);
 		const activeIndex = Math.max(0, chats.indexOf(this.active!));
 		const activeItem: ActiveTabRef | undefined = !this.active
 			? undefined
 			: this.active.kind === "chat"
-				? { agent: this.active.agent, session: this.active.session }
+				? this.active.draftSetup
+					? undefined
+					: { agent: this.active.agent, session: this.active.session }
 				: isNonChatTab(this.active.kind)
 					? this.active.kind
 					: undefined;
@@ -3925,7 +3927,7 @@ export class Store extends Model {
 		if (pane) return pane;
 		const tab = this.tabOf(item);
 		if (!tab) return undefined;
-		if (tab.kind === "chat") return { agent: tab.agent, session: tab.session };
+		if (tab.kind === "chat") return tab.draftSetup ? undefined : { agent: tab.agent, session: tab.session };
 		if (isNonChatTab(tab.kind)) return tab.kind;
 		return undefined;
 	}
@@ -5003,6 +5005,10 @@ export class Store extends Model {
 		}
 		tab.agent = agentId;
 		tab.workspace = info.workspace;
+		tab.model = undefined;
+		tab.reasoning = undefined;
+		tab.mode = undefined;
+		tab.modelProblem = undefined;
 		if (info.workspace) learnHome(info.workspace);
 		const collision = this.tabs.some((t) => t !== tab && t.kind === "chat" && t.agent === agentId && t.session === tab.session) || (this.conversations.get(agentId) ?? []).some((c) => c.session === tab.session);
 		if (collision) tab.session = this.freshSessionFor(agentId);
@@ -5849,6 +5855,105 @@ export class Store extends Model {
 		tab.touch();
 	}
 
+	/**
+	 * Atomically persists an unsent draft's configuration (folder, worktree, group, model, reasoning,
+	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
+	 * failure can undo every materialized change too.
+	 */
+	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; loop?: "goal" | "swarm"; rollback: () => Promise<void> } | { ok: false }> {
+		if (tab.draftProbe) await tab.draftProbe;
+		const setup = tab.draftSetup!;
+		const key = `${tab.agent}:${tab.session}`;
+		let attachedFolder = false;
+		let createdWorktree = false;
+		let attachedGroup = false;
+		let attachedModel = false;
+		let attachedReasoning = false;
+		let attachedMode = false;
+
+		const rollback = async () => {
+			if (attachedMode) await api.setMode(tab.agent, null, tab.session).catch(() => {});
+			if (attachedReasoning) await api.setThinking(tab.agent, null, tab.session).catch(() => {});
+			if (attachedModel) await api.setModel(tab.agent, null, tab.session).catch(() => {});
+			if (attachedGroup) {
+				this.placed.delete(key);
+				await api.setGroup(tab.agent, tab.session, null).catch(() => {});
+			}
+			if (createdWorktree) {
+				this.bumpOwnFolder(key, 1);
+				await api.discardWorktree(tab.agent, tab.session, false).catch(() => this.bumpOwnFolder(key, -1));
+				tab.worktree = undefined;
+			}
+			if (attachedFolder) {
+				this.bumpOwnFolder(key, 1);
+				await api.setFolder(tab.agent, tab.session, null).catch(() => this.bumpOwnFolder(key, -1));
+			}
+			tab.folder = setup.folder;
+			tab.repo = setup.repo;
+			tab.draftSetup = setup;
+			if (!alone && !tab.draft) tab.draft = raw;
+			tab.touch();
+			this.touch();
+		};
+
+		try {
+			if (setup.folder) {
+				this.bumpOwnFolder(key, 1);
+				try {
+					const done = await api.setFolder(tab.agent, tab.session, setup.folder);
+					attachedFolder = true;
+					tab.folder = done.folder;
+					tab.repo = done.repo;
+				} catch (e) {
+					this.bumpOwnFolder(key, -1);
+					throw e;
+				}
+				if (setup.repo && setup.worktree) {
+					this.bumpOwnFolder(key, 1);
+					try {
+						const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
+						createdWorktree = true;
+						tab.folder = made.folder ?? tab.folder;
+						tab.repo = true;
+						tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? setup.folder };
+						tab.note(worktreeNote(made));
+					} catch (e) {
+						this.bumpOwnFolder(key, -1);
+						throw e;
+					}
+				}
+			}
+			if (setup.group) {
+				const res = await api.setGroup(tab.agent, tab.session, setup.group);
+				attachedGroup = true;
+				this.placed.set(key, res.group ?? setup.group);
+			}
+			if (tab.model) {
+				const res = await api.setModel(tab.agent, tab.model, tab.session);
+				attachedModel = true;
+				tab.model = res.override;
+			}
+			if (tab.reasoning) {
+				const res = await api.setThinking(tab.agent, tab.reasoning, tab.session);
+				attachedReasoning = true;
+				tab.reasoning = res.override;
+			}
+			if (tab.mode) {
+				const res = await api.setMode(tab.agent, tab.mode, tab.session);
+				attachedMode = true;
+				tab.mode = res.override;
+			}
+		} catch (e) {
+			await rollback();
+			this.flash(`Could not start conversation: ${errText(e)}`, "bad", 7000);
+			tab.note(`Not sent: ${errText(e)}`, "bad");
+			tab.touch();
+			this.touch();
+			return { ok: false };
+		}
+		return { ok: true, loop: setup.loop === "goal" || setup.loop === "swarm" ? setup.loop : undefined, rollback };
+	}
+
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		const typed0 = raw.trim();
 		const pins = alone ? [] : tab.design.pins;
@@ -5868,73 +5973,24 @@ export class Store extends Model {
 			}
 			if (pins.length) void this.clearDesignPins(tab);
 			if (!alone) tab.draft = "";
-			tab.draftSetup = undefined;
-			tab.draftProbe = undefined;
 			WORK.touch();
 			await this.openBoard({ id: posted.board, scope: "local", agent, session: "main", name: "", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } });
+			// Keep `draftSetup` intact through `closeTab` so `shut()` discards the draft cleanly without saving envDrafts.
 			this.closeTab(tab);
 			return;
 		}
-		// Lazy draft materialization: persist folder -> worktree(base) -> group before firing the first prompt.
+		// Lazy draft materialization: persist folder -> worktree(base) -> group -> overrides before firing the first prompt.
 		let startLoop: "goal" | "swarm" | undefined;
+		let rollbackDraft: (() => Promise<void>) | undefined;
 		if (tab.draftSetup) {
-			if (tab.draftProbe) await tab.draftProbe;
-			const setup = tab.draftSetup;
-			const key = `${tab.agent}:${tab.session}`;
-			let attachedFolder = false;
-			let attachedGroup = false;
-			try {
-				if (setup.folder) {
-					this.bumpOwnFolder(key, 1);
-					try {
-						const done = await api.setFolder(tab.agent, tab.session, setup.folder);
-						attachedFolder = true;
-						tab.folder = done.folder;
-						tab.repo = done.repo;
-					} catch (e) {
-						this.bumpOwnFolder(key, -1);
-						throw e;
-					}
-					if (setup.repo && setup.worktree) {
-						this.bumpOwnFolder(key, 1);
-						try {
-							const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
-							tab.folder = made.folder ?? tab.folder;
-							tab.repo = true;
-							tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? setup.folder };
-							tab.note(worktreeNote(made));
-						} catch (e) {
-							this.bumpOwnFolder(key, -1);
-							throw e;
-						}
-					}
-				}
-				if (setup.group) {
-					const res = await api.setGroup(tab.agent, tab.session, setup.group);
-					attachedGroup = true;
-					this.placed.set(key, res.group ?? setup.group);
-				}
-			} catch (e) {
-				if (attachedGroup) {
-					this.placed.delete(key);
-					await api.setGroup(tab.agent, tab.session, null).catch(() => {});
-				}
-				if (attachedFolder && !tab.worktree) {
-					this.bumpOwnFolder(key, 1);
-					await api.setFolder(tab.agent, tab.session, null).catch(() => this.bumpOwnFolder(key, -1));
-				}
-				tab.folder = setup.folder;
-				tab.repo = setup.repo;
-				if (!alone && !tab.draft) tab.draft = raw;
-				this.flash(`Could not start conversation: ${errText(e)}`, "bad", 7000);
-				tab.note(`Not sent: ${errText(e)}`, "bad");
-				tab.touch();
-				this.touch();
-				return;
+			const mat = await this.materializeDraft(tab, raw, alone);
+			if (!mat.ok) return;
+			startLoop = mat.loop;
+			rollbackDraft = mat.rollback;
+			if (!startLoop) {
+				tab.draftSetup = undefined;
+				tab.draftProbe = undefined;
 			}
-			startLoop = setup.loop === "goal" || setup.loop === "swarm" ? setup.loop : undefined;
-			tab.draftSetup = undefined;
-			tab.draftProbe = undefined;
 		}
 		if (startLoop) {
 			if (pins.length) void this.clearDesignPins(tab);
@@ -5943,8 +5999,13 @@ export class Store extends Model {
 			const titleKey = `${tab.agent}:${tab.session}`;
 			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
 			if (typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(typed), 48));
-			if (startLoop === "goal") await this.setGoal(tab, typed);
-			else await this.setSwarm(tab, typed);
+			const started = startLoop === "goal" ? await this.setGoal(tab, typed) : await this.setSwarm(tab, typed);
+			if (!started) {
+				if (rollbackDraft) await rollbackDraft();
+				return;
+			}
+			tab.draftSetup = undefined;
+			tab.draftProbe = undefined;
 			void this.refreshConversations(tab.agent);
 			this.touch();
 			return;
@@ -6199,6 +6260,13 @@ export class Store extends Model {
 	async setSessionModel(tab: Tab, model: string | null, opts?: { quiet?: boolean }): Promise<boolean> {
 		const info = this.agent(tab.agent);
 		if (!info) return false;
+		if (tab.draftSetup) {
+			tab.model = model && model !== info.model ? model : undefined;
+			tab.modelProblem = undefined;
+			tab.touch();
+			this.touch();
+			return true;
+		}
 		const res = await this.attempt(() => api.setModel(tab.agent, model, tab.session));
 		if (!res) return false;
 		tab.model = res.override;
@@ -6244,6 +6312,12 @@ export class Store extends Model {
 		if (!info) return;
 		const next = level === "default" ? null : level;
 		if (next === null ? !tab.reasoning : next === this.thinkingOf(tab)) return;
+		if (tab.draftSetup) {
+			tab.reasoning = next && next !== info.thinking ? next : undefined;
+			tab.touch();
+			this.touch();
+			return;
+		}
 		const res = await this.attempt(() => api.setThinking(tab.agent, next, tab.session));
 		if (!res) return;
 		tab.reasoning = res.override;
@@ -6269,6 +6343,14 @@ export class Store extends Model {
 		if (!info) return;
 		const nextMode = mode === "default" ? null : mode;
 		if (nextMode === null && !t.mode) return;
+		if (t.draftSetup) {
+			const valid = nextMode && MODES.some((m) => m.value === nextMode) ? (nextMode as Tab["mode"]) : undefined;
+			t.mode = valid && valid !== info.mode ? valid : undefined;
+			t.pauseNoted = false;
+			t.touch();
+			this.touch();
+			return;
+		}
 		let anyway = false;
 		await this.refreshTaints();
 		if (nextMode === "bypass" && this.isTainted(t) && !this.bypassWhenTainted) {
@@ -6314,20 +6396,21 @@ export class Store extends Model {
 		await this.refreshTaints();
 	}
 
-	async setGoal(tab: Tab, arg: string): Promise<void> {
-		if (tab.kind !== "chat") return;
+	async setGoal(tab: Tab, arg: string): Promise<boolean> {
+		if (tab.kind !== "chat") return false;
 		const word = arg.trim().toLowerCase();
 		if (!arg.trim()) {
 			tab.goal = (await api.goal(tab.agent, tab.session).catch(() => undefined))?.goal;
 			if (tab.goal) tab.add({ t: "goal", goal: tab.goal, full: true });
 			else tab.note("This conversation has no goal. Set one, and the agent keeps working until the goal is met.");
-			return tab.touch();
+			tab.touch();
+			return true;
 		}
 		if (word === "pause" || word === "resume" || word === "clear") {
 			// What changes is drawn when the daemon reports it.
 			const done = await this.attempt(() => api.setGoal(tab.agent, tab.session, { action: word }));
 			if (word === "clear" && done && !done.cleared) this.flash("This conversation has no goal.");
-			return;
+			return Boolean(done);
 		}
 		// The first round is the objective itself, sent as a message of the owner's.
 		const mine = tab.add({ t: "user", text: arg.trim() });
@@ -6335,11 +6418,13 @@ export class Store extends Model {
 		tab.touch();
 		try {
 			this.firstRound(tab, mine, (await api.setGoal(tab.agent, tab.session, { objective: arg.trim() })).goal?.task);
+			return true;
 		} catch (e) {
 			tab.awaiting = tab.awaiting.filter((x) => x !== arg.trim());
 			tab.remove(mine);
 			tab.note(`No goal set: ${errText(e)}`, "bad");
 			tab.touch();
+			return false;
 		}
 	}
 
@@ -6354,19 +6439,20 @@ export class Store extends Model {
 	}
 
 	/** /swarm: show it, start one on a job, or pause, resume or clear it. The daemon keeps it and decides everything about it. */
-	async setSwarm(tab: Tab, arg: string): Promise<void> {
-		if (tab.kind !== "chat") return;
+	async setSwarm(tab: Tab, arg: string): Promise<boolean> {
+		if (tab.kind !== "chat") return false;
 		const word = arg.trim().toLowerCase();
 		if (!arg.trim()) {
 			tab.swarm = (await api.swarm(tab.agent, tab.session).catch(() => undefined))?.swarm;
 			if (tab.swarm) tab.add({ t: "swarm", swarm: tab.swarm, full: true });
 			else tab.note("This conversation has no swarm. Type /swarm followed by the job. The agent splits the job among sub-agents on the board, and the result is checked before the agent reports that it is done.");
-			return tab.touch();
+			tab.touch();
+			return true;
 		}
 		if (word === "pause" || word === "resume" || word === "clear") {
 			const done = await this.attempt(() => api.setSwarm(tab.agent, tab.session, { action: word }));
 			if (word === "clear" && done && !done.cleared) this.flash("This conversation has no swarm.");
-			return;
+			return Boolean(done);
 		}
 		// The first round is the job itself, sent as a message of the owner's.
 		const mine = tab.add({ t: "user", text: arg.trim() });
@@ -6376,11 +6462,13 @@ export class Store extends Model {
 			const res = await api.setSwarm(tab.agent, tab.session, { objective: arg.trim() });
 			if (res.swarm) tab.swarm = res.swarm;
 			this.firstRound(tab, mine, res.swarm?.task);
+			return true;
 		} catch (e) {
 			tab.awaiting = tab.awaiting.filter((x) => x !== arg.trim());
 			tab.remove(mine);
 			tab.note(`No swarm started: ${errText(e)}`, "bad");
 			tab.touch();
+			return false;
 		}
 	}
 

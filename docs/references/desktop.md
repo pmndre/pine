@@ -177,7 +177,7 @@ agent): after a restart the side bar is as you left it.
 | Lens | What it shows | Group by | Show only | Its toolbar starts |
 |---|---|---|---|---|
 | `Agents` | The agents shown, with their conversations | Agent (the default; Folder with one agent shown), Folder, Time, None | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | `New conversation` (`⌘T`): opens a lazy draft tab where you can optionally change the agent, folder, and Git worktree/base branch before sending |
-| `Work` | Goals, swarms, and boards | Status, Agent, None | Active, Done | `New work`: starts a Goal, Swarm, or Board task in the same unified draft screen (switch mode or agent before sending) |
+| `Work` | Goals, swarms, boards, and step lists | `Kind` (the default), `Agent`, `None` | `Active`, `Needs you` | `New work`: starts a Goal, Swarm, or Board task in the same unified draft screen (switch mode or agent before sending) |
 | `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | `New automation`: opens the Source, Schedule, or Route dialog directly (pre-filling the scoped agent when one is shown, editable inside the dialog) |
 
 | Agents, grouped by | The list |
@@ -299,7 +299,7 @@ terminal.
 | `⇧↩`, `↑`, `esc` | A new line; earlier inputs; stops the agent |
 | `/`, `@` | Commands; the folder's files and files attached to this message |
 | The bar inside the input | `+` attaches files (or drop up to 10, 20 MB each; a dropped folder is opened for the conversation; click an attached file to insert `@name` into the message), stash (puts the message aside: "Stashing a message", below), the microphone, and Send/Stop. `outside content` shows once the conversation has read something from outside |
-| The permanent footer bar under the input | Left: Folder (`Agent workspace` by default, known folders, or `Browse…`) and—when the folder is a Git repository—checkout mode (`Local` or `Worktree` with `Branch from` selector before sending; worktree lifecycle or `Create worktree…` once active). Right: Model & reasoning effort, and security Mode. Before your first message, click the agent avatar on the empty screen to switch agent. Everything in a draft stays lazy until you send your first message: closing an unsent draft leaves no empty session or worktree behind |
+| The permanent footer bar under the input | Left: Folder (`Agent workspace` by default, known folders, or `Browse…`) and—when the folder is a Git repository—checkout mode (`Local` or `Worktree` with `Branch from` selector before sending; worktree lifecycle or `Move into a worktree` once active). Right: Model & reasoning effort, and security Mode. Before your first message, click the agent name on the empty screen to switch agent. Everything in a draft stays lazy until you send your first message: closing an unsent draft leaves no empty session or worktree behind |
 | The menu button (☰) at the top right | The code panel (`⌥⌘B`), View (`⇧⌘O`), Events, Files, Settings and the Manual |
 
 `⌘T` (or `+` after the tabs) opens a new conversation draft (reusing an existing untouched blank draft if one is open), and `⌘O` opens a draft pre-filled with a folder you pick. `⇧⌘T` lets you pick an agent upfront.
@@ -413,8 +413,10 @@ by.
 ### The terminal UI's commands in the app
 
 Modes, goals, swarms, approvals, questions, the steps list, sub-agents and `/undo` work as in
-[tui.md](tui.md). A swarm (`/swarm` and the job, or Swarm in the palette) shows its round and
-checking above the input, with pause, Resume and Clear; its tasks are in the code panel's Board.
+[tui.md](tui.md). `/new-goal`, `/new-swarm`, and `/new-board-task` (also in the palette and the
+Work lens's `New work` menu) open a fresh unified draft in that mode. A swarm (`/swarm` and the
+job, or Swarm in the palette) shows its round and checking above the input, with pause, Resume and
+Clear; its tasks are in the code panel's Board.
 
 | In the terminal UI | In the app |
 |---|---|

@@ -1,7 +1,7 @@
-import { ChevronDownIcon, ClockIcon, FolderIcon, type LucideIcon, MailIcon, PlusIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
+import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
@@ -11,7 +11,7 @@ import { store, useModel } from "../model.ts";
 import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { changed, goTo, LISTS, openThing, routeSaid, sourcePlace, whenShort } from "../things.ts";
 import { useLoad } from "../use-load.ts";
-import { AddButton, oneAgent } from "./add-menu.tsx";
+import { AddButton, LensNewMenu, oneAgent } from "./add-menu.tsx";
 import { ConversationsSkeleton, EntryRows, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
@@ -74,20 +74,9 @@ const NewAutomationButton = () => <AddButton action="new-automation" label="New 
 
 export function AutomationsNew() {
 	return (
-		<SidebarMenuItem>
-			<DropdownMenu>
-				<DropdownMenuTrigger render={<SidebarMenuButton data-actions="lens" />}>
-					<PlusIcon />
-					<span className="min-w-0 flex-1 truncate">New automation</span>
-					<ChevronDownIcon className="text-muted-foreground" />
-				</DropdownMenuTrigger>
-				<DropdownMenuContent align="start" className="w-(--anchor-width) min-w-52">
-					<DropdownMenuGroup>
-						<AutomationItems />
-					</DropdownMenuGroup>
-				</DropdownMenuContent>
-			</DropdownMenu>
-		</SidebarMenuItem>
+		<LensNewMenu label="New automation" disabled={store.loadingWorkspace}>
+			<AutomationItems />
+		</LensNewMenu>
 	);
 }
 

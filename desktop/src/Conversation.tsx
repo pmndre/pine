@@ -1106,40 +1106,35 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 	return (
 		<Empty data-quote-source="welcome">
 			<EmptyHeader className="w-full max-w-lg">
-				{tab.isDraft ? (
-					<h1 data-slot="welcome-name" className="m-0">
-						<AgentPicker
-							agents={store.agents}
-							scope={[tab.agent]}
-							onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
-							searchable={false}
-							showActivity={false}
-							multiple={false}
-							showNewAgent={false}
-							side="bottom"
-							align="center"
-							tooltip="Switch agent before sending the first message"
-							trigger={
-								<Button variant="ghost" data-control="agent" className="h-auto flex-col py-2" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
-									<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
-									<EmptyTitle className="inline-flex items-center gap-1">
+				<EmptyMedia>
+					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
+				</EmptyMedia>
+				<EmptyTitle>
+					{tab.isDraft ? (
+						<h1 data-slot="welcome-name">
+							<AgentPicker
+								agents={store.agents}
+								scope={[tab.agent]}
+								onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
+								searchable={false}
+								showActivity={false}
+								multiple={false}
+								showNewAgent={false}
+								side="bottom"
+								align="center"
+								tooltip="Switch agent before sending the first message"
+								trigger={
+									<Button variant="ghost" size="sm" data-control="agent" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
 										<span>{tab.agent}</span>
-										<ChevronDownIcon className="text-muted-foreground" />
-									</EmptyTitle>
-								</Button>
-							}
-						/>
-					</h1>
-				) : (
-					<>
-						<EmptyMedia>
-							<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
-						</EmptyMedia>
-						<EmptyTitle>
-							<h1 data-slot="welcome-name">{tab.agent}</h1>
-						</EmptyTitle>
-					</>
-				)}
+										<ChevronDownIcon data-icon="inline-end" />
+									</Button>
+								}
+							/>
+						</h1>
+					) : (
+						<h1 data-slot="welcome-name">{tab.agent}</h1>
+					)}
+				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
 				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
 			</EmptyHeader>

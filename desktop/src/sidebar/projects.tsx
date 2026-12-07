@@ -14,7 +14,7 @@ import { type FolderView, type Project, projectEntries, projectKey, sectionStand
 import { store } from "../model.ts";
 import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
-import { agentEntries, oneAgent } from "./add-menu.tsx";
+import { oneAgent } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
 import { EntryRows, treeRail } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
@@ -53,13 +53,12 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 	const inWorktree = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder, worktree: true });
 	const start = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder });
 	const menu = async (where?: { x: number; y: number }) => {
-		// With one agent shown both are with it; with several, each is a submenu of the agents, as on the line's buttons.
 		const one = oneAgent();
 		const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 		const picked = await contextMenu(
 			[
-				{ id: one ? `new:${one.id}` : "new", label: `New Conversation in ${name}`, ...(one ? {} : { items: agentEntries("new:") }) },
-				...(isRepo ? [{ id: one ? `worktree:${one.id}` : "worktree", label: "New Worktree", ...(one ? {} : { items: agentEntries("worktree:") }) }] : []),
+				{ id: "new", label: `New Conversation in ${name}` },
+				...(isRepo ? [{ id: "worktree", label: "New Worktree" }] : []),
 				{ id: "sep-copy", label: "", separator: true },
 				{ id: "copy-path", label: "Copy Path" },
 				...(git?.branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
@@ -72,8 +71,8 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 			],
 			where,
 		);
-		if (picked?.startsWith("new:")) await fresh(picked.slice(4));
-		if (picked?.startsWith("worktree:")) await inWorktree(picked.slice(9));
+		if (picked === "new") await fresh(one?.id);
+		if (picked === "worktree") await inWorktree(one?.id);
 		if (picked === "copy-path") await s.copyText(project.folder, "Copied the path.");
 		if (picked === "copy-branch" && git?.branch) await s.copyText(git.branch, `Copied ${git.branch}.`);
 		if (picked === "reveal") void bridge.reveal(project.folder);

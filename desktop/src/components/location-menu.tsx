@@ -23,6 +23,7 @@ import {
 	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Item, ItemContent, ItemDescription, ItemTitle } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { WorktreeInfo } from "../api.ts";
@@ -149,6 +150,67 @@ export function WorktreeMenuItems({
 	return null;
 }
 
+/** Shared two-line copy menu item for branches and paths in location/repo menus. */
+export function CopyMenuItem({ action, label, value, display, onCopy }: { action: string; label: string; value: string; display?: string; onCopy: () => void }) {
+	return (
+		<DropdownMenuItem data-action={action} onClick={onCopy}>
+			<CopyIcon />
+			<Item size="xs" className="min-w-0 flex-1">
+				<ItemContent className="min-w-0">
+					<ItemTitle>{label}</ItemTitle>
+					<ItemDescription className="truncate font-mono" title={value}>
+						{display ?? value}
+					</ItemDescription>
+				</ItemContent>
+			</Item>
+		</DropdownMenuItem>
+	);
+}
+
+/** Manages live worktree status fetching on menu open with stale-request cancellation. */
+export function useWorktreeInfo(
+	worktree: { branch: string; path: string } | undefined,
+	loadWorktree: (() => Promise<WorktreeInfo | null | undefined>) | undefined,
+	preloaded?: WorktreeInfo | null,
+) {
+	const [loaded, setLoaded] = useState<WorktreeInfo | null | undefined>(preloaded);
+	const [loading, setLoading] = useState(false);
+	const seq = useRef(0);
+	const info = preloaded !== undefined ? preloaded : loaded;
+
+	useEffect(() => {
+		seq.current++;
+		setLoaded(preloaded);
+		setLoading(false);
+	}, [worktree?.branch, worktree?.path, preloaded]);
+
+	const onOpenChange = (next: boolean) => {
+		if (!next) {
+			seq.current++;
+			setLoading(false);
+			return;
+		}
+		if (worktree && preloaded === undefined && loadWorktree) {
+			const id = ++seq.current;
+			setLoading(true);
+			void loadWorktree().then(
+				(res) => {
+					if (seq.current !== id) return;
+					setLoaded(res);
+					setLoading(false);
+				},
+				() => {
+					if (seq.current !== id) return;
+					setLoaded(undefined);
+					setLoading(false);
+				},
+			);
+		}
+	};
+
+	return { info, loading, onOpenChange };
+}
+
 /**
  * The conversation header's working-location menu (worktree or folder): copy the branch or path,
  * reveal the folder, open a terminal, and run worktree or folder actions in place.
@@ -170,43 +232,14 @@ export function LocationMenu({
 	defaultOpen,
 }: LocationMenuProps) {
 	const [open, setOpen] = useState(Boolean(defaultOpen));
-	const [loaded, setLoaded] = useState<WorktreeInfo | null | undefined>(worktreeInfo);
-	const [loading, setLoading] = useState(false);
-	const seq = useRef(0);
+	const { info, loading, onOpenChange: syncWorktree } = useWorktreeInfo(worktree, loadWorktree, worktreeInfo);
 
 	const path = folder ?? worktree?.path;
 	const branch = worktree?.branch ?? folderBranch;
-	const info = worktreeInfo !== undefined ? worktreeInfo : loaded;
-
-	useEffect(() => {
-		seq.current++;
-		setLoaded(worktreeInfo);
-		setLoading(false);
-	}, [worktree?.branch, worktree?.path, worktreeInfo]);
 
 	const handleOpenChange = (next: boolean) => {
 		setOpen(next);
-		if (!next) {
-			seq.current++;
-			setLoading(false);
-			return;
-		}
-		if (worktree && worktreeInfo === undefined && loadWorktree) {
-			const id = ++seq.current;
-			setLoading(true);
-			void loadWorktree().then(
-				(res) => {
-					if (seq.current !== id) return;
-					setLoaded(res);
-					setLoading(false);
-				},
-				() => {
-					if (seq.current !== id) return;
-					setLoaded(undefined);
-					setLoading(false);
-				},
-			);
-		}
+		syncWorktree(next);
 	};
 
 	if (!worktree && !folder) return null;
@@ -266,39 +299,9 @@ export function LocationMenu({
 			<DropdownMenuContent align="start" side="bottom" className="w-80" data-slot="location-menu">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel className="truncate">{label}</DropdownMenuLabel>
-					{branch ? (
-						<DropdownMenuItem data-action="copy-branch" onClick={() => onCopy(branch, `Copied ${branch}.`)}>
-							<CopyIcon />
-							<span className="flex min-w-0 flex-1 flex-col">
-								<span>Copy branch</span>
-								<span className="truncate font-mono text-xs text-muted-foreground" title={branch}>
-									{branch}
-								</span>
-							</span>
-						</DropdownMenuItem>
-					) : null}
-					{path ? (
-						<DropdownMenuItem data-action="copy-path" onClick={() => onCopy(path, "Copied the path.")}>
-							<CopyIcon />
-							<span className="flex min-w-0 flex-1 flex-col">
-								<span>Copy path</span>
-								<span className="truncate font-mono text-xs text-muted-foreground" title={path}>
-									{tilde(path)}
-								</span>
-							</span>
-						</DropdownMenuItem>
-					) : null}
-					{worktree?.repo && worktree.repo !== path ? (
-						<DropdownMenuItem data-action="copy-repo" onClick={() => onCopy(worktree.repo, "Copied the repository path.")}>
-							<CopyIcon />
-							<span className="flex min-w-0 flex-1 flex-col">
-								<span>Copy repository path</span>
-								<span className="truncate font-mono text-xs text-muted-foreground" title={worktree.repo}>
-									{tilde(worktree.repo)}
-								</span>
-							</span>
-						</DropdownMenuItem>
-					) : null}
+					{branch ? <CopyMenuItem action="copy-branch" label="Copy branch" value={branch} onCopy={() => onCopy(branch, `Copied ${branch}.`)} /> : null}
+					{path ? <CopyMenuItem action="copy-path" label="Copy path" value={path} display={tilde(path)} onCopy={() => onCopy(path, "Copied the path.")} /> : null}
+					{worktree?.repo && worktree.repo !== path ? <CopyMenuItem action="copy-repo" label="Copy repository path" value={worktree.repo} display={tilde(worktree.repo)} onCopy={() => onCopy(worktree.repo, "Copied the repository path.")} /> : null}
 				</DropdownMenuGroup>
 				{hasOpen ? (
 					<>

@@ -1,7 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
 import { expect, fn, waitFor, within } from "storybook/test";
-import { PaletteIcon, PencilLineIcon } from "lucide-react";
+import { ChevronDownIcon, PaletteIcon, PencilLineIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { CommandGroup, CommandItem } from "@/components/ui/command";
 import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { toggledIn } from "../lenses.ts";
@@ -130,5 +131,42 @@ export const AgentPickerMany: Story = {
 		await expect(document.querySelector("[data-action=new-agent]")).not.toBeNull();
 		await userEvent.keyboard("5");
 		await waitFor(() => expect(scrollbar()).toBeNull());
+	},
+};
+
+/** Single-select menu mode (used on the draft welcome card): renders a stock DropdownMenu with radio items. */
+export const AgentPickerSingleMenu: Story = {
+	args: {
+		agents: AGENTS,
+		scope: ["scout"],
+		searchable: false,
+		showActivity: false,
+		multiple: false,
+		showNewAgent: false,
+	},
+	render: (args) => {
+		const [scope, setScope] = useState(args.scope);
+		const current = scope[0] ?? "main";
+		return (
+			<Picker
+				{...args}
+				scope={scope}
+				onPick={(to) => (args.onPick(to), setScope(to))}
+				trigger={
+					<Button variant="ghost" size="sm" data-control="agent" aria-label={`Agent: ${current}. Click to switch agent`}>
+						<span>{current}</span>
+						<ChevronDownIcon data-icon="inline-end" />
+					</Button>
+				}
+			/>
+		);
+	},
+	play: async ({ canvas, userEvent, args }) => {
+		await userEvent.click(canvas.getByRole("button", { name: /Agent: scout/ }));
+		const body = within(document.body);
+		await expect(body.queryByRole("combobox")).toBeNull();
+		const coder = await body.findByRole("menuitemradio", { name: /coder/ });
+		await userEvent.click(coder);
+		await expect(args.onPick).toHaveBeenCalledWith(["coder"]);
 	},
 };
