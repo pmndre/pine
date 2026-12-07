@@ -47,7 +47,7 @@ function Held(args: Parameters<typeof Picker>[0]) {
 		<SidebarProvider className="min-h-0 w-64">
 			<SidebarMenu>
 				<SidebarMenuItem>
-					<Picker {...args} scope={scope} onPick={(to) => (args.onPick(to), setScope(to))} onToggle={(id) => (args.onToggle(id), setScope(toggledIn(scope, id)))} />
+					<Picker {...args} scope={scope} onPick={(to) => (args.onPick(to), setScope(to))} onToggle={(id) => (args.onToggle?.(id), setScope(toggledIn(scope, id)))} />
 				</SidebarMenuItem>
 			</SidebarMenu>
 		</SidebarProvider>

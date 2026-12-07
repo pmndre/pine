@@ -12,7 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
-import { AgentSelectPopover } from "@/components/agent-picker";
+import { AgentPicker } from "@/components/agent-picker";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -1108,12 +1108,14 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 			<EmptyHeader>
 				{tab.isDraft ? (
 					<h1 data-slot="welcome-name" className="m-0">
-						<AgentSelectPopover
+						<AgentPicker
 							agents={store.agents}
-							value={tab.agent}
-							standing={(id) => store.standing(id)}
-							onPick={(next) => store.setDraftAgent(tab, next)}
-							onNewAgent={() => ((store.newAgent = true), store.touch())}
+							scope={[tab.agent]}
+							onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
+							searchable={false}
+							showActivity={false}
+							multiple={false}
+							showNewAgent={false}
 							side="bottom"
 							align="center"
 							tooltip="Switch agent before sending the first message"
