@@ -1710,18 +1710,15 @@ function FollowSent({ sent }: { sent?: number }) {
 	return null;
 }
 
-function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready: boolean; root: RefObject<HTMLElement | null>; done: () => void }) {
+function PromptJump({ targetId, ready, done }: { targetId?: number; ready: boolean; done: () => void }) {
 	const { scrollToMessage, scrollToStart } = useMessageScroller();
 	useEffect(() => {
 		if (targetId === undefined || !ready) return;
 		done();
-		const id = String(targetId);
-		if (!scrollToMessage(id, { align: "start", behavior: "smooth" })) {
+		if (!scrollToMessage(String(targetId), { align: "start", behavior: "smooth" })) {
 			scrollToStart({ behavior: "smooth" });
 		}
-		const el = root.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-		if (el) flash(el);
-	}, [targetId, ready, root, done, scrollToMessage, scrollToStart]);
+	}, [targetId, ready, done, scrollToMessage, scrollToStart]);
 	return null;
 }
 
@@ -1877,7 +1874,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<QuoteJump tab={tab} root={scroller} />
 					<BookmarkJump tab={tab} root={scroller} />
 					<FollowSent sent={scroll === "follow" ? sent : undefined} />
-					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
+					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps a few lines of room above a card (`COMPOSER_QUESTION`). */}
 					<MessageScrollArea className="min-h-12 flex-1">
 						<MessageScrollViewport ref={scroller} data-glide={glide ? "" : undefined} onScrollEnd={() => setGlide(false)} className="motion-safe:data-glide:scroll-smooth">
