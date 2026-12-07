@@ -103,6 +103,21 @@ export function annotatedFilename(alt?: string): string {
 	return `${stem || "image"}-annotated.png`;
 }
 
+/** Deduplicate annotated filenames when batch-attaching several slides from a slideshow. */
+export function uniqueAnnotatedFilename(alt: string | undefined, used: Set<string>): string {
+	const base = annotatedFilename(alt);
+	if (!used.has(base)) {
+		used.add(base);
+		return base;
+	}
+	const stem = base.replace(/\.png$/i, "");
+	let n = 2;
+	while (used.has(`${stem}-${n}.png`)) n++;
+	const unique = `${stem}-${n}.png`;
+	used.add(unique);
+	return unique;
+}
+
 /** Render vector annotations onto a 2D canvas context in native image pixel coordinates. */
 export function drawAnnotationsToContext(ctx: CanvasRenderingContext2D, annotations: readonly Annotation[]): void {
 	ctx.save();

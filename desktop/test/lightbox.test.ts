@@ -14,6 +14,7 @@ import {
 	stepSlideIndex,
 	strokeWidthForImage,
 	toggleRelZoom,
+	uniqueAnnotatedFilename,
 	ZOOM_STEPS,
 } from "../src/lib/lightbox.ts";
 import { stepZoom } from "../src/lib/pan-zoom.ts";
@@ -79,6 +80,12 @@ test("annotatedFilename produces safe PNG names", () => {
 	assert.equal(annotatedFilename("Changes panel — 3 states.png"), "changes-panel-3-states-annotated.png");
 	assert.equal(annotatedFilename(""), "image-annotated.png");
 	assert.equal(annotatedFilename(undefined), "image-annotated.png");
+
+	const used = new Set<string>();
+	assert.equal(uniqueAnnotatedFilename("shot.png", used), "shot-annotated.png");
+	assert.equal(uniqueAnnotatedFilename("shot.png", used), "shot-annotated-2.png");
+	assert.equal(uniqueAnnotatedFilename("shot.png", used), "shot-annotated-3.png");
+	assert.equal(uniqueAnnotatedFilename("other.png", used), "other-annotated.png");
 });
 
 test("clampSlideIndex and stepSlideIndex clamp cleanly at gallery bounds", () => {

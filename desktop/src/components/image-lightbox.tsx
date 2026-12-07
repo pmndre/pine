@@ -60,6 +60,7 @@ import {
 	stepSlideIndex,
 	strokeWidthForImage,
 	toggleRelZoom,
+	uniqueAnnotatedFilename,
 	ZOOM_STEPS,
 } from "@/lib/lightbox";
 import {
@@ -86,6 +87,8 @@ export interface LightboxSlideEntry extends LightboxSlide {
 	onCopy?: (blob: Blob) => Promise<void>;
 	/** Optional handler to attach the (annotated) PNG image directly to the active conversation composer. */
 	onAttach?: (file: File) => Promise<void>;
+	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
+	onAttachMany?: (files: File[]) => Promise<void>;
 }
 
 export interface LightboxDialogProps {
@@ -109,6 +112,8 @@ export interface LightboxDialogProps {
 	onCopy?: (blob: Blob) => Promise<void>;
 	/** Optional handler to attach the (annotated) PNG image directly to the active conversation composer. */
 	onAttach?: (file: File) => Promise<void>;
+	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
+	onAttachMany?: (files: File[]) => Promise<void>;
 }
 
 const STAGE_PAD = 12;
@@ -239,11 +244,12 @@ export function LightboxDialog({
 	resolveSourceBlob,
 	onCopy,
 	onAttach,
+	onAttachMany,
 }: LightboxDialogProps) {
 	const items = useMemo<readonly LightboxSlideEntry[]>(() => {
 		if (slides && slides.length > 0) return slides;
-		return [{ src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach }];
-	}, [slides, src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach]);
+		return [{ src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach, onAttachMany }];
+	}, [slides, src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach, onAttachMany]);
 
 	const isSlideshow = items.length > 1;
 	const [navState, setNavState] = useState<{ index: number; dir: -1 | 0 | 1 }>(() => ({
@@ -259,9 +265,9 @@ export function LightboxDialog({
 	const activeTitle = active.title;
 	const activeSurface = active.surface ?? false;
 	const activeContextMenu = active.onContextMenu ?? onContextMenu;
-	const activeResolveBlob = active.resolveSourceBlob ?? resolveSourceBlob;
 	const activeOnCopy = active.onCopy ?? onCopy;
 	const activeOnAttach = active.onAttach ?? onAttach;
+	const activeOnAttachMany = active.onAttachMany ?? onAttachMany;
 
 	const groupBreaks = useMemo(() => slideGroupBreaks(items), [items]);
 	const hasPrev = isSlideshow && safeIndex > 0;
@@ -761,46 +767,69 @@ export function LightboxDialog({
 		zoomToRelative(toggleRelZoom(rel), { x: e.clientX - rect.left, y: e.clientY - rect.top });
 	};
 
-	const renderPngBlob = useCallback(async (): Promise<Blob> => {
-		const liveImg = imgRef.current;
-		let sourceImg: HTMLImageElement;
-		let revokeUrl: string | undefined;
-		if (activeResolveBlob) {
-			try {
-				const blob = await activeResolveBlob();
-				revokeUrl = URL.createObjectURL(blob);
-				sourceImg = await loadImageElement(revokeUrl);
-			} catch {
-				if (!liveImg || !liveImg.complete || !liveImg.naturalWidth) throw new Error("image not ready");
+	const renderSlidePngBlob = useCallback(
+		async (slide: LightboxSlideEntry, slideAnnotations: readonly Annotation[], liveImg: HTMLImageElement | null): Promise<Blob> => {
+			const resolver = slide.resolveSourceBlob ?? resolveSourceBlob;
+			let sourceImg: HTMLImageElement;
+			let revokeUrl: string | undefined;
+			if (resolver) {
+				try {
+					const blob = await resolver();
+					revokeUrl = URL.createObjectURL(blob);
+					sourceImg = await loadImageElement(revokeUrl);
+				} catch {
+					if (liveImg && liveImg.complete && liveImg.naturalWidth) {
+						sourceImg = liveImg;
+					} else {
+						sourceImg = await loadImageElement(slide.src);
+					}
+				}
+			} else if (liveImg && liveImg.complete && liveImg.naturalWidth) {
 				sourceImg = liveImg;
+			} else {
+				sourceImg = await loadImageElement(slide.src);
 			}
-		} else {
-			if (!liveImg || !liveImg.complete || !liveImg.naturalWidth) throw new Error("image not ready");
-			sourceImg = liveImg;
-		}
-		try {
-			const w = sourceImg.naturalWidth || sourceImg.width;
-			const h = sourceImg.naturalHeight || sourceImg.height;
-			const canvas = document.createElement("canvas");
-			canvas.width = w;
-			canvas.height = h;
-			const ctx = canvas.getContext("2d");
-			if (!ctx) throw new Error("no canvas context");
-			ctx.drawImage(sourceImg, 0, 0, w, h);
-			if (annotations.length) drawAnnotationsToContext(ctx, annotations);
-			return await new Promise<Blob>((resolve, reject) => {
-				canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("could not encode png"))), "image/png");
-			});
-		} finally {
-			if (revokeUrl) URL.revokeObjectURL(revokeUrl);
-		}
-	}, [activeResolveBlob, annotations]);
+			try {
+				const w = sourceImg.naturalWidth || sourceImg.width;
+				const h = sourceImg.naturalHeight || sourceImg.height;
+				const canvas = document.createElement("canvas");
+				canvas.width = w;
+				canvas.height = h;
+				const ctx = canvas.getContext("2d");
+				if (!ctx) throw new Error("no canvas context");
+				ctx.drawImage(sourceImg, 0, 0, w, h);
+				if (slideAnnotations.length) drawAnnotationsToContext(ctx, slideAnnotations);
+				return await new Promise<Blob>((resolve, reject) => {
+					canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("could not encode png"))), "image/png");
+				});
+			} finally {
+				if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+			}
+		},
+		[resolveSourceBlob],
+	);
+
+	const annotatedSlides = useMemo(
+		() =>
+			items
+				.map((slide, idx) => {
+					const key = slideKeyOf(slide, idx);
+					const notes = annotationsByKey[key];
+					const attachMany = slide.onAttachMany ?? onAttachMany;
+					const attachOne = slide.onAttach ?? onAttach;
+					return notes && notes.length > 0 && !failedKeys.has(key) && (attachMany || attachOne)
+						? { slide, idx, key, notes, attachMany, attachOne }
+						: null;
+				})
+				.filter((entry): entry is NonNullable<typeof entry> => entry !== null),
+		[items, annotationsByKey, failedKeys, onAttachMany, onAttach],
+	);
 
 	const handleCopy = async () => {
 		if (busy || loadError || !ready) return;
 		setBusy("copy");
 		try {
-			const blob = await renderPngBlob();
+			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
 			if (activeOnCopy) {
 				await activeOnCopy(blob);
 			} else if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
@@ -817,12 +846,38 @@ export function LightboxDialog({
 	};
 
 	const handleAttach = async () => {
-		if (!activeOnAttach || busy || loadError || !ready) return;
+		if (busy) return;
+		if (annotatedSlides.length > 0) {
+			setBusy("attach");
+			try {
+				const usedNames = new Set<string>();
+				const files: Array<{ file: File; attachOne?: (file: File) => Promise<void> }> = [];
+				for (const entry of annotatedSlides) {
+					const blob = await renderSlidePngBlob(entry.slide, entry.notes, entry.key === activeKey ? imgRef.current : null);
+					const name = uniqueAnnotatedFilename(entry.slide.title || entry.slide.alt, usedNames);
+					files.push({ file: new File([blob], name, { type: "image/png" }), attachOne: entry.attachOne });
+				}
+				const batchAttach = annotatedSlides[0]?.attachMany;
+				if (batchAttach) {
+					await batchAttach(files.map((f) => f.file));
+				} else {
+					for (const { file, attachOne } of files) {
+						if (attachOne) await attachOne(file);
+					}
+				}
+				onOpenChange(false);
+			} finally {
+				setBusy(null);
+			}
+			return;
+		}
+		if ((!activeOnAttach && !activeOnAttachMany) || loadError || !ready) return;
 		setBusy("attach");
 		try {
-			const blob = await renderPngBlob();
+			const blob = await renderSlidePngBlob(active, annotations, imgRef.current);
 			const file = new File([blob], annotatedFilename(activeTitle || activeAlt), { type: "image/png" });
-			await activeOnAttach(file);
+			if (activeOnAttachMany) await activeOnAttachMany([file]);
+			else if (activeOnAttach) await activeOnAttach(file);
 			onOpenChange(false);
 		} finally {
 			setBusy(null);
@@ -830,7 +885,9 @@ export function LightboxDialog({
 	};
 
 	const heading = activeTitle ?? (activeAlt || "Picture");
-	const isAnnotated = annotations.length > 0 && !loadError;
+	const annotatedCount = annotatedSlides.length;
+	const hasAttachAction = annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
+	const attachLabel = annotatedCount > 1 ? `Attach ${annotatedCount} annotated` : annotatedCount === 1 ? "Attach annotated" : "Attach";
 	const annotating = tool !== "pan" && !spaceHeld && !loadError;
 	const showPalette = !loadError && (tool !== "pan" || annotations.length > 0);
 	const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
@@ -1301,16 +1358,16 @@ export function LightboxDialog({
 								)}
 								{copied ? "Copied" : "Copy"}
 							</Button>
-							{activeOnAttach ? (
+							{hasAttachAction ? (
 								<Button
-									key={isAnnotated ? "annotated" : "plain"}
-									variant={isAnnotated ? "default" : "secondary"}
+									key={annotatedCount > 0 ? "annotated" : "plain"}
+									variant={annotatedCount > 0 ? "default" : "secondary"}
 									size="xs"
-									disabled={loadError || busy !== null}
+									disabled={busy !== null || (annotatedCount === 0 && loadError)}
 									onClick={() => void handleAttach()}
 								>
 									{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
-									{isAnnotated ? "Attach annotated" : "Attach"}
+									{attachLabel}
 								</Button>
 							) : null}
 						</div>
@@ -1340,7 +1397,7 @@ function useGalleryRegistration(
 			entry: entryRef.current,
 		});
 		return () => gallery.unregister(id);
-	}, [gallery, id, elementRef, entry.src, entry.alt, entry.title, entry.surface, entry.groupId, groupId, entry.onContextMenu, entry.resolveSourceBlob, entry.onCopy, entry.onAttach]);
+	}, [gallery, id, elementRef, entry.src, entry.alt, entry.title, entry.surface, entry.groupId, groupId, entry.onContextMenu, entry.resolveSourceBlob, entry.onCopy, entry.onAttach, entry.onAttachMany]);
 
 	return { gallery, id };
 }
@@ -1357,6 +1414,7 @@ export function ImageLightboxAttachment({
 	resolveSourceBlob,
 	onCopy,
 	onAttach,
+	onAttachMany,
 }: {
 	src: string;
 	alt?: string;
@@ -1368,6 +1426,7 @@ export function ImageLightboxAttachment({
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
 	onAttach?: (file: File) => Promise<void>;
+	onAttachMany?: (files: File[]) => Promise<void>;
 }) {
 	const [open, setOpen] = useState(false);
 	const triggerRef = useRef<HTMLDivElement>(null);
@@ -1378,6 +1437,7 @@ export function ImageLightboxAttachment({
 		resolveSourceBlob,
 		onCopy,
 		onAttach,
+		onAttachMany,
 	});
 	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
 
@@ -1420,6 +1480,7 @@ export function ImageLightboxAttachment({
 			resolveSourceBlob={resolveSourceBlob}
 			onCopy={onCopy}
 			onAttach={onAttach}
+			onAttachMany={onAttachMany}
 		/>
 	);
 }
@@ -1435,6 +1496,7 @@ export function ImageLightboxTrigger({
 	resolveSourceBlob,
 	onCopy,
 	onAttach,
+	onAttachMany,
 }: {
 	src: string;
 	alt?: string;
@@ -1445,6 +1507,7 @@ export function ImageLightboxTrigger({
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
 	onAttach?: (file: File) => Promise<void>;
+	onAttachMany?: (files: File[]) => Promise<void>;
 }) {
 	const [open, setOpen] = useState(false);
 	const buttonRef = useRef<HTMLButtonElement>(null);
@@ -1455,6 +1518,7 @@ export function ImageLightboxTrigger({
 		resolveSourceBlob,
 		onCopy,
 		onAttach,
+		onAttachMany,
 	});
 	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
 
@@ -1495,6 +1559,7 @@ export function ImageLightboxTrigger({
 			resolveSourceBlob={resolveSourceBlob}
 			onCopy={onCopy}
 			onAttach={onAttach}
+			onAttachMany={onAttachMany}
 		/>
 	);
 }
