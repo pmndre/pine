@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpIcon, ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, ImageIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, ImageIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -1314,20 +1314,12 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * The conversation's title in `ConvHead`: hovering or focusing opens a card with the full opening prompt
- * (scrollable if long, with any quotes or attachments), plus one-click Copy and Go to start actions.
+ * The conversation's title in `ConvHead`: hovering or focusing shows the full opening prompt
+ * (scrollable if long, with any quotes or attachments); clicking jumps back to it.
  */
-function FirstPromptTitle({ title, customName, prompt, onJump }: { title: string; customName?: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
+function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
 	const [open, setOpen] = useState(false);
-	const [copied, setCopied] = useState(false);
-	useTick(60_000, Boolean(open && prompt.at));
-	useEffect(() => {
-		if (!copied) return;
-		const t = setTimeout(() => setCopied(false), 2000);
-		return () => clearTimeout(t);
-	}, [copied]);
 	const body = prompt.text.trim();
-	const copyText = body || prompt.quotes?.map((q) => q.text).join("\n\n").trim() || "";
 	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
 	return (
 		<HoverCard open={open} onOpenChange={setOpen}>
@@ -1341,26 +1333,18 @@ function FirstPromptTitle({ title, customName, prompt, onJump }: { title: string
 						data-slot="breadcrumb-page"
 						aria-current="page"
 						className="min-w-0 shrink font-normal text-foreground"
-						onClick={() => setOpen(true)}
+						onClick={onJump ? () => {
+							setOpen(false);
+							onJump();
+						} : undefined}
 					/>
 				}
 			>
 				<span className="truncate">{title}</span>
 			</HoverCardTrigger>
-			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2.5 p-3">
-				<div className="flex flex-col gap-0.5">
-					{customName ? <div className="font-medium break-words text-foreground">{customName}</div> : null}
-					<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-						<span>First prompt</span>
-						{prompt.at ? (
-							<time dateTime={new Date(prompt.at).toISOString()} title={new Date(prompt.at).toLocaleString()}>
-								{ago(prompt.at)}
-							</time>
-						) : null}
-					</div>
-				</div>
+			<HoverCardContent align="start" data-slot="first-prompt-card" className="w-fit max-w-[min(28rem,calc(100vw-2rem))]">
 				<ScrollArea className="flex max-h-72 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<ScrollContent className="flex flex-col gap-2 pr-1">
+					<ScrollContent className="flex flex-col gap-2">
 						{prompt.quotes?.length ? (
 							<div className="flex flex-col gap-1.5">
 								{prompt.quotes.map((q, i) => (
@@ -1370,7 +1354,7 @@ function FirstPromptTitle({ title, customName, prompt, onJump }: { title: string
 								))}
 							</div>
 						) : null}
-						{body ? <p className="text-sm leading-relaxed whitespace-pre-wrap break-words text-foreground select-text">{body}</p> : null}
+						{body ? <p className="leading-relaxed whitespace-pre-wrap break-words select-text">{body}</p> : null}
 						{hasMedia ? (
 							<div className="flex flex-wrap gap-1.5">
 								{prompt.images?.map((img, i) => (
@@ -1389,45 +1373,6 @@ function FirstPromptTitle({ title, customName, prompt, onJump }: { title: string
 						) : null}
 					</ScrollContent>
 				</ScrollArea>
-				{copyText || onJump ? (
-					<>
-						<Separator />
-						<div className="flex items-center justify-between gap-2">
-							{copyText ? (
-								<Button
-									variant="ghost"
-									size="xs"
-									data-action="copy-first-prompt"
-									onClick={() =>
-										void navigator.clipboard.writeText(copyText).then(
-											() => setCopied(true),
-											() => store.flash("Could not copy the prompt.", "warn"),
-										)
-									}
-								>
-									{copied ? <CheckIcon data-icon="inline-start" /> : <CopyIcon data-icon="inline-start" />}
-									{copied ? "Copied" : "Copy"}
-								</Button>
-							) : (
-								<span />
-							)}
-							{onJump ? (
-								<Button
-									variant="ghost"
-									size="xs"
-									data-action="jump-first-prompt"
-									onClick={() => {
-										setOpen(false);
-										onJump();
-									}}
-								>
-									<ArrowUpIcon data-icon="inline-start" />
-									Go to start
-								</Button>
-							) : null}
-						</div>
-					</>
-				) : null}
 			</HoverCardContent>
 		</HoverCard>
 	);
@@ -1500,7 +1445,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 							// Not known yet: a bar in its place, at the line's height, as in the sidebar and the tabs.
 							<Skeleton data-slot="title-skeleton" className="h-3 w-28" />
 						) : chat && firstPrompt ? (
-							<FirstPromptTitle title={title} customName={conv?.name} prompt={firstPrompt} onJump={onJumpToFirstPrompt} />
+							<FirstPromptTitle title={title} prompt={firstPrompt} onJump={onJumpToFirstPrompt} />
 						) : (
 							<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
 						)}
