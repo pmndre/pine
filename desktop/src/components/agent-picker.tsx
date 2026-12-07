@@ -28,7 +28,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * Searchable single-agent picker reusing the exact same Command + ScrollArea popover as the sidebar's
  * `AgentPicker` (without "All agents" or multi-select toggles), for places like the composer footer bar.
  */
-export function AgentSelectPopover({ agents, value, standing, onPick, onNewAgent, trigger, tooltip, side = "top" }: { agents: PickerAgent[]; value: string; standing?: (id: string) => Standing | undefined; onPick: (id: string) => void; onNewAgent?: () => void; trigger: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right" }) {
+export function AgentSelectPopover({ agents, value, standing, onPick, onNewAgent, trigger, tooltip, side = "top", align = "start" }: { agents: PickerAgent[]; value: string; standing?: (id: string) => Standing | undefined; onPick: (id: string) => void; onNewAgent?: () => void; trigger: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end" }) {
 	const [open, setOpen] = useState(false);
 	const find = useRef<HTMLInputElement>(null);
 	const close = () => setOpen(false);
@@ -42,7 +42,7 @@ export function AgentSelectPopover({ agents, value, standing, onPick, onNewAgent
 			) : (
 				<PopoverTrigger render={trigger} />
 			)}
-			<PopoverContent side={side} align="start" className="w-60 p-0" initialFocus={find} data-agent-menu="">
+			<PopoverContent side={side} align={align} className="w-60 p-0" initialFocus={find} data-agent-menu="">
 				<Command>
 					<CommandInput ref={find} placeholder="Find an agent" aria-label="Find an agent" />
 					<CommandList className="max-h-none">

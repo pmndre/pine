@@ -12,6 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
+import { AgentSelectPopover } from "@/components/agent-picker";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -1074,6 +1075,7 @@ function WelcomeBadgesSkeleton({ count = 3 }: { count?: number }) {
 
 function WelcomeCard({ tab }: { tab: Tab }) {
 	useModel(store);
+	useModel(tab);
 	const info = store.agent(tab.agent);
 	const [has, setHas] = useState<AgentDetail>();
 	// Whether the detail was asked for and answered (or refused), so the badges' places are held until then.
@@ -1104,12 +1106,38 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 	return (
 		<Empty data-quote-source="welcome">
 			<EmptyHeader>
-				<EmptyMedia>
-					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
-				</EmptyMedia>
-				<EmptyTitle>
-					<h1 data-slot="welcome-name">{tab.agent}</h1>
-				</EmptyTitle>
+				{tab.isDraft ? (
+					<h1 data-slot="welcome-name" className="m-0">
+						<AgentSelectPopover
+							agents={store.agents}
+							value={tab.agent}
+							standing={(id) => store.standing(id)}
+							onPick={(next) => store.setDraftAgent(tab, next)}
+							onNewAgent={() => ((store.newAgent = true), store.touch())}
+							side="bottom"
+							align="center"
+							tooltip="Switch agent before sending the first message"
+							trigger={
+								<Button variant="ghost" data-control="agent" className="h-auto flex-col gap-2 px-4 py-2" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
+									<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
+									<span className="inline-flex items-center gap-1 font-heading text-sm font-medium tracking-tight">
+										<span>{tab.agent}</span>
+										<ChevronDownIcon data-icon="inline-end" className="text-muted-foreground" />
+									</span>
+								</Button>
+							}
+						/>
+					</h1>
+				) : (
+					<>
+						<EmptyMedia>
+							<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
+						</EmptyMedia>
+						<EmptyTitle>
+							<h1 data-slot="welcome-name">{tab.agent}</h1>
+						</EmptyTitle>
+					</>
+				)}
 				{/* A long path is broken where the line ends, not pushed out of it. */}
 				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
 			</EmptyHeader>

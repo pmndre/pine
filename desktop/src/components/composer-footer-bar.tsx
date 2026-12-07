@@ -11,8 +11,6 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { AgentAvatar } from "@/components/agent-avatar";
-import { AgentSelectPopover } from "@/components/agent-picker";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
@@ -57,58 +55,25 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 /**
  * Permanent borderless footer bar below the composer. Stays in the exact same position from draft
  * through active conversation so nothing jumps after the first prompt:
- * - Slot 1: Agent (editable dropdown before 1st prompt; read-only without chevron afterwards).
- * - Slot 2: Folder (`Agent workspace` default, known Pine folders, `Browse…`, active before & after).
- * - Slot 3 (when Git repo): Option B unified `Local` / `Worktree · <base>` popover in draft, or
- *   worktree lifecycle / `Create worktree` menu once active.
+ * - Folder (`Agent workspace` default, known Pine folders, `Browse…`, active before & after).
+ * - Git checkout mode (when Git repo): Option B unified `Local` / `Worktree · <base>` popover in
+ *   draft, or worktree lifecycle / `Create worktree` menu once active.
  */
 export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	const s = useModel(store);
 	useModel(tab);
 	const draft = tab.draftSetup;
 	const isDraft = draft !== undefined;
-	const info = s.agent(tab.agent);
 	const folder = isDraft ? draft.folder : tab.folder;
 	const repo = isDraft ? draft.repo : tab.repo;
 	const activeBranch = s.branchOf(tab);
 
 	return (
 		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center gap-1 px-1 text-muted-foreground">
-			{/* Slot 1: Agent */}
-			{isDraft ? (
-				<AgentSelectPopover
-					agents={s.agents}
-					value={tab.agent}
-					standing={(id) => s.standing(id)}
-					onPick={(next) => s.setDraftAgent(tab, next)}
-					onNewAgent={() => ((s.newAgent = true), s.touch())}
-					tooltip="Switch agent before sending the first message"
-					trigger={
-						<Button variant="ghost" size="xs" data-control="agent" className="text-muted-foreground hover:text-foreground" aria-label={`Agent: ${tab.agent}`}>
-							<AgentAvatar agent={info ?? { id: tab.agent }} size="xs" />
-							<span className="max-w-32 truncate">{tab.agent}</span>
-							<ChevronDownIcon data-icon="inline-end" />
-						</Button>
-					}
-				/>
-			) : (
-				<HoverTooltip>
-					<TooltipTrigger
-						render={
-							<span data-control="agent" data-locked="" className="inline-flex h-6 items-center gap-1 px-2 text-xs font-medium text-muted-foreground select-none" tabIndex={0} aria-label={`Agent: ${tab.agent} (locked)`}>
-								<AgentAvatar agent={info ?? { id: tab.agent }} size="xs" />
-								<span className="max-w-32 truncate">{tab.agent}</span>
-							</span>
-						}
-					/>
-					<TooltipContent>{tab.agent} owns this conversation</TooltipContent>
-				</HoverTooltip>
-			)}
-
-			{/* Slot 2: Folder */}
+			{/* Slot 1: Folder */}
 			<FolderPopover tab={tab} folder={folder} isDraft={isDraft} />
 
-			{/* Slot 3: Git Checkout Mode & Base Branch (Option B unified popover) */}
+			{/* Slot 2: Git Checkout Mode & Base Branch (Option B unified popover) */}
 			{isDraft ? (
 				draft.probing ? (
 					<Skeleton data-control="checkout-loading" className="h-6 w-28" />
