@@ -98,16 +98,16 @@ export const AgentPickerOpen: Story = {
 	},
 };
 
-/** The trailing button adds an agent and leaves the picker open; ⌘Return takes the highlighted one away again. */
+/** ⌘-click adds an agent and leaves the picker open; ⌘Return takes the highlighted one away again. */
 export const AgentPickerToggle: Story = {
 	args: { scope: ["main"], standing: STANDING },
 	play: async ({ canvas, userEvent, args }) => {
 		await userEvent.click(canvas.getByRole("button", { name: /Pick others/ }));
 		const body = within(document.body);
-		// The button shows on the row the pointer is over.
 		const coder = await body.findByRole("option", { name: /coder/ });
-		await userEvent.hover(coder);
-		await userEvent.click(within(coder).getByRole("button", { name: "Show coder too" }));
+		await userEvent.keyboard("{Meta>}");
+		await userEvent.click(coder);
+		await userEvent.keyboard("{/Meta}");
 		await expect(args.onToggle).toHaveBeenCalledWith("coder");
 		await expect(args.onPick).not.toHaveBeenCalled();
 		await waitFor(() => expect(document.querySelector("[data-slot=agent-option][data-agent=coder]")).toHaveAttribute("data-checked", "true"));

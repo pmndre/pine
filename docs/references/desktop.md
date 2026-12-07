@@ -212,7 +212,7 @@ grouping by Agent). Hovering swaps the trailing slot for the More button.
 | The picker | The agents the side bar shows: All agents, one agent with what it is for, or several. Opens a list: All agents, then every agent with its mark |
 | `Find an agent` | The field at the top of the agent picker's list: type part of a name. Only the list of agents scrolls; the actions below stay in reach |
 | An agent, All agents | Shows it alone, or all of them, and closes the list |
-| The check box at the end of a row, `⌘`-click, `⌘↩` | Adds the agent to those shown or takes it away; the list stays open. A row shown has a check |
+| `⌘`-click, `⌘↩` | Adds the agent to those shown or takes it away; the list stays open. A row shown has a check |
 | New group…, Rename…, Avatar…, Agent settings…, Remove… | With one agent shown: for that agent |
 | New agent… | Name, instructions, model; its conversation opens in a tab |
 

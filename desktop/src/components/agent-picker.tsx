@@ -1,9 +1,8 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { CheckIcon, ChevronsUpDownIcon, PlusIcon } from "lucide-react";
+import { ChevronsUpDownIcon, PlusIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
-import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -115,7 +114,7 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 								<CommandGroup heading="Agents">
 									{multiple ? (
 										<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
-											<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+											<BotsIcon />
 											<span className="min-w-0 flex-1 truncate">All agents</span>
 										</CommandItem>
 									) : null}
@@ -125,7 +124,6 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 											agent={a}
 											standing={showActivity ? standing?.(a.id) : undefined}
 											picked={scope.includes(a.id)}
-											multiple={multiple}
 											onPick={() => (close(), onPick([a.id]))}
 											onToggle={multiple && onToggle ? () => onToggle(a.id) : undefined}
 											onMenu={onMenu && (() => onMenu(a.id))}
@@ -149,6 +147,12 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 										New agent…
 									</CommandItem>
 								</CommandGroup>
+							</>
+						) : null}
+						{multiple && onToggle && agents.length > 1 ? (
+							<>
+								<CommandSeparator alwaysRender />
+								<div className="px-3 py-2 text-xs text-muted-foreground">{macKeys() ? "⌘-click to combine" : "Ctrl-click to combine"}</div>
 							</>
 						) : null}
 					</CommandList>
@@ -232,12 +236,10 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
 }
 
 /**
- * An agent in the picker. Its trailing button, a check box (a plus is a new thing everywhere in the side bar, never
- * this), adds it to what the side bar shows or takes it away, without closing the picker: shown where the row is hovered or highlighted, and always on a touch screen, where it takes the place of
- * the stock check. It is no stop of the Tab key, and keeps the keyboard in the field, so that cmdk's keys work on.
+ * An agent in the picker: clicking selects it alone and closes the picker; ⌘-click (Ctrl elsewhere)
+ * or ⌘Return toggles it in the multi-agent scope while keeping the picker open, matching ViewMenu.
  */
-function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; multiple: boolean; onPick: () => void; onToggle?: () => void; onMenu?: () => void }) {
-	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
+function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: () => void }) {
 	return (
 		<CommandItem
 			value={agent.id}
@@ -249,29 +251,10 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 			// cmdk takes the row's click for itself: with the key held, it is caught on the way down.
 			onClickCapture={onToggle ? (e) => held(e) && (e.stopPropagation(), onToggle()) : undefined}
 			onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu()))}
-			className={multiple && onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden" : undefined}
 		>
-			<AgentAvatar agent={agent} size="sm" />
+			<AgentAvatar agent={agent} size="xs" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{standing ? <StatusMark standing={standing} /> : null}
-			{multiple && onToggle ? (
-				<Button
-					variant="ghost"
-					size="icon-xs"
-					tabIndex={-1}
-					aria-label={label}
-					aria-pressed={picked}
-					data-scope-toggle={agent.id}
-					className={cn(
-						"hidden group-hover/command-item:inline-flex group-data-selected/command-item:inline-flex pointer-coarse:inline-flex",
-						!picked && "text-muted-foreground hover:text-foreground",
-					)}
-					onPointerDown={(e) => e.preventDefault()}
-					onClick={(e) => (e.stopPropagation(), onToggle())}
-				>
-					<CheckIcon />
-				</Button>
-			) : null}
 		</CommandItem>
 	);
 }
