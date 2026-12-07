@@ -369,6 +369,15 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	scrollbar-color: auto;
 }
 
+/* Stock MessageScrollerViewport applies `scroll-fade-b` (bottom-only), which leaves the top edge of
+   scrolled transcripts and logs hard-clipped right under borderless headers like ConvHead. Fade both
+   vertical edges with stock `scroll-fade` and point `--scroll-fade-mask` at `--scroll-fade-block` so
+   it wins over stock `scroll-fade-b` in `components/ui/message-scroller.tsx` without modifying `ui/`. */
+[data-slot="message-scroller-viewport"]:not(.scroll-fade-none) {
+	--scroll-fade-mask: var(--scroll-fade-block);
+	@apply scroll-fade;
+}
+
 /* Base UI's ScrollArea disables the native overlay scrollbar and draws its own track, which stock
    scroll-area.tsx leaves visible at full opacity whenever content overflows. Hide it at rest like
    macOS overlay scrollbars, showing it only while scrolling or while the pointer is on the scrollbar

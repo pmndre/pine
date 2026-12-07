@@ -142,8 +142,9 @@ a stock part that has a size of its own: `cn` knows Tailwind's scale and not thi
 keeps both sizes and the stock one wins. A stock behaviour that serves the reader is kept
 even when it looks like something to fix: fields at 16px on small screens, so that iOS does not
 zoom on focus (a field that reads at the reading size takes it from `md:` up, from its group:
-`md:[&_[data-slot=input-group-control]]:text-read`); a conversation
-that fades at the bottom only, where the newest text arrives.
+`md:[&_[data-slot=input-group-control]]:text-read`). Conversely, where stock cuts reading short —
+`MessageScrollerViewport`'s bottom-only `scroll-fade-b` slicing lines hard under a borderless
+header — `src/index.css` widens it to `scroll-fade` (top and bottom) without modifying `ui/`.
 
 ```tsx
 // Do: the reading part sets the reading size once, on its root; the controls in it stay stock.
