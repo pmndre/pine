@@ -940,7 +940,7 @@ export function LightboxDialog({
 											onClick={goPrev}
 											onPointerDown={stopStageEvent}
 											onDoubleClick={stopStageEvent}
-											className="absolute top-1/2 left-3 z-10 hidden -translate-y-1/2 rounded-full bg-card/95 shadow-xs sm:inline-flex"
+											className="absolute inset-y-0 left-3 z-10 my-auto hidden rounded-full bg-card/95 shadow-xs sm:inline-flex"
 										/>
 									}
 								>
@@ -962,7 +962,7 @@ export function LightboxDialog({
 											onClick={goNext}
 											onPointerDown={stopStageEvent}
 											onDoubleClick={stopStageEvent}
-											className="absolute top-1/2 right-3 z-10 hidden -translate-y-1/2 rounded-full bg-card/95 shadow-xs sm:inline-flex"
+											className="absolute inset-y-0 right-3 z-10 my-auto hidden rounded-full bg-card/95 shadow-xs sm:inline-flex"
 										/>
 									}
 								>
