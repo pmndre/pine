@@ -681,7 +681,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					>
 						<ComboboxPrimitive.Input
 							ref={area as unknown as React.Ref<HTMLInputElement>}
-							render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="max-h-48 p-3 leading-snug" />}
+							render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="max-h-48 p-3 leading-snug placeholder:text-faint" />}
 							data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
 							placeholder={
 								card?.placeholder && (card.type || card.secret)
