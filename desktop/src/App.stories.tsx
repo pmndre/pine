@@ -446,6 +446,26 @@ export const LensAllByFolder: Story = {
 	},
 };
 
+/** Multi-level grouping: Folder › Time nests time buckets under each project and under No folder. */
+export const LensAllByFolderThenTime: Story = {
+	...side,
+	render: () => <Side conversations={MANY} view={{ scope: [], group: ["folder", "time"], filters: [] }} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelectorAll("[data-slot=project]")).toHaveLength(3));
+		await expect(document.querySelector('[data-slot=lens-list]')).toHaveAttribute("data-group-by", "folder,time");
+	},
+};
+
+/** Multi-level grouping: Agent › Folder keeps each agent's own header line with its folders nested underneath. */
+export const LensAllByAgentThenFolder: Story = {
+	...side,
+	render: () => <Side conversations={MANY} view={{ scope: [], group: ["agent", "folder"], filters: [] }} />,
+	play: async () => {
+		await waitFor(() => expect(document.querySelectorAll("[data-slot=agent-section]")).toHaveLength(3));
+		await expect(document.querySelector('[data-slot=lens-list]')).toHaveAttribute("data-group-by", "agent,folder");
+	},
+};
+
 // What the Automations lens loads, answered here as the daemon would.
 const SOURCES = [
 	{ name: "inbox", scope: "global", type: "mail", trust: "untrusted", running: true, subscribers: ["main", "books"], topic: "inbox", last: { ts: Date.now() - 20_000, topic: "inbox" }, events: 12 },
@@ -455,14 +475,14 @@ const SCHEDULES = [{ name: "morning", scope: "global", when: "0 7 * * *", cron: 
 const ROUTES = [{ name: "invoices", on: ["inbox"], agent: "books", of: "books" }];
 const LISTED: Record<string, unknown> = { "/sources": SOURCES, "/schedules": SCHEDULES, "/routes": ROUTES };
 
-const automations = (group: "kind" | "agent" | "none"): Story => ({
+const automations = (group: "kind" | "agent" | "none" | Array<"kind" | "agent" | "none">): Story => ({
 	...side,
 	beforeEach: () => {
 		const call = window.pine.call;
 		window.pine.call = async (_method, url) => (url in LISTED ? { ok: true, status: 200, data: LISTED[url] } : call(_method, url));
 		return () => void (window.pine.call = call);
 	},
-	render: () => <Side lens="automations" conversations={MANY} view={{ scope: [], group: [group], filters: [] }} />,
+	render: () => <Side lens="automations" conversations={MANY} view={{ scope: [], group: Array.isArray(group) ? group : [group], filters: [] }} />,
 });
 
 /** Automations by kind: sources, schedules, routes, then the conversations they woke. */
@@ -470,6 +490,14 @@ export const LensAutomations: Story = {
 	...automations("kind"),
 	play: async () => {
 		await waitFor(() => expect([...document.querySelectorAll("[data-slot=lens-section]")].map((s) => s.getAttribute("data-section"))).toEqual(["source", "schedule", "route", "woke"]));
+	},
+};
+
+/** Automations by kind then agent: nested agent sections inside each automation kind. */
+export const LensAutomationsByKindThenAgent: Story = {
+	...automations(["kind", "agent"]),
+	play: async () => {
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-list]")).toHaveAttribute("data-group-by", "kind,agent"));
 	},
 };
 

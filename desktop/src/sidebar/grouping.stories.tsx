@@ -1,0 +1,122 @@
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useState } from "react";
+import { SidebarProvider } from "@/components/ui/sidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import type { AgentInfo, Conversation, GitBrief } from "../api.ts";
+import { freshLensViews, type GroupBy, type Lens } from "../lenses.ts";
+import { store, useModel } from "../model.ts";
+import { LensHeader } from "./header.tsx";
+import { LENS_VIEW } from "./index.tsx";
+
+const AGENTS: AgentInfo[] = [
+	{ id: "main", main: true, color: "#6366f1", description: "General assistant", workspace: "/home/agents/main", model: "claude-sonnet", mode: "auto", thinking: "medium", delegates: [] },
+	{ id: "dev", color: "#3b82f6", description: "Coding agent", workspace: "/home/agents/dev", model: "claude-opus", mode: "auto", thinking: "high", delegates: [] },
+	{ id: "finance", color: "#10b981", description: "Financial advisor", workspace: "/home/agents/finance", model: "claude-sonnet", mode: "safe", thinking: "medium", delegates: [] },
+];
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+const said = (session: string, ago: number, more: Partial<Conversation> = {}): Conversation => ({
+	session,
+	tasks: 4,
+	last: Date.now() - ago,
+	pinned: false,
+	open: false,
+	...more,
+});
+
+const PINE = "/home/me/code/pine";
+const COVRFLOW = "/home/me/Sites/covrflow";
+
+const CONVERSATIONS = new Map<string, Conversation[]>([
+	[
+		"dev",
+		[
+			said("multi-level group by", 8 * MINUTE, { folder: PINE, repo: true, worktree: { branch: "pine/multi-group", base: "next", path: `${PINE}/.pine/worktrees/multi-group`, repo: PINE } }),
+			said("curved rail polish", 2 * HOUR, { folder: PINE, repo: true, worktree: { branch: "pine/curved-rail", base: "next", path: `${PINE}/.pine/worktrees/curved-rail`, repo: PINE } }),
+			said("release checklist", DAY + 2 * HOUR, { folder: PINE, repo: true }),
+			said("storybook visual checks", 45 * MINUTE, { folder: COVRFLOW, repo: true, worktree: { branch: "pine/sb-checks", base: "main", path: `${COVRFLOW}/.pine/worktrees/sb-checks`, repo: COVRFLOW } }),
+			said("vite 6 upgrade notes", 3 * DAY, { folder: COVRFLOW, repo: true }),
+		],
+	],
+	[
+		"main",
+		[
+			said("weekly summary", 25 * MINUTE, { folder: PINE, repo: true }),
+			said("flight booking", 2 * HOUR),
+			said("reading list", 2 * DAY),
+		],
+	],
+	[
+		"finance",
+		[
+			said("PEA rebalancing", 50 * MINUTE),
+			said("tax declaration 2026", 4 * DAY),
+		],
+	],
+]);
+
+const FOLDERS: [string, GitBrief][] = [
+	[PINE, { branch: "next", base: "origin/next", ahead: 0, behind: 2, dirty: 0 }],
+	[COVRFLOW, { branch: "main", base: "origin/main", ahead: 1, behind: 0, dirty: 2, added: 32, removed: 8 }],
+];
+
+const WORKTREES: [string, GitBrief][] = [
+	["dev:multi-level group by", { branch: "pine/multi-group", base: "next", ahead: 1, behind: 0, dirty: 0, added: 749, removed: 128 }],
+	["dev:curved rail polish", { branch: "pine/curved-rail", base: "next", ahead: 0, behind: 0, dirty: 0, merged: true }],
+	["dev:storybook visual checks", { branch: "pine/sb-checks", base: "main", ahead: 2, behind: 0, dirty: 1, added: 112, removed: 24 }],
+];
+
+function SidebarFrame({ lens = "all", group, width = 300 }: { lens?: Lens; group: GroupBy[]; width?: number }) {
+	useModel(store);
+	const [picking, setPicking] = useState(false);
+	store.lens = lens;
+	store.lensViews = { ...freshLensViews(), [lens]: { group, filters: [] } };
+	const { Body } = LENS_VIEW[lens];
+	return (
+		<TooltipProvider>
+			<SidebarProvider className="min-h-0 flex-col bg-sidebar text-sidebar-foreground rounded-xl border border-sidebar-border p-2 shadow-sm" style={{ width }}>
+				<LensHeader picking={picking} setPicking={setPicking} />
+				<div className="mt-1 flex flex-col">
+					<Body />
+				</div>
+			</SidebarProvider>
+		</TooltipProvider>
+	);
+}
+
+const meta = {
+	title: "Sidebar/MultiLevelGrouping",
+	component: SidebarFrame,
+	parameters: { layout: "padded" },
+	beforeEach: () => {
+		const { agents, conversations, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs, service, connected } = store;
+		store.agents = AGENTS;
+		store.conversations = CONVERSATIONS;
+		store.titled = true;
+		store.scope = [];
+		store.folded = new Set();
+		store.lensPins = new Set();
+		store.gitFolders = new Map(FOLDERS);
+		store.gitWorktrees = new Map(WORKTREES);
+		store.prefs = { ...prefs, sidebarLayout: "curved" };
+		store.service = { ...service, status: "ready" };
+		store.connected = true;
+		return () => void Object.assign(store, { agents, conversations, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs, service, connected });
+	},
+} satisfies Meta<typeof SidebarFrame>;
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+export const FolderThenTime: Story = {
+	args: { lens: "all", group: ["folder", "time"] },
+};
+
+export const AgentThenFolder: Story = {
+	args: { lens: "all", group: ["agent", "folder"] },
+};
+
+export const FolderThenAgent: Story = {
+	args: { lens: "all", group: ["folder", "agent"] },
+};
