@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { SidebarGroup, SidebarMenu } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { type ConversationNode, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
@@ -19,11 +19,15 @@ import { AgentLabel, LensSection } from "./section.tsx";
 export function AllNew() {
 	const s = store;
 	return (
-		<Button variant="outline" size="sm" data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-full justify-start" onClick={() => void s.openDraft()}>
-			<PlusIcon data-icon="inline-start" />
-			<span className="truncate">New conversation</span>
-			<Kbd className="ml-auto">{shortcut("⌘T")}</Kbd>
-		</Button>
+		<SidebarMenuItem>
+			<SidebarMenuButton variant="outline" data-lens-action="conversation" disabled={s.loadingWorkspace} className="pr-10" onClick={() => void s.openDraft()}>
+				<PlusIcon />
+				<span>New conversation</span>
+			</SidebarMenuButton>
+			<SidebarMenuBadge className="right-1.5">
+				<Kbd>{shortcut("⌘T")}</Kbd>
+			</SidebarMenuBadge>
+		</SidebarMenuItem>
 	);
 }
 

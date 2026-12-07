@@ -68,18 +68,20 @@ const NewWorkButton = () => <AddButton action="new-work" label="New work"><WorkI
 
 export function WorkNew() {
 	return (
-		<DropdownMenu>
-			<DropdownMenuTrigger render={<Button variant="outline" size="sm" data-actions="lens" disabled={store.loadingWorkspace} className="w-full justify-start" />}>
-				<PlusIcon data-icon="inline-start" />
-				<span className="truncate">New work</span>
-				<ChevronDownIcon data-icon="inline-end" className="ml-auto text-muted-foreground" />
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="start" className="w-fit min-w-52">
-				<DropdownMenuGroup>
-					<WorkItems />
-				</DropdownMenuGroup>
-			</DropdownMenuContent>
-		</DropdownMenu>
+		<SidebarMenuItem>
+			<DropdownMenu>
+				<DropdownMenuTrigger render={<SidebarMenuButton variant="outline" data-actions="lens" disabled={store.loadingWorkspace} />}>
+					<PlusIcon />
+					<span className="min-w-0 flex-1 truncate">New work</span>
+					<ChevronDownIcon className="text-muted-foreground" />
+				</DropdownMenuTrigger>
+				<DropdownMenuContent align="start" className="w-(--anchor-width) min-w-52">
+					<DropdownMenuGroup>
+						<WorkItems />
+					</DropdownMenuGroup>
+				</DropdownMenuContent>
+			</DropdownMenu>
+		</SidebarMenuItem>
 	);
 }
 

@@ -38,9 +38,9 @@ export function LensHeader({ picking, setPicking }: { picking: boolean; setPicki
 	const { New } = LENS_VIEW[s.lens];
 	return (
 		<>
-			<div data-slot="lens-primary-action" className={cn("pt-1", s.waitingForDaemon && "pointer-events-none opacity-50")} inert={s.waitingForDaemon || undefined}>
+			<SidebarMenu data-slot="lens-primary-action" className={cn(s.waitingForDaemon && "pointer-events-none opacity-50")} inert={s.waitingForDaemon || undefined}>
 				<New />
-			</div>
+			</SidebarMenu>
 			<AgentToolbar picking={picking} setPicking={setPicking} />
 			{s.selected.size ? <SelectionBar /> : null}
 		</>
