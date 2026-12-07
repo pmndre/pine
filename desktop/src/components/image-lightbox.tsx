@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { Attachment, AttachmentContent, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -839,6 +840,58 @@ export function LightboxDialog({
 				</DialogFooter>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+/** Clickable image attachment card (stock `Attachment` + `AttachmentTrigger`) that opens in the lightbox dialog. */
+export function ImageLightboxAttachment({
+	src,
+	alt = "",
+	ariaLabel,
+	size,
+	orientation = "vertical",
+	className,
+	onContextMenu,
+	resolveSourceBlob,
+	onCopy,
+	onAttach,
+}: {
+	src: string;
+	alt?: string;
+	ariaLabel?: string;
+	size?: "default" | "sm" | "xs";
+	orientation?: "horizontal" | "vertical";
+	className?: string;
+	onContextMenu?: React.MouseEventHandler<HTMLElement>;
+	resolveSourceBlob?: () => Promise<Blob>;
+	onCopy?: (blob: Blob) => Promise<void>;
+	onAttach?: (file: File) => Promise<void>;
+}) {
+	const [open, setOpen] = useState(false);
+	return (
+		<LightboxDialog
+			open={open}
+			onOpenChange={setOpen}
+			trigger={
+				<Attachment size={size} orientation={orientation} className={className} onContextMenu={onContextMenu}>
+					<AttachmentMedia variant="image">
+						<img src={src} alt={alt} draggable={false} />
+					</AttachmentMedia>
+					{alt ? (
+						<AttachmentContent>
+							<AttachmentTitle>{alt}</AttachmentTitle>
+						</AttachmentContent>
+					) : null}
+					<DialogTrigger render={<AttachmentTrigger aria-label={ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture")} />} />
+				</Attachment>
+			}
+			src={src}
+			alt={alt}
+			onContextMenu={onContextMenu}
+			resolveSourceBlob={resolveSourceBlob}
+			onCopy={onCopy}
+			onAttach={onAttach}
+		/>
 	);
 }
 

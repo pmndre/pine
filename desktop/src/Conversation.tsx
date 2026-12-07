@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PaperclipIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -48,7 +48,8 @@ import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
 import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
-import { ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
+import { fileIconOf } from "@/components/file-icon";
+import { ImageAttachment, ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
@@ -280,12 +281,26 @@ function Work({ item }: { item: Extract<Item, { t: "work" }> }) {
 }
 
 /** A picture in the conversation, clickable to enlarge in a dialog. */
-function Picture({ url, name, align = "start" }: { url: string; name: string; align?: "start" | "end" }) {
+function Picture({ url, name }: { url: string; name: string }) {
 	return (
-		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full", align === "end" && "flex flex-col items-end")}>
+		<div className={cn(MEDIA.box.image, "min-w-0 max-w-full")}>
 			<ImageLightbox src={url} alt={name} draggable={false} />
-			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate", align === "end" && "text-right")}>{name}</div> : null}
+			{name ? <div className={cn(MEDIA.cap, "max-w-full truncate")}>{name}</div> : null}
 		</div>
+	);
+}
+
+function FileAttachment({ name, className }: { name: string; className?: string }) {
+	const Kind = fileIconOf(name);
+	return (
+		<Attachment size="xs" className={className}>
+			<AttachmentMedia>
+				<Kind />
+			</AttachmentMedia>
+			<AttachmentContent>
+				<AttachmentTitle>{name}</AttachmentTitle>
+			</AttachmentContent>
+		</Attachment>
 	);
 }
 
@@ -305,7 +320,25 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				{/* Files sent without a word: no empty bubble above them. */}
+				{images?.length === 1 ? (
+					<ImageAttachment src={images[0].url} alt={images[0].name} />
+				) : images?.length ? (
+					<AttachmentGroup className="max-w-full">
+						{images.map((img, i) => (
+							<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} />
+						))}
+					</AttachmentGroup>
+				) : null}
+				{files?.length === 1 ? (
+					<FileAttachment name={files[0]} />
+				) : files?.length ? (
+					<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
+						{files.map((f) => (
+							<FileAttachment key={f} name={f} />
+						))}
+					</AttachmentGroup>
+				) : null}
+				{/* Files sent without a word: no empty bubble under them. */}
 				{body.trim() || quotes?.length ? (
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
@@ -333,27 +366,6 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 							{body}
 						</BubbleContent>
 					</Bubble>
-				) : null}
-				{images?.length ? (
-					<div data-slot="owner-images" className="flex max-w-[80%] flex-wrap justify-end gap-2">
-						{images.map((img, i) => (
-							<Picture key={`${img.url}:${i}`} url={img.url} name={img.name} align="end" />
-						))}
-					</div>
-				) : null}
-				{files?.length ? (
-					<AttachmentGroup>
-						{files.map((f) => (
-							<Attachment size="xs" key={f}>
-								<AttachmentMedia>
-									<PaperclipIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>{f}</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-					</AttachmentGroup>
 				) : null}
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
@@ -1382,7 +1394,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 					</ScrollArea>
 				) : null}
 				{hasMedia ? (
-					<AttachmentGroup className="gap-2 py-0">
+					<AttachmentGroup className="gap-2 py-0" tabIndex={0} role="group" aria-label="Attached files">
 						{prompt.images?.map((img, i) => (
 							<Attachment key={`img:${i}`} size="xs" className="max-w-44">
 								<AttachmentMedia variant="image">
@@ -1394,14 +1406,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 							</Attachment>
 						))}
 						{prompt.files?.map((file, i) => (
-							<Attachment key={`file:${i}`} size="xs" className="max-w-44">
-								<AttachmentMedia>
-									<PaperclipIcon />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>{file}</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
+							<FileAttachment key={`file:${i}`} name={file} className="max-w-44" />
 						))}
 					</AttachmentGroup>
 				) : null}

@@ -33,7 +33,7 @@ export { CLEAN };
 import type { HighlightResult } from "@streamdown/code";
 import { defaultComponents, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
-import { ImageLightboxTrigger } from "@/components/image-lightbox";
+import { ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { PINE_CODE_THEME } from "@/lib/code-theme";
@@ -220,6 +220,24 @@ export const MEDIA = {
 	video: "block max-h-90 max-w-full rounded-md bg-black",
 	cap: "mt-1 block text-xs text-faint",
 };
+
+/** Clickable image attachment card (stock `Attachment`) that opens enlarged in a zoomable, annotatable lightbox dialog. */
+export function ImageAttachment({ src, alt = "", ariaLabel, size, orientation = "vertical", className }: { src: string; alt?: string; ariaLabel?: string; size?: "default" | "sm" | "xs"; orientation?: "horizontal" | "vertical"; className?: string }) {
+	const where = useContext(WhereContext);
+	const actions = lightboxActions(src, where);
+	return (
+		<ImageLightboxAttachment
+			src={src}
+			alt={alt}
+			ariaLabel={ariaLabel}
+			size={size}
+			orientation={orientation}
+			className={className}
+			onContextMenu={onMediaContextMenu("image", src)}
+			{...actions}
+		/>
+	);
+}
 
 /** Clickable image that opens enlarged in a zoomable, annotatable lightbox dialog. */
 export function ImageLightbox({ src, alt = "", ariaLabel, draggable }: { src: string; alt?: string; ariaLabel?: string; draggable?: boolean }) {
