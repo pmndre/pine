@@ -1120,12 +1120,12 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 							align="center"
 							tooltip="Switch agent before sending the first message"
 							trigger={
-								<Button variant="ghost" data-control="agent" className="h-auto flex-col gap-2 px-3 py-2" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
+								<Button variant="ghost" data-control="agent" className="h-auto flex-col py-2" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
 									<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
-									<span className="inline-flex items-center gap-1 font-heading text-sm font-medium tracking-tight">
+									<EmptyTitle className="inline-flex items-center gap-1">
 										<span>{tab.agent}</span>
 										<ChevronDownIcon className="text-muted-foreground" />
-									</span>
+									</EmptyTitle>
 								</Button>
 							}
 						/>

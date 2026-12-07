@@ -27,60 +27,17 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
 
 /**
  * Which agents the side bar shows (`scope`, none for all of them), or a single agent picked elsewhere
- * (such as the Empty draft avatar): shadcn's Popover with Command. Feature flags toggle the search box
- * (`searchable`), agent activity dots (`showActivity`), multi-select + "All agents" (`multiple`), and
- * the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
+ * (such as the Empty draft avatar). Feature flags toggle search (`searchable`), activity dots
+ * (`showActivity`), multi-select + "All agents" (`multiple`), and the "New agent…" footer (`showNewAgent`)
+ * — all default to `true` for the side bar. In simple single-select mode (`!searchable && !multiple &&
+ * !showNewAgent && !children`), renders a stock `DropdownMenu` + `DropdownMenuRadioGroup` matching `Folder`
+ * and `Mode`.
  */
-export function AgentPicker({
-	agents,
-	scope,
-	standing,
-	onPick,
-	onToggle,
-	onMenu,
-	onNewAgent,
-	onContextMenu,
-	onClosed,
-	returnFocus = true,
-	open,
-	onOpenChange,
-	searchable = true,
-	showActivity = true,
-	multiple = true,
-	showNewAgent = true,
-	trigger,
-	tooltip,
-	side,
-	align = "start",
-	children,
-}: {
-	agents: PickerAgent[];
-	scope: string[];
-	standing?: (id: string) => Standing | undefined;
-	onPick: (scope: string[]) => void;
-	onToggle?: (id: string) => void;
-	onMenu?: (id: string) => void;
-	onNewAgent?: () => void;
-	onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void;
-	onClosed?: () => void;
-	returnFocus?: boolean;
-	open?: boolean;
-	onOpenChange?: (open: boolean) => void;
-	searchable?: boolean;
-	showActivity?: boolean;
-	multiple?: boolean;
-	showNewAgent?: boolean;
-	trigger?: ReactElement;
-	tooltip?: ReactNode;
-	side?: "top" | "bottom" | "left" | "right";
-	align?: "start" | "center" | "end";
-	children?: (close: () => void) => ReactNode;
-}) {
+export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
 	const close = () => show(false);
-	// When searchable, keyboard goes to the search field; otherwise to the popup list directly.
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
 	const picked = scope.flatMap((id) => agents.find((a) => a.id === id) ?? []);
@@ -91,29 +48,29 @@ export function AgentPicker({
 		e.preventDefault();
 		onToggle(id);
 	};
-	const defaultTip =
-		picked.length === 1
+	const tip =
+		tooltip ??
+		(picked.length === 1
 			? [picked[0].id, picked[0].description || picked[0].model].filter(Boolean).join(" · ")
 			: picked.length > 1
 				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
-				: `All agents (${plural(agents.length, "agent")})`;
-	const tip = tooltip ?? defaultTip;
-	// Simple single-select list without search/actions: stock DropdownMenu + RadioGroup so margins and row density
-	// match Folder and Mode menus (single p-1 inset instead of Command + CommandGroup double p-1).
+				: `All agents (${plural(agents.length, "agent")})`);
+	const defaultTrigger = (
+		<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu}>
+			<Shown picked={picked} />
+			<ChevronsUpDownIcon className="text-muted-foreground" />
+		</SidebarMenuButton>
+	);
+	const anchor = (Trigger: typeof PopoverTrigger | typeof DropdownMenuTrigger) => (
+		<HoverTooltip disabled={shown}>
+			<TooltipTrigger render={<Trigger render={trigger ?? defaultTrigger} />} />
+			<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
+		</HoverTooltip>
+	);
 	if (!searchable && !multiple && !showNewAgent && !children) {
 		return (
 			<DropdownMenu modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
-				<HoverTooltip disabled={shown}>
-					{trigger ? (
-						<TooltipTrigger render={<DropdownMenuTrigger render={trigger} />} />
-					) : (
-						<TooltipTrigger render={<DropdownMenuTrigger render={<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu} />} />}>
-							<Shown picked={picked} />
-							<ChevronsUpDownIcon className="text-muted-foreground" />
-						</TooltipTrigger>
-					)}
-					<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
-				</HoverTooltip>
+				{anchor(DropdownMenuTrigger)}
 				<DropdownMenuContent side={side} align={align} className="w-fit max-h-72 min-w-48" data-agent-menu="">
 					<DropdownMenuGroup>
 						<DropdownMenuLabel>Agents</DropdownMenuLabel>
@@ -137,17 +94,7 @@ export function AgentPicker({
 	return (
 		// Modal so Base UI's portal backdrop covers the window's drag regions and iframes, letting any click outside close it.
 		<Popover modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
-			<HoverTooltip disabled={shown}>
-				{trigger ? (
-					<TooltipTrigger render={<PopoverTrigger render={trigger} />} />
-				) : (
-					<TooltipTrigger render={<PopoverTrigger render={<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu} />} />}>
-						<Shown picked={picked} />
-						<ChevronsUpDownIcon className="text-muted-foreground" />
-					</TooltipTrigger>
-				)}
-				<TooltipContent side={trigger ? undefined : "bottom"}>{tip}</TooltipContent>
-			</HoverTooltip>
+			{anchor(PopoverTrigger)}
 			<PopoverContent
 				ref={popup}
 				side={side}
