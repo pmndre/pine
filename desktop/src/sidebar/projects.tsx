@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, GitBranchIcon, PlusIcon, StarIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
@@ -17,7 +17,7 @@ import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { EntryRows, treeRail } from "./rows.tsx";
+import { agentRail, EntryRows, rowSlot, treeRail, WideSlot } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
 
 /**
@@ -29,6 +29,7 @@ import { LensSection } from "./section.tsx";
  */
 export function ProjectLine({ project, sectionKey, children }: { project: Project; sectionKey?: string; children?: ReactNode }) {
 	const s = store;
+	const wide = useContext(WideSlot);
 	const pinKey = projectKey(project.folder);
 	const key = sectionKey ?? pinKey;
 	const open = s.sectionOpen(key);
@@ -106,14 +107,16 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(pinKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
 					<CollapsibleTrigger render={<SidebarMenuButton data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`} />}>
-						{open ? (
-							<>
-								<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
-								<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
-							</>
-						) : (
-							<ChevronRightIcon className="text-faint" />
-						)}
+						<span data-slot="row-slot" className={rowSlot(wide)}>
+							{open ? (
+								<>
+									<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
+									<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
+								</>
+							) : (
+								<ChevronRightIcon className="text-faint" />
+							)}
+						</span>
 						<span className="flex min-w-0 flex-1 items-center gap-2">
 							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (
@@ -146,7 +149,7 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 					</StartWith>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", treeRail(s.sidebarLayout))}>
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", (wide ? agentRail : treeRail)(s.sidebarLayout))}>
 				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
 			</CollapsibleContent>
 		</Collapsible>

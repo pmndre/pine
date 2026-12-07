@@ -592,6 +592,7 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-sidebar="menu-button"] > [data-slot="row-slot"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
 	color: var(--section-ink);
 }

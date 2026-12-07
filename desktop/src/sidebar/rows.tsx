@@ -1,6 +1,6 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
 import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode } from "react";
+import { createContext, type CSSProperties, memo, type ReactNode, useContext } from "react";
 import { cn } from "cn";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -28,8 +28,18 @@ export { AGENT_RAIL, AGENT_RAIL_CURVED, AGENT_RAIL_CURVED_SM, agentRail, isLastA
 /** Guards async context menus against overlapping clicks while worktree statuses load. */
 let menuSeq = 0;
 
+/**
+ * True inside a flush-mode `AgentSection` (whose header leads with a 24px `AgentAvatar size="sm"`): direct flush
+ * child rows widen their leading icon slot to 24px so 16px icons center beneath the avatar and titles align with the
+ * agent's name, while nested rails (`depth > 0`) shift by +4px to drop from that same center.
+ */
+export const WideSlot = createContext(false);
+
 /** A row's leading 16px icon slot, so 8px status dots center on the same axis as 16px lucide icons. */
 export const ROW_SLOT = "grid size-4 flex-none place-items-center";
+
+/** A row's leading icon slot: 24px wide when flush under a 24px `AgentAvatar size="sm"`, 16px otherwise. */
+export const rowSlot = (wide = false) => (wide ? "grid h-4 w-6 flex-none place-items-center" : ROW_SLOT);
 
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
@@ -239,6 +249,7 @@ export const subtaskKey = (task: number) => `#task:${task}`;
 /** A running sub-task (sub-agent or one-off delegated run) nested beneath its parent conversation; disappears when it finishes. */
 export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebarLayout }: { sub: ActiveSubtask; depth?: number; last?: boolean; layout?: SidebarLayout }) {
 	const s = store;
+	const wide = useContext(WideSlot);
 	const { setOpenMobile } = useSidebar();
 	const on = s.active?.kind === "task" && s.active.task === sub.task;
 	const elapsed = useElapsed(sub.started);
@@ -247,7 +258,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 	const title = other ? `${sub.agent} · ${label}` : label;
 	const tip = `${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`;
 	return (
-		<SidebarMenuItem role="none" className={nest(depth, layout, last, true)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
+		<SidebarMenuItem role="none" className={nest(depth, layout, last, true, wide)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton
 				size="sm"
 				isActive={on}
@@ -256,7 +267,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 				className="relative pr-14"
 				render={<ListboxItem value={subtaskKey(sub.task)} label={title} title={tip} />}
 			>
-				<span className={ROW_SLOT}><StatusMark standing="working" /></span>
+				<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}><StatusMark standing="working" /></span>
 				<span data-slot="row-title" className="min-w-0 flex-1 truncate">{title}</span>
 			</SidebarMenuButton>
 			{elapsed ? (
@@ -282,6 +293,7 @@ function useElapsed(started: number | undefined): string | undefined {
 
 const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout }) {
 	const s = store;
+	const wide = useContext(WideSlot);
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
 	const movable = depth === 0 && !c.session.endsWith("~u");
 	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
@@ -329,7 +341,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
-				className={cn("@container/row", nest(depth, layout, last))}
+				className={cn("@container/row", nest(depth, layout, last, false, wide))}
 				data-agent={agent}
 				data-session={c.session}
 				data-branch-of={c.branch?.from}
@@ -351,7 +363,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
 				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-					<span className={ROW_SLOT}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
+					<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
 					<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
 					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
 					{showGit && git ? <GitCounts git={git} /> : null}
