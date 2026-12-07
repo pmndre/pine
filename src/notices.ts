@@ -15,11 +15,10 @@
 // - news:   something changed. It goes when the owner has seen it.
 // A worktree that was left behind (a conversation was removed while its work was not merged) is news of
 // that kind, told with a number and nothing else: no path and no name, which a conversation chose.
-import fs from "node:fs";
-import path from "node:path";
 import { browserReady } from "./browser-build.ts";
 import { type ChromeState, chromeState } from "./chrome.ts";
-import { PINE_ROOT, type PineConfig } from "./config.ts";
+import type { PineConfig } from "./config.ts";
+import { pineVersion } from "./service.ts";
 import type { Kv } from "./store.ts";
 import type { ViewNews } from "./views.ts";
 
@@ -50,6 +49,8 @@ const VIEWS = "notice:news:views";
 const WORKTREES = "notice:news:worktrees";
 
 const names = (list: string[]) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`);
+// Ignore "+..." build metadata (a checkout's commits past its tag) so "Not now" holds until the next tag.
+const releaseOf = (version: string) => version.split("+")[0];
 
 export class Notices {
 	private cfg: PineConfig;
@@ -60,7 +61,7 @@ export class Notices {
 	constructor(cfg: PineConfig, kv: Kv, facts?: () => Promise<NoticeFacts>) {
 		this.cfg = cfg;
 		this.kv = kv;
-		this.facts = facts ?? (async () => ({ version: String(JSON.parse(fs.readFileSync(path.join(PINE_ROOT, "package.json"), "utf8")).version), browser: await browserReady(), chrome: chromeState(this.cfg) }));
+		this.facts = facts ?? (async () => ({ version: pineVersion(), browser: await browserReady(), chrome: chromeState(this.cfg) }));
 	}
 
 	/** What is open now, what is needed first. */
@@ -68,7 +69,7 @@ export class Notices {
 		const f = await this.facts();
 		const later = (id: string) => this.kv.get<string>(LATER + id);
 		const out: Notice[] = [];
-		if (f.browser === false && later("browser") !== f.version) {
+		if (f.browser === false && later("browser") !== releaseOf(f.version)) {
 			out.push({
 				id: "browser",
 				kind: "needed",
@@ -120,7 +121,7 @@ export class Notices {
 		if (answer !== "later" && answer !== "seen") throw new Error('answer is "later" or "seen"');
 		if (id === "views") this.kv.forget(VIEWS);
 		else if (id === "worktrees") this.kv.forget(WORKTREES);
-		else this.kv.set(LATER + id, (await this.facts()).version);
+		else this.kv.set(LATER + id, releaseOf((await this.facts()).version));
 		return this.open();
 	}
 

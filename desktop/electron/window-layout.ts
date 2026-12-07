@@ -70,6 +70,8 @@ export interface WindowLayout {
 	pinned?: string[];
 	/** The names the owner gave folders in the side bar, by folder. */
 	named?: Record<string, string>;
+	/** The colors the owner gave sidebar collapsible sections (folders, groups, agents), by section key (`#rrggbb`). */
+	colored?: Record<string, string>;
 	/** How each lens's list is grouped, where the owner chose: a lens to a group-by, both checked by the page. */
 	grouped?: Record<string, string>;
 	/** How each lens's list is ordered, where the owner chose: a lens to "last:down", "name:up" and the like, checked by the page. */
@@ -130,10 +132,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "grouped" | "sorted" | "filtered" | "shown">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -276,6 +278,19 @@ function cleanNamed(raw: unknown): Record<string, string> | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+/** Sanitizes the colors given to sidebar collapsible sections: a section key to a `#rrggbb` hex string. */
+function cleanColored(raw: unknown): Record<string, string> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, string> = {};
+	for (const [key, color] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) {
+		if (!key || key.length > 420 || key.includes("\0") || typeof color !== "string" || !HEX_COLOR.test(color)) continue;
+		out[key] = color.toLowerCase();
+	}
+	return Object.keys(out).length ? out : undefined;
+}
+
 /** Sanitizes open file paths per conversation (or "home" for the Files tab). */
 function cleanCodeFiles(raw: unknown): Record<string, string> | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -330,6 +345,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const lens = isLens(r.lens) ? r.lens : undefined;
 	const pinned = cleanFolded(r.pinned);
 	const named = cleanNamed(r.named);
+	const colored = cleanColored(r.colored);
 	const grouped = cleanGrouped(r.grouped);
 	const sorted = cleanGrouped(r.sorted);
 	const filtered = cleanFiltered(r.filtered);
@@ -355,6 +371,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(lens ? { lens } : {}),
 		...(pinned.length ? { pinned } : {}),
 		...(named ? { named } : {}),
+		...(colored ? { colored } : {}),
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
@@ -371,6 +388,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const lens = isLens(r.lens) ? r.lens : undefined;
 	const pinned = cleanFolded(r.pinned);
 	const named = cleanNamed(r.named);
+	const colored = cleanColored(r.colored);
 	const grouped = cleanGrouped(r.grouped);
 	const sorted = cleanGrouped(r.sorted);
 	const filtered = cleanFiltered(r.filtered);
@@ -386,6 +404,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(lens ? { lens } : {}),
 		...(pinned.length ? { pinned } : {}),
 		...(named ? { named } : {}),
+		...(colored ? { colored } : {}),
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
@@ -406,6 +425,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.lens ? { lens: layout.lens } : {}),
 		...(layout.pinned?.length ? { pinned: [...layout.pinned] } : {}),
 		...(layout.named ? { named: { ...layout.named } } : {}),
+		...(layout.colored ? { colored: { ...layout.colored } } : {}),
 		...(layout.grouped ? { grouped: { ...layout.grouped } } : {}),
 		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([lens, on]) => [lens, [...on]])) } : {}),
@@ -420,6 +440,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.lens ? { lens: layout.lens } : {}),
 		...(layout.pinned?.length ? { pinned: [...layout.pinned] } : {}),
 		...(layout.named ? { named: { ...layout.named } } : {}),
+		...(layout.colored ? { colored: { ...layout.colored } } : {}),
 		...(layout.grouped ? { grouped: { ...layout.grouped } } : {}),
 		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([key, on]) => [key, [...on]])) } : {}),
@@ -448,6 +469,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 	const lens = isLens(r.lens) ? r.lens : undefined;
 	const pinned = cleanFolded(r.pinned);
 	const named = cleanNamed(r.named);
+	const colored = cleanColored(r.colored);
 	const grouped = cleanGrouped(r.grouped);
 	const sorted = cleanGrouped(r.sorted);
 	const filtered = cleanFiltered(r.filtered);
@@ -457,6 +479,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(lens ? { lens } : {}),
 		...(pinned.length ? { pinned } : {}),
 		...(named ? { named } : {}),
+		...(colored ? { colored } : {}),
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),

@@ -70,6 +70,7 @@ test("switching environments preserves per-environment sidebar config and unsent
 	p.store.toggleFold("section:all:agent:main");
 	p.store.toggleLensPin("project:/tmp/local-repo");
 	p.store.nameProject("/tmp/local-repo", "Local App");
+	p.store.setSectionColor("project:/tmp/local-repo", "#46b29d");
 	p.store.setLens("work");
 
 	// Open main:main and dev:main on local and leave unsent drafts, attachments, quotes, and stashes.
@@ -95,6 +96,7 @@ test("switching environments preserves per-environment sidebar config and unsent
 	assert.equal(p.store.folded.has("section:all:agent:main"), false);
 	assert.equal(p.store.lensPins.has("project:/tmp/local-repo"), false);
 	assert.equal(p.store.projectNames.has("/tmp/local-repo"), false);
+	assert.equal(p.store.sectionColor("project:/tmp/local-repo"), undefined);
 
 	const studioMain = p.store.tabs.find((x) => x.key === "main:main")!;
 	assert.equal(studioMain.draft, "", "local main:main draft must not leak into studio main:main");
@@ -117,6 +119,7 @@ test("switching environments preserves per-environment sidebar config and unsent
 	assert.equal(p.store.folded.has("section:all:today"), false);
 	assert.equal(p.store.lensPins.has("project:/tmp/local-repo"), true);
 	assert.equal(p.store.projectNames.get("/tmp/local-repo"), "Local App");
+	assert.equal(p.store.sectionColor("project:/tmp/local-repo"), "#46b29d");
 
 	const restoredMain = p.store.tabs.find((x) => x.key === "main:main")!;
 	const restoredDev = p.store.tabs.find((x) => x.key === "dev:main")!;

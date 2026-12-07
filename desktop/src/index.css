@@ -35,6 +35,7 @@
 	--plan: #89ddff;
 	--add: #5de4c7;
 	--del: #d0679d;
+	--merged: #b794f4;
 	--select: #717cb44d;
 	/* The colors of code: the code editor's (CodePanel.tsx: its CodeMirror theme and highlight style read only these) and
 	   the answers' (markdown.tsx: the highlighter's theme reads them too). */
@@ -180,6 +181,7 @@
 	--color-line-soft: var(--line-soft);
 	--color-add: var(--add);
 	--color-del: var(--del);
+	--color-merged: var(--merged);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);
@@ -530,4 +532,40 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 ):focus-visible {
 	--tw-ring-shadow: var(--tw-ring-inset, ) 0 0 0 1px var(--ring);
 	outline-style: none;
+}
+
+/* Colored sidebar collapsibles (folders, conversation groups, agent sections): an inset rounded
+   container with a restrained tinted wash and a uniform 1px border on all four sides (no thick
+   left accent bar). `--section-tint`, `--section-ink-light`, and `--section-ink-dark` are clamped
+   in OKLCH by `sectionTintStyle()` (src/section-colors.ts) so no color can look garish or hurt
+   readability in any light or dark theme. */
+[data-section-tinted] {
+	--section-ink: var(--section-ink-light);
+	--sidebar-border: color-mix(in srgb, var(--section-tint) 26%, var(--line));
+	--sidebar-accent: color-mix(in srgb, var(--section-tint) 12%, var(--press));
+	border: 1px solid color-mix(in srgb, var(--section-tint) 28%, var(--line));
+	background-color: color-mix(in srgb, var(--section-tint) 7%, transparent);
+	border-radius: var(--radius-lg);
+	padding: 0.25rem;
+}
+.dark [data-section-tinted] {
+	--section-ink: var(--section-ink-dark);
+	--sidebar-border: color-mix(in srgb, var(--section-tint) 24%, var(--line));
+	--sidebar-accent: color-mix(in srgb, var(--section-tint) 14%, var(--press));
+	border-color: color-mix(in srgb, var(--section-tint) 26%, var(--line));
+	background-color: color-mix(in srgb, var(--section-tint) 8%, transparent);
+}
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="project-name"],
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="group-label"],
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="sidebar-menu-button"] > svg,
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
+	color: var(--section-ink);
+}
+[data-section-tinted] [data-slot="pulse"],
+[data-section-tinted] [data-slot="status-mark"][data-standing="unread"] [data-slot="badge"][data-variant="default"] {
+	background-color: var(--section-ink);
+}
+[data-section-tinted] [data-slot="row-time"][data-running] {
+	color: var(--section-ink);
 }

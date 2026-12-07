@@ -632,3 +632,63 @@ test("ask_conversation: same-agent and cross-agent thread messaging keeps folder
 	assert.ok(r.out[1].includes("Other ops thread."));
 	assert.match(r.out[2], /plan mode/i);
 });
+
+test("conversations: a ~safe thread is read, closed and removed by its key; other actions refuse", async (t) => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { mode: "bypass" } }, helper: { agent: { mode: "auto" } } } } as any);
+	t.after(() => h.close());
+	const main = async (...tools: any[]) => {
+		await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools }]), ...owner });
+		return h.toolResults().slice(-tools.length);
+	};
+	// A run handed on at a stricter level than the agent's own is kept under the key with "~safe".
+	const held = (text: string) => h.pine.agents.run({ agent: "helper", session: "thread-okapi", level: "safe", prompt: mockMsg([{ text }]), ...owner } as any);
+	await held("OKAPI-ANSWER");
+	const key = "thread-okapi~safe";
+	const sessions = path.join(h.home, "agents", "helper", "sessions");
+	const list = () => h.pine.agents.conversations("helper").map((c: any) => c.session);
+	assert.deepEqual(list(), [key]);
+
+	// Read by its key, as the list has it.
+	let out = await main(call("read_conversation", { agent: "helper", name: key }));
+	assert.match(out[0], /OKAPI-ANSWER/);
+
+	// What else is asked of it by name is refused, not done to a "thread-okapi_safe" that is not there.
+	out = await main(call("ask_conversation", { agent: "helper", name: key, message: "hello" }));
+	assert.match(out[0], /stricter/);
+	out = await main(call("set_conversation", { agent: "helper", name: key, rename: "Okapi talk" }), call("set_conversation", { agent: "helper", name: key, pinned: true }), call("set_conversation", { agent: "helper", name: key, group: "zoo" }), call("set_conversation", { agent: "helper", name: key, tab: true }));
+	for (const o of out) assert.match(o, /stricter/);
+	// Direct AgentManager calls (used by the control API / UIs) refuse too and leave state untouched.
+	await assert.rejects(h.pine.agents.renameSession("helper", key, "Okapi talk"), /stricter/);
+	assert.throws(() => h.pine.agents.pinSession("helper", key, true), /stricter/);
+	assert.throws(() => h.pine.agents.setGroup("helper", key, "zoo"), /stricter/);
+	await assert.rejects(h.pine.agents.branchSession("helper", key), /stricter/);
+	await assert.rejects(h.pine.agents.showTab("helper", key, true), /stricter/);
+	await assert.rejects(h.pine.agents.moveSession("helper", key, "main"), /stricter/);
+	assert.deepEqual(h.pine.agents.conversations("helper").map((c: any) => [c.session, c.name, c.pinned, c.group]), [[key, undefined, false, undefined]], "nothing changed");
+	assert.deepEqual(list(), [key], "and nothing new beside it");
+
+	// Closing a tab with the sanitized "_safe" name does not close the "~safe" tab.
+	h.pine.agents.saveUiTabs([{ agent: "main", session: "main" }, { agent: "helper", session: key }, { agent: "helper", session: "thread-okapi_safe" }], 0);
+	assert.equal((await h.pine.agents.showTab("helper", "thread-okapi_safe", false)).changed, true);
+	assert.deepEqual(h.pine.agents.uiTabs().tabs.map((x: any) => `${x.agent}:${x.session}`), ["main:main", `helper:${key}`]);
+	assert.equal((await h.pine.agents.showTab("helper", "thread-okapi_safe", false)).changed, false);
+	assert.deepEqual(h.pine.agents.uiTabs().tabs.map((x: any) => `${x.agent}:${x.session}`), ["main:main", `helper:${key}`]);
+
+	// Its tab closed, and removed, by the tools.
+	await main(call("set_conversation", { agent: "helper", name: key, tab: false }));
+	assert.deepEqual(h.pine.agents.uiTabs().tabs.map((x: any) => `${x.agent}:${x.session}`), ["main:main"]);
+	await main(call("remove_conversation", { agent: "helper", name: key }));
+	assert.deepEqual(list(), []);
+	assert.deepEqual(fs.readdirSync(sessions).filter((d) => d.startsWith("thread-")), [], "its history is gone, and no _safe one was made");
+
+	// The app's delete and cleanup go through removeSession.
+	await held("again");
+	assert.equal((await h.pine.agents.removeSession("helper", key)).removed, true);
+	assert.deepEqual(list(), []);
+
+	// Wall: a "~" name that is no conversation's key is made safe as before, and what runs or sets
+	// something up under a name (conversationKey) never gets a "~" key.
+	assert.equal(h.pine.agents.existingKey("thread-other~safe", "helper"), "thread-other_safe");
+	await held("once more");
+	assert.equal(h.pine.agents.conversationKey(key, "helper"), "thread-okapi_safe");
+});

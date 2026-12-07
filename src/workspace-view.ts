@@ -1189,8 +1189,14 @@ export function exportStandaloneHtml(root: string, rel: string): { name: string;
 		if (!resolved || cssTextByPath[resolved] === undefined) return full;
 		return `<style>\n${cssTextByPath[resolved]}\n</style>`;
 	});
-	// Rewrite <style> url(...) and attribute src/poster/xlink:href.
+	// Rewrite <style> url(...), inline style="...url(...)...", and attribute src/poster/xlink:href.
 	out = out.replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_m, open: string, css: string, close: string) => `${open}${rewriteCssUrls(css, bundle.file, dataUrls)}${close}`);
+	out = out.replace(/(\bstyle\s*=\s*)(?:"([^"]*url\([^"]*)"|'([^']*url\([^']*)')/gi, (_m, prefix: string, dq?: string, sq?: string) => {
+		const q = dq !== undefined ? '"' : "'";
+		const raw = dq ?? sq ?? "";
+		const rewritten = rewriteCssUrls(raw, bundle.file, dataUrls);
+		return `${prefix}${q}${q === '"' ? rewritten.replace(/"/g, "'") : rewritten.replace(/'/g, '"')}${q}`;
+	});
 	out = out.replace(/(\b(?:src|poster|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi, (full, prefix: string, q: string, raw: string) => {
 		const resolved = resolveRelativeAsset(bundle.file, raw);
 		if (!resolved || !dataUrls[resolved]) return full;

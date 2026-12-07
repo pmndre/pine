@@ -27,8 +27,11 @@ test("what this pine needs and does not have is asked until it is there, and aft
 	const n = notices(t, { browser: false });
 	const [browser] = await n.list.open();
 	assert.deepEqual([browser.id, browser.kind, browser.here, browser.action?.do, browser.terminal], ["browser", "needed", true, "fetch-browser", "pine browser-install"]);
-	// Not now: quiet for this version of pine, asked again by the next one.
+	// Not now: quiet for this version of pine (and commits past its tag in a checkout), asked again by the next one.
+	n.facts.version = "1.0.0+1.gabc1234";
 	assert.deepEqual((await n.list.answer("browser", "later")).map((x) => x.id), []);
+	assert.deepEqual(await n.ids(), []);
+	n.facts.version = "1.0.0+2.gdef5678";
 	assert.deepEqual(await n.ids(), []);
 	n.facts.version = "1.1.0";
 	assert.deepEqual(await n.ids(), ["browser"]);

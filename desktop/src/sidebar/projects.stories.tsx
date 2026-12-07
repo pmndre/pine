@@ -2,8 +2,9 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation, GitBrief } from "../api.ts";
-import { type Entry, folderView, freshLensViews } from "../lenses.ts";
+import { type Entry, folderView, freshLensViews, projectKey } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
+import { SECTION_COLORS } from "../section-colors.ts";
 import { FolderSections } from "./projects.tsx";
 
 const AGENTS: AgentInfo[] = [
@@ -66,7 +67,7 @@ const meta = {
 	component: Projects,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs } = store;
+		const { agents, titled, scope, lens, lensViews, folded, lensPins, sectionColors, gitFolders, gitWorktrees, busy, busySince, prefs } = store;
 		store.agents = AGENTS;
 		store.titled = true;
 		store.scope = ["dev"];
@@ -74,10 +75,13 @@ const meta = {
 		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
 		store.folded = new Set();
 		store.lensPins = new Set();
+		store.sectionColors = new Map();
 		store.gitFolders = new Map(FOLDERS);
 		store.gitWorktrees = new Map(WORKTREES);
+		store.busy = new Map();
+		store.busySince = new Map();
 		store.prefs = { ...prefs, sidebarLayout: "curved" };
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs });
+		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, folded, lensPins, sectionColors, gitFolders, gitWorktrees, busy, busySince, prefs });
 	},
 } satisfies Meta<typeof Projects>;
 export default meta;
@@ -246,5 +250,30 @@ export const PrAndStackMinimumWidth: Story = {
 		for (const chip of canvasElement.querySelectorAll<HTMLElement>("[data-slot=project-branch]")) {
 			await expect(chip.scrollWidth).toBeLessThanOrEqual(chip.clientWidth + 1);
 		}
+	},
+};
+
+/** Colored inset folders alongside uncolored ones: uniform 1px border (no heavy left accent bar), restrained wash, and tinted running indicators. */
+export const Colored: Story = {
+	args: { width: 320 },
+	beforeEach: () => {
+		store.sectionColors = new Map([
+			[projectKey(PINE), SECTION_COLORS[0].hex],
+			[projectKey(COVRFLOW), SECTION_COLORS[4].hex],
+		]);
+		store.busy = new Map([["dev:Fix auth token refresh", new Set([1])]]);
+		store.busySince = new Map([["dev:Fix auth token refresh", Date.now() - 4 * MINUTE]]);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-section-tinted]")).toHaveLength(2));
+		const pine = canvasElement.querySelector<HTMLElement>(`[data-folder="${CSS.escape(PINE)}"]`)!;
+		const style = getComputedStyle(pine);
+		// Uniform 1px border on all four sides (never a thick left accent border).
+		await expect(style.borderTopWidth).toBe("1px");
+		await expect(style.borderLeftWidth).toBe("1px");
+		await expect(style.borderRightWidth).toBe("1px");
+		await expect(style.borderBottomWidth).toBe("1px");
+		const notes = canvasElement.querySelector<HTMLElement>(`[data-folder="${CSS.escape(NOTES)}"]`)!;
+		await expect(notes.hasAttribute("data-section-tinted")).toBe(false);
 	},
 };

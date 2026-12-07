@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_topic ON events(topic, id);
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS events_cause ON events(cause) WHERE cause IS NOT NULL;
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT, ts INTEGER NOT NULL, source TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS tasks (
@@ -173,12 +174,21 @@ export class Bus {
 		return row ? this.fromRow(row) : undefined;
 	}
 
-	query(q: { topic?: string; after?: number; limit?: number } = {}): PineEvent[] {
-		const n = q.limit ?? 100;
-		const limit = Number.isNaN(n) ? 100 : Math.min(Math.max(Math.floor(n), 0), 1000);
+	query(q: { topic?: string; after?: number; limit?: number; trace?: number } = {}): PineEvent[] {
+		if (q.trace !== undefined && (!Number.isSafeInteger(q.trace) || q.trace < 1)) return [];
+		const fallback = q.trace !== undefined ? 1000 : 100;
+		const n = q.limit ?? fallback;
+		const limit = Number.isNaN(n) ? fallback : Math.min(Math.max(Math.floor(n), 0), 1000);
 		if (!limit) return [];
 		const where: string[] = [];
 		const args: (string | number)[] = [];
+		let cte = "";
+		if (q.trace !== undefined) {
+			// Walk causal descendants from the requested event; UNION stops cleanly if a cycle ever exists.
+			cte = "WITH RECURSIVE tree(id) AS (SELECT id FROM events WHERE id = ? UNION SELECT e.id FROM events e JOIN tree t ON e.cause = t.id) ";
+			where.push("id IN (SELECT id FROM tree)");
+			args.push(q.trace);
+		}
 		if (q.after !== undefined) {
 			where.push("id > ?");
 			args.push(q.after);
@@ -188,22 +198,23 @@ export class Bus {
 			where.push(filter.sql);
 			args.push(filter.arg);
 		}
-		const tail = `${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${q.after !== undefined ? "ASC" : "DESC"}`;
+		const asc = q.after !== undefined || q.trace !== undefined;
+		const tail = `${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${asc ? "ASC" : "DESC"}`;
 		const pattern = q.topic && /[+#]/.test(q.topic) ? q.topic : undefined;
 		let events: PineEvent[];
-		if (!pattern) events = this.db.prepare(`SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
+		if (!pattern) events = this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
 		else {
 			// No fixed scan window: rows that do not match are skipped, however many there are, and
 			// only their id and topic are read. The payloads of the matches are fetched after.
 			const ids: number[] = [];
-			for (const r of this.db.prepare(`SELECT id, topic FROM events${tail}`).iterate(...args) as Iterable<{ id: number; topic: string }>) {
+			for (const r of this.db.prepare(`${cte}SELECT id, topic FROM events${tail}`).iterate(...args) as Iterable<{ id: number; topic: string }>) {
 				if (!topicMatches(pattern, r.topic)) continue;
 				ids.push(r.id);
 				if (ids.length >= limit) break;
 			}
 			events = ids.flatMap((id) => this.get(id) ?? []);
 		}
-		return q.after !== undefined ? events : events.reverse();
+		return asc ? events : events.reverse();
 	}
 
 	prune(olderThanMs: number): number {

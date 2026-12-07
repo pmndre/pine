@@ -50,6 +50,13 @@ before(async () => {
 			if (req.url === "/home/download" && req.method === "POST") {
 				return void res.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="note.txt"' }).end("hi");
 			}
+			if (req.url === "/agents/main/design/export" && req.method === "POST") {
+				const parsed = JSON.parse(body || "{}");
+				if (parsed.format === "pdf") {
+					return void res.writeHead(200, { "content-type": "application/pdf", "content-disposition": 'attachment; filename="flyer.pdf"' }).end("%PDF-1.4");
+				}
+				return void res.writeHead(200, { "content-type": "image/png", "content-disposition": 'attachment; filename="flyer.png"' }).end("PNGDATA");
+			}
 			if (req.url?.startsWith("/events/stream")) {
 				res.writeHead(200, { "content-type": "text/event-stream" });
 				res.write('data: {"n":1}\n\n: comment\n\ndata: not json\n\n');
@@ -129,6 +136,7 @@ test("the page's CSP loads nothing from the web, and names the media source it i
 test("download: only allowed download endpoints, binary/zip content types, and safe filenames", async () => {
 	assert.ok(DOWNLOAD.some((r) => r.test("/agents/main/view/download")));
 	assert.ok(isDownloadPath("/agents/main/view/download"));
+	assert.ok(isDownloadPath("/agents/main/design/export"));
 	assert.ok(isDownloadPath("/home/download"));
 	for (const bad of ["/agents", "/home/file", "/agents/main/view/download?x=1", "/agents/../home/download", "/home/download\r\nX: 1", "//evil/home/download"]) {
 		assert.equal(isDownloadPath(bad), false, bad);
@@ -143,6 +151,16 @@ test("download: only allowed download endpoints, binary/zip content types, and s
 	const home = await downloadFromDaemon(daemon, "/home/download", { path: "note.txt" });
 	assert.equal(home.filename, "note.txt");
 	assert.equal(await home.response.text(), "hi");
+
+	const pdf = await downloadFromDaemon(daemon, "/agents/main/design/export", { workspace: "ws", file: "flyer.html", format: "pdf" });
+	assert.equal(pdf.filename, "flyer.pdf");
+	assert.equal(pdf.contentType, "application/pdf");
+	assert.equal(await pdf.response.text(), "%PDF-1.4");
+
+	const png = await downloadFromDaemon(daemon, "/agents/main/design/export", { workspace: "ws", file: "flyer.html", format: "png" });
+	assert.equal(png.filename, "flyer.png");
+	assert.equal(png.contentType, "image/png");
+	assert.equal(await png.response.text(), "PNGDATA");
 
 	await assert.rejects(downloadFromDaemon(daemon, "/agents/main/view/download", { fail: true }), /too large/);
 	await assert.rejects(downloadFromDaemon(daemon, "/agents/main/view/download", { html: true }), /downloadable file/);

@@ -234,6 +234,8 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	}
 	// Asking another agent and its conversations to classify files starts delegated runs and updates verdicts.
 	if (tool === "workspace_files" && input?.ask === true) return { cls: "setup" };
+	// Rendering and writing an exported PDF/PNG into the design workspace is a local write, not a read-only look.
+	if (tool === "design" && input?.action === "export") return { cls: "local", note: "renders and writes an exported PDF or PNG inside the design workspace" };
 	// Subscribing changes what wakes the agent. The gate asks about it where the conversation has read outside content.
 	if (SETUP_TOOLS.includes(tool) || tool === "subscribe" || tool === "unsubscribe") return { cls: "setup" };
 	if (LOOK_TOOLS.includes(tool)) return { cls: "look" };

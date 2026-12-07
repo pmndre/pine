@@ -53,7 +53,7 @@ Each agent keeps its design workspaces in its own `designs/` directory, alongsid
 All frames of the active workspace render simultaneously on one infinite pan/zoom canvas:
 
 - **Navigate**: scroll/trackpad to pan, pinch or `⌘`/`Ctrl`+wheel to zoom, hold `Space` + drag (or drag empty canvas) to pan, click the zoom percentage to fit all frames.
-- **Arrange frames**: drag any frame's top label bar to move it on the canvas (persists `(x, y)` to `workspace.json`). Use the frame's `⋯` menu to rename, duplicate, export standalone HTML (with local CSS, scripts, images, and fonts inlined), or delete a frame.
+- **Arrange & export frames**: drag any frame's top label bar to move it on the canvas (persists `(x, y)` to `workspace.json`). Use the frame's `⋯` menu or the toolbar's **Export** button to rename, duplicate, export as **PDF**, **PNG (2× or 1×)**, or **standalone HTML** (with local CSS, scripts, images, and fonts inlined), or delete a frame. PDF and PNG exports render offline at the frame's artboard dimensions using Pine's headless browser (`pine browser-install`).
 - **Select and edit HTML elements**:
   - Click any static or JS-rendered element to inspect tag, selector, source lines, classes, attributes, and computed styles.
   - Double-click text on an artboard or edit in **Style > Text** for instant preview and surgical file patching.
@@ -79,6 +79,7 @@ Owner-trusted agents control and inspect Design through the `design` tool.
 | `list` | — | Returns the exact `designs/` directory path and every workspace (`slug`, `name`, and frame list with dimensions). |
 | `open` | `workspace?`, `file?`, `files?`, `preset?` | Opens the Design pane on the given workspace (defaults to the active workspace or `"default"`), creates it if missing, registers any explicit `file`/`files` (HTML or images) as frames, and displays all frames side by side. Returns the workspace path and frame list. |
 | `status` | — | Returns the open workspace, its directory path, all frames, the currently selected element (file, selector, source lines, snippet, computed styles, rect), and all pinned annotations. |
+| `export` | `format`, `workspace?`, `file?`, `scale?` | Renders an HTML artboard offline to `"pdf"` or `"png"` (at the frame's dimensions; PNG defaults to `scale: 2`) and writes the file into `exports/<name>.pdf` or `exports/<name>.png` inside the workspace. |
 | `clear_pins` | `ids?` | Clears specific pin IDs, or all pins if `ids` is omitted. |
 | `close` | — | Closes the Design pane. |
 

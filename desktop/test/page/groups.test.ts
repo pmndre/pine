@@ -94,3 +94,44 @@ test("new conversation started inside a group is placed there once persisted", a
 	assert.equal(await groupOf(p, tab.session), "Okapi");
 	assert.equal(p.store.placed.has(tab.key), false);
 });
+
+test("section colors clamp extreme values and follow group and agent rename/remove", async (t) => {
+	const p = await openPage({ agents: { main: {}, scout: {} } });
+	t.after(() => p.close());
+
+	const created = p.store.newGroup("scout");
+	(await picker(p)).done("Okapi");
+	await created;
+
+	// Extreme neon color is softened on save; valid presets stay exact; clearing removes the entry.
+	p.store.setSectionColor("scout:group:Okapi", "#00ff00");
+	const clamped = p.store.sectionColor("scout:group:Okapi");
+	assert.ok(clamped && clamped !== "#00ff00");
+	p.store.setSectionColor("agent:scout", "#9b79cf");
+	assert.equal(p.store.sectionColor("agent:scout"), "#9b79cf");
+
+	// Renaming a group carries its color along.
+	const renameGroup = p.store.renameGroup("scout", "Okapi");
+	(await picker(p)).done("Okapi 2026");
+	await renameGroup;
+	assert.equal(p.store.sectionColor("scout:group:Okapi"), undefined);
+	assert.equal(p.store.sectionColor("scout:group:Okapi 2026"), clamped);
+
+	// Renaming an agent carries both the agent section color and its group colors.
+	await p.store.renameAgent("scout", "tracker");
+	assert.equal(p.store.sectionColor("agent:scout"), undefined);
+	assert.equal(p.store.sectionColor("agent:tracker"), "#9b79cf");
+	assert.equal(p.store.sectionColor("scout:group:Okapi 2026"), undefined);
+	assert.equal(p.store.sectionColor("tracker:group:Okapi 2026"), clamped);
+
+	// Removing a group clears its color; removing the agent clears the agent's color.
+	const removeGroup = p.store.removeGroup("tracker", "Okapi 2026");
+	(await picker(p)).done("yes");
+	await removeGroup;
+	assert.equal(p.store.sectionColor("tracker:group:Okapi 2026"), undefined);
+
+	const removeAgent = p.store.removeAgent("tracker");
+	(await picker(p)).done("erase");
+	await removeAgent;
+	assert.equal(p.store.sectionColor("agent:tracker"), undefined);
+});

@@ -211,6 +211,119 @@ test("event queries find matches past any number of other rows, and an exact top
 	db.exec("VACUUM");
 });
 
+test("event trace queries follow the causal tree in order, combine with filters and limits, and resist cycles", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-trace-"));
+	const db = openDb(dir);
+	t.after(() => {
+		db.close();
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+	const bus = new Bus(db, createLogger("silent"));
+	const causeIndex = (db.prepare("PRAGMA index_list('events')").all() as Array<{ name: string; partial: number }>).find((r) => r.name === "events_cause");
+	assert.equal(causeIndex?.partial, 1, "events_cause is a partial index on events(cause) WHERE cause IS NOT NULL");
+
+	const root = bus.publish("in/mail", { n: 0 });
+	const unrelated = bus.publish("other/root", { n: 99 });
+	const branchA = bus.publish("route/a", { n: 1 }, { cause: root, hop: true });
+	const unrelatedChild = bus.publish("other/child", { n: 100 }, { cause: unrelated, hop: true });
+	const branchB = bus.publish("route/b", { n: 2 }, { cause: root, hop: true });
+	const leafA1 = bus.publish("work/a/done", { n: 3 }, { cause: branchA, hop: true });
+	const leafB1 = bus.publish("work/b/done", { n: 4 }, { cause: branchB, hop: true });
+	const leafA2 = bus.publish("work/a/failed", { n: 5 }, { cause: branchA, hop: true });
+
+	const traceIds = (q: Parameters<Bus["query"]>[0]) => bus.query(q).map((e) => e.id);
+	assert.deepEqual(traceIds({ trace: root.id }), [root.id, branchA.id, branchB.id, leafA1.id, leafB1.id, leafA2.id], "full causal tree oldest first, excluding unrelated events");
+	assert.deepEqual(traceIds({ trace: branchA.id }), [branchA.id, leafA1.id, leafA2.id], "tracing a descendant returns its own subtree");
+	assert.deepEqual(traceIds({ trace: unrelated.id }), [unrelated.id, unrelatedChild.id]);
+
+	// Topic (exact and wildcard) filters the matched tree without stopping traversal at non-matching parents.
+	assert.deepEqual(traceIds({ trace: root.id, topic: "work/+/done" }), [leafA1.id, leafB1.id]);
+	assert.deepEqual(traceIds({ trace: root.id, topic: "work/a/failed" }), [leafA2.id]);
+	assert.deepEqual(traceIds({ trace: root.id, topic: "other/#" }), []);
+
+	// Forward paging with after + limit starts from the root, not the tail.
+	assert.deepEqual(traceIds({ trace: root.id, limit: 2 }), [root.id, branchA.id]);
+	assert.deepEqual(traceIds({ trace: root.id, after: branchA.id, limit: 2 }), [branchB.id, leafA1.id]);
+	assert.deepEqual(traceIds({ trace: root.id, topic: "work/+/done", after: leafA1.id }), [leafB1.id]);
+
+	// Missing or invalid trace ids and non-positive limits return empty.
+	assert.deepEqual(traceIds({ trace: 999_999 }), []);
+	for (const bad of [0, -1, 1.5, Number.NaN]) assert.deepEqual(traceIds({ trace: bad }), []);
+	assert.deepEqual(traceIds({ trace: root.id, limit: 0 }), []);
+	assert.deepEqual(traceIds({ trace: root.id, limit: -5 }), []);
+
+	// Cycle protection: a corrupt back-edge terminates cleanly without duplicating rows.
+	db.prepare("UPDATE events SET cause = ? WHERE id = ?").run(leafA1.id, root.id);
+	assert.deepEqual(traceIds({ trace: root.id }), [root.id, branchA.id, branchB.id, leafA1.id, leafB1.id, leafA2.id]);
+
+	// Bounded by the 1000-row cap even when a tree exceeds 1000 events, and early stop leaves no open cursor.
+	const wide = bus.publish("wide/root");
+	for (let i = 0; i < 1005; i++) bus.publish("wide/leaf", i, { cause: wide, hop: true });
+	assert.equal(traceIds({ trace: wide.id }).length, 1000);
+	assert.equal(traceIds({ trace: wide.id, limit: Number.NaN }).length, 1000);
+	assert.equal(traceIds({ trace: wide.id, limit: 5000 }).length, 1000);
+	assert.equal(traceIds({ trace: wide.id, topic: "wide/+", limit: 5000 }).length, 1000);
+	assert.equal(traceIds({ trace: wide.id, topic: "wide/#", limit: 1 }).length, 1);
+	db.exec("VACUUM");
+});
+
+test("GET /events?trace=<id> returns the causal tree over HTTP and rejects invalid trace ids", async (t) => {
+	const h = await harness({
+		pine: {
+			http: { port: 0 },
+			routes: [
+				{ name: "step1", on: "in/start", set: { "trace/seen": "{{payload.n}}" }, publish: { topic: "mid/step", payload: { n: "{{payload.n}}" } } },
+				{ name: "step2", on: "mid/step", publish: { topic: "out/done", payload: { n: "{{payload.n}}" } } },
+			],
+		},
+		agents: { main: {} },
+	});
+	t.after(() => h.close());
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const auth = { authorization: `Bearer ${h.pine.token}` };
+	const get = async (url: string, headers: Record<string, string> = auth) => {
+		const res = await fetch(`${base}${url}`, { headers });
+		return { status: res.status, body: (await res.json()) as any };
+	};
+
+	const pub = await fetch(`${base}/events`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ topic: "in/start", payload: { n: 7 } }) });
+	assert.equal(pub.status, 202);
+	const rootId = ((await pub.json()) as { id: number }).id;
+	h.pine.bus.publish("unrelated/ping", { ok: true });
+	await h.pine.bus.drain();
+
+	const full = await get(`/events?trace=${rootId}`);
+	assert.equal(full.status, 200);
+	assert.deepEqual(
+		full.body.map((e: any) => e.topic),
+		["in/start", "state/trace/seen", "mid/step", "out/done"],
+	);
+	assert.ok(full.body.every((e: any, i: number) => i === 0 || e.id > full.body[i - 1].id), "oldest first");
+
+	const filtered = await get(`/events?trace=${rootId}&topic=${encodeURIComponent("+/done")}`);
+	assert.equal(filtered.status, 200);
+	assert.deepEqual(filtered.body.map((e: any) => e.topic), ["out/done"]);
+
+	const paged = await get(`/events?trace=${rootId}&limit=2`);
+	assert.equal(paged.status, 200);
+	assert.deepEqual(paged.body.map((e: any) => e.topic), ["in/start", "state/trace/seen"]);
+	const next = await get(`/events?trace=${rootId}&after=${paged.body[1].id}&limit=2`);
+	assert.equal(next.status, 200);
+	assert.deepEqual(next.body.map((e: any) => e.topic), ["mid/step", "out/done"]);
+
+	const missing = await get("/events?trace=999999");
+	assert.equal(missing.status, 200);
+	assert.deepEqual(missing.body, []);
+
+	for (const bad of ["", "0", "-1", "abc", "1.5"]) {
+		const r = await get(`/events?trace=${encodeURIComponent(bad)}`);
+		assert.equal(r.status, 400, `trace=${JSON.stringify(bad)}`);
+		assert.match(r.body.error, /trace must be an event id/);
+	}
+	assert.equal((await get(`/events?trace=${rootId}`, {})).status, 401);
+	assert.equal((await get(`/events?trace=${rootId}`, { ...auth, origin: "https://example.com" })).status, 403);
+});
+
 test("shared state: writes are events, deletes work, patterns list", async () => {
 	const h = await harness({ agents: { main: {} } });
 	const { state, bus } = h.pine;

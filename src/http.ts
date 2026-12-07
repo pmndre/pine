@@ -15,6 +15,7 @@ import type { Bus, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
 import { changes, diffOf, DownloadError, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
 import { isDesignPreset, type DesignPreset } from "./design.ts";
+import { isDesignExportFormat } from "./design-export.ts";
 import {
 	bundleWorkspaceFrame,
 	createDesignFrame,
@@ -23,6 +24,7 @@ import {
 	deleteDesignWorkspace,
 	duplicateDesignFrame,
 	exportWorkspaceFrame,
+	exportWorkspaceFrameFile,
 	importDesignFile,
 	importDesignFolder,
 	listDesignWorkspaces,
@@ -408,7 +410,16 @@ export class HttpServer {
 					const t = this.tasks.get(Number(parts[1]));
 					return t ? send(200, t) : send(404, { error: "no such task" });
 				}
-				if (url.pathname === "/events") return send(200, this.bus.query({ topic: q.get("topic") ?? undefined, after: num("after"), limit: num("limit") }));
+				if (url.pathname === "/events") {
+					let trace: number | undefined;
+					if (q.has("trace")) {
+						const raw = q.get("trace")?.trim() ?? "";
+						const n = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+						if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(400, `trace must be an event id, a positive whole number: got ${JSON.stringify(q.get("trace"))}`);
+						trace = n;
+					}
+					return send(200, this.bus.query({ topic: q.get("topic") ?? undefined, after: num("after"), limit: num("limit"), trace }));
+				}
 				if (url.pathname === "/events/stream") return this.stream(req, res, q);
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
@@ -828,6 +839,39 @@ export class HttpServer {
 						if (typeof body.sourceDir !== "string" || !body.sourceDir.trim()) throw new HttpError(400, "sourceDir required");
 						const ws = await importDesignFolder(designsRoot, body.sourceDir.trim(), typeof body.name === "string" ? body.name : undefined);
 						return send(200, { workspace: ws });
+					}
+					if (parts[3] === "export" && parts.length === 4) {
+						if (typeof body.workspace !== "string" || typeof body.file !== "string") throw new HttpError(400, "workspace and file required");
+						if (!isDesignExportFormat(body.format)) throw new HttpError(400, 'format must be "pdf" or "png"');
+						const gone = new AbortController();
+						const onClose = () => {
+							if (!res.writableEnded) gone.abort();
+						};
+						res.once("close", onClose);
+						res.setTimeout(0);
+						try {
+							const rendered = await exportWorkspaceFrameFile(designsRoot, body.workspace, body.file, body.format, {
+								width: typeof body.width === "number" ? body.width : undefined,
+								height: typeof body.height === "number" ? body.height : undefined,
+								scale: typeof body.scale === "number" ? body.scale : undefined,
+								signal: gone.signal,
+							});
+							if (!rendered) throw new HttpError(404, "no such design file");
+							if (res.writableEnded) return;
+							const clean = path.basename(rendered.name).replace(/[\r\n\0]/g, "") || `design.${body.format}`;
+							const ascii = clean.replace(/[^A-Za-z0-9._ -]/g, "_").replace(/^_+|_+$/g, "") || `design.${body.format}`;
+							res.writeHead(200, {
+								"content-type": rendered.mime,
+								"content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(clean)}`,
+								"content-length": rendered.bytes.length,
+								"cache-control": "no-store",
+								"x-content-type-options": "nosniff",
+							});
+							res.end(rendered.bytes);
+							return;
+						} finally {
+							res.off("close", onClose);
+						}
 					}
 				} catch (e) {
 					if (e instanceof HttpError) throw e;

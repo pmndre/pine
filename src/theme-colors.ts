@@ -13,7 +13,7 @@
 export type ThemeKind = "dark" | "light";
 
 /** The roles of pine's look (the app's index.css draws with each as `--<name>`). */
-export const UI_ROLES = ["bg", "surface", "raised", "sunk", "side", "hover", "press", "line", "line-soft", "text", "text-muted", "faint", "brand", "on-accent", "warn", "warn-soft", "bad", "info", "plan", "add", "del", "select"] as const;
+export const UI_ROLES = ["bg", "surface", "raised", "sunk", "side", "hover", "press", "line", "line-soft", "text", "text-muted", "faint", "brand", "on-accent", "warn", "warn-soft", "bad", "info", "plan", "add", "del", "merged", "select"] as const;
 /** The colors of code, in the code pane and in answers (`--code-<name>`). */
 export const CODE_ROLES = ["text", "gutter", "gutter-active", "active-line", "cursor", "match", "match-line", "comment", "meta", "keyword", "definition", "control", "modifier", "string", "regexp", "literal", "null", "name", "attribute", "call", "function", "type", "namespace", "tag", "heading", "emphasis", "link", "inserted", "deleted", "punctuation", "operator"] as const;
 /** The font style of two kinds of code: "italic" or "normal". */
@@ -227,6 +227,10 @@ export function resolveTheme(raw: unknown, fallbackName: string): ResolvedTheme 
 	};
 	const add = diffColor([solid(read("gitDecoration.addedResourceForeground")), ansi("Green"), tokenColor("markup.inserted"), solid(read("editorGutter.addedBackground"))], brand);
 	const del = diffColor([solid(read("gitDecoration.deletedResourceForeground")), ansi("Red"), solid(read("editorGutter.deletedBackground")), tokenColor("markup.deleted")], bad);
+	const merged = diffColor(
+		[solid(read("pullRequests.merged")), solid(read("gitlens.mergedPullRequestIconColor")), solid(read("charts.purple")), ansi("Magenta")],
+		dark ? ([188, 140, 255, 1] as Rgba) : ([130, 80, 223, 1] as Rgba),
+	);
 
 	// The surfaces: the page, cards a touch towards the text, and what lies below (the side bar) darker.
 	const surface = dark ? mix(text, bg, 0.025) : mix([255, 255, 255, 1], bg, 0.6);
@@ -255,6 +259,7 @@ export function resolveTheme(raw: unknown, fallbackName: string): ResolvedTheme 
 		plan,
 		add,
 		del,
+		merged,
 		select: read("editor.selectionBackground") ?? alpha(brand, 0.28),
 	};
 

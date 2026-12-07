@@ -159,11 +159,22 @@ const PICTURE = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www
 const picture: Made[] = [{ t: "media", kind: "image", name: "okapi.svg", url: PICTURE }];
 export const Picture: Story = { args: { items: picture } };
 
-/** Pictures sent by the owner stay on the owner's side (with text, alone, or alongside other files), while agent media stays on the agent's side. */
+/** Pictures and files sent by the owner stay on the owner's side as stock Attachments above the bubble (single or grouped), while agent media stays on the agent's side. */
 const ownerPicture: Made[] = [
 	{ t: "user", text: "What does this screenshot show?", images: [{ name: "CleanShot 2026-12-05 at 4.02.46 PM@2x.png", url: PICTURE }], steer: { task: 2, into: 1, read: now }, at: now },
 	{ t: "answer", task: 1, agent: "main", live: false, text: "It shows a mint rectangle with a dark circle in the center." },
 	{ t: "user", text: "", files: ["notes.md"], images: [{ name: "diagram.png", url: PICTURE }], task: 3, at: now },
+	{
+		t: "user",
+		text: "Compare both drafts with the spec and CSV.",
+		images: [
+			{ name: "desktop-draft.png", url: PICTURE },
+			{ name: "mobile-draft.png", url: PICTURE },
+		],
+		files: ["spec.md", "metrics.csv"],
+		task: 4,
+		at: now,
+	},
 	{ t: "media", kind: "image", name: "from read", url: PICTURE },
 ];
 export const OwnerPicture: Story = { args: { items: ownerPicture } };

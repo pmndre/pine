@@ -2,6 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { PINE_ROOT, type PineConfig } from "./config.ts";
+import { versionOf } from "./update.ts";
 
 // A UI is a client of the daemon (the terminal UI, an app of its own). Before it can be one,
 // there has to be a daemon: this finds the one that runs for this home, or starts one inside
@@ -22,8 +23,8 @@ export interface Service {
 }
 
 let _version: string | undefined;
-/** The version of the pine this process runs. */
-export const pineVersion = (): string => (_version ??= String(JSON.parse(fs.readFileSync(path.join(PINE_ROOT, "package.json"), "utf8")).version));
+/** The version of the pine this process runs (a checkout's from its release tag), as `pine version` says it. */
+export const pineVersion = (): string => (_version ??= versionOf(PINE_ROOT));
 
 /** How long a local TCP connect may take to tell whether anything holds the control port. */
 const CONNECT_TIMEOUT_MS = 500;

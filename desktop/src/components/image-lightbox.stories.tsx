@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { ImageLightboxTrigger } from "./image-lightbox.tsx";
+import { ImageLightboxAttachment, ImageLightboxTrigger } from "./image-lightbox.tsx";
 
 function svgDataUrl(width: number, height: number, label: string, panels = 1): string {
 	const panelW = Math.floor((width - 40 - (panels - 1) * 20) / panels);
@@ -43,4 +43,9 @@ export const Small: Story = {
 		src: svgDataUrl(220, 160, "Icon", 1),
 		alt: "Small preview",
 	},
+};
+
+/** Vertical Attachment card trigger (as used on owner messages) that opens the full lightbox dialog. */
+export const AsAttachment: Story = {
+	render: (args) => <ImageLightboxAttachment src={args.src} alt={args.alt} onAttach={args.onAttach} />,
 };

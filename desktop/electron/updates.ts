@@ -43,9 +43,11 @@ export const feedOf = (version: string, arch: string, downloads: string = DOWNLO
  * the release it leads up to. (The rule of `newer` in src/update.ts, for a release on one side.)
  */
 export function ahead(release: string, mine: string): boolean {
-	const [x, y] = [release, mine].map((v) => v.split("-")[0].split(".").map((n) => Number(n) || 0));
+	// What follows a "+" says which build it is (a checkout's commits past its tag), not how late it is.
+	const [r, m] = [release, mine].map((v) => v.split("+")[0]);
+	const [x, y] = [r, m].map((v) => v.split("-")[0].split(".").map((n) => Number(n) || 0));
 	for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
-	return mine.includes("-");
+	return m.includes("-");
 }
 
 /**

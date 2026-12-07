@@ -4,13 +4,13 @@
 // the checkout's.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import fs from "node:fs";
 import http from "node:http";
 import net, { type AddressInfo, type Socket } from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
 import { controlBase, ensureDaemon, portHeld } from "../src/service.ts";
+import { versionOf } from "../src/update.ts";
 import { harness, until } from "./support/harness.ts";
 
 const CLI = path.resolve(import.meta.dirname, "../src/cli.ts");
@@ -75,7 +75,8 @@ async function service(home: string) {
 	return { said: JSON.parse(out.split("\n")[0]), exit: await exit };
 }
 
-const ownVersion = String(JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, "../package.json"), "utf8")).version);
+// What `pine version` says of this pine: in a checkout, the release tag it stands on.
+const ownVersion = versionOf(path.resolve(import.meta.dirname, ".."));
 
 for (const [what, version] of [["an older pine", "0.0.1"], ["a newer pine", "99.0.0"]] as const) {
 	test(`pine service attached to ${what} says that daemon's version`, async () => {

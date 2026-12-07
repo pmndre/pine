@@ -33,6 +33,10 @@ test("updates: a release is ahead of a lower version and of its own previews, an
 	assert.equal(ahead("0.39.1", "0.39.1"), false);
 	assert.equal(ahead("0.40.0", "0.40.0-next.3"), true);
 	assert.equal(ahead("0.39.1", "0.40.0-next.3"), false);
+	// A checkout's version: its release tag, with the commits past it after a "+".
+	assert.equal(ahead("0.78.0", "0.80.1-next.2+3.gabc1234"), false);
+	assert.equal(ahead("0.80.1", "0.80.1-next.2+3.gabc1234"), true);
+	assert.equal(ahead("0.80.1", "0.80.1+3.gabc1234"), false);
 	assert.equal(ahead("1.0.0", "0.99.99"), true);
 });
 

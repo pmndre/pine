@@ -988,6 +988,10 @@ export const api = {
 		),
 	designExport: (agent: string, workspace: string, file: string) =>
 		get<{ name: string; html: string }>(`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}`),
+	designExportFile: (
+		agent: string,
+		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number },
+	) => post<{ mime: string; base64: string }>(`${a(agent)}/design/export`, body),
 	/** This app shows the browser itself: said again and again, so that the agent's browser opens no window of its own. */
 	browserEmbedded: () => post<{ ok: boolean }>("/browser/embedded"),
 	/** A command of an answer that the owner ran in the app's terminal is still running, or has ended: the conversation is told. */

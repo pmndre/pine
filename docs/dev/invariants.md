@@ -658,6 +658,8 @@ run started by outside content does not get the folder. A task one agent hands t
 code pane: every path is resolved and must stay inside the folder, and `git` runs behind
 `helperArgv()` without write access or network and with everything a repository's
 configuration could make it start turned off. Keep new git calls on that `git()` helper.
+Git in pine's own checkout (`pine update`, and `versionOf()` in `src/update.ts` reading the
+release tag) is outside this rule: that repository is pine's code, which no agent writes.
 A worktree (`src/worktrees.ts`) is a folder of the same kind: only the owner makes, merges,
 updates and discards a conversation's own worktree, through the control API (`makeWorktree` and
 the others in `src/agents.ts`; one that is nobody's any more is tidied as rule 17 says). A

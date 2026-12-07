@@ -1,4 +1,4 @@
-import { FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, SwatchBookIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { CommandGroup, CommandItem } from "@/components/ui/command";
@@ -10,11 +10,13 @@ import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { AgentPicker } from "@/components/agent-picker";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
+import { SectionColorPicker } from "@/components/section-color-picker";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
 import { FILTER_LABEL, FILTERS, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
+import { agentSectionKey } from "../section-colors.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
 import { openSelectedWorktreeMenu } from "./rows.tsx";
@@ -86,7 +88,7 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 		if (!a) return;
 		const picked = await contextMenu(agentItems(a));
 		if (!picked) return;
-		if (picked === "rename" || picked === "color") return later(id, picked);
+		if (picked === "rename" || picked === "color" || picked === "tint") return later(id, picked);
 		setPicking(false);
 		await agentPicked(a, picked);
 	};
@@ -99,6 +101,7 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 		<SidebarMenu>
 			<SidebarMenuItem ref={item} data-slot="lens-toolbar" className={cn("flex items-center gap-0.5", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
 				{edited && edit?.what === "color" ? <AgentAvatarPicker agent={edited} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => void s.colorAgent(edited.id, c)} onInitials={(i) => void s.initialsAgent(edited.id, i)} nativeButton={false} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
+				{edited && edit?.what === "tint" ? <SectionColorPicker label={edited.id} color={s.sectionColor(agentSectionKey(edited.id))} open onOpenChange={(now) => now || s.doneEditingAgent()} onChange={(c) => s.setSectionColor(agentSectionKey(edited.id), c)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} /> : null}
 				{edited && renaming ? (
 					<div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2">
 						<AgentAvatar agent={edited} size="sm" />
@@ -140,6 +143,7 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 			<CommandItem forceMount value="new group" data-agent-action="group" onSelect={() => (close(), void s.newGroup(a.id))}><FolderPlusIcon />New group…</CommandItem>
 			<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => onEdit("rename")}><PencilLineIcon />Rename…</CommandItem>
 			<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => onEdit("color")}><PaletteIcon />Avatar…</CommandItem>
+			<CommandItem forceMount value="section color" data-agent-action="tint" onSelect={() => onEdit("tint")}><SwatchBookIcon />Section color…</CommandItem>
 			<CommandItem forceMount value="agent settings" data-agent-action="settings" onSelect={() => (close(), s.openSettings("agents", a.id))}><SettingsIcon />Agent settings…</CommandItem>
 			{a.main ? null : <CommandItem forceMount value="remove" data-agent-action="remove" className="text-destructive data-selected:text-destructive" onSelect={() => (close(), void s.removeAgent(a.id))}><Trash2Icon />Remove {a.id}…</CommandItem>}
 		</CommandGroup>

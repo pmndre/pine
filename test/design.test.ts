@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { classify } from "../src/actions.ts";
 import { agentDesignsDir } from "../src/config.ts";
 import {
 	blankDesignHtml,
@@ -16,6 +17,7 @@ import {
 	patchHtml,
 	sanitizeDesignState,
 } from "../src/design.ts";
+import { designExporting, exportFileName, renderDesignExport } from "../src/design-export.ts";
 import { rootsFor } from "../src/security.ts";
 import { bundleDesignFile, exportStandaloneHtml, listDesignFiles } from "../src/workspace-view.ts";
 import { harness, mockMsg, notesOf } from "./support/harness.ts";
@@ -512,4 +514,156 @@ test("per-agent designs/: file/folder import rules, multi-frame canvas, cross-ag
 	assert.ok(freed > 2_000_000);
 	assert.deepEqual((await get("/agents/main/design/workspaces")).body.workspaces, []);
 	assert.equal(h.pine.agents.designOf("main", "active-sess").workspace, undefined);
+});
+
+test("design export: PDF + PNG rendering via helper, HTTP endpoint, secret-free env, and design tool", async (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-design-export-test-")));
+	t.after(() => {
+		designExporting.program = undefined;
+		designExporting.timeoutMs = undefined;
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	// Tiny stand-in for mcp/design-export.ts: verifies stdin JSON, writes valid PDF/PNG bytes, logs env keys.
+	const standInPath = path.join(dir, "export-standin.mjs");
+	const logPath = path.join(dir, "jobs.jsonl");
+	fs.writeFileSync(
+		standInPath,
+		`import fs from "node:fs";
+let raw = "";
+process.stdin.setEncoding("utf8");
+for await (const c of process.stdin) raw += c;
+const job = JSON.parse(raw.split("\\n")[0]);
+const html = fs.readFileSync(job.input, "utf8");
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ job, htmlLen: html.length, hasInlineBg: html.includes("data:image/svg+xml;base64,"), envKeys: Object.keys(process.env) }) + "\\n");
+if (html.includes("FORCE_ERROR")) {
+	process.stdout.write(JSON.stringify({ ok: false, error: "simulated browser failure" }) + "\\n");
+	process.exit(0);
+}
+if (html.includes("FORCE_HANG")) {
+	setTimeout(() => {}, 60_000);
+} else {
+	const bytes = job.format === "pdf"
+		? Buffer.from("%PDF-1.4\\n%mock-" + job.width + "x" + job.height + "\\n%%EOF\\n")
+		: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, job.scale & 0xff]);
+	fs.writeFileSync(job.output, bytes);
+	process.stdout.write(JSON.stringify({ ok: true, bytes: bytes.length }) + "\\n");
+}
+`,
+	);
+	designExporting.program = [process.execPath, standInPath];
+	designExporting.timeoutMs = 5000;
+
+	// Helper filename normalization
+	assert.equal(exportFileName("flyer.html", "pdf"), "flyer.pdf");
+	assert.equal(exportFileName("sub/poster.HTM", "png"), "poster.png");
+	assert.equal(exportFileName("../weird.html", "pdf"), "weird.pdf");
+
+	// classify(): design export is a local write (refused in plan mode), whereas list/status remain look.
+	const dummyCtx = {
+		cwd: dir,
+		roots: { workspace: dir, sandboxHome: dir, ownedWrite: [dir], others: [] },
+		shellReaches: false,
+		reachable: () => false,
+		tainted: false,
+	} as any;
+	assert.equal(classify("design", { action: "export", format: "pdf" }, dummyCtx).cls, "local");
+	assert.equal(classify("design", { action: "status" }, dummyCtx).cls, "look");
+
+	// Secret isolation: daemon env secrets must never reach the helper process.
+	process.env.PINE_TEST_EXPORT_SECRET = "never-leak-me";
+	t.after(() => delete process.env.PINE_TEST_EXPORT_SECRET);
+
+	// Direct renderDesignExport error & timeout handling.
+	await assert.rejects(
+		renderDesignExport({ html: "<html>FORCE_ERROR</html>", fileName: "bad.html", format: "pdf", width: 794, height: 1123 }),
+		/simulated browser failure/,
+	);
+	designExporting.timeoutMs = 250;
+	await assert.rejects(
+		renderDesignExport({ html: "<html>FORCE_HANG</html>", fileName: "hang.html", format: "png", width: 800, height: 600 }),
+		/did not finish within/,
+	);
+	designExporting.timeoutMs = 5000;
+
+	// End-to-end HTTP POST /agents/:id/design/export + design tool action: "export".
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+
+	const wsDir = path.join(agentDesignsDir(h.pine.cfg.agents.main), "print-flyer");
+	fs.mkdirSync(wsDir, { recursive: true });
+	fs.writeFileSync(path.join(wsDir, "bg.svg"), `<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>`);
+	fs.writeFileSync(
+		path.join(wsDir, "flyer.html"),
+		`<!doctype html><html><head><meta name="pine-artboard" content="794x1123" data-label="A4 Flyer"></head><body style="background: url('./bg.svg')"><h1>Print Ready</h1></body></html>`,
+	);
+
+	// Inline style url() is embedded in standalone export.
+	const standalone = exportStandaloneHtml(wsDir, "flyer.html");
+	assert.ok(standalone?.html.includes("data:image/svg+xml;base64,"), "inlines style url() assets");
+
+	// POST /agents/main/design/export (PDF)
+	const pdfRes = await fetch(`${base}/agents/main/design/export`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+		body: JSON.stringify({ workspace: "print-flyer", file: "flyer.html", format: "pdf" }),
+	});
+	assert.equal(pdfRes.status, 200);
+	assert.equal(pdfRes.headers.get("content-type"), "application/pdf");
+	assert.match(pdfRes.headers.get("content-disposition") ?? "", /filename="flyer\.pdf"/);
+	const pdfBytes = Buffer.from(await pdfRes.arrayBuffer());
+	assert.match(pdfBytes.toString("utf8"), /^%PDF-1\.4\n%mock-794x1123/);
+
+	// POST /agents/main/design/export (PNG at 3x)
+	const pngRes = await fetch(`${base}/agents/main/design/export`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+		body: JSON.stringify({ workspace: "print-flyer", file: "flyer.html", format: "png", width: 1080, height: 1080, scale: 3 }),
+	});
+	assert.equal(pngRes.status, 200);
+	assert.equal(pngRes.headers.get("content-type"), "image/png");
+	assert.match(pngRes.headers.get("content-disposition") ?? "", /filename="flyer\.png"/);
+	const pngBytes = Buffer.from(await pngRes.arrayBuffer());
+	assert.equal(pngBytes[0], 0x89);
+	assert.equal(pngBytes[1], 0x50);
+	assert.equal(pngBytes[8], 3);
+
+	// Rejects invalid format and missing files cleanly.
+	const badFmt = await fetch(`${base}/agents/main/design/export`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+		body: JSON.stringify({ workspace: "print-flyer", file: "flyer.html", format: "exe" }),
+	});
+	assert.equal(badFmt.status, 400);
+
+	const missing = await fetch(`${base}/agents/main/design/export`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" },
+		body: JSON.stringify({ workspace: "print-flyer", file: "nope.html", format: "pdf" }),
+	});
+	assert.equal(missing.status, 404);
+
+	// Agent design tool: action "export" writes into <workspace>/exports/<name>.pdf without polluting frames.
+	const res = await h.pine.agents.run({
+		agent: "main",
+		session: "export-test",
+		trust: "owner",
+		prompt: mockMsg([
+			{ tools: [{ name: "design", args: { action: "export", workspace: "print-flyer", file: "flyer.html", format: "pdf" } }] },
+			{ text: "EXPORTED-BY-TOOL" },
+		]),
+	});
+	assert.equal(res.text, "EXPORTED-BY-TOOL");
+	const exportedPath = path.join(wsDir, "exports", "flyer.pdf");
+	assert.equal(fs.existsSync(exportedPath), true, "saved PDF inside workspace exports/");
+	assert.match(fs.readFileSync(exportedPath, "utf8"), /^%PDF-1\.4/);
+
+	// Verify helper never saw daemon secret env and received inlined SVG asset.
+	const logged = fs.readFileSync(logPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+	assert.ok(logged.length >= 3);
+	for (const entry of logged) {
+		assert.equal(entry.envKeys.includes("PINE_TEST_EXPORT_SECRET"), false, "daemon secrets never leak into export helper");
+	}
+	assert.equal(logged[logged.length - 1].hasInlineBg, true);
 });
