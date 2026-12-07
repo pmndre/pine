@@ -798,7 +798,7 @@ pine's own colors as `#rrggbb` or `#rrggbbaa`:
 | `text`, `text-muted`, `faint` | Text, quieter text, the quietest (hints, times, icons) |
 | `line`, `line-soft`, `hover`, `press`, `select` | Borders, soft dividers, a row under the pointer, the side bar's row in front, selected text |
 | `brand`, `on-accent` | The accent (what is on or at work), text on it |
-| `warn`, `warn-soft`, `bad`, `info`, `plan`, `add`, `del` | Warnings, errors, renamed files, keywords, added and removed lines |
+| `warn`, `warn-soft`, `bad`, `info`, `plan`, `add`, `del`, `merged` | Warnings, errors, renamed files, keywords, added/removed lines, and merged PRs/worktrees |
 | `code-<kind>` | Code: `text`, `comment`, `meta`, `keyword`, `control`, `definition`, `modifier`, `string`, `regexp`, `literal`, `null`, `name`, `attribute`, `function`, `call`, `type`, `namespace`, `tag`, `operator`, `punctuation`, `heading`, `emphasis`, `link`, `inserted`, `deleted`, `gutter`, `gutter-active`, `active-line`, `cursor`, `match`, `match-line`; `code-meta-style` and `code-attribute-style` are `italic` or `normal` |
 | `term-0` … `term-15`, `term-bg`, `term-fg`, `term-cursor`, `term-select` | The terminal's sixteen colors, background, text, cursor and selection |
 

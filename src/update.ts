@@ -42,9 +42,11 @@ export function installKind(root: string, globalRoot?: string): InstallKind {
  * of that channel with a lower number.
  */
 export function newer(a: string, b: string): boolean {
-	const parse = (v: string) => v.split("-")[0].split(".").map((n) => Number(n) || 0);
+	// What follows a "+" says which build it is (a checkout's commits past its tag), not how late it is.
+	const core = (v: string) => v.split("+")[0];
+	const parse = (v: string) => core(v).split("-")[0].split(".").map((n) => Number(n) || 0);
 	// A release counts as later than any of its previews.
-	const preview = (v: string) => (v.includes("-") ? Number(/(\d+)$/.exec(v)?.[1] ?? 0) : Number.POSITIVE_INFINITY);
+	const preview = (v: string) => (core(v).includes("-") ? Number(/(\d+)$/.exec(core(v))?.[1] ?? 0) : Number.POSITIVE_INFINITY);
 	const [x, y] = [parse(a), parse(b)];
 	for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
 	return preview(a) > preview(b);
@@ -103,11 +105,37 @@ export function upToDate(name: string, version: string, channel: Channel, newest
 	return `pine ${version} is the latest version.`;
 }
 
+/**
+ * A version from what `git describe --tags --long` says of a commit: the release tag it stands on
+ * ("v0.80.1-next.2-0-gabc1234" is 0.80.1-next.2), or that tag with the commits since and the
+ * commit after a "+" ("v0.80.1-next.2-3-gabc1234" is 0.80.1-next.2+3.gabc1234). Undefined for
+ * anything that is not a release tag.
+ */
+export function describedVersion(described: string): string | undefined {
+	const m = /^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-(\d+)-g([0-9a-f]+)$/.exec(described.trim());
+	if (!m) return undefined;
+	return m[2] === "0" ? m[1] : `${m[1]}+${m[2]}.g${m[3]}`;
+}
+
+/**
+ * The version of the pine in `root`. A package that was built for a release has it in its
+ * package.json. A checkout's package.json has only the version releases count up from (a release
+ * sets the real one in the package it builds, scripts/build.mjs), so a checkout asks git for the
+ * release tag it stands on, and keeps package.json's when git cannot tell (no git, no tags).
+ */
+export function versionOf(root = PINE_ROOT, kind: InstallKind = installKind(root)): string {
+	const own = String(JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version);
+	if (kind !== "checkout") return own;
+	// No --dirty: that would refresh the index, and with it run what the repository's config names.
+	const described = capture("git", ["-C", root, "describe", "--tags", "--long", "--abbrev=7", "--match", "v[0-9]*.[0-9]*.[0-9]*"]);
+	return (described && describedVersion(described)) || own;
+}
+
 export function installed(root = PINE_ROOT): { name: string; version: string; kind: InstallKind; root: string } {
 	const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 	// Asked without npm first: a Mac that has pine from the app may have no npm at all.
 	const kind = installKind(root);
-	return { name: pkg.name, version: pkg.version, kind: kind === "local" ? installKind(root, capture("npm", ["root", "-g"])) : kind, root };
+	return { name: pkg.name, version: versionOf(root, kind), kind: kind === "local" ? installKind(root, capture("npm", ["root", "-g"])) : kind, root };
 }
 
 // npm is npm.cmd on Windows, which Node starts only through cmd.exe. The arguments are pine's own

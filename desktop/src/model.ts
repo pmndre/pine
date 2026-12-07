@@ -21,6 +21,7 @@ import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
+import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationSection, conversationSections, dayOf, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, inScope, isLens, type Lens, type LensView, mostStanding, passes, projectKey, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
@@ -664,12 +665,18 @@ export class Store extends Model {
 	scope: string[] = [...(storedSideView().shown ?? [])];
 	/** Each lens's group-by and filters (`LensView`), kept with the window like the agents shown: the side bar comes back as it was left. */
 	lensViews: Record<string, LensView> = storedLensViews(storedSideView());
-	/** The agent whose name or color is being changed in the side bar: on its own line where it has one, else at the picker (`agentLineShown`). */
-	editingAgent?: { id: string; what: "rename" | "color" };
+	/** The agent whose name, avatar, or section color is being changed in the side bar: on its own line where it has one, else at the picker (`agentLineShown`). */
+	editingAgent?: { id: string; what: "rename" | "color" | "tint" };
 	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
 	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
+	/** The colors the owner gave sidebar collapsible sections (folders, groups, agents), by section key (`#rrggbb`, clamped for readability). */
+	sectionColors = new Map<string, string>(
+		Object.entries(localJson("pine.sectionColors", {} as Record<string, string>, isStringRecord))
+			.map(([k, v]) => [k, clampSectionColor(v)] as const)
+			.filter((entry): entry is [string, string] => Boolean(entry[1])),
+	);
 	/** Project folder waiting to be scrolled into view in the list by folder. */
 	pendingProjectReveal?: string;
 	/** True while the native folder picker is open. */
@@ -874,6 +881,7 @@ export class Store extends Model {
 			folded: [...this.folded],
 			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
+			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 			...this.sideView(),
 		};
 	}
@@ -885,6 +893,11 @@ export class Store extends Model {
 		this.folded = new Set(saved?.folded ?? []);
 		this.lensPins = new Set(saved?.pinned ?? []);
 		this.projectNames = new Map(Object.entries(saved?.named ?? {}));
+		this.sectionColors = new Map(
+			Object.entries(saved?.colored ?? {})
+				.map(([k, v]) => [k, clampSectionColor(v)] as const)
+				.filter((entry): entry is [string, string] => Boolean(entry[1])),
+		);
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -894,6 +907,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.folded", JSON.stringify([...this.folded]));
 			localStorage.setItem("pine.lensPins", JSON.stringify([...this.lensPins]));
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
+			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -1143,6 +1157,8 @@ export class Store extends Model {
 		for (const key of [...this.scrolls.keys()]) if (key.startsWith(`chat:${id}:`) || key.startsWith(`file:${id}:`)) this.scrolls.delete(key);
 		const drafts = this.envDrafts();
 		for (const key of [...drafts.keys()]) if (key.startsWith(`${id}:`)) drafts.delete(key);
+		this.sectionColors.delete(agentSectionKey(id));
+		for (const key of [...this.sectionColors.keys()]) if (key.startsWith(`${id}:group:`)) this.sectionColors.delete(key);
 		this.scope = this.scope.filter((x) => x !== id);
 		this.dropAgentViews((agent) => agent === id);
 		this.keepSidebar(false);
@@ -1183,6 +1199,16 @@ export class Store extends Model {
 			this.scrolls.set(next, value);
 		}
 		for (const set of [this.pins, this.folded]) for (const key of [...set]) if (moved(key) !== key) set.delete(key), set.add(moved(key));
+		for (const [key, value] of [...this.sectionColors]) {
+			const next = key === agentSectionKey(from)
+				? agentSectionKey(to)
+				: key.startsWith(`${from}:group:`)
+					? `${to}${key.slice(from.length)}`
+					: key;
+			if (next === key) continue;
+			this.sectionColors.delete(key);
+			this.sectionColors.set(next, value);
+		}
 		if (this.settingsAgent === from) this.settingsAgent = to;
 		// Renamed here first, so that the side bar finds the agent it shows under its new name before the daemon's list comes.
 		this.agents = this.agents.map((a) => (a.id === from ? { ...a, id: to } : a));
@@ -2664,6 +2690,20 @@ export class Store extends Model {
 		if (to?.trim()) this.nameProject(folder, to);
 	}
 
+	/** The color the owner gave a sidebar collapsible section (folder, group, or agent), if any. */
+	sectionColor(key: string): string | undefined {
+		return this.sectionColors.get(key);
+	}
+
+	/** Sets or clears a sidebar collapsible section's color (clamped to stay restrained and readable). */
+	setSectionColor(key: string, color?: string): void {
+		const safe = color && color !== "none" ? clampSectionColor(color) : undefined;
+		if (safe) this.sectionColors.set(key, safe);
+		else this.sectionColors.delete(key);
+		this.keepSidebar();
+		this.touch();
+	}
+
 	/** The Agents lens by folder, for the scope and its filters: projects with their worktrees, then what works in no folder. */
 	folderView(): FolderView {
 		const m = this.sideState();
@@ -2692,8 +2732,8 @@ export class Store extends Model {
 		return this.conversationSections().some((section) => "agent" in section && section.agent === id);
 	}
 
-	/** Start changing an agent's name or color where the side bar shows it (`editingAgent`). */
-	editAgent(id: string, what: "rename" | "color"): void {
+	/** Start changing an agent's name, avatar, or section color where the side bar shows it (`editingAgent`). */
+	editAgent(id: string, what: "rename" | "color" | "tint"): void {
 		this.editingAgent = { id, what };
 		this.touch();
 	}
@@ -3751,6 +3791,7 @@ export class Store extends Model {
 				lens: this.lens,
 				...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
+				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
@@ -4829,11 +4870,20 @@ export class Store extends Model {
 		if (!to?.trim() || to.trim() === name) return;
 		const done = await this.attempt(() => api.renameGroup(agent, name, to.trim()));
 		if (!done) return;
-		const folded = `${agent}:group:${name}`;
+		const folded = groupSectionKey(agent, name);
+		const movedKey = groupSectionKey(agent, done.group);
+		let sidebarChanged = false;
 		if (this.folded.delete(folded)) {
-			this.folded.add(`${agent}:group:${done.group}`);
-			this.keepSidebar();
+			this.folded.add(movedKey);
+			sidebarChanged = true;
 		}
+		const prevColor = this.sectionColors.get(folded);
+		if (prevColor) {
+			this.sectionColors.delete(folded);
+			this.sectionColors.set(movedKey, prevColor);
+			sidebarChanged = true;
+		}
+		if (sidebarChanged) this.keepSidebar();
 		for (const [key, value] of this.placed) if (key.startsWith(`${agent}:`) && value === name) this.placed.set(key, done.group);
 		await this.refreshConversations(agent);
 	}
@@ -4852,7 +4902,10 @@ export class Store extends Model {
 			return;
 		}
 		for (const session of gone.removed) this.dropTabs(agent, session);
-		if (this.folded.delete(`${agent}:group:${name}`)) {
+		const groupKey = groupSectionKey(agent, name);
+		const droppedFold = this.folded.delete(groupKey);
+		const droppedColor = this.sectionColors.delete(groupKey);
+		if (droppedFold || droppedColor) {
 			this.keepSidebar();
 		}
 		this.flash(`Removed the group ${name}${gone.removed.length ? ` with ${plural(gone.removed.length, "conversation")}` : ""}.`, "muted", 4000);
@@ -5761,14 +5814,14 @@ export class Store extends Model {
 	}
 
 	/** Switch one conversation to another model, or with `null` back to its agent's default. */
-	async setSessionModel(tab: Tab, model: string | null): Promise<boolean> {
+	async setSessionModel(tab: Tab, model: string | null, opts?: { quiet?: boolean }): Promise<boolean> {
 		const info = this.agent(tab.agent);
 		if (!info) return false;
 		const res = await this.attempt(() => api.setModel(tab.agent, model, tab.session));
 		if (!res) return false;
 		tab.model = res.override;
 		tab.modelProblem = undefined;
-		tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
 		tab.touch();
 		this.touch();
 		return true;
@@ -5804,7 +5857,7 @@ export class Store extends Model {
 		if (level) await this.setReasoning(tab, level === "default" ? null : level);
 	}
 
-	async setReasoning(tab: Tab, level: string | null): Promise<void> {
+	async setReasoning(tab: Tab, level: string | null, opts?: { quiet?: boolean }): Promise<void> {
 		const info = this.agent(tab.agent);
 		if (!info) return;
 		const next = level === "default" ? null : level;
@@ -5813,7 +5866,7 @@ export class Store extends Model {
 		if (!res) return;
 		tab.reasoning = res.override;
 		const effective = res.thinking ?? res.level ?? info.thinking;
-		tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
 		tab.touch();
 		this.touch();
 	}

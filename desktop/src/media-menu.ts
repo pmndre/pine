@@ -95,5 +95,13 @@ export function lightboxActions(src: string, where?: { agent: string; session?: 
 					store.flash("Attached to the message.");
 				}
 			: undefined,
+		onAttachMany: target
+			? async (files: File[]) => {
+					if (!files.length) return;
+					const tab = chatTabFor(where) ?? target;
+					await attach(tab, files);
+					store.flash(files.length === 1 ? "Attached to the message." : `Attached ${files.length} images to the message.`);
+				}
+			: undefined,
 	};
 }

@@ -15,7 +15,7 @@ Every `pine` command, and which ones need a running daemon. Installing and start
 | `pine acp available`, `pine acp add <id> [--local <path>]`, `pine acp login <id>`, `pine acp list`, `pine acp models <id>`, `pine acp remove <id>` | Another vendor's agent program as a model, over the Agent Client Protocol: install it from the ACP Registry (checked against its checksum) or copy a local binary (`--local <path> [-- args...]`), sign in its own way, list, ask for its models again, remove. See [acp.md](acp.md) |
 | `pine model add <name> <address>`, `pine model list`, `pine model remove <name>` | Your own model servers. `--context <tokens>`, `--images`, `--no-images`, `--reasoning`, `--no-reasoning`. See [operations.md](operations.md), "With a model server of your own" |
 | `pine update [--check] [--next \| --release]` | Updates pine. `--check` only looks; `--next` and `--release` pick what it follows. See [operations.md](operations.md), "Updating" |
-| `pine version`, `pine --version` | The version and how pine is installed |
+| `pine version`, `pine --version` | The version and how pine is installed. A checkout says the release tag it stands on (`0.80.1-next.2`), with the commits past it after a `+` (`0.80.1-next.2+3.gabc1234`) |
 | `pine help`, `pine --help` | The list of commands |
 | `pine browser-install` | Fetches the browser again |
 | `pine chrome [install \| remove]` | Your own browser (Chrome, Brave, Edge) as the agents' browser: whether pine's extension is connected; `install` connects pine to the browsers here, `remove` takes it back. See [mcp.md](mcp.md), "Your own browser" |

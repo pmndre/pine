@@ -261,6 +261,7 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 				folded: ["section:all:agent:main", "section:all:agent:main"],
 				pinned: ["project:/tmp/app"],
 				named: { "/tmp/app": "App" },
+				colored: { "project:/tmp/app": "#46B29D", "agent:dev": "#9c77d4", bad: "red", "null\0key": "#5c8dd6" },
 			},
 			studio: { lens: "all", folded: [] },
 			removed: { lens: "automations", shown: ["ops"], folded: [] },
@@ -278,6 +279,7 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 			folded: ["section:all:agent:main"],
 			pinned: ["project:/tmp/app"],
 			named: { "/tmp/app": "App" },
+			colored: { "project:/tmp/app": "#46b29d", "agent:dev": "#9c77d4" },
 		},
 		studio: { lens: "all" as const, folded: [] },
 		"local:/tmp/other-home": { shown: ["dev"], folded: ["g1"] },
@@ -301,6 +303,7 @@ test("cleanEnvSidebars, sidebarOf, and withEnvSidebar isolate per-environment si
 	assert.equal(studioChrome.lens, "all");
 	assert.equal(studioChrome.shown, undefined);
 	assert.equal(studioChrome.grouped, undefined);
+	assert.equal(studioChrome.colored, undefined);
 	assert.deepEqual(studioChrome.folded, []);
 
 	// Replacing with no saved sidebar yields fresh sidebar defaults without leaking the previous env.

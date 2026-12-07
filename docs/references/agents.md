@@ -338,7 +338,9 @@ The other agent works in its own mode or the caller's, whichever is stricter (`m
 `auto`, `bypass`), so a `safe` caller gets `safe` work from a `bypass` agent. A `bypass` caller
 that read outside content hands on `auto`. A `thread` held to a stricter mode is a conversation of
 its own (`thread-okapi~safe`). Once the caller has read outside content, every delegation asks you
-([security.md](security.md), "What asks you") and marks the other run.
+([security.md](security.md), "What asks you") and marks the other run. Such a thread is in the
+list under that name: you read it, close its tab and remove it as any other. It is not renamed,
+pinned, grouped, moved or messaged; it goes on only through `delegate` with the same `thread`.
 
 ### Files between agents
 
@@ -420,7 +422,7 @@ ask_conversation(name, message, agent?, wait?, files?)
 - **Outside content**: Taint flows in both directions — if the caller has read outside content,
   calling `ask_conversation` asks you for approval (like `delegate`) and marks the target; if the
   target has read outside content, its answer marks the caller. Untrusted runs have no conversation
-  tools, and `~u` sessions cannot be messaged.
+  tools, and `~u` sessions and threads held to a stricter mode (`~safe`) cannot be messaged.
 
 ## Sub-agents
 
