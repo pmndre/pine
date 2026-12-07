@@ -1346,11 +1346,11 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-fit max-w-[min(32rem,calc(100vw-2rem))] flex-col gap-2">
 				<ScrollArea className="flex max-h-80 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
-						<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-sm leading-relaxed select-text">
+						<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-sm leading-relaxed text-muted-foreground italic select-text">
 							{prompt.quotes?.length ? (
 								<div className="flex flex-col gap-1.5">
 									{prompt.quotes.map((q, i) => (
-										<p key={i} className="border-s-2 border-border ps-2 text-xs whitespace-pre-wrap break-words text-muted-foreground">
+										<p key={i} className="border-s-2 border-border ps-2 text-xs whitespace-pre-wrap break-words text-muted-foreground/80">
 											{q.text}
 										</p>
 									))}
@@ -1358,7 +1358,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 							) : null}
 							{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
 							{hasMedia ? (
-								<div className="flex flex-wrap gap-2 pt-0.5">
+								<div className="flex flex-wrap gap-2 pt-0.5 not-italic">
 									{prompt.images?.map((img, i) => (
 										<Attachment key={`img:${i}`} size="xs" orientation="vertical">
 											<AttachmentMedia variant="image">
