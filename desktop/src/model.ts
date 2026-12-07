@@ -23,7 +23,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, i
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationGroupNode, type ConversationSection, conversationSections, conversationTree, dayOf, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 
 /** A running child task (sub-agent or one-off delegated run) shown under its parent conversation in the side bar while it runs. */
@@ -2222,8 +2222,7 @@ export class Store extends Model {
 		scopedEntries?: Entry[];
 		pinnedEntries?: Entry[];
 		folderView?: FolderView;
-		sections?: { minute: number; list: ConversationSection[] };
-		tree?: { minute: number; list: ConversationGroupNode[] };
+		tree?: { minute: number; list: ConversationNode[] };
 		agentBodies?: Map<string, AgentBody>;
 		lensEmpty?: { empty: boolean; unfilteredEmpty: boolean };
 		allFilterCounts?: Partial<Record<Filter, number>>;
@@ -2624,19 +2623,39 @@ export class Store extends Model {
 		return body;
 	}
 
-	/** The Agents lens's sections for the scope and its filters, by agent, by time or in one list (by folder: `folderView`). */
-	conversationSections(now?: number): ConversationSection[] {
+	/** The Agents lens's unified grouping tree for any single or multi-level `groupBys("all")`. */
+	conversationTree(now?: number): ConversationNode[] {
+		const build = (ts: number) => {
+			const levels = this.groupBys("all");
+			const filters = this.lensView("all").filters;
+			const byFolder = levels.includes("folder");
+			const entries = this.scopedEntries().filter((e) => {
+				const folder = e.c.worktree?.repo ?? e.c.folder;
+				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
+				return passes(filters, pinned, this.entryStanding(e));
+			});
+			return conversationTree(levels, entries, {
+				now: ts,
+				order: this.scopedAgents().map((a) => a.id),
+				sole: this.soleAgent()?.id,
+				filtered: filters.length > 0,
+				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
+				pins: this.lensPins,
+				sort: this.sort(),
+				titleOf: (e) => this.titleOf(e.agent, e.c.session),
+				nameOf: (folder) => this.projectName(folder),
+				entryOrder: this.entryOrder(),
+			});
+		};
 		if (now === undefined) {
 			const m = this.sideState();
 			const minute = Math.floor(Date.now() / 60_000);
-			if (m.sections && m.sections.minute === minute) return m.sections.list;
-			const entries = this.scopedEntries().filter((e) => this.passesFilters("all", e.agent, e.c));
-			const list = conversationSections(this.groupBy("all"), { entries, now: Date.now(), order: this.scopedAgents().map((a) => a.id), bodyOf: (id) => this.agentBody(id), sorted: this.entryOrder() });
-			m.sections = { minute, list };
+			if (m.tree && m.tree.minute === minute) return m.tree.list;
+			const list = build(Date.now());
+			m.tree = { minute, list };
 			return list;
 		}
-		const entries = this.scopedEntries().filter((e) => this.passesFilters("all", e.agent, e.c));
-		return conversationSections(this.groupBy("all"), { entries, now, order: this.scopedAgents().map((a) => a.id), bodyOf: (id) => this.agentBody(id), sorted: this.entryOrder() });
+		return build(now);
 	}
 
 	/**
@@ -2686,51 +2705,13 @@ export class Store extends Model {
 		return m.folderView;
 	}
 
-	/** The Agents lens's multi-level grouping tree when more than one group-by level is active (`conversationTree`). */
-	conversationTree(now?: number): ConversationGroupNode[] {
-		const build = (ts: number) => {
-			const levels = this.groupBys("all");
-			const filters = this.lensView("all").filters;
-			const byFolder = levels.includes("folder");
-			const entries = this.scopedEntries().filter((e) => {
-				const folder = e.c.worktree?.repo ?? e.c.folder;
-				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, this.entryStanding(e));
-			});
-			return conversationTree(levels, entries, {
-				now: ts,
-				order: this.scopedAgents().map((a) => a.id),
-				sole: this.soleAgent()?.id,
-				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
-				pins: this.lensPins,
-				sort: this.sort(),
-				titleOf: (e) => this.titleOf(e.agent, e.c.session),
-				nameOf: (folder) => this.projectName(folder),
-				entryOrder: this.entryOrder(),
-			});
-		};
-		if (now === undefined) {
-			const m = this.sideState();
-			const minute = Math.floor(Date.now() / 60_000);
-			if (m.tree && m.tree.minute === minute) return m.tree.list;
-			const list = build(Date.now());
-			m.tree = { minute, list };
-			return list;
-		}
-		return build(now);
-	}
-
 	/** Whether the Agents lens shows no rows (`empty`), and whether it also has nothing before filters (`unfilteredEmpty`). */
 	lensEmpty(): { empty: boolean; unfilteredEmpty: boolean } {
 		const m = this.sideState();
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
-		const groups = this.groupBys("all");
-		const multi = groups.length > 1;
-		const group = groups[0];
-		const byFolder = !multi && group === "folder" ? this.folderView() : undefined;
-		const empty = this.pinnedEntries().length === 0 && (multi ? this.conversationTree().length === 0 : byFolder ? byFolder.projects.length + byFolder.loose.length === 0 : this.conversationSections().length === 0);
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 ? empty : !multi && group === "agent" ? this.scopedAgents().length === 0 : this.scopedEntries().length === 0;
+		const empty = this.pinnedEntries().length === 0 && this.conversationTree().length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 ? empty : this.scopedEntries().length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -2740,10 +2721,8 @@ export class Store extends Model {
 	 * color are changed at the picker.
 	 */
 	agentLineShown(id: string): boolean {
-		const groups = this.groupBys("all");
-		if (this.lens !== "all" || groups[0] !== "agent" || this.soleAgent()) return false;
-		if (groups.length > 1) return this.conversationTree().some((node) => node.kind === "agent" && node.agent === id);
-		return this.conversationSections().some((section) => "agent" in section && section.agent === id);
+		if (this.lens !== "all" || this.groupBy("all") !== "agent" || this.soleAgent()) return false;
+		return this.conversationTree().some((node) => node.kind === "agent" && node.agent === id);
 	}
 
 	/** Start changing an agent's name or color where the side bar shows it (`editingAgent`). */
@@ -3660,44 +3639,11 @@ export class Store extends Model {
 		}
 		const c = this.agentRows(agent).find((x) => x.session === session);
 		const groups = this.groupBys("all");
-		const section = (key: string) => sectionFold("all", key);
-		const folder = c?.worktree?.repo ?? c?.folder;
-		let holders: string[];
-		if (groups.length > 1) {
-			holders = [];
-			const sole = Boolean(this.soleAgent());
-			const now = Date.now();
-			let prefix = "";
-			for (const g of groups) {
-				const part =
-					g === "agent"
-						? sole
-							? c?.group
-								? `group:${c.group}`
-								: "ungrouped"
-							: `agent:${agent}`
-						: g === "folder"
-							? folder
-								? projectKey(folder)
-								: "no-folder"
-							: g === "time"
-								? dayOf(c?.last ?? 0, now)
-								: "";
-				if (!part) continue;
-				prefix = prefix ? `${prefix}/${part}` : part;
-				holders.push(section(prefix));
-			}
-		} else {
-			const group = groups[0];
-			holders =
-				group === "agent"
-					? [section(`agent:${agent}`), ...(c?.group ? [`${agent}:group:${c.group}`] : [])]
-					: group === "folder"
-						? [section(folder ? projectKey(folder) : "no-folder")]
-						: group === "time"
-							? [section(dayOf(c?.last ?? 0, Date.now()))]
-							: [];
-		}
+		const keys = revealSectionKeys(groups, agent, c, Boolean(this.soleAgent()), Date.now());
+		const holders = [
+			...keys.map((key) => sectionFold("all", key)),
+			...(c?.group && groups.includes("agent") ? [`${agent}:group:${c.group}`] : []),
+		];
 		if (holders.filter((key) => this.folded.delete(key)).length) {
 			this.keepSidebar();
 		}

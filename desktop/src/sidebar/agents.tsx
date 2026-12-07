@@ -24,9 +24,10 @@ import { agentRail, conversationItems, conversationPicked, ConversationRow, Conv
  * tree rail, each with its branches. Its right click and More are the group's menu. Folded, its line shows what its
  * conversations call for; open, only that one waits, since its rows show the rest.
  */
-function ConversationGroup({ agent, name, rows }: { agent: string; name: string; rows: Threaded[] }) {
+export function ConversationGroup({ agent, name, rows, sectionKey, children }: { agent: string; name: string; rows: Threaded[]; sectionKey?: string; children?: ReactNode }) {
 	const s = store;
-	const folded = s.folded.has(`${agent}:group:${name}`);
+	const folded = sectionKey ? !s.sectionOpen(sectionKey) : s.folded.has(`${agent}:group:${name}`);
+	const toggle = () => (sectionKey ? s.toggleSection(sectionKey) : s.toggleGroupFold(agent, name));
 	const drop = useDrop(agent, name);
 	const standing = sectionStanding(s.standing(agent, rows.map((r) => r.c.session)), !folded);
 	const count = rows.length;
@@ -48,7 +49,7 @@ function ConversationGroup({ agent, name, rows }: { agent: string; name: string;
 	};
 	return (
 		<div data-slot="conversation-group" data-state={folded ? "closed" : "open"} {...drop} className={DROP_TARGET}>
-			<Collapsible open={!folded} onOpenChange={() => s.toggleGroupFold(agent, name)}>
+			<Collapsible open={!folded} onOpenChange={toggle}>
 				<SidebarMenu>
 					{/* The group is picked up by its line, and takes its conversations along: onto another group, out of any (the agent's line), onto Pinned. */}
 					<SidebarMenuItem onContextMenu={(e) => (e.preventDefault(), void menu())} draggable onDragStart={(e) => startDrag(e, held, name, name)} onDragEnd={endDrag}>
@@ -64,9 +65,11 @@ function ConversationGroup({ agent, name, rows }: { agent: string; name: string;
 					</SidebarMenuItem>
 				</SidebarMenu>
 				<CollapsibleContent className={treeRail(s.sidebarLayout, true)}>
-					<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-						{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
-					</Listbox>
+					{children ?? (
+						<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+							{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
+						</Listbox>
+					)}
 				</CollapsibleContent>
 			</Collapsible>
 		</div>

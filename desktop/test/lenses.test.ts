@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Conversation } from "../src/api.ts";
-import { automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, parseGroupBy, projectKey, toggleGroupByIn, workSections } from "../src/lenses.ts";
+import { automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, parseGroupBy, projectKey, revealSectionKeys, toggleGroupByIn, workSections } from "../src/lenses.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -135,4 +135,46 @@ test("workSections and automationSections support nested Kind <-> Agent grouping
 			["agent:scout", ["agent:scout/route"]],
 		],
 	);
+});
+
+test("conversationTree handles single-level groupings and revealSectionKeys matches every path", () => {
+	const now = new Date(2026, 11, 7, 15, 0, 0).getTime();
+	const today = now - 60_000;
+	const yesterday = now - DAY_MS;
+	const entries: Entry[] = [
+		{ agent: "dev", c: conv("a", today, { folder: "/repo/pine", group: "Core" }) },
+		{ agent: "dev", c: conv("b", yesterday) },
+	];
+
+	// Flat "none"
+	const flat = conversationTree(["none"], entries, { now, order: ["dev"], pins: new Set() });
+	assert.deepEqual(flat.map((n) => [n.kind, n.key, n.entries.map((e) => e.c.session)]), [["none", "all", ["a", "b"]]]);
+
+	// Single-level "time"
+	const byTime = conversationTree(["time"], entries, { now, order: ["dev"], pins: new Set() });
+	assert.deepEqual(byTime.map((n) => [n.kind, n.key]), [["time", "today"], ["time", "yesterday"]]);
+
+	// Single-level "agent" in sole mode keeps empty manual groups when unfiltered
+	const byGroups = conversationTree(["agent"], entries, {
+		now,
+		order: ["dev"],
+		sole: "dev",
+		groupsOf: () => ({ order: "recent", groups: [{ name: "Core", conversations: 1 }, { name: "Empty", conversations: 0 }] }),
+		pins: new Set(),
+	});
+	assert.deepEqual(
+		byGroups.map((n) => (n.kind === "group" ? [n.key, n.group ?? null, n.entries.length] : null)),
+		[
+			["group:Core", "Core", 1],
+			["group:Empty", "Empty", 0],
+			["ungrouped", null, 1],
+		],
+	);
+
+	// revealSectionKeys matches keys at every depth
+	const c = entries[0].c;
+	assert.deepEqual(revealSectionKeys(["folder", "time"], "dev", c, false, now), [projectKey("/repo/pine"), `${projectKey("/repo/pine")}/today`]);
+	assert.deepEqual(revealSectionKeys(["agent", "folder", "time"], "dev", c, false, now), ["agent:dev", `agent:dev/${projectKey("/repo/pine")}`, `agent:dev/${projectKey("/repo/pine")}/today`]);
+	assert.deepEqual(revealSectionKeys(["folder", "agent"], "dev", c, true, now), [projectKey("/repo/pine"), `${projectKey("/repo/pine")}/group:Core`]);
+	assert.deepEqual(revealSectionKeys(["none"], "dev", c, false, now), []);
 });

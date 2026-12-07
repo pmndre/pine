@@ -320,11 +320,6 @@ export function timeSections(entries: Entry[], now: number, order: EntryOrder = 
 	return out;
 }
 
-/** One list in the order given (the newest first without one), without a label; nothing when there is nothing. */
-export function oneList(entries: Entry[], order: EntryOrder = newestFirst): EntrySection[] {
-	return entries.length ? [{ key: "all", entries: [...entries].sort(order) }] : [];
-}
-
 /** A conversation in an agent's list, and how many steps it stands under the one it was branched from. */
 export interface Threaded {
 	c: Conversation;
@@ -332,7 +327,7 @@ export interface Threaded {
 }
 
 /** The conversations in their order, with each branch right under the one it was made from, newest first. */
-function threaded(rows: Conversation[]): Threaded[] {
+export function threaded(rows: Conversation[]): Threaded[] {
 	const names = new Set(rows.map((c) => c.session));
 	const kids = new Map<string, Conversation[]>();
 	for (const c of rows) {
@@ -400,32 +395,20 @@ export function agentBody(rows: Conversation[], grouping: GroupList, titleOf: (s
 
 export const isEmptyBody = (body: AgentBody) => !body.head.length && !body.groups.length && !body.rest.length;
 
-/** A section of the Agents lens: rows across agents (Time, None), or one agent's body (Agent). By folder, see `folderView`. */
-export type ConversationSection = EntrySection | { key: string; agent: string; body: AgentBody };
-
-/**
- * The Agents lens's sections by agent, by time or in one list. `entries` are those in scope that pass the filters and are not pinned;
- * `order` the agents in scope in section order, and `bodyOf` an agent's body with the filters applied. Empty sections
- * are left out.
- */
-export function conversationSections(group: GroupBy, input: { entries: Entry[]; now: number; order: string[]; bodyOf: (agent: string) => AgentBody; sorted?: EntryOrder }): ConversationSection[] {
-	if (group === "agent") return input.order.map((agent) => ({ key: `agent:${agent}`, agent, body: input.bodyOf(agent) })).filter((s) => !isEmptyBody(s.body));
-	if (group === "none") return oneList(input.entries, input.sorted);
-	return timeSections(input.entries, input.now, input.sorted);
-}
-
-/** A node in a multi-level conversation grouping tree (e.g. Folder -> Time, Agent -> Folder, Folder -> Agent). */
-export type ConversationGroupNode =
-	| { kind: "agent"; key: string; agent: string; entries: Entry[]; children?: ConversationGroupNode[] }
-	| { kind: "group"; key: string; agent: string; group?: string; entries: Entry[]; children?: ConversationGroupNode[] }
-	| { kind: "folder"; key: string; project?: Project; entries: Entry[]; children?: ConversationGroupNode[] }
-	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationGroupNode[] };
+/** A node in the unified conversation grouping tree (1, 2, or 3 levels, or flat `"none"`). */
+export type ConversationNode =
+	| { kind: "none"; key: string; entries: Entry[]; children?: ConversationNode[] }
+	| { kind: "agent"; key: string; agent: string; entries: Entry[]; children?: ConversationNode[] }
+	| { kind: "group"; key: string; agent: string; group?: string; entries: Entry[]; children?: ConversationNode[] }
+	| { kind: "folder"; key: string; project?: Project; entries: Entry[]; children?: ConversationNode[] }
+	| { kind: "time"; key: string; day: Day; label: string; entries: Entry[]; children?: ConversationNode[] };
 
 const nestKey = (prefix: string, part: string) => (prefix ? `${prefix}/${part}` : part);
 
 /**
- * Recursively partitions `entries` according to an ordered list of group-by levels (`folder`, `agent`, `time`).
- * When `sole` is set (single-agent scope), `"agent"` partitions by that agent's manual conversation groups (`Groups`).
+ * Recursively partitions `entries` according to an ordered list of group-by levels (`agent`, `folder`, `time`, `none`).
+ * One path for single-level and multi-level groupings alike. When `sole` is set (single-agent scope), `"agent"`
+ * partitions by that agent's manual conversation groups (`Groups`).
  */
 export function conversationTree(
 	levels: readonly GroupBy[],
@@ -434,6 +417,7 @@ export function conversationTree(
 		now: number;
 		order: string[];
 		sole?: string;
+		filtered?: boolean;
 		groupsOf?: (agent: string) => GroupList;
 		pins: ReadonlySet<string>;
 		sort?: Sort;
@@ -441,14 +425,15 @@ export function conversationTree(
 		nameOf?: (folder: string) => string;
 		entryOrder?: EntryOrder;
 	},
-): ConversationGroupNode[] {
+): ConversationNode[] {
 	const sort = input.sort ?? DEFAULT_SORT;
 	const titleOf = input.titleOf ?? ((e: Entry) => e.c.session);
 	const nameOf = input.nameOf ?? ((folder: string) => folder);
 	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf);
-	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationGroupNode[] => {
+	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationNode[] => {
 		const [head, ...rest] = remaining;
-		if (!head || head === "none" || !items.length) return [];
+		if (!head) return [];
+		if (head === "none") return items.length ? [{ kind: "none", key: prefix || "all", entries: [...items].sort(entryOrder) }] : [];
 		if (head === "agent") {
 			if (input.sole) {
 				const grouping = input.groupsOf?.(input.sole) ?? { order: "recent", groups: [] };
@@ -466,10 +451,11 @@ export function conversationTree(
 					}
 				}
 				const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n));
-				const out: ConversationGroupNode[] = [];
+				const keepEmpty = !input.filtered && !rest.length && !prefix;
+				const out: ConversationNode[] = [];
 				for (const name of orderedNames) {
 					const bucket = [...byGroup.get(name)!].sort(entryOrder);
-					if (!bucket.length) continue;
+					if (!bucket.length && !keepEmpty) continue;
 					const key = nestKey(prefix, `group:${name}`);
 					out.push({ kind: "group", key, agent: input.sole, group: name, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
 				}
@@ -480,18 +466,20 @@ export function conversationTree(
 				}
 				return out;
 			}
-			const out: ConversationGroupNode[] = [];
+			const keepEmpty = !input.filtered && !rest.length && !prefix;
+			const out: ConversationNode[] = [];
 			for (const agent of input.order) {
 				const bucket = items.filter((e) => e.agent === agent).sort(entryOrder);
-				if (!bucket.length) continue;
+				if (!bucket.length && !(keepEmpty && (input.groupsOf?.(agent).groups.length ?? 0) > 0)) continue;
 				const key = nestKey(prefix, `agent:${agent}`);
 				out.push({ kind: "agent", key, agent, entries: bucket, ...(rest.length ? { children: split(rest, bucket, key) } : {}) });
 			}
 			return out;
 		}
+		if (!items.length) return [];
 		if (head === "folder") {
 			const fv = folderView(items, { filters: [], standing: () => undefined, pins: input.pins, sort, titleOf, nameOf });
-			const out: ConversationGroupNode[] = [];
+			const out: ConversationNode[] = [];
 			for (const project of fv.projects) {
 				const key = nestKey(prefix, projectKey(project.folder));
 				out.push({ kind: "folder", key, project, entries: project.entries, ...(rest.length ? { children: split(rest, project.entries, key) } : {}) });
@@ -511,6 +499,33 @@ export function conversationTree(
 		return [];
 	};
 	return split(levels, entries, "");
+}
+
+/** Section keys along a conversation's path in `conversationTree`, from outermost to innermost. */
+export function revealSectionKeys(groups: readonly GroupBy[], agent: string, c: Conversation | undefined, sole: boolean, now: number): string[] {
+	const folder = c?.worktree?.repo ?? c?.folder;
+	const keys: string[] = [];
+	let prefix = "";
+	for (const g of groups) {
+		const part =
+			g === "agent"
+				? sole
+					? c?.group
+						? `group:${c.group}`
+						: "ungrouped"
+					: `agent:${agent}`
+				: g === "folder"
+					? folder
+						? projectKey(folder)
+						: "no-folder"
+					: g === "time"
+						? dayOf(c?.last ?? 0, now)
+						: "";
+		if (!part) continue;
+		prefix = nestKey(prefix, part);
+		keys.push(prefix);
+	}
+	return keys;
 }
 
 // ---- projects -------------------------------------------------------------------------------------------

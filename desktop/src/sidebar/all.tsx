@@ -1,15 +1,17 @@
 import { FolderInputIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
+import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
-import { SidebarGroup, SidebarMenuButton } from "@/components/ui/sidebar";
-import { type ConversationGroupNode } from "../lenses.ts";
+import { SidebarGroup, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
+import { type ConversationNode, threaded } from "../lenses.ts";
+import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
 import { pickFolder } from "./agent-menu.ts";
-import { DROP_TARGET, useDragScroll, usePinDrop } from "./drag.ts";
-import { AgentConversations, AgentSection } from "./agents.tsx";
-import { FolderSections, ProjectLine } from "./projects.tsx";
-import { ConversationsSkeleton, EntryRows, LensEmpty } from "./rows.tsx";
+import { AgentSection, ConversationGroup } from "./agents.tsx";
+import { DROP_TARGET, useDragScroll, useDrop, usePinDrop } from "./drag.ts";
+import { ProjectLine } from "./projects.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, LensEmpty, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /**
@@ -32,16 +34,15 @@ export function AllNew() {
 	);
 }
 
-/** The Agents lens: each agent with its conversations, or the conversations by folder, by time or in one list. */
+/** The Agents lens: one unified recursive list for every single or combined grouping. */
 export function AllBody() {
 	const s = store;
 	const list = useRef<HTMLDivElement>(null);
 	useRevealed(list);
+	useProjectReveal(list);
 	useDragScroll(list);
 	if (s.waitingForDaemon || (s.conversations.size === 0 && s.agents.length > 0)) return <SidebarGroup className="gap-1 pt-0"><ConversationsSkeleton /></SidebarGroup>;
 	const groups = s.groupBys("all");
-	const multi = groups.length > 1;
-	const group = groups[0];
 	const sole = s.soleAgent();
 	const filtered = s.lensView("all").filters.length > 0;
 	const scoped = s.scope.length > 0;
@@ -73,25 +74,22 @@ export function AllBody() {
 			) : (
 				<>
 					<Pinned />
-					{multi ? (
-						<ConversationTreeNodes nodes={s.conversationTree()} depth={0} />
-					) : group === "folder" ? (
-						<FolderSections view={s.folderView()} />
-					) : group === "agent" ? (
-						<ByAgent />
-					) : (
-						s.conversationSections().map((section) =>
-							"agent" in section ? null : (
-								<LensSection key={section.key} name={section.key} label={section.label} standing={s.entriesStanding(section.entries)}>
-									<EntryRows label={section.label ? `Conversations, ${section.label.toLowerCase()}` : "Conversations"} entries={section.entries} />
-								</LensSection>
-							),
-						)
-					)}
+					<ConversationNodes nodes={s.conversationTree()} depth={0} />
 				</>
 			)}
 		</div>
 	);
+}
+
+/** Scrolls a revealed project into view whenever `showProject()` requested one. */
+function useProjectReveal(list: RefObject<HTMLDivElement | null>) {
+	const s = store;
+	const reveal = s.pendingProjectReveal;
+	useEffect(() => {
+		if (!reveal) return;
+		const folder = s.consumeProjectReveal();
+		if (folder) list.current?.querySelector(`[data-folder="${CSS.escape(folder)}"]`)?.scrollIntoView({ block: "nearest" });
+	}, [reveal, s]);
 }
 
 /**
@@ -138,64 +136,60 @@ function Pinned() {
 	);
 }
 
-/**
- * By agent: every agent shown has its line, with its own conversation, its groups and the rest under it. One agent
- * shown alone has no line here: the picker above the list is its line, and has its menu.
- */
-function ByAgent() {
-	const s = store;
-	const sole = s.soleAgent();
-	const filtered = s.lensView("all").filters.length > 0;
-	if (sole) return <LensSection name={`agent:${sole.id}`}><AgentConversations a={sole} /></LensSection>;
+/** Loose (ungrouped) conversations for single-agent `Groups` mode: drop target to remove a conversation from its group. */
+function LooseGroupRows({ agent, entries }: { agent: string; entries: ConversationNode["entries"] }) {
+	const drop = useDrop(agent, null);
+	const rows = threaded(entries.map((e) => e.c));
 	return (
-		<SidebarGroup className="gap-2 pt-0">
-			{s.conversationSections().map((section) => {
-				const a = "agent" in section ? s.agent(section.agent) : undefined;
-				if (!a || !("agent" in section)) return null;
-				const sessions = filtered ? [...section.body.head, ...section.body.groups.flatMap((g) => g.rows), ...section.body.rest].map((r) => r.c.session) : undefined;
-				return <AgentSection key={section.key} a={a} sessions={sessions} />;
-			})}
-		</SidebarGroup>
+		<div data-slot="loose-conversations" {...drop} className={DROP_TARGET}>
+			<Listbox aria-label={`Conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
+				{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
+			</Listbox>
+		</div>
 	);
 }
 
-/** Recursive rendering for combined group-by levels (e.g. Folder › Time, Agent › Folder, Time › Folder). */
-function ConversationTreeNodes({ nodes, depth }: { nodes: ConversationGroupNode[]; depth: number }) {
+/** Unified recursive renderer for every conversation grouping level (single or combined). */
+function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth: number }) {
 	const s = store;
 	const filtered = s.lensView("all").filters.length > 0;
+	const nested = depth > 0;
 	const hasProjects = nodes.some((n) => n.kind === "folder" && Boolean(n.project));
 	const hasNamedGroups = nodes.some((n) => n.kind === "group" && Boolean(n.group));
-	const bodyOf = (node: ConversationGroupNode, ariaLabel: string) =>
-		node.children?.length ? <ConversationTreeNodes nodes={node.children} depth={depth + 1} /> : <EntryRows label={ariaLabel} entries={node.entries} />;
+	const childNodes = (node: ConversationNode) =>
+		node.children?.length ? <ConversationNodes nodes={node.children} depth={depth + 1} /> : undefined;
+	const bodyOf = (node: ConversationNode, ariaLabel: string) =>
+		childNodes(node) ?? <EntryRows label={ariaLabel} entries={node.entries} />;
 
-	// Top-level Agent keeps each agent's own rich line; top-level Folder groups ProjectLines in one SidebarGroup.
-	if (depth === 0 && nodes[0]?.kind === "agent") {
+	if (!nodes.length) return null;
+
+	// Top-level agent, folder, and single-agent group lists share stock SidebarGroup containers.
+	if (!nested && nodes[0].kind === "agent") {
 		return (
 			<SidebarGroup className="gap-2 pt-0">
 				{nodes.map((node) => {
 					if (node.kind !== "agent") return null;
 					const a = s.agent(node.agent);
 					if (!a) return null;
-					const sessions = filtered ? node.entries.map((e) => e.c.session) : undefined;
 					return (
-						<AgentSection key={node.key} a={a} sessions={sessions}>
-							{bodyOf(node, `Conversations with ${a.id}`)}
+						<AgentSection key={node.key} a={a} sessions={filtered ? node.entries.map((e) => e.c.session) : undefined}>
+							{childNodes(node)}
 						</AgentSection>
 					);
 				})}
 			</SidebarGroup>
 		);
 	}
-	if (depth === 0 && nodes[0]?.kind === "folder") {
-		const projects = nodes.filter((n): n is Extract<ConversationGroupNode, { kind: "folder" }> => n.kind === "folder" && Boolean(n.project));
-		const loose = nodes.find((n): n is Extract<ConversationGroupNode, { kind: "folder" }> => n.kind === "folder" && !n.project);
+	if (!nested && nodes[0].kind === "folder") {
+		const projects = nodes.filter((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && Boolean(n.project));
+		const loose = nodes.find((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && !n.project);
 		return (
 			<div className="flex flex-col">
 				{projects.length ? (
 					<SidebarGroup data-slot="lens-section" data-section="folders" className="gap-2 pt-0">
 						{projects.map((node) => (
 							<ProjectLine key={node.key} project={node.project!} sectionKey={node.key}>
-								{bodyOf(node, `Conversations in ${s.projectName(node.project!.folder)}`)}
+								{childNodes(node)}
 							</ProjectLine>
 						))}
 					</SidebarGroup>
@@ -208,16 +202,45 @@ function ConversationTreeNodes({ nodes, depth }: { nodes: ConversationGroupNode[
 			</div>
 		);
 	}
+	if (!nested && nodes[0].kind === "group") {
+		return (
+			<LensSection name={`agent:${nodes[0].agent}`}>
+				{nodes.map((node) => {
+					if (node.kind !== "group") return null;
+					if (node.group) {
+						return (
+							<ConversationGroup key={node.key} agent={node.agent} name={node.group} rows={threaded(node.entries.map((e) => e.c))}>
+								{childNodes(node)}
+							</ConversationGroup>
+						);
+					}
+					return node.children?.length ? (
+						<LensSection key={node.key} nested name={node.key} label={hasNamedGroups ? "Ungrouped" : undefined} standing={s.entriesStanding(node.entries)}>
+							{childNodes(node)}
+						</LensSection>
+					) : (
+						<LooseGroupRows key={node.key} agent={node.agent} entries={node.entries} />
+					);
+				})}
+			</LensSection>
+		);
+	}
 
-	const nested = depth > 0;
 	return (
 		<div className={nested ? "flex flex-col gap-1" : "flex flex-col"}>
 			{nodes.map((node) => {
+				if (node.kind === "none") {
+					return (
+						<LensSection key={node.key} name={node.key}>
+							<EntryRows label="Conversations" entries={node.entries} />
+						</LensSection>
+					);
+				}
 				if (node.kind === "folder") {
 					if (node.project) {
 						return (
 							<ProjectLine key={node.key} project={node.project} sectionKey={node.key}>
-								{bodyOf(node, `Conversations in ${s.projectName(node.project.folder)}`)}
+								{childNodes(node)}
 							</ProjectLine>
 						);
 					}
@@ -235,10 +258,16 @@ function ConversationTreeNodes({ nodes, depth }: { nodes: ConversationGroupNode[
 					);
 				}
 				if (node.kind === "group") {
-					const label = node.group ?? (hasNamedGroups ? "Ungrouped" : undefined);
+					if (node.group) {
+						return (
+							<ConversationGroup key={node.key} agent={node.agent} name={node.group} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key}>
+								{childNodes(node)}
+							</ConversationGroup>
+						);
+					}
 					return (
-						<LensSection key={node.key} nested={nested} name={node.key} label={label} standing={s.entriesStanding(node.entries)}>
-							{bodyOf(node, node.group ? `Conversations in ${node.group}` : "Conversations")}
+						<LensSection key={node.key} nested={nested} name={node.key} label={hasNamedGroups ? "Ungrouped" : undefined} standing={s.entriesStanding(node.entries)}>
+							{bodyOf(node, "Conversations")}
 						</LensSection>
 					);
 				}
