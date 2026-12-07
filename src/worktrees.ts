@@ -195,13 +195,97 @@ async function branchExists(cwd: string, branch: string): Promise<boolean> {
 	return (await git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
 }
 
+export interface RepoBranches {
+	/** Whether the folder lies inside a git repository. */
+	repo: boolean;
+	/** The top-level repository checkout path when `repo` is true. */
+	root?: string;
+	/** The currently checked-out branch name, if not detached. */
+	head?: string;
+	/** True when `HEAD` is detached on a commit. */
+	detached?: boolean;
+	/** Available branches (checked-out `head` first, then local branches, then remote-only branches). */
+	branches: string[];
+}
+
+/** Validate a user-supplied base ref/branch before passing it to git (prevents flag injection and malformed refs). */
+export function validateBaseRef(raw: string): string {
+	const ref = raw.trim();
+	if (!ref || ref.length > 255) throw new Error("base branch must be a non-empty ref name");
+	if (ref.startsWith("-") || ref.startsWith("/") || ref.endsWith("/") || ref.endsWith(".") || ref.endsWith(".lock") || ref.includes("..") || ref.includes("@{") || ref.includes("//") || /[\x00-\x1f\x7f\s~^:?*[\\]/.test(ref)) {
+		throw new Error(`invalid base branch "${ref}"`);
+	}
+	return ref;
+}
+
+/** Read-only probe of whether `folder` is inside a git repository and which branches can be branched from. */
+export async function branches(folder: string): Promise<RepoBranches> {
+	const f = realish(folder);
+	try {
+		if (!fs.statSync(f).isDirectory()) return { repo: false, branches: [] };
+	} catch {
+		return { repo: false, branches: [] };
+	}
+	if (!inRepo(f)) return { repo: false, branches: [] };
+	const topRes = await git(f, ["rev-parse", "--path-format=absolute", "--show-toplevel"]);
+	if (topRes.code !== 0 || !topRes.out.trim()) return { repo: false, branches: [] };
+	const top = realish(topRes.out.trim());
+	const sym = await git(top, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	const head = sym.code === 0 && sym.out.trim() ? sym.out.trim() : undefined;
+	let detached = false;
+	if (!head) {
+		const commit = await git(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+		detached = commit.code === 0;
+	}
+	const localRes = await git(top, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]);
+	const remoteRes = await git(top, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes"]);
+	const locals = localRes.code === 0 ? localRes.out.split("\n").map((s) => s.trim()).filter((s) => s && (!s.startsWith("pine/") || s === head)) : [];
+	const localSet = new Set(locals);
+	const remotes = remoteRes.code === 0
+		? remoteRes.out
+				.split("\n")
+				.map((s) => s.trim())
+				.filter((s) => {
+					if (!s || s.endsWith("/HEAD")) return false;
+					const slash = s.indexOf("/");
+					if (slash === -1) return false;
+					const short = s.slice(slash + 1);
+					if (!short || short === "HEAD" || short.startsWith("pine/")) return false;
+					return !localSet.has(short);
+				})
+		: [];
+	const ordered: string[] = [];
+	const seen = new Set<string>();
+	const add = (name?: string) => {
+		if (!name || seen.has(name)) return;
+		seen.add(name);
+		ordered.push(name);
+	};
+	add(head);
+	for (const b of locals) add(b);
+	for (const b of remotes) add(b);
+	return { repo: true, root: top, ...(head ? { head } : {}), ...(detached ? { detached: true } : {}), branches: ordered };
+}
+
 /**
  * Make a worktree of the repository a folder lies in, on a new branch pine/<name> from what is
- * checked out there (its last commit: what is not committed stays where it is). Locked, so that
- * git does not remove it while its folder is away, and so that it can be told apart as pine's.
+ * checked out there (or an explicit `base` branch/ref when given; what is not committed stays where
+ * it is). Locked, so that git does not remove it while its folder is away, and so that it can be
+ * told apart as pine's.
  */
-export async function make(o: { folder: string; name: string; kind: Worktree["kind"]; owner?: { agent: string; session: string } }): Promise<Worktree & { copied: string[] }> {
+export async function make(o: { folder: string; name: string; kind: Worktree["kind"]; base?: string; owner?: { agent: string; session: string } }): Promise<Worktree & { copied: string[] }> {
 	const at = await inspect(o.folder);
+	let startCommit = at.head;
+	let baseLabel = at.branch ?? at.head;
+	if (o.base !== undefined) {
+		const wantedBase = validateBaseRef(o.base);
+		let resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${wantedBase}^{commit}`]);
+		if (resolved.code !== 0) resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `refs/remotes/${wantedBase}^{commit}`]);
+		if (resolved.code !== 0) resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `${wantedBase}^{commit}`]);
+		if (resolved.code !== 0 || !resolved.out.trim()) throw new Error(`base branch "${wantedBase}" was not found in this repository`);
+		startCommit = resolved.out.trim();
+		baseLabel = wantedBase;
+	}
 	const dir = await parent(at.repo);
 	const wanted = worktreeName(o.name);
 	let name = wanted;
@@ -209,7 +293,7 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 	const where = path.join(dir, name);
 	const branch = `pine/${name}`;
 	const knobs = await neutral(at.top);
-	await must(at.top, [...knobs, "worktree", "add", "--quiet", "--lock", "--reason", "pine: a conversation works here", "-b", branch, where, at.head], { write: [at.common, dir], timeoutMs: LONG });
+	await must(at.top, [...knobs, "worktree", "add", "--quiet", "--lock", "--reason", "pine: a conversation works here", "-b", branch, where, startCommit], { write: [at.common, dir], timeoutMs: LONG });
 	const admin = realish((await must(where, ["rev-parse", "--path-format=absolute", "--git-dir"])).trim());
 	const { copied, linked } = await include(at.top, where, at.common, at.repo);
 	return {
@@ -218,8 +302,8 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 		admin,
 		path: realish(where),
 		branch,
-		base: at.branch ?? at.head,
-		from: at.head,
+		base: baseLabel,
+		from: startCommit,
 		sub: at.sub,
 		made: Date.now(),
 		kind: o.kind,

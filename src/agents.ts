@@ -2431,11 +2431,17 @@ export class AgentManager {
 		for (const end of ["", "~u"]) if (this.lives.get(`${agentId}:${key}${end}`)?.current) throw new Error(`the conversation ${key} of ${agentId} is working; ${doing} when it is done`);
 	}
 
+	/** Read-only probe of whether a folder is inside a git repository and which branches are available. */
+	async gitBranches(dir: string): Promise<worktrees.RepoBranches> {
+		const resolved = realish(path.resolve(expandHome(dir)));
+		return worktrees.branches(resolved);
+	}
+
 	/**
 	 * Move a conversation into a new worktree of the repository its folder lies in, from what is
-	 * committed there. What is not committed in the folder stays in the folder.
+	 * committed there (or an explicit base ref). What is not committed in the folder stays in the folder.
 	 */
-	async makeWorktree(agentId: string, session: string, o: { name?: string } = {}): Promise<{ folder: string; branch: string; base: string; path: string; repo: string; copied: string[] }> {
+	async makeWorktree(agentId: string, session: string, o: { name?: string; base?: string } = {}): Promise<{ folder: string; branch: string; base: string; path: string; repo: string; copied: string[] }> {
 		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
 		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside; make the worktree for the conversation it belongs to");
 		const key = sessionKey(session);
@@ -2444,7 +2450,7 @@ export class AgentManager {
 		if (had && fs.existsSync(had.path)) throw new Error(`the conversation ${key} works in the worktree ${had.branch} already. Branch the conversation into a separate worktree instead`);
 		const folder = this.folderOf(agentId, key);
 		if (!folder) throw new Error(`the conversation ${key} has no folder. Open a folder that is a git repository for it first (/folder), then make a worktree of it`);
-		const made = await worktrees.make({ folder, name: o.name?.trim() || key, kind: "conversation" });
+		const made = await worktrees.make({ folder, name: o.name?.trim() || key, kind: "conversation", ...(o.base?.trim() ? { base: o.base.trim() } : {}) });
 		const { copied, ...tree } = made;
 		this.kv.set(`worktree:${agentId}:${key}`, tree);
 		this.rememberRepo(tree.repo);

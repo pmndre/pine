@@ -1,36 +1,29 @@
-import { FolderInputIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } from "lucide-react";
+import { MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
-import { SidebarGroup, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
+import { Kbd } from "@/components/ui/kbd";
+import { SidebarGroup, SidebarMenu } from "@/components/ui/sidebar";
 import { type ConversationNode, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
-import { oneAgent, StartWith } from "./add-menu.tsx";
-import { pickFolder } from "./agent-menu.ts";
+import { shortcut } from "../text.ts";
+import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
-/**
- * What the Agents lens starts from its toolbar: a new conversation, and a folder to open. With one agent shown both
- * are with that agent. With several, each opens a menu of the agents (`StartWith`), as the items of Automations do:
- * neither picks an agent unseen. An agent's own line has both for that agent, and a folder's line a new conversation
- * in that folder.
- */
+/** Primary CTA directly below LensBar for the Agents lens: opens the unified lazy draft screen. */
 export function AllNew() {
 	const s = store;
 	return (
-		<>
-			<StartWith render={<SidebarMenuButton data-lens-action="conversation" className="w-8 flex-none" aria-label="New conversation" />} label="New conversation with" tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")} onPick={(agent) => void s.newConversation(agent)}>
-				<PlusIcon />
-			</StartWith>
-			<StartWith render={<SidebarMenuButton data-lens-action="folder" className="w-8 flex-none" aria-label="Open a folder" />} label="Open a folder with" tooltip={(agent) => (agent ? `Open a folder with ${agent}` : "Open a folder: pick the agent, then the folder")} onPick={(agent) => void pickFolder(agent)}>
-				<FolderInputIcon />
-			</StartWith>
-		</>
+		<Button variant="outline" size="sm" data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-full justify-start" onClick={() => void s.openDraft()}>
+			<PlusIcon data-icon="inline-start" />
+			<span className="truncate">New conversation</span>
+			<Kbd className="ml-auto">{shortcut("⌘T")}</Kbd>
+		</Button>
 	);
 }
 

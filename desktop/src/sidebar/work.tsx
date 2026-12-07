@@ -1,6 +1,7 @@
-import { ClipboardListIcon, ListChecksIcon, type LucideIcon, TargetIcon, UsersIcon } from "lucide-react";
+import { ChevronDownIcon, ClipboardListIcon, ListChecksIcon, type LucideIcon, PlusIcon, TargetIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
@@ -11,7 +12,7 @@ import { store, useModel, WORK } from "../model.ts";
 import type { Standing } from "../standing.ts";
 import { oneLine, plural } from "../text.ts";
 import { useLoad } from "../use-load.ts";
-import { AddButton, AddMenu, ForAgent } from "./add-menu.tsx";
+import { AddButton, ForAgent } from "./add-menu.tsx";
 import { ConversationsSkeleton, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
@@ -36,17 +37,6 @@ export function workEmpty() {
 	return { empty, unfilteredEmpty };
 }
 
-async function startLoop(kind: "goal" | "swarm", agent?: string) {
-	const id = agent ?? (await store.whichAgent(`New ${kind} with`));
-	if (!id) return;
-	const placeholder = kind === "goal" ? "What should the agent achieve? It works until a judge says the goal is met" : "What job should sub-agents split and verify?";
-	const objective = await store.pick({ title: `New ${kind} for ${id}`, items: [], free: true, placeholder });
-	if (!objective?.trim()) return;
-	await store.newConversation(id);
-	if (store.active?.kind === "chat") await (kind === "goal" ? store.setGoal(store.active, objective.trim()) : store.setSwarm(store.active, objective.trim()));
-	WORK.touch();
-}
-
 async function startBoardTask(agent?: string) {
 	const id = agent ?? (await store.whichAgent("New board task for"));
 	if (!id) return;
@@ -61,8 +51,14 @@ async function startBoardTask(agent?: string) {
 function WorkItems() {
 	return (
 		<>
-			<ForAgent action="goal" icon={TargetIcon} label="New goal" asks onPick={(agent) => void startLoop("goal", agent)} />
-			<ForAgent action="swarm" icon={UsersIcon} label="New swarm" asks onPick={(agent) => void startLoop("swarm", agent)} />
+			<DropdownMenuItem data-work-action="goal" onClick={() => void store.openGoalDraft()}>
+				<TargetIcon />
+				New goal
+			</DropdownMenuItem>
+			<DropdownMenuItem data-work-action="swarm" onClick={() => void store.openSwarmDraft()}>
+				<UsersIcon />
+				New swarm
+			</DropdownMenuItem>
 			<ForAgent action="board-task" icon={ClipboardListIcon} label="New board task" asks onPick={(agent) => void startBoardTask(agent)} />
 		</>
 	);
@@ -72,9 +68,18 @@ const NewWorkButton = () => <AddButton action="new-work" label="New work"><WorkI
 
 export function WorkNew() {
 	return (
-		<AddMenu label="New work">
-			<WorkItems />
-		</AddMenu>
+		<DropdownMenu>
+			<DropdownMenuTrigger render={<Button variant="outline" size="sm" data-actions="lens" disabled={store.loadingWorkspace} className="w-full justify-start" />}>
+				<PlusIcon data-icon="inline-start" />
+				<span className="truncate">New work</span>
+				<ChevronDownIcon data-icon="inline-end" className="ml-auto text-muted-foreground" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="start" className="w-fit min-w-52">
+				<DropdownMenuGroup>
+					<WorkItems />
+				</DropdownMenuGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 

@@ -163,9 +163,9 @@ conversations that wait for you.
 **The side bar.** At the top sits a drag bar holding the activity row (active agents beside the
 window buttons, as many as fit while keeping drag space next to the collapse button) and the
 collapse button (`⌘B`) at its upper right. Below it sit the lens bar (Agents, Work, Automations,
-Search) and each lens's header: in Agents, Work and Automations, the agent picker and a toolbar
-with its primary action plus a menu to group, sort, and filter the list (Group by, Sort by, Show,
-Reset to defaults); in Search, a search box for agents, conversations, open tabs and projects. The
+Search), each lens's full-width primary creation button (`New conversation` with `⌘T`, `New work`,
+or `New automation`), and the agent picker paired with the view menu (Group by, Sort by, Show, Reset
+to defaults); in Search, a search box for agents, conversations, open tabs and projects. The
 footer stays the same across lenses, showing pine's status, version, and active machine (adapting
 to the side bar's width). Drag the right edge to resize.
 
@@ -176,8 +176,9 @@ agent): after a restart the side bar is as you left it.
 
 | Lens | What it shows | Group by | Show only | Its toolbar starts |
 |---|---|---|---|---|
-| `Agents` | The agents shown, with their conversations | Agent (the default; Folder with one agent shown), Folder, Time, None | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | New conversation, or one in a folder you choose: with the one agent shown, else from a menu of the agents |
-| `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | New automation: a source or a schedule (both also for All agents), or a route, each a submenu of the agents shown |
+| `Agents` | The agents shown, with their conversations | Agent (the default; Folder with one agent shown), Folder, Time, None | `Unread` (needs you, failed or a new answer), `Working`, `Pinned` | `New conversation` (`⌘T`): opens a lazy draft tab where you can optionally change the agent, folder, and Git worktree/base branch before sending |
+| `Work` | Goals, swarms, and boards | Status, Agent, None | Active, Done | `New work`: starts a Goal or Swarm in the same unified draft screen, or creates a Board task |
+| `Automations` | Sources, schedules and routes with whom each wakes, when a source last reported and when a schedule runs next; a click opens it. Recently woke, always last: the conversations they wake, the newest first | `Kind`: Sources, Schedules, Routes (the default). `Agent`: All agents first, then a source under each agent it wakes, a route under its agent or else main (not offered with one agent shown). `None` | `With errors`: sources that fail | `New automation`: a source or a schedule (both also for All agents), or a route, each a submenu of the agents shown |
 
 | Agents, grouped by | The list |
 |---|---|
@@ -196,8 +197,7 @@ stay with the window.
 
 | On a line | What it does |
 |---|---|
-| The plus | A new conversation there: with that agent, in that group, in that folder (in a git repository, starts in a new worktree by default — toggle "As worktree" in the agent menu or change the default in Settings > General; auto-titled from your first message, with Worktree… in its menu and header to merge, update or discard it) |
-| The folder button | A conversation with that agent in a folder you choose |
+| The plus | A new conversation draft there: with that agent, in that group, or in that folder (in a git repository, defaults to an isolated worktree per Settings > General — switch between Local and Worktree or choose the base branch right in the bar under the input before sending) |
 | More (⋯) or a right click, on an agent | The agent's menu: New Conversation, Open a Folder…, New Group…, Rename…, Avatar…, Agent Settings…, Remove… (not the main agent). Also on its row in the agent picker, and on the picker while it shows that agent alone |
 | More (⋯) or a right click, on a folder | New Conversation, New Worktree, Rename… (a name of your own in the side bar; the folder keeps its name), Pin or Unpin: pinned, it goes first and has a star |
 
@@ -298,10 +298,11 @@ terminal.
 | `⌥↩` | Sends a message that waits its turn: it stays below the work going on, marked "queued", until its turn starts, with **edit** and **cancel** to pull it back or remove it. **Go back to before this message** also withdraws it (and any queued after it, which are kept as stashes) |
 | `⇧↩`, `↑`, `esc` | A new line; earlier inputs; stops the agent |
 | `/`, `@` | Commands; the folder's files and files attached to this message |
-| The bar under the input | `+` attaches files (or drop up to 10, 20 MB each; a dropped folder is opened for the conversation; click an attached file to insert `@name` into the message), stash (puts the message aside: "Stashing a message", below), the microphone, model, reasoning, mode and folder. `outside content` shows once the conversation has read something from outside |
+| The bar inside the input | `+` attaches files (or drop up to 10, 20 MB each; a dropped folder is opened for the conversation; click an attached file to insert `@name` into the message), stash (puts the message aside: "Stashing a message", below), the microphone, model, reasoning, and mode. `outside content` shows once the conversation has read something from outside |
+| The permanent footer bar under the input | Agent (editable before your first message, locked once the conversation starts), Folder (`Agent workspace` by default, known folders, or `Browse…`), and—when the folder is a Git repository—checkout mode (`Local` or `Worktree` with `Branch from` selector before sending; worktree lifecycle or `Create worktree…` once active). Everything in a draft stays lazy until you send your first message: closing an unsent draft leaves no empty session or worktree behind |
 | The menu button (☰) at the top right | The code panel (`⌥⌘B`), View (`⇧⌘O`), Events, Files, Settings and the Manual |
 
-`⌘T` (or `+` after the tabs) starts a conversation with the active tab's agent, and `⌘O` starts one in a folder. `⇧⌘T` always asks which agent to use, as does `⌘T` when you're on a tab without one.
+`⌘T` (or `+` after the tabs) opens a new conversation draft (reusing an existing untouched blank draft if one is open), and `⌘O` opens a draft pre-filled with a folder you pick. `⇧⌘T` lets you pick an agent upfront.
 
 **A narrow window.** The window shrinks down to phone width (360 pixels). Below 1024 pixels, a single row holds all tabs, the active tab fills the window, and the code panel and view open one at a time as a sheet from the right. Below 768 pixels, the side bar becomes a sheet from the left (toggle with its button or `⌘B`), and below 640 pixels sheets take the full width. Press `esc`, click outside a sheet, click `×`, or pick a conversation to dismiss it. Below roughly 720 pixels, Settings shows its pages as a row along the top. Zoom with `⌘+`, `⌘-`, and `⌘0`.
 

@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -263,6 +263,43 @@ export const isPick = (req: Approval): boolean => Boolean(req.choices?.length);
  */
 export const isPlain = (req: Approval): boolean => !isPick(req) && !req.inputs?.length && req.tool !== "sign_in";
 
+/** Purely in-memory setup for an unsent conversation draft; nothing is persisted to the daemon or Git until the first prompt. */
+export interface DraftSetup {
+	/** Selected folder (`undefined` = Agent workspace). */
+	folder?: string;
+	/** Whether `folder` is inside a Git repository (read-only probe). */
+	repo?: boolean;
+	/** Top-level Git repository path when `repo` is true. */
+	repoRoot?: string;
+	/** Currently checked-out branch of the repo, if not detached. */
+	head?: string;
+	/** True when the repo is in a detached HEAD state. */
+	detached?: boolean;
+	/** Available branches probed from the repo. */
+	branches: string[];
+	/** True while probing Git branches for `folder`. */
+	probing?: boolean;
+	/** Whether to create a Git worktree on first prompt (only meaningful when `repo` is true). */
+	worktree: boolean;
+	/** Selected base branch/ref to branch the worktree from (defaults to `head`). */
+	base?: string;
+	/** Group to assign the conversation to on first prompt. */
+	group?: string;
+	/** Optional Work loop mode (`"goal"` or `"swarm"`), shown as an attached strip above the composer. */
+	loop?: "goal" | "swarm";
+}
+
+export interface DraftOptions {
+	agent?: string;
+	folder?: string;
+	worktree?: boolean;
+	base?: string;
+	group?: string;
+	loop?: "goal" | "swarm";
+	/** Reuse an identical untouched blank draft when true (default true). */
+	reuse?: boolean;
+}
+
 /** One tab: a conversation, the work of one task, or the event log. */
 export class Tab extends Model {
 	id = uid();
@@ -328,6 +365,12 @@ export class Tab extends Model {
 	mode?: AgentInfo["mode"];
 	/** The worktree it works in, if it has one: its branch, base, checkout path, and parent repository. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
+	/** Present while this chat tab is an unsent lazy draft (agent, folder, worktree, base branch, group, goal/swarm are editable in memory). */
+	draftSetup?: DraftSetup;
+	/** In-flight read-only Git branch probe for `draftSetup.folder`, awaited before first-prompt materialization. */
+	draftProbe?: Promise<void>;
+	/** Monotonic counter so stale async folder probes never overwrite a newer selection. */
+	draftProbeSeq = 0;
 	programs: Program[] = [];
 	/** Whether `programs` has been read once, so an empty list is told apart from one not read yet. */
 	programsRead = false;
@@ -393,6 +436,10 @@ export class Tab extends Model {
 
 	get busy(): boolean {
 		return this.running.size > 0;
+	}
+
+	get isDraft(): boolean {
+		return this.draftSetup !== undefined;
 	}
 
 	get drafted(): boolean {
@@ -4776,6 +4823,10 @@ export class Store extends Model {
 		for (const tab of tabs) {
 			if (tab.kind !== "chat") continue;
 			if (!detach) {
+				if (tab.draftSetup) {
+					this.placed.delete(tab.key);
+					continue;
+				}
 				if (tab.drafted || tab.stashes.length) this.envDrafts().set(tab.key, { draft: tab.draft, attachments: tab.attachments, quotes: tab.quotes, stashes: tab.stashes });
 				// The conversation's terminal ends with its last tab.
 				if (!this.tabs.some((t) => t.kind === "chat" && t.key === tab.key)) void bridge.termClose(tab.key).catch(() => {});
@@ -4845,11 +4896,209 @@ export class Store extends Model {
 		return this.pick({ title, items: this.agents.map((x) => ({ value: x.id, label: x.id, about: x.description || x.model })), current: this.agentInFront() });
 	}
 
-	/** A new conversation: with the agent that is named, else with the one in front, else the owner is asked with whom. */
+	/** Deduplicated list of known project folders across conversations and git status (excluding internal `.pine/worktrees/` paths). */
+	knownFolders(): string[] {
+		const seen = new Map<string, number>();
+		const note = (dir: string | undefined, at: number) => {
+			if (!dir) return;
+			const norm = dir.replace(/\\/g, "/");
+			if (norm.includes("/.pine/worktrees/")) return;
+			const prev = seen.get(dir) ?? -1;
+			if (at > prev) seen.set(dir, at);
+		};
+		for (const list of this.conversations.values()) {
+			for (const c of list) {
+				if (c.worktree?.repo) note(c.worktree.repo, c.last ?? 0);
+				else if (c.folder) note(c.folder, c.last ?? 0);
+			}
+		}
+		for (const t of this.tabs) {
+			if (t.kind !== "chat") continue;
+			if (t.worktree?.repo) note(t.worktree.repo, t.createdAt);
+			else if (t.folder) note(t.folder, t.createdAt);
+		}
+		for (const dir of this.gitFolders.keys()) note(dir, 0);
+		return [...seen.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([dir]) => dir);
+	}
+
+	/** Pick a unique session name not already used by `agent`'s conversations or open tabs. */
+	private freshSessionFor(agent: string): string {
+		const taken = new Set<string>(["main"]);
+		for (const c of this.conversations.get(agent) ?? []) taken.add(c.session);
+		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) taken.add(t.session);
+		let name = sessionName();
+		while (taken.has(name)) name = sessionName();
+		return name;
+	}
+
+	/**
+	 * Unified 100% lazy draft entry point. Opens a fresh unsent chat tab with in-memory `draftSetup`
+	 * (zero daemon writes and zero Git mutations until the first prompt). Reuses an identical
+	 * untouched blank draft by default so repeated `+ New conversation` / `⌘T` never stacks empty tabs.
+	 */
+	async openDraft(opts: DraftOptions = {}): Promise<Tab | undefined> {
+		if (this.loadingWorkspace) return undefined;
+		if (!this.agents.length) this.agents = await this.askAgents().catch(() => this.agents);
+		const id = opts.agent ?? this.soleAgent()?.id ?? this.agentInFront() ?? (this.agent("main") ? "main" : this.agents[0]?.id);
+		if (!id) return undefined;
+		const folder = opts.folder || undefined;
+		const group = opts.group || undefined;
+		const loop = opts.loop;
+		if (opts.reuse !== false) {
+			const matches = (t: Tab): boolean => {
+				if (t.kind !== "chat" || !t.draftSetup || t.drafted || t.items.length > 0 || t.busy) return false;
+				if (t.agent !== id) return false;
+				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
+				if ((t.draftSetup.group ?? undefined) !== group) return false;
+				if ((t.draftSetup.loop ?? undefined) !== loop) return false;
+				if (opts.worktree !== undefined && t.draftSetup.worktree !== opts.worktree) return false;
+				if (opts.base !== undefined && t.draftSetup.base !== opts.base) return false;
+				return true;
+			};
+			const reusable = (this.active && matches(this.active) ? this.active : undefined) ?? this.tabs.find(matches);
+			if (reusable) {
+				if (this.active !== reusable) this.activate(reusable);
+				this.ask_("focus-input");
+				return reusable;
+			}
+		}
+		const session = this.freshSessionFor(id);
+		await this.openTab(id, session, true, true, undefined, true);
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
+		if (!tab) return undefined;
+		tab.draftSetup = {
+			branches: [],
+			worktree: opts.worktree ?? false,
+			...(opts.base ? { base: opts.base } : {}),
+			...(group ? { group } : {}),
+			...(loop ? { loop } : {}),
+		};
+		if (group) this.placed.set(tab.key, group);
+		if (folder) {
+			await this.setDraftFolder(tab, folder, { worktree: opts.worktree, base: opts.base });
+		}
+		tab.touch();
+		this.touch();
+		this.ask_("focus-input");
+		return tab;
+	}
+
+	/** Switch which agent owns an unsent draft (no-op once the first prompt has been sent). */
+	setDraftAgent(tab: Tab, agentId: string): void {
+		if (tab.kind !== "chat" || !tab.draftSetup) return;
+		const info = this.agent(agentId);
+		if (!info || tab.agent === agentId) return;
+		const oldKey = tab.key;
+		if (tab.draftSetup.group) {
+			this.placed.delete(oldKey);
+			tab.draftSetup.group = undefined;
+		}
+		tab.agent = agentId;
+		tab.workspace = info.workspace;
+		if (info.workspace) learnHome(info.workspace);
+		const collision = this.tabs.some((t) => t !== tab && t.kind === "chat" && t.agent === agentId && t.session === tab.session) || (this.conversations.get(agentId) ?? []).some((c) => c.session === tab.session);
+		if (collision) tab.session = this.freshSessionFor(agentId);
+		tab.touch();
+		this.touch();
+	}
+
+	/** Set or clear the candidate folder on an unsent draft and run a read-only Git branch probe. */
+	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string }): Promise<void> {
+		if (tab.kind !== "chat" || !tab.draftSetup) return;
+		const seq = ++tab.draftProbeSeq;
+		const setup = tab.draftSetup;
+		if (!folder) {
+			setup.folder = undefined;
+			setup.repo = false;
+			setup.repoRoot = undefined;
+			setup.head = undefined;
+			setup.detached = false;
+			setup.branches = [];
+			setup.probing = false;
+			setup.worktree = false;
+			setup.base = undefined;
+			tab.folder = undefined;
+			tab.repo = false;
+			tab.draftProbe = undefined;
+			tab.touch();
+			this.touch();
+			return;
+		}
+		setup.folder = folder;
+		setup.repo = undefined;
+		setup.repoRoot = undefined;
+		setup.head = undefined;
+		setup.detached = false;
+		setup.branches = [];
+		setup.probing = true;
+		setup.worktree = opts?.worktree ?? false;
+		setup.base = opts?.base;
+		tab.folder = folder;
+		tab.repo = undefined;
+		tab.touch();
+		this.touch();
+		const run = (async () => {
+			const probed: RepoBranches = await api.gitBranches(folder).catch((): RepoBranches => ({ repo: false, branches: [] }));
+			if (!tab.draftSetup || tab.draftProbeSeq !== seq) return;
+			tab.draftSetup.probing = false;
+			tab.draftSetup.repo = probed.repo;
+			tab.repo = probed.repo;
+			tab.draftSetup.repoRoot = probed.root;
+			tab.draftSetup.head = probed.head;
+			tab.draftSetup.detached = probed.detached;
+			tab.draftSetup.branches = probed.branches;
+			if (probed.repo) {
+				tab.draftSetup.worktree = opts?.worktree !== undefined ? opts.worktree : this.worktreeByDefault;
+				tab.draftSetup.base = opts?.base ?? probed.head ?? probed.branches[0];
+			} else {
+				tab.draftSetup.worktree = false;
+				tab.draftSetup.base = undefined;
+			}
+			tab.touch();
+			this.touch();
+		})();
+		tab.draftProbe = run;
+		await run;
+	}
+
+	/** Toggle Local vs. Worktree checkout mode on an unsent Git draft. */
+	setDraftWorktree(tab: Tab, worktree: boolean): void {
+		if (tab.kind !== "chat" || !tab.draftSetup?.repo) return;
+		tab.draftSetup.worktree = worktree;
+		if (worktree && !tab.draftSetup.base) tab.draftSetup.base = tab.draftSetup.head ?? tab.draftSetup.branches[0];
+		tab.touch();
+		this.touch();
+	}
+
+	/** Pick the base branch/ref for an unsent Git worktree draft. */
+	setDraftBase(tab: Tab, base: string): void {
+		if (tab.kind !== "chat" || !tab.draftSetup?.repo) return;
+		tab.draftSetup.base = base;
+		tab.touch();
+		this.touch();
+	}
+
+	/** Switch or clear the Goal/Swarm loop mode on an unsent draft. */
+	setDraftLoop(tab: Tab, loop: "goal" | "swarm" | undefined): void {
+		if (tab.kind !== "chat" || !tab.draftSetup) return;
+		tab.draftSetup.loop = loop;
+		tab.touch();
+		this.touch();
+	}
+
+	/** Open the unified draft pre-configured for a Goal. */
+	async openGoalDraft(opts?: Omit<DraftOptions, "loop">): Promise<Tab | undefined> {
+		return this.openDraft({ ...opts, loop: "goal" });
+	}
+
+	/** Open the unified draft pre-configured for a Swarm. */
+	async openSwarmDraft(opts?: Omit<DraftOptions, "loop">): Promise<Tab | undefined> {
+		return this.openDraft({ ...opts, loop: "swarm" });
+	}
+
+	/** A new conversation: opens the unified lazy draft with smart defaults (scoped > active > main). */
 	async newConversation(agent?: string): Promise<void> {
-		if (this.loadingWorkspace) return;
-		const id = agent ?? this.agentInFront() ?? (await this.whichAgent("New conversation with"));
-		if (id) await this.openTab(id, sessionName(), true, true, undefined, true);
+		await this.openDraft(agent ? { agent } : undefined);
 	}
 
 	// ---- groups of conversations -----------------------------------------------------------------
@@ -4857,14 +5106,9 @@ export class Store extends Model {
 	// sorted); the side bar draws them and changes them through the control API. A conversation moves
 	// with its branches, and a branch is never moved by itself.
 
-	/** A new conversation with an agent, put into a group from the start. */
+	/** A new conversation with an agent, placed into a group lazily on first prompt. */
 	async newConversationIn(agent: string, group: string): Promise<void> {
-		const session = sessionName();
-		await this.openTab(agent, session, true, true, undefined, true);
-		await this.tabsSaved;
-		if (!(await this.attempt(() => api.setGroup(agent, session, group)))) return;
-		this.placed.set(`${agent}:${session}`, group);
-		await this.refreshConversations(agent);
+		await this.openDraft({ agent, group });
 	}
 
 	/** Put a conversation into a group (made if there is none of that name), or with null take it out. */
@@ -4989,11 +5233,12 @@ export class Store extends Model {
 		if (made && this.active?.kind === "chat") this.active.note(worktreeNote(made));
 	}
 
-	/** A new conversation in a worktree: of the folder of the conversation in front, or of one the owner picks. */
+	/** A new conversation in a worktree: opens the unified lazy draft pre-filled with the active repo (or a chosen one) and worktree enabled. */
 	async newInWorktree(): Promise<void> {
 		const front = this.active?.kind === "chat" ? this.active : undefined;
-		const dir = front?.folder && !front.worktree ? front.folder : await this.chooseFolder("Choose a repository for a new conversation in a worktree");
-		if (dir) await this.openFolder(dir, front?.folder && !front.worktree ? front.agent : undefined, true);
+		const activeDir = front?.worktree?.repo ?? (front?.folder && (front.repo || front.draftSetup?.repo) ? front.folder : undefined);
+		const dir = activeDir ?? (await this.chooseFolder("Choose a repository for a new conversation in a worktree"));
+		if (dir) await this.openDraft({ agent: activeDir ? front?.agent : undefined, folder: dir, worktree: true });
 	}
 
 	/** What a conversation's tabs show of its model, as the daemon says now. */
@@ -5597,6 +5842,80 @@ export class Store extends Model {
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
 		const typed = [designBlock, typed0].filter(Boolean).join("\n\n");
 		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length))) || tab.kind !== "chat") return;
+		// Lazy draft materialization: persist folder -> worktree(base) -> group before firing the first prompt.
+		let startLoop: "goal" | "swarm" | undefined;
+		if (tab.draftSetup) {
+			if (tab.draftProbe) await tab.draftProbe;
+			const setup = tab.draftSetup;
+			const key = `${tab.agent}:${tab.session}`;
+			let attachedFolder = false;
+			let attachedGroup = false;
+			try {
+				if (setup.folder) {
+					this.bumpOwnFolder(key, 1);
+					try {
+						const done = await api.setFolder(tab.agent, tab.session, setup.folder);
+						attachedFolder = true;
+						tab.folder = done.folder;
+						tab.repo = done.repo;
+					} catch (e) {
+						this.bumpOwnFolder(key, -1);
+						throw e;
+					}
+					if (setup.repo && setup.worktree) {
+						this.bumpOwnFolder(key, 1);
+						try {
+							const made = await api.makeWorktree(tab.agent, tab.session, undefined, setup.base);
+							tab.folder = made.folder ?? tab.folder;
+							tab.repo = true;
+							tab.worktree = { branch: made.branch, base: made.base ?? setup.base ?? "", path: made.path, repo: made.repo ?? setup.repoRoot ?? setup.folder };
+							tab.note(worktreeNote(made));
+						} catch (e) {
+							this.bumpOwnFolder(key, -1);
+							throw e;
+						}
+					}
+				}
+				if (setup.group) {
+					const res = await api.setGroup(tab.agent, tab.session, setup.group);
+					attachedGroup = true;
+					this.placed.set(key, res.group ?? setup.group);
+				}
+			} catch (e) {
+				if (attachedGroup) {
+					this.placed.delete(key);
+					await api.setGroup(tab.agent, tab.session, null).catch(() => {});
+				}
+				if (attachedFolder && !tab.worktree) {
+					this.bumpOwnFolder(key, 1);
+					await api.setFolder(tab.agent, tab.session, null).catch(() => this.bumpOwnFolder(key, -1));
+				}
+				tab.folder = setup.folder;
+				tab.repo = setup.repo;
+				if (!alone && !tab.draft) tab.draft = raw;
+				this.flash(`Could not start conversation: ${errText(e)}`, "bad", 7000);
+				tab.note(`Not sent: ${errText(e)}`, "bad");
+				tab.touch();
+				this.touch();
+				return;
+			}
+			startLoop = setup.loop;
+			tab.draftSetup = undefined;
+			tab.draftProbe = undefined;
+		}
+		if (startLoop) {
+			if (pins.length) void this.clearDesignPins(tab);
+			if (typed) tab.inputs.push(typed);
+			if (!alone) tab.draft = "";
+			const titleKey = `${tab.agent}:${tab.session}`;
+			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+			if (typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(typed), 48));
+			if (startLoop === "goal") await this.setGoal(tab, typed);
+			else await this.setSwarm(tab, typed);
+			void this.refreshConversations(tab.agent);
+			this.touch();
+			return;
+		}
 		if (pins.length) void this.clearDesignPins(tab);
 		if (typed) tab.inputs.push(typed);
 		const quotes = alone ? [] : tab.quotes.splice(0);
@@ -5816,6 +6135,7 @@ export class Store extends Model {
 
 	async setFolder(tab: Tab, folder: string | null): Promise<void> {
 		if (tab.kind !== "chat") return;
+		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
 		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
 		if (!r) return;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) ((t.folder = r.folder), (t.repo = r.repo), t.codeTick++);
@@ -6692,7 +7012,8 @@ export class Store extends Model {
 				if (this.loadingWorkspace) return;
 				this.agents = await this.askAgents().catch(() => this.agents);
 				const id = await this.pick({ title: "New conversation with", items: this.agents.map((x) => ({ value: x.id, label: x.id, about: x.description || x.model })), current: chat?.agent });
-				return id ? this.openTab(id, sessionName(), true, true, undefined, true) : undefined;
+				if (id) await this.openDraft({ agent: id });
+				return;
 			}
 			case "new-worktree":
 				if (this.loadingWorkspace) return;
@@ -6700,7 +7021,8 @@ export class Store extends Model {
 			case "open-folder": {
 				if (this.loadingWorkspace) return;
 				const dir = await this.chooseFolder("Open a folder for a conversation");
-				return dir ? this.openFolder(dir, undefined, false, true) : undefined;
+				if (dir) await this.openDraft({ folder: dir });
+				return;
 			}
 			case "close":
 				return tab ? this.closeTab(tab) : void bridge.closeWindow?.();

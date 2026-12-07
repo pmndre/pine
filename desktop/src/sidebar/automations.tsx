@@ -1,6 +1,7 @@
-import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
+import { ChevronDownIcon, ClockIcon, FolderIcon, type LucideIcon, MailIcon, PlusIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
@@ -10,7 +11,7 @@ import { store, useModel } from "../model.ts";
 import { ago, oneLine, shortAgo, until } from "../text.ts";
 import { changed, goTo, LISTS, openThing, routeSaid, sourcePlace, whenShort } from "../things.ts";
 import { useLoad } from "../use-load.ts";
-import { AddButton, AddMenu, ForAgent } from "./add-menu.tsx";
+import { AddButton, ForAgent } from "./add-menu.tsx";
 import { ConversationsSkeleton, EntryRows, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
@@ -63,9 +64,18 @@ const NewAutomationButton = () => <AddButton action="new-automation" label="New 
 
 export function AutomationsNew() {
 	return (
-		<AddMenu label="New automation">
-			<AutomationItems />
-		</AddMenu>
+		<DropdownMenu>
+			<DropdownMenuTrigger render={<Button variant="outline" size="sm" data-actions="lens" className="w-full justify-start" />}>
+				<PlusIcon data-icon="inline-start" />
+				<span className="truncate">New automation</span>
+				<ChevronDownIcon data-icon="inline-end" className="ml-auto text-muted-foreground" />
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="start" className="w-fit min-w-52">
+				<DropdownMenuGroup>
+					<AutomationItems />
+				</DropdownMenuGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
 	);
 }
 

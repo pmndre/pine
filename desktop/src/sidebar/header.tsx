@@ -31,12 +31,16 @@ const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */
 let focusPickerUntil = 0;
 
-/** What every lens has at its top: which agents it shows beside its actions, and the selection bar when rows are picked. */
+/** What every lens has at its top: primary creation CTA directly below LensBar, agent filter + view menu toolbar, and selection bar. */
 export function LensHeader({ picking, setPicking }: { picking: boolean; setPicking: (open: boolean) => void }) {
 	const s = store;
 	if (s.lens === "search") return <SearchHeader />;
+	const { New } = LENS_VIEW[s.lens];
 	return (
 		<>
+			<div data-slot="lens-primary-action" className={cn("pt-1", s.waitingForDaemon && "pointer-events-none opacity-50")} inert={s.waitingForDaemon || undefined}>
+				<New />
+			</div>
 			<AgentToolbar picking={picking} setPicking={setPicking} />
 			{s.selected.size ? <SelectionBar /> : null}
 		</>
@@ -60,7 +64,7 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 	const renaming = edited && edit?.what === "rename";
 	const lens = s.lens;
 	const view = s.lensView(lens);
-	const { New, counts, state } = LENS_VIEW[lens];
+	const { counts, state } = LENS_VIEW[lens];
 	const { empty, unfilteredEmpty } = state();
 	const atDefault = s.viewAtDefault(lens);
 	const sort = s.sort();
@@ -112,7 +116,6 @@ function AgentToolbar({ picking, setPicking }: { picking: boolean; setPicking: (
 						<AgentPicker agents={s.agents} scope={s.scope} standing={(id) => s.standing(id)} onPick={pick} onToggle={(id) => s.toggleScope(id)} onMenu={(id) => void rowMenu(id)} onNewAgent={() => ((s.newAgent = true), s.touch())} onContextMenu={sole ? (e) => (e.preventDefault(), void agentMenu(sole)) : undefined} onClosed={closed} returnFocus={!next} open={picking} onOpenChange={setPicking}>
 							{sole ? (close) => <AgentActions a={sole} close={close} onEdit={(what) => later(sole.id, what)} /> : undefined}
 						</AgentPicker>
-						<New />
 						<ViewMenu
 							groups={groupByOptions(lens, s.scope)}
 							group={s.groupBys(lens)}

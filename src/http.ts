@@ -304,6 +304,11 @@ export class HttpServer {
 				if (url.pathname === "/work") return send(200, this.manager.workList());
 				if (url.pathname === "/worktrees") return send(200, await this.manager.listWorktrees());
 				if (url.pathname === "/git/status") return send(200, await this.manager.gitStatus(q.get("fresh") === "1"));
+				if (url.pathname === "/git/branches") {
+					const dir = q.get("dir");
+					if (!dir) throw new HttpError(400, "dir required");
+					return send(200, await this.manager.gitBranches(dir));
+				}
 				if (parts[0] === "boards" && parts.length === 2) {
 					const found = this.manager.boardView(Number(parts[1]));
 					return found ? send(200, found) : send(404, { error: "no such board" });
@@ -930,7 +935,7 @@ export class HttpServer {
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				if (parts[3] === "merge" && body.how !== undefined && body.how !== "merge" && body.how !== "squash") throw new HttpError(400, 'how: "merge" (the default) or "squash"');
 				try {
-					if (parts.length === 3) return send(200, await this.manager.makeWorktree(parts[1], body.session, { name: typeof body.name === "string" ? body.name : undefined }));
+					if (parts.length === 3) return send(200, await this.manager.makeWorktree(parts[1], body.session, { name: typeof body.name === "string" ? body.name : undefined, base: typeof body.base === "string" ? body.base : undefined }));
 					if (parts[3] === "merge") return send(200, await this.manager.mergeWorktree(parts[1], body.session, body.how === "squash" ? "squash" : "merge", typeof body.message === "string" ? body.message : undefined));
 					if (parts[3] === "update") return send(200, await this.manager.updateWorktree(parts[1], body.session));
 					return send(200, await this.manager.discardWorktree(parts[1], body.session, { keepBranch: body.keepBranch === true }));

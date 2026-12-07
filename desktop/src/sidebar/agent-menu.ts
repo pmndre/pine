@@ -2,10 +2,10 @@ import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import type { AgentInfo } from "../api.ts";
 import { store } from "../model.ts";
 
-/** Asks for a folder and opens a new conversation that works in it, with the agent named, or else the one the owner picks. */
+/** Asks for a folder and opens the unified lazy draft pre-filled with that folder and agent. */
 export async function pickFolder(agent?: string): Promise<void> {
 	const dir = await store.chooseFolder(agent ? `Choose a folder for a conversation with ${agent}` : "Choose a folder for a conversation");
-	if (dir) await store.openFolder(dir, agent, false, true);
+	if (dir) await store.openDraft({ ...(agent ? { agent } : {}), folder: dir });
 }
 
 /**

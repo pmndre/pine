@@ -61,6 +61,14 @@ export interface GitStatus {
 	remote?: { configured: boolean };
 }
 
+export interface RepoBranches {
+	repo: boolean;
+	root?: string;
+	head?: string;
+	detached?: boolean;
+	branches: string[];
+}
+
 export class ApiError extends Error {
 	status: number;
 	data: any;
@@ -1058,7 +1066,15 @@ export const api = {
 			throw e;
 		}
 	},
-	makeWorktree: (agent: string, session: string, name?: string) => post<WorktreeMade>(`${a(agent)}/worktree`, { session, ...(name ? { name } : {}) }),
+	gitBranches: async (dir: string): Promise<RepoBranches> => {
+		try {
+			return await get<RepoBranches>(`/git/branches?dir=${e(dir)}`);
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 404) return { repo: false, branches: [] };
+			throw e;
+		}
+	},
+	makeWorktree: (agent: string, session: string, name?: string, base?: string) => post<WorktreeMade>(`${a(agent)}/worktree`, { session, ...(name ? { name } : {}), ...(base ? { base } : {}) }),
 	mergeWorktree: (agent: string, session: string, how: "merge" | "squash" = "merge") => post<{ how: string; commit: string; commits: number; updated?: string }>(`${a(agent)}/worktree/merge`, { session, how }),
 	updateWorktree: (agent: string, session: string) => post<{ merged: number } | { conflicts: string[] }>(`${a(agent)}/worktree/update`, { session }),
 	discardWorktree: (agent: string, session: string, keepBranch = false) => post<{ folder?: string }>(`${a(agent)}/worktree/remove`, { session, keepBranch }),

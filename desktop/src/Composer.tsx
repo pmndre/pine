@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CrosshairIcon, EyeIcon, FolderIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, ShieldIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ChevronDownIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, ShieldIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -10,10 +10,10 @@ import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, u
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
+import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { ModelEffortPicker } from "@/components/model-effort-picker";
-import { contextMenu } from "@/components/page-menu";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { StashChip } from "@/components/stash-chip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -22,10 +22,9 @@ import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
-import { SHOW_IN } from "./FileActions.tsx";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { type Attachment, attachmentMention, store, type Tab, useModel, useSignal } from "./model.ts";
-import { baseName, enterInsertsNewline, MODES, shortcut, size, submitsOnEnter, tilde } from "./text.ts";
+import { enterInsertsNewline, MODES, shortcut, size, submitsOnEnter } from "./text.ts";
 import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
 
 const MAX_FILE = 20 * 1024 * 1024;
@@ -527,6 +526,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					<AlertDescription>{voice === "starting" ? "" : "speak · ↩ when you are done · esc to discard"}{voiceNote ? ` · ${voiceNote}` : ""}</AlertDescription>
 				</Alert>
 			) : null}
+			<DraftLoopStrip tab={tab} />
 			{/* The files are pine's own (`attach`: its limits, a folder opened instead, base64 for the daemon).
 			    Not a form: the web client's page runs in a frame that may not submit one (no `allow-forms`,
 			    AGENTS.md rule 10), so the Send button sends by its click and Enter by `onKey`. */}
@@ -693,7 +693,17 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							ref={area as unknown as React.Ref<HTMLInputElement>}
 							render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="max-h-48 p-3 leading-snug" />}
 							data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
-							placeholder={card?.placeholder && (card.type || card.secret) ? card.placeholder : tab.busy ? `Say something to ${tab.agent} while it works…` : `Message ${tab.agent} · / for commands · @ for files`}
+							placeholder={
+								card?.placeholder && (card.type || card.secret)
+									? card.placeholder
+									: tab.draftSetup?.loop === "goal"
+										? "What should the agent achieve? It works until a judge says the goal is met"
+										: tab.draftSetup?.loop === "swarm"
+											? "Describe the job for sub-agents to split, execute, and verify…"
+											: tab.busy
+												? `Say something to ${tab.agent} while it works…`
+												: `Message ${tab.agent} · / for commands · @ for files`
+							}
 							onChange={(e) => {
 								// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
 								if (voice !== "off") endVoice(true);
@@ -786,42 +796,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									) : null}
 								</DropdownMenuContent>
 							</DropdownMenu>
-							<HoverTooltip>
-								<TooltipTrigger
-									render={
-										<InputGroupButton
-											size="sm"
-											className="min-w-0 shrink max-w-36 @max-lg/bar:size-8 @max-lg/bar:shrink-0 @max-lg/bar:px-0! @max-sm/bar:size-7"
-											data-control="folder"
-											onClick={() => void store.pickFolder(tab)}
-											onContextMenu={(e) => {
-												const dir = tab.folder ?? tab.workspace;
-												const branch = store.branchOf(tab);
-												if (!dir && !branch) return;
-												e.preventDefault();
-												const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
-												void contextMenu([
-													...(branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
-													...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
-													...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
-													{ id: "sep", label: "", separator: true },
-													{ id: "change", label: "Change Folder…" },
-												]).then((picked) => {
-													if (picked === "copy-branch" && branch) void store.copyText(branch, `Copied ${branch}.`);
-													else if (picked === "copy-path" && dir) void store.copyText(dir, "Copied the path.");
-													else if (picked === "reveal" && dir) void bridge.reveal(dir);
-													else if (picked === "change") void store.pickFolder(tab);
-												});
-											}}
-											aria-label={tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}
-										/>
-									}
-								>
-									<FolderIcon data-icon="inline-start" />
-									<span className="truncate @max-lg/bar:hidden">{tab.folder ? baseName(tab.folder) : "workspace"}</span>
-								</TooltipTrigger>
-								<TooltipContent>{tab.folder ? `Works in ${tab.folder}` : "Where this conversation works: the agent's workspace or one of your folders"}</TooltipContent>
-							</HoverTooltip>
 							{tainted ? (
 								<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>
@@ -903,8 +877,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</InputGroupAddon>
 				</InputGroup>
 			</div>
+			<ComposerFooterBar tab={tab} />
 			<input ref={picker} type="file" multiple hidden onChange={(e) => (void attach(tab, [...(e.target.files ?? [])]), (e.target.value = ""))} />
-			{tab.folder && !tab.items.length ? <div className="px-1 text-faint text-xs">{tab.agent}'s tools start in {tilde(tab.folder)} and can read and change the files there.</div> : null}
 		</>
 	);
 }

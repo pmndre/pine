@@ -14,7 +14,7 @@ const say = (word: string, answer: string) => mockMsg([{ text: answer }], `${wor
 
 async function fresh(p: Page): Promise<Tab> {
 	const had = p.store.tabs.length;
-	await p.until(async () => (await p.store.newConversation(), p.store.tabs.length > had), "a new conversation's tab");
+	await p.until(async () => (await p.store.openDraft({ reuse: false }), p.store.tabs.length > had), "a new conversation's tab");
 	return p.tab();
 }
 

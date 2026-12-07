@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { sandboxAvailable } from "../src/security.ts";
-import { Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, wasMerged, worktreeName } from "../src/worktrees.ts";
+import { branches, Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, validateBaseRef, wasMerged, worktreeName } from "../src/worktrees.ts";
 import { gitBrief, parsePorcelainV2, parseShortStat, worktreeDiffStat } from "../src/workspace-view.ts";
 import { harness, mockMsg, refused } from "./support/harness.ts";
 
@@ -846,3 +846,52 @@ test("wasMerged ignores worktrees manually fast-forwarded along base, while mark
 	assert.equal(ffRes.how, "ff");
 	assert.equal((await fetchGit()).worktrees["main:ff-merge"].merged, true, "FF merge through mergeWorktree shows merged");
 });
+
+test("worktrees: branches() probes git repos, detached HEAD, and plain folders; make({ base }) branches from explicit ref and rejects invalid/flag refs", boxed, async (t) => {
+	const { dir, git } = repository(t);
+	const plain = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-branches-plain-")));
+	t.after(() => fs.rmSync(plain, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+	// Plain folder returns repo: false without error.
+	assert.deepEqual(await branches(plain), { repo: false, branches: [] });
+
+	// Create a second branch `release` with its own commit while keeping `main` checked out.
+	git("checkout", "-qb", "release");
+	fs.writeFileSync(path.join(dir, "release.txt"), "v1\n");
+	git("add", "release.txt");
+	git("commit", "-qm", "release commit");
+	const releaseTip = git("rev-parse", "HEAD").trim();
+	git("checkout", "-q", "main");
+
+	const probed = await branches(dir);
+	assert.equal(probed.repo, true);
+	assert.equal(probed.head, "main");
+	assert.equal(probed.branches[0], "main", "checked-out HEAD branch listed first");
+	assert.ok(probed.branches.includes("release"));
+
+	// Validate ref security: flag injection, traversal, and malformed refs are rejected.
+	for (const bad of ["", "   ", "--orphan", "-c", "main..release", "main@{0}", "bad ref", "bad.lock", "/leading", "trailing/"]) {
+		assert.throws(() => validateBaseRef(bad), /base branch/i, `rejects ${JSON.stringify(bad)}`);
+		await assert.rejects(make({ folder: dir, name: "bad", kind: "conversation", base: bad }), /base branch/i);
+	}
+	await assert.rejects(make({ folder: dir, name: "missing", kind: "conversation", base: "no-such-branch" }), /not found/i);
+
+	// Creating a worktree with explicit `base: "release"` starts at release's commit and records base="release".
+	const wt = await make({ folder: dir, name: "from-release", kind: "conversation", base: "release" });
+	assert.equal(wt.base, "release");
+	assert.equal(wt.from, releaseTip);
+	assert.equal(fs.existsSync(path.join(wt.path, "release.txt")), true);
+	// Internal pine/* branches are excluded from branches() unless checked out.
+	const probedAfter = await branches(dir);
+	assert.equal(probedAfter.branches.includes(wt.branch), false, "pine/* branches excluded from base branch list");
+
+	// Detached HEAD probes cleanly.
+	git("checkout", "-q", "--detach", "HEAD");
+	const detached = await branches(dir);
+	assert.equal(detached.repo, true);
+	assert.equal(detached.head, undefined);
+	assert.equal(detached.detached, true);
+	assert.ok(detached.branches.includes("main"));
+	assert.ok(detached.branches.includes("release"));
+});
+

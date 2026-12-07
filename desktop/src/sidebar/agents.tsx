@@ -1,6 +1,6 @@
 import { Listbox } from "@ui-sdk/react/listbox";
 import type { ReactNode } from "react";
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderInputIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -18,7 +18,7 @@ import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { agentSectionKey, groupSectionKey, sectionTintStyle } from "../section-colors.ts";
 import { plural, shortAgo } from "../text.ts";
-import { agentItems, agentMenu, agentPicked, pickFolder } from "./agent-menu.ts";
+import { agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { DROP_TARGET, endDrag, startDrag, useDrop } from "./drag.ts";
 import { agentRail, conversationItems, conversationPicked, ConversationRow, ConversationsSkeleton, isLastAtDepth, rowsPick, SubtaskRow, treeRail, UNDER_ACTIONS } from "./rows.tsx";
 
@@ -175,8 +175,8 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 			{what ? <span className="min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : null}
 		</span>
 	);
-	// With the pointer or the keyboard on the line it makes room for its three buttons: `!`, since the stock button's room for one (pr-8) comes later in the stylesheet and would win.
-	const room = "group-hover/menu-item:pr-20! group-focus-within/menu-item:pr-20! max-md:pr-20!";
+	// With the pointer or the keyboard on the line it makes room for its two buttons (More and +).
+	const room = "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!";
 	const line = (
 		<SidebarMenu>
 			<SidebarMenuItem {...drop} className={DROP_TARGET} onContextMenu={(e) => (e.preventDefault(), void menu())}>
@@ -202,8 +202,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 								{mark ? <StatusMark standing={mark} /> : null}
 							</CollapsibleTrigger>
 						)}
-						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-13" data-agent-action="more" aria-haspopup="menu" aria-label={`More for ${a.id}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename ${a.id}, its color, its settings and more`}</TooltipContent></HoverTooltip>
-						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-agent-action="folder" aria-label={`Open a folder with ${a.id}`} onClick={() => void pickFolder(a.id)} />}><FolderInputIcon /></TooltipTrigger><TooltipContent>{`Open a folder with ${a.id}`}</TooltipContent></HoverTooltip>
+						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-agent-action="more" aria-haspopup="menu" aria-label={`More for ${a.id}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename ${a.id}, its color, its settings and more`}</TooltipContent></HoverTooltip>
 						<HoverTooltip><TooltipTrigger render={<SidebarMenuAction data-agent-action="new" aria-label={`New conversation with ${a.id}`} onClick={() => void s.newConversation(a.id)} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation with ${a.id}`}</TooltipContent></HoverTooltip>
 					</>
 				)}
