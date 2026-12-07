@@ -53,6 +53,13 @@ test("nest closes only the last sibling with a curved rail in curved and flush m
 
 	// Depth is capped at four levels.
 	assert.equal(nest(9, "curved", true), nest(4, "curved", true));
+
+	// Wide mode shifts nested rails +4px to drop from the center of a 24px wide slot in flush AgentSection rows.
+	assert.equal(nest(0, "flush", true, false, true), "");
+	assert.ok(nest(1, "flush", true, false, true).startsWith("ml-[19.5px] "));
+	assert.ok(nest(1, "flush", true, true, true).includes("before:bottom-3.5"));
+	assert.ok(nest(2, "flush", false, false, true).startsWith("ml-10 "));
+	assert.equal(nest(9, "flush", true, false, true), nest(4, "flush", true, false, true));
 });
 
 test("isLastAtDepth detects the closing sibling at each branch depth", () => {

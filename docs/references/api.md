@@ -12,7 +12,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 | Request | Purpose |
 |---|---|
 | `GET /health` | Liveness (no token) |
-| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; on `/agents`, `modelProblem` says why an agent's model cannot answer, `ownModel` marks a per-agent override in `agent.json`, and `onboarded` is `true` on the main agent once any agent has answered an owner prompt. `/status` has `approvals` (open approvals) and `questions` (open questions of agents: those of a conversation's latest turn, until you write again) |
+| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; on `/agents`, `modelProblem` says why an agent's model cannot answer, `ownModel` marks a per-agent override in `agent.json`, and `onboarded` is `true` on the main agent once any agent has answered an owner prompt. `/status` has `approvals` (open approvals) and `questions` (open questions of agents, as `GET /questions` lists them) |
 | `GET /models` | Models with credentials, as `provider/id` |
 | `POST /models/refresh` | Reads `models.json` and `.env` again |
 | `GET /acp` | The ACP programs installed: id, name, version, models, whether it runs, which agents use it, and for a local binary `sha256` and `local` (`from`, macOS `signature`) ([acp.md](acp.md)); while one is installed or asked, `progress` by its id: `step` (`download`, `unpack`, `npm`, `copy`, `ask`) and of a download the bytes `done` of `total`; while one signs in, `signIn` (`POST /acp/login`); `limit`, its usage limit as it reported it last |
@@ -34,7 +34,7 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 
 | Request | Purpose |
 |---|---|
-| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, subagentWait? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
+| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, context?, subagentWait? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
 | `GET /agents/<id>/model?session=` | The conversation's effective model (`model`), its per-conversation override (`override`, if set), and `modelProblem` if it cannot answer |
 | `POST /agents/<id>/model` `{ model, session? }` | With `session`: sets that conversation's model (`null` goes back to the agent's default), leaving other conversations unchanged. Without `session`: sets and saves the agent's default model |
 | `GET /agents/<id>/thinking?session=` | The conversation's effective reasoning level (`thinking`) and its per-conversation override (`override`, if set) |
@@ -98,7 +98,18 @@ errors are `{ "error": "..." }`. `session` names a conversation and defaults to 
 
 `always: true` stops the same question for the conversation. A request with `inputs` (a token, a
 password) needs `values: { <name>: "..." }`. An agent's `question` is no approval: it is answered by
-`POST /agents/<id>/prompt` in its conversation, as any message.
+your next message in its conversation, or one by one below.
+
+## Questions
+
+An agent's `question` stays open until you answer it: your next message in its conversation
+answers all that are open there, and a turn a schedule or an event starts in between does not.
+
+| Request | Purpose |
+|---|---|
+| `GET /questions?status=&agent=&session=&limit=` | Questions, newest first: `id`, `agent`, `session`, `task`, `at`, `question`, `header?`, `options?`, `multiSelect?`, `state` (`open`, `answered`, `cancelled`), `answer?`, `by?` (`message`, `api`, `source:<name>`), `created`, `decided?`. `status`: `open` (default), `answered`, `cancelled`, `all` |
+| `POST /questions/<id>/answer` `{ answer }` | Answers that question alone, as your message in its conversation (a bare number picks that option); the turn's other questions stay open. `{ decided: true, task }`, or once it was settled `{ decided: false, already: true, state, answer?, by? }` |
+| `POST /questions/<id>/cancel` | Closes it without an answer; nobody is woken. Answers as above |
 
 ## Folders, worktrees and files
 
@@ -181,7 +192,7 @@ you: whoever has the token is you. Each POST matches the tool or command named.
 | `POST /settings` `{ key, value }` | Changes one (`set_setting`); `"default"` removes it. Answers `{ key, now, live }` |
 | `GET /themes` | Themes of the `themes` folder with colors, the one in force (`theme`), `chosen` |
 | `GET /views`, `GET /views/<name>` | Views (`views`, `view`, `chosen`), and one view's code without types ([views.md](views.md)) |
-| `GET /agents/<id>/detail` | `{ id, main, description, color?, scroll, workspace, dir, model?, defaultModel, thinking, mode, tools, allTools, delegates, listen, publish, network, read, write, holdings, files }`; `files` has `instructions`, `soul`, `tooling`, `memory`, `rules`. Change with `POST /agents/<id>/update` |
+| `GET /agents/<id>/detail` | `{ id, main, description, color?, scroll, workspace, dir, model?, defaultModel, thinking, mode, tools, allTools, delegates, listen, publish, context, network, read, write, holdings, files }`; `files` has `instructions`, `soul`, `tooling`, `memory`, `rules`; `context` is the further instruction files of `agent.json`, as full paths. Change with `POST /agents/<id>/update`, where `context` is the whole new list (each file must exist; `[]` takes them away) |
 | `GET /shared`, `POST /shared` `{ name, text }` | The files for all agents (`AGENTS.md`, `TOOLS.md`, `USER.md`) as `{ name, about, text }`, and replacing one |
 | `GET /skills` | Every skill with its `instructions` |
 | `GET /skills/unread` | The `SKILL.md` files that are not loaded: `{ file, why, scope, managed, agent?, session? }` |

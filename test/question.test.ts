@@ -184,6 +184,218 @@ test("question: a call that never runs (refused at the gate) records nothing, an
 	await h.close();
 });
 
+test("question: a turn a schedule starts in the meantime leaves the question open, and only the owner's own message answers it", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const answered = heard(h, "question/answered");
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which database?" })] }, { text: "asked" }]), ...owner });
+	// A schedule's turn in the same conversation is the latest now: the question is still open.
+	await h.pine.agents.run({ agent: "main", prompt: "check the backups", kind: "event", ...owner });
+	const listed = (await api(h)("GET", "/questions")).body;
+	assert.deepEqual(listed.map((q: any) => [q.question, q.state]), [["Which database?", "open"]]);
+	assert.equal((await api(h)("GET", "/status")).body.questions, 1);
+	await h.pine.agents.run({ agent: "main", prompt: "sqlite", ...owner });
+	await h.pine.bus.drain();
+	assert.deepEqual((await api(h)("GET", "/questions")).body, []);
+	assert.deepEqual((await api(h)("GET", "/questions?status=answered")).body.map((q: any) => [q.id, q.by]), [[listed[0].id, "message"]]);
+	assert.deepEqual(answered.map((e) => [e.id, e.by]), [[listed[0].id, "message"]]);
+	await h.close();
+});
+
+test("question: answered or cancelled once by id through the control API; the turn's other questions stay open, and a second client hears it was settled", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const answered = heard(h, "question/answered");
+	const cancelled = heard(h, "question/cancelled");
+	const run = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which database?", options: [{ label: "sqlite" }, { label: "postgres" }] }), call("question", { question: "Which color?" })] }, { text: "asked" }]), ...owner });
+	const [color, db] = (await api(h)("GET", "/questions?agent=main&session=main")).body;
+	assert.deepEqual([db.question, db.at, db.options.length, color.at], ["Which database?", 0, 2, 1]);
+
+	const first = await api(h)("POST", `/questions/${db.id}/answer`, { answer: "2" });
+	assert.equal(first.body.decided, true);
+	assert.deepEqual(await api(h)("POST", `/questions/${db.id}/answer`, { answer: "1" }), { status: 200, body: { decided: false, already: true, state: "answered", answer: "postgres", by: "api" } });
+	await h.pine.agents.wait(first.body.task);
+	await h.pine.bus.drain();
+	const message = h.pine.tasks.get(first.body.task)!;
+	assert.deepEqual([message.session, message.meta.trust, message.meta.body, message.meta.answers], ["main", "owner", "postgres", db.id]);
+	// Owner-only fields: the option's number, never what the agent wrote.
+	assert.deepEqual(answered, [{ id: db.id, agent: "main", session: "main", task: run.id, at: 0, choice: 2, by: "api", message: message.id }]);
+	assert.deepEqual((await api(h)("GET", "/questions")).body.map((q: any) => q.id), [color.id], "an answer to one leaves the other open");
+
+	assert.deepEqual((await api(h)("POST", `/questions/${color.id}/cancel`)).body, { decided: true });
+	assert.deepEqual((await api(h)("POST", `/questions/${color.id}/answer`, { answer: "green" })).body, { decided: false, already: true, state: "cancelled", by: "api" });
+	assert.equal(h.pine.agents.answerQuestion({ task: run.id, at: 1 }, "green", { via: '"chat"', reply: { topic: "out/test" } }), false, "a source's reply to a cancelled question answers nothing");
+	await h.pine.bus.drain();
+	assert.equal(cancelled.length, 1);
+	assert.equal(h.pine.tasks.list({ agent: "main", limit: 10 }).length, 2, "a cancel wakes nobody, nor does a late answer");
+	assert.equal((await api(h)("POST", "/questions/999/answer", { answer: "x" })).status, 404);
+	assert.equal((await api(h)("GET", "/questions?status=all&limit=abc")).status, 200, "a limit that is no number is the default");
+	await h.close();
+});
+
+test("question: an answer steered into work that ends before reading it is still the answer to that one question: the turn's others stay open", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which database?" }), call("question", { question: "Which color?" })] }, { text: "asked" }]), ...owner });
+	const [color, db] = (await api(h)("GET", "/questions")).body;
+	// Work in the same conversation, at the model: the answer is steered into it, and the work is stopped before it reads it.
+	h.mock.state.scripts.busy = [{ text: "never", until: () => false }];
+	const busy = h.pine.agents.submit({ agent: "main", prompt: "@@REF:busy@@", kind: "event", ...owner });
+	await until(() => h.pine.agents.status().running.length === 1 && h.mock.state.requests.length >= 2, 5000, "the work to be at the model");
+	const { body } = await api(h)("POST", `/questions/${db.id}/answer`, { answer: "sqlite" });
+	assert.equal(h.pine.tasks.get(body.task)!.meta.steered, busy.id);
+	h.pine.agents.cancel(busy.id);
+	await until(() => h.pine.tasks.list({ agent: "main", limit: 20 }).some((t) => t.meta.requeued && t.status === "done"), 5000, "the answer as work of its own");
+	const requeued = h.pine.tasks.list({ agent: "main", limit: 20 }).find((t) => t.meta.requeued)!;
+	assert.equal(requeued.meta.answers, db.id);
+	assert.deepEqual((await api(h)("GET", "/questions")).body.map((q: any) => q.id), [color.id]);
+	// The question's answer link followed the requeued turn: undoing it reopens the question.
+	await h.pine.agents.undo("main", "main");
+	assert.deepEqual((await api(h)("GET", "/questions")).body.map((q: any) => q.id), [color.id, db.id]);
+	await h.close();
+});
+
+test("question: undoing an API answer reopens the question, redo restores it, and it can be re-answered once undone", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which database?", options: [{ label: "sqlite" }, { label: "postgres" }] })] }, { text: "asked" }]), ...owner });
+	const [q] = (await api(h)("GET", "/questions")).body;
+
+	const first = await api(h)("POST", `/questions/${q.id}/answer`, { answer: "1" });
+	assert.equal(first.body.decided, true);
+	await h.pine.agents.wait(first.body.task);
+	assert.deepEqual((await api(h)("GET", "/questions")).body, []);
+	assert.deepEqual((await api(h)("GET", "/questions?status=answered")).body.map((r: any) => [r.id, r.state, r.answer, r.by]), [[q.id, "answered", "sqlite", "api"]]);
+
+	// Undoing the answer turn reopens the question and keeps it from being pruned as settled.
+	await h.pine.agents.undo("main", "main");
+	const reopened = (await api(h)("GET", "/questions")).body;
+	assert.equal(reopened.length, 1);
+	assert.deepEqual([reopened[0].id, reopened[0].state, reopened[0].answer, reopened[0].by, reopened[0].decided], [q.id, "open", undefined, undefined, undefined]);
+	assert.equal(h.pine.tasks.pruneQuestions(-1), 0, "a reopened question is not pruned as settled");
+
+	// Redo brings the answer turn back, so the question returns to answered.
+	await h.pine.agents.redo("main", "main");
+	assert.deepEqual((await api(h)("GET", "/questions")).body, []);
+	const restored = (await api(h)("GET", "/questions?status=answered")).body;
+	assert.deepEqual(restored.map((r: any) => [r.id, r.state, r.answer, r.by]), [[q.id, "answered", "sqlite", "api"]]);
+	assert.equal(typeof restored[0].decided, "number");
+
+	// Undoing again allows settling the question with a new answer.
+	await h.pine.agents.undo("main", "main");
+	const second = await api(h)("POST", `/questions/${q.id}/answer`, { answer: "2" });
+	assert.equal(second.body.decided, true);
+	await h.pine.agents.wait(second.body.task);
+	assert.deepEqual((await api(h)("GET", "/questions")).body, []);
+	assert.deepEqual((await api(h)("GET", "/questions?status=answered")).body.map((r: any) => [r.id, r.state, r.answer, r.by]), [[q.id, "answered", "postgres", "api"]]);
+	await h.close();
+});
+
+test("question: withdrawing a pending API answer reopens the question", async () => {
+	const h = await harness({ pine: { http: { port: 0 }, limits: { maxConcurrentRuns: 1 } }, agents: { main: {} } });
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which database?" })] }, { text: "asked" }]), ...owner });
+	const [q] = (await api(h)("GET", "/questions")).body;
+
+	let go = false;
+	h.mock.state.scripts.held = [{ text: "other done", until: () => go }];
+	const other = h.pine.agents.submit({ agent: "main", session: "other", prompt: "@@REF:held@@", ...owner });
+	await until(() => h.pine.agents.status().running.length === 1 && h.mock.state.requests.length >= 2, 5000, "other session running");
+
+	const ans = await api(h)("POST", `/questions/${q.id}/answer`, { answer: "sqlite" });
+	assert.equal(ans.body.decided, true);
+	assert.equal(h.pine.tasks.get(ans.body.task)!.status, "pending");
+	assert.deepEqual((await api(h)("GET", "/questions")).body, []);
+
+	const withdrawn = await api(h)("POST", `/tasks/${ans.body.task}/withdraw`, {});
+	assert.equal(withdrawn.body.withdrawn, true);
+	const reopened = (await api(h)("GET", "/questions")).body;
+	assert.equal(reopened.length, 1);
+	assert.deepEqual([reopened[0].id, reopened[0].state, reopened[0].answer, reopened[0].by, reopened[0].decided], [q.id, "open", undefined, undefined, undefined]);
+
+	go = true;
+	await h.pine.agents.wait(other.id);
+	const retry = await api(h)("POST", `/questions/${q.id}/answer`, { answer: "postgres" });
+	assert.equal(retry.body.decided, true);
+	await h.pine.agents.wait(retry.body.task);
+	assert.deepEqual((await api(h)("GET", "/questions?status=answered")).body.map((r: any) => [r.id, r.answer]), [[q.id, "postgres"]]);
+	await h.close();
+});
+
+test("question: branching before an API answer reopens it in the branch, while branching after or moving keeps it answered", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {}, helper: {} } });
+	const asked = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		prompt: mockMsg([
+			{ tools: [call("question", { question: "Which database?", options: [{ label: "sqlite" }, { label: "postgres" }] }), call("question", { question: "Which color?" })] },
+			{ text: "asked" },
+		]),
+		...owner,
+	});
+	const [color, db] = (await api(h)("GET", "/questions?agent=main&session=s")).body;
+
+	const ans = await api(h)("POST", `/questions/${db.id}/answer`, { answer: "2" });
+	assert.equal(ans.body.decided, true);
+	await h.pine.agents.wait(ans.body.task);
+
+	// Branch at the asking turn (before the API answer): both questions are open in the branch.
+	const before = await h.pine.agents.branchSession("main", "s", asked.id, "before");
+	const beforeQs = (await api(h)("GET", `/questions?agent=main&session=${before.session}&status=all`)).body;
+	assert.deepEqual(
+		beforeQs.map((q: any) => [q.question, q.state, q.answer, q.by, q.decided]),
+		[
+			["Which color?", "open", undefined, undefined, undefined],
+			["Which database?", "open", undefined, undefined, undefined],
+		],
+	);
+
+	// Branch after the answer: the answered question stays answered and its answer task points to the copied question id.
+	const after = await h.pine.agents.branchSession("main", "s", undefined, "after");
+	const afterQs = (await api(h)("GET", `/questions?agent=main&session=${after.session}&status=all`)).body;
+	const afterDb = afterQs.find((q: any) => q.question === "Which database?");
+	const afterColor = afterQs.find((q: any) => q.question === "Which color?");
+	assert.deepEqual([afterDb.state, afterDb.answer, afterDb.by, afterColor.state], ["answered", "postgres", "api", "open"]);
+	const afterAnswerTask = h.pine.tasks.list({ agent: "main", session: after.session, limit: 10 }).find((t) => t.meta.answers !== undefined)!;
+	assert.equal(afterAnswerTask.meta.answers, afterDb.id);
+	// Undoing the copied answer turn in the branch reopens the branch's question without affecting the original conversation.
+	await h.pine.agents.undo("main", after.session);
+	assert.deepEqual((await api(h)("GET", `/questions?agent=main&session=${after.session}`)).body.map((q: any) => q.question), ["Which color?", "Which database?"]);
+	assert.deepEqual((await api(h)("GET", "/questions?agent=main&session=s")).body.map((q: any) => q.question), ["Which color?"]);
+
+	// Moving the conversation to another agent keeps the answered question answered and remaps meta.answers.
+	const moved = await h.pine.agents.moveSession("main", "s", "helper");
+	const movedQs = (await api(h)("GET", `/questions?agent=helper&session=${moved.session}&status=all`)).body;
+	const movedDb = movedQs.find((q: any) => q.question === "Which database?");
+	const movedColor = movedQs.find((q: any) => q.question === "Which color?");
+	assert.deepEqual([movedDb.state, movedDb.answer, movedDb.by, movedColor.state], ["answered", "postgres", "api", "open"]);
+	const movedAnswerTask = h.pine.tasks.list({ agent: "helper", session: moved.session, limit: 10 }).find((t) => t.meta.answers !== undefined)!;
+	assert.equal(movedAnswerTask.meta.answers, movedDb.id);
+	await h.close();
+});
+
+test("question: a reply through a source not the owner's marks question/answered tainted; questions go with their conversation and leave with the event log's window", async () => {
+	const h = await harness({ pine: { http: { port: 0 } }, agents: { main: {} } });
+	const answered = heard(h, "question/answered");
+	const run = await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [call("question", { question: "Which one?", options: [{ label: "A" }, { label: "B" }] })] }, { text: "asked" }]), kind: "event", ...owner });
+	assert.ok(h.pine.agents.answerQuestion({ task: run.id, at: 0 }, "my words", { via: '"chat"', reply: { topic: "out/test" }, tainted: "a reply through the source \"chat\"", by: "source:chat" }));
+	await h.pine.bus.drain();
+	assert.deepEqual(answered.map((e) => [e.text, e.by, e.tainted]), [["my words", "source:chat", 'a reply through the source "chat"']]);
+	// A second reply to the same relayed message is still the owner's message, but settles nothing again, nor closes another open question.
+	await h.pine.agents.run({ agent: "main", session: "main", prompt: mockMsg([{ tools: [call("question", { question: "Still open?" })] }, { text: "asked" }]), kind: "event", ...owner });
+	assert.ok(h.pine.agents.answerQuestion({ task: run.id, at: 0 }, "1", { via: '"chat"', reply: { topic: "out/test" }, by: "source:chat" }));
+	await h.pine.bus.drain();
+	assert.equal(answered.length, 1);
+	// Nor does a message marked by outside content, though it wants an answer: only the owner's own words count.
+	await h.pine.agents.run({ agent: "main", prompt: "outside words", kind: "event", tainted: "a reply through the source \"chat\"", reply: { topic: "out/test" }, ...owner });
+	assert.deepEqual((await api(h)("GET", "/questions")).body.map((q: any) => q.question), ["Still open?"]);
+	await api(h)("POST", `/questions/${(await api(h)("GET", "/questions")).body[0].id}/cancel`);
+	await until(() => h.pine.tasks.list({ agent: "main", status: "pending", limit: 10 }).length === 0 && h.pine.tasks.list({ agent: "main", status: "running", limit: 10 }).length === 0, 5000, "the replies' turns");
+	assert.equal(h.pine.tasks.pruneQuestions(-1), 2, "settled questions go with the event log's window");
+
+	await h.pine.agents.run({ agent: "main", session: "side", prompt: mockMsg([{ tools: [call("question", { question: "Renamed?" })] }, { text: "asked" }]), ...owner });
+	await h.pine.agents.renameSession("main", "side", "other");
+	assert.deepEqual((await api(h)("GET", "/questions")).body.map((q: any) => q.session), ["other"]);
+	await h.pine.agents.resetSession("main", "other");
+	assert.deepEqual((await api(h)("GET", "/questions?status=all")).body, []);
+	await h.close();
+});
+
 test("approvals: a request says as values what its reason warns of, so that a list of several can mark each one closed", async () => {
 	const h = await harness({ pine: { main: "main" }, agents: { main: { agent: { mode: "auto", mcp: { feed: { command: process.execPath, args: [MCP_STUB], taints: true } } } } } });
 	const asked = heard(h, "approval/requested");

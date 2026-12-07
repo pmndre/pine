@@ -31,13 +31,18 @@ export const agentRail = (layout: SidebarLayout, always = false, sm = false): st
  */
 const NEST_OFFSET = ["", "ml-[15.5px]", "ml-9", "ml-[56.5px]", "ml-[77px]"] as const;
 
+/** Same nested rail offsets shifted +4px when `depth = 0` sits in a 24px wide slot (flush under a 24px `AgentAvatar size="sm"`). */
+const NEST_OFFSET_WIDE = ["", "ml-[19.5px]", "ml-10", "ml-[60.5px]", "ml-[81px]"] as const;
+
 /**
  * Nesting classes for a row at `depth` inside a sidebar Listbox (`0` is flush-left). In curved and flush layouts, the
  * last sibling at `depth` closes the rail with a curved tail (`last`); intermediate siblings and `tree` mode keep a
- * straight vertical rail. `sm` centers the curve on compact `h-7` rows (`SubtaskRow`).
+ * straight vertical rail. `sm` centers the curve on compact `h-7` rows (`SubtaskRow`); `wide` shifts offsets +4px
+ * when `depth = 0` aligns with a 24px `AgentAvatar size="sm"` in flush mode.
  */
-export function nest(depth: number, layout: SidebarLayout = "curved", last = false, sm = false): string {
-	const offset = NEST_OFFSET[Math.min(Math.max(depth, 0), NEST_OFFSET.length - 1)];
+export function nest(depth: number, layout: SidebarLayout = "curved", last = false, sm = false, wide = false): string {
+	const offsets = wide ? NEST_OFFSET_WIDE : NEST_OFFSET;
+	const offset = offsets[Math.min(Math.max(depth, 0), offsets.length - 1)];
 	if (!offset) return "";
 	const rail = last && layout !== "tree" ? (sm ? RAIL_CURVED_SM : RAIL_CURVED) : RAIL_STRAIGHT;
 	return `${offset} ${rail}`;

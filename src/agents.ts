@@ -34,7 +34,7 @@ import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState }
 import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
-import type { Bus, Kv, State, TaskStore } from "./store.ts";
+import type { Bus, KeptQuestion, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from "./boards.ts";
 import { editJson, removeServer } from "./mcp-config.ts";
 import { fetchToFile, localTarget } from "./net.ts";
@@ -463,6 +463,8 @@ export interface SubmitOptions {
 	whenBusy?: "queue" | "steer";
 	/** See TaskMeta.requeued. */
 	requeued?: boolean;
+	/** See TaskMeta.answers. */
+	answers?: number;
 	/** Files of the conversation's folder that the owner pointed at in the message ("src/a.ts", "src/a.ts#20-45"). */
 	mentions?: string[];
 	quotes?: SentQuote[];
@@ -556,6 +558,8 @@ interface Steering {
 	said: string;
 	images?: ImageRef[];
 	read: boolean;
+	/** See TaskMeta.answers: kept when it is answered as work of its own. */
+	answers?: number;
 }
 
 export interface Live {
@@ -1467,6 +1471,12 @@ export class AgentManager {
 			});
 			prompt += `\n\n[your owner points at ${named.length === 1 ? "this file" : "these files"} in your working folder: ${named.join(", ")}. Read ${named.length === 1 ? "it" : "them"} before you answer.]`;
 		}
+		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
+		const kind = o.kind ?? (o.event ? "event" : "prompt");
+		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
+		const told = (message: number) => {
+			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
+		};
 		const head = quotes ? withQuotes(quotes, "") : "";
 		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : (trust === "owner" || o.kind === "notify") && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
 
@@ -1477,7 +1487,7 @@ export class AgentManager {
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1489,10 +1499,11 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, images, read: false };
+				const entry: Steering = { id: steered.id, text, said, images, read: false, answers: o.answers };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
 				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				told(steered.id);
 				return steered;
 			}
 		}
@@ -1500,7 +1511,7 @@ export class AgentManager {
 		const task = this.tasks.insert({
 			agent: agent.id,
 			session,
-			kind: o.kind ?? (o.event ? "event" : "prompt"),
+			kind,
 			prompt,
 			status: "pending",
 			priority: o.priority ?? o.parent?.priority ?? 0,
@@ -1526,6 +1537,7 @@ export class AgentManager {
 				// started (`~u`) or a one-off.
 				...(ephemeral && trust === "owner" && o.copyOf && !o.copyOf.endsWith("~u") && this.tasks.sessions(agent.id).some((x) => x.session === o.copyOf) ? { copyOf: o.copyOf } : {}),
 				requeued: o.requeued,
+				answers: o.answers,
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
 				quotes,
@@ -1545,6 +1557,7 @@ export class AgentManager {
 		task.meta.root = o.parent?.meta.root ?? o.parent?.id ?? task.id;
 		if (ephemeral) task.session = `_t${task.id}`;
 		this.tasks.update(task.id, { session: task.session, meta: task.meta });
+		told(task.id);
 		this.enqueue(task);
 		return task;
 	}
@@ -3581,6 +3594,13 @@ export class AgentManager {
 		const needsModels = change.model !== undefined && change.model !== "default" && change.model !== "";
 		const checked = checkAgentChange(this.cfg, agent, change, needsModels ? await this.availableModels() : []);
 		applyAgentChange(this.cfg, agent, checked);
+		if (change.context !== undefined) {
+			// Context files changed: drop any cached HTTP head so steady() takes the updated list in full
+			// (removals and additions alike), while keeping `files` for open ACP sessions' notes.
+			for (const [key, kept] of this.kv.entries<{ files?: Record<string, string> } | null>(`prefix:${agentId}:`)) {
+				this.kv.set(key, kept?.files ? { files: kept.files } : null);
+			}
+		}
 		await this.refreshSessions(change.delegates ? undefined : [agentId]);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
 		return { lines: checked.lines, warnings: checked.warnings };
@@ -5366,7 +5386,12 @@ export class AgentManager {
 				try {
 					live.session.clearQueue();
 				} catch {}
-				if (!this.stopping) for (const { text } of live.steering.splice(0)) this.submit({ agent: agent.id, session: task.session.replace(/~u$/, ""), prompt: text, trust: live.trust, kind: "prompt", priority: 10, requeued: true });
+				if (!this.stopping) {
+					for (const { id: steeredId, text, answers } of live.steering.splice(0)) {
+						const requeued = this.submit({ agent: agent.id, session: task.session.replace(/~u$/, ""), prompt: text, trust: live.trust, kind: "prompt", priority: 10, requeued: true, answers });
+						if (answers !== undefined) this.tasks.repointQuestionAnswer(steeredId, requeued.id);
+					}
+				}
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
@@ -5440,30 +5465,28 @@ export class AgentManager {
 		const q: AskedQuestion = { ...cleaned, when: Date.now() };
 		const at = (task.meta.asked ??= []).push(q) - 1;
 		this.tasks.update(task.id, { meta: task.meta });
+		const id = this.tasks.addQuestion(task.id, at, q.when);
 		// Started from outside: the turn's work began with an event (a schedule, a source, a message on Telegram), not the owner in a UI.
 		const top = task.meta.root !== undefined && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
-		this.bus.publish("question/asked", { agent: task.agent, session: task.session, task: task.id, at, ...q, outside: (top ?? task).kind === "event" }, { source: `agent:${task.agent}` });
+		this.bus.publish("question/asked", { id, agent: task.agent, session: task.session, task: task.id, at, ...q, outside: (top ?? task).kind === "event" }, { source: `agent:${task.agent}` });
 		this.askedBy.set(call, { ...q, at });
 		return { ...q, at };
 	}
 
 	/**
-	 * The open questions: those of a conversation's latest turn that no message of the owner's has come
-	 * after. The owner's next message is a turn of its own, or one steered into the turn: that answers
-	 * what was asked before it, not what the turn asks after it. The one rule every reader goes by; with
-	 * `agent` and `session`, of that conversation alone.
+	 * The open questions, by the turn that asked them: those no message of the owner's has come after
+	 * (a turn of its own, or one steered into the turn after the question) and nobody answered or
+	 * cancelled (`GET /questions`). A turn that a schedule or an event started in the meantime leaves
+	 * them open. The one rule every reader goes by (`TaskStore.questions`); with `agent` and
+	 * `session`, of that conversation alone.
 	 */
-	openQuestions(agent?: string, session?: string): Array<{ agent: string; session: string; task: number; asked: AskedQuestion[] }> {
-		return this.tasks
-			.latestTurns(agent, session)
-			.filter((t) => t.meta.asked?.length && ownerWrites(t.session))
-			.map((t) => {
-				const told = this.tasks.lastSteered(t.id);
-				// A record made before questions had a time: asked when the turn began.
-				const asked = told === undefined ? t.meta.asked! : t.meta.asked!.filter((q) => (q.when ?? t.started ?? t.created) > told);
-				return { agent: t.agent, session: t.session, task: t.id, asked };
-			})
-			.filter((q) => q.asked.length);
+	openQuestions(agent?: string, session?: string): Array<{ agent: string; session: string; task: number; asked: KeptQuestion[] }> {
+		const turns = new Map<number, { agent: string; session: string; task: number; asked: KeptQuestion[] }>();
+		for (const q of this.tasks.questions({ state: "open", agent, session, limit: 1000 }).reverse()) {
+			const turn = turns.get(q.task) ?? turns.set(q.task, { agent: q.agent, session: q.session, task: q.task, asked: [] }).get(q.task)!;
+			turn.asked.push(q);
+		}
+		return [...turns.values()];
 	}
 
 	/**
@@ -5471,29 +5494,61 @@ export class AgentManager {
 	 * owner's message in the conversation that asked, found by the question's task, whether the
 	 * question is still open or not. A bare number 1..n is that option's label; anything else goes as
 	 * written. `of` is the agent whose own source it came through: it answers that agent's questions
-	 * alone. False when there is no such question there.
+	 * alone. False when there is no such question there, or it was cancelled. A late reply to one
+	 * answered already still goes, as the answer to that one question: it closes no other.
 	 */
-	answerQuestion(question: { task: number; at: number }, text: string, o: { of?: string; via: string; reply: ReplyTarget; tainted?: string }): boolean {
+	answerQuestion(question: { task: number; at: number }, text: string, o: { of?: string; via: string; reply: ReplyTarget; tainted?: string; by?: string }): boolean {
 		const t = Number.isInteger(question.task) ? this.tasks.get(question.task) : undefined;
-		const asked = t?.meta.asked?.[question.at];
-		if (!t || !asked || !ownerWrites(t.session) || (o.of !== undefined && t.agent !== o.of)) return false;
+		if (!t || !t.meta.asked?.[question.at] || !ownerWrites(t.session) || (o.of !== undefined && t.agent !== o.of)) return false;
+		const [kept] = this.tasks.questions({ task: t.id, at: question.at });
+		if (kept?.state === "cancelled") return false;
+		return Boolean(this.sendAnswer(t, question.at, text, kept?.id, { ...o, by: o.by ?? "source" }));
+	}
+
+	/**
+	 * Settle a question that is open by its id (`POST /questions/<id>/answer` and `/cancel`), once:
+	 * with `answer`, it goes as the owner's message in the conversation that asked (a bare number 1..n
+	 * is that option's label), and the turn's other questions stay open; without, the question is
+	 * cancelled and nobody is woken. Undefined when there is no such question.
+	 */
+	settleQuestion(id: number, answer: string | undefined, by: string): { decided: true; task?: number } | { decided: false; already: true; state: string; answer?: string; by?: string } | undefined {
+		const [kept] = this.tasks.questions({ id });
+		const t = kept && this.tasks.get(kept.task);
+		if (!kept || !t) return undefined;
+		if (kept.state !== "open") return { decided: false, already: true, state: kept.state, ...(kept.answer !== undefined ? { answer: kept.answer } : {}), ...(kept.by ? { by: kept.by } : {}) };
+		if (answer === undefined) {
+			if (!this.tasks.settleQuestion(id, "cancelled", by)) return this.settleQuestion(id, undefined, by);
+			this.bus.publish("question/cancelled", { id, agent: t.agent, session: t.session, task: t.id, at: kept.at, by }, { source: "questions" });
+			return { decided: true };
+		}
+		const sent = this.sendAnswer(t, kept.at, answer, id, { by });
+		if (!sent) throw new Error('send { "answer": "..." }: the words or the number of an option');
+		return { decided: true, task: sent.id };
+	}
+
+	/**
+	 * The owner's answer to one question, as their message in the conversation that asked (marked as the
+	 * answer to `id`, so that it closes no other); settles the question when it is open, and says so on `question/answered`, with the owner's words only.
+	 * Through a source (`via`), it is answered back there; from the control API, in the conversation.
+	 * Either way it says which question it answers: a turn started since may stand between the two.
+	 */
+	private sendAnswer(t: Task, at: number, text: string, id: number | undefined, o: { via?: string; reply?: ReplyTarget; tainted?: string; by: string }): Task | undefined {
+		const asked = t.meta.asked![at];
 		const said = text.trim();
-		if (!said) return false;
+		if (!said) return undefined;
 		const n = /^\d+$/.test(said) ? Number(said) : 0;
-		const answer = asked.options && n >= 1 && n <= asked.options.length ? asked.options[n - 1].label : said;
-		this.submit({
-			agent: t.agent,
-			session: t.session,
-			prompt: `[Your owner answers your question "${truncate(asked.question, 200)}" through ${o.via}. Your answer is sent back there, so write it for that reader.]\n\n${answer}`,
-			shown: answer,
-			kind: "event",
-			trust: "owner",
-			tainted: o.tainted,
-			reply: o.reply,
-			label: `answer: ${truncate(asked.question, 60)}`,
-			whenBusy: "steer",
-		});
-		return true;
+		const choice = asked.options && n >= 1 && n <= asked.options.length ? n : undefined;
+		const answer = choice ? asked.options![choice - 1].label : said;
+		const label = `answer: ${truncate(asked.question, 60)}`;
+		const sent = o.via
+			? this.submit({ agent: t.agent, session: t.session, prompt: `[Your owner answers your question "${truncate(asked.question, 200)}" through ${o.via}. Your answer is sent back there, so write it for that reader.]\n\n${answer}`, shown: answer, kind: "event", trust: "owner", tainted: o.tainted, reply: o.reply, label, whenBusy: "steer", answers: id })
+			: this.submit({ agent: t.agent, session: t.session, prompt: `[Your owner answers your question "${truncate(asked.question, 200)}".]\n\n${answer}`, shown: answer, kind: "prompt", trust: "owner", priority: 10, label, whenBusy: "steer", answers: id });
+		// Settled after the message is in (nothing runs between the two): a swarm that waits reads the question as open when its answer comes.
+		// The event carries the owner's side only: the number of the option picked, or their own words, never what the agent wrote.
+		if (id !== undefined && this.tasks.settleQuestion(id, "answered", o.by, answer, sent.id)) {
+			this.bus.publish("question/answered", { id, agent: t.agent, session: t.session, task: t.id, at, ...(choice ? { choice } : { text: said }), by: o.by, message: sent.id, ...(o.tainted ? { tainted: o.tainted } : {}) }, { source: "questions" });
+		}
+		return sent;
 	}
 
 	batch(children: Task[]): void {
@@ -7571,7 +7626,8 @@ export class AgentManager {
 		const fixed = text(payload.messages[at].content)
 			.replace(/\n*<project_context>[\s\S]*<\/project_context>\n*/, "\n\n")
 			.replace(/\n*<cwd>[\s\S]*?<\/cwd>\n*/, (m) => (cwd.push(m.trim()), "\n\n"));
-		const files = Object.entries(this.fileTexts(agent, live.folder));
+		const nowFiles = this.fileTexts(agent, live.folder);
+		const files = Object.entries(nowFiles);
 		if (files.length) own.push(`<project_context>\n${["Project-specific instructions and guidelines:", ...files.map(([file, content]) => `<project_instructions path="${file}">\n${content}\n</project_instructions>`)].join("\n\n")}\n</project_context>`);
 		own.push(...cwd);
 		const headNow = own.length ? `<instructions>\n${own.join("\n\n")}\n</instructions>` : "";
@@ -7585,9 +7641,9 @@ export class AgentManager {
 			// A memory that was rewritten is said in the note as it now reads (changedFiles), and the conversation goes
 			// on from where the model server has it. A rule that was changed or taken back is another matter: the files
 			// are taken anew, which has the conversation read again once, so that the old rule is not in front of the model.
-			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, this.readOr(f))) : false;
+			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, nowFiles[f])) : false;
 			if (kept && typeof kept.head === "string" && kept.key === key && kept.began === began && !rewritten) head = kept.head;
-			else this.kv.set(name, { key, began, head: headNow, files: this.fileTexts(agent, live.folder) });
+			else this.kv.set(name, { key, began, head: headNow, files: nowFiles });
 		}
 		// What a conversation of this agent declares and is told is what its sub-agents are declared and told too, to the
 		// letter: then a sub-agent begins where the model server has already read, and only its task is new.
@@ -7889,14 +7945,6 @@ export class AgentManager {
 			} catch {
 				// read again when the note is made
 			}
-		}
-	}
-
-	private readOr(file: string): string | undefined {
-		try {
-			return fs.readFileSync(file, "utf8");
-		} catch {
-			return undefined;
 		}
 	}
 

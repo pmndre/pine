@@ -9,6 +9,7 @@ import { StatusMark } from "@/components/status-mark";
 import type { Standing } from "@/standing";
 import { EVERY, sectionStanding } from "../lenses.ts";
 import { store } from "../model.ts";
+import { WideSlot } from "./rows.tsx";
 
 type LensSectionProps = {
 	/** Section key within the active lens (`store.sectionOpen`). */
@@ -49,7 +50,9 @@ export function LensSection({ name, label, standing, nested = false, children, c
 				{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
 			</SidebarGroupLabel>
 			<CollapsibleContent>
-				<SidebarGroupContent className={nested ? "flex flex-col gap-0.5 pl-2" : "flex flex-col gap-1"}>{children}</SidebarGroupContent>
+				<SidebarGroupContent className={nested ? "flex flex-col gap-0.5 pl-2" : "flex flex-col gap-1"}>
+					{nested ? <WideSlot value={false}>{children}</WideSlot> : children}
+				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
 	);
