@@ -7,11 +7,11 @@ import { LISTS, Model, store } from "./model.ts";
 import type { Place } from "./settings-index.ts";
 import { short } from "./text.ts";
 
-/** A route, a schedule or a skill to open in its dialog: one there is, or a new one (for `agent`, or for all agents). */
+/** A route, a schedule or a skill to open in its dialog: one there is, or a new one (for `agent`, or for all agents; `defaultAgent` pre-fills without locking). */
 export type Thing =
-	| { kind: "route"; route?: Route; agent?: string }
-	| { kind: "schedule"; schedule?: Schedule; agent?: string }
-	| { kind: "source"; agent?: string }
+	| { kind: "route"; route?: Route; agent?: string; defaultAgent?: string }
+	| { kind: "schedule"; schedule?: Schedule; agent?: string; defaultAgent?: string }
+	| { kind: "source"; agent?: string; defaultAgent?: string }
 	| { kind: "skill"; skill?: Skill; agent?: string }
 	/** An installed extension, or (without one) a new one to install: from `source` when it is known already. */
 	| { kind: "extension"; extension?: Extension; agent?: string; source?: string };

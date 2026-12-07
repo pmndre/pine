@@ -690,7 +690,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 										? "What should the agent achieve? It works until a judge says the goal is met"
 										: tab.draftSetup?.loop === "swarm"
 											? "Describe the job for sub-agents to split, execute, and verify…"
-											: tab.busy
+											: tab.draftSetup?.loop === "board-task"
+												? `First task for ${tab.agent}'s board…`
+												: tab.busy
 												? `Say something to ${tab.agent} while it works…`
 												: `Message ${tab.agent} · / for commands · @ for files`
 							}

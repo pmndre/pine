@@ -1,4 +1,4 @@
-import { ChevronDownIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitForkIcon, HomeIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ClipboardListIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitForkIcon, HomeIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
@@ -32,17 +32,23 @@ const MODE_SHORT: Record<string, string> = {
 	bypass: "No sandbox and no approval prompts.",
 };
 
-/** Subtle attached mode strip directly above the composer for Goal / Swarm drafts. */
+/** Subtle attached mode strip directly above the composer for Goal / Swarm / Board task drafts. */
 export function DraftLoopStrip({ tab }: { tab: Tab }) {
 	useModel(tab);
 	const loop = tab.draftSetup?.loop;
 	if (!loop) return null;
-	const Icon = loop === "goal" ? TargetIcon : UsersIcon;
-	const about = loop === "goal" ? "Works across rounds until a judge confirms the goal is met" : "Splits the job across sub-agents on a board and verifies the result";
+	const Icon = loop === "goal" ? TargetIcon : loop === "swarm" ? UsersIcon : ClipboardListIcon;
+	const title = loop === "goal" ? "Goal" : loop === "swarm" ? "Swarm" : "Board task";
+	const about =
+		loop === "goal"
+			? "Works across rounds until a judge confirms the goal is met"
+			: loop === "swarm"
+				? "Splits the job across sub-agents on a board and verifies the result"
+				: `Posts the first task on ${tab.agent}'s main board and opens it`;
 	return (
 		<div data-slot="draft-loop-strip" data-loop={loop} className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs">
 			<Icon className="size-3.5 shrink-0 text-muted-foreground" />
-			<span className="font-medium text-foreground">{loop === "goal" ? "Goal" : "Swarm"}</span>
+			<span className="font-medium text-foreground">{title}</span>
 			<span className="min-w-0 flex-1 truncate text-muted-foreground">{about}</span>
 			<ToggleGroup
 				size="sm"
@@ -50,12 +56,13 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 				value={[loop]}
 				onValueChange={(next) => {
 					const picked = next[0];
-					if (picked === "goal" || picked === "swarm") store.setDraftLoop(tab, picked);
+					if (picked === "goal" || picked === "swarm" || picked === "board-task") store.setDraftLoop(tab, picked);
 				}}
 				aria-label="Work mode"
 			>
 				<ToggleGroupItem value="goal">Goal</ToggleGroupItem>
 				<ToggleGroupItem value="swarm">Swarm</ToggleGroupItem>
+				<ToggleGroupItem value="board-task">Board task</ToggleGroupItem>
 			</ToggleGroup>
 			<HoverTooltip>
 				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={() => store.setDraftLoop(tab, undefined)} />}>
@@ -85,6 +92,15 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	const activeBranch = s.branchOf(tab);
 	const currentModel = s.modelOf(tab);
 	const thinking = s.thinkingOf(tab);
+
+	if (isDraft && draft.loop === "board-task") {
+		return (
+			<div data-slot="composer-footer-bar" data-state="draft" className="flex min-h-6 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+				<ClipboardListIcon className="size-3.5 shrink-0" />
+				<span className="truncate">{`Posts to ${tab.agent}'s main board · switch agent above or pick Goal / Swarm`}</span>
+			</div>
+		);
+	}
 
 	return (
 		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-muted-foreground">

@@ -263,6 +263,8 @@ export const isPick = (req: Approval): boolean => Boolean(req.choices?.length);
  */
 export const isPlain = (req: Approval): boolean => !isPick(req) && !req.inputs?.length && req.tool !== "sign_in";
 
+export type DraftLoop = "goal" | "swarm" | "board-task";
+
 /** Purely in-memory setup for an unsent conversation draft; nothing is persisted to the daemon or Git until the first prompt. */
 export interface DraftSetup {
 	/** Selected folder (`undefined` = Agent workspace). */
@@ -285,8 +287,8 @@ export interface DraftSetup {
 	base?: string;
 	/** Group to assign the conversation to on first prompt. */
 	group?: string;
-	/** Optional Work loop mode (`"goal"` or `"swarm"`), shown as an attached strip above the composer. */
-	loop?: "goal" | "swarm";
+	/** Optional Work mode (`"goal"`, `"swarm"`, or `"board-task"`), shown as an attached strip above the composer. */
+	loop?: DraftLoop;
 }
 
 export interface DraftOptions {
@@ -295,7 +297,7 @@ export interface DraftOptions {
 	worktree?: boolean;
 	base?: string;
 	group?: string;
-	loop?: "goal" | "swarm";
+	loop?: DraftLoop;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
 }
@@ -2212,7 +2214,13 @@ export class Store extends Model {
 			return `${this.titleOf(agent, branch[1], next)} · branch${branch[2] ? ` ${branch[2]}` : ""}`;
 		}
 		if (session === "main") return conv?.topic || this.titles.get(`${agent}:main`) || "main";
-		if (/^s[0-9a-z]{6,10}$/.test(session)) return conv?.topic || this.titles.get(`${agent}:${session}`) || "new conversation";
+		if (/^s[0-9a-z]{6,10}$/.test(session)) {
+			const openDraft = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.draftSetup?.loop);
+			if (openDraft?.draftSetup?.loop === "goal") return "new goal";
+			if (openDraft?.draftSetup?.loop === "swarm") return "new swarm";
+			if (openDraft?.draftSetup?.loop === "board-task") return "new board task";
+			return conv?.topic || this.titles.get(`${agent}:${session}`) || "new conversation";
+		}
 		return session;
 	}
 
@@ -5078,8 +5086,8 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** Switch or clear the Goal/Swarm loop mode on an unsent draft. */
-	setDraftLoop(tab: Tab, loop: "goal" | "swarm" | undefined): void {
+	/** Switch or clear the Goal / Swarm / Board task mode on an unsent draft. */
+	setDraftLoop(tab: Tab, loop: DraftLoop | undefined): void {
 		if (tab.kind !== "chat" || !tab.draftSetup) return;
 		tab.draftSetup.loop = loop;
 		tab.touch();
@@ -5094,6 +5102,11 @@ export class Store extends Model {
 	/** Open the unified draft pre-configured for a Swarm. */
 	async openSwarmDraft(opts?: Omit<DraftOptions, "loop">): Promise<Tab | undefined> {
 		return this.openDraft({ ...opts, loop: "swarm" });
+	}
+
+	/** Open the unified draft pre-configured to post the first task on an agent's board. */
+	async openBoardTaskDraft(opts?: Omit<DraftOptions, "loop">): Promise<Tab | undefined> {
+		return this.openDraft({ ...opts, loop: "board-task" });
 	}
 
 	/** A new conversation: opens the unified lazy draft with smart defaults (scoped > active > main). */
@@ -5842,6 +5855,26 @@ export class Store extends Model {
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
 		const typed = [designBlock, typed0].filter(Boolean).join("\n\n");
 		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length))) || tab.kind !== "chat") return;
+		// Board task draft: posts the first task directly to the agent's main board and opens it without creating a conversation.
+		if (tab.draftSetup?.loop === "board-task") {
+			if (!typed) return;
+			const agent = tab.agent;
+			const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, typed));
+			if (!posted) {
+				if (!alone && !tab.draft) tab.draft = raw;
+				tab.touch();
+				this.touch();
+				return;
+			}
+			if (pins.length) void this.clearDesignPins(tab);
+			if (!alone) tab.draft = "";
+			tab.draftSetup = undefined;
+			tab.draftProbe = undefined;
+			WORK.touch();
+			await this.openBoard({ id: posted.board, scope: "local", agent, session: "main", name: "", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } });
+			this.closeTab(tab);
+			return;
+		}
 		// Lazy draft materialization: persist folder -> worktree(base) -> group before firing the first prompt.
 		let startLoop: "goal" | "swarm" | undefined;
 		if (tab.draftSetup) {
@@ -5899,7 +5932,7 @@ export class Store extends Model {
 				this.touch();
 				return;
 			}
-			startLoop = setup.loop;
+			startLoop = setup.loop === "goal" || setup.loop === "swarm" ? setup.loop : undefined;
 			tab.draftSetup = undefined;
 			tab.draftProbe = undefined;
 		}

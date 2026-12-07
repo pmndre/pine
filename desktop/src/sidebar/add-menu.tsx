@@ -1,7 +1,7 @@
-import { ChevronDownIcon, type LucideIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { cloneElement, type ReactElement, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -103,25 +103,5 @@ export function AddButton({ action, label, children }: { action: string; label: 
 				<DropdownMenuGroup>{children}</DropdownMenuGroup>
 			</DropdownMenuContent>
 		</DropdownMenu>
-	);
-}
-
-/**
- * An item of such a menu that starts something for an agent: it names the agent when one is shown, and is otherwise a
- * submenu of the agents shown; with `every`, All agents is offered first (`onPick` is then given no agent). `asks`
- * marks an item that asks for more before it acts.
- */
-export function ForAgent({ action, icon: Icon, label, asks, every, onPick }: { action: string; icon: LucideIcon; label: string; asks?: boolean; every?: boolean; onPick: (agent?: string) => void }) {
-	const one = oneAgent();
-	if (one) return <DropdownMenuItem data-lens-action={action} data-agent={one.id} onClick={() => onPick(one.id)}><Icon />{`${label} for ${one.id}${asks ? "…" : ""}`}</DropdownMenuItem>;
-	return (
-		<DropdownMenuSub>
-			<DropdownMenuSubTrigger data-lens-action={action}><Icon />{label}</DropdownMenuSubTrigger>
-			<DropdownMenuSubContent className="w-fit min-w-44">
-				<DropdownMenuGroup>
-					<AgentItems every={every} onPick={onPick} />
-				</DropdownMenuGroup>
-			</DropdownMenuSubContent>
-		</DropdownMenuSub>
 	);
 }

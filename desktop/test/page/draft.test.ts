@@ -209,3 +209,39 @@ test("unified Goal and Swarm drafts switch modes, dismiss cleanly, and materiali
 	assert.equal(work.goals[0].session, tab.session);
 	assert.equal(tab.isDraft, false);
 });
+
+test("unified Board task draft posts directly to the chosen agent's board, opens it, and closes the draft tab", async (t) => {
+	const p = await openPage({ agents: { main: {}, ops: {} } });
+	t.after(() => p.close());
+
+	await p.store.openBoardTaskDraft();
+	const tab = p.tab();
+	assert.equal(tab.isDraft, true);
+	assert.equal(tab.draftSetup?.loop, "board-task");
+	assert.equal(p.store.titleOf(tab.agent, tab.session), "new board task");
+
+	// Switch agent before submitting, and verify mode switching across all 3 Work modes.
+	p.store.setDraftAgent(tab, "ops");
+	assert.equal(tab.agent, "ops");
+	p.store.setDraftLoop(tab, "goal");
+	assert.equal(p.store.titleOf(tab.agent, tab.session), "new goal");
+	p.store.setDraftLoop(tab, "swarm");
+	assert.equal(p.store.titleOf(tab.agent, tab.session), "new swarm");
+	p.store.setDraftLoop(tab, "board-task");
+
+	// Nothing created in /work or conversations yet.
+	assert.equal((await p.api.work()).boards.length, 0);
+
+	// Submitting posts the first task on ops's main board, opens the Board panel, and closes the draft tab.
+	const draftSession = tab.session;
+	await p.store.submit(tab, "Audit release checklist");
+	await p.until(async () => (await p.api.work()).boards.length === 1, "board materialized in /work");
+	const work = await p.api.work();
+	assert.equal(work.boards[0].agent, "ops");
+	assert.equal(work.boards[0].counts.open, 1);
+	assert.equal(p.store.codeView, "board");
+	assert.equal(p.store.shown("code"), true);
+	assert.equal(p.store.tabs.some((t) => t.kind === "chat" && t.session === draftSession), false);
+	await p.store.refreshConversations("ops");
+	assert.equal((p.store.conversations.get("ops") ?? []).some((c) => c.session === draftSession), false);
+});

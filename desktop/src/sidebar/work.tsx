@@ -12,7 +12,7 @@ import { store, useModel, WORK } from "../model.ts";
 import type { Standing } from "../standing.ts";
 import { oneLine, plural } from "../text.ts";
 import { useLoad } from "../use-load.ts";
-import { AddButton, ForAgent } from "./add-menu.tsx";
+import { AddButton } from "./add-menu.tsx";
 import { ConversationsSkeleton, LensEmpty } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
@@ -37,17 +37,6 @@ export function workEmpty() {
 	return { empty, unfilteredEmpty };
 }
 
-async function startBoardTask(agent?: string) {
-	const id = agent ?? (await store.whichAgent("New board task for"));
-	if (!id) return;
-	const text = await store.pick({ title: `New board task for ${id}`, items: [], free: true, placeholder: "First task for the board" });
-	if (!text?.trim()) return;
-	const posted = await store.attempt(() => api.boardPost({ agent: id, session: "main" }, text.trim()));
-	if (!posted) return;
-	WORK.touch();
-	await store.openBoard({ id: posted.board, scope: "local", agent: id, session: "main", name: "", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } });
-}
-
 function WorkItems() {
 	return (
 		<>
@@ -59,7 +48,10 @@ function WorkItems() {
 				<UsersIcon />
 				New swarm
 			</DropdownMenuItem>
-			<ForAgent action="board-task" icon={ClipboardListIcon} label="New board task" asks onPick={(agent) => void startBoardTask(agent)} />
+			<DropdownMenuItem data-work-action="board-task" onClick={() => void store.openBoardTaskDraft()}>
+				<ClipboardListIcon />
+				New board task
+			</DropdownMenuItem>
 		</>
 	);
 }

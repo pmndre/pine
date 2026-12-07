@@ -3238,8 +3238,8 @@ function OptionField({ name, schema, required, value, onChange }: { name: string
 }
 
 /** The content of a stock Dialog: a new source in two steps, its options then what it will do. */
-function NewSource({ types, agent, made }: { types: SourceType[]; agent?: string; made: () => void }) {
-	const [f, setF] = useState({ name: "", type: "", description: "", agent: agent ?? "", own: false, note: "" });
+function NewSource({ types, agent, defaultAgent, made }: { types: SourceType[]; agent?: string; defaultAgent?: string; made: () => void }) {
+	const [f, setF] = useState({ name: "", type: "", description: "", agent: agent ?? defaultAgent ?? "", own: false, note: "" });
 	const [options, setOptions] = useState<Record<string, unknown>>({});
 	const [plan, setPlan] = useState<Awaited<ReturnType<typeof api.proposeSource>>>();
 	const [values, setValues] = useState<Record<string, string>>({});
@@ -3494,10 +3494,10 @@ const ROUTE_PACE = {
  * A schedule in a dialog: When (set times, an interval, or once), Then (whom it wakes, with what task), a name.
  * New, or one there is (`schedule`), which is saved in its place. On an agent's page (`agent`) it is that agent's.
  */
-export function ScheduleForm({ schedule: was, agent, made }: { schedule?: Schedule; agent?: string; made: () => void }) {
+export function ScheduleForm({ schedule: was, agent, defaultAgent, made }: { schedule?: Schedule; agent?: string; defaultAgent?: string; made: () => void }) {
 	const s = useModel(store);
 	const kindOf = (x?: Schedule): keyof typeof WHEN => (x?.start ? "start" : x?.every ? "every" : x?.at ? "at" : "cron");
-	const [f, setF] = useState({ name: was?.name ?? "", kind: kindOf(was), when: was?.cron ?? was?.every ?? was?.at ?? "", task: was?.task ?? "", agent: was ? (was.scope === "global" ? "" : was.scope) : (agent ?? "") });
+	const [f, setF] = useState({ name: was?.name ?? "", kind: kindOf(was), when: was?.cron ?? was?.every ?? was?.at ?? "", task: was?.task ?? "", agent: was ? (was.scope === "global" ? "" : was.scope) : (agent ?? defaultAgent ?? "") });
 	const [busy, setBusy] = useState(false);
 	const field = useId();
 	const fixed = !!was || !!agent;
@@ -3654,11 +3654,11 @@ function routeFields(r: Route): RouteFields | undefined {
  * A route in a dialog: When (topic, condition, pace), Then (one of five actions), a name. New, or one there is
  * (`route`), saved in its place. On an agent's page (`agent`) a new route wakes that agent unless you change it.
  */
-export function RouteForm({ route: was, agent, made, does: first = "wake" }: { route?: Route; agent?: string; made: () => void; does?: keyof typeof ROUTE_DOES }) {
+export function RouteForm({ route: was, agent, defaultAgent, made, does: first = "wake" }: { route?: Route; agent?: string; defaultAgent?: string; made: () => void; does?: keyof typeof ROUTE_DOES }) {
 	const s = useModel(store);
 	useModel(LISTS);
 	const models = useLoad(() => api.models(), [LISTS.v]);
-	const [f, setF] = useState<RouteFields>(() => (was && routeFields(was)) || { ...ROUTE_BLANK, does: first, agent: agent ?? "" });
+	const [f, setF] = useState<RouteFields>(() => (was && routeFields(was)) || { ...ROUTE_BLANK, does: first, agent: agent ?? defaultAgent ?? "" });
 	const decisions = useLoad(() => api.decisions());
 	const [busy, setBusy] = useState(false);
 	const field = useId();
@@ -3944,11 +3944,11 @@ export function Routes({ agent }: { agent?: string }) {
 	);
 }
 
-function SourceDialog({ agent, close }: { agent?: string; close: () => void }) {
+function SourceDialog({ agent, defaultAgent, close }: { agent?: string; defaultAgent?: string; close: () => void }) {
 	const types = useLoad(() => api.sourceTypes());
 	return (
 		<Dialog open onOpenChange={(o) => o || close()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-2xl">{types.data ? <NewSource types={types.data} agent={agent} made={() => (close(), changed())} /> : <DialogHeader><DialogTitle>New source</DialogTitle></DialogHeader>}</DialogContent>
+			<DialogContent showCloseButton={false} className="sm:max-w-2xl">{types.data ? <NewSource types={types.data} agent={agent} defaultAgent={defaultAgent} made={() => (close(), changed())} /> : <DialogHeader><DialogTitle>New source</DialogTitle></DialogHeader>}</DialogContent>
 		</Dialog>
 	);
 }
@@ -3963,7 +3963,7 @@ export function ThingDialog() {
 	const close = () => openThing(undefined);
 	if (!thing) return null;
 	if (thing.kind === "extension") return thing.extension ? <ExtensionDialog key={thing.extension.source} x={thing.extension} close={close} /> : <InstallExtensionDialog agent={thing.agent} source={thing.source} close={close} />;
-	if (thing.kind === "source") return <SourceDialog agent={thing.agent} close={close} />;
+	if (thing.kind === "source") return <SourceDialog agent={thing.agent} defaultAgent={thing.defaultAgent} close={close} />;
 	if (thing.kind === "skill") {
 		const x = thing.skill;
 		return <SkillDialog key={x?.dir ?? "new"} draft={x ? { name: x.name, description: x.description, instructions: x.instructions ?? "", agent: x.agent ?? "", was: x } : { name: "", description: "", instructions: "", agent: thing.agent ?? "" }} lockAgent={!!thing.agent} close={close} />;
@@ -3972,9 +3972,9 @@ export function ThingDialog() {
 		<Dialog open onOpenChange={(o) => o || close()}>
 			<DialogContent showCloseButton={false} className="sm:max-w-2xl">
 				{thing.kind === "schedule" ? (
-					<ScheduleForm key={thing.schedule ? `${thing.schedule.scope}:${thing.schedule.name}` : "new"} schedule={thing.schedule} agent={thing.agent} made={close} />
+					<ScheduleForm key={thing.schedule ? `${thing.schedule.scope}:${thing.schedule.name}` : "new"} schedule={thing.schedule} agent={thing.agent} defaultAgent={thing.defaultAgent} made={close} />
 				) : !thing.route || routeFields(thing.route) ? (
-					<RouteForm key={thing.route?.name ?? "new"} route={thing.route} agent={thing.agent} made={close} />
+					<RouteForm key={thing.route?.name ?? "new"} route={thing.route} agent={thing.agent} defaultAgent={thing.defaultAgent} made={close} />
 				) : (
 					<RouteAsIs route={thing.route} made={close} />
 				)}
