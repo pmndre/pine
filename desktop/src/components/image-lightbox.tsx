@@ -246,8 +246,12 @@ export function LightboxDialog({
 	}, [slides, src, alt, title, surface, onContextMenu, resolveSourceBlob, onCopy, onAttach]);
 
 	const isSlideshow = items.length > 1;
-	const [activeIndex, setActiveIndex] = useState(() => clampSlideIndex(initialIndex, items.length));
-	const safeIndex = clampSlideIndex(activeIndex, items.length);
+	const [navState, setNavState] = useState<{ index: number; dir: -1 | 0 | 1 }>(() => ({
+		index: clampSlideIndex(initialIndex, items.length),
+		dir: 0,
+	}));
+	const safeIndex = clampSlideIndex(navState.index, items.length);
+	const slideDir = navState.dir;
 	const active = items[safeIndex] ?? items[0];
 	const activeKey = slideKeyOf(active, safeIndex);
 	const activeSrc = active.src;
@@ -346,17 +350,27 @@ export function LightboxDialog({
 
 	const goToSlide = useCallback(
 		(nextIndex: number) => {
-			setActiveIndex(clampSlideIndex(nextIndex, items.length));
+			setNavState((cur) => {
+				const clamped = clampSlideIndex(nextIndex, items.length);
+				if (clamped === cur.index) return cur;
+				return { index: clamped, dir: clamped > cur.index ? 1 : -1 };
+			});
 		},
 		[items.length],
 	);
 
 	const goPrev = useCallback(() => {
-		setActiveIndex((cur) => stepSlideIndex(cur, items.length, "prev"));
+		setNavState((cur) => {
+			const next = stepSlideIndex(cur.index, items.length, "prev");
+			return next === cur.index ? cur : { index: next, dir: -1 };
+		});
 	}, [items.length]);
 
 	const goNext = useCallback(() => {
-		setActiveIndex((cur) => stepSlideIndex(cur, items.length, "next"));
+		setNavState((cur) => {
+			const next = stepSlideIndex(cur.index, items.length, "next");
+			return next === cur.index ? cur : { index: next, dir: 1 };
+		});
 	}, [items.length]);
 
 	// Reset session-scoped state only when the dialog opens/closes or receives a new slideshow session.
@@ -365,7 +379,7 @@ export function LightboxDialog({
 		const prev = prevSessionRef.current;
 		if (prev.open === open && prev.initialIndex === initialIndex && prev.slides === slides) return;
 		prevSessionRef.current = { open, initialIndex, slides };
-		setActiveIndex(clampSlideIndex(initialIndex, items.length));
+		setNavState({ index: clampSlideIndex(initialIndex, items.length), dir: 0 });
 		setTool("pan");
 		setAnnotationsByKey({});
 		setFailedKeys(new Set());
@@ -975,67 +989,81 @@ export function LightboxDialog({
 						</>
 					) : null}
 
-					{loadError ? (
-						<div className="flex size-full items-center justify-center p-6">
-							<Empty className="border-0">
-								<EmptyHeader>
-									<EmptyMedia variant="icon">
-										<ImageOffIcon />
-									</EmptyMedia>
-									<EmptyTitle>Could not load image</EmptyTitle>
-									<EmptyDescription>{heading}</EmptyDescription>
-								</EmptyHeader>
-							</Empty>
-						</div>
-					) : (
-						<>
-							{!ready ? <Skeleton className="absolute inset-4 rounded-md" /> : null}
-							<div
-								ref={layerRef}
-								style={{ transformOrigin: "0 0", willChange: "transform" }}
-								className={cn("absolute top-0 left-0", !ready && "opacity-0")}
-							>
-								<img
-									key={activeKey}
-									ref={imgRef}
-									src={activeSrc}
-									alt={activeAlt}
-									draggable={false}
-									onContextMenu={activeContextMenu}
-									onLoad={(e) => {
-										const el = e.currentTarget;
-										if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-											const size = { width: el.naturalWidth, height: el.naturalHeight };
-											naturalRef.current = size;
-											setNaturalState({ key: activeKey, size });
-											setErrorKey((prev) => (prev === activeKey ? null : prev));
-											fitToViewport(size, true);
-										}
-									}}
-									onError={() => {
-										setLoadedKey((prev) => (prev === activeKey ? null : prev));
-										setErrorKey(activeKey);
-										markFailed(activeKey);
-									}}
-									className="block max-w-none rounded-md select-none"
-								/>
-								{natural && (annotations.length > 0 || draft) ? (
-									<svg
-										aria-hidden
-										viewBox={`0 0 ${natural.width} ${natural.height}`}
-										width={natural.width}
-										height={natural.height}
-										className="pointer-events-none absolute inset-0 size-full overflow-visible"
-									>
-										{annotations.map((ann, idx) => (
-											<AnnotationSvg key={idx} ann={ann} />
-										))}
-										{draft ? <AnnotationSvg ann={draft} /> : null}
-									</svg>
-								) : null}
+					<div
+						key={activeKey}
+						data-slot="lightbox-slide"
+						data-direction={slideDir > 0 ? "next" : slideDir < 0 ? "prev" : "none"}
+						className={cn(
+							"absolute inset-0",
+							(ready || loadError) &&
+								slideDir > 0 &&
+								"motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-8 motion-safe:duration-200 motion-safe:ease-out",
+							(ready || loadError) &&
+								slideDir < 0 &&
+								"motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-left-8 motion-safe:duration-200 motion-safe:ease-out",
+						)}
+					>
+						{loadError ? (
+							<div className="flex size-full items-center justify-center p-6">
+								<Empty className="border-0">
+									<EmptyHeader>
+										<EmptyMedia variant="icon">
+											<ImageOffIcon />
+										</EmptyMedia>
+										<EmptyTitle>Could not load image</EmptyTitle>
+										<EmptyDescription>{heading}</EmptyDescription>
+									</EmptyHeader>
+								</Empty>
 							</div>
-						</>
-					)}
+						) : (
+							<>
+								{!ready ? <Skeleton className="absolute inset-4 rounded-md" /> : null}
+								<div
+									ref={layerRef}
+									style={{ transformOrigin: "0 0", willChange: "transform" }}
+									className={cn("absolute top-0 left-0", !ready && "opacity-0")}
+								>
+									<img
+										ref={imgRef}
+										src={activeSrc}
+										alt={activeAlt}
+										draggable={false}
+										onContextMenu={activeContextMenu}
+										onLoad={(e) => {
+											const el = e.currentTarget;
+											if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+												const size = { width: el.naturalWidth, height: el.naturalHeight };
+												naturalRef.current = size;
+												setNaturalState({ key: activeKey, size });
+												setErrorKey((prev) => (prev === activeKey ? null : prev));
+												fitToViewport(size, true);
+											}
+										}}
+										onError={() => {
+											setLoadedKey((prev) => (prev === activeKey ? null : prev));
+											setErrorKey(activeKey);
+											markFailed(activeKey);
+										}}
+										className="block max-w-none rounded-md select-none"
+									/>
+									{natural && (annotations.length > 0 || draft) ? (
+										<svg
+											aria-hidden
+											viewBox={`0 0 ${natural.width} ${natural.height}`}
+											width={natural.width}
+											height={natural.height}
+											className="pointer-events-none absolute inset-0 size-full overflow-visible"
+										>
+											{annotations.map((ann, idx) => (
+												<AnnotationSvg key={idx} ann={ann} />
+											))}
+											{draft ? <AnnotationSvg ann={draft} /> : null}
+										</svg>
+									) : null}
+								</div>
+							</>
+						)}
+					</div>
 				</div>
 
 				{isSlideshow ? (
@@ -1080,7 +1108,7 @@ export function LightboxDialog({
 															data-active={isActive ? "" : undefined}
 															onClick={() => goToSlide(idx)}
 															className={cn(
-																"relative flex size-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border bg-muted outline-none transition-opacity focus-visible:ring-1 focus-visible:ring-ring sm:size-12",
+																"relative flex size-11 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border bg-muted outline-none transition-[opacity,border-color,box-shadow] duration-150 focus-visible:ring-1 focus-visible:ring-ring sm:size-12",
 																isFailed
 																	? "border-dashed border-destructive/30 bg-destructive/10 text-destructive"
 																	: "border-border",
