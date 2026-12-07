@@ -5739,14 +5739,14 @@ export class Store extends Model {
 	}
 
 	/** Switch one conversation to another model, or with `null` back to its agent's default. */
-	async setSessionModel(tab: Tab, model: string | null): Promise<boolean> {
+	async setSessionModel(tab: Tab, model: string | null, opts?: { quiet?: boolean }): Promise<boolean> {
 		const info = this.agent(tab.agent);
 		if (!info) return false;
 		const res = await this.attempt(() => api.setModel(tab.agent, model, tab.session));
 		if (!res) return false;
 		tab.model = res.override;
 		tab.modelProblem = undefined;
-		tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now uses ${res.override}. Other conversations of ${tab.agent} keep their own models.` : `This conversation uses ${tab.agent}'s default model (${res.model ?? info.model}) again.`);
 		tab.touch();
 		this.touch();
 		return true;
@@ -5782,7 +5782,7 @@ export class Store extends Model {
 		if (level) await this.setReasoning(tab, level === "default" ? null : level);
 	}
 
-	async setReasoning(tab: Tab, level: string | null): Promise<void> {
+	async setReasoning(tab: Tab, level: string | null, opts?: { quiet?: boolean }): Promise<void> {
 		const info = this.agent(tab.agent);
 		if (!info) return;
 		const next = level === "default" ? null : level;
@@ -5791,7 +5791,7 @@ export class Store extends Model {
 		if (!res) return;
 		tab.reasoning = res.override;
 		const effective = res.thinking ?? res.level ?? info.thinking;
-		tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
+		if (!opts?.quiet) tab.note(res.override ? `This conversation now reasons at "${res.override}". Other conversations of ${tab.agent} keep their own reasoning levels.` : `This conversation uses ${tab.agent}'s default reasoning (${effective}) again.`);
 		tab.touch();
 		this.touch();
 	}

@@ -740,8 +740,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								defaultThinking={info?.thinking}
 								thinkingOverride={Boolean(tab.reasoning)}
 								loadModels={() => store.attempt(() => api.models())}
-								onPickModel={(next) => void store.setSessionModel(tab, next)}
-								onPickThinking={(level) => void store.setReasoning(tab, level)}
+								onPickModel={(next) => void store.setSessionModel(tab, next, { quiet: true })}
+								onPickThinking={(level) => void store.setReasoning(tab, level, { quiet: true })}
 								onConnectModel={() => void store.connectModel()}
 								onClickContent={inMenu}
 							/>

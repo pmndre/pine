@@ -154,6 +154,30 @@ test("reasoning chosen in the composer applies only to that conversation, leaves
 	assert.equal(tab.reasoning, undefined, "main tab stays on the default");
 });
 
+test("quiet model and reasoning changes update the conversation without spamming notes", async (t) => {
+	const p = await openPage({ agents: { main: {} }, models: [{ id: "other" }] });
+	t.after(() => p.close());
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "the conversation to be read");
+
+	const before = p.store.agent("main")!.thinking;
+	const wanted = before === "high" ? "low" : "high";
+
+	await p.store.setSessionModel(tab, "mock/other", { quiet: true });
+	assert.equal(tab.model, "mock/other");
+	assert.equal(p.store.modelOf(tab), "mock/other");
+
+	await p.store.setReasoning(tab, wanted, { quiet: true });
+	assert.equal(tab.reasoning, wanted);
+	assert.equal(p.store.thinkingOf(tab), wanted);
+
+	await p.store.setSessionModel(tab, null, { quiet: true });
+	await p.store.setReasoning(tab, null, { quiet: true });
+	assert.equal(tab.model, undefined);
+	assert.equal(tab.reasoning, undefined);
+	assert.equal(tab.items.filter((i) => i.t === "note").length, 0);
+});
+
 test("mode chosen in the composer applies only to that conversation, leaves other sessions and agent.json untouched, and default switches back", async (t) => {
 	const p = await openPage({ agents: { main: { agent: { mode: "safe" } } } });
 	t.after(() => p.close());
