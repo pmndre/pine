@@ -5,6 +5,7 @@ import { AppWindowIcon, ArrowUpIcon, AudioLinesIcon, BookOpenIcon, CodeXmlIcon, 
 import { useMediaQuery } from "usehooks-ts";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
+import { ButtonGroup, ButtonGroupSeparator } from "@/components/ui/button-group";
 import { Field, FieldGroup } from "@/components/ui/field";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { type Layout, usePanelRef } from "react-resizable-panels";
@@ -43,6 +44,8 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { LensBar } from "@/components/lens-bar";
 import { LensHeader } from "./sidebar/header.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
+import { WorkItems } from "./sidebar/work.tsx";
+import { AutomationItems } from "./sidebar/automations.tsx";
 import { StatusMark } from "@/components/status-mark";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Kbd } from "@/components/ui/kbd";
@@ -1300,10 +1303,29 @@ function NoTab() {
 			<EmptyHeader>
 				<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
 				<EmptyTitle>No tab is open</EmptyTitle>
-				<EmptyDescription>Your conversations are still in the sidebar. Open one there, or start a new one.</EmptyDescription>
+				<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
 			</EmptyHeader>
 			<EmptyContent className="flex-row justify-center">
-				<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
+				<ButtonGroup>
+					<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
+					<ButtonGroupSeparator />
+					<DropdownMenu>
+						<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
+							<ChevronDownIcon />
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end" className="w-fit min-w-48">
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>Work</DropdownMenuLabel>
+								<WorkItems />
+							</DropdownMenuGroup>
+							<DropdownMenuSeparator />
+							<DropdownMenuGroup>
+								<DropdownMenuLabel>Automations</DropdownMenuLabel>
+								<AutomationItems />
+							</DropdownMenuGroup>
+						</DropdownMenuContent>
+					</DropdownMenu>
+				</ButtonGroup>
 				{main ? <Button variant="outline" data-action="open-main" onClick={() => void s.openTab(main.id, "main")}>Open {main.id}</Button> : null}
 			</EmptyContent>
 		</Empty>

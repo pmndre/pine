@@ -37,7 +37,7 @@ export function workEmpty() {
 	return { empty, unfilteredEmpty };
 }
 
-function WorkItems() {
+export function WorkItems() {
 	return (
 		<>
 			<DropdownMenuItem data-work-action="goal" onClick={() => void store.openGoalDraft()}>

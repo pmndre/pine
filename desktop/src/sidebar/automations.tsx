@@ -50,7 +50,7 @@ export function automationsEmpty() {
 	return { empty, unfilteredEmpty };
 }
 
-function AutomationItems() {
+export function AutomationItems() {
 	const defaultAgent = () => oneAgent()?.id;
 	return (
 		<>
