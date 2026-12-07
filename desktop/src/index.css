@@ -472,6 +472,33 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	color: var(--primary-foreground);
 }
 
+/* Punch a clean transparent cutout out of MarkedIcon's base icon behind each active corner mark
+   (superscript pin star, subscript standing dot/badge) so corner marks stay crisp over any icon
+   stroke and any sidebar surface, including translucent hover, active and vibrancy states. */
+[data-slot="marked-icon"][data-pinned] > svg {
+	mask-image: radial-gradient(circle at 100% 0%, transparent 4.5px, #000 5px);
+}
+[data-slot="marked-icon"][data-standing] > svg {
+	mask-image: radial-gradient(circle at calc(100% - 1px) calc(100% - 1px), transparent 4px, #000 4.5px);
+}
+[data-slot="marked-icon"]:is([data-standing="waits"], [data-standing="failed"]) > svg {
+	mask-image: radial-gradient(circle at calc(100% - 1px) calc(100% - 1px), transparent 5.5px, #000 6px);
+}
+[data-slot="marked-icon"][data-pinned][data-standing] > svg {
+	mask-image:
+		radial-gradient(circle at 100% 0%, transparent 4.5px, #000 5px),
+		radial-gradient(circle at calc(100% - 1px) calc(100% - 1px), transparent 4px, #000 4.5px);
+	mask-composite: intersect;
+	-webkit-mask-composite: source-in;
+}
+[data-slot="marked-icon"][data-pinned]:is([data-standing="waits"], [data-standing="failed"]) > svg {
+	mask-image:
+		radial-gradient(circle at 100% 0%, transparent 4.5px, #000 5px),
+		radial-gradient(circle at calc(100% - 1px) calc(100% - 1px), transparent 5.5px, #000 6px);
+	mask-composite: intersect;
+	-webkit-mask-composite: source-in;
+}
+
 /* No thick 3px translucent glow halos on focus: bordered controls already show keyboard focus with
    a crisp 1px `border-ring`, and borderless controls get a crisp 1px `--ring` line instead of a
    3px halo. Outside any layer so it wins over stock shadcn utilities in `components/ui/`. */

@@ -5,7 +5,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { StatusMark } from "@/components/status-mark";
+import { MarkedIcon, StatusMark } from "@/components/status-mark";
 import { projects } from "../lenses.ts";
 import { store, type Tab, useModel } from "../model.ts";
 import type { Standing } from "../standing.ts";
@@ -201,7 +201,7 @@ export function SearchBody() {
 				label,
 				haystack: `${c.agent} ${c.session} ${c.folder ?? ""} ${c.worktree ?? ""}`,
 				sub: c.folder ? tilde(c.folder) : undefined,
-				icon: standing ? <StatusMark standing={standing} /> : c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />,
+				icon: <MarkedIcon icon={c.worktree ? GitBranchIcon : MessageSquareIcon} pinned={c.pinned} standing={standing} />,
 				trail: c.tasks ? shortAgo(c.last) : undefined,
 				agentBadge: c.agent,
 				titlePending: !s.titleKnown(c.agent, c.session) ? { agent: c.agent } : undefined,

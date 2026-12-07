@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, GitBranchIcon, PlusIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, GitBranchIcon, PlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -7,7 +7,7 @@ import { SidebarGroup, SidebarMenu, SidebarMenuAction, SidebarMenuButton, Sideba
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
-import { StatusMark } from "@/components/status-mark";
+import { MarkedIcon, StatusMark } from "@/components/status-mark";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
 import { type FolderView, type Project, projectEntries, projectKey, sectionStanding } from "../lenses.ts";
@@ -35,7 +35,6 @@ function ProjectLine({ project }: { project: Project }) {
 	// Where it lies: the folders above it; under a name of the owner's, the whole path, since the name no longer says the last part.
 	const within = name === own ? tilde(project.folder).slice(0, -own.length).replace(/\/+$/, "") : tilde(project.folder);
 	const mark = sectionStanding(s.entriesStanding(projectEntries(project)), open);
-	const Icon = pinned ? StarIcon : FolderIcon;
 	const isRepo = project.entries.some((e) => e.c.repo || e.c.worktree);
 	const git = s.folderGit(project.folder);
 	const gitSummary = git ? gitTitle(git, "folder") : "";
@@ -85,7 +84,7 @@ function ProjectLine({ project }: { project: Project }) {
 					<CollapsibleTrigger render={<SidebarMenuButton data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`} />}>
 						{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 						{/* The icon stands where an agent's avatar stands, so that names start at the same place in both lists. */}
-						<span className="grid size-6 flex-none place-items-center"><Icon className="text-faint" /></span>
+						<span className="grid size-6 flex-none place-items-center"><MarkedIcon icon={FolderIcon} pinned={pinned} /></span>
 						<span className="flex min-w-0 flex-1 items-center gap-2">
 							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (

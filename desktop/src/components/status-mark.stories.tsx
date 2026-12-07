@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { StatusMark as Mark } from "./status-mark.tsx";
+import { FolderIcon, GitBranchIcon, MessageSquareIcon } from "lucide-react";
+import { MarkedIcon, StatusMark as Mark } from "./status-mark.tsx";
 import type { Standing } from "../standing.ts";
 
 // What a side-bar line or a tab calls for: the owner is waited for, an agent works, a run failed, something is new.
@@ -29,6 +30,33 @@ export const StatusMarkColumn: Story = {
 				<div key={s} className="flex items-center gap-2">
 					<span className="w-16 text-muted-foreground">{s}</span>
 					<Mark standing={s} />
+				</div>
+			))}
+		</div>
+	),
+};
+
+const ICONS = [
+	{ name: "Chat", icon: MessageSquareIcon },
+	{ name: "Branch", icon: GitBranchIcon },
+	{ name: "Folder", icon: FolderIcon },
+] as const;
+
+/** Base icons with pinned superscript (top-right) and standing subscript (bottom-right), alone and combined. */
+export const MarkedIconMatrix: Story = {
+	render: () => (
+		<div className="flex flex-col gap-3 rounded-md bg-sidebar p-4 text-sm text-sidebar-foreground">
+			{ICONS.map(({ name, icon }) => (
+				<div key={name} className="flex items-center gap-4">
+					<span className="w-14 text-xs text-muted-foreground">{name}</span>
+					<MarkedIcon icon={icon} />
+					<MarkedIcon icon={icon} pinned />
+					{ALL.map((s) => (
+						<MarkedIcon key={s} icon={icon} standing={s} />
+					))}
+					{ALL.map((s) => (
+						<MarkedIcon key={`pinned-${s}`} icon={icon} pinned standing={s} />
+					))}
 				</div>
 			))}
 		</div>

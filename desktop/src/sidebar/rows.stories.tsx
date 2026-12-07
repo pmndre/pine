@@ -208,3 +208,39 @@ export const WithSubtasks: Story = {
 		await expect(sub2.textContent).toContain("scout · check VAT filing deadline");
 	},
 };
+
+const MARKED_ENTRIES: Entry[] = [
+	{ agent: "main", c: said("pinned worktree", 2 * MINUTE, { pinned: true, folder: "/home/me/dev/pine", worktree: { branch: "pine/a", base: "next", path: "/home/me/dev/pine/.pine/worktrees/a", repo: "/home/me/dev/pine" } }) },
+	{ agent: "main", c: said("pinned & working", 4 * MINUTE, { pinned: true, folder: "/home/me/dev/pine", worktree: { branch: "pine/b", base: "next", path: "/home/me/dev/pine/.pine/worktrees/b", repo: "/home/me/dev/pine" } }) },
+	{ agent: "main", c: said("working chat", 8 * MINUTE) },
+	{ agent: "main", c: said("unread worktree", 15 * MINUTE, { folder: "/home/me/dev/pine", worktree: { branch: "pine/c", base: "next", path: "/home/me/dev/pine/.pine/worktrees/c", repo: "/home/me/dev/pine" } }) },
+	{ agent: "main", c: said("failed & pinned", 30 * MINUTE, { pinned: true }) },
+	{ agent: "main", c: said("plain worktree", 2 * 60 * MINUTE, { folder: "/home/me/dev/pine", worktree: { branch: "pine/d", base: "next", path: "/home/me/dev/pine/.pine/worktrees/d", repo: "/home/me/dev/pine" } }) },
+	{ agent: "main", c: said("plain chat", 5 * 60 * MINUTE) },
+];
+
+/** Pinned superscript stars and standing subscript marks keep each row's base icon (branch vs chat) visible. */
+export const CornerMarks: Story = {
+	beforeEach: () => {
+		const { ended } = store;
+		store.scope = ["main"];
+		store.lensViews = { ...freshLensViews(), all: { group: "folder", filters: [] } };
+		store.busy = new Map([
+			["main:pinned & working", new Set([1])],
+			["main:working chat", new Set([2])],
+		]);
+		store.ended = new Map([
+			["main:unread worktree", "done"],
+			["main:failed & pinned", "failed"],
+		]);
+		return () => void Object.assign(store, { ended });
+	},
+	render: () => {
+		useModel(store);
+		return (
+			<SidebarProvider className="min-h-0 w-64 flex-col p-2">
+				<EntryRows label="Conversations" entries={MARKED_ENTRIES} wide />
+			</SidebarProvider>
+		);
+	},
+};
