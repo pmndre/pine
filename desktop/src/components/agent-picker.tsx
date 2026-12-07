@@ -157,7 +157,7 @@ export function AgentPicker({
 				finalFocus={returnFocus}
 				data-agent-menu=""
 			>
-				<Command defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
+				<Command className="p-0" defaultValue={!searchable ? scope[0] : undefined} onKeyDown={toggleSelected}>
 					{searchable ? <CommandInput ref={find} placeholder="Find an agent" aria-label="Find an agent" /> : null}
 					{/* The list is unbounded: the agents scroll inside it, the actions stay under them. */}
 					<CommandList className="max-h-none">
@@ -168,7 +168,7 @@ export function AgentPicker({
 								<CommandGroup heading="Agents">
 									{multiple ? (
 										<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
-											<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
+											<BotsIcon />
 											<span className="min-w-0 flex-1 truncate">All agents</span>
 										</CommandItem>
 									) : null}
@@ -306,7 +306,7 @@ function AgentRow({ agent, standing, picked, multiple, onPick, onToggle, onMenu 
 			onContextMenu={onMenu && ((e) => (e.preventDefault(), onMenu()))}
 			className={multiple && onToggle ? "hover:*:[svg]:last:hidden data-selected:*:[svg]:last:hidden pointer-coarse:*:[svg]:last:hidden" : undefined}
 		>
-			<AgentAvatar agent={agent} size="sm" />
+			<AgentAvatar agent={agent} size="xs" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
 			{standing ? <StatusMark standing={standing} /> : null}
 			{multiple && onToggle ? (
