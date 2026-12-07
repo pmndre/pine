@@ -1315,14 +1315,24 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 
 /**
  * The conversation's title in `ConvHead`: hovering or focusing shows the full opening prompt
- * (scrollable if long, with quotes and attachments); clicking jumps back to it.
+ * when it adds something beyond the visible title (truncated, multi-line, renamed, or carrying
+ * quotes/attachments); clicking always jumps back to it.
  */
 function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
 	const [open, setOpen] = useState(false);
+	const label = useRef<HTMLSpanElement>(null);
 	const body = prompt.text.trim();
 	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
+	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
+	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || body !== title);
+	const onOpenChange = (next: boolean) => {
+		if (!next) return setOpen(false);
+		if (!hasContent) return;
+		const truncated = label.current ? label.current.scrollWidth > label.current.clientWidth + 1 : false;
+		if (hasExtra || truncated) setOpen(true);
+	};
 	return (
-		<HoverCard open={open} onOpenChange={setOpen}>
+		<HoverCard open={open} onOpenChange={onOpenChange}>
 			<HoverCardTrigger
 				delay={120}
 				closeDelay={150}
@@ -1340,7 +1350,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 					/>
 				}
 			>
-				<span className="truncate">{title}</span>
+				<span ref={label} className="truncate">{title}</span>
 			</HoverCardTrigger>
 			<HoverCardContent align="start" data-slot="first-prompt-card" className="w-fit max-w-[min(32rem,calc(100vw-2rem))]">
 				<ScrollArea className="flex max-h-80 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
