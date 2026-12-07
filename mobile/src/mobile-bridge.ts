@@ -11,7 +11,7 @@ import { ORIGINS, type PagePrefs, type PinePlugin, type Platform } from "./plugi
 /** The nonce of a computer's announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "flush" };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "tree" };
 
 /** pmndre's page color (index.css), which the page draws with no theme: the system bars' until one is known. */
 const PMNDRE_BG = "#1b1e28";

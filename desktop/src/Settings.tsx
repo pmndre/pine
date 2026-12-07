@@ -563,7 +563,7 @@ function General() {
 					<Field orientation="responsive" data-find="sidebar-layout">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-sidebar-layout`}>Sidebar layout</FieldLabel>
-							<FieldDescription>Keep folders and agents flush-left for wider titles, or indent their conversations along a subtle tree rail.</FieldDescription>
+							<FieldDescription>Indent conversations under folders and agents along a subtle tree rail, or keep them flush-left for wider titles.</FieldDescription>
 						</FieldContent>
 						<Control>
 							<Choose
@@ -571,8 +571,8 @@ function General() {
 								row
 								value={s.sidebarLayout}
 								items={[
-									{ value: "flush", label: "Flush" },
 									{ value: "tree", label: "Tree rail" },
+									{ value: "flush", label: "Flush" },
 								]}
 								onChange={(sidebarLayout) => void setPref({ sidebarLayout })}
 							/>

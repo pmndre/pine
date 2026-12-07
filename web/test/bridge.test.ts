@@ -246,10 +246,10 @@ test("prefs: the page's own, checked; the machines change by their own methods o
 	assert.equal(p.worktreeByDefault, true, "worktree by default is on unless turned off");
 	assert.equal((await c.page.prefs({ worktreeByDefault: false })).worktreeByDefault, false);
 	assert.equal((await c.page.prefs({ worktreeByDefault: "no" })).worktreeByDefault, false, "only a boolean changes it");
-	assert.equal(p.sidebarLayout, "flush", "sidebar layout defaults to flush");
-	assert.equal((await c.page.prefs({ sidebarLayout: "tree" })).sidebarLayout, "tree");
-	assert.equal((await c.page.prefs({ sidebarLayout: "invalid" })).sidebarLayout, "tree", "only flush or tree changes it");
+	assert.equal(p.sidebarLayout, "tree", "sidebar layout defaults to tree");
 	assert.equal((await c.page.prefs({ sidebarLayout: "flush" })).sidebarLayout, "flush");
+	assert.equal((await c.page.prefs({ sidebarLayout: "invalid" })).sidebarLayout, "flush", "only flush or tree changes it");
+	assert.equal((await c.page.prefs({ sidebarLayout: "tree" })).sidebarLayout, "tree");
 	assert.equal("agentAccent" in p, false, "the agent's color in front is no preference any more");
 	assert.deepEqual(p.hosts, []);
 	assert.equal(p.use, undefined);

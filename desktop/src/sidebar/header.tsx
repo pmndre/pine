@@ -21,8 +21,8 @@ import { openSelectedWorktreeMenu } from "./rows.tsx";
 import { SearchHeader } from "./search.tsx";
 
 const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
-	{ value: "flush", label: "Flush" },
 	{ value: "tree", label: "Tree rail" },
+	{ value: "flush", label: "Flush" },
 ];
 
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */

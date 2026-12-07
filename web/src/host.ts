@@ -144,7 +144,7 @@ function cleanStorage(value: unknown): PageStorage | undefined {
 }
 type Kept = { prefs: PagePrefs; hosts: string[]; use?: string; names: Record<string, string> };
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "flush" };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "tree" };
 const MAX_HOSTS = 20;
 const KEY_COMMENT = "pine-web";
 
