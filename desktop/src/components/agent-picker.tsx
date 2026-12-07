@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { ChevronsUpDownIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
@@ -16,10 +16,67 @@ import { StatusMark } from "@/components/status-mark";
 import type { Standing } from "@/standing";
 import { macKeys, plural } from "@/text";
 
-type Agent = { id: string; color?: string; main?: boolean; description?: string; model?: string };
+export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string };
+
+const AGENT_LIST_CLASS =
+	"min-w-0 *:data-[slot=scroll-area-viewport]:max-h-72 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100";
 
 /** The key held with a click or Return that adds or takes away an agent instead of picking it alone: ⌘ on a Mac, Ctrl elsewhere. */
 const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
+
+/**
+ * Searchable single-agent picker reusing the exact same Command + ScrollArea popover as the sidebar's
+ * `AgentPicker` (without "All agents" or multi-select toggles), for places like the composer footer bar.
+ */
+export function AgentSelectPopover({ agents, value, standing, onPick, onNewAgent, trigger, tooltip, side = "top" }: { agents: PickerAgent[]; value: string; standing?: (id: string) => Standing | undefined; onPick: (id: string) => void; onNewAgent?: () => void; trigger: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right" }) {
+	const [open, setOpen] = useState(false);
+	const find = useRef<HTMLInputElement>(null);
+	const close = () => setOpen(false);
+	return (
+		<Popover modal open={open} onOpenChange={setOpen}>
+			{tooltip ? (
+				<HoverTooltip disabled={open}>
+					<TooltipTrigger render={<PopoverTrigger render={trigger} />} />
+					<TooltipContent>{tooltip}</TooltipContent>
+				</HoverTooltip>
+			) : (
+				<PopoverTrigger render={trigger} />
+			)}
+			<PopoverContent side={side} align="start" className="w-60 p-0" initialFocus={find} data-agent-menu="">
+				<Command>
+					<CommandInput ref={find} placeholder="Find an agent" aria-label="Find an agent" />
+					<CommandList className="max-h-none">
+						<CommandEmpty>No agent found.</CommandEmpty>
+						<ScrollArea data-slot="agent-list" className={AGENT_LIST_CLASS}>
+							<ScrollContent>
+								<CommandGroup heading="Agents">
+									{agents.map((a) => (
+										<CommandItem key={a.id} value={a.id} data-slot="agent-option" data-agent={a.id} data-checked={a.id === value} onSelect={() => (close(), onPick(a.id))}>
+											<AgentAvatar agent={a} size="sm" />
+											<span className="min-w-0 flex-1 truncate">{a.id}</span>
+											<StatusMark standing={standing?.(a.id)} />
+										</CommandItem>
+									))}
+								</CommandGroup>
+							</ScrollContent>
+						</ScrollArea>
+						{onNewAgent ? (
+							<>
+								<CommandSeparator alwaysRender />
+								<CommandGroup forceMount>
+									<CommandItem forceMount value="new agent" data-action="new-agent" onSelect={() => (close(), onNewAgent())}>
+										<PlusIcon />
+										New agent…
+									</CommandItem>
+								</CommandGroup>
+							</>
+						) : null}
+					</CommandList>
+				</Command>
+			</PopoverContent>
+		</Popover>
+	);
+}
 
 /**
  * Which agents the side bar shows (`scope`, none for all of them), and the way to others, as shadcn's sidebar switches
@@ -32,7 +89,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * of the activity row). `onClosed` comes once it is gone, for an action that opens something of its own in its place;
  * such an action sets `returnFocus` to false, so that the focus given back does not take it from that thing.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, children }: { agents: Agent[]; scope: string[]; standing: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle: (id: string) => void; onMenu?: (id: string) => void; onNewAgent: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, children }: { agents: PickerAgent[]; scope: string[]; standing: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle: (id: string) => void; onMenu?: (id: string) => void; onNewAgent: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -70,7 +127,7 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 					<CommandList className="max-h-none">
 						<CommandEmpty>No agent found.</CommandEmpty>
 						{/* The agents scroll on their own; the bar shows while the pointer is over it or the list moves, the edges fade. */}
-						<ScrollArea data-slot="agent-list" className="min-w-0 *:data-[slot=scroll-area-viewport]:max-h-72 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+						<ScrollArea data-slot="agent-list" className={AGENT_LIST_CLASS}>
 							<ScrollContent>
 								<CommandGroup heading="Agents">
 									<CommandItem value="all agents" data-slot="agent-option" data-checked={scope.length === 0} onSelect={() => (close(), onPick([]))}>
@@ -102,7 +159,7 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 }
 
 /** What the trigger says: all agents, the one picked, or the several picked, on one line beside the lens's actions. */
-function Shown({ picked }: { picked: Agent[] }) {
+function Shown({ picked }: { picked: PickerAgent[] }) {
 	if (picked.length === 1) {
 		const a = picked[0];
 		return (
@@ -125,7 +182,7 @@ function Shown({ picked }: { picked: Agent[] }) {
  * Several picked agents as overlapping circles beside their count: every picked agent shows while there is room, and
  * only once space runs out do the excess agents fold into `+X`.
  */
-function PickedGroup({ picked }: { picked: Agent[] }) {
+function PickedGroup({ picked }: { picked: PickerAgent[] }) {
 	const row = useRef<HTMLSpanElement>(null);
 	const label = useRef<HTMLSpanElement>(null);
 	const { width } = useResizeObserver({ ref: row as RefObject<HTMLSpanElement> });
@@ -179,7 +236,7 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  * this), adds it to what the side bar shows or takes it away, without closing the picker: shown where the row is hovered or highlighted, and always on a touch screen, where it takes the place of
  * the stock check. It is no stop of the Tab key, and keeps the keyboard in the field, so that cmdk's keys work on.
  */
-function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: Agent; standing?: Standing; picked: boolean; onPick: () => void; onToggle: () => void; onMenu?: () => void }) {
+function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; onPick: () => void; onToggle: () => void; onMenu?: () => void }) {
 	const [over, setOver] = useState(false);
 	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle());

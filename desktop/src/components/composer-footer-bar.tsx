@@ -2,7 +2,7 @@ import { CheckIcon, ChevronDownIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, 
 import { useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { AgentSelectPopover } from "@/components/agent-picker";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
@@ -75,29 +76,21 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center gap-1 px-1 text-muted-foreground">
 			{/* Slot 1: Agent */}
 			{isDraft ? (
-				<DropdownMenu>
-					<HoverTooltip>
-						<TooltipTrigger render={<DropdownMenuTrigger render={<Button variant="ghost" size="xs" data-control="agent" className="text-muted-foreground hover:text-foreground" aria-label={`Agent: ${tab.agent}`} />} />}>
+				<AgentSelectPopover
+					agents={s.agents}
+					value={tab.agent}
+					standing={(id) => s.standing(id)}
+					onPick={(next) => s.setDraftAgent(tab, next)}
+					onNewAgent={() => ((s.newAgent = true), s.touch())}
+					tooltip="Switch agent before sending the first message"
+					trigger={
+						<Button variant="ghost" size="xs" data-control="agent" className="text-muted-foreground hover:text-foreground" aria-label={`Agent: ${tab.agent}`}>
 							<AgentAvatar agent={info ?? { id: tab.agent }} size="xs" />
 							<span className="max-w-32 truncate">{tab.agent}</span>
 							<ChevronDownIcon data-icon="inline-end" />
-						</TooltipTrigger>
-						<TooltipContent>Switch agent before sending the first message</TooltipContent>
-					</HoverTooltip>
-					<DropdownMenuContent side="top" align="start" className="w-fit min-w-48">
-						<DropdownMenuGroup>
-							<DropdownMenuLabel>Agent</DropdownMenuLabel>
-							<DropdownMenuRadioGroup value={tab.agent} onValueChange={(next: string) => s.setDraftAgent(tab, next)}>
-								{s.agents.map((a) => (
-									<DropdownMenuRadioItem key={a.id} value={a.id} closeOnClick>
-										<AgentAvatar agent={a} size="xs" />
-										<span className="truncate">{a.id}</span>
-									</DropdownMenuRadioItem>
-								))}
-							</DropdownMenuRadioGroup>
-						</DropdownMenuGroup>
-					</DropdownMenuContent>
-				</DropdownMenu>
+						</Button>
+					}
+				/>
 			) : (
 				<HoverTooltip>
 					<TooltipTrigger
