@@ -120,3 +120,7 @@ export const AgentThenFolder: Story = {
 export const FolderThenAgent: Story = {
 	args: { lens: "all", group: ["folder", "agent"] },
 };
+
+export const AgentThenFolderThenTime: Story = {
+	args: { lens: "all", group: ["agent", "folder", "time"] },
+};
