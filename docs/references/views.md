@@ -1,33 +1,35 @@
 # Views for the Pine app
 
-A view is a script of yours that draws all of pine at a glance in the Pine app's panel: agents and
-their work, who handed what to whom, sub-agents, tools, MCP servers, skills, event sources,
-schedules, conversations, boards, and what waits for you. The panel is in
-[desktop.md](desktop.md), "The view".
+A view is a TypeScript or JavaScript script that draws all of pine inside the Pine desktop app's
+View panel ([desktop.md](desktop.md), "The view"): agents, active work, hand-offs, sub-agents,
+tools, MCP servers, skills, sources, schedules, conversations, boards, and pending approvals.
 
-## The views pine comes with
+## Built-in views
 
-| View | What it is |
+| View | Description |
 |---|---|
-| `overview` | The default: a page to read with triggers, agents and their tools side by side (stacked in a tall panel), joined by a line while something happens. A swarm's lead says so on its card ("swarm · round 2 of 8") |
-| `office` | pine as a little tower house in pixels: a room and a robot for each agent, main under the roof |
-| `workshop` | Santa's workshop at the North Pole: the main agent is Santa, the others elves |
+| `overview` | Default. Text-based board showing triggers, agents, tools, and boards side by side (stacked when tall), joined by live activity lines; swarm leads show `swarm · round X of Y`. |
+| `office` | Pixel-art tower house with a room and color-coded robot per agent (main under the roof), day/night sky, and animated hand-offs. |
+| `workshop` | North Pole workshop: main agent is Santa, other agents are elves. |
 
-A newer pine replaces these three at its next start. Every other file in the folder is yours. To
-change one, copy it under your own name (`my-office.ts`). If you edit `office.ts`, `workshop.ts` or
-`overview.ts` itself, pine puts its own back and keeps yours as `office-mine.ts`. One you delete
-stays deleted.
+Pine updates these three on startup. To customize one, copy it to your own filename
+(`my-office.ts`). Editing a built-in file directly causes pine to restore its version and keep
+yours beside it as `<name>-mine.ts` (reported in startup notices). Deleting a built-in keeps it
+deleted.
 
-| | |
+| Setting / Rule | Details |
 |---|---|
-| Where | `~/.pine/views/<name>.ts` (or `.js`). Names: lowercase letters, digits, `.`, `-`, `_`, starting with a letter or digit |
-| Which one is shown | Picked by name at the top of the panel (`⇧⌘O`, View > Toggle View, or the radar), kept as `ui.view` in `pine.json`. The main agent's `set_setting` can set it after asking you. Default `overview`, else the first. `off`: no panel |
-| Where it runs | Only in the Pine app on a computer, not the mobile app or the web client |
-| A change to the file | Close and open the panel to run it again |
+| Location | `~/.pine/views/<name>.ts` or `.js` (`.ts` wins over `.js`). |
+| Naming & size | `^[a-z0-9][a-z0-9._-]{0,63}$` (max 64 chars, max 1 MB). |
+| `ui.view` | Selected view name in `pine.json`, also switchable at the top of the View panel (`⇧⌘O`, `☰ > View`, or `View > Toggle View`) or via `set_setting`. Default `overview` (else first valid view); `"off"` hides the panel and menu item. |
+| Platforms | Desktop app only (not mobile or web). |
+| Reloading edits | Close and reopen the View panel to reload a changed file. |
 
 ## Writing a view
 
-A view is one file that imports only from `pine/view` and exports the view as default:
+A view is a single file importing only from `"pine/view"` with a `defineView` default export. The
+daemon strips TypeScript types via Node's `stripTypeScriptTypes` (`mode: "strip"`), so use erasable
+syntax only (no `enum`, `namespace`, or parameter properties).
 
 ```ts
 import { defineView, running } from "pine/view";
@@ -41,7 +43,7 @@ export default defineView((host) => {
 			...s.agents.map((a) => {
 				const li = document.createElement("li");
 				const busy = running(s.work).filter((w) => w.agent === a.id).length;
-				li.textContent = `${a.id} (${a.mode}): ${busy ? `${busy} at work` : "at rest"}`;
+				li.textContent = `${a.id} (${a.mode}): ${busy ? `${busy} working` : "idle"}`;
 				li.style.color = a.color;
 				li.onclick = () => host.select({ agent: a.id });
 				return li;
@@ -54,55 +56,59 @@ export default defineView((host) => {
 });
 ```
 
-`views/.pine/view.ts` (the module, updated at every start) and `views/tsconfig.json` give types and
-completion when you open `~/.pine/views`. `views/AGENTS.md` is the guide to writing a view, for you
-or a coding agent opened there. pine's own agents do not read it and cannot write a view. A new
-pine rewrites the guide and keeps one you edited as `AGENTS.before.md`.
+On startup, pine keeps `views/.pine/view.ts` (module types) and `views/tsconfig.json` up to date,
+plus `views/AGENTS.md` (guide for you or a coding agent opened there; pine's own agents never read
+or write it; if pine updates an edited guide, yours is saved as `AGENTS.before.md`).
 
-The app strips the TypeScript, so use only erasable syntax: no `enum`, no `namespace`, no
-parameter properties.
+### Exports from `pine/view`
 
-| Name | What it is |
+| Export | What it does |
 |---|---|
-| `defineView` | `defineView((host) => { ... })`, the default export. Called once when the panel opens, and what it returns is called when it closes |
-| `ViewHost`, `host.root`, `host.state`, `host.on`, `host.select`, `host.open` | `root` is the element to draw in, sized by the panel. `state()` is all of pine now. `on("state", fn)` fires at most five times a second while something changes, every few seconds while quiet (keep your own clock); `on("happening", fn)` fires per event. Both return a stop function. `select({ agent })`, `select({ work })` or `select({ board, task? })` describes it under the view (`select()` shows the log), and returns as `state.selected`. `open(...)` opens an agent or work in a tab |
-| `Detail`, `detailAt` | `detailAt(zoom, was?, at?)`: `far` below 0.5, `mid`, `near` above 1.2 (1 is the drawn size). With `was` it holds a level near a limit, so it does not flicker |
-| `running`, `unsettled`, `progress`, `tasksOf`, `frame`, `ease`, `union`, `inside`, `along`, `lengthOf`, `seeded`, `hashOf`, `mix`, `shade`, `rgb` | Helpers: `running(state.work)` (work not ended), `unsettled(board)` (open, taken or waiting tasks), `progress(board)` (0 to 1), `tasksOf(board)` (the newest 200); a camera that frames a box (`frame(aim, view, whole, { zMax, min, step?, zMin? })`, `step: 1` for whole pixels) and moves a frame on (`ease(cam, target, ms)`); boxes and paths; repeatable random numbers and a number from a name; `#rrggbb` colors mixed, lighter or darker, or as numbers |
-| `tiling`, `stages` | A board's tasks as a picture. `tiling(board, width, height, sizes, between?)` lays them out as square tiles, a column per task that follows nothing, with what follows below; `sizes` lists tile sizes with gaps, largest first (`[[8, 2], [6, 2], [4, 1]]`). It returns `{ size, gap, tiles: [{ task, x, y }], height, more }`. `stages(board)` gives the tasks as rows in order |
+| `defineView` | `defineView((host) => cleanup?)` — default export. Runs once when the panel opens; optional cleanup runs on close. |
+| `ViewHost` | Passed to `defineView`: `root` (empty container), `state()` (current `ViewState`), `on("state", fn)` (throttled updates while active, periodic while idle; returns unsubscribe), `on("happening", fn)` (per-event stream; returns unsubscribe), `select(target?)` (inspect `{ agent }`, `{ work }`, or `{ board, task? }` below the view; empty shows log), `open(target)` (opens `{ agent }` or `{ work }` in a tab; ignores `{ board }`). |
+| `Detail`, `detailAt` | `detailAt(zoom, was?, at?)` returns `"far"` (`< 0.5`), `"mid"`, or `"near"` (`> 1.2`). Passing `was` adds hysteresis so zoom levels do not flicker. |
+| `running`, `unsettled`, `progress`, `tasksOf` | `running(work)` filters active work; `unsettled(board)` counts open + taken + blocked tasks; `progress(board)` returns `0..1` completion; `tasksOf(board)` returns the newest 200 tasks. |
+| `tiling`, `stages` | Board layouts: `tiling(board, width, height, sizes, between?)` packs tasks into columns of square tiles (picking the largest `[size, gap]` that fits) returning `{ size, gap, tiles: [{ task, x, y }], height, more }`; `stages(board)` groups tasks into dependency rows (max depth 8). |
+| `frame`, `ease` | Camera math: `frame(aim, view, whole, { zMax, min, step?, zMin? })` computes `{ x, y, z }` (`step: 1` for pixel art); `ease(cam, target, dtMs)` smoothly interpolates position and log-zoom. |
+| `union`, `inside`, `along`, `lengthOf` | Geometry helpers for `Box` (`{ x, y, w, h }`) and `Pt` (`{ x, y }`) paths. |
+| `seeded`, `hashOf`, `mix`, `shade`, `rgb` | Deterministic PRNG (`seeded`), FNV-1a string hash (`hashOf`), and `#rrggbb` color helpers (`mix`, `shade`, `rgb`). |
 
-## What a view is told
+## Data exposed to a view
 
-A view is told the shape of pine, never its content: no prompt, task or board text, answer, error
-text, tool arguments or subject (a path, a command), question, conversation or branch name, path,
-model, secret, goal objective, swarm job, to-do step or event text. It is told the names of agents,
-MCP servers, skills, event sources, schedules and boards. For a selected task the panel shows the
-text, and the view is told none of it.
+Views receive structure and status only — never prompts, answers, task/board text, errors, tool
+arguments, file paths, conversation/branch names, models, secrets, goal/swarm objectives, to-do
+text, or event payloads. When you select a task, the panel renders its text outside the view frame.
 
-| Name | What it is |
+| Type | Shape |
 |---|---|
-| `ViewState` | `{ at, agents, work, inputs, schedules, boards, selected?, dark, focused }`. Times are `Date.now()` milliseconds. `dark`: the app is drawn dark. `focused`: the window is in front (an animating view can draw seldom otherwise) |
-| `ViewAgent`, `ViewConversation` | `{ id, main, color, mode, mcp, skills, sources, schedules, conversations }` (color as `#rrggbb`), main agent first. A conversation is `{ id, main, branchOf?, worktree, busy, outside, goal?, swarm? }`, its `id` a number stable while the panel is open, never its name. `outside`: it read outside content. `goal`: `active`, `paused`, `met`, `blocked`, `limit`. `swarm`: `{ status, round, until, checking }`, status `active`, `waiting` (for you), `done`, `paused`, `limit` |
-| `ViewInput` | A way in: `{ id, kind, name, type?, count, last?, agents, failing }`, `kind` one of `you`, `clock`, `source`, `outside`, `type` a source's type (`mail`). `failing`: a source that could not start or lost its connection |
-| `ViewSchedule` | `{ name, agent?, when?, next?, last? }`, next run first. `when`: a cron line, `every 30m` or a time. No `agent` for a schedule for all agents. `last` is set only while the panel was open |
-| `ViewBoard` | A board ([boards.md](boards.md)): `{ id, scope, name?, agent?, conversation?, open, taken, done, failed, blocked, notes, workers, tasks }`, `scope` one of `conversation`, `agent`, `all`. `blocked` counts tasks waiting for an answer, and `workers` is the work holding a task. Boards with work first |
-| `ViewTask` | A task without its text: `{ id, state, after, worker?, agent?, by?, posted?, since?, notes?, asked?, outside? }`. `state`: `open`, `waiting` (after unfinished tasks), `taken`, `blocked` (its worker asked), `done`, `failed`. `by`: an agent or `you`. `asked`: `open` or `answered`. `outside`: posted by work that read outside content |
-| `ViewWork`, `ViewFrom`, `ViewDoing` | Work running or ended in the last half hour: `id`, `agent`, `copy` (a sub-agent), `parent`, `depth`, `from`, `doing`, `tool`, `mcp`, `skill`, `steps` (`{ done, total }`), `round`, `board` (whose task it holds), `waitingOn`, `started`, `finished`, `tools` (a count), `calls` (the last dozen `ViewCall` `{ tool, mcp?, at, ms?, ok? }`), `asking` (waits for you: an approval, or the questions of its turn while you have not answered), `mode`, `held` (stricter than its agent's mode), `outside`, `conversation`, `branch`, `worktree`, `swarm` (`lead`, `check`). `from`: `{ k: "you" }`, `{ k: "clock", name? }`, `{ k: "source", name }`, `{ k: "outside", name }` (a webhook, a route), `{ k: "agent", id }`, `{ k: "copy", id }`, `{ k: "pine" }`. `doing`: `thinking`, `tool`, `writing`, `waiting`, `asking`, `done`, `failed`, `cancelled` |
-| `ViewHappening` | `started`, `ended` (`failed`), `tool` (`mcp`), `toolEnded` (`ok`), `skill`, `steps`, `event`, `scheduled` (`name`, `agent`), `handed`, `answered`, `copied`, `asked`, `decided` (your yes or no), `said` (you wrote to running work), `sent` (an agent sent something out), `board` (`change`: `posted`, `taken`, `released`, `settled`, `removed`; `task`, `state`), `branched` (`from`, `worktree`), `worktree` (`made` or gone), `goal` (`status`), `swarm` (`status`, `checking`), `outside` (a conversation's first outside content) |
+| `ViewState` | `{ at, agents, work, inputs, schedules, boards, selected?, dark, focused }`. Times are page-clock `Date.now()` ms. `dark`: dark theme active. `focused`: app window is in front (throttle animations when `false`). |
+| `ViewAgent` | `{ id, main, color, mode, mcp, skills, sources, schedules, conversations }` (main agent first; `color` is `#rrggbb`). |
+| `ViewConversation` | `{ id, main, branchOf?, worktree, busy, outside, goal?, swarm? }`. `id` is a session-stable number (never the name). `goal`: `"active" \| "paused" \| "met" \| "blocked" \| "limit"`. `swarm`: `{ status: "active" \| "waiting" \| "done" \| "paused" \| "limit", round, until, checking }`. |
+| `ViewWork` | Active runs and runs ended within 30 minutes: `id`, `agent`, `copy` (sub-agent), `parent?`, `depth`, `from` (`ViewFrom`), `doing` (`ViewDoing`), `tool?`, `mcp?`, `skill?`, `steps?` (`{ done, total }`), `round?`, `board?`, `waitingOn`, `started`, `finished?`, `tools` (count), `calls?` (last 12 `ViewCall`: `{ tool, mcp?, at, ms?, ok? }`), `asking`, `mode?`, `held` (stricter than agent mode), `outside`, `conversation?`, `branch`, `worktree`, `swarm?` (`"lead" \| "check"`). |
+| `ViewFrom` | `{ k: "you" }`, `{ k: "clock", name? }`, `{ k: "source", name }`, `{ k: "outside", name }`, `{ k: "agent", id }`, `{ k: "copy", id }`, `{ k: "pine" }`. |
+| `ViewDoing` | `"thinking" \| "tool" \| "writing" \| "waiting" \| "asking" \| "done" \| "failed" \| "cancelled"`. |
+| `ViewInput` | `{ id, kind, name, type?, count, last?, agents, failing }` (`kind`: `"you" \| "clock" \| "source" \| "outside"`). |
+| `ViewSchedule` | `{ name, agent?, when?, next?, last? }`, ordered by next run (`last` tracks runs while panel is open). |
+| `ViewBoard` | `{ id, scope, name?, agent?, conversation?, open, taken, done, failed, blocked, notes, workers, tasks }` (`scope`: `"conversation" \| "agent" \| "all"`, active boards first). |
+| `ViewTask` | `{ id, state, after, worker?, agent?, by?, posted?, since?, notes?, asked?, outside? }`. `state`: `"open" \| "waiting" \| "taken" \| "blocked" \| "done" \| "failed"`. `by`: agent id or `"you"`. `asked`: `"open" \| "answered"`. |
+| `ViewHappening` | Event stream (`k`): `started`, `ended` (`failed`), `tool` (`mcp`), `toolEnded` (`ok`), `skill`, `steps`, `event`, `scheduled`, `said`, `branched`, `worktree`, `goal`, `swarm`, `outside`, `handed`, `answered`, `copied`, `asked`, `decided` (`allowed`), `sent`, `board` (`change`: `posted \| taken \| released \| settled \| removed`). |
 
 ## What a view cannot do
 
-A view runs in a frame of its own, sandboxed with scripts only, under a policy that allows no
-address. It reaches neither the app, pine nor the web: no `fetch`, no picture from an address, no
-storage or cookies, no other frame or window, no import but `pine/view`. It cannot tell anybody
-what it saw. The panel ignores any request to show or open something it does not know. The views
-folder is in pine's home, which no agent can write.
+A view runs in an opaque-origin `<iframe sandbox="allow-scripts">` under `VIEW_CSP`
+(`default-src 'none'`, `script-src 'self' blob:`, `style-src 'self' 'unsafe-inline'`,
+`img-src data: blob:`, `font-src 'self' data:`, `connect-src 'none'`, `media-src 'none'`,
+`worker-src 'none'`, `frame-src 'none'`, `object-src 'none'`, `form-action 'none'`). It has no
+network access, no storage or cookies, no access to the app bridge or daemon, and no imports
+outside `"pine/view"`. The panel rejects unknown `select`/`open` targets. `~/.pine/views` is inside
+pine's home and closed to agents.
 
-## When a view does not show
+## Troubleshooting
 
-| What you see | Why |
+| Symptom | Cause and fix |
 |---|---|
-| The panel says the view stopped, and why | It threw an error. Fix it, then close and open the panel |
-| The view is greyed out in the list | Capitals or spaces in its name, or over a megabyte |
-| "Could not show the view", with the reason | Its TypeScript cannot be erased (`enum`, `namespace`, parameter properties) |
-| No button for the panel | No view in the folder, or `ui.view` is `off` |
-| Your change to `office.ts` is gone after an update | pine kept it as `office-mine.ts` ("The views pine comes with") |
+| Panel reports view stopped with error | Runtime exception in the script. Fix the file, then close and reopen the panel. |
+| View greyed out in picker | Invalid filename (uppercase/spaces/> 64 chars) or file over 1 MB. |
+| "Could not show the view" | Non-erasable TypeScript (`enum`, `namespace`, parameter properties). |
+| View panel button missing | No valid views in `~/.pine/views`, or `ui.view` is `"off"`. |
+| Edits to `office.ts` disappeared after update | Restored by pine; your copy is kept as `office-mine.ts`. |

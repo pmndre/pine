@@ -1,4 +1,4 @@
-import { FolderInputIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } from "lucide-react";
+import { MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
@@ -6,31 +6,30 @@ import { SidebarGroup, SidebarMenu, SidebarMenuButton } from "@/components/ui/si
 import { type ConversationNode, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
+import { shortcut } from "../text.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
-import { pickFolder } from "./agent-menu.ts";
 import { AgentSection, ConversationGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, LensEmpty, rowsPick } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /**
- * What the Agents lens starts from its toolbar: a new conversation, and a folder to open. With one agent shown both
- * are with that agent. With several, each opens a menu of the agents (`StartWith`), as the items of Automations do:
- * neither picks an agent unseen. An agent's own line has both for that agent, and a folder's line a new conversation
- * in that folder.
+ * What the Agents lens starts from its toolbar: a new conversation draft. With one agent shown it is with that agent;
+ * with several the button opens a menu of them first (`StartWith`), so no conversation starts with an agent unseen.
  */
 export function AllNew() {
 	const s = store;
 	return (
-		<>
-			<StartWith render={<SidebarMenuButton data-lens-action="conversation" className="w-8 flex-none" aria-label="New conversation" />} label="New conversation with" tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")} onPick={(agent) => void s.newConversation(agent)}>
-				<PlusIcon />
-			</StartWith>
-			<StartWith render={<SidebarMenuButton data-lens-action="folder" className="w-8 flex-none" aria-label="Open a folder" />} label="Open a folder with" tooltip={(agent) => (agent ? `Open a folder with ${agent}` : "Open a folder: pick the agent, then the folder")} onPick={(agent) => void pickFolder(agent)}>
-				<FolderInputIcon />
-			</StartWith>
-		</>
+		<StartWith
+			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" />}
+			label="New conversation with"
+			tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")}
+			kbd={shortcut("⌘T")}
+			onPick={(agent) => void s.openDraft({ agent })}
+		>
+			<PlusIcon />
+		</StartWith>
 	);
 }
 
@@ -45,6 +44,8 @@ export function AllBody() {
 	const groups = s.groupBys("all");
 	const sole = s.soleAgent();
 	const filtered = s.lensView("all").filters.length > 0;
+	const q = s.searchQuery.trim();
+	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
@@ -52,10 +53,16 @@ export function AllBody() {
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
 			{empty ? (
 				<LensEmpty
-					icon={MessageSquareIcon}
-					title="No conversations"
+					icon={searching ? SearchIcon : MessageSquareIcon}
+					title={searching ? "No matches" : "No conversations"}
 					actions={
-						filtered ? (
+						searching ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.setSearchQuery("")}>Clear search</Button>
+								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button> : null}
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : filtered ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
@@ -69,7 +76,7 @@ export function AllBody() {
 						)
 					}
 				>
-					{filtered ? "None matches the filters." : sole ? `What you say to ${sole.id} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
+					{searching ? `No conversations match “${q}”.` : filtered ? "None matches the filters." : sole ? `What you say to ${sole.id} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
 				</LensEmpty>
 			) : (
 				<>
@@ -143,7 +150,7 @@ function LooseGroupRows({ agent, entries }: { agent: string; entries: Conversati
 	return (
 		<div data-slot="loose-conversations" {...drop} className={DROP_TARGET}>
 			<Listbox aria-label={`Conversations with ${agent}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-				{rows.map(({ c, depth }) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} />)}
+				{rows.map(({ c, depth }, i) => <ConversationRow key={c.session} agent={agent} c={c} depth={depth} last={isLastAtDepth(rows, i)} hasChild={(rows[i + 1]?.depth ?? 0) > depth} />)}
 			</Listbox>
 		</div>
 	);
@@ -153,6 +160,7 @@ function LooseGroupRows({ agent, entries }: { agent: string; entries: Conversati
 function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth: number }) {
 	const s = store;
 	const filtered = s.lensView("all").filters.length > 0;
+	const searching = s.isSearching();
 	const nested = depth > 0;
 	const hasProjects = nodes.some((n) => n.kind === "folder" && Boolean(n.project));
 	const hasNamedGroups = nodes.some((n) => n.kind === "group" && Boolean(n.group));
@@ -172,7 +180,7 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 					const a = s.agent(node.agent);
 					if (!a) return null;
 					return (
-						<AgentSection key={node.key} a={a} sessions={filtered ? node.entries.map((e) => e.c.session) : undefined}>
+						<AgentSection key={node.key} a={a} sessions={filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>
 							{childNodes(node)}
 						</AgentSection>
 					);

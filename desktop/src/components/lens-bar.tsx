@@ -1,4 +1,4 @@
-import { ClipboardListIcon, type LucideIcon, SearchIcon, ZapIcon } from "lucide-react";
+import { ClipboardListIcon, type LucideIcon, ZapIcon } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BotsIcon } from "@/components/bots-icon";
@@ -9,7 +9,6 @@ const LENS_ICON: Record<Lens, LucideIcon> = {
 	all: BotsIcon,
 	work: ClipboardListIcon,
 	automations: ZapIcon,
-	search: SearchIcon,
 };
 
 export function LensBar({ lens, onChange }: { lens: Lens; onChange: (lens: Lens) => void }) {
@@ -23,7 +22,7 @@ export function LensBar({ lens, onChange }: { lens: Lens; onChange: (lens: Lens)
 					const Icon = LENS_ICON[l];
 					return (
 						<HoverTooltip key={l}>
-							<TooltipTrigger render={<TabsTrigger value={l} data-lens={l} aria-label={LENS_LABEL[l]} className="min-w-7 px-0" onClick={() => l === lens && onChange(l)} />}>
+							<TooltipTrigger render={<TabsTrigger value={l} data-lens={l} aria-label={LENS_LABEL[l]} className="min-w-7 px-0" />}>
 								<Icon />
 							</TooltipTrigger>
 							<TooltipContent side="bottom">{`${LENS_LABEL[l]}: ${LENS_ABOUT[l]}`}</TooltipContent>

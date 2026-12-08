@@ -273,7 +273,7 @@ export const OwnerTurnSkeleton: Story = { args: { items: [] }, render: () => <Ow
 /** Where a conversation begins, while the agent is not known yet. */
 export const WelcomeSkeleton: Story = { args: { items: [] }, render: () => <Welcome skeleton /> };
 
-const COMPOSER_WIDTHS = [280, 320, 384, 448, 512, 576, 672, 766] as const;
+const COMPOSER_WIDTHS = [240, 280, 320, 384, 448, 512, 576, 672, 766] as const;
 
 function ComposerAtWidths() {
 	store.platform = "darwin";
@@ -281,6 +281,8 @@ function ComposerAtWidths() {
 	store.taints = new Map([["dev:story-responsive", "web_fetch"]]);
 	const tab = new Tab("chat", "dev", "story-responsive");
 	tab.folder = "/Users/dev/dev/_test/pine/.pine/worktrees/smxcb3ed3";
+	tab.repo = true;
+	tab.worktree = { branch: "pine/smxcb3ed3", base: "next", path: tab.folder, repo: "/Users/dev/dev/_test/pine" };
 	tab.running.add(1);
 	return (
 		<div className="flex flex-col gap-6">
@@ -295,9 +297,9 @@ function ComposerAtWidths() {
 }
 
 /**
- * The composer toolbar across widths (from sub-minimum 280px up to full max-w-3xl 766px) with every control
- * shown (tainted + Trust thread + mic + stop + worktree folder): buttons stay strictly inside the input border
- * and visible labels never collapse into 1-letter fragments.
+ * The composer toolbar and footer bar across widths (from sub-minimum 240px up to full max-w-3xl 766px)
+ * with every control shown (tainted + Trust thread + mic + stop + folder + worktree + model + mode):
+ * controls stay on one row inside their bounds, never overlap, and visible labels never collapse into 1-letter slivers.
  */
 export const ComposerResponsive: Story = {
 	args: { items: [] },
@@ -306,19 +308,32 @@ export const ComposerResponsive: Story = {
 		for (const w of COMPOSER_WIDTHS) {
 			const group = await waitFor(() => document.querySelector<HTMLElement>(`[data-width="${w}"] [data-slot="input-group"]`)!);
 			const box = group.getBoundingClientRect();
-			const controls = group.querySelectorAll<HTMLElement>('[data-slot="input-group-addon"][data-align="block-end"] button, [data-slot="input-group-addon"][data-align="block-end"] [data-slot="badge"]');
-			await expect(controls.length).toBeGreaterThanOrEqual(8);
-			for (const el of controls) {
-				const r = el.getBoundingClientRect();
+			const controls = [...group.querySelectorAll<HTMLElement>('[data-slot="input-group-addon"][data-align="block-end"] button, [data-slot="input-group-addon"][data-align="block-end"] [data-mark="tainted"] > span')];
+			await expect(controls.length).toBeGreaterThanOrEqual(6);
+			for (let i = 0; i < controls.length; i++) {
+				const r = controls[i].getBoundingClientRect();
 				await expect(r.left).toBeGreaterThanOrEqual(box.left - 0.5);
 				await expect(r.right).toBeLessThanOrEqual(box.right + 0.5);
 				await expect(r.bottom).toBeLessThanOrEqual(box.bottom + 0.5);
+				if (i > 0) await expect(r.left).toBeGreaterThanOrEqual(controls[i - 1].getBoundingClientRect().right - 0.5);
 			}
-			// Whenever the folder or model text label is visible, it keeps meaningful width (never a 1-letter sliver).
-			for (const ctl of ["model", "folder"] as const) {
-				const label = group.querySelector<HTMLElement>(`[data-control="${ctl}"] span`);
+			const footer = await waitFor(() => document.querySelector<HTMLElement>(`[data-width="${w}"] [data-slot="composer-footer-bar"]`)!);
+			const fbox = footer.getBoundingClientRect();
+			const fcontrols = [...footer.querySelectorAll<HTMLElement>("button")];
+			await expect(fcontrols.length).toBe(4);
+			for (let i = 0; i < fcontrols.length; i++) {
+				const r = fcontrols[i].getBoundingClientRect();
+				await expect(r.left).toBeGreaterThanOrEqual(fbox.left - 0.5);
+				await expect(r.right).toBeLessThanOrEqual(fbox.right + 0.5);
+				await expect(r.top).toBeGreaterThanOrEqual(fbox.top - 0.5);
+				await expect(r.bottom).toBeLessThanOrEqual(fbox.bottom + 0.5);
+				if (i > 0) await expect(r.left).toBeGreaterThanOrEqual(fcontrols[i - 1].getBoundingClientRect().right - 0.5);
+			}
+			// Whenever a footer text label is visible, it keeps meaningful width (never a 1-letter sliver).
+			for (const ctl of ["folder", "checkout", "model", "mode"] as const) {
+				const label = footer.querySelector<HTMLElement>(`[data-control="${ctl}"] span`);
 				if (label && getComputedStyle(label).display !== "none") {
-					await expect(label.getBoundingClientRect().width).toBeGreaterThanOrEqual(32);
+					await expect(label.getBoundingClientRect().width).toBeGreaterThanOrEqual(24);
 				}
 			}
 		}

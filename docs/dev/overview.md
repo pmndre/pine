@@ -65,6 +65,7 @@ Live only (not stored), for a client of `GET /events/stream`, besides those in
 |---|---|
 | `agent/<id>/delta`, `agent/<id>/thinking`, `agent/<id>/message` | Streamed answer text; the model's thinking (`phase: "start"`, pieces of `text`, `phase: "end"` with `ms`); the end of a model message with token counts |
 | `agent/<id>/todos` | The agent changed its list of steps (`items`: `text`, `status`) |
+| `agent/<id>/queued` | A task is waiting for a free model slot, or its spot in the waiting line changed (`task`, `position`, `waiting`, `active`, `max`, `model?`, `since`) |
 | `agent/<id>/steered` | A message was given to a task that was already working (`task`) |
 | `agent/<id>/read` | That work read the steered message (`by`) at `at` |
 | `agent/<id>/undone`, `agent/<id>/redone` | Undo or redo of the owner's last message (`session`, `message`, `tasks`, `files`) |

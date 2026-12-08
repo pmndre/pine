@@ -338,6 +338,7 @@ test("live: the weekly tidying runs with nobody there, takes the voice agent's o
 			voice: {
 				persona: "You are voice. You turn text into speech files in audio/, keep an intro jingle and a contact list, and start letters from templates/letter.md.\n",
 				files: {
+					"AGENTS.md": "You are voice. You turn text into speech files in audio/, keep an intro jingle and a contact list, and start letters from templates/letter.md.\n",
 					"MEMORY.md": "My intro jingle is jingle.mp3. Contacts live in contacts.csv. I always start letters from templates/letter.md.\n",
 					"jingle.mp3": "J", "contacts.csv": "name,phone\n", "templates/letter.md": "Dear ...\n", "notes/ideas.md": "1. A podcast intro.\n",
 					"drafts/draft-old.txt": "an old draft\n", "report-2026-q3.pdf": "PDF",

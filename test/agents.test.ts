@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { harness, mockMsg, notesOf, sleep, textOf, until } from "./support/harness.ts";
@@ -464,8 +465,8 @@ test("agents are told how pine works and can read its manual, but not pi's or pi
 	assert.equal(r.status, "done");
 	const system = h.system(h.mock.state.requests[0]);
 	assert.ok(system.startsWith("You are an agent in pine"), system.slice(0, 80));
-	assert.ok(system.includes("pine's setup is changed through tools, never by writing pine's files") && /look it up in (pine's|the) manual/.test(system) && /you search with the manual tool|\(the manual tool\)/.test(system));
-	assert.ok(system.includes("You are the main agent, and pine's administrator:") && system.includes("you change with your tools, and you never tell them to edit pine's files") && !system.includes("{{ROLE}}"));
+	assert.ok(system.includes("Change pine setup only via") && system.includes("never edit pine's files") && /manual tool/.test(system));
+	assert.ok(system.includes("main admin agent:") && system.includes("never tell your owner to edit pine's files") && !system.includes("{{ROLE}}"));
 	assert.ok(!system.includes("<name>pine</name>") && h.toolsOffered(h.mock.state.requests[0]).includes("manual"), "the manual is searched with a tool, not carried in the prompt as a skill");
 	assert.ok(!system.includes("pi-coding-agent") && !system.includes("running inside pi,"), "nothing points at pi's manuals, which agents cannot read");
 	assert.ok(system.includes("PERSONA-MAIN") && system.includes("<pine>"), "the agent's own instructions and the per-turn block are still there");
@@ -483,7 +484,7 @@ test("an agent is told the MCP servers and the exact prefix of their tools", asy
 	const h = await harness({ agents: { main: { agent: { mcp: { "my-notes": { command: process.execPath, args: [path.resolve(import.meta.dirname, "../baseline/tests/mcp-stdio-server.mjs")] } } } } } });
 	await h.pine.agents.run({ agent: "main", prompt: "hi", trust: "owner" });
 	const system = h.system(h.mock.state.requests[0]);
-	assert.ok(system.includes('my-notes (one tool, "my_notes", with an action for each of the server\'s tools)'), system.slice(-600));
+	assert.ok(system.includes('my-notes (tool "my_notes")'), system.slice(-600));
 	assert.ok(h.toolsOffered(h.mock.state.requests[0]).includes("mcp__my_notes__echo"));
 	await h.close();
 });
@@ -496,10 +497,10 @@ test("an agent is told which servers are reached over the network, and that thei
 	const h = await harness({ agents: { main: { agent: { mcp: { near: { url: near.url }, studio: { url: "https://studio.invalid:8443/mcp" } } } } } });
 	await h.pine.agents.run({ agent: "main", prompt: "hi", trust: "owner" });
 	const system = h.system(h.mock.state.requests[0]);
-	assert.ok(system.includes("Reached over the network: studio. Such a server can run on another computer, and a file path in the server's answer is then a path there, not on yours. When a file from it is needed on your computer, fetch the link from the server's answer with the download tool; do not copy the path."), system.slice(-900));
-	assert.ok(system.includes("A picture that came with a tool's answer is already on your owner's screen: do not show it again."));
-	assert.ok(system.includes("pine shows or plays it: never play a sound yourself with a command."));
-	assert.ok(!/Reached over the network: [^.]*near/.test(system), "a server on this computer is not one of them");
+	assert.ok(system.includes("Remote MCP servers (studio): file paths in their answers live on that server, not locally — fetch returned links with download; do not copy paths."), system.slice(-900));
+	assert.ok(system.includes("do not re-embed images already returned by a tool"));
+	assert.ok(system.includes("never play audio via shell"));
+	assert.ok(!/Remote MCP servers \([^)]*near/.test(system), "a server on this computer is not one of them");
 	await h.close();
 });
 
@@ -1050,4 +1051,131 @@ test("live turn events are buffered with monotonic seq, coalesced, redacted, inc
 		releaseThink = true;
 		await h.close();
 	}
+});
+
+test("model stream watchdog aborts SSE keepalive-only stalls before and after first token, while allowing active deltas and slow tools", async (t) => {
+	// Local Anthropic-compatible SSE server that exercises three behaviors by prompt keyword:
+	// 1. "STALL-PRE": sends HTTP 200 + message_start + a block start (no deltas) + periodic ping/keepalive comments.
+	// 2. "STALL-MID": sends one text_delta, then only periodic ping/keepalive comments forever.
+	// 3. "HEALTHY-TOOL": streams deltas past modelStreamIdleMs, invokes write (held on manual approval past modelStreamIdleMs), then replies.
+	const timers = new Set<NodeJS.Timeout>();
+	const sockets = new Set<any>();
+	const sse = (res: http.ServerResponse, event: string, data: unknown) => {
+		res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+	};
+	const server = http.createServer((req, res) => {
+		let raw = "";
+		req.setEncoding("utf8");
+		req.on("data", (c) => { raw += c; });
+		req.on("end", () => {
+			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+			const body = JSON.parse(raw || "{}");
+			const text = JSON.stringify(body.messages ?? []);
+			const hasToolResult = (body.messages ?? []).some((m: any) => Array.isArray(m.content) && m.content.some((b: any) => b.type === "tool_result"));
+			sse(res, "message_start", { type: "message_start", message: { id: "msg_1", type: "message", role: "assistant", model: "sse-test", content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } });
+			if (text.includes("STALL-PRE")) {
+				// Emit a block start without any delta so we also verify pre-delta *_start events keep modelHeadersTimeoutMs.
+				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } });
+				const iv = setInterval(() => {
+					if (res.writableEnded || res.destroyed) return clearInterval(iv);
+					res.write(": keepalive\n\n");
+					sse(res, "ping", { type: "ping" });
+				}, 30);
+				timers.add(iv);
+				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
+				return;
+			}
+			if (text.includes("STALL-MID")) {
+				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+				sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "partial..." } });
+				const iv = setInterval(() => {
+					if (res.writableEnded || res.destroyed) return clearInterval(iv);
+					res.write(": keepalive\n\n");
+					sse(res, "ping", { type: "ping" });
+				}, 30);
+				timers.add(iv);
+				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
+				return;
+			}
+			if (!hasToolResult) {
+				// Emit 6 text deltas spaced 40ms apart (total 240ms > 180ms modelStreamIdleMs), then a write tool call.
+				sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+				let step = 0;
+				const iv = setInterval(() => {
+					if (res.writableEnded || res.destroyed) return clearInterval(iv);
+					step++;
+					if (step <= 6) {
+						sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `c${step} ` } });
+					} else {
+						clearInterval(iv);
+						timers.delete(iv);
+						sse(res, "content_block_stop", { type: "content_block_stop", index: 0 });
+						sse(res, "content_block_start", { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name: "write", input: {} } });
+						sse(res, "content_block_delta", { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify({ path: "ok.txt", content: "TOOL-OK" }) } });
+						sse(res, "content_block_stop", { type: "content_block_stop", index: 1 });
+						sse(res, "message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 12 } });
+						sse(res, "message_stop", { type: "message_stop" });
+						res.end();
+					}
+				}, 40);
+				timers.add(iv);
+				res.on("close", () => { clearInterval(iv); timers.delete(iv); });
+				return;
+			}
+			// Final answer after tool_result
+			sse(res, "content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+			sse(res, "content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "HEALTHY-DONE" } });
+			sse(res, "content_block_stop", { type: "content_block_stop", index: 0 });
+			sse(res, "message_delta", { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 4 } });
+			sse(res, "message_stop", { type: "message_stop" });
+			res.end();
+		});
+	});
+	server.on("connection", (s) => { sockets.add(s); s.on("close", () => sockets.delete(s)); });
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	const port = (server.address() as any).port;
+	t.after(async () => {
+		for (const iv of timers) clearInterval(iv);
+		for (const s of sockets) s.destroy();
+		await new Promise<void>((r) => server.close(() => r()));
+	});
+
+	const modelsJson = JSON.stringify({
+		providers: {
+			ssetest: {
+				baseUrl: `http://127.0.0.1:${port}`,
+				api: "anthropic-messages",
+				apiKey: "test-key",
+				models: [{ id: "sse-test", name: "SSE Test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 64000, maxTokens: 4096 }],
+			},
+		},
+	});
+	const h = await harness({
+		pine: { limits: { modelHeadersTimeoutMs: "280ms", modelStreamIdleMs: "180ms" } },
+		files: { "models.json": modelsJson },
+		agents: { main: { agent: { model: "ssetest/sse-test", mode: "manual" } } },
+	});
+	t.after(() => h.close());
+
+	// 1. Keepalive pings (even after a block start) before first delta trip modelHeadersTimeoutMs, not modelStreamIdleMs.
+	const preStart = Date.now();
+	const r1 = await h.pine.agents.run({ agent: "main", session: "s-pre", prompt: "STALL-PRE", ...owner });
+	const preElapsed = Date.now() - preStart;
+	assert.equal(r1.status, "failed");
+	assert.match(r1.error ?? "", /timed out/i);
+	assert.ok(preElapsed >= 250, `expected modelHeadersTimeoutMs (~280ms), got ${preElapsed}ms`);
+
+	// 2. Keepalive pings after first delta trip modelStreamIdleMs.
+	const r2 = await h.pine.agents.run({ agent: "main", session: "s-mid", prompt: "STALL-MID", ...owner });
+	assert.equal(r2.status, "failed");
+	assert.match(r2.error ?? "", /stalled/i);
+
+	// 3. Steady deltas (> 180ms total) + tool held on approval (> 180ms) do NOT trip watchdog.
+	const t3 = h.pine.agents.submit({ agent: "main", session: "s-ok", prompt: "HEALTHY-TOOL", ...owner });
+	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+	await sleep(200);
+	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
+	const r3 = await h.pine.agents.wait(t3.id);
+	assert.equal(r3.status, "done", r3.error ?? "expected done");
+	assert.equal(r3.text, "HEALTHY-DONE");
 });

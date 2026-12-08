@@ -1,8 +1,7 @@
-import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, GitBranchIcon, PlusIcon, StarIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, FolderIcon, PlusIcon, StarIcon } from "lucide-react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { SidebarGroup, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -15,9 +14,9 @@ import { type FolderView, type Project, projectEntries, projectKey, sectionStand
 import { store } from "../model.ts";
 import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
-import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
+import { oneAgent } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { EntryRows, treeRail } from "./rows.tsx";
+import { agentRail, EntryRows, rowSlot, treeRail, WideSlot } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
 
 /**
@@ -29,9 +28,11 @@ import { LensSection } from "./section.tsx";
  */
 export function ProjectLine({ project, sectionKey, children }: { project: Project; sectionKey?: string; children?: ReactNode }) {
 	const s = store;
+	const wide = useContext(WideSlot);
 	const pinKey = projectKey(project.folder);
 	const key = sectionKey ?? pinKey;
-	const open = s.sectionOpen(key);
+	const searching = s.isSearching();
+	const open = searching || s.sectionOpen(key);
 	const own = baseName(project.folder);
 	const name = s.projectName(project.folder);
 	const pinned = s.lensPins.has(pinKey);
@@ -48,20 +49,18 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 	const pad = showAgent
 		? "@[190px]/row:pr-16 @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-16 @max-[190px]/row:group-hover/menu-item:pr-14! @max-[190px]/row:group-focus-within/menu-item:pr-14! @max-[190px]/row:max-md:pr-14!"
 		: "@[190px]/row:pr-10 @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10 group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!";
-	const [asWorktree, setAsWorktree] = useState(s.worktreeByDefault);
 	const [coloring, setColoring] = useState(false);
 	const color = s.sectionColor(pinKey);
-	const fresh = (agent: string) => s.openFolder(project.folder, agent, false, true);
-	const inWorktree = (agent: string) => s.openFolder(project.folder, agent, true);
-	const start = (agent: string, worktree: boolean) => s.openFolder(project.folder, agent, worktree, true);
+	const fresh = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder, worktree: false });
+	const inWorktree = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder, worktree: true });
+	const start = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder });
 	const menu = async (where?: { x: number; y: number }) => {
-		// With one agent shown both are with it; with several, each is a submenu of the agents, as on the line's buttons.
 		const one = oneAgent();
 		const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 		const picked = await contextMenu(
 			[
-				{ id: one ? `new:${one.id}` : "new", label: `New Conversation in ${name}`, ...(one ? {} : { items: agentEntries("new:") }) },
-				...(isRepo ? [{ id: one ? `worktree:${one.id}` : "worktree", label: "New Worktree", ...(one ? {} : { items: agentEntries("worktree:") }) }] : []),
+				{ id: "new", label: `New Conversation in ${name}` },
+				...(isRepo ? [{ id: "worktree", label: "New Worktree" }] : []),
 				{ id: "sep-copy", label: "", separator: true },
 				{ id: "copy-path", label: "Copy Path" },
 				...(git?.branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
@@ -74,8 +73,8 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 			],
 			where,
 		);
-		if (picked?.startsWith("new:")) await fresh(picked.slice(4));
-		if (picked?.startsWith("worktree:")) await inWorktree(picked.slice(9));
+		if (picked === "new") await fresh(one?.id);
+		if (picked === "worktree") await inWorktree(one?.id);
 		if (picked === "copy-path") await s.copyText(project.folder, "Copied the path.");
 		if (picked === "copy-branch" && git?.branch) await s.copyText(git.branch, `Copied ${git.branch}.`);
 		if (picked === "reveal") void bridge.reveal(project.folder);
@@ -87,7 +86,7 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 	return (
 		<Collapsible
 			open={open}
-			onOpenChange={() => s.toggleSection(key)}
+			onOpenChange={() => !searching && s.toggleSection(key)}
 			render={
 				<div
 					data-slot="project"
@@ -106,14 +105,16 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 					<SectionColorPicker label={name} color={color} open={coloring} onOpenChange={setColoring} onChange={(next) => s.setSectionColor(pinKey, next)} trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />} />
 					{/* Room for its buttons with the pointer or the keyboard on the line, aligned to the conversation rows' right rail. */}
 					<CollapsibleTrigger render={<SidebarMenuButton data-slot="project-line" className={pad} title={`${project.folder}: ${plural(project.count, "conversation")}${gitSummary ? ` · ${gitSummary}` : ""}`} />}>
-						{open ? (
-							<>
-								<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
-								<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
-							</>
-						) : (
-							<ChevronRightIcon className="text-faint" />
-						)}
+						<span data-slot="row-slot" className={rowSlot(wide)}>
+							{open ? (
+								<>
+									<Icon className="text-faint group-hover/menu-button:hidden group-focus-visible/menu-button:hidden" />
+									<ChevronDownIcon className="hidden text-faint group-hover/menu-button:block group-focus-visible/menu-button:block" />
+								</>
+							) : (
+								<ChevronRightIcon className="text-faint" />
+							)}
+						</span>
 						<span className="flex min-w-0 flex-1 items-center gap-2">
 							<span data-slot="project-name" className={cn("min-w-0 truncate font-semibold", git?.branch ? "flex-1" : "flex-initial")}>{name}</span>
 							{git?.branch ? (
@@ -125,28 +126,15 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 						{mark ? <StatusMark standing={mark} /> : null}
 					</CollapsibleTrigger>
 					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-project-action="more" aria-haspopup="menu" aria-label={`More for ${name}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename ${name}, pin it and more`}</TooltipContent></HoverTooltip>
-					<StartWith
-						render={<SidebarMenuAction data-project-action="new" aria-label={`New conversation in ${name}`} />}
-						label={`New conversation in ${name} with`}
-						tooltip={(agent) => (agent ? (isRepo && s.worktreeByDefault ? `New worktree in ${name}, with ${agent}` : `New conversation in ${name}, with ${agent}`) : `New conversation in ${name}: pick the agent`)}
-						onOpenChange={(isOpen) => {
-							if (isOpen) setAsWorktree(s.worktreeByDefault);
-						}}
-						onPick={(agent) => void start(agent, isRepo ? (oneAgent() ? s.worktreeByDefault : asWorktree) : false)}
-						footer={
-							isRepo ? (
-								<DropdownMenuCheckboxItem data-project-option="worktree" checked={asWorktree} onCheckedChange={setAsWorktree} closeOnClick={false}>
-									<GitBranchIcon />
-									As worktree
-								</DropdownMenuCheckboxItem>
-							) : undefined
-						}
-					>
-						<PlusIcon />
-					</StartWith>
+					<HoverTooltip>
+						<TooltipTrigger render={<SidebarMenuAction data-project-action="new" aria-label={`New conversation in ${name}`} onClick={() => void start(oneAgent()?.id)} />}>
+							<PlusIcon />
+						</TooltipTrigger>
+						<TooltipContent>{`New conversation in ${name}`}</TooltipContent>
+					</HoverTooltip>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", treeRail(s.sidebarLayout))}>
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", (wide ? agentRail : treeRail)(s.sidebarLayout))}>
 				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
 			</CollapsibleContent>
 		</Collapsible>

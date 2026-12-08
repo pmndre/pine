@@ -12,6 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentFacts } from "@/components/agent-facts";
+import { AgentPicker } from "@/components/agent-picker";
 import { ModelNotice } from "@/components/model-notice";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -28,8 +29,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
-import { MessageScrollArea, MessageScrollContent, MessageScrollViewport } from "@/components/message-scroll-area";
-import { MessageScrollerButton, MessageScrollerItem, MessageScrollerProvider, useMessageScroller } from "@/components/ui/message-scroller";
+import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport, useChatScroll } from "@/components/chat-scroll";
 import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
 import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -55,7 +55,7 @@ import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
 import { isQuotePart, sameSource } from "../../src/quotes.ts";
 
@@ -89,7 +89,7 @@ function StatusIcon({ status }: { status: RunStatus }) {
  * thinks, and folds when it is done; once the owner opened or closed it, that choice stays. Its
  * text is shown as it is, never drawn as markdown: it is the model's own words.
  */
-function Thought({ text, title, description, live = false }: { text: string; title: string; description?: string; live?: boolean }) {
+const Thought = memo(function Thought({ text, title, description, live = false }: { text: string; title: string; description?: string; live?: boolean }) {
 	const [open, setOpen] = useState<boolean>();
 	const line = (
 		<TraceLine status={live ? "running" : undefined}>
@@ -109,32 +109,32 @@ function Thought({ text, title, description, live = false }: { text: string; tit
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);
-}
+});
 
 /**
  * The whole text of a thought, always: a box that only grows up to its height, so the thread above never
  * moves. While it streams, the box follows the end of the text, unless the owner scrolled up to read: a
- * Message Scroller of its own, nested in the thread's. It opens where the thought was when it was opened:
+ * lightweight O(1) scroller nested in the thread's. It opens where the thought was when it was opened:
  * at the end while the model thinks, at the beginning once it is done.
  */
 function ThoughtText({ text, live }: { text: string; live: boolean }) {
 	const [from] = useState<"start" | "end">(live ? "end" : "start");
 	return (
-		<MessageScrollerProvider autoScroll={live} defaultScrollPosition={from}>
-			<MessageScrollArea>
-				<MessageScrollViewport aria-label="Thinking" data-part="thought-text" className="max-h-80">
-					<MessageScrollContent className="gap-0">
-						<MessageScrollerItem className="whitespace-pre-wrap select-text">{text}</MessageScrollerItem>
-					</MessageScrollContent>
-				</MessageScrollViewport>
-				<MessageScrollerButton size="icon-xs" />
-			</MessageScrollArea>
-		</MessageScrollerProvider>
+		<ChatScrollProvider autoScroll={live} defaultScrollPosition={from}>
+			<ChatScrollArea>
+				<ChatScrollViewport aria-label="Thinking" data-part="thought-text" className="max-h-80">
+					<ChatScrollContent className="gap-0">
+						<ChatScrollItem className="whitespace-pre-wrap select-text">{text}</ChatScrollItem>
+					</ChatScrollContent>
+				</ChatScrollViewport>
+				<ChatScrollButton size="icon-xs" />
+			</ChatScrollArea>
+		</ChatScrollProvider>
 	);
 }
 
 /** One tool call (Tool): a line with what it did, which opens on what it returned or why it failed. */
-function Call({ tool, subject, status, ms, depth = 0, output, error, images }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[] }) {
+const Call = memo(function Call({ tool, subject, status, ms, depth = 0, output, error, images }: { tool: string; subject?: string; status: "run" | "ok" | "fail"; ms?: number; depth?: number; output?: string; error?: string; images?: string[] }) {
 	const more = Boolean(output || error || images?.length);
 	// A call made inside another one is drawn under it, by how deep it is.
 	const root = { "data-part": "tool", style: depth ? { paddingLeft: `calc(var(--spacing) * ${depth * 3.5})` } : undefined };
@@ -166,7 +166,7 @@ function Call({ tool, subject, status, ms, depth = 0, output, error, images }: {
 			</TraceCollapsibleContent>
 		</TraceCollapsible>
 	);
-}
+});
 
 /**
  * A sub-task (Subagent): who does it and what, as a line that opens its own tab. Its own calls
@@ -470,12 +470,14 @@ function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 	);
 }
 
-/** Under a message queued for after the current work (⌥↩): pull it back to edit, or cancel it. */
+/** Under a message waiting to start (queued after the current work, or waiting for a model slot): pull it back to edit, or cancel it. */
 function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable: boolean }) {
-	if (!editable) return <span data-slot="queued" className="font-normal">queued, after the current work</span>;
+	const slot = tab.queued.get(task);
+	const label = slot ? `queued · ${queuePlace(slot)}` : "queued, after the current work";
+	if (!editable) return <span data-slot="queued" className="font-normal">{label}</span>;
 	return (
 		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-1">
-			<span className="font-normal">queued, after the current work</span>
+			<span className="font-normal">{label}</span>
 			<WaitingActions tab={tab} task={task} editLabel="Edit queued message" editTip="Edit: pulls this message back into the input box before it starts" cancelLabel="Cancel queued message" cancelTip="Cancel: removes this queued message before it starts" />
 		</span>
 	);
@@ -859,7 +861,8 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : typeof item.waits === "number" ? <QueuedLine tab={tab} task={item.waits} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (
@@ -968,24 +971,23 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 	}
 }
 
-/** Memoized wrapper around `MessageScrollerItem` + `Row` so unchanged messages skip reconciliation entirely. */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, scrollAnchor, last, openQuestions }: { item: Item; v: number; tab: Tab; scrollAnchor: boolean; last: boolean; openQuestions: boolean }) {
+const NOOP_SUBSCRIBE = () => () => {};
+const ZERO_VERSION = () => 0;
+
+/**
+ * Single stable row component for both streaming and settled items.
+ * Subscribes to `tab.streamModel` only while `live` is true so finishing a turn (`live: true -> false`)
+ * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
+ * Mermaid diagrams, and scroll layout with zero flash).
+ */
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, openQuestions }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; openQuestions: boolean }) {
+	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	return (
-		<MessageScrollerItem messageId={String(item.id)} scrollAnchor={scrollAnchor}>
-			<Row item={item} v={v} tab={tab} last={last} openQuestions={openQuestions} />
-		</MessageScrollerItem>
+		<ChatScrollItem messageId={String(item.id)}>
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} />
+		</ChatScrollItem>
 	);
 });
-
-/** Subscribes to `tab.streamModel` for the single active streaming answer or work block so token deltas re-render only this row. */
-function LiveTranscriptRow({ item, tab, scrollAnchor, last }: { item: Item; tab: Tab; scrollAnchor: boolean; last: boolean }) {
-	useModel(tab.streamModel);
-	return (
-		<MessageScrollerItem messageId={String(item.id)} scrollAnchor={scrollAnchor}>
-			<Row item={item} v={item.v} tab={tab} last={last} />
-		</MessageScrollerItem>
-	);
-}
 
 /**
  * What undoing a message does, said the same way by both buttons that do it: the wavy line's and a message's own.
@@ -1074,6 +1076,7 @@ function WelcomeBadgesSkeleton({ count = 3 }: { count?: number }) {
 
 function WelcomeCard({ tab }: { tab: Tab }) {
 	useModel(store);
+	useModel(tab);
 	const info = store.agent(tab.agent);
 	const [has, setHas] = useState<AgentDetail>();
 	// Whether the detail was asked for and answered (or refused), so the badges' places are held until then.
@@ -1103,17 +1106,39 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 	const counts: Array<[string, number]> = h ? [["skill", h.skills.length], ["event source", h.sources.length], ["schedule", h.schedules.length], ["MCP server", h.servers.length], ["conversation", h.conversations.length]] : [];
 	return (
 		<Empty data-quote-source="welcome">
-			<EmptyHeader>
+			<EmptyHeader className="w-full max-w-lg">
 				<EmptyMedia>
 					<AgentAvatar agent={{ id: tab.agent, color: info?.color, initials: info?.initials, main: info?.main }} size="lg" />
 				</EmptyMedia>
 				<EmptyTitle>
-					<h1 data-slot="welcome-name">{tab.agent}</h1>
+					{tab.isDraft ? (
+						<h1 data-slot="welcome-name">
+							<AgentPicker
+								agents={store.agents}
+								scope={[tab.agent]}
+								onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
+								showActivity={false}
+								multiple={false}
+								showNewAgent={false}
+								side="bottom"
+								align="center"
+								tooltip="Switch agent before sending the first message"
+								trigger={
+									<Button variant="ghost" size="sm" data-control="agent" aria-label={`Agent: ${tab.agent}. Click to switch agent`}>
+										<span>{tab.agent}</span>
+										<ChevronDownIcon data-icon="inline-end" />
+									</Button>
+								}
+							/>
+						</h1>
+					) : (
+						<h1 data-slot="welcome-name">{tab.agent}</h1>
+					)}
 				</EmptyTitle>
 				{/* A long path is broken where the line ends, not pushed out of it. */}
 				<EmptyDescription className="wrap-anywhere">{info?.description || "One of your agents."}</EmptyDescription>
 			</EmptyHeader>
-			<EmptyContent>
+			<EmptyContent className="max-w-2xl">
 				<div className="flex flex-wrap justify-center gap-1.5">
 					{info ? <AgentFacts agent={{ ...info, model: store.modelOf(tab), thinking: store.thinkingOf(tab), mode: store.modeOf(tab) }} mainId={store.agents.find((a) => a.main)?.id} pick={{ model: () => void store.pickModel(tab), reasoning: () => void store.pickReasoning(tab), mode: () => void store.pickMode(tab) }} /> : null}
 					{asked === tab.agent ? counts.filter(([, n]) => n > 0).map(([what, n]) => <Badge variant="outline" key={what}><b>{n}</b>{n === 1 ? what : `${what}s`}</Badge>) : <WelcomeBadgesSkeleton count={2} />}
@@ -1128,9 +1153,9 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 						onSetup={!tab.model && info?.ownModel && store.agents.some((a) => !a.modelProblem) ? () => void store.useDefaultModel(tab.agent) : () => store.openModelSetup(tab.agent)}
 					/>
 				) : null}
-				{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
-				<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
 			</EmptyContent>
+			{/* The way on to what the card only names: the agent's own page, where its model, mode, tools and instructions are changed. */}
+			<Button variant="outline" size="sm" data-slot="agent-settings" onClick={() => store.openSettings("agents", tab.agent)}><SettingsIcon data-icon="inline-start" />Agent settings</Button>
 		</Empty>
 	);
 }
@@ -1223,7 +1248,7 @@ function FindBar({ root, close, initial }: { root: () => HTMLElement | null; clo
 
 /** The line above the input: what is going on right now, and the way to stop it. */
 function StatusLine({ tab }: { tab: Tab }) {
-	useTick(1000, tab.busy);
+	useTick(1000, tab.busy || tab.isQueued);
 	// What this conversation was asked. A question of another conversation this tab holds (that one has no
 	// tab of its own) is said as waiting there, and never answered from here.
 	const waiting = [...tab.approvals.values()].filter((a) => !isPick(a.req) || store.ownAsk(tab, a.req));
@@ -1245,6 +1270,20 @@ function StatusLine({ tab }: { tab: Tab }) {
 	);
 	if (!tab.busy) {
 		if (waiting.length) return line(<TriangleAlertIcon />, isPick(waiting[0].req) ? "A question is waiting for your answer." : "A request is waiting for your approval.", approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Open</Button> : null, true, isPick(waiting[0].req) ? "question" : "approval");
+		const queued = tab.firstQueued;
+		if (queued) {
+			const secs = Math.max(0, Math.round((Date.now() - queued.since) / 1000));
+			const slots = queued.model ? `${queued.model} (${queued.active}/${queued.max} busy)` : `${queued.active}/${queued.max} busy`;
+			const parts = [
+				goal ? `goal · round ${goal.round} of ${goal.until}` : "",
+				swarm ? `swarm · round ${swarm.round} of ${swarm.until}` : "",
+				"queued",
+				queuePlace(queued),
+				slots,
+				clock(secs),
+			].filter(Boolean);
+			return line(<ClockIcon />, parts.join(" · "), <Button variant="outline" size="xs" data-action="cancel-queued" onClick={() => void store.cancelQueued(tab, queued.task)}>Cancel</Button>, false, "queued");
+		}
 		if (swarm) return line(<UsersIcon />, `swarm · round ${swarm.round} of ${swarm.until} · ${swarm.checking ? "checking the answer" : "looking at the board"}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setSwarm(tab, "pause")}>Pause</Button>, false, "swarm");
 		if (goal) return line(<TargetIcon />, `goal · round ${goal.round} of ${goal.until} · checking whether it is met`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal");
 		if (held) return line(<TriangleAlertIcon />, `${held.req.agent} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
@@ -1630,67 +1669,8 @@ function flash(el: HTMLElement) {
 	);
 }
 
-/**
- * Saves and restores a conversation's scroll offset across tab switches and app restarts.
- * Near the bottom (`<= 24px`), clears the saved offset so the thread opens at the end and follows new messages.
- */
-function ScrollMemory({ tab, root, initial }: { tab: Tab; root: RefObject<HTMLElement | null>; initial: number }) {
-	const key = `chat:${tab.key}`;
-	useLayoutEffect(() => {
-		const el = root.current;
-		if (!el) return;
-		let restoring = initial > 0;
-		let interacted = false;
-		const markInteracted = () => {
-			interacted = true;
-			restoring = false;
-		};
-		let frame = 0;
-		let later: ReturnType<typeof setTimeout> | undefined;
-		const apply = () => {
-			if (!restoring || interacted) return;
-			if (store.pendingQuote?.key === tab.key || store.pendingBookmark?.key === tab.key || store.pendingFind?.key === tab.key) {
-				restoring = false;
-				return;
-			}
-			el.scrollTop = initial;
-		};
-		if (restoring) {
-			apply();
-			frame = requestAnimationFrame(apply);
-			// Schedule independently of rAF: in an occluded Electron window backgroundThrottling pauses rAF.
-			later = setTimeout(() => {
-				apply();
-				restoring = false;
-			}, 80);
-		}
-		const onScroll = () => {
-			if (restoring) return;
-			if (el.scrollHeight <= el.clientHeight) return;
-			const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
-			if (dist <= 24) store.setScroll(key, 0);
-			else store.setScroll(key, Math.max(1, Math.round(el.scrollTop)));
-		};
-		el.addEventListener("scroll", onScroll, { passive: true });
-		el.addEventListener("wheel", markInteracted, { passive: true });
-		el.addEventListener("pointerdown", markInteracted, { passive: true });
-		el.addEventListener("touchstart", markInteracted, { passive: true });
-		el.addEventListener("keydown", markInteracted, { passive: true });
-		return () => {
-			cancelAnimationFrame(frame);
-			if (later) clearTimeout(later);
-			el.removeEventListener("scroll", onScroll);
-			el.removeEventListener("wheel", markInteracted);
-			el.removeEventListener("pointerdown", markInteracted);
-			el.removeEventListener("touchstart", markInteracted);
-			el.removeEventListener("keydown", markInteracted);
-		};
-	}, [key, initial, root, tab.key]);
-	return null;
-}
-
 function QuoteJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null> }) {
-	const { scrollToMessage, scrollToStart } = useMessageScroller();
+	const { scrollToMessage, scrollToStart } = useChatScroll();
 	const go = () => {
 		const want = store.pendingQuote;
 		if (!want || want.key !== tab.key || store.active !== tab) return;
@@ -1749,7 +1729,7 @@ function bookmarkRange(el: HTMLElement, b: Bookmark): Range | undefined {
 }
 
 function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | null> }) {
-	const { scrollToMessage, scrollToStart } = useMessageScroller();
+	const { scrollToMessage, scrollToStart } = useChatScroll();
 	const unmark = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const go = () => {
 		const want = store.pendingBookmark;
@@ -1786,20 +1766,28 @@ function BookmarkJump({ tab, root }: { tab: Tab; root: RefObject<HTMLElement | n
 }
 
 /**
- * With "follow" (an agent's `scroll`), a message the owner sent brings the view to the end, also when they had
- * gone up: Message Scroller follows what arrives only while the view is at the end. At the end already, this
- * scroll has nowhere to go.
+ * Bridges conversation turn transitions into `ChatScrollProvider`:
+ * - When the owner sends a new message, anchors it near the top (`"top"`) or follows at the end (`"follow"`).
+ * - Whenever `Checkpoint` mounts/unmounts above the last owner message, reconciles synchronously before
+ *   paint so an anchored turn stays pixel-locked with zero jump.
  */
-function FollowSent({ sent }: { sent?: number }) {
-	const { scrollToEnd } = useMessageScroller();
-	useEffect(() => {
-		if (sent !== undefined) scrollToEnd({ behavior: "smooth" });
-	}, [sent]);
+function ChatScrollSync({ sent, mode, checkpoint }: { sent?: number; mode: "top" | "follow"; checkpoint: number }) {
+	const { onOwnerSend, reconcile } = useChatScroll();
+	const handledRef = useRef<number | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (sent !== undefined && sent !== handledRef.current) {
+			handledRef.current = sent;
+			onOwnerSend(String(sent), mode);
+		}
+	}, [sent, mode, onOwnerSend]);
+	useLayoutEffect(() => {
+		reconcile();
+	}, [checkpoint, reconcile]);
 	return null;
 }
 
 function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready: boolean; root: RefObject<HTMLElement | null>; done: () => void }) {
-	const { scrollToMessage, scrollToStart } = useMessageScroller();
+	const { scrollToMessage, scrollToStart } = useChatScroll();
 	useEffect(() => {
 		if (targetId === undefined || !ready) return;
 		done();
@@ -1871,50 +1859,23 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// Where the conversation goes when the owner sends a message: the agent's `scroll`, "top" when it says
 	// nothing (Settings > the agent > When you send a message). Read when the message comes, which renders this.
 	const scroll = store.agent(tab.agent)?.scroll ?? "top";
-	// What the conversation held when this view of it was opened: its history, or what was said while another tab
-	// was in front. With "top", Message Scroller goes to a message of the owner's when it arrives (`scrollAnchor`),
-	// and takes for arrived whichever such message it has not gone to yet. Any message that was there from the start,
-	// or already committed in an earlier render, must not stay an anchor: if an earlier turn missed Message Scroller's
-	// handled WeakSet (e.g. Checkpoint removed in the same batch as a new turn), a later net-zero mutation such as
-	// `foldWords` makes Message Scroller scan from index 0 and jump all the way back to the earliest unhandled anchor.
-	// Keeping `anchored` retired after each commit ensures at most the single newest user message is anchored on arrival.
+	// Track which items were already present when this view opened (or when the scroll mode changed) so only
+	// newly sent owner messages trigger an anchor/follow glide.
 	const before = useRef<Set<number> | undefined>(undefined);
-	const anchored = useRef<Set<number> | undefined>(undefined);
 	const scrolled = useRef(scroll);
 	if (loaded && (!before.current || scrolled.current !== scroll)) {
-		const ids = tab.items.map((item) => item.id);
-		before.current = new Set(ids);
-		anchored.current = new Set(ids);
+		before.current = new Set(tab.items.map((item) => item.id));
 	}
 	scrolled.current = scroll;
-	const anchorId = scroll === "top" ? tab.items.findLast((it) => it.t === "user" && !anchored.current?.has(it.id))?.id : undefined;
-	useEffect(() => {
-		if (!loaded || !anchored.current) return;
-		for (const item of tab.items) anchored.current.add(item.id);
-	}, [loaded, tab.id, tab.items.length]);
-	// The owner's latest message, when it came after this view was opened. While the view goes to it (or, with
-	// "follow", to the end below it) the viewport scrolls smoothly: Message Scroller scrolls at once, and the
-	// viewport's own smooth scrolling turns that scroll into an animation without taking its place.
 	const owner = lastOwnerMessage(tab.items);
 	// The owner's last message that can be taken back: the one ⇧⌘Z takes back, whose tooltip says so.
 	const lastOwner = tab.items.findLast((it) => it.t === "user" && it.task !== undefined)?.id;
 	const sent = owner >= 0 && before.current && !before.current.has(tab.items[owner].id) ? tab.items[owner].id : undefined;
-	const [seen, setSeen] = useState(sent);
-	const [glide, setGlide] = useState(false);
-	if (sent !== seen) {
-		setSeen(sent);
-		if (sent !== undefined) setGlide(true);
-	}
-	useEffect(() => {
-		if (!glide) return;
-		// The end of the scroll ends it (`onScrollEnd`); this is for a scroll that had nowhere to go.
-		const t = setTimeout(() => setGlide(false), 1500);
-		return () => clearTimeout(t);
-	}, [glide, seen]);
 	const chat = tab.kind === "chat";
 	const initialScroll = useRef<number | undefined>(undefined);
 	if (loaded && initialScroll.current === undefined) initialScroll.current = chat ? store.scrollOf(`chat:${tab.key}`) : 0;
 	const savedScroll = initialScroll.current ?? 0;
+	const hasPendingJump = store.pendingQuote?.key === tab.key || store.pendingBookmark?.key === tab.key || store.pendingFind?.key === tab.key || finding;
 	const setupTab = store.isSetup(tab);
 	const above = store.cardAbove(tab);
 	const openQTask = chat ? store.openQuestions(tab)?.task : undefined;
@@ -1923,17 +1884,16 @@ export function Conversation({ tab }: { tab: Tab }) {
 	// The wavy line before the owner's last message, always shown, so that taking it back is in view without a
 	// hover; any earlier message is gone back to from its own actions.
 	const checkpoint = chat && !tab.busy ? owner : -1;
-	// For very long conversations opened at the bottom, paint the latest tail first and mount earlier chunks across
-	// animation frames so switching tabs stays responsive; flush immediately on FindBar, saved scroll, or jumps.
-	const wantAll = finding || savedScroll > 0 || store.pendingQuote?.key === tab.key || store.pendingBookmark?.key === tab.key;
-	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 60 ? Infinity : 40));
+	// Only chunk massive transcripts (200+ items) when opening at the bottom; typical threads render in one pass with zero prepend shift.
+	const wantAll = hasPendingJump || savedScroll > 0;
+	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
 	if (wantAll && shownCount !== Infinity) setShownCount(Infinity);
 	useSignal("show-quote", () => setShownCount(Infinity));
 	useSignal("show-bookmark", () => setShownCount(Infinity));
 	useEffect(() => {
 		if (!loaded || shownCount >= tab.items.length) return;
 		const id = window.requestAnimationFrame(() => {
-			setShownCount((n) => (n + 60 >= tab.items.length ? Infinity : n + 60));
+			setShownCount((n) => (n + 120 >= tab.items.length ? Infinity : n + 120));
 		});
 		return () => window.cancelAnimationFrame(id);
 	}, [loaded, shownCount, tab.items.length]);
@@ -1959,44 +1919,49 @@ export function Conversation({ tab }: { tab: Tab }) {
 			{!loaded ? (
 				<ConversationSkeleton />
 			) : (
-				// Message Scroller follows what arrives while the reader is at the end, holds still when
-				// they went up, and brings them back with its button. A tab opens at its end unless a scrolled-up position was saved.
-				<MessageScrollerProvider autoScroll defaultScrollPosition={savedScroll > 0 ? "start" : "end"}>
+				// O(1) chat scroller: follows live tokens in "follow" mode, pins sent messages with a shrinking spacer
+				// in "top" mode, yields immediately on user scroll, and restores saved scroll offsets with zero flash.
+				<ChatScrollProvider
+					autoScroll
+					defaultScrollPosition={savedScroll > 0 && !hasPendingJump ? "start" : "end"}
+					initialScrollTop={hasPendingJump ? 0 : savedScroll}
+					onScrollPosition={chat ? (offset) => store.setScroll(`chat:${tab.key}`, offset) : undefined}
+				>
 					<QuoteJump tab={tab} root={scroller} />
 					<BookmarkJump tab={tab} root={scroller} />
-					<FollowSent sent={scroll === "follow" ? sent : undefined} />
+					<ChatScrollSync sent={sent} mode={scroll} checkpoint={checkpoint} />
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps a few lines of room above a card (`COMPOSER_QUESTION`). */}
 					<LightboxGalleryProvider>
-					<MessageScrollArea className="min-h-12 flex-1">
-						<MessageScrollViewport ref={scroller} data-glide={glide ? "" : undefined} onScrollEnd={() => setGlide(false)} className="motion-safe:data-glide:scroll-smooth">
+					<ChatScrollArea className="min-h-12 flex-1">
+						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
-							<MessageScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
+							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
 								{/* The main agent's main conversation begins with pine's welcome, above everything said in it: under the agent while nothing was said yet. */}
 								{chat && tab.session === "main" && store.agent(tab.agent)?.main ? (
 									<>
 										{!tab.items.length ? (
-											<MessageScrollerItem>
+											<ChatScrollItem>
 												<Welcome tab={tab} />
-											</MessageScrollerItem>
+											</ChatScrollItem>
 										) : null}
-										<MessageScrollerItem data-quote-source="letter">
+										<ChatScrollItem data-quote-source="letter">
 											<Letter tab={tab} />
-										</MessageScrollerItem>
+										</ChatScrollItem>
 									</>
 								) : null}
 								{/* "Onboarding" begins with pine's own steps, above everything said in it. */}
 								{setupTab ? (
-									<MessageScrollerItem>
+									<ChatScrollItem>
 										<SetupScript tab={tab} />
-									</MessageScrollerItem>
+									</ChatScrollItem>
 								) : null}
 								{!tab.items.length && chat ? (
 									store.agent(tab.agent)?.main && tab.session === "main" ? null : (
 										// "Onboarding" has its agent above pine's steps, as main has it above its letter.
-										<MessageScrollerItem className={setupTab ? "order-first" : "my-auto"}>
+										<ChatScrollItem className={setupTab ? "order-first" : "my-auto"}>
 											<Welcome tab={tab} />
-										</MessageScrollerItem>
+										</ChatScrollItem>
 									)
 								) : (
 									visibleItems.map((item, idx) => {
@@ -2006,29 +1971,23 @@ export function Conversation({ tab }: { tab: Tab }) {
 										return (
 											<Fragment key={item.id}>
 												{i === checkpoint ? (
-													<MessageScrollerItem>
+													<ChatScrollItem>
 														<Checkpoint tab={tab} />
-													</MessageScrollerItem>
+													</ChatScrollItem>
 												) : null}
-												{isLive ? (
-													<LiveTranscriptRow item={item} tab={tab} scrollAnchor={item.id === anchorId} last={item.id === lastOwner} />
-												) : (
-													<TranscriptRow item={item} v={item.v} tab={tab} scrollAnchor={item.id === anchorId} last={item.id === lastOwner} openQuestions={openQ} />
-												)}
+												<TranscriptRow item={item} v={item.v} tab={tab} live={isLive} last={item.id === lastOwner} openQuestions={openQ} />
 											</Fragment>
 										);
 									})
 								)}
-							</MessageScrollContent>
-						</MessageScrollViewport>
-						<MessageScrollerButton />
-					</MessageScrollArea>
+							</ChatScrollContent>
+						</ChatScrollViewport>
+						<ChatScrollButton />
+					</ChatScrollArea>
 					</LightboxGalleryProvider>
-					{/* After MessageScrollArea so its layout effect runs after MessageScrollContent applies defaultScrollPosition="start". */}
-					{chat ? <ScrollMemory tab={tab} root={scroller} initial={savedScroll} /> : null}
-				</MessageScrollerProvider>
+				</ChatScrollProvider>
 			)}
-			<div className="flex min-h-0 flex-col px-4 pb-4">
+			<div className="flex min-h-0 flex-col px-4 pb-2">
 				<div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
 					{/* What is asked comes first (a sign-in's choice, then the agent's questions); pine's own step in "Onboarding" is there when nothing is. */}
 					<QuestionCardHost.Provider value={slot}>
@@ -2039,7 +1998,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<StatusLine tab={tab} />
 					{chat ? (
 						<Composer tab={tab} host={slot} />
-					) : tab.busy ? (
+					) : tab.busy || tab.isQueued ? (
 						<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="outline" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
 					) : null}
 				</div>

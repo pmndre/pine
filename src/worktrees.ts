@@ -195,13 +195,97 @@ async function branchExists(cwd: string, branch: string): Promise<boolean> {
 	return (await git(cwd, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
 }
 
+export interface RepoBranches {
+	/** Whether the folder lies inside a git repository. */
+	repo: boolean;
+	/** The top-level repository checkout path when `repo` is true. */
+	root?: string;
+	/** The currently checked-out branch name, if not detached. */
+	head?: string;
+	/** True when `HEAD` is detached on a commit. */
+	detached?: boolean;
+	/** Available branches (checked-out `head` first, then local branches, then remote-only branches). */
+	branches: string[];
+}
+
+/** Validate a user-supplied base ref/branch before passing it to git (prevents flag injection and malformed refs). */
+export function validateBaseRef(raw: string): string {
+	const ref = raw.trim();
+	if (!ref || ref.length > 255) throw new Error("base branch must be a non-empty ref name");
+	if (ref.startsWith("-") || ref.startsWith("/") || ref.endsWith("/") || ref.endsWith(".") || ref.endsWith(".lock") || ref.includes("..") || ref.includes("@{") || ref.includes("//") || /[\x00-\x1f\x7f\s~^:?*[\\]/.test(ref)) {
+		throw new Error(`invalid base branch "${ref}"`);
+	}
+	return ref;
+}
+
+/** Read-only probe of whether `folder` is inside a git repository and which branches can be branched from. */
+export async function branches(folder: string): Promise<RepoBranches> {
+	const f = realish(folder);
+	try {
+		if (!fs.statSync(f).isDirectory()) return { repo: false, branches: [] };
+	} catch {
+		return { repo: false, branches: [] };
+	}
+	if (!inRepo(f)) return { repo: false, branches: [] };
+	const topRes = await git(f, ["rev-parse", "--path-format=absolute", "--show-toplevel"]);
+	if (topRes.code !== 0 || !topRes.out.trim()) return { repo: false, branches: [] };
+	const top = realish(topRes.out.trim());
+	const sym = await git(top, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+	const head = sym.code === 0 && sym.out.trim() ? sym.out.trim() : undefined;
+	let detached = false;
+	if (!head) {
+		const commit = await git(top, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+		detached = commit.code === 0;
+	}
+	const localRes = await git(top, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"]);
+	const remoteRes = await git(top, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes"]);
+	const locals = localRes.code === 0 ? localRes.out.split("\n").map((s) => s.trim()).filter((s) => s && (!s.startsWith("pine/") || s === head)) : [];
+	const localSet = new Set(locals);
+	const remotes = remoteRes.code === 0
+		? remoteRes.out
+				.split("\n")
+				.map((s) => s.trim())
+				.filter((s) => {
+					if (!s || s.endsWith("/HEAD")) return false;
+					const slash = s.indexOf("/");
+					if (slash === -1) return false;
+					const short = s.slice(slash + 1);
+					if (!short || short === "HEAD" || short.startsWith("pine/")) return false;
+					return !localSet.has(short);
+				})
+		: [];
+	const ordered: string[] = [];
+	const seen = new Set<string>();
+	const add = (name?: string) => {
+		if (!name || seen.has(name)) return;
+		seen.add(name);
+		ordered.push(name);
+	};
+	add(head);
+	for (const b of locals) add(b);
+	for (const b of remotes) add(b);
+	return { repo: true, root: top, ...(head ? { head } : {}), ...(detached ? { detached: true } : {}), branches: ordered };
+}
+
 /**
  * Make a worktree of the repository a folder lies in, on a new branch pine/<name> from what is
- * checked out there (its last commit: what is not committed stays where it is). Locked, so that
- * git does not remove it while its folder is away, and so that it can be told apart as pine's.
+ * checked out there (or an explicit `base` branch/ref when given; what is not committed stays where
+ * it is). Locked, so that git does not remove it while its folder is away, and so that it can be
+ * told apart as pine's.
  */
-export async function make(o: { folder: string; name: string; kind: Worktree["kind"]; owner?: { agent: string; session: string } }): Promise<Worktree & { copied: string[] }> {
+export async function make(o: { folder: string; name: string; kind: Worktree["kind"]; base?: string; owner?: { agent: string; session: string } }): Promise<Worktree & { copied: string[] }> {
 	const at = await inspect(o.folder);
+	let startCommit = at.head;
+	let baseLabel = at.branch ?? at.head;
+	if (o.base !== undefined) {
+		const wantedBase = validateBaseRef(o.base);
+		let resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `refs/heads/${wantedBase}^{commit}`]);
+		if (resolved.code !== 0) resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `refs/remotes/${wantedBase}^{commit}`]);
+		if (resolved.code !== 0) resolved = await git(at.top, ["rev-parse", "--verify", "--quiet", `${wantedBase}^{commit}`]);
+		if (resolved.code !== 0 || !resolved.out.trim()) throw new Error(`base branch "${wantedBase}" was not found in this repository`);
+		startCommit = resolved.out.trim();
+		baseLabel = wantedBase;
+	}
 	const dir = await parent(at.repo);
 	const wanted = worktreeName(o.name);
 	let name = wanted;
@@ -209,7 +293,7 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 	const where = path.join(dir, name);
 	const branch = `pine/${name}`;
 	const knobs = await neutral(at.top);
-	await must(at.top, [...knobs, "worktree", "add", "--quiet", "--lock", "--reason", "pine: a conversation works here", "-b", branch, where, at.head], { write: [at.common, dir], timeoutMs: LONG });
+	await must(at.top, [...knobs, "worktree", "add", "--quiet", "--lock", "--reason", "pine: a conversation works here", "-b", branch, where, startCommit], { write: [at.common, dir], timeoutMs: LONG });
 	const admin = realish((await must(where, ["rev-parse", "--path-format=absolute", "--git-dir"])).trim());
 	// Pre-create an empty `config.worktree` inside the worktree admin dir so Linux bwrap always mounts it
 	// read-only (`fixed`), preventing an agent from creating it later to inject git hooks/aliases.
@@ -221,8 +305,8 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 		admin,
 		path: realish(where),
 		branch,
-		base: at.branch ?? at.head,
-		from: at.head,
+		base: baseLabel,
+		from: startCommit,
 		sub: at.sub,
 		made: Date.now(),
 		kind: o.kind,
@@ -335,9 +419,107 @@ export interface Status {
 	behind: number;
 	/** Whether everything of the branch is in the base. */
 	merged: boolean;
+	/**
+	 * Every commit of the branch is in the base by content under another sha: what a squash or a
+	 * rebase merge made outside pine (GitHub's "Squash and merge") leaves behind. `ahead` is 0 then,
+	 * because nothing of the branch is missing from the base.
+	 */
+	upstreamed?: boolean;
 	/** The base is a branch (and not a commit), so the worktree can be merged into it. */
 	mergeable: boolean;
 	head?: string;
+}
+
+/**
+ * Refs that stand for a worktree's base: the local branch, what it tracks, and origin's copy of
+ * it. A base branch that was never pulled is behind the remote, and a merge that landed there is
+ * only visible on the remote ref (`worktreeDiffStat` measures from the same three).
+ */
+function baseRefs(base: string): string[] {
+	if (!base || base.startsWith("-") || base.includes("..") || base.includes("@{")) return [];
+	return [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`];
+}
+
+// Answers of alreadyUpstream, by the two commits they were worked out from. Both are immutable, so
+// an answer never goes stale; the sidebar asks for a worktree's status again every few seconds.
+const upstreamedAnswers = new Map<string, boolean>();
+const UPSTREAMED_KEPT = 500;
+/** Commits of the branch that are compared by content; a longer branch is left as it reads. */
+const UPSTREAMED_MAX = 200;
+/** Commits the base got since the branch left it that are searched for the squashed one. */
+const UPSTREAMED_BASE_MAX = 60;
+const UPSTREAMED_BYTES = 8_000_000;
+
+/** What `git patch-id` makes of a patch: its content without the sha, the line numbers or the message. */
+async function patchIds(repo: string, patch: string): Promise<string[]> {
+	if (!patch) return [];
+	const r = await git(repo, ["patch-id", "--stable"], { stdin: patch, maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (r.code !== 0) return [];
+	return r.out
+		.split("\n")
+		.map((l) => l.split(" ")[0])
+		.filter((id) => /^[0-9a-f]{40,}$/i.test(id));
+}
+
+/**
+ * Whether the work of the branch is already in one of the base's refs under other shas, which is
+ * what a squash or a rebase merge made outside pine leaves behind: GitHub's "Squash and merge"
+ * commits the whole branch as one new commit, "Rebase and merge" copies every commit. Not one sha
+ * of the branch is then in the base, so without this the worktree reads as commits ahead with
+ * every line of its landed work counted as unmerged.
+ *
+ * Two ways, both by `git patch-id`, which knows a patch by its content alone:
+ *  - commit by commit (`git cherry`), which catches a rebase merge and a branch of one commit;
+ *  - the whole branch as one patch against the commits the base got since, which catches a squash
+ *    of several commits into one.
+ *
+ * A merge somebody made by hand that changed the work on the way (a conflict settled differently,
+ * a part dropped) has other content and is not found here; that worktree keeps reading as ahead.
+ */
+async function alreadyUpstream(w: Worktree, tip: string, ahead: number): Promise<boolean> {
+	if (ahead > UPSTREAMED_MAX) return false;
+	for (const ref of baseRefs(w.base)) {
+		const at = await git(w.repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+		if (at.code !== 0) continue;
+		const sha = at.out.trim();
+		if (!/^[0-9a-f]{40,}$/i.test(sha)) continue;
+		const key = `${tip} ${sha}`;
+		const known = upstreamedAnswers.get(key);
+		if (known !== undefined) {
+			if (known) return true;
+			continue;
+		}
+		const landed = await landedIn(w.repo, sha, tip);
+		if (upstreamedAnswers.size >= UPSTREAMED_KEPT) upstreamedAnswers.clear();
+		upstreamedAnswers.set(key, landed);
+		if (landed) return true;
+	}
+	return false;
+}
+
+/** Whether everything `tip` carries over its merge-base with `base` is in `base` by content. */
+async function landedIn(repo: string, base: string, tip: string): Promise<boolean> {
+	// Commit by commit: nothing listed means the base holds the tip itself, "+" a commit it lacks.
+	const cherry = await git(repo, ["cherry", base, tip], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (cherry.code !== 0) return false;
+	const own = cherry.out.trimEnd().split("\n").filter(Boolean);
+	if (own.every((l) => l.startsWith("-"))) return true;
+	if (own.length < 2) return false;
+
+	// Squashed: the branch as one patch, against the patches of what the base got since it left.
+	const fork = await git(repo, ["merge-base", base, tip]);
+	const from = fork.code === 0 ? fork.out.trim() : "";
+	if (!/^[0-9a-f]{40,}$/i.test(from)) return false;
+	const since = await git(repo, ["rev-list", "--count", `${from}..${base}`]);
+	const count = Number(since.out.trim());
+	if (!Number.isFinite(count) || count < 1 || count > UPSTREAMED_BASE_MAX) return false;
+	const whole = await git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", from, tip], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (whole.code !== 0) return false;
+	const [ours] = await patchIds(repo, whole.out);
+	if (!ours) return false;
+	const theirs = await git(repo, ["log", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", `${from}..${base}`], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (theirs.code !== 0) return false;
+	return (await patchIds(repo, theirs.out)).includes(ours);
 }
 
 /** The commit a worktree's base stands at now. */
@@ -365,8 +547,11 @@ export async function status(w: Worktree): Promise<Status> {
 		const m = /^(\d+)\s+(\d+)/.exec(c.out.trim());
 		if (m) [behind, ahead] = [Number(m[1]), Number(m[2])];
 	}
-	const merged = Boolean(tip) && (ahead === 0 || tip === w.squashed);
-	return { gone: gone || undefined, dirty, ahead: tip === w.squashed ? 0 : ahead, behind, merged, mergeable: base.branch, head: tip };
+	// pine's own squash is remembered as w.squashed; one made elsewhere is recognized by content.
+	const upstreamed = Boolean(tip) && tip !== w.squashed && ahead > 0 && (await alreadyUpstream(w, tip!, ahead));
+	const landed = tip === w.squashed || upstreamed;
+	const merged = Boolean(tip) && (ahead === 0 || landed);
+	return { gone: gone || undefined, dirty, ahead: landed ? 0 : ahead, behind, merged, ...(upstreamed ? { upstreamed: true } : {}), mergeable: base.branch, head: tip };
 }
 
 /**
@@ -377,6 +562,8 @@ export async function status(w: Worktree): Promise<Status> {
 export async function wasMerged(w: Worktree, s: Status): Promise<boolean> {
 	if (!s.merged || !s.head || s.head === w.from) return false;
 	if (s.head === w.mergedCommit || s.head === w.squashed) return true;
+	// Its commits are in the base by content, so they were merged, whoever did it and however.
+	if (s.upstreamed) return true;
 	if (s.behind === 0) return false;
 	const base = (await baseCommit(w)).commit;
 	if (!base || base === s.head) return false;

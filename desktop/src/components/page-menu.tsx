@@ -1,5 +1,4 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { bridge } from "../bridge.ts";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { shortcut } from "../text.ts";
 
@@ -9,23 +8,33 @@ import { shortcut } from "../text.ts";
  */
 export type MenuEntry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string; items?: MenuEntry[] };
 
-type Request = { items: MenuEntry[]; at: { x: number; y: number }; done: (id?: string) => void };
+type Request = { items: MenuEntry[]; at: { x: number; y: number }; anchored: boolean; done: (id?: string) => void };
 
 let at = { x: 0, y: 0 };
 let show: ((r: Request) => void) | undefined;
 
-window.addEventListener("contextmenu", (e) => void (at = { x: e.clientX, y: e.clientY }), true);
+window.addEventListener("pointerdown", (e) => void (at = { x: e.clientX, y: e.clientY }), true);
+window.addEventListener(
+	"contextmenu",
+	(e) => {
+		if (e.clientX || e.clientY) {
+			at = { x: e.clientX, y: e.clientY };
+		} else if (e.target instanceof Element) {
+			const r = e.target.getBoundingClientRect();
+			at = { x: Math.round(r.left + 8), y: Math.round(r.bottom) };
+		}
+	},
+	true,
+);
 
 /**
- * A menu at the pointer, which is the system's own where there is one (a right click); or at `where`, for one a button
- * opens: that one the page draws, at its button, in every app (a phone has no menu of the system's, and a button's menu
- * belongs to its button).
+ * Opens a themed menu at `where` (for a button's menu) or at the last pointer position (for a right click).
+ * Always drawn by the page so every menu shares the same spacing, surface, and gray highlight across platforms.
  */
 export function contextMenu(items: MenuEntry[], where?: { x: number; y: number }): Promise<string | undefined> {
-	if (bridge.contextMenu && !where) return bridge.contextMenu(items);
 	if (!show) return Promise.resolve(undefined);
 	const open = show;
-	return new Promise((done) => open({ items, at: { ...(where ?? at) }, done }));
+	return new Promise((done) => open({ items, at: { ...(where ?? at) }, anchored: Boolean(where), done }));
 }
 
 export function PageMenus() {
@@ -36,10 +45,10 @@ export function PageMenus() {
 		return () => void (show = undefined);
 	}, []);
 	if (!shown) return null;
-	return <PageMenu key={shown.key} items={shown.items} at={shown.at} onDone={shown.done} onGone={() => setShown((was) => (was?.key === shown.key ? undefined : was))} />;
+	return <PageMenu key={shown.key} items={shown.items} at={shown.at} sideOffset={shown.anchored ? 4 : 2} onDone={shown.done} onGone={() => setShown((was) => (was?.key === shown.key ? undefined : was))} />;
 }
 
-export function PageMenu({ items, at, onDone, onGone }: { items: MenuEntry[]; at: { x: number; y: number }; onDone: (id?: string) => void; onGone?: () => void }) {
+export function PageMenu({ items, at, sideOffset = 4, onDone, onGone }: { items: MenuEntry[]; at: { x: number; y: number }; sideOffset?: number; onDone: (id?: string) => void; onGone?: () => void }) {
 	const [open, setOpen] = useState(true);
 	const [back] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
 	const ended = useRef(false);
@@ -58,17 +67,21 @@ export function PageMenu({ items, at, onDone, onGone }: { items: MenuEntry[]; at
 		onDone(id);
 	};
 	const runs = items.reduce<MenuEntry[][]>((all, i) => (i.separator ? all.push([]) : all[all.length - 1].push(i), all), [[]]).filter((run) => run.length);
-	const entry = (i: MenuEntry) =>
-		i.items ? (
+	const renderRun = (run: MenuEntry[], nested: boolean) =>
+		run.some((i) => typeof i.checked === "boolean") ? (
+			<DropdownMenuRadioGroup value={run.find((i) => i.checked)?.id ?? ""}>{run.map((i) => entry(i, nested))}</DropdownMenuRadioGroup>
+		) : (
+			<DropdownMenuGroup>{run.map((i) => entry(i, nested))}</DropdownMenuGroup>
+		);
+	const entry = (i: MenuEntry, nested: boolean) =>
+		!nested && i.items ? (
 			<DropdownMenuSub key={i.id}>
 				<DropdownMenuSubTrigger disabled={i.enabled === false}>{i.label}</DropdownMenuSubTrigger>
-				<DropdownMenuSubContent className="w-auto min-w-44">
+				<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-auto min-w-44">
 					{i.items.reduce<MenuEntry[][]>((all, x) => (x.separator ? all.push([]) : all[all.length - 1].push(x), all), [[]]).filter((run) => run.length).map((run, n) => (
 						<Fragment key={n}>
 							{n ? <DropdownMenuSeparator /> : null}
-							<DropdownMenuGroup>
-								{run.map((x) => <DropdownMenuItem key={x.id} variant={x.danger ? "destructive" : "default"} disabled={x.enabled === false} onClick={() => end(x.id)}>{x.label}</DropdownMenuItem>)}
-							</DropdownMenuGroup>
+							{renderRun(run, true)}
 						</Fragment>
 					))}
 				</DropdownMenuSubContent>
@@ -86,15 +99,11 @@ export function PageMenu({ items, at, onDone, onGone }: { items: MenuEntry[]; at
 	return (
 		<DropdownMenu open={open} onOpenChange={(now) => now || queueMicrotask(() => end())} onOpenChangeComplete={(now) => now || onGone?.()}>
 			<DropdownMenuTrigger render={<button type="button" tabIndex={-1} aria-hidden className="pointer-events-none fixed size-0" style={{ left: at.x, top: at.y }} />} />
-			<DropdownMenuContent className="w-auto min-w-48" finalFocus={handBack && back ? { current: back } : false}>
+			<DropdownMenuContent sideOffset={sideOffset} className="w-auto min-w-48" finalFocus={handBack && back ? { current: back } : false}>
 				{runs.map((run, n) => (
 					<Fragment key={n}>
 						{n ? <DropdownMenuSeparator /> : null}
-						{run.some((i) => typeof i.checked === "boolean") ? (
-							<DropdownMenuRadioGroup value={run.find((i) => i.checked)?.id ?? ""}>{run.map(entry)}</DropdownMenuRadioGroup>
-						) : (
-							<DropdownMenuGroup>{run.map(entry)}</DropdownMenuGroup>
-						)}
+						{renderRun(run, false)}
 					</Fragment>
 				))}
 			</DropdownMenuContent>

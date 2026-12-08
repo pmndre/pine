@@ -100,7 +100,8 @@ test("opening a folder explicitly (open-folder or openFolder with fresh) starts 
 	assert.match(second.session, /^s[0-9a-z]{6,10}$/);
 	assert.notEqual(second.session, first.session);
 	assert.ok(samePlace(second.folder, dir));
-	// File > Open Folder / Cmd+O ("open-folder") also starts a new conversation.
+	// File > Open Folder / Cmd+O ("open-folder") opens the unified lazy draft pre-filled with the folder
+	// (nothing persisted on the daemon until the first prompt is sent).
 	(globalThis as any).window.pine.pickFolder = async () => dir;
 	await p.store.command("open-folder");
 	const third = p.tab();
@@ -108,7 +109,12 @@ test("opening a folder explicitly (open-folder or openFolder with fresh) starts 
 	assert.match(third.session, /^s[0-9a-z]{6,10}$/);
 	assert.notEqual(third.session, second.session);
 	assert.ok(samePlace(third.folder, dir));
-	assert.equal((await p.api.folders("main")).length, 3);
+	assert.ok(third.isDraft, "open-folder starts as a lazy draft");
+	assert.equal((await p.api.folders("main")).length, 2, "nothing written to daemon before first prompt");
+	p.store.setDraftWorktree(third, false);
+	await p.store.submit(third, "inspect the third folder conversation");
+	await p.until(() => p.answers(third).length === 1 && !third.busy, "third folder reply");
+	assert.equal((await p.api.folders("main")).length, 3, "folder persisted once first prompt is sent");
 });
 
 test("the side panel of the conversation opens on its files, shows the part asked for, and is open again when the page is loaded anew", async (t) => {

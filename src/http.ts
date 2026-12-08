@@ -11,7 +11,7 @@ import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
 import { type Approvals, timingSafeEqual } from "./security.ts";
-import type { Bus, State, TaskStore } from "./store.ts";
+import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer } from "./mcp-config.ts";
 import { changes, diffOf, DownloadError, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
 import { isDesignPreset, type DesignPreset } from "./design.ts";
@@ -309,6 +309,11 @@ export class HttpServer {
 				if (url.pathname === "/work") return send(200, this.manager.workList());
 				if (url.pathname === "/worktrees") return send(200, await this.manager.listWorktrees());
 				if (url.pathname === "/git/status") return send(200, await this.manager.gitStatus(q.get("fresh") === "1"));
+				if (url.pathname === "/git/branches") {
+					const dir = q.get("dir");
+					if (!dir) throw new HttpError(400, "dir required");
+					return send(200, await this.manager.gitBranches(dir));
+				}
 				if (parts[0] === "boards" && parts.length === 2) {
 					const found = this.manager.boardView(Number(parts[1]));
 					return found ? send(200, found) : send(404, { error: "no such board" });
@@ -390,6 +395,10 @@ export class HttpServer {
 							if (parts[3] === "bundle") {
 								const bundled = bundleWorkspaceFrame(designsRoot, q.get("workspace") ?? "", q.get("file") ?? "");
 								if (!bundled) throw new HttpError(404, "no such design file");
+								const clientEtag = q.get("etag");
+								if (clientEtag && bundled.etag && clientEtag === bundled.etag) {
+									return send(200, { unchanged: true, etag: bundled.etag });
+								}
 								return send(200, bundled);
 							}
 							if (parts[3] === "export") {
@@ -428,6 +437,11 @@ export class HttpServer {
 				if (url.pathname === "/events/stream") return this.stream(req, res, q);
 				if (url.pathname === "/state") return send(200, this.state.list(q.get("key") ?? "#"));
 				if (url.pathname === "/approvals") return send(200, this.approvals.pending());
+				if (url.pathname === "/questions") {
+					const state = q.get("status") ?? "open";
+					if (!["open", "answered", "cancelled", "all"].includes(state)) throw new HttpError(400, 'status is "open" (the default), "answered", "cancelled" or "all"');
+					return send(200, this.tasks.questions({ state: state === "all" ? undefined : (state as QuestionState), agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, limit: num("limit") }));
+				}
 				const found = await this.owner.get(parts, q);
 				if (found !== undefined) return send(200, found);
 				throw new HttpError(404, "not found");
@@ -935,7 +949,7 @@ export class HttpServer {
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				if (parts[3] === "merge" && body.how !== undefined && body.how !== "merge" && body.how !== "squash") throw new HttpError(400, 'how: "merge" (the default) or "squash"');
 				try {
-					if (parts.length === 3) return send(200, await this.manager.makeWorktree(parts[1], body.session, { name: typeof body.name === "string" ? body.name : undefined }));
+					if (parts.length === 3) return send(200, await this.manager.makeWorktree(parts[1], body.session, { name: typeof body.name === "string" ? body.name : undefined, base: typeof body.base === "string" ? body.base : undefined }));
 					if (parts[3] === "merge") return send(200, await this.manager.mergeWorktree(parts[1], body.session, body.how === "squash" ? "squash" : "merge", typeof body.message === "string" ? body.message : undefined));
 					if (parts[3] === "update") return send(200, await this.manager.updateWorktree(parts[1], body.session));
 					return send(200, await this.manager.discardWorktree(parts[1], body.session, { keepBranch: body.keepBranch === true }));
@@ -971,6 +985,13 @@ export class HttpServer {
 				const r = this.manager.withdraw(Number(parts[1]));
 				return send(200, r ? { withdrawn: true, ...r } : { withdrawn: false });
 			}
+			// An agent's question, settled once from whichever client is first: the answer goes as the owner's message.
+			if (parts[0] === "questions" && parts.length === 3 && (parts[2] === "answer" || parts[2] === "cancel")) {
+				if (parts[2] === "answer" && (typeof body.answer !== "string" || !body.answer.trim())) throw new HttpError(400, 'send { "answer": "..." }: your words, or the number of an option');
+				const id = /^\d+$/.test(parts[1]) ? Number(parts[1]) : Number.NaN;
+				const r = Number.isSafeInteger(id) ? this.manager.settleQuestion(id, parts[2] === "answer" ? body.answer : undefined, "api") : undefined;
+				return r ? send(200, r) : send(404, { error: "no such question" });
+			}
 			if (parts[0] === "approvals" && parts.length === 2) {
 				const values = body.values && typeof body.values === "object" && !Array.isArray(body.values) ? (body.values as Record<string, string>) : undefined;
 				const missing = body.allow === true ? this.approvals.missing(parts[1], values) : [];
@@ -979,7 +1000,7 @@ export class HttpServer {
 			}
 			if (url.pathname === "/state") {
 				if (typeof body.key !== "string") throw new HttpError(400, "key required");
-				this.state.set(body.key, body.value ?? null, { source: "api" });
+				this.state.set(body.key, body.value ?? null, { source: "api", trust: "owner" });
 				return send(200, { ok: true });
 			}
 			throw new HttpError(404, "not found");

@@ -1,201 +1,130 @@
 # MCP servers, web search and the browser
 
-An MCP server gives agents the tools of another program or service. pine brings four: `web`
-(search and page reading), `commands` (fixed commands as tools), `browser` (a real browser) and
-`computer` (the apps on this computer).
+MCP servers expose external tools to agents. pine bundles four: `web` (search and page fetching), `commands` (typed fixed commands), `browser` (guarded Playwright browser or your own Chrome/Brave/Edge), and `computer` (operating apps on this computer).
 
-## Adding a server
+## Adding and managing servers
 
-Ask an agent: "Connect this MCP server: https://mcp.example.com/mcp", or "install example.com's MCP
-server". It calls `add_mcp_server` with the URL, or the command of a local server
-(`npx -y @example/mcp@latest`), and you confirm in every mode. The server is for this conversation
-unless you say "for you as an agent" ("add it for yourself as an agent" moves it later); only the
-main agent adds one for all agents. When the turn ends, pine calls the agent again with the new
-tools, without a restart. `/mcp`, `pine mcp list` and `mcp_servers` show where each server is and
-whether its tools are there (if not, it did not start or needs a sign-in). The tools are in
-[setup.md](setup.md).
+Tell an agent to connect a remote URL or local command; it calls `add_mcp_server` (name: `[A-Za-z0-9_-]{1,40}`). Scope defaults to the current conversation unless you ask for the agent (`scope: "agent"` also promotes a conversation-scoped server); only `main` can add global servers. You confirm outside `bypass` mode, and in **every** mode (including `bypass`) when `secrets` are requested so secret values go straight from pine's dialog into `.env` (`PINE_MCP_*`), never through the model. After adding, pine starts a follow-up turn automatically with the new tools—no restart needed.
 
-A local server an agent adds is one program with arguments (`&&`, pipes and `$(...)` are refused).
-It runs where the agent's commands run (`"sandboxed": true`): in the sandbox in `safe` and `manual`
-mode (not at all without a sandbox), with your rights in `auto` and `bypass`, and without the
-daemon's environment. A key it reads from its environment goes in `secrets` (`EXAMPLE_API_KEY`):
-you type the value into the dialog, and pine keeps it in `.env`. To sign in, the agent uses the
-server's `login` action or login command, and the sign-in page opens in your browser (below).
+- Local servers added by agents must be a single executable with arguments (shell operators `|&;<>`$()` are rejected), run with `"sandboxed": true` in the using agent's sandbox (refused if a sandboxed agent has no OS sandbox), and do not inherit the daemon's environment.
+- Agent-added servers default to `"approve": "tainted"` and `"taints": false`. Set `"taints": true` if the server returns untrusted external content.
+- `remove_mcp_server` removes the entry and deletes any `PINE_MCP_*` `.env` keys created for it.
+- `/mcp`, `pine mcp list`, and `mcp_servers` show scope, target, and connection status. Tool details in [setup.md](setup.md).
+
+From the shell ([commands.md](commands.md)):
+
+| Command | Purpose |
+|---|---|
+| `pine mcp list` | Lists configured servers, assigned agents, and connection state |
+| `pine mcp add <name> <https-url> [flags]` | Adds a remote server (`http://` allowed only on `localhost`, `127.0.0.1`, `[::1]`). Flags: `--agent id`, `--description text`, `--taints`, `--approve always\|tainted`, `--exposure direct\|codemode\|deferred\|hidden`, `--timeout seconds` |
+| `pine mcp add <name> [--agent id] -- <cmd> [args...]` | Adds a local stdio server (runs unsandboxed unless `"sandboxed": true` is set) |
+| `pine mcp remove <name> [--agent id]` | Removes a server and its managed `.env` keys |
+| `pine mcp login <name>`, `pine mcp logout <name>` | Runs OAuth sign-in in your browser or clears stored tokens |
+
+CLI changes apply immediately to a running daemon; manual JSON edits need `pine check` and a restart.
 
 ### A page a sandboxed program opens
 
-A server's login page, or any page a program in the sandbox opens, would never open there: the
-sandbox cannot start your browser. So pine gives programs in it (a server, a command) its own `open`
-and `xdg-open`, first on their PATH and as `BROWSER`: a web address goes to pine, which opens it in
-your browser and tells the program and the agent whether it did. After outside content, and
-in `manual` mode, you are asked first, with the address. Only `http` and `https` addresses, without
-a name and password in them, are opened; at most five a minute for each program. A run started from
-outside opens nothing. A command needs the network (`sandbox.network`) to reach pine; without it
-`open` says to give you the link. In `auto` and `bypass` there is no sandbox, and the system's own
-`open` is used.
+Sandboxed servers and commands cannot launch your browser directly, so pine puts its own `open` / `xdg-open` shim first on `PATH` and in `BROWSER`. Valid `http`/`https` URLs (max 4,096 chars, no credentials, no whitespace or control chars; max 5/min per program) are forwarded to pine to open in your browser. Outside runs open nothing; sandboxed commands need `sandbox.network` to reach pine. In `auto`/`bypass` there is no sandbox and the OS `open` runs directly.
 
-| Name | What it is |
+| Name | Meaning |
 |---|---|
-| `open_link` | The question pine asks before it opens a page for a program in the sandbox, after outside content or in manual mode. |
-
-An agent's server gets `"approve": "tainted"` and doesn't mark the conversation. Add
-`"taints": true` if it returns other people's text (mail, tickets, search).
-
-From a shell: `pine mcp add <name> <url>`, `pine mcp add <name> -- <command...>`, `pine mcp remove`,
-`pine mcp list` ([commands.md](commands.md)). A remote server needs https (http only on
-`localhost`, `127.0.0.1`, `[::1]`). A running daemon applies it at once; after editing the file by
-hand, run `pine check` and restart.
+| `open_link` | Approval prompt shown before pine opens a URL requested by a sandboxed program when tainted or in `manual` mode |
 
 ## Signing in (OAuth)
 
-When a remote server says "unauthorized", log in to it once: `pine mcp login <name>`, `/mcp login
-<name>`, or Sign in under Settings > MCP servers. pine keeps the tokens in `data/pi/mcp-auth.json`
-(closed to agents) and refreshes them; `pine mcp logout <name>` deletes them. A pre-registered
-client takes an `oauth` block (`clientId`, `clientSecret`, `callbackPort`, `clientName`,
-`clientRegistration`; pi's `docs/mcp.md`). A fixed token needs no sign-in: `"headers": {
-"Authorization": "Bearer ${TOKEN}" }`.
+When a remote server returns unauthorized, sign in once via `pine mcp login <name>`, `/mcp login <name>`, Settings > MCP servers > Sign in, or the main agent's `sign_in_mcp_server` tool (main agent only, refused when tainted, confirms first, remote `https` servers only). Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Pre-registered OAuth clients accept an `oauth` object (`clientId`, `clientSecret`, `callbackPort`, `clientName`, `clientRegistration`). Static tokens need no login: `"headers": { "Authorization": "Bearer ${TOKEN}" }`.
 
-## Global and per agent
+## Global and per-agent scoping
+
+`mcp` in `pine.json` is global; `mcp` in `agent.json` is per agent. Your personal pi `mcp.json` does not affect pine.
 
 ```json
 "mcp": {
-  "web":     { "pine": "web", "agents": ["scout"] },
-  "docs":    { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }, "agents": ["main", "gonzo"] }
+  "web":  { "pine": "web", "agents": ["scout"] },
+  "docs": { "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }, "agents": ["main", "gonzo"] }
 }
 ```
 
-`mcp` in `pine.json` is for everyone, in an `agent.json` for that agent.
-
-| Setting | Effect |
+| Key | Effect |
 |---|---|
-| `agents` on a global server | Which agents get it. Default: all (`["*"]`). |
-| `globalMcp` in `agent.json` | `true` (default): every global server that includes the agent. `false`: none. `["web"]`: exactly these, whatever their `agents` say. |
-| A server in `agent.json` with a global server's name | Replaces the global one (unless `"enabled": false`). |
-| `"enabled": false` | Switches a server off. |
+| `agents` | On a global server: agent ids that receive it. Default `["*"]` |
+| `globalMcp` | In `agent.json`: `true` (default, all matching global servers), `false` (none), or an explicit list like `["web"]` (overrides `agents`) |
+| Same name in `agent.json` | Overrides the global server of that name (unless `"enabled": false`) |
+| `enabled` | `false` disables the server |
 
-`pine check` prints each agent's list. Your own pi's `mcp.json` doesn't reach pine's agents.
+`pine check` lists effective servers per agent.
 
-## Server entries
+## Server entry keys
 
 | Key | Meaning |
 |---|---|
-| `command`, `args`, `env`, `cwd` | A local server (stdio); each conversation runs its own copy. |
-| `url`, `headers` | A remote server (streamable HTTP). `headers` also go with a `download` of a link its tools returned, never for a `taints` server. |
-| `exposure` | `direct` (default), `codemode` (one scripting tool), `deferred` (searchable; for many tools), `hidden`. |
-| `toolExposure` | Per tool, e.g. `{ "delete_*": "hidden" }`. |
-| `description` | One sentence on what it offers. |
-| `timeout` | Seconds per call. Default 60. |
-| `pine` | A bundled server: `"web"`, `"browser"`, `"commands"`, `"computer"`, with `options`. |
-| `sandboxed` | Runs where the using agent's commands run. Set on servers agents add; without it a server runs as your process (give it narrow credentials). |
-| `session` | The one conversation that has it (written by `add_mcp_server`). |
-| `taints` | Its results are outside content. Default `false`; `true` for bundled `web`, `browser`, `computer`. |
-| `approve` | `"always"`: every call asks (not in bypass mode). `"tainted"`: after outside content, its acting tools ask. Default `"never"`. |
+| `command`, `args`, `env`, `cwd` | Local stdio server; each conversation spawns its own process |
+| `url`, `headers` | Remote streamable HTTP server. `headers` also attach to `download` for exact URLs returned by that server in the same conversation (never on redirects or `taints: true` servers) |
+| `exposure` | `direct` (default), `codemode` (single scripting tool), `deferred` (searchable), or `hidden` |
+| `toolExposure` | Per-tool override map, e.g. `{ "delete_*": "hidden" }` |
+| `description` | One-line summary shown to agents |
+| `timeout` | Per-call timeout in seconds (default `60`) |
+| `pine` | Bundled server: `"web"`, `"browser"`, `"commands"`, or `"computer"` (configured via `options`) |
+| `sandboxed` | Runs the local server inside the using agent's sandbox. Set by `add_mcp_server`; omitted means owner process rights |
+| `session` | Conversation key for conversation-scoped servers (removed with the conversation) |
+| `taints` | Marks results as outside content. Default `false`; `true` for bundled `web`, `browser`, `computer` |
+| `approve` | `"never"` (default), `"tainted"` (acting tools ask after outside content), or `"always"` (every call asks outside `bypass`) |
 
-A tool declared read-only (`readOnlyHint`) never asks unless `"approve": "always"`, and only such
-tools run in plan mode ([security.md](security.md), "4. Taint and approvals").
+Tools with `readOnlyHint` do not prompt unless `"approve": "always"`, and are the only MCP tools allowed in `plan` mode ([security.md](security.md)).
 
-## How the agent sees a server
+## How agents see tools and remote files
 
-In your conversations a server is one tool named after it (`-` becomes `_`; a name pine uses gets
-`mcp_`, as `mcp_manual`), with its tools as actions. The `web` tools stay separate
-(`mcp__web__search`, `mcp__web__fetch`). The full name `mcp__<server>__<tool>` is what runs
-started from outside use and `approve` patterns match. The tool's description carries the usage
-notes the server sends when it connects, up to 2048 characters.
+In owner conversations each server is exposed as one grouped tool named after the server (`-` becomes `_`; collisions with pine tool names get a `mcp_` prefix), except `web` (`mcp__web__search`, `mcp__web__fetch`). Outside runs and `approve` rules use `mcp__<server>__<tool>`. Server instructions are truncated to 2,048 characters.
 
-Telegram and MQTT are sources that send, not MCP servers ([sources.md](sources.md), "Sending
-through a source").
+- Images in tool results are displayed automatically; do not re-embed them.
+- Remote file paths live on the server's machine; fetch download links with `download`, then show media with `![caption](path)`.
+- Downloads matching the server's exact origin (`scheme://host:port`) skip confirmation; auth `headers` attach only to exact URLs returned by that server in the current conversation (cleared on `/reset` or restart).
 
-## Files and pictures from a remote server
-
-- A picture in a tool's answer is already shown.
-- A file path in an answer is on the server's computer (`cp` says "No such file or directory").
-  The agent fetches it with `download` and the link from the answer.
-- A link on the server's own address (scheme, host, port of its `url`) needs no question. pine adds
-  the server's `headers` to a link one of its tools returned in this conversation, exactly as
-  returned; another address gets no key (on a 401, call the tool again). Links stop counting after
-  `/reset` or a restart.
-- To show or play it, the answer uses `![short caption](path)` with the `!`; a plain link plays
-  nothing.
+Telegram and MQTT are sending event sources, not MCP servers ([sources.md](sources.md)).
 
 ## Bundled: web
 
-Search the web and read pages. `pine init` gives it to all agents; a list of agents keeps it to them:
+Searches the web and fetches pages. `pine init` enables it for all agents.
 
-```json
-"web": { "pine": "web", "agents": ["scout"] }
-```
-
-| Tool | What it does |
+| Tool | Behaviour |
 |---|---|
-| `mcp__web__search(query, count?, engine?, freshness?)` | Searches with one of three engines (below). `engine` left out: the one your owner chose. `freshness`: `day`, `week`, `month` or `year`, only pages that recent. Every engine takes `"exact words"`, `site:example.com` and `-word` in the query. The answer begins with a line of pine's: which engine searched, and the others there are. |
-| `mcp__web__fetch(url, max_chars?, start?)` | A page's text; `start` continues a long one. |
+| `mcp__web__search(query, count?, engine?, freshness?)` | Searches with `brave`, `keenable`, or `duckduckgo`. `count`: `1`–`20` (default `8`). `freshness`: `day`, `week`, `month`, `year`. Supports `"exact"`, `site:example.com`, `-word`. Opens with a pine line naming the engine used and alternatives |
+| `mcp__web__fetch(url, max_chars?, start?)` | Fetches page text. `max_chars`: `500`–`100000` (default `20000`); `start` paginates. Public `http`/`https` only (no credentials, max 6 redirects, blocks private/local/link-local IPs) |
 
-### Search engines: Brave, Keenable, DuckDuckGo
+### Search engines
 
-Three engines, all in the one search tool. Brave and Keenable are search services with an index of
-their own, made to be asked by programs. DuckDuckGo is its results page for browsers without
-scripts, read as HTML: the plain search that needs nothing.
-
-| Engine | Needs | What a result has | Best for |
+| Engine | Key | Returns | Best for |
 |---|---|---|---|
-| `brave` | A key of your owner's (Brave Search API: each search is billed, with a free credit each month) | Title, address, Brave's snippet and up to two more passages of the page, the page's age. From Brave's own index of the whole web, not Google's or Bing's | News and what happened in the last days (with `freshness`), exact names (people, products, companies, error messages), rare pages, many languages: what a big search engine finds best |
-| `keenable` | Nothing: up to 1000 searches an hour from one address. A key of your owner's lifts the hourly limit | Title, address, the passage of the page that answers the query (up to 500 characters) and the date the page was published. Keenable's own index, searched by meaning | Questions in plain words ("how does X handle Y", "what is the difference between A and B"), research where the passage often answers without a fetch, finding how recent a page is |
-| `duckduckgo` | Nothing | Title, address and a sentence. No dates | A quick lookup when nothing else is set up. It turns away many searches in a row: then search with `keenable` |
+| `brave` | Required (`BRAVE_API_KEY`; Brave Search API, billed with free monthly credit) | Title, URL, snippet + up to 2 extra passages (capped 500 chars), age | Recent news (`freshness`), exact names/errors, rare pages, multilingual queries |
+| `keenable` | Optional (`KEENABLE_API_KEY`; free public tier: 1,000 req/hr per IP) | Title, URL, matching passage (up to 500 chars), publish date | Plain-language questions, research, recency checks |
+| `duckduckgo` | None | Title, URL, short snippet (no dates) | Quick fallback; rate-limits rapid consecutive queries |
 
-Which one a search uses when it names none: the setting `defaults.search`, chosen by your owner
-(`set_setting`, or Settings > MCP servers > Web search). Not set: Brave where pine has a Brave
-key, else Keenable where it has a Keenable key, else DuckDuckGo. `mcp_servers` says which it is.
+Default engine precedence when `engine` is omitted: entry's `options.engine` -> `defaults.search` -> `brave` (if key set) -> `keenable` (if key set or `options.keenable: true`) -> `duckduckgo`. Change the default via `set_setting` (`defaults.search`) or Settings > MCP servers > Web search.
 
-Choosing one for a search:
+### Adding a Brave or Keenable key
 
-- Name `engine` for a reason: your owner asked for one, the default found nothing useful, or the
-  question suits another one better (something recent or an exact name: `brave`; a question in
-  plain words: `keenable`).
-- An engine that does not search (no key, too many searches, its credit used up) says why and
-  names the others: search again with one of them.
-- A snippet is a hint, not the page. Read what you rely on with `fetch`.
+Keys live in `.env` (`BRAVE_API_KEY`, `KEENABLE_API_KEY`) and are shared across all bundled `web` servers with no restart. Set them via the main agent (`sign_in` / `sign_out` with `brave` or `keenable`), `pine login brave` / `pine logout brave` (or `keenable`), or Settings > MCP servers > Web search. pine validates the key with one direct request (no redirects) to `api.search.brave.com` or `api.keenable.ai`.
 
-### A key for Brave or Keenable
+- Never read a key pasted in chat—always invoke `sign_in` so it goes through pine's dialog (and advise rotating an exposed key).
+- Do not install a separate Brave/Keenable MCP server; the bundled `web` server uses the keys directly.
+- Key consoles: `https://api-dashboard.search.brave.com` and `https://app.keenable.ai/console/api-keys`. Only `main` accepts keys.
 
-Your owner says "here is my Brave key" (or Keenable). The main agent calls `sign_in` with provider
-`brave` or `keenable`; pine's own dialog asks your owner for the key, so it never goes through a
-conversation. pine tries it with one search, keeps it in `.env` (`BRAVE_API_KEY`,
-`KEENABLE_API_KEY`) and hands it to the web tool of every agent: no file to edit, no restart,
-agents search with it from their next message. `sign_out` with `brave` or `keenable` takes it
-away. Your owner can do the same under Settings > MCP servers > Web search, or with
-`pine login brave` and `pine logout brave`.
-
-- A key your owner pasted into the conversation is not used: call `sign_in` all the same and tell
-  them to paste it into pine's dialog. It was in a conversation, so they may want to make a new one.
-- Do not add an MCP server for Brave or Keenable search (`add_mcp_server`): the web tool searches
-  both once pine has the key, and a second server only doubles the search tools.
-- Where keys are made: Brave at `https://api-dashboard.search.brave.com`, Keenable at
-  `https://app.keenable.ai/console/api-keys`.
-- Only the main agent takes a key. Another agent tells its owner to give it to the main agent.
-
-### Options of web
+### Web options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `engine` | the setting `defaults.search` | `brave`, `keenable` or `duckduckgo`: the engine of this entry when a search names none. |
-| `braveApiKey` | the key pine keeps | A Brave key for this entry alone. Left out: the key given with `sign_in brave`. |
-| `keenableApiKey` | the key pine keeps | A Keenable key for this entry alone. Left out: the key given with `sign_in keenable`. |
-| `keenable` | `false` | `true`: Keenable when a search names no engine and `defaults.search` is not set. |
-| `allowHosts`, `denyHosts` | all, none | Only these hosts, or never these (subdomains included), for `fetch` and for DuckDuckGo's page (`html.duckduckgo.com`). |
-| `allowPrivate` | `false` | Local and private addresses without asking. Leave it off. |
-| `maxBytes`, `maxUrlLength`, `timeoutMs` | 2 MB, 2000, 20000 | Limits per response, URL length (longer is refused), time per request. |
-| `userAgent` | a desktop Safari | What it says it is. |
-
-A key goes to its own API and nowhere else: the addresses are fixed in pine, and no redirect is
-followed with it.
-
-`fetch` takes only http and https; every redirect is checked; loopback, private and link-local addresses are
-refused. Give `web` and `browser` to an agent with nothing private, and let the others delegate
-([security.md](security.md)).
+| `engine` | `defaults.search` | Default engine (`brave`, `keenable`, `duckduckgo`) for this entry |
+| `braveApiKey`, `keenableApiKey` | pine's stored key | Per-entry API keys |
+| `keenable` | `false` | Use Keenable by default when `defaults.search` and `engine` are unset |
+| `allowHosts`, `denyHosts` | all, none | Host allow/deny lists (subdomains included) for `fetch` and `html.duckduckgo.com` |
+| `allowPrivate` | `false` | Allow private/local addresses without blocking (keep `false`) |
+| `maxBytes`, `maxUrlLength`, `timeoutMs` | `2097152` (2 MB), `2000`, `20000` | Max response bytes, max URL length, request timeout |
+| `userAgent` | Desktop Safari | `User-Agent` header |
 
 ## Bundled: commands
 
-Fixed commands as typed tools, so an agent needs no shell:
+Exposes fixed commands as typed tools without giving the agent a shell. Arguments are passed as an argv array, never through a shell, and each call runs in its own process group (killed on timeout or session close).
 
 ```json
 "tools": { "pine": "commands", "agents": ["house"], "options": { "commands": {
@@ -210,120 +139,73 @@ Fixed commands as typed tools, so an agent needs no shell:
 
 | Key | Meaning |
 |---|---|
-| `description` | What the model reads. |
-| `run` | Program and arguments; `{{name}}` inserts a parameter. Never through a shell. |
-| `params.<name>` | `type` (`string`, `number`, `boolean`), `description`, `enum`, `pattern` (whole value), `default`, `required` (default true). A value starting with `-` is refused unless it is a number or has `pattern` or `enum`. |
-| `timeoutSec` | Default 30. |
-| `cwd`, `env` | Working folder (default: the conversation's), extra environment. |
-| `sandbox` | `true`: run in the agent's sandbox. Default `false`. |
-| `maxOutput` | Characters returned. Default 30000. |
+| `description` | Tool description for the model |
+| `run` | Executable and argument array; `{{name}}` substitutes a parameter |
+| `params.<name>` | `type` (`string`, `number`, `boolean`), `description`, `enum`, `pattern` (full-string regex), `default`, `required` (default `true`). Rejects NUL bytes and values starting with `-` unless `type: "number"`, `pattern`, or `enum` is set |
+| `timeoutSec` | Seconds before killing the process group (default `30`) |
+| `cwd`, `env` | Working directory (default: conversation's) and extra environment variables |
+| `sandbox` | `true` runs inside the agent's sandbox (default `false`) |
+| `maxOutput` | Max returned characters (default `30000`) |
 
-Mark the server `"approve": "tainted"` if a command changes something.
+Set `"approve": "tainted"` if any command mutates state.
 
 ## Bundled: browser
 
-A real browser for JavaScript, clicks, forms and logins: Playwright's MCP server behind a guard.
-`pine init` downloads it; `pine browser-install` fetches it again. Its twenty-two core tools:
-`mcp__browser__browser_navigate`, `..._snapshot`, `..._click`, `..._type`, `..._fill_form`,
-`..._press_key`, `..._select_option`, `..._hover`, `..._wait_for`, `..._find`, `..._tabs`,
-`..._navigate_back`, `..._handle_dialog`, `..._close`, `..._take_screenshot`,
-`..._console_messages`, and the pointer at a free position, for what has no element to name (a
-canvas, a map, a drawing): `..._mouse_move_xy`, `..._mouse_click_xy`, `..._mouse_drag_xy`,
-`..._mouse_down`, `..._mouse_up`, `..._mouse_wheel`, with positions in the page's points as a
-screenshot shows them. A snapshot is a text outline (cut at 24,000 characters; `browser_find`
-searches longer pages) whose references the click and type tools take.
+Guarded Playwright MCP browser for JS-heavy pages, clicks, forms, and logins (`pine init` and `pine update` install Chromium; `pine browser-install` re-fetches it).
+
+The 22 core tools (`tools: "core"`): `browser_navigate`, `browser_navigate_back`, `browser_snapshot`, `browser_find`, `browser_click`, `browser_type`, `browser_fill_form`, `browser_press_key`, `browser_select_option`, `browser_hover`, `browser_wait_for`, `browser_tabs`, `browser_handle_dialog`, `browser_close`, `browser_take_screenshot`, `browser_console_messages`, plus free-coordinate pointer tools for canvases/maps: `browser_mouse_move_xy`, `browser_mouse_click_xy`, `browser_mouse_drag_xy`, `browser_mouse_down`, `browser_mouse_up`, `browser_mouse_wheel`. Snapshots cap at 24,000 characters (`browser_find` searches longer pages).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `headed` | `false` | A window from the start, in every conversation. |
-| `profile` | none | A folder that keeps cookies and logins. Treat it like a password. |
-| `images` | `true` | `false`: screenshots without the picture. |
-| `tools` | `"core"` | The twenty-two tools; `"all"`: everything not blocked; or a list. |
-| `block` | `[]` | Further tools to withhold. |
-| `allowHosts`, `denyHosts` | none | Where it may go, subdomains included. |
-| `allowPrivate` | `false` | Every local address without asking. Leave it off. |
-| `browser` | `chromium` | `chrome` or `msedge`: an installed browser. |
-| `executablePath`, `viewport`, `caps`, `extraArgs` | | Passed to Playwright MCP. `"caps": "storage"` with `"tools": "all"` adds the cookie tools. |
+| `headed` | `false` | Start with a visible window in every conversation |
+| `profile` | none | Persistent profile folder for cookies/logins (treat like a credential) |
+| `images` | `true` | `false` omits image payloads from screenshots |
+| `tools` | `"core"` | `"core"` (22 tools), `"all"` (all non-blocked), or an explicit list |
+| `block` | `[]` | Extra tool names to withhold |
+| `allowHosts`, `denyHosts` | none | Allowed/denied hosts (subdomains included) |
+| `allowPrivate` | `false` | Allow all local/private addresses without asking (keep `false`) |
+| `browser` | `chromium` | Installed channel such as `chrome` or `msedge` |
+| `executablePath`, `viewport`, `caps`, `extraArgs` | none | Forwarded to Playwright MCP (`"caps": "storage"` with `"tools": "all"` enables cookie/storage tools) |
 
-The guard sends every request through a proxy that refuses loopback, private and link-local
-addresses (except one you allowed), switches off WebRTC and QUIC outside it, blocks `file:`, and
-runs parallel calls in turn. It always withholds `browser_run_code_unsafe`, `browser_file_upload`,
-`browser_drop`, `browser_install`, `browser_storage_state` and `browser_set_storage_state`.
+The guard proxy blocks loopback, private, and link-local addresses (unless owner-approved), blocks `file:`, serializes parallel calls, and launches Chromium with QUIC, non-proxied WebRTC UDP, browser DNS resolution/prefetch, and pings disabled. Always blocked: `browser_run_code_unsafe`, `browser_file_upload`, `browser_drop`, `browser_install`, `browser_storage_state`, `browser_set_storage_state`.
 
-### Seeing the browser, and logging in yourself
+### Showing the window
 
-The browser has no window. To watch it, or when a page needs you (a login, a captcha, a payment),
-ask the agent to show it:
-
-| Tool | What it does |
+| Tool | Behaviour |
 |---|---|
-| `mcp__browser__browser_show` | A window on the screen of the computer pine runs on, same page and logins. You and the agent both act in it |
-| `mcp__browser__browser_hide` | Closes the window; the browser goes on |
+| `mcp__browser__browser_show` | Opens a visible window on the host screen (same page and cookies) so you can log in, solve a captcha, or watch |
+| `mcp__browser__browser_hide` | Closes the window while keeping the session and cookies alive |
 
-- In the Pine app the browser is beside the conversation ([desktop.md](desktop.md), "The
-  browser"); `profile`, `headed`, `browser`, `executablePath` and `viewport` don't apply there.
-- If you opened another page or tab, the agent is moved there and its acting call is skipped, so
-  your page is never replaced behind your back.
-- Opening or closing the window reloads the page (typed form text is lost, cookies stay).
-- Your logins are the agent's too, until a restart or reset (for good with `profile`).
-- No window for a run started from outside, or without a screen. `"block": ["browser_show",
-  "browser_hide"]` removes the tools.
+- In the Pine app, the browser renders beside the chat ([desktop.md](desktop.md)); `profile`, `headed`, `browser`, `executablePath`, and `viewport` do not apply there.
+- Switching tabs or navigating yourself redirects the agent there and skips its acting call so your page is not overwritten.
+- Showing or hiding reloads the page (unsaved form input is lost; cookies persist). Logins last until reset/restart (or permanently with `profile`).
+- Unavailable in outside runs or headless environments; remove with `"block": ["browser_show", "browser_hide"]`.
 
 ### Your own browser (Chrome, Brave, Edge)
 
-pine's own browser has no logins of yours, and some sites refuse it. An agent can work in your
-own browser instead: Chrome, Brave, Edge, Chromium, Vivaldi or Arc, with pine's extension in it.
+Agents can work directly inside your running browser—Chrome (Stable/Beta/Canary), Chromium, Brave, Edge, Vivaldi, or Arc (macOS)—using pine's native messaging host (`dev.pmndre.pine`, stored under `<home>/chrome/` and refreshed on daemon start) and extension.
 
-| What | How |
+| Control | Behaviour |
 |---|---|
-| Connect, once | Settings > General > **Your own browser** > Connect in the Pine app, or `pine chrome install`. Then add the extension to the browser: **Pine** in the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`; the app's **Get the extension** and `pine chrome` name it), which Brave, Edge, Vivaldi and Arc install from too. Restart the browser if it ran before. The Pine app asks once at its start whether to get it |
-| `pine chrome` | Says whether pine is connected to the browsers on this computer and whether the extension answers. `pine chrome install` connects, `pine chrome remove` takes it back |
-| `mcp__browser__browser_to_chrome` | The agent moves its browser into yours, for this conversation. Say "use my browser" or "do this in Chrome" |
-| `mcp__browser__browser_to_pine` | Back to pine's own browser. The tabs the agent opened in yours are closed, yours stay |
-| `defaults.browser` | `chrome`: every conversation of yours uses your browser whenever it runs with the extension. `pine` (the default): pine's own |
+| Setup (once) | Settings > General > **Your own browser** > Connect, or `pine chrome install`, then install the **Pine** extension from the Chrome Web Store (`https://chromewebstore.google.com/detail/pgfllnbofabjfobfgpejjlombgfpolba`). Restart the browser if already running |
+| `pine chrome` | Shows registered browsers and live extension status. `pine chrome install` registers; `pine chrome remove` unregisters and cleans `<home>/chrome/` |
+| `mcp__browser__browser_to_chrome` | Moves this conversation into your browser ("use my browser" / "do this in Chrome") |
+| `mcp__browser__browser_to_pine` | Returns to pine's browser; closes agent-opened tabs, leaves yours open |
+| `defaults.browser` | `"chrome"` uses your browser whenever running with the extension; `"pine"` (default) uses pine's |
 
-- A conversation gets a tab group named `pine · <agent or conversation>` there. The agent sees
-  and uses the tabs of that group and no other tab.
-- Drag a tab into the group to hand it to the agent; drag it out to take it back. The agent is
-  told when a tab came, and looks before it acts.
-- The agent works in the background: its tab does not come to the front, and you see a pointer
-  labelled pine where it clicks.
-- That pointer is the agent's own mouse in the page, and has nothing to do with yours: your cursor
-  never moves. The agent moves it over an element (`browser_hover`) and clicks one (`browser_click`),
-  by the element's reference in the page text, or moves it to a free position and clicks there
-  (`browser_mouse_move_xy`, `browser_mouse_click_xy`) where a page has no elements to name.
-- The browser shows "Pine started debugging this browser" while an agent is attached. Cancel
-  there takes every tab back from the agents at once.
-- Closing a conversation's browser or moving back closes the tabs the agent opened. A conversation
-  that rests leaves its tabs open and nobody attached.
-
-It is your browser, with your logins: the agent is signed in wherever you are, and the guard of
-pine's own browser (no local network, no logins) does not apply there. Only your own
-conversations get it, never a run started from outside or a sub-agent. No login is copied into
-your browser or out of it. Without the extension, or with the browser closed, the agent works in
-pine's own browser.
+- Each conversation gets a tab group `pine · <session or agent>` (name truncated to 28 chars). The agent sees only tabs in its group and can open only `http:`, `https:`, or `about:blank` URLs.
+- Drag a tab into the group to share it; drag it out to revoke access. The agent works in the background using an in-page pointer labeled `pine` (your real cursor never moves).
+- Chrome displays "Pine started debugging this browser" while attached; clicking Cancel detaches all agent tabs immediately. Idle conversations detach while leaving tabs open.
+- Uses your live logins with **no** guard proxy. Owner conversations only (never outside runs or sub-agents). Falls back to pine's browser when the browser or extension is unavailable.
 
 ### Local addresses
 
-When the agent opens a local address with `browser_navigate` (`http://localhost:5173`,
-`http://192.168.1.20`), pine asks you; no `request_access` is needed. A yes allows that host and
-port for the conversation and its sub-agents until a reset or restart (`localhost:5173` and
-`127.0.0.1:5173` are two questions). After a no the agent tries no other spelling.
+Opening a local URL via `browser_navigate` prompts you once per `host:port` (no `request_access` needed) and holds for the conversation and its sub-agents until reset or restart (`localhost:5173` and `127.0.0.1:5173` prompt separately).
 
-- Asked about: `localhost`, names ending in `.localhost`, `.local`, `.internal`, and private IP
-  addresses. A name local only after a lookup (`nas.home`) is refused; use `allowPrivate`.
-- A page's own request to another local address fails (a WebSocket says `Establishing a tunnel via
-  proxy server failed`), and the next result names the address. The agent opens it once with
-  `browser_navigate` to get the question.
-- pine's control port is never opened. Bypass mode doesn't ask; a run started from outside and a
-  sub-agent can't.
-
-A dev server the agent starts in the sandbox needs `request_access` with `network: true` (or
-`sandbox.network`), `background: true`, and `stop_program` to stop it ([coding.md](coding.md),
-"Commands in the background").
+- Prompted: `localhost`, `*.localhost`, `*.local`, `*.internal`, and private IPs. DNS names that resolve to private IPs (e.g. `nas.home`) are refused unless `allowPrivate: true`.
+- Sub-requests (such as a WebSocket) to another local host fail until that address is opened once with `browser_navigate` to trigger the prompt.
+- pine's control port is never allowed. `bypass` skips the prompt; outside runs and sub-agents cannot trigger it.
 
 ## Bundled: computer
 
-`"computer": { "pine": "computer" }` operates the apps on the computer pine runs on (macOS,
-Windows, Linux with X11), for an agent in `auto` or `bypass` mode in your conversations, asked once
-per app ([computer.md](computer.md)).
+`"computer": { "pine": "computer" }` operates apps on the computer running pine (macOS, Windows, Linux/X11) for `auto`/`bypass` owner conversations, prompted once per app ([computer.md](computer.md)).

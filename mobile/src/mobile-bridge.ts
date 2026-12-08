@@ -205,8 +205,6 @@ export function mobileBridge(plugin: PinePlugin, platform: Platform): MobileBrid
 			await plugin.share({ title: name, text });
 			return name;
 		},
-		// No context menus on a phone yet: the page's right-click actions do nothing.
-		contextMenu: async () => undefined,
 		reveal: async () => {},
 		notify: async () => {},
 		badge: async () => {},

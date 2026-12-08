@@ -21,6 +21,9 @@ const menu = (name: string) => () => store.command(name);
 
 export const COMMANDS: Command[] = [
 	{ name: "new", title: "New conversation", about: "A new conversation with this agent, in a new tab", hint: "[name]", keys: "⌘T", run: (args, tab) => (args.trim() && tab ? store.openTab(tab.agent, args.trim()) : store.newConversation()) },
+	{ name: "new-goal", title: "New goal", about: "Start a new conversation in Goal mode (runs until a judge confirms the goal is met)", run: () => store.openGoalDraft() },
+	{ name: "new-swarm", title: "New swarm", about: "Start a new conversation in Swarm mode (splits work across sub-agents on a board)", run: () => store.openSwarmDraft() },
+	{ name: "new-board-task", title: "New board task", about: "Post the first task to an agent's board and open it", run: () => store.openBoardTaskDraft() },
 	{
 		name: "agent", title: "New conversation with another agent", about: "Open a tab with another agent", hint: "<id> [session]", keys: "⇧⌘T",
 		run: (args) => {

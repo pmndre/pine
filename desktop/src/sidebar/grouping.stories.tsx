@@ -1,5 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
+import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { AgentInfo, Conversation, GitBrief } from "../api.ts";
@@ -123,4 +124,23 @@ export const FolderThenAgent: Story = {
 
 export const AgentThenFolderThenTime: Story = {
 	args: { lens: "all", group: ["agent", "folder", "time"] },
+};
+
+/** Flush mode with All agents grouped by Agent: conversation icons center beneath each 24px avatar and titles share the agent name's left edge. */
+export const FlushByAgent: Story = {
+	args: { lens: "all", group: ["agent"] },
+	beforeEach: () => {
+		store.prefs = { ...store.prefs, sidebarLayout: "flush" };
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=agent-section]")).toHaveLength(3));
+		await expect(canvasElement.querySelectorAll("[data-rail]")).toHaveLength(0);
+		const section = canvasElement.querySelector<HTMLElement>("[data-slot=agent-section][data-agent=finance]")!;
+		const avatar = section.querySelector<HTMLElement>("[data-slot=agent-line] [data-slot=avatar]")!.getBoundingClientRect();
+		const name = section.querySelector<HTMLElement>("[data-slot=agent-name]")!.getBoundingClientRect();
+		const icon = section.querySelector<HTMLElement>("[data-session] [data-slot=row-slot] svg")!.getBoundingClientRect();
+		const title = section.querySelector<HTMLElement>("[data-session] [data-slot=row-title]")!.getBoundingClientRect();
+		await expect(Math.round((icon.left + icon.right) / 2)).toBe(Math.round((avatar.left + avatar.right) / 2));
+		await expect(Math.round(title.left)).toBe(Math.round(name.left));
+	},
 };

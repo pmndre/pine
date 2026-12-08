@@ -61,6 +61,14 @@ export interface GitStatus {
 	remote?: { configured: boolean };
 }
 
+export interface RepoBranches {
+	repo: boolean;
+	root?: string;
+	head?: string;
+	detached?: boolean;
+	branches: string[];
+}
+
 export class ApiError extends Error {
 	status: number;
 	data: any;
@@ -850,9 +858,26 @@ export interface UnreadSkill {
 	session?: string;
 }
 
+export interface QueuedTask {
+	task: number;
+	agent: string;
+	session: string;
+	kind: string;
+	position: number;
+	waiting: number;
+	active: number;
+	max: number;
+	model?: string;
+	since: number;
+	parent?: number;
+	label?: string;
+	origin?: { agent: string; session: string };
+}
+
 export interface Status {
 	limiter: Record<string, unknown>;
 	running: Array<{ task: number; agent: string; session: string; kind: string; started?: number; parent?: number; label?: string; origin?: { agent: string; session: string } }>;
+	queued?: QueuedTask[];
 	sessions: Array<{ agent: string; session: string; busy: boolean; tainted?: string; trust: string; mode: string; context?: { percent?: number; window?: number; tokens?: number }; cost?: CostUse; quota?: Quota }>;
 	modes: Record<string, Mode>;
 	agents: string[];
@@ -989,9 +1014,14 @@ export const api = {
 	importDesignFolder: (agent: string, sourceDir: string, name?: string) =>
 		post<{ workspace: DesignWorkspaceInfo }>(`${a(agent)}/design/import-folder`, { sourceDir, ...(name ? { name } : {}) }),
 	designBundle: (agent: string, workspace: string, file: string) =>
-		get<{ file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean }>(
+		get<{ file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }>(
 			`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}`,
 		),
+	designBundleIfChanged: (agent: string, workspace: string, file: string, etag?: string) =>
+		get<
+			| { unchanged: true; etag: string }
+			| { unchanged?: false; file: string; html: string; assets: Record<string, { mime: string; data: string }>; truncated?: boolean; etag?: string }
+		>(`${a(agent)}/design/bundle?workspace=${e(workspace)}&file=${e(file)}${etag ? `&etag=${e(etag)}` : ""}`),
 	designExport: (agent: string, workspace: string, file: string) =>
 		get<{ name: string; html: string }>(`${a(agent)}/design/export?workspace=${e(workspace)}&file=${e(file)}`),
 	designExportFile: (
@@ -1058,7 +1088,15 @@ export const api = {
 			throw e;
 		}
 	},
-	makeWorktree: (agent: string, session: string, name?: string) => post<WorktreeMade>(`${a(agent)}/worktree`, { session, ...(name ? { name } : {}) }),
+	gitBranches: async (dir: string): Promise<RepoBranches> => {
+		try {
+			return await get<RepoBranches>(`/git/branches?dir=${e(dir)}`);
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 404) return { repo: false, branches: [] };
+			throw e;
+		}
+	},
+	makeWorktree: (agent: string, session: string, name?: string, base?: string) => post<WorktreeMade>(`${a(agent)}/worktree`, { session, ...(name ? { name } : {}), ...(base ? { base } : {}) }),
 	mergeWorktree: (agent: string, session: string, how: "merge" | "squash" = "merge") => post<{ how: string; commit: string; commits: number; updated?: string }>(`${a(agent)}/worktree/merge`, { session, how }),
 	updateWorktree: (agent: string, session: string) => post<{ merged: number } | { conflicts: string[] }>(`${a(agent)}/worktree/update`, { session }),
 	discardWorktree: (agent: string, session: string, keepBranch = false) => post<{ folder?: string }>(`${a(agent)}/worktree/remove`, { session, keepBranch }),

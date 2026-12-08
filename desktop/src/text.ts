@@ -118,6 +118,11 @@ export function shortElapsed(started: number, now = Date.now()): string {
 	return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
 }
 
+/** A task's spot in the waiting line for a model slot: "#1 in line" or "#2 of 3 in line". */
+export function queuePlace(q: { position: number; waiting: number }): string {
+	return q.waiting > 1 ? `#${q.position} of ${q.waiting} in line` : `#${q.position} in line`;
+}
+
 /** When a usage window starts again, to the minute under a day and to the hour above: "in 2h 14m", "in 3d 4h". */
 export function resetsIn(ts: number, now = Date.now()): string {
 	const m = Math.round((ts - now) / 60_000);

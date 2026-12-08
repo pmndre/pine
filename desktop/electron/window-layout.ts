@@ -83,7 +83,7 @@ export interface WindowLayout {
 }
 
 /** The sidebar lenses, in tab order ("all" is Agents: the agents and their conversations). Single source of truth for both Electron main and renderer. */
-export const LENSES = ["all", "work", "automations", "search"] as const;
+export const LENSES = ["all", "work", "automations"] as const;
 
 export type Lens = (typeof LENSES)[number];
 

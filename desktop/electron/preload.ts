@@ -68,7 +68,6 @@ const bridge = {
 	reveal: (file: string) => ipcRenderer.invoke("pine:reveal", file),
 	notify: (title: string, body: string, tab?: string, options?: NotifyOptions) => ipcRenderer.invoke("pine:notify", title, body, tab, options),
 	badge: (count: number) => ipcRenderer.invoke("pine:badge", count),
-	contextMenu: (items: unknown[]) => ipcRenderer.invoke("pine:context-menu", items),
 	/** Puts a PNG picture on the clipboard (the image right-click menu). */
 	copyImage: (png: Uint8Array) => ipcRenderer.invoke("pine:copy-image", png) as Promise<void>,
 	/** Puts a local file reference on the clipboard (the video/audio right-click menu). */

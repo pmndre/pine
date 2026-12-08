@@ -35,10 +35,11 @@
 // it did); and what you asked for comes back to you the same way. A trace starts with a dot, ends with an
 // arrowhead, and one dot runs along it the way things go.
 //
-// The board is larger than the panel may be, and a camera looks at it. While the eye at the top right is pressed
-// it follows what happens: it keeps each card that something happens at in view, and moves there softly. Drag
-// the board, scroll, or pinch (or scroll with ctrl or cmd held) to look yourself; the eye, or a double click on
-// the empty board, follows again. The button beside it shows the whole board.
+// The board is larger than the panel may be, and a camera looks at it. It opens showing the whole board fitted
+// to the panel, as does a double click on the empty board, the button beside the eye, or resizing the panel.
+// While the eye at the top right is pressed it follows what happens: it keeps each card that something happens
+// at in view, and moves there softly. Drag the board, scroll, or pinch (or scroll with ctrl or cmd held) to
+// look yourself.
 //
 // Zooming never moves a card or changes its size: the board stays as it is, and the words in a card stay as large
 // as they are. So the closer a card is looked at, the more room it has, and it fills that room the way a page
@@ -1960,14 +1961,15 @@ export default defineView((host: ViewHost) => {
 	/** Where each box is drawn right now: it glides to where it belongs, it does not jump there. */
 	const glide = new Map<string, number>();
 	let before = 0;
-	/** The camera; whether it follows what happens, or shows everything (after "Show everything", and after the panel's size changed). */
+	/** The camera; whether it follows what happens, or shows everything (on open, after "Show everything", double click, or panel resize). */
 	let cam: Cam | undefined;
-	let follow = true;
-	let whole = false;
+	let follow = false;
+	let whole = true;
 	/**
-	 * On a tall panel, how wide the board is laid out: as wide as the panel to begin with, and when everything is to be
-	 * shown, as wide as shows all of it largest (`fittedWidth`). Laid out anew only when the panel's size changes, when
-	 * everything is asked for, or, while everything is shown, when cards come or go: never under the owner's hand.
+	 * On a tall panel, how wide the board is laid out: as wide as shows all of it largest (`fittedWidth`) when
+	 * everything is shown (including on open), and as wide as the panel when following activity. Laid out anew only
+	 * when the panel's size changes, when switching mode, or, while everything is shown, when cards come or go:
+	 * never under the owner's hand.
 	 */
 	let arranged: number | undefined;
 	let arrangedFor = "";
@@ -2002,10 +2004,21 @@ export default defineView((host: ViewHost) => {
 	const setFollow = (on: boolean) => {
 		follow = on;
 		whole = false;
+		if (on) arranged = undefined;
 		followButton.setAttribute("aria-pressed", String(on));
+		allButton.setAttribute("aria-pressed", "false");
 		hand();
 	};
-	setFollow(true);
+	/** Everything, as large as it fits: laid out anew for the panel, the camera on its way to the whole board. */
+	const showAll = () => {
+		follow = false;
+		whole = true;
+		arranged = undefined;
+		followButton.setAttribute("aria-pressed", "false");
+		allButton.setAttribute("aria-pressed", "true");
+		hand();
+	};
+	showAll();
 	/** The owner moves the camera: it stops following, and stays where some of the board is to be seen. */
 	const move = (next: Cam) => {
 		if (!layout) return;
@@ -2056,7 +2069,7 @@ export default defineView((host: ViewHost) => {
 	canvas.addEventListener("dblclick", (e) => {
 		const b = boxAt(at(e));
 		if (b?.agent) host.open({ agent: b.agent.id });
-		else if (!b) setFollow(true);
+		else if (!b) showAll();
 	});
 	canvas.addEventListener(
 		"wheel",
@@ -2076,13 +2089,6 @@ export default defineView((host: ViewHost) => {
 		{ passive: false },
 	);
 	followButton.addEventListener("click", () => setFollow(!follow));
-	/** Everything, as large as it fits: laid out anew for the panel, the camera on its way to the whole board. */
-	const showAll = () => {
-		setFollow(false);
-		whole = true;
-		arranged = undefined;
-		hand();
-	};
 	allButton.addEventListener("click", showAll);
 
 	const say = (s: ViewState) => {
@@ -2146,12 +2152,13 @@ export default defineView((host: ViewHost) => {
 				canvas.setAttribute("aria-label", tall ? LABEL.tall : LABEL.wide);
 				if (layout) morphing = now + 900;
 			}
-			const count = s.agents.length + s.inputs.length + s.schedules.length + boardsOf(s).length + new Set(s.agents.flatMap((a) => [...a.mcp.map((m) => `m:${m}`), ...a.skills.map((k) => `k:${k}`)])).size;
-			if (tall && (arranged === undefined || (whole && arrangedFor !== `${count}`))) {
+			const shownBoards = boardsOf(s).filter((b) => unsettled(b) > 0 || b.name).slice(0, 6).length;
+			const shape = `${s.agents.length}:${s.inputs.filter((i) => i.kind === "source").length}:${new Set(s.schedules.map((x) => x.name)).size}:${s.inputs.filter((i) => i.kind === "outside").length}:${shownBoards}:${new Set(s.agents.flatMap((a) => a.mcp)).size}:${new Set(s.agents.flatMap((a) => a.skills)).size}`;
+			if (tall && (arranged === undefined || (whole && arrangedFor !== shape))) {
 				const next = whole ? fittedWidth(s, now, view) : view.w - 2 * MARGIN;
-				if (arranged !== undefined && next !== arranged) morphing = now + 900;
+				if (layout && next !== layout.w) morphing = now + 900;
 				arranged = next;
-				arrangedFor = `${count}`;
+				arrangedFor = shape;
 			}
 			layout = layoutOf(s, now, tall ? arranged : undefined);
 			const live = linksOf(s, layout, now);
@@ -2165,7 +2172,7 @@ export default defineView((host: ViewHost) => {
 			const target = follow ? focusOf(layout, linger.keys(), view) : whole ? allOf(layout, view) : undefined;
 			let panning = false;
 			// (A camera that is no number any more, from a size that was none, is aimed anew: easing from it never arrives.)
-			if (!cam || !Number.isFinite(cam.x + cam.y + cam.z)) cam = target ?? focusOf(layout, [], view);
+			if (!cam || !Number.isFinite(cam.x + cam.y + cam.z)) cam = target ?? allOf(layout, view);
 			else if (target) {
 				// Slower than a camera that is sent somewhere: it is to keep up, not to chase.
 				cam = ease(cam, target, follow ? dt * 0.55 : dt);

@@ -33,8 +33,8 @@ const meta = {
 	parameters: { layout: "padded" },
 	// What a story sets on the store is put back after it: the next story starts from the store as it was.
 	beforeEach: () => {
-		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchFocus } = store;
-		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery, searchFocus });
+		const { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery } = store;
+		return () => void Object.assign(store, { local, service, prefs, connected, agents, conversations, groups, busy, folded, titled, said, openHosts, sidebar, scope, lens, lensViews, lensPins, sectionColors, editingAgent, searchQuery });
 	},
 	// Opened, so that the snapshot shows the list of machines.
 	play: async ({ canvas, userEvent }) => await userEvent.click(canvas.getByRole("button", { name: /The pine this app uses/ })),
@@ -287,6 +287,8 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 	store.lensViews = { ...freshLensViews(), [viewKey(lens, scope)]: lensView };
 	store.lensPins = new Set();
 	store.editingAgent = editing;
+	store.searchQuery = "";
+	store.said = [];
 	return (
 		<SidebarProvider className={cn("h-140 min-h-0 rounded-lg border bg-sidebar", !width && "w-72")} style={width ? { width } : undefined}>
 			<Opened />
@@ -636,24 +638,33 @@ export const SidebarScrollbarHidesOnShrink: Story = {
 	},
 };
 
-/** The Search lens: clicking the loupe focuses the search field and filters agents, conversations and tabs live. */
-export const SearchLens: Story = {
+/** Sidebar search field under the agent picker: narrows only what is in the sidebar (after scope, filters and grouping) by titles and contents. */
+export const SidebarSearch: Story = {
 	...side,
-	render: () => (
-		<Side
-			conversations={{
-				main: [said("main", 2), said("release notes", 5)],
-				scout: [said("main", 1), said("pricing comparison", 6)],
-				books: [said("main", 50), said("vat 2026", 3)],
-			}}
-		/>
-	),
+	render: () => {
+		const el = (
+			<Side
+				view={{ scope: ["books", "scout"], filters: [] }}
+				conversations={{
+					main: [said("main", 2), said("vat overview", 5)],
+					scout: [said("main", 1), said("pricing comparison", 6)],
+					books: [said("main", 50), said("vat 2026", 3)],
+				}}
+			/>
+		);
+		store.said = [
+			{ id: 1, agent: "scout", session: "pricing comparison", kind: "prompt", prompt: "Compare quarterly vat rates", result: "Done", status: "done", created: Date.now() - HOUR, depth: 0, meta: {} },
+		];
+		return el;
+	},
 	play: async ({ userEvent }) => {
-		await userEvent.click(document.querySelector("[data-slot=lens-bar] [data-lens=search]")!);
+		await expect(document.querySelector("[data-slot=lens-bar] [data-lens=search]")).toBeNull();
 		const input = await waitFor(() => document.querySelector<HTMLInputElement>("[data-slot=sidebar-search]")!);
-		await waitFor(() => expect(document.activeElement).toBe(input));
 		await userEvent.type(input, "vat");
-		await waitFor(() => expect(document.querySelector("[data-search-result='conv:books:vat 2026']")).toBeVisible());
+		// Matches books by title and scout by message content, while main (outside agent picker scope) stays hidden.
+		await waitFor(() => expect(document.querySelector("[data-slot=lens-list] [data-agent=books][data-session='vat 2026']")).toBeVisible());
+		await expect(document.querySelector("[data-slot=lens-list] [data-agent=scout][data-session='pricing comparison']")).toBeVisible();
+		await expect(document.querySelector("[data-slot=lens-list] [data-agent=main]")).toBeNull();
 	},
 };
 

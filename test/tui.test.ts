@@ -596,4 +596,34 @@ test("tui: sub-agent tool calls update a single compact progress row instead of 
 	await t.sees("child-finished-ok");
 });
 
+test("tui: when all model slots are full, status line shows queued position and esc cancels it", async (tc) => {
+	const t = await open({ pine: { limits: { maxConcurrentRuns: 1 } }, agents: { main: {} } });
+	tc.after(() => t.close());
+	await t.ready();
+
+	let release = false;
+	tc.after(() => void (release = true));
+	t.h.mock.state.scripts.hold = [{ until: () => release, text: "holder-done" }];
+
+	const holder = t.h.pine.agents.submit({ agent: "main", session: "holder", prompt: "go @@REF:hold@@", trust: "owner" });
+	await until(() => t.h.pine.agents.limiter.stats.active === 1, 4000, "holder takes sole slot");
+
+	// Send a message while the single slot is occupied: status line shows queued spot immediately.
+	t.send(mockMsg([{ text: "never-runs" }], "wait-for-slot "));
+	await t.sees(/queued · #1 in line · 1\/1 busy/);
+
+	// A second queued session updates the line count live.
+	const other = t.h.pine.agents.submit({ agent: "main", session: "other", prompt: mockMsg([{ text: "other-done" }]), trust: "owner" });
+	await t.sees(/queued · #1 of 2 in line · 1\/1 busy/);
+
+	// Esc cancels the queued turn cleanly.
+	t.term.type([KEY.esc]);
+	await t.sees("■ stopped");
+	await until(() => t.h.pine.agents.status().queued.length === 1 && t.h.pine.agents.status().queued[0].task === other.id, 4000, "other shifted to #1");
+
+	// Releasing the holder lets the remaining queued task finish.
+	release = true;
+	await Promise.all([t.h.pine.agents.wait(holder.id), t.h.pine.agents.wait(other.id)]);
+});
+
 

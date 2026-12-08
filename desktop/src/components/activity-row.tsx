@@ -11,7 +11,7 @@ import { type Standing, STANDING_WORD } from "@/standing";
 type Calling = { agent: { id: string; color?: string; main?: boolean }; standing: Standing };
 
 /** The corner dot of each standing, in StatusMark's roles. */
-const BADGE: Record<Standing, string> = { waits: "bg-destructive", failed: "bg-destructive", working: "bg-muted-foreground", unread: "bg-primary" };
+const BADGE: Record<Standing, string> = { waits: "bg-destructive", failed: "bg-destructive", working: "bg-muted-foreground", queued: "bg-muted-foreground", unread: "bg-primary" };
 
 /**
  * The agents that call for something, as a line of avatars in the sidebar's top bar, the weightiest first: each with a

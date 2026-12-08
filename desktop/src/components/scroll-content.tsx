@@ -1,6 +1,10 @@
 import { ScrollArea as ScrollAreaPrimitive } from "@base-ui/react/scroll-area";
 import { cn } from "cn";
 
+/** Fade-on-hover/scroll `ScrollArea` classes for command lists and menus; compose with a viewport `max-h-*`. */
+export const SCROLL_LIST_CLASS =
+	"min-w-0 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100";
+
 /**
  * The content container inside a stock `ScrollArea`: Base UI's `ScrollAreaPrimitive.Viewport` only
  * observes its own box, so content that shrinks or grows inside a fixed-height viewport leaves

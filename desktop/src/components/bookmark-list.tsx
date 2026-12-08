@@ -19,8 +19,8 @@ export function BookmarkList<T extends BookmarkRow>({ bookmarks, onOpen, onRemov
 				<BookmarkIcon data-icon="inline-start" />
 				<Badge variant="secondary">{bookmarks.length}</Badge>
 			</PopoverTrigger>
-			<PopoverContent align="end" className="w-80 gap-1.5 p-1.5" data-slot="bookmark-list">
-				<PopoverHeader className="px-1.5 pt-1">
+			<PopoverContent align="end" className="w-80 gap-1 p-1.5" data-slot="bookmark-list">
+				<PopoverHeader className="px-2.5 py-1.5">
 					<PopoverDescription>{label}</PopoverDescription>
 				</PopoverHeader>
 				<ScrollArea className="flex max-h-80 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
@@ -29,11 +29,11 @@ export function BookmarkList<T extends BookmarkRow>({ bookmarks, onOpen, onRemov
 						    drawn as a button cannot hold the second one (no button inside a button). */}
 						<ul className="flex flex-col gap-0.5">
 							{bookmarks.map((b) => (
-								<li key={b.id} data-slot="bookmark-row" className="flex items-start gap-1 rounded-md hover:bg-muted">
-									<button type="button" className="min-w-0 flex-1 cursor-pointer rounded-md px-1.5 py-1 text-left text-sm leading-snug outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label={`Go to the bookmark: ${opening(b.text)}`} onClick={() => (setOpen(false), onOpen(b))}>
+								<li key={b.id} data-slot="bookmark-row" className="flex items-start gap-1 rounded-md hover:bg-accent">
+									<button type="button" className="min-w-0 flex-1 cursor-pointer rounded-md px-2.5 py-1.5 text-left text-sm leading-snug outline-none focus-visible:ring-1 focus-visible:ring-ring" aria-label={`Go to the bookmark: ${opening(b.text)}`} onClick={() => (setOpen(false), onOpen(b))}>
 										<span className="line-clamp-2 break-words">{b.text.replace(/\s+/g, " ").trim()}</span>
 									</button>
-									<Button variant="ghost" size="icon-xs" className="mt-0.5 mr-0.5 shrink-0" aria-label={`Remove the bookmark: ${opening(b.text)}`} title="Remove bookmark" onClick={() => onRemove(b)}>
+									<Button variant="ghost" size="icon-xs" className="mt-1 mr-1 shrink-0" aria-label={`Remove the bookmark: ${opening(b.text)}`} title="Remove bookmark" onClick={() => onRemove(b)}>
 										<XIcon />
 									</Button>
 								</li>

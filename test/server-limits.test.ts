@@ -183,3 +183,82 @@ test("limits: raising limits.maxConcurrentRuns through POST /settings wakes wait
 	assert.equal(h.pine.agents.limiter.max, 8);
 	await h.close();
 });
+
+test("limits: tasks waiting for a slot emit queued events with live positions, show in status().queued, and shift on cancel/withdraw", async () => {
+	const h = await harness({ pine: { limits: { maxConcurrentRuns: 1 } }, agents: { main: {} } });
+	const queuedEvents: any[] = [];
+	h.pine.bus.subscribe("agent/+/queued", (e) => {
+		queuedEvents.push(e.payload);
+	});
+
+	// Fast path: when a slot is free, no queued event is emitted.
+	const fast = await h.pine.agents.run({ agent: "main", session: "fast", prompt: mockMsg([{ text: "instant" }]), ...owner });
+	assert.equal(fast.status, "done");
+	assert.equal(queuedEvents.length, 0, "no queued event when a slot is immediately available");
+
+	// Hold the single slot so subsequent sessions wait in line.
+	let release = false;
+	h.mock.state.scripts.hold = [{ until: () => release, text: "held-done" }];
+	const holder = h.pine.agents.submit({ agent: "main", session: "holder", prompt: "go @@REF:hold@@", ...owner });
+	await until(() => h.pine.agents.limiter.stats.active === 1, 5000, "holder to take slot");
+
+	const t1 = h.pine.agents.submit({ agent: "main", session: "s1", prompt: mockMsg([{ text: "one" }]), ...owner });
+	await until(() => h.pine.agents.status().queued.length === 1, 5000, "t1 queued");
+	assert.deepEqual(
+		h.pine.agents.status().queued.map((q) => ({ task: q.task, session: q.session, position: q.position, waiting: q.waiting, active: q.active, max: q.max, model: q.model })),
+		[{ task: t1.id, session: "s1", position: 1, waiting: 1, active: 1, max: 1, model: undefined }],
+	);
+
+	const t2 = h.pine.agents.submit({ agent: "main", session: "s2", prompt: mockMsg([{ text: "two" }]), ...owner });
+	const t3 = h.pine.agents.submit({ agent: "main", session: "s3", prompt: mockMsg([{ text: "three" }]), ...owner });
+	await until(() => h.pine.agents.status().queued.length === 3, 5000, "three tasks queued");
+	assert.deepEqual(
+		h.pine.agents.status().queued.map((q) => [q.task, q.position, q.waiting]),
+		[[t1.id, 1, 3], [t2.id, 2, 3], [t3.id, 3, 3]],
+	);
+
+	// Withdrawing #1 drops it from the limiter immediately and shifts #2 and #3 forward.
+	assert.ok(h.pine.agents.withdraw(t1.id), "withdraw queued t1");
+	assert.equal(h.pine.agents.limiter.stats.waiting, 2);
+	assert.deepEqual(
+		h.pine.agents.status().queued.map((q) => [q.task, q.position, q.waiting]),
+		[[t2.id, 1, 2], [t3.id, 2, 2]],
+	);
+	await until(
+		() => {
+			const last = queuedEvents.filter((e) => e.task === t2.id).at(-1);
+			return last?.position === 1 && last?.waiting === 2;
+		},
+		5000,
+		"t2 queued event updated to #1 of 2",
+	);
+
+	// Cancelling #2 drops it immediately and shifts #3 to #1 of 1.
+	assert.equal(h.pine.agents.cancel(t2.id), true);
+	assert.equal(h.pine.agents.limiter.stats.waiting, 1);
+	assert.deepEqual(
+		h.pine.agents.status().queued.map((q) => [q.task, q.position, q.waiting]),
+		[[t3.id, 1, 1]],
+	);
+
+	// Releasing the holder lets #3 run and empties status().queued.
+	release = true;
+	const [rHolder, r3] = await Promise.all([h.pine.agents.wait(holder.id), h.pine.agents.wait(t3.id)]);
+	assert.deepEqual([rHolder.status, r3.status, r3.text], ["done", "done", "three"]);
+	assert.deepEqual(h.pine.agents.status().queued, []);
+	await h.close();
+
+	// Per-model limit includes `model` on queued events and status().queued.
+	const pm = await harness({ pine: { limits: { maxConcurrentRuns: 8, models: { "mock/m": 1 } } }, agents: { main: {} } });
+	let releasePm = false;
+	pm.mock.state.scripts.hold = [{ until: () => releasePm, text: "done" }];
+	const pHold = pm.pine.agents.submit({ agent: "main", session: "a", prompt: "go @@REF:hold@@", ...owner });
+	await until(() => pm.pine.agents.limiterOf("mock/m").stats.active === 1, 5000, "model slot taken");
+	const pWait = pm.pine.agents.submit({ agent: "main", session: "b", prompt: mockMsg([{ text: "after" }]), ...owner });
+	await until(() => pm.pine.agents.status().queued.length === 1, 5000, "per-model queued");
+	assert.equal(pm.pine.agents.status().queued[0].model, "mock/m");
+	assert.equal(pm.pine.agents.status().queued[0].position, 1);
+	releasePm = true;
+	await Promise.all([pm.pine.agents.wait(pHold.id), pm.pine.agents.wait(pWait.id)]);
+	await pm.close();
+});

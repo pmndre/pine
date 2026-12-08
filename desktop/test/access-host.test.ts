@@ -13,6 +13,7 @@ import path from "node:path";
 import { after, before, test } from "node:test";
 import { remoteCommand } from "../../src/remote.ts";
 import { ACCESS_FILE, type AccessHost, fileVault, type HostStatus, startAccessHost } from "../electron/access/host.ts";
+import { type AccessPrefs, createAccessControl } from "../electron/access/control.ts";
 import { createPairing, type Pairing, type PairingRequest } from "../electron/access/pairing.ts";
 import { offer, type Peer, type Signal } from "../electron/access/peer.ts";
 import { pairedKeys } from "../electron/access/server.ts";
@@ -384,4 +385,96 @@ test("access host: a process that stopped its host ends by itself: nothing is le
 	assert.equal(out.trim(), "stopped");
 	assert.equal(signal, null, "the process had to be killed: something held it after the host stopped");
 	assert.equal(code, 0);
+});
+
+test("access host + control: a real browser paired through Test services stays connected and reconnects over WebRTC beside the primary service", async () => {
+	const primary = await meeting();
+	const preview = await meeting();
+	let prefs: AccessPrefs = { enabled: true, openAtLogin: false, service: primary.url, testServices: true };
+	const cipher = { seal: (t: string) => Buffer.from(t, "utf8"), open: (b: Buffer) => b.toString("utf8") };
+	let latest: Awaited<ReturnType<ReturnType<typeof createAccessControl>["state"]>> | undefined;
+	const control = createAccessControl({
+		folder: folder(),
+		cipher: () => cipher,
+		prefs: { read: () => prefs, write: (p) => void (prefs = p) },
+		daemon: async () => serviceLine(),
+		loginItem: () => {},
+		paired: () => {},
+		changed: (s) => void (latest = s),
+		computerName: () => "Studio Mac",
+		testReturnMs: 50,
+	});
+	try {
+		await control.start();
+		await until(() => latest?.status === "waiting", "primary host waits");
+		assert.equal(primary.hosts(), 1);
+
+		// Pair a real browser over WebRTC + SSH on the preview meeting service.
+		const opened = await control.testPairing(preview.url);
+		assert.ok(opened?.link.startsWith(`${preview.url}/#pair=`));
+		await until(() => preview.hosts() === 1, "secondary test host waits at preview");
+		assert.equal(primary.hosts(), 1, "primary host stayed waiting at its own service");
+
+		const [machineId, code] = opened!.link.slice(opened!.link.indexOf("#pair=") + "#pair=".length).split(".");
+		const browserKey = newEd25519Key();
+		const pairPeer = join(preview.url, machineId);
+		const pairClient = await sshOver(await pairPeer.channel, machineId, browserKey.private, { username: `pair.${code}` }).ready;
+		const reqName = Buffer.from(JSON.stringify({ name: "Chrome on Mac" })).toString("base64url");
+		const pairCh = await exec(pairClient, `pine-pair ${reqName}`);
+		const lines: string[] = [];
+		pairCh.on("data", (d: Buffer) => lines.push(d.toString("utf8")));
+		await until(() => latest?.request !== undefined, "owner asked for test pairing");
+		const { request, testService } = await control.state();
+		assert.equal(testService, preview.url);
+		await control.answer(true, request!.id, request!.code);
+		await until(() => lines.join("").includes('"ok":true'), "browser receives ok:true");
+		pairClient.end();
+		pairPeer.close();
+		await pairPeer.peer.closed;
+
+		// Browser immediately connects as a paired device on the preview service and tunnels to the daemon.
+		const live1 = join(preview.url, machineId);
+		const client1 = await sshOver(await live1.channel, machineId, browserKey.private).ready;
+		const line1 = await firstLine(await exec(client1, remoteCommand()));
+		assert.equal(JSON.parse(line1).token, "the-token");
+		const sock1 = await tunnel(client1, "127.0.0.1", daemonPort);
+		let closed1 = false;
+		client1.once("close", () => void (closed1 = true));
+
+		// Wait well past testReturnMs: the connection must stay open (this used to drop after TEST_RETURN_MS).
+		await new Promise((r) => setTimeout(r, 250));
+		assert.equal(closed1, false, "preview WebRTC/SSH session stayed open past testReturnMs");
+		assert.equal(preview.hosts(), 1, "secondary test host stayed waiting at preview");
+		assert.equal(primary.hosts(), 1, "primary host stayed waiting at primary");
+		assert.ok((await control.state()).devices[0]?.connected, "preview browser shows as connected");
+		sock1.destroy();
+
+		// Simulate a browser page reload: close first connection and reconnect on the preview service.
+		client1.end();
+		live1.close();
+		await live1.peer.closed;
+		const live2 = join(preview.url, machineId);
+		const client2 = await sshOver(await live2.channel, machineId, browserKey.private).ready;
+		const line2 = await firstLine(await exec(client2, remoteCommand()));
+		assert.equal(JSON.parse(line2).token, "the-token", "reconnected on preview after reload");
+
+		// Meanwhile the primary service still serves paired devices independently.
+		const onPrimary = join(primary.url, machineId);
+		const primaryClient = await sshOver(await onPrimary.channel, machineId, browserKey.private).ready;
+		assert.equal(JSON.parse(await firstLine(await exec(primaryClient, remoteCommand()))).token, "the-token");
+
+		// Turning Test services off cuts the preview session and leaves the preview meeting, while primary stays up.
+		const previewCut = new Promise<void>((resolve) => client2.once("close", () => resolve()));
+		await control.set({ testServices: false });
+		await previewCut;
+		live2.close();
+		await live2.peer.closed;
+		assert.equal(await join(preview.url, machineId).closed, 4404, "secondary host left the preview service");
+		assert.equal(primary.hosts(), 1, "primary host still waiting");
+		primaryClient.end();
+		onPrimary.close();
+		await onPrimary.peer.closed;
+	} finally {
+		await control.stop();
+	}
 });

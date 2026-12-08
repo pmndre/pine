@@ -1,7 +1,7 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +25,7 @@ import { localHomeLabel, localHomeOf } from "../src/machines.ts";
 import { fromWsl, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { wslDistros } from "../../src/remote.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
+import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
 import { ahead, DOWNLOADS, LATEST, lookForUpdate, type Update } from "./updates.ts";
 import { cleanLook, type Look } from "../src/theme.ts";
@@ -201,11 +202,11 @@ function isWindowTranslucent(transparent?: boolean): boolean {
 }
 
 /**
- * How tall the bar along the top of the page is in the page's pixels (h-11: 2.75rem at the stock 16px root): off a
+ * How tall the bar along the top of the page is in the page's pixels (h-12: 3rem at the stock 16px root): off a
  * Mac the system draws its window controls over the page at its top right (titleBarOverlay), as tall as it. The
  * window counts in its own pixels, which are the page's times its zoom.
  */
-const TITLE_BAR = 44;
+const TITLE_BAR = 48;
 
 /** The system's window controls off a Mac, in the theme's colors: transparent over a backdrop material, else on the bar's `sunk`. */
 function windowControls(zoom = 1, look?: Look, transparent?: boolean): { color: string; symbolColor: string; height: number } {
@@ -665,7 +666,10 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 		lost: (times) => {
 			if (times !== 5 || !(s.started || s.host) || quitting) return false;
 			if (held.get(envKey) === s) held.delete(envKey);
-			if (streams.get(envKey) === entry) streams.delete(envKey);
+			if (streams.get(envKey) === entry) {
+				streams.delete(envKey);
+				refreshBadges();
+			}
 			void letGo(s);
 			for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
 			return true;
@@ -674,10 +678,13 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 	return entry;
 }
 
-/** Aborts and removes any SSE stream that no open window is currently viewing. */
+/** Aborts and removes any SSE stream that no open window is currently viewing (keeping the primary local stream while the app stays open without windows). */
 function pruneStreams(): void {
+	const keepLocal = staysOpenWithoutWindows(process.platform, tray.active) && windows.size === 0;
 	for (const [envKey, entry] of [...streams]) {
-		const active = [...windows.values()].some((w) => !w.win.isDestroyed() && (w.host ?? "") === envKey && w.service === entry.service);
+		const active =
+			(keepLocal && envKey === "" && held.get("") === entry.service) ||
+			[...windows.values()].some((w) => !w.win.isDestroyed() && (w.host ?? "") === envKey && w.service === entry.service);
 		if (!active) {
 			entry.abort.abort();
 			streams.delete(envKey);
@@ -716,16 +723,18 @@ async function syncDaemonTabs(host: string | undefined, preferred: ManagedWindow
 	} catch {}
 }
 
-/** Recomputes OS Dock/taskbar badges from what waits for the owner (approvals, open questions) across all connected environments. */
+/** Recomputes OS Dock/taskbar/tray badges from what waits for the owner (approvals, open questions) across all connected environments. */
 function refreshBadges(): void {
 	const envCounts = new Map<string, number>();
+	for (const [envKey, entry] of streams) {
+		if (entry.approvals.size > 0) envCounts.set(envKey, entry.approvals.size);
+	}
 	for (const w of windows.values()) {
 		if (w.win.isDestroyed()) continue;
 		const envKey = w.host ?? "";
-		const streamCount = streams.get(envKey)?.approvals.size ?? 0;
 		const prev = envCounts.get(envKey) ?? 0;
-		// A window counts its conversations that wait (approvals and open questions); the stream, the approvals of windows not told yet.
-		envCounts.set(envKey, Math.max(prev, streamCount, w.badgeCount));
+		// A window counts its conversations that wait (approvals and open questions); the stream, the approvals of windows not told yet or while no window is open.
+		envCounts.set(envKey, Math.max(prev, w.badgeCount));
 	}
 	let total = 0;
 	for (const n of envCounts.values()) total += n;
@@ -737,6 +746,7 @@ function refreshBadges(): void {
 			w.win.setOverlayIcon(wn > 0 ? waiting() : null, wn > 0 ? `${wn} waiting for you` : "");
 		}
 	} else app.setBadgeCount(total);
+	tray.setBadge(total, badgeColor());
 }
 
 /** A picture, video or sound of the daemon's, routed per window via `pine-media://window-<windowId>/...`. */
@@ -1002,7 +1012,7 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		// (in the theme's colors, refreshBackground). Its menus are then not shown: their keys still work, and the
 		// page's menu button opens them (pine:app-menu).
 		titleBarStyle: isMac ? "hiddenInset" : "hidden",
-		trafficLightPosition: { x: 16, y: 16 },
+		trafficLightPosition: { x: 16, y: 20 },
 		// Gives the page where the window buttons are (env(titlebar-area-x) and -width, 0 in full screen), so the bars make room for them by themselves.
 		titleBarOverlay: isMac ? true : windowControls(1, undefined, winTransparent),
 		...initAppearance,
@@ -1563,14 +1573,7 @@ function buildMenu(): void {
 		app.dock?.setMenu(
 			Menu.buildFromTemplate([
 				{ label: "New Window", click: () => (windows.size < MAX_WINDOWS ? openNewWindow(undefined, focusedWindow()) : undefined) },
-				{
-					label: "Add a Device…",
-					click: () => {
-						const target = ensureLocalWindow();
-						if (target.ready) sendTo(target, "pine:menu", "add-device");
-						else target.pendingCommands.push("add-device");
-					},
-				},
+				{ label: "Add a Device…", click: openAddDevice },
 			]),
 		);
 }
@@ -1584,6 +1587,39 @@ function handle<T extends unknown[]>(channel: string, fn: (w: ManagedWindow, ...
 		return fn(w, ...(args as T));
 	});
 }
+
+const badgeColor = () => prefs.look?.colors.bad ?? DEFAULT_BADGE_COLOR;
+
+function buildTrayImage(hasBadge: boolean, color: string): Electron.NativeImage {
+	const img = nativeImage.createEmpty();
+	for (const { scaleFactor, size } of trayIconSizes(process.platform)) {
+		img.addRepresentation({ scaleFactor, buffer: renderTrayIconPng({ size, badge: hasBadge, badgeColor: color }) });
+	}
+	return img;
+}
+
+function openAddDevice(): void {
+	const target = ensureLocalWindow();
+	if (target.ready) sendTo(target, "pine:menu", "add-device");
+	else target.pendingCommands.push("add-device");
+}
+
+/** System tray icon on Linux and Windows while "Keep pine running after the app quits" is enabled. */
+const tray = new TrayController<Electron.NativeImage, Electron.Menu>({
+	platform: process.platform,
+	headless: HEADLESS,
+	createTray: (image) => new Tray(image),
+	createImage: buildTrayImage,
+	buildMenu: (template) => Menu.buildFromTemplate(template),
+	actions: {
+		open: () => void show(),
+		newWindow: () => {
+			if (windows.size < MAX_WINDOWS) openNewWindow(undefined, focusedWindow());
+		},
+		addDevice: openAddDevice,
+		quit: () => app.quit(),
+	},
+});
 
 /** Live desktop notifications: tracks instances, suppresses when Pine is focused, routes approval actions, and auto-dismisses. */
 const notifications = new NotificationCenter<Notification>({
@@ -1813,6 +1849,8 @@ function wire(): void {
 		}
 		if (typeof change.keepRunning === "boolean") {
 			prefs.keepRunning = change.keepRunning;
+			tray.sync(prefs.keepRunning);
+			pruneStreams();
 			globalChanged = true;
 		}
 		if ("home" in change) {
@@ -1843,6 +1881,7 @@ function wire(): void {
 			if (w.win.isFocused() || focusedWindow() === w) {
 				prefs.look = look;
 				nativeTheme.themeSource = look?.kind ?? "dark";
+				refreshBadges();
 				globalChanged = true;
 			}
 		}
@@ -2065,23 +2104,7 @@ function wire(): void {
 		const zoom = w.win.webContents.getZoomFactor();
 		Menu.getApplicationMenu()?.popup({ window: w.win, x: Math.round((Number(x) || 0) * zoom), y: Math.round((Number(y) || 0) * zoom) });
 	});
-	// An item with `checked` is one of a set of choices (the side bar's "Sort by"), drawn with the system's mark.
-	type Entry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string; items?: Entry[] };
-	handle("pine:context-menu", (w, items: Entry[]) => {
-		return new Promise<string | undefined>((resolve) => {
-			let picked: string | undefined;
-			// An entry with `items` opens a submenu of them, one level deep; what is picked there is the answer.
-			const entry = (i: Entry, nested: boolean): Electron.MenuItemConstructorOptions =>
-				i.separator
-					? { type: "separator" as const }
-					: !nested && Array.isArray(i.items)
-						? { label: String(i.label).slice(0, 80), enabled: i.enabled !== false, submenu: i.items.slice(0, 100).map((x) => entry(x, true)) }
-						: { label: String(i.label).slice(0, 80), enabled: i.enabled !== false, ...accelerator(i.keys), ...(typeof i.checked === "boolean" ? { type: "radio" as const, checked: i.checked } : {}), click: () => (picked = String(i.id)) };
-			const menu = Menu.buildFromTemplate(items.slice(0, 30).map((i) => entry(i, false)));
-			menu.popup({ window: w.win, callback: () => resolve(picked) });
-		});
-	});
-	// Copies a PNG picture to the system clipboard for the image context menu (avoids renderer focus races after a native menu closes).
+	// Copies a PNG picture to the system clipboard for the image context menu.
 	const MAX_CLIPBOARD_IMAGE = 25 * 1024 * 1024;
 	handle("pine:copy-image", async (_w, png: unknown) => {
 		const bytes = png instanceof Uint8Array ? png : png instanceof ArrayBuffer ? new Uint8Array(png) : undefined;
@@ -2103,18 +2126,6 @@ function wire(): void {
 		for (const [type, bytes] of Object.entries(entries)) item[type] = new Blob([bytes]);
 		await clipboard.write([new ClipboardItem(item)]);
 	});
-}
-
-/**
- * A context menu entry's shortcut as the system's menu shows it, from the page's way of writing one
- * ("⌥⌘C", "F2", "⌦"). Shown only: the page handles the keys itself, so the menu does not take them.
- */
-function accelerator(keys: unknown): { accelerator: string; registerAccelerator: false } | object {
-	const m = typeof keys === "string" ? /^([⌃⌥⇧⌘]{0,4})([A-Z0-9]|F[0-9]{1,2}|↩|⌫|⌦)$/.exec(keys) : null;
-	if (!m) return {};
-	const held = { "⌃": "Ctrl", "⌥": "Alt", "⇧": "Shift", "⌘": "CmdOrCtrl" } as Record<string, string>;
-	const key = ({ "↩": "Enter", "⌫": "Backspace", "⌦": "Delete" } as Record<string, string>)[m[2]] ?? m[2];
-	return { accelerator: [...[...m[1]].map((c) => held[c]), key].join("+"), registerAccelerator: false };
 }
 
 /** A dot for the taskbar button on Windows, drawn here: 16 pixels, in the theme's color for what is wrong or waits. */
@@ -2224,6 +2235,7 @@ else {
 			}
 		}
 		buildMenu();
+		tray.sync(prefs.keepRunning);
 		// Restore every saved window from the previous quit or last close; otherwise open one window seeded from /ui/tabs.
 		reopenSavedWindows();
 		appStarted = true;
@@ -2238,8 +2250,8 @@ else {
 		});
 	});
 	app.on("window-all-closed", () => {
-		// On a Mac the app, and the daemon it started, stay when all windows are closed.
-		if (!isMac) app.quit();
+		// On a Mac, and on Linux/Windows while kept in the system tray, the app and the daemon it started stay when all windows are closed.
+		if (!staysOpenWithoutWindows(process.platform, tray.active)) app.quit();
 	});
 	app.on("before-quit", (e) => {
 		if (quitting) return;
@@ -2249,6 +2261,7 @@ else {
 		clearBoundsSaveTimer();
 		if (windows.size > 0) persistOpenWindows();
 		quitting = true;
+		tray.destroy();
 		updater?.quitting();
 		notifications.dismissAll();
 		terminals.closeAll();

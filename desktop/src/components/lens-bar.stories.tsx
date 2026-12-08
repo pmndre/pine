@@ -28,7 +28,6 @@ export const LensBarPicked: Story = {
 		await expect(canvasElement.querySelector("[data-slot=lens-bar]")).toHaveAttribute("data-lens", "automations");
 		await userEvent.click(canvas.getByRole("tab", { name: "Automations" }));
 		await expect(canvasElement.querySelector("[data-slot=lens-bar]")).toHaveAttribute("data-lens", "automations");
-		await userEvent.click(canvas.getByRole("tab", { name: "Search" }));
-		await expect(canvasElement.querySelector("[data-slot=lens-bar]")).toHaveAttribute("data-lens", "search");
+		await expect(canvas.queryByRole("tab", { name: "Search" })).toBeNull();
 	},
 };

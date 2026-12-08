@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { sandboxAvailable } from "../src/security.ts";
-import { Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, wasMerged, worktreeName } from "../src/worktrees.ts";
+import { branches, Conflict, finish, gitRights, inRepo, inspect, listed, make, merge, remove, status, update, validateBaseRef, wasMerged, worktreeName } from "../src/worktrees.ts";
 import { gitBrief, parsePorcelainV2, parseShortStat, worktreeDiffStat } from "../src/workspace-view.ts";
 import { harness, mockMsg, refused } from "./support/harness.ts";
 
@@ -846,3 +846,156 @@ test("wasMerged ignores worktrees manually fast-forwarded along base, while mark
 	assert.equal(ffRes.how, "ff");
 	assert.equal((await fetchGit()).worktrees["main:ff-merge"].merged, true, "FF merge through mergeWorktree shows merged");
 });
+
+test("a branch squashed or rebased into its base outside pine counts as merged, local or only on origin", boxed, async (t) => {
+	const { dir, git } = repository(t);
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const fetchGit = async () => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}/git/status?fresh=1`, { headers: { authorization: `Bearer ${h.pine.token}` } });
+		assert.equal(res.status, 200);
+		return ((await res.json()) as { worktrees: Record<string, any> }).worktrees;
+	};
+
+	// 1. A branch whose work is nowhere in the base reads as ahead, with its lines counted.
+	await h.pine.agents.setFolder("main", "squashed", dir);
+	const wt = await h.pine.agents.makeWorktree("main", "squashed");
+	fs.writeFileSync(path.join(wt.path, "feature.txt"), "one\ntwo\n");
+	execFileSync("git", ["-C", wt.path, "add", "feature.txt"], { stdio: "pipe" });
+	commitIn(wt.path, "feature, first half");
+	fs.appendFileSync(path.join(wt.path, "feature.txt"), "three\n");
+	commitIn(wt.path, "feature, second half");
+	const open = (await fetchGit())["main:squashed"];
+	assert.equal(open.ahead, 2);
+	assert.equal(open.merged, undefined, "work that is in no base is not merged");
+	assert.equal(open.added, 3);
+
+	// 2. Squashed into main with git itself (what GitHub's "Squash and merge" does): new sha, same
+	// content. Not one commit of the branch is in main, so only the content can say it landed.
+	git("merge", "--squash", wt.branch);
+	git("commit", "-qm", "feature (#1)");
+	// Its two commits became one, so no single patch of the branch is found in main: the branch as
+	// a whole has to be compared with what main got since.
+	assert.equal(git("cherry", "main", wt.branch).startsWith("+"), true, "commit by commit finds nothing of a squash of several");
+	const s = (await h.pine.agents.worktreeStatus("main", "squashed"))!;
+	assert.equal(s.upstreamed, true);
+	assert.equal(s.ahead, 0, "nothing of it is missing from main");
+	assert.equal(s.merged, true);
+	assert.equal(await wasMerged(s, s), true);
+	const landed = (await fetchGit())["main:squashed"];
+	assert.equal(landed.merged, true, "the sidebar shows it merged");
+	assert.equal(landed.ahead, 0);
+	assert.equal(landed.added, undefined, "and counts none of the landed work as changes");
+	assert.equal(landed.removed, undefined);
+
+	// 3. Uncommitted work of its own is still counted, and it still reads merged.
+	fs.writeFileSync(path.join(wt.path, "feature.txt"), "one\ntwo\nthree\nfour\n");
+	const dirty = (await fetchGit())["main:squashed"];
+	assert.equal(dirty.merged, true);
+	assert.equal(dirty.dirty, 1);
+	assert.equal(dirty.added, 1, "only what is not committed");
+
+	// 4. The merge landed on origin/main only, while local main is stale: the usual state after a
+	// pull request is merged on GitHub and nothing was pulled.
+	const bare = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-remote-")));
+	t.after(() => fs.rmSync(bare, { recursive: true, force: true }));
+	execFileSync("git", ["init", "--bare", "-q", bare], { stdio: "pipe" });
+	git("remote", "add", "origin", bare);
+	git("push", "-q", "-u", "origin", "main");
+	const staleMain = git("rev-parse", "HEAD").trim();
+
+	const far = await make({ folder: dir, name: "on-origin", kind: "conversation" });
+	fs.writeFileSync(path.join(far.path, "later.txt"), "a\nb\n");
+	execFileSync("git", ["-C", far.path, "add", "later.txt"], { stdio: "pipe" });
+	commitIn(far.path, "later work");
+	assert.equal((await status(far)).ahead, 1);
+
+	// Squash it into main, push that, then rewind local main to where it was.
+	git("merge", "--squash", far.branch);
+	git("commit", "-qm", "later work (#2)");
+	git("push", "-q", "origin", "main");
+	git("reset", "--hard", "-q", staleMain);
+	const onOrigin = await status(far);
+	assert.equal(onOrigin.upstreamed, true, "a merge only origin's copy of the base has still counts");
+	assert.equal(onOrigin.ahead, 0);
+	assert.equal(await wasMerged(far, onOrigin), true);
+
+	// 5. Rebased onto the base commit by commit (GitHub's "Rebase and merge"), which keeps every
+	// commit as a copy of its own.
+	const rebased = await make({ folder: dir, name: "rebased", kind: "conversation" });
+	fs.writeFileSync(path.join(rebased.path, "two.txt"), "x\n");
+	execFileSync("git", ["-C", rebased.path, "add", "two.txt"], { stdio: "pipe" });
+	commitIn(rebased.path, "rebased first");
+	fs.appendFileSync(path.join(rebased.path, "two.txt"), "y\n");
+	commitIn(rebased.path, "rebased second");
+	// The base moves on first, so the copies get other parents and other shas than the originals.
+	fs.writeFileSync(path.join(dir, "meanwhile.txt"), "base moved\n");
+	git("add", "meanwhile.txt");
+	git("commit", "-qm", "base moved on");
+	git("cherry-pick", `${rebased.branch}~1`, rebased.branch);
+	assert.equal(git("rev-parse", "main").trim() === git("rev-parse", rebased.branch).trim(), false, "the copies are other commits");
+	const afterRebase = await status(rebased);
+	assert.equal(afterRebase.upstreamed, true, "commits copied one by one count as merged");
+	assert.equal(afterRebase.ahead, 0);
+	assert.equal(await wasMerged(rebased, afterRebase), true);
+
+	// 6. A branch of its own that landed nowhere is untouched by all of this.
+	const other = await make({ folder: dir, name: "not-merged", kind: "conversation" });
+	fs.writeFileSync(path.join(other.path, "own.txt"), "mine\n");
+	execFileSync("git", ["-C", other.path, "add", "own.txt"], { stdio: "pipe" });
+	commitIn(other.path, "own work");
+	const untouched = await status(other);
+	assert.equal(untouched.upstreamed, undefined);
+	assert.equal(untouched.ahead, 1);
+	assert.equal(untouched.merged, false);
+	assert.equal(await wasMerged(other, untouched), false);
+});
+
+test("worktrees: branches() probes git repos, detached HEAD, and plain folders; make({ base }) branches from explicit ref and rejects invalid/flag refs", boxed, async (t) => {
+	const { dir, git } = repository(t);
+	const plain = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-branches-plain-")));
+	t.after(() => fs.rmSync(plain, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+	// Plain folder returns repo: false without error.
+	assert.deepEqual(await branches(plain), { repo: false, branches: [] });
+
+	// Create a second branch `release` with its own commit while keeping `main` checked out.
+	git("checkout", "-qb", "release");
+	fs.writeFileSync(path.join(dir, "release.txt"), "v1\n");
+	git("add", "release.txt");
+	git("commit", "-qm", "release commit");
+	const releaseTip = git("rev-parse", "HEAD").trim();
+	git("checkout", "-q", "main");
+
+	const probed = await branches(dir);
+	assert.equal(probed.repo, true);
+	assert.equal(probed.head, "main");
+	assert.equal(probed.branches[0], "main", "checked-out HEAD branch listed first");
+	assert.ok(probed.branches.includes("release"));
+
+	// Validate ref security: flag injection, traversal, and malformed refs are rejected.
+	for (const bad of ["", "   ", "--orphan", "-c", "main..release", "main@{0}", "bad ref", "bad.lock", "/leading", "trailing/"]) {
+		assert.throws(() => validateBaseRef(bad), /base branch/i, `rejects ${JSON.stringify(bad)}`);
+		await assert.rejects(make({ folder: dir, name: "bad", kind: "conversation", base: bad }), /base branch/i);
+	}
+	await assert.rejects(make({ folder: dir, name: "missing", kind: "conversation", base: "no-such-branch" }), /not found/i);
+
+	// Creating a worktree with explicit `base: "release"` starts at release's commit and records base="release".
+	const wt = await make({ folder: dir, name: "from-release", kind: "conversation", base: "release" });
+	assert.equal(wt.base, "release");
+	assert.equal(wt.from, releaseTip);
+	assert.equal(fs.existsSync(path.join(wt.path, "release.txt")), true);
+	// Internal pine/* branches are excluded from branches() unless checked out.
+	const probedAfter = await branches(dir);
+	assert.equal(probedAfter.branches.includes(wt.branch), false, "pine/* branches excluded from base branch list");
+
+	// Detached HEAD probes cleanly.
+	git("checkout", "-q", "--detach", "HEAD");
+	const detached = await branches(dir);
+	assert.equal(detached.repo, true);
+	assert.equal(detached.head, undefined);
+	assert.equal(detached.detached, true);
+	assert.ok(detached.branches.includes("main"));
+	assert.ok(detached.branches.includes("release"));
+});
+

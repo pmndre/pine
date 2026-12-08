@@ -30,12 +30,12 @@ test("instructions: an agent's own files and the files for all agents are read i
 	assert.ok(gonzo.includes("ALL-RULES") && gonzo.includes("ALL-TOOLS") && !gonzo.includes("WS-TOOLS"), "what holds for all agents is in every agent's prompt, and an agent's own tooling in its own");
 	// Each agent is told what the files are for and who keeps those for all agents.
 	const at = (name: string) => path.join(h.home, name);
-	assert.ok(main.includes("MEMORY.md: your memory") && main.includes("AGENTS.md: your purpose and how you work") && main.includes("TOOLS.md: how you use your tools (skills, MCP servers, shell commands, schedules, event sources): your own defaults and preferences for them") && main.includes("It adds to the TOOLS.md for all agents; where they differ, yours counts."));
-	assert.ok(gonzo.includes("TOOLS.md: how you use your tools"), "every agent is told that it has one and what it is for");
+	assert.ok(main.includes("MEMORY.md:") && main.includes("AGENTS.md:") && main.includes("TOOLS.md:") && main.includes("overrides shared TOOLS.md"));
+	assert.ok(gonzo.includes("TOOLS.md:") && gonzo.includes("overrides shared TOOLS.md"), "every agent is told that it has one and what it is for");
 	// The main agent keeps two files of each name, and is told which is which.
-	assert.ok(main.includes("So you have two TOOLS.md and two AGENTS.md to tell apart: those in pine's home hold for every agent, you too;") && main.includes("is for all agents unless they say otherwise: write it into the TOOLS.md in pine's home right away") && main.includes("Only what they say is for you alone goes into the TOOLS.md in your workspace;"));
-	assert.ok(main.includes("part of every agent's instructions, and you are the one who keeps them") && main.includes(`${at("AGENTS.md")}: traits and behaviour for all agents`) && main.includes(`${at("TOOLS.md")}: tooling for all agents`) && main.includes(`${at("USER.md")}: what all agents know about your owner`));
-	assert.ok(gonzo.includes(`${at("TOOLS.md")} (tooling for all agents: defaults and preferences for the tools`) && gonzo.includes("your own AGENTS.md and TOOLS.md say what is different or more for you") && gonzo.includes("main keeps them and you cannot change them") && !gonzo.includes("you are the one who keeps them"));
+	assert.ok(main.includes(`write it into ${at("TOOLS.md")} right away`) && main.includes("Write to your workspace TOOLS.md only when it is for you alone"));
+	assert.ok(main.includes("Shared files for all agents (you keep these):") && main.includes(`${at("AGENTS.md")} (behaviour)`) && main.includes(`${at("TOOLS.md")} (tool defaults/setup)`) && main.includes(`${at("USER.md")} (owner facts)`));
+	assert.ok(gonzo.includes(`Shared files (read-only; kept by main): ${at("AGENTS.md")}, ${at("TOOLS.md")}, ${at("USER.md")}`) && gonzo.includes("Your workspace AGENTS.md and TOOLS.md add to or override them") && !gonzo.includes("you keep these"));
 	await h.close();
 });
 

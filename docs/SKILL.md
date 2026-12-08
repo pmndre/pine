@@ -5,173 +5,165 @@ description: Run, configure and extend pine, the event-driven multi-agent daemon
 
 # Introduction
 
-pine (PI neural engine) is one process that hosts several pi agent sessions and an event log.
-Sources and schedules turn the world and the clock into events. Subscriptions, schedules and routes
-turn events into work. Agents answer, act, hand tasks to each other and publish events.
+pine (PI neural engine) is a single-process daemon that hosts pi agent sessions and a SQLite event log. Sources and schedules turn outside changes and the clock into events; subscriptions, schedules, and routes turn events into work. Agents reply, run tools, delegate tasks, share boards, and publish events.
 
-Three things to know first:
+Core facts:
 
-1. Configuration lives in a home folder, by default `~/.pine`: `pine.json`, `models.json`, `.env`
-   (secrets) and one folder per agent under `agents/`.
-2. An agent is `agents/<id>/agent.json` plus a workspace. It keeps `AGENTS.md`, `SOUL.md`,
-   `TOOLS.md` and `MEMORY.md` there, and pine reads them into its prompt. The main agent keeps
-   `AGENTS.md`, `TOOLS.md` and `USER.md` for all agents in pine's home
-   ([references/agents.md](references/agents.md)).
-3. Where content came from decides what it may do. Your messages get the agent's full tools.
-   Everything else is data: it runs with fewer tools in a separate session, or marks the
-   conversation it arrives in as having read outside content. Nothing is sent out without your
-   approval ([references/security.md](references/security.md)).
+1. **Home directory (`~/.pine`)**: `pine.json` (daemon config, sources, routes, schedules, global MCP), `models.json` (local/custom model servers), `auth.json` (provider OAuth/keys), `acp.json` (ACP harnesses), `.env` (secrets), shared prompt files (`AGENTS.md`, `TOOLS.md`, `USER.md`), `agents/<id>/` (`agent.json`, `workspace/`, `designs/`, `skills/`, `packages/`), `data/` (`pine.db`, logs, snapshots, sessions), plus `skills/`, `packages/`, `acp/`, `views/`, `themes/`, `sources/`, and `sandbox/`.
+2. **Per-agent instructions**: Each agent keeps `AGENTS.md`, `SOUL.md`, `TOOLS.md`, and `MEMORY.md` in `agents/<id>/workspace/`. Only the main agent edits pine's home-level `AGENTS.md`, `TOOLS.md`, and `USER.md` ([references/agents.md](references/agents.md)).
+3. **Origin decides trust**: Owner messages run with the agent's full tools. Outside content runs in a restricted `untrusted` session (`~u`) or marks the current session as tainted so outbound actions ask the owner first ([references/security.md](references/security.md)).
 
 ## Which file to read
-
-The manual has six parts. Each chapter is one file in `references/`.
 
 ### Start here
 
 | Chapter | What it holds |
 |---|---|
 | [How pine works](references/overview.md) | Events, tasks, agents, conversations, trust |
-| [Install and run](references/operations.md) | Requirements, install, first start, models, updating, at login, in a container, problems |
+| [Install and run](references/operations.md) | Requirements, install, first start, models, updating, service, Docker, troubleshooting |
 
 ### Where you talk to pine
 
 | Chapter | What it holds |
 |---|---|
-| [The Pine app](references/desktop.md) | The app on a computer: window, tabs, code panel, settings, Manual tab, browser access |
-| [Design](references/design.md) | Per-agent design workspaces and multi-frame infinite canvas for HTML artboards and reference images |
-| [Views for the Pine app](references/views.md) | A script of yours that draws pine in the app's panel |
-| [The terminal UI](references/tui.md) | Tabs, slash commands, keys, modes, approvals, pictures, dictation |
-| [The phone app](references/mobile.md) | Android, iPhone and iPad, over SSH or paired with the Pine app; TestFlight or sideloading |
-| [Privacy policy of the phone app](privacy.md) | Pine collects nothing; what it keeps on the device |
-| [The web client](references/web.md) | pine in any browser; what the relay and the meeting service see |
+| [The Pine app](references/desktop.md) | Desktop app: window, tabs, code panel, settings, Manual tab, browser access |
+| [Design](references/design.md) | Per-agent design workspaces and multi-frame canvas for HTML artboards and images |
+| [Views for the Pine app](references/views.md) | Custom TypeScript scripts that render pine inside the app's view panel |
+| [The terminal UI](references/tui.md) | Tabs, slash commands, keys, modes, approvals, inline media, dictation |
+| [The phone app](references/mobile.md) | Android, iPhone, and iPad over SSH or QR pairing; App Store, TestFlight, APK |
+| [Privacy policy of the phone app](privacy.md) | No data collected; what stays on the device |
+| [The web client](references/web.md) | pine in any browser; SSH relay and QR meeting service |
 
 ### Agents
 
 | Chapter | What it holds |
 |---|---|
-| [Agents](references/agents.md) | Workspace and files, persona, conversations, delegation, sub-agents, goal mode, skills |
-| [Extensions](references/extensions.md) | pi extensions and packages: installing, updating, removing, where they are kept |
-| [Teams of agents: boards and swarms](references/boards.md) | Agents and sub-agents sharing a job on a board; swarms |
-| [Working on code](references/coding.md) | Folders and worktrees, the code pane, programs left running, `/undo` |
-| [Cleanup and storage](references/cleanup.md) | What pine removes by itself and after how long, what takes how much disk space, tidying an agent's workspace, worktrees nobody works in |
-| [Agent Client Protocol](references/acp.md) | Another vendor's agent program (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode) as an agent's model, signed in with your plan |
-| [MCP servers, web search and the browser](references/mcp.md) | Adding MCP servers; web search, page reading and the bundled browser |
-| [Operating apps on the computer](references/computer.md) | Reading windows, clicking, typing; who may |
+| [Agents](references/agents.md) | Workspace files, persona, conversations, delegation, sub-agents, `/goal`, skills |
+| [Extensions](references/extensions.md) | pi extensions and packages: installing, updating, removing, storage |
+| [Teams of agents: boards and swarms](references/boards.md) | Shared task/note boards and `/swarm` |
+| [Working on code](references/coding.md) | Folders, git worktrees, code pane, left-running programs, `/undo` |
+| [Cleanup and storage](references/cleanup.md) | Retention rules, disk usage, workspace tidying, idle worktrees |
+| [Agent Client Protocol](references/acp.md) | Vendor agent CLIs (Antigravity, Gemini CLI, Claude Code, Codex, OpenCode) as models |
+| [MCP servers, web search and the browser](references/mcp.md) | Adding MCP servers; web search, page fetch, bundled browser, your own Chrome/Brave/Edge |
+| [Operating apps on the computer](references/computer.md) | Reading windows, clicking, typing on macOS, Windows, and Linux X11 |
 
 ### Reacting to the world
 
 | Chapter | What it holds |
 |---|---|
-| [Event sources and subscriptions](references/sources.md) | Watching, subscribing, sending and reading through a source, secrets, trust |
-| [Source types](references/source-types.md) | Every type, its options and events, and which fits a service or device |
-| [Schedules and routes](references/events.md) | Scheduled work; rules on events, topics, typed questions, webhooks |
-| [Recipe: a page as an agent's control panel](references/interfaces.md) | A web page whose clicks wake an agent, which the agent changes |
+| [Event sources and subscriptions](references/sources.md) | Watching, subscribing, sending, reading through a source, secrets, trust |
+| [Source types](references/source-types.md) | All 22 built-in source types, options, events, and custom types |
+| [Schedules and routes](references/events.md) | Scheduled tasks; event routes, topics, typed decision models, webhooks |
+| [Recipe: a page as an agent's control panel](references/interfaces.md) | Control-panel web page wired to an agent |
 
 ### Setting pine up
 
 | Chapter | What it holds |
 |---|---|
-| [Setup by asking an agent](references/setup.md) | What agents set up by tool call, for whom, what you are asked |
-| [Configuration files](references/configuration.md) | Every key of `pine.json`, `agent.json`, `models.json` and `.env` |
-| [Security and its limits](references/security.md) | Defences against prompt injection: sandbox, modes, approvals; what is not solved |
+| [Setup by asking an agent](references/setup.md) | Setup tools, scopes, confirmation rules |
+| [Configuration files](references/configuration.md) | Every key in `pine.json`, `agent.json`, `models.json`, and `.env` |
+| [Security and its limits](references/security.md) | Sandbox, modes, approvals, tainting, known limits |
 
 ### Reference
 
 | Chapter | What it holds |
 |---|---|
-| [Commands](references/commands.md) | Every `pine` command |
-| [Control API](references/api.md) | The HTTP API for scripts and programs of your own |
-| [Technology](references/stack.md) | What pine runs on and uses, what is not verified yet |
+| [Commands](references/commands.md) | Every `pine` CLI command |
+| [Control API](references/api.md) | HTTP API for scripts and UIs |
+| [Technology](references/stack.md) | Runtime, system programs, OS helpers, test coverage |
 
-To change pine's own code, read [AGENTS.md](../AGENTS.md) and [docs/dev](dev/README.md).
+To work on pine's own codebase, read [AGENTS.md](../AGENTS.md) and [docs/dev](dev/README.md).
 
 ## If you are an agent running inside pine
 
-Search your `manual` tool before you answer a question about pine or say something is not
-possible, then read the one or two parts that fit.
+Search `manual` before answering questions about pine or claiming something is impossible, then read the matching part.
 
-This manual names tools by their own names. A tool you don't have by that name is an action of a
-family: `add_source` is `pine_sources` with `action: "add_source"`, the list `sources` is
-`pine_list` with `what: ["sources"]` ([references/agents.md](references/agents.md), "How tools
-are declared").
+**Tool families**: Direct tools are `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `delegate`, `subagent`, `todo`, `question`, `design`, `manual`, `download`, `find_tools`, plus the bundled `web` MCP tools. Other tools are grouped into families (`pine_list`, `pine_sources`, `pine_schedules`, `pine_mcp`, `pine_skills`, `pine_extensions`, `pine_agents`, `pine_settings`, `pine_board`, `pine_other`, `pine_conversations`, and one tool per MCP server). Call a grouped tool with `action: "<name>"` — for example, `pine_sources` with `action: "add_source"`. Use `find_tools` to inspect full arguments and examples ([references/agents.md](references/agents.md)).
 
-You set things up with tool calls, never with files: pine's home is closed to you, and the listing
-tools (`sources`, `schedules`, `mcp_servers`, `skills`, `models`) say what is configured. Without
-`scope`, a setup is for the conversation you are in. Pass a wider scope only when your owner says
-so. For what has no tool (the control API, a secret), tell your owner the lines to write into
-`pine.json` or `agents/<your id>/agent.json`, then `pine check` and a restart, and say that this
-step is theirs.
+**Configuration rules**:
+- Use setup tools, never edit pine's config files directly (pine's home is closed to agents).
+- `pine_list` (`what: [...]`) lists configured state. All agents (owner turns): `sources`, `schedules`, `mcp_servers`, `skills`, `models`, `routes` (own routes), `conversations`, `boards`. Main agent also gets `agents`, `settings`, `extensions`, `storage`, and sees all routes.
+- Omitting `scope` applies to the current conversation (or the agent if already in its `main` conversation). Only pass `agent` or `global` when the owner explicitly asks.
+- For features with no agent tool (control API config, ACP installs, raw `.env` entries), tell the owner the exact config or `pine` command to run.
+- Never retry after `"Not approved"`; report what was proposed and why. Never ask for secrets in chat: omit them so pine prompts the owner directly.
 
-"Not approved" means your owner said no. Don't try another way; say what you wanted and why.
-Never ask for a password, token or key in the conversation: leave it out, and pine asks your owner
-in its own dialog.
+### Tools for all agents
 
-`AGENTS.md`, `SOUL.md`, `TOOLS.md` and `MEMORY.md` at the top of your workspace are yours. What
-holds for all agents goes into pine's home, which only the main agent writes
-([references/agents.md](references/agents.md), "Where a default or a preference goes").
+Available in owner conversations (sub-agents omit setup, delegation, and conversation-management tools):
 
-| Tool | When your owner wants | Read |
+| Tool | Use | Read |
 |---|---|---|
-| `sources`, `subscribe`, `add_source` | Something watched, or a reaction when it happens | [sources.md](references/sources.md) |
-| `add_schedule` | Something at a set time: `cron`, `every`, `at` or `in` | [events.md](references/events.md) |
-| `add_mcp_server` | An MCP server, by `url` or `command`; they confirm, and its tools arrive next turn. "Unauthorized" needs a sign-in: `sign_in_mcp_server` (main agent), or Settings > MCP servers | [mcp.md](references/mcp.md) |
-| `add_skill` | A procedure remembered (a fact goes into `MEMORY.md`) | [agents.md](references/agents.md) |
-| `add_extension` | Main agent: a pi extension or package from npm, git or a file; they confirm | [extensions.md](references/extensions.md) |
-| `question`, `todo` | A decision with two to six options; a list of steps, sent whole each time | [setup.md](references/setup.md) |
-| `subagent` | A job split into independent tasks; many become a pool on your board | [boards.md](references/boards.md) |
-| `stop_program` | Ends a server left running, started with `background: true` on the shell tool | [coding.md](references/coding.md) |
-| `/goal`, `/swarm` | Work until something is reached, or a job led on a board. Only your owner types these | [agents.md](references/agents.md) |
-| `mcp__computer__` | Something in an app on their computer, if you have these tools | [computer.md](references/computer.md) |
-| `add_route` | A rule that acts on events without waking you | [events.md](references/events.md) |
-| `cleanup` | Your owner says how long to keep your files, what never to touch, or to clean up now | [cleanup.md](references/cleanup.md) |
-| `release_files` | You are asked to go through your files: say what you no longer need and what you rely on. It deletes nothing | [cleanup.md](references/cleanup.md) |
-| `storage`, `workspace_files`, `clean_workspace` | Main agent: disk space looked at, an agent's workspace tidied with that agent | [cleanup.md](references/cleanup.md) |
+| `sources`, `add_source`, `remove_source`, `subscribe`, `unsubscribe`, `send`, `read_source`, `publish_event` | Watch outside events, subscribe/unsubscribe, send or read through a source, or publish on allowed topics | [sources.md](references/sources.md) |
+| `schedules`, `add_schedule`, `remove_schedule` | Run a task on `cron`, `every`, `at`, `in`, or `start: true` (each pine startup) | [events.md](references/events.md) |
+| `routes`, `add_route`, `remove_route` | Event rules without waking an agent; non-main agents manage routes for their own sources/allowed topics | [events.md](references/events.md) |
+| `mcp_servers`, `add_mcp_server`, `remove_mcp_server` | Connect/remove a remote (`url`) or local (`command`) MCP server; owner confirms | [mcp.md](references/mcp.md) |
+| `skills`, `add_skill`, `remove_skill` | Store a managed procedure or register a workspace skill folder | [agents.md](references/agents.md) |
+| `conversations`, `read_conversation`, `ask_conversation` | List, read, or message your own conversations and those of agents you can delegate to (main sees all) | [agents.md](references/agents.md) |
+| `delegate`, `give_files` | Hand a task or file copies to another agent | [agents.md](references/agents.md) |
+| `subagent` | Run parallel tasks in clean contexts; batches form a board work pool | [boards.md](references/boards.md) |
+| `boards`, `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` | Coordinate shared tasks and notes on a board | [boards.md](references/boards.md) |
+| `state_get`, `state_set` | Read or write small shared state values | [agents.md](references/agents.md) |
+| `design` | Open, inspect, export (PDF/PNG), or clear pins on HTML artboards and images in `agents/<id>/designs/` | [design.md](references/design.md) |
+| `download` | Fetch a public `https` URL byte-for-byte into your workspace | [mcp.md](references/mcp.md) |
+| `stop_program` | Stop any process group left running in this conversation (dev server or `background: true` command); omit `id` to list running programs | [coding.md](references/coding.md) |
+| `remove_worktree` | List (omit `name`) or remove sub-task git worktrees owned by this conversation | [coding.md](references/coding.md) |
+| `request_access` | Ask the owner for a folder outside your sandbox or shell network access | [security.md](references/security.md) |
+| `cleanup`, `release_files` | Change retention/protection rules or run cleanup now; mark workspace files safe to tidy (deletes nothing) | [cleanup.md](references/cleanup.md) |
+| `question`, `todo` | Ask the owner a 2–6 option question; maintain a visible step list sent whole each update | [setup.md](references/setup.md) |
+| `models`, `manual`, `find_tools` | List models, search/read pine docs, inspect full tool schemas | [agents.md](references/agents.md) |
+| `mcp__computer__` | Operate desktop apps (owner turns, unsandboxed agents only) | [computer.md](references/computer.md) |
+| `/goal`, `/swarm` | Owner-only slash commands: loop until judged met, or lead sub-agents on a board | [agents.md](references/agents.md) |
 
-Main agent only: `create_agent`; `update_agent`, `rename_agent`, `remove_agent` (removed for good,
-with its folder); `sign_in` to a model provider; `add_model_server`; `set_setting`;
-`conversations`; `add_source_type` for a device no type can watch
-([references/setup.md](references/setup.md)). Any other agent sends your owner to the main agent.
+### Main-agent-only tools
+
+Other agents direct the owner to the main agent for these:
+
+| Tool | Use | Read |
+|---|---|---|
+| `agents`, `create_agent`, `update_agent`, `rename_agent`, `remove_agent` | Create, edit, rename, or permanently delete agents (with their folders) | [setup.md](references/setup.md) |
+| `settings`, `set_setting` | Read or change pine's global settings and defaults | [setup.md](references/setup.md) |
+| `add_model_server`, `remove_model_server`, `add_model`, `configure_model`, `remove_model` | Manage local/custom OpenAI-compatible model servers and their models | [operations.md](references/operations.md) |
+| `sign_in`, `sign_out` | Sign in/out of model providers (OAuth or API key), web search keys (`brave`, `keenable`), and TypeSafe (`typesafe` for Jev) | [setup.md](references/setup.md) |
+| `sign_in_mcp_server` | Run OAuth sign-in for a remote MCP server | [mcp.md](references/mcp.md) |
+| `add_decision_model`, `remove_decision_model` | Configure typed-question decision models for routes | [events.md](references/events.md) |
+| `extensions`, `add_extension`, `update_extension`, `remove_extension` | Install, update, or remove pi extensions/packages (npm, git, or workspace path) | [extensions.md](references/extensions.md) |
+| `add_source_type`, `remove_source_type` | Add or remove custom event source types | [sources.md](references/sources.md) |
+| `set_conversation`, `remove_conversation`, `rename_group`, `remove_group` | Pin, open/close tabs, rename, group, or delete any agent's conversations | [agents.md](references/agents.md) |
+| `storage`, `workspace_files`, `clean_workspace` | Check disk usage and tidy an agent's workspace together with that agent | [cleanup.md](references/cleanup.md) |
 
 ## The shortest working setup
 
 ```bash
 npm install -g @pmndre/pine
-```
-
-```bash
 pine init
-```
-
-```bash
 pine
 ```
 
-You get the main agent, `main`, with web search and a browser, in the terminal UI (or the Pine app:
-[references/desktop.md](references/desktop.md)). Then connect a model: `pine login <provider>` or
-`pine model add` ([references/operations.md](references/operations.md), "Choosing a model").
+`pine init` creates `~/.pine` with the main agent (`main`) and three bundled MCP servers (`web`, `browser`, and `computer`), downloads Chromium for browser tools, and on Linux sets up the `bwrap` sandbox. Then connect a model:
+- Provider account or API key: `pine login <provider>` (e.g. `anthropic`, `openai-codex`, `github-copilot`).
+- Vendor agent CLI over ACP (owner-only; no agent tool installs ACP programs): `pine acp add <id>` then `pine acp login <id>` (`antigravity-acp`, `gemini`, `claude-acp`, `codex-acp`, `opencode`; [references/acp.md](references/acp.md)).
+- Local/OpenAI-compatible server: `pine model add <name> <url>` ([references/operations.md](references/operations.md)).
 
-For Telegram, ask the main agent to "watch Telegram", give the bot's token, write to the bot and
-type the six-digit code it sends into pine ([references/source-types.md](references/source-types.md),
-"telegram"). For a second agent, ask the main agent to create one
-([references/agents.md](references/agents.md), "Creating an agent").
+To connect Telegram, ask `main` to watch Telegram, enter the bot token in pine's dialog, message the bot, and enter the six-digit pairing code ([references/source-types.md](references/source-types.md)). To add a specialist agent, ask `main` to create one ([references/agents.md](references/agents.md)).
 
 ## Vocabulary
 
 | Term | Meaning |
 |---|---|
-| event | A record in the log: topic, payload, source, trust, cause |
-| topic | A slash-separated name, matched with `+` (one level) and `#` (the rest) |
-| source | Reports events from outside; runs while something is subscribed, or always with `"start": "always"` |
-| subscription | A conversation listening to a source |
-| route | A rule in `pine.json` that reacts to topics |
-| schedule | Something done at set times, every so often, or once |
-| task | One piece of work for one agent |
-| session | A conversation with its history; `new` is one-off |
-| sub-agent | A copy of an agent that does one task in an empty conversation |
-| board | The shared tasks and notes of one job |
-| goal, swarm | `/goal`: called again until a judge says it is met. `/swarm`: the agent leads sub-agents on a board |
-| owner | You, through a channel that authenticated you. Everything else is untrusted |
-| tainted | A session that has read outside content |
-| approval | Your yes or no to one tool call |
-| mode | How much an agent does without asking: `safe`, `auto`, `manual`, `bypass`, with `plan` on top |
-| extension | A pi plug-in, usable in pine sessions |
+| event | A log record in `data/pine.db`: `topic`, `payload`, `source`, `trust`, `cause` |
+| topic | Slash-separated name matched with `+` (one segment) and `#` (remaining segments) |
+| source | Reports outside events; runs when enabled and subscribed, named by a route (`source/<key>/...`), or `"start": "always"` |
+| subscription | A conversation (or global rule) woken by a source's events |
+| route | A rule in `pine.json` that reacts to matching topics (set state, call a model, ask a decision model, run a script, publish, or wake an agent) |
+| decision model | A fast classifier queried by routes with typed yes/no, choice, or score questions |
+| schedule | A task triggered by `cron`, `every`, `at`, `in`, or `start: true` |
+| task | One queued or running turn for one agent |
+| session | A conversation with history; `new` starts an empty one-off conversation per event |
+| sub-agent | A clean-context copy of an agent running one task |
+| board | Shared tasks and notes for a multi-agent or sub-agent job |
+| goal, swarm | `/goal`: loops until a judge confirms completion. `/swarm`: lead agent coordinates sub-agents on a board |
+| owner | Authenticated operator (UI, paired Telegram, control API, schedules); all other input is untrusted |
+| tainted | A conversation that has read outside content; outbound actions require approval |
+| approval | Owner confirmation for a single tool call |
+| mode | Sandbox and approval policy: `safe`, `auto`, `manual`, `bypass`, plus `plan` overlay |
+| extension | A pi extension or package loaded into pine sessions |

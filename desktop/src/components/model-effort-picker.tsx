@@ -7,7 +7,6 @@ import { cn } from "cn";
 import { ChevronDownIcon, CpuIcon, RotateCcwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
-import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -15,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { ScrollContent } from "@/components/scroll-content";
+import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { useNamedLine } from "../lists.tsx";
 import { REASONING_ABOUT } from "../model.ts";
 import { EFFORT_SHORT, groupModels, resolveModelPick, resolveThinkingPick } from "../model-effort.ts";
@@ -35,8 +34,9 @@ export interface ModelEffortPickerProps {
 	onPickModel: (model: string | null) => void;
 	onPickThinking: (level: string | null) => void;
 	onConnectModel?: () => void;
-	/** Stops click events inside the portalled popover from reaching the composer's InputGroupAddon. */
+	/** Stops click events inside the portalled popover from reaching an outer container. */
 	onClickContent?: (e: MouseEvent) => void;
+	align?: "start" | "center" | "end";
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
 }
@@ -55,6 +55,7 @@ export function ModelEffortPicker({
 	onPickThinking,
 	onConnectModel,
 	onClickContent,
+	align = "end",
 	open,
 	onOpenChange,
 }: ModelEffortPickerProps) {
@@ -106,9 +107,10 @@ export function ModelEffortPicker({
 					render={
 						<PopoverTrigger
 							render={
-								<InputGroupButton
-									size="sm"
-									className="min-w-0 shrink max-w-56 @max-md/bar:size-8 @max-md/bar:shrink-0 @max-md/bar:px-0! @max-sm/bar:size-7"
+								<Button
+									variant="ghost"
+									size="xs"
+									className="min-w-0 shrink max-w-56 text-muted-foreground hover:text-foreground @max-[240px]/footer:size-6 @max-[240px]/footer:shrink-0 @max-[240px]/footer:px-0!"
 									data-control="model"
 									data-value={displayModel}
 									data-reasoning={thinking}
@@ -119,17 +121,16 @@ export function ModelEffortPicker({
 					}
 				>
 					<CpuIcon data-icon="inline-start" />
-					<span className="truncate @max-md/bar:hidden">{shortModel}</span>
-					<span className="shrink-0 text-muted-foreground @max-md/bar:hidden" aria-hidden="true">·</span>
-					<span className="shrink-0 text-muted-foreground @max-md/bar:hidden">{thinking}</span>
-					<ChevronDownIcon data-icon="inline-end" className="@max-md/bar:hidden" />
+					<span className="min-w-0 truncate font-medium text-foreground @max-[240px]/footer:hidden">{shortModel}</span>
+					<span className="shrink-0 text-muted-foreground @max-md/footer:hidden">{thinking}</span>
+					<ChevronDownIcon data-icon="inline-end" className="@max-[240px]/footer:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent
 				ref={popup}
 				side="top"
-				align="start"
+				align={align}
 				initialFocus={touch ? popup : find}
 				className="w-96 max-w-[calc(100vw-2rem)] gap-0 p-0"
 				onClick={onClickContent}
@@ -205,12 +206,12 @@ function ModelEffortBody({
 			<Command {...line} shouldFilter={false} loop>
 				<CommandInput ref={findRef} placeholder="Search models…" aria-label="Search models" value={query} onValueChange={setQuery} />
 				<CommandList className="max-h-none" aria-busy={loading || undefined}>
-					<ScrollArea className="min-w-0 *:data-[slot=scroll-area-viewport]:max-h-56 *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
+					<ScrollArea className={cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-56")}>
 						<ScrollContent>
 							{loading ? (
 								<CommandGroup heading="Models">
 									{["w-1/2", "w-2/3", "w-2/5"].map((w) => (
-										<div key={w} className="flex h-8 items-center px-2">
+										<div key={w} className="flex h-8 items-center px-2.5">
 											<Skeleton className={cn("h-4", w)} />
 										</div>
 									))}
@@ -221,7 +222,7 @@ function ModelEffortBody({
 										{g.items.map((item) => (
 											<CommandItem key={item.value} value={item.value} data-checked={item.value === model} onSelect={() => pickModel(item.value)}>
 												<span className="min-w-0 truncate">{item.label}</span>
-												{item.value === defaultModel ? <span className="shrink-0 text-xs text-muted-foreground">{agent}&apos;s default</span> : null}
+												{item.value === defaultModel ? <span className="shrink-0 text-xs text-muted-foreground">default</span> : null}
 											</CommandItem>
 										))}
 									</CommandGroup>
@@ -281,7 +282,7 @@ function ModelEffortBody({
 			{hasOverride ? (
 				<>
 					<Separator />
-					<div className="p-2">
+					<div className="p-1.5">
 						<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="reset-model-effort" onClick={reset}>
 							<RotateCcwIcon data-icon="inline-start" />
 							Reset to {agent}&apos;s default

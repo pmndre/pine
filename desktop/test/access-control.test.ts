@@ -40,6 +40,7 @@ function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined;
 	folders.push(folder);
 	let prefs: AccessPrefs = { enabled: false, openAtLogin: false, ...more.prefs };
 	const hosts: Host[] = [];
+	const stopped = new Set<Host>();
 	const calls = { starts: 0, daemon: 0, login: [] as boolean[], paired: [] as Device[], changes: [] as AccessState[], hostOptions: [] as AccessHostOptions[], announced: [] as Array<Announcement | undefined>, asked: [] as Array<{ id: string; name: string; code: string }> };
 	const control = createAccessControl({
 		folder,
@@ -54,7 +55,14 @@ function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined;
 		start: async (options) => {
 			calls.starts++;
 			calls.hostOptions.push(options);
-			const host = await startStandIn({ ...options, waitMs: more.waitMs });
+			const raw = await startStandIn({ ...options, waitMs: more.waitMs });
+			const host: Host = {
+				...raw,
+				async stop() {
+					stopped.add(host);
+					await raw.stop();
+				},
+			};
 			hosts.push(host);
 			return host;
 		},
@@ -65,7 +73,7 @@ function make(more: { prefs?: Partial<AccessPrefs>; cipher?: Cipher | undefined;
 		testReturnMs: 20,
 	});
 	controls.push(control);
-	return { control, folder, calls, hosts, prefs: () => prefs };
+	return { control, folder, calls, hosts, stopped, prefs: () => prefs };
 }
 
 const until = async (what: string, ok: () => boolean | Promise<boolean>, ms = 5000) => {
@@ -484,14 +492,19 @@ test("access control: with Test services on, only a test service's exact origin 
 	assert.equal(calls.starts, 1, "the host never moved");
 });
 
-test("access control: a preview's pairing is opened at the test service; the host waits there for it, then goes back to the owner's service, which never changed", async () => {
-	const { control, prefs, calls, hosts } = make({ waitMs: 60_000, prefs: { enabled: true, openAtLogin: false, testServices: true } });
+test("access control: a preview's pairing runs on a secondary host without disrupting the owner's service, and stops when cancelled unused", async () => {
+	const { control, prefs, calls, hosts, stopped } = make({ waitMs: 60_000, prefs: { enabled: true, openAtLogin: false, testServices: true } });
 	await control.start();
 	await until("the host waits", async () => (await control.state()).status === "waiting");
+	const primary = hosts[0];
 	const opened = await control.testPairing(PREVIEW);
 	assert.ok(opened?.link.startsWith(`${PREVIEW}/#pair=`), "the link is the test service's");
-	assert.equal(calls.hostOptions.at(-1)?.service, PREVIEW, "the host waits at the test service");
-	assert.equal(hosts.at(-1)?.service, PREVIEW);
+	assert.equal(calls.hostOptions.at(-1)?.service, PREVIEW, "a secondary host waits at the test service");
+	assert.equal(hosts.length, 2);
+	const secondary = hosts[1];
+	assert.equal(secondary.service, PREVIEW);
+	assert.equal(secondary.store, primary.store, "shares the primary store");
+	assert.equal(stopped.has(primary), false, "the primary host stayed up");
 	const during = await control.state();
 	assert.equal(during.testService, PREVIEW);
 	assert.equal(during.pairing?.link, opened!.link);
@@ -501,16 +514,19 @@ test("access control: a preview's pairing is opened at the test service; the hos
 	assert.equal(await control.testPairing("https://pine-next.drcmda.workers.dev"), undefined, "one test pairing at a time");
 
 	await control.cancelPairing();
-	await until("the host is back at the owner's service", async () => calls.hostOptions.at(-1)?.service === SERVICE && (await control.state()).testService === undefined);
+	await until("the unused secondary host stops", async () => stopped.has(secondary) && (await control.state()).testService === undefined);
+	assert.equal(stopped.has(primary), false, "the primary host never restarted");
 	assert.equal(prefs().service, undefined, "the owner's preference never changed");
 	assert.equal(prefs().testServices, true);
 });
 
-test("access control: through a test service a yes needs the device's four digits typed; others, or none, allow nothing and the question stands", async () => {
-	const { control, calls } = make({ waitMs: 50, prefs: { enabled: true, openAtLogin: false, testServices: true } });
+test("access control: through a test service a yes needs the four digits typed, and the paired device stays connected beside the owner's service until Test services is turned off", async () => {
+	const { control, calls, hosts, stopped } = make({ waitMs: 50, prefs: { enabled: true, openAtLogin: false, testServices: true } });
 	await control.start();
 	await until("the host waits", async () => (await control.state()).status === "waiting");
+	const primary = hosts[0];
 	await control.testPairing(PREVIEW);
+	const secondary = hosts[1];
 	await until("the owner is asked", async () => (await control.state()).request !== undefined);
 	const { request } = await control.state();
 	const other = String((Number(request!.code) + 1) % 10_000).padStart(4, "0");
@@ -520,42 +536,84 @@ test("access control: through a test service a yes needs the device's four digit
 	assert.equal((await control.state()).request?.id, request!.id, "the question stands");
 	assert.deepEqual((await control.state()).devices, [], "and nobody was let in");
 	await control.answer(true, request!.id, request!.code);
-	await until("the device is added", async () => (await control.state()).devices.length === 1);
+	await until("the device is paired and connected on the test service", async () => {
+		const s = await control.state();
+		return s.devices.length === 1 && s.devices[0].connected !== undefined && s.testService === undefined;
+	});
 	assert.equal(calls.paired.length, 1);
-	await until("back at the owner's service after the pairing", async () => calls.hostOptions.at(-1)?.service === SERVICE && (await control.state()).testService === undefined);
+	// Past testReturnMs (20ms): the secondary host must stay up so the preview browser does not drop.
+	await new Promise((r) => setTimeout(r, 80));
+	assert.equal(stopped.has(secondary), false, "the test host stayed up after pairing");
+	assert.equal(stopped.has(primary), false, "the primary host never restarted");
+	assert.ok((await control.state()).devices[0].connected, "the paired preview device is still connected");
 
-	// At the owner's own service the digits are compared by eye, as before: Allow alone allows.
-	await control.openPairing();
+	// Opening another pairing on the same preview reuses the secondary host; cancelling it keeps the paired device connected.
+	const again = await control.testPairing(PREVIEW);
+	assert.ok(again?.link.startsWith(`${PREVIEW}/#pair=`));
+	assert.equal(hosts.length, 2, "reused the running test host");
+	await control.cancelPairing();
+	await new Promise((r) => setTimeout(r, 80));
+	assert.equal(stopped.has(secondary), false, "cancelling a later pairing does not tear down the active test host");
+	assert.ok((await control.state()).devices[0].connected, "the preview device stayed connected");
+
+	// At the owner's own service the digits are compared by eye, as before: Allow alone allows, without dropping the preview device.
+	const own = await control.openPairing();
+	assert.ok(own.link.startsWith(`${SERVICE}/#pair=`));
+	assert.equal((await control.state()).testService, undefined, "normal pairing is not marked as a test service");
 	await until("the owner is asked again", async () => (await control.state()).request !== undefined);
+	assert.equal((await control.state()).testService, undefined);
 	await control.answer(true, (await control.state()).request!.id);
-	await until("the second device is added", async () => (await control.state()).devices.length === 2);
+	await until("both devices are connected (preview on secondary, normal on primary)", async () => {
+		const s = await control.state();
+		return s.devices.length === 2 && s.devices.every((d) => d.connected !== undefined);
+	});
+	const [previewDevice, primaryDevice] = (await control.state()).devices;
+
+	// Removing a device connected on the test host cuts its session at once.
+	assert.equal(await control.remove(previewDevice.id), true);
+	await until("removed preview device is cut from the test host", () => secondary.connected().length === 0);
+	assert.deepEqual(
+		(await control.state()).devices.map((d) => d.id),
+		[primaryDevice.id],
+	);
+
+	// Turning Test services off stops the secondary host while leaving the primary host and its device connected.
+	await control.set({ testServices: false });
+	assert.equal(stopped.has(secondary), true, "Test services off stops the secondary host");
+	assert.equal(stopped.has(primary), false, "primary host stays running");
+	assert.ok((await control.state()).devices[0].connected, "primary device stayed connected");
 });
 
-test("access control: a test pairing that ends any other way (refused, Add a device, Test services turned off) leaves the owner's service as it was", async () => {
-	const { control, prefs, calls } = make({ waitMs: 50, prefs: { enabled: true, openAtLogin: false, testServices: true } });
+test("access control: a test pairing that ends without pairing (refused, Add a device, Test services turned off) closes the secondary host and leaves the owner's service as it was", async () => {
+	const { control, prefs, hosts, stopped } = make({ waitMs: 50, prefs: { enabled: true, openAtLogin: false, testServices: true } });
 	await control.start();
 	await until("the host waits", async () => (await control.state()).status === "waiting");
+	const primary = hosts[0];
 
 	// Refused.
 	await control.testPairing(PREVIEW);
+	const refusedHost = hosts.at(-1)!;
 	await until("the owner is asked", async () => (await control.state()).request !== undefined);
 	await control.answer(false, (await control.state()).request!.id);
-	await until("back after a no", async () => calls.hostOptions.at(-1)?.service === SERVICE && (await control.state()).testService === undefined);
+	await until("unused test host stops after a no", async () => stopped.has(refusedHost) && (await control.state()).testService === undefined);
 	assert.deepEqual((await control.state()).devices, []);
 
-	// Add a device while a test pairing is open: it is the owner's own service's.
+	// Add a device while an unused test pairing is open: stops the test host and opens at the owner's service.
 	await control.testPairing("http://localhost:8787");
-	assert.equal(calls.hostOptions.at(-1)?.service, "http://localhost:8787");
+	const localHost = hosts.at(-1)!;
+	assert.equal(localHost.service, "http://localhost:8787");
 	const own = await control.openPairing();
 	assert.ok(own.link.startsWith(`${SERVICE}/#pair=`));
-	assert.equal(calls.hostOptions.at(-1)?.service, SERVICE);
+	assert.equal(stopped.has(localHost), true, "unused test host closed when Add a device took over");
 	await control.cancelPairing();
 
-	// Test services turned off while one is open: dropped, and the host is the owner's.
+	// Test services turned off while one is open: dropped, and the primary host never moved.
 	await control.testPairing("https://pine-next.drcmda.workers.dev");
-	assert.equal(calls.hostOptions.at(-1)?.service, "https://pine-next.drcmda.workers.dev");
+	const nextHost = hosts.at(-1)!;
+	assert.equal(nextHost.service, "https://pine-next.drcmda.workers.dev");
 	await control.set({ testServices: false });
-	assert.equal(calls.hostOptions.at(-1)?.service, SERVICE);
+	assert.equal(stopped.has(nextHost), true);
+	assert.equal(stopped.has(primary), false);
 	assert.equal((await control.state()).testService, undefined);
 	assert.equal(prefs().service, undefined);
 });

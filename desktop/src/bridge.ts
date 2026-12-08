@@ -186,7 +186,7 @@ export type WindowCalls = "newWindow" | "closeWindow" | "windowLayout" | "onOpen
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).
  */
-export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "contextMenu" | "copyImage" | "copyFile" | "download" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
+export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
@@ -204,7 +204,6 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	 * Mac): the title bar's menu button opens them. The others leave it out, and the page draws no button.
 	 */
 	appMenu?: Bridge["appMenu"];
-	contextMenu?: Bridge["contextMenu"];
 	copyImage?: Bridge["copyImage"];
 	copyFile?: Bridge["copyFile"];
 	/** Downloads a file or ZIP archive from an allowed daemon download endpoint (desktop app and web client). */

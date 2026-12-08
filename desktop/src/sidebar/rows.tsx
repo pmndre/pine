@@ -1,6 +1,6 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
 import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon } from "lucide-react";
-import { type CSSProperties, memo, type ReactNode } from "react";
+import { createContext, type CSSProperties, memo, type ReactNode, useContext } from "react";
 import { cn } from "cn";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
@@ -16,52 +16,30 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
-import { childKind, macKeys, shortAgo, shortElapsed, until } from "../text.ts";
+import { childKind, macKeys, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
 import { endDrag, startDrag } from "./drag.ts";
 import { GitCounts, gitTitle, hasGitCounts } from "./git.tsx";
+import { nest } from "./rails.ts";
+
+export { AGENT_RAIL, AGENT_RAIL_CURVED, AGENT_RAIL_CURVED_SM, agentRail, isLastAtDepth, nest, TREE_RAIL, TREE_RAIL_CURVED, treeRail } from "./rails.ts";
 
 /** Guards async context menus against overlapping clicks while worktree statuses load. */
 let menuSeq = 0;
 
-const RAIL_STRAIGHT = "border-l border-sidebar-border pl-1";
-const RAIL_CURVED = "relative pl-[5px] before:pointer-events-none before:absolute before:top-0 before:bottom-4 before:left-0 before:w-[9px] before:rounded-bl-[6px] before:border-b before:border-l before:border-sidebar-border before:content-['']";
-
-/** Subtle left vertical rail centered beneath a 16px leading icon (p-2 + 8px - 0.5px border), keeping the right edge flush. */
-export const TREE_RAIL = `ml-[15.5px] ${RAIL_STRAIGHT}`;
-export const TREE_RAIL_CURVED = `ml-[15.5px] ${RAIL_CURVED}`;
-
-/** Subtle left vertical rail centered beneath a 24px `AgentAvatar size="sm"` (p-2 + 12px - 0.5px border), keeping the right edge flush. */
-export const AGENT_RAIL = `ml-[19.5px] ${RAIL_STRAIGHT}`;
-export const AGENT_RAIL_CURVED = `ml-[19.5px] ${RAIL_CURVED}`;
-
-/** Rail classes for a 16px-icon parent (`ProjectLine`, `ConversationGroup`); `always` keeps level-2 nesting visible in `flush` mode. */
-export const treeRail = (layout: SidebarLayout, always = false): string | undefined =>
-	layout === "curved" ? TREE_RAIL_CURVED : layout === "tree" ? TREE_RAIL : always ? TREE_RAIL_CURVED : undefined;
-
-/** Rail classes for a 24px-avatar parent (`AgentSection`); `always` keeps level-2 nesting visible in `flush` mode. */
-export const agentRail = (layout: SidebarLayout, always = false): string | undefined =>
-	layout === "curved" ? AGENT_RAIL_CURVED : layout === "tree" ? AGENT_RAIL : always ? AGENT_RAIL_CURVED : undefined;
-
 /**
- * Nested rail offsets for rows inside the same Listbox (conversation branches and running sub-tasks), capped at four
- * levels. Each step adds 20.5px (border 1px + pl-1 4px + p-2 8px + icon/2 8px - 0.5px) so its 1px rail stays centered
- * directly beneath its parent row's 16px icon.
+ * True inside a flush-mode `AgentSection` (whose header leads with a 24px `AgentAvatar size="sm"`): direct flush
+ * child rows widen their leading icon slot to 24px so 16px icons center beneath the avatar and titles align with the
+ * agent's name, while nested rails (`depth > 0`) shift by +4px to drop from that same center.
  */
-const NEST = [
-	"",
-	"ml-[15.5px] border-l border-sidebar-border pl-1",
-	"ml-9 border-l border-sidebar-border pl-1",
-	"ml-[56.5px] border-l border-sidebar-border pl-1",
-	"ml-[77px] border-l border-sidebar-border pl-1",
-] as const;
-
-/** Nesting classes for a row at `depth` inside a sidebar Listbox (`0` is flush-left). */
-export const nest = (depth: number) => NEST[Math.min(Math.max(depth, 0), NEST.length - 1)];
+export const WideSlot = createContext(false);
 
 /** A row's leading 16px icon slot, so 8px status dots center on the same axis as 16px lucide icons. */
 export const ROW_SLOT = "grid size-4 flex-none place-items-center";
+
+/** A row's leading icon slot: 24px wide when flush under a 24px `AgentAvatar size="sm"`, 16px otherwise. */
+export const rowSlot = (wide = false) => (wide ? "grid h-4 w-6 flex-none place-items-center" : ROW_SLOT);
 
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible";
@@ -262,15 +240,16 @@ export function ConversationsSkeleton() {
 }
 
 export type ConversationRowProps =
-	| { skeleton?: false; agent: string; c: Conv; depth?: number; showAgent?: boolean }
-	| { skeleton: true; agent?: string; c?: Conv; depth?: number; showAgent?: boolean };
+	| { skeleton?: false; agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean }
+	| { skeleton: true; agent?: string; c?: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean };
 
 /** Key for a running sub-task row inside a sidebar Listbox (`#` cannot start an agent id, so it never collides with `conversationKey`). */
 export const subtaskKey = (task: number) => `#task:${task}`;
 
 /** A running sub-task (sub-agent or one-off delegated run) nested beneath its parent conversation; disappears when it finishes. */
-export function SubtaskRow({ sub, depth = 0 }: { sub: ActiveSubtask; depth?: number }) {
+export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebarLayout }: { sub: ActiveSubtask; depth?: number; last?: boolean; layout?: SidebarLayout }) {
 	const s = store;
+	const wide = useContext(WideSlot);
 	const { setOpenMobile } = useSidebar();
 	const on = s.active?.kind === "task" && s.active.task === sub.task;
 	const elapsed = useElapsed(sub.started);
@@ -279,16 +258,16 @@ export function SubtaskRow({ sub, depth = 0 }: { sub: ActiveSubtask; depth?: num
 	const title = other ? `${sub.agent} · ${label}` : label;
 	const tip = `${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`;
 	return (
-		<SidebarMenuItem role="none" className={nest(depth)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
+		<SidebarMenuItem role="none" className={nest(depth, layout, last, true, wide)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton
 				size="sm"
 				isActive={on}
 				data-subtask={sub.task}
 				onClick={() => setOpenMobile(false)}
-				className="pr-14"
+				className="relative pr-14"
 				render={<ListboxItem value={subtaskKey(sub.task)} label={title} title={tip} />}
 			>
-				<span className={ROW_SLOT}><StatusMark standing="working" /></span>
+				<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}><StatusMark standing="working" /></span>
 				<span data-slot="row-title" className="min-w-0 flex-1 truncate">{title}</span>
 			</SidebarMenuButton>
 			{elapsed ? (
@@ -302,8 +281,8 @@ export function SubtaskRow({ sub, depth = 0 }: { sub: ActiveSubtask; depth?: num
 
 /** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. */
 export function ConversationRow(props: ConversationRowProps) {
-	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
-	return <Row {...props} />;
+	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0, store.sidebarLayout, props.last ?? true)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
+	return <Row {...props} layout={store.sidebarLayout} />;
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -312,8 +291,9 @@ function useElapsed(started: number | undefined): string | undefined {
 	return started === undefined ? undefined : shortElapsed(started, Date.now());
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agent: string; c: Conv; depth?: number; showAgent?: boolean }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout }) {
 	const s = store;
+	const wide = useContext(WideSlot);
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
 	const movable = depth === 0 && !c.session.endsWith("~u");
 	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
@@ -339,8 +319,9 @@ const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agen
 	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
+	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
 	const elapsed = useElapsed(standing === "working" ? s.busySince.get(key) : undefined);
-	const time = elapsed ?? (c.tasks ? shortAgo(c.last) : undefined);
+	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
@@ -361,7 +342,7 @@ const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agen
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
-				className={cn("@container/row", nest(depth))}
+				className={cn("@container/row", nest(depth, layout, last, false, wide))}
 				data-agent={agent}
 				data-session={c.session}
 				data-branch-of={c.branch?.from}
@@ -382,8 +363,8 @@ const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agen
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn(pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-					<span className={ROW_SLOT}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
+				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+					<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
 					<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
 					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
 					{showGit && git ? <GitCounts git={git} /> : null}
@@ -391,7 +372,7 @@ const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agen
 				{/* The avatar stands last, aligned on the More button's own 20px slot (`right-1` + `pr-0.5` = 6px inset, the same center as a 16px icon inside `SidebarMenuAction`); with the pointer or the keyboard on the row, More takes the last place. */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
@@ -401,7 +382,7 @@ const Row = memo(function Row({ agent, c, depth = 0, showAgent = false }: { agen
 					<TooltipContent>Pin, rename, branch, remove and more</TooltipContent>
 				</HoverTooltip>
 			</SidebarMenuItem>
-			{subs.map((sub) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} />)}
+			{subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />)}
 		</>
 	);
 });

@@ -1,145 +1,90 @@
-# Agent Client Protocol: Antigravity, Gemini CLI, Claude Code, Codex or OpenCode as an agent's model
+# Agent Client Protocol (ACP)
 
-Some plans can be used only through the vendor's own program. Google's AI Pro and Ultra plans work
-outside Google's apps only through Antigravity; Gemini CLI takes no plan, only a paid Gemini API key.
-Anthropic has not said whether a Claude plan may be used outside Claude Code. pine can run such a
-program, unchanged, as the model of an agent: it starts the program on your computer, you sign in
-there with your own account, and pine talks to it over ACP, the Agent Client Protocol. The program does the thinking; pine does everything
-else (tools, approvals, the sandbox, events, boards, sub-agents, the conversation and its history).
+Pine can run another vendor's CLI agent unchanged as a pine agent's model over ACP (JSON-RPC 2.0 on stdio): **Google Antigravity**, **Gemini CLI**, **Claude Code** (Claude Agent), **Codex**, and **OpenCode**. The vendor program handles model turns under your own account; pine handles tools, approvals, sandboxing, events, boards, sub-agents, and conversation history. Your plan's terms govern whether this use is allowed.
 
-Your plan's terms decide whether this use is allowed. pine does not decide that, and does not hide
-anything from the vendor: the program is the vendor's own, signed in as you.
+## Offered programs
 
-## What pine offers
+Program metadata comes from the ACP Registry (`https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json`), fetched only on request. Program IDs match `^[a-z0-9][a-z0-9-]{0,40}$`.
 
-| Program | Id | Whose |
+| ID | Program | Vendor | Default `toolPatienceSec` | Notes |
+|---|---|---|---|---|
+| `antigravity-acp` | Google Antigravity | Google | `180` | Supports Google AI Pro/Ultra plans. `--local` args: `.par` -> `["--uid="]` (Linux) / `[]` (macOS); native CLI -> `["acp", "--process-per-session", "--app-data-dir", "antigravity-acp"]`. |
+| `gemini` | Gemini CLI | Google | `300` | Requires a paid Gemini API key (not AI Pro/Ultra). `--local` args: `["--acp"]`. |
+| `claude-acp` | Claude Agent (Claude Code) | Anthropic | `300` | Supports session resume and usage-limit reporting. |
+| `codex-acp` | Codex | OpenAI | `300` | OpenAI Codex ACP adapter. |
+| `opencode` | OpenCode | Anomaly | `300` | Interactive terminal login (`pine acp login opencode`). `--local` args: `["acp"]`. |
+
+Other registry programs can be listed and installed with `--any`. Models are addressed as `acp-<id>/<model>` (or `acp-<id>/default` for the program's default) in Settings, `/model`, `pine agent update <agent> --model ...`, or `defaults.model`.
+
+## CLI commands and flags
+
+No agent has tools to install, sign in to, or remove ACP programs — owner-only via CLI, Settings > Models > **Agent Client Protocol**, or the control API.
+
+| Command | Flags | Behaviour |
 |---|---|---|
-| Google Antigravity | `antigravity-acp` | Google |
-| Gemini CLI (a Gemini API key, not an AI Pro or Ultra plan) | `gemini` | Google |
-| Claude Agent (Claude Code through its ACP adapter) | `claude-acp` | Anthropic |
-| Codex | `codex-acp` | OpenAI |
-| OpenCode | `opencode` | Anomaly |
+| `pine acp available` | `--any` | Lists offered registry programs (or all registry programs with `--any`), version, installed version, and platform blockers. |
+| `pine acp add <id>` | `--any`, `--scripts`, `--local <path> [-- <args...>]` | Installs from the registry (verifies archive `sha256`, or runs `npm install --ignore-scripts` unless `--scripts` is passed) or copies a local binary into `~/.pine/acp/<id>/<version>/`, preserving `~/.pine/acp/<id>/home/`, then probes models. |
+| `pine acp login <id>` | `--method <m>` | Runs the program's sign-in inside its sandbox (`--method` picks a specific `authMethods` ID; otherwise first `terminal` method, then first method), then re-probes models. |
+| `pine acp list` | — | Lists installed programs, `acp-<id>/<model>` names, `--local` source/hash/signature details, and live usage limits from the daemon. |
+| `pine acp models <id>` | — | Re-probes models and updates `acp.json` (through the running daemon if reachable). |
+| `pine acp remove <id>` | — | Removes the program and its `home/` credentials. Refused if any agent, `defaults.judge`, or `defaults.checker` uses `acp-<id>/*`. |
 
-The list comes from the ACP Registry (`cdn.agentclientprotocol.com`), which pine reads only when you
-ask for it. `pine acp available --any` shows every program the registry lists; pine knows nothing
-more of those, and `pine acp add <id> --any` installs one anyway.
+### Local binary installs (`--local`)
 
-## Install, sign in, and run an agent on it
+`pine acp add <id> --local <path> [-- <args...>]` copies a single standalone executable (not a directory or `.app` bundle) into `~/.pine/acp/<id>/<version>/`:
+- Refuses files inside pine's home or any agent workspace, non-executables, and `--scripts` (registry npm only).
+- Computes `sha256` and, on macOS, runs `codesign --verify --strict` (rejects invalid/tampered signatures and app bundles; allows signed, ad-hoc, and unsigned local builds).
+- Probes `<binary> --version` inside a networkless sandbox (3s timeout; falls back to `local-<sha256[:12]>`).
+- Uses offered `localArgs` by default, or overrides them with `-- <args...>`. Grants no sandbox access to the source folder.
 
-1. Install: `pine acp add antigravity-acp`, or Settings > Models > **Agent Client Protocol** in the
-   Pine app. pine downloads the program the registry names for your system, checks it against the
-   registry's checksum, and keeps it in `~/.pine/acp/<id>/`. An npm package is installed with its
-   install scripts off (`--scripts` turns them on). Some programs are large (Claude Agent carries all of
-   Claude Code, several hundred megabytes): both show how far the download is. To install a single
-   self-contained executable already on your computer instead (for example a newer release before the
-   registry catches up; not an `.app` bundle or a wrapper depending on sibling libraries), pass
-   `--local <path>` (with `-- <args...>` to override its arguments, and `--any` for an id pine does not
-   offer): pine refuses files inside pine's home or agent workspaces, copies the binary into
-   `~/.pine/acp/<id>/<version>/`, records its sha256 (and, on macOS, reports its code signature and
-   rejects tampered signed copies, while still allowing unsigned local builds), keeps
-   `~/.pine/acp/<id>/home/`, and probes its models live. pine grants no sandbox access to the source
-   folder (your home and pine's home stay closed). For `antigravity-acp`, files ending in `.par` get the
-   legacy server's arguments and other binaries get the native CLI's; pass `-- <args...>` to override.
-2. Sign in: **Sign in** beside the program in Settings > Models > **Agent Client Protocol**, or
-   `pine acp login antigravity-acp` in a terminal. Either runs the program's own sign-in, in the
-   program's sandbox. In the app you open the sign-in page from the dialog, and where the page shows a
-   code at the end you paste it into the dialog; in a terminal the program opens your browser or prints
-   an address, and asks for the code there. Programs whose sign-in is an interactive terminal picker
-   (OpenCode) show the `pine acp login <id>` command to run in a terminal, after which **Ask for models
-   again** reads the models it now has. What it keeps stays in the program's own home, `~/.pine/acp/<id>/home`, also for a
-   program that would keep it in the macOS Keychain elsewhere (Claude Code): the sandbox has no
-   Keychain, so it keeps it in a file there. pine never reads it.
-3. Choose a model: the program's models are `acp-<id>/<model>`, and `acp-<id>/default` leaves the
-   choice to the program. Pick one where you pick any model (Settings, `/model`,
-   `pine agent update <agent> --model acp-antigravity-acp/default`, `defaults.model`).
+## Control API
 
-`pine acp list` shows what is installed with its models; `pine acp models <id>` asks the program
-again, after a sign-in or an update. `pine acp remove <id>` removes it with its sign-in; it refuses
-while an agent runs on it.
+| Endpoint | Body / query | Behaviour |
+|---|---|---|
+| `GET /acp` | — | Installed programs, models, running state, users, local/sha256 info, limits, install progress, sign-in state, and any sandbox blocker. |
+| `GET /acp/available` | `?any=1` | Lists registry programs (`any=1` includes non-offered entries). |
+| `POST /acp/add` | `{ id, any?, scripts?, local?, args? }` | Installs a program and probes models. |
+| `POST /acp/refresh` | `{ id }` | Stops and re-probes an installed program. |
+| `POST /acp/remove` | `{ id }` | Removes an installed program and stops any running process/sign-in. |
+| `POST /acp/login` | `{ id, method? }` | Starts sandboxed sign-in for UI clients (returns first `https://` URL and whether it awaits a code, or `step: "terminal"` for TTY pickers like OpenCode; output is never logged). |
+| `POST /acp/login/code` | `{ id, code }` | Sends a pasted sign-in code to a waiting UI sign-in. |
+| `POST /acp/login/cancel` | `{ id }` | Stops an in-progress UI sign-in. |
 
-## Commands
+## Runtime, isolation, and tool bridge
 
-| Command | What it does |
+- **Sandboxed in every mode**: each program runs under pine's OS sandbox (`harnessRoots`) regardless of the agent's mode. It reads its install folder, own `home/`, `sandbox-bin`, and Node prefix; writes only `~/.pine/acp/<id>/home/`; and reaches the network for its vendor API. Pine's home (`.env`, `auth.json`, `models.json`, `pine.json`, `data/`), agent workspaces, and your home folder stay closed. Credentials live in `~/.pine/acp/<id>/home/` (no macOS Keychain access), and pine never reads them.
+- **Built-in tools disabled**: pine advertises `fs: false` and `terminal: false` (rejecting `fs/*` and `terminal/*` RPCs), passes `_meta` disabling built-in tools and vendor account settings/MCP/memory (`disableBuiltInTools`, `antigravity.enabledTools: []` + `eagerMcpServers: ["pine"]`, `claudeCode.options`), and sets `OPENCODE_CONFIG_CONTENT` for `opencode`/`opencode-v2` to deny `*` and allow `pine_*` (plus a per-conversation `cwds/<hash>/` directory so MCP servers do not collide across conversations).
+- **MCP tool bridge**: pine exposes the conversation's declared tools over a loopback `POST`-only HTTP MCP server (`127.0.0.1`, per-session random path token + `Bearer` auth, rejecting requests with an `Origin` header), or via `mcp/acp-bridge` stdio relay if the program lacks HTTP MCP. Every tool call routes back through pi and pine's approval gate, sandbox, plan mode, and taint rules. Permission requests for the program's own tools are refused; if a program runs a tool of its own anyway, pine injects `[pine: <program> used a tool of its own, "...".]` and taints the conversation unless the tool `kind` is read/search/think/edit/delete/move/switch_mode.
+- **Idle session MCP tool refresh**: because the bridge advertises `listChanged: false`, pine fingerprints the conversation's declared tool set. When tools change (for example, a slow MCP server finishes connecting or a server is added/removed) and the session is idle (not prompting, no held calls or pending messages), pine closes and reopens the ACP session (via `session/resume` where supported) so the program calls `tools/list` again.
+- **Live instruction updates**: when instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, `context` files) or dynamic system-prompt notes change during an active session, pine delivers those updates mid-session.
+- **Antigravity spilled tool outputs**: when an agent runs on an `antigravity*` program, Antigravity writes oversized tool outputs to `~/.pine/acp/<id>/home/.gemini/<id|antigravity-cli>/brain/<sessionId>/.system_generated/`. Pine grants that conversation's tools read-only access (`acpRead`) to those exact session directories (both sandboxed and unsandboxed) so the agent can read spilled outputs without exposing the rest of the program's home or other sessions.
+- **Long tool calls**: before `toolPatienceSec` elapses (`toolPatienceSec - 30`s when `> 60`s, else `0.8 * toolPatienceSec`), pine replies that the tool is still running and delivers the eventual result in a follow-up message.
+- **History and resume**: pine keeps up to 200 session pointers in `~/.pine/acp/<id>/sessions.json` for programs supporting `session/resume`. After a restart or idle stop, matching conversations resume natively; after `/undo`, branching, moving, or if resume fails, pine opens a new session with a text transcript of messages and called tool names (omitting tool results).
+- **Process lifecycle, reasoning, images, context, and limits**:
+  - One process serves all conversations/sub-agents for that program and stops after `idleMinutes` (default `15`). Goal judges and swarm checkers run as one-shot tool-less sessions.
+  - Agent reasoning (`off` through `max`) maps to the program's `thought_level` / `thinking_level` / `reasoning_effort` option when exposed, falling back to the nearest supported level.
+  - Images are forwarded only when the program advertises `promptCapabilities.image`.
+  - Pine never compacts ACP conversations (registered window `100,000,000`); context occupancy, token usage, and cost come from `usage_update` and `PromptResponse.usage`.
+  - Usage limits (`_claude/rateLimit`) appear in Settings > Models and `pine acp list` with reset times; Antigravity `refusal` stops report as `"quota exceeded"`.
+  - Program `notice` updates log to `~/.pine/data/pine.log` (`ACP <id> in <conversation>: ...`) and stay out of replies.
+
+## Keys of `acp.json`
+
+`~/.pine/acp/acp.json` is managed by `pine acp` and the control API. User-editable tuning keys:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `idleMinutes` | `15` | Top-level: minutes without active turns before pine stops the program process. |
+| `toolPatienceSec` | `180` (`300` for Gemini, Claude, Codex, OpenCode) | Per-program (`harnesses.<id>.toolPatienceSec`): seconds the program waits on an MCP tool call before pine returns a still-running placeholder. |
+
+## Limitations and troubleshooting
+
+- **Unsupported**: Windows outside WSL (no OS sandbox), Python `uvx` registry packages, binary registry entries missing a `sha256`, and reasoning levels on programs without a reasoning option.
+
+| Symptom | Fix |
 |---|---|
-| `pine acp available` | What the ACP Registry offers that pine runs, with the version installed |
-| `pine acp add` | Install a program from the registry (checked against its checksum) or copy a local binary (`--local <path> [-- args...]`), and ask it for its models |
-| `pine acp login` | Sign in to a program, its own way, in your terminal |
-| `pine acp list` | The installed programs and their models |
-| `pine acp models` | Ask a program again which models it has |
-| `pine acp remove` | Remove a program with its sign-in |
-
-The control API has the same: `GET /acp`, `GET /acp/available`, `POST /acp/add`,
-`POST /acp/refresh`, `POST /acp/remove`, and for a sign-in `POST /acp/login`, `POST /acp/login/code`
-and `POST /acp/login/cancel` ([api.md](api.md)). No agent has a tool for any of it: only
-you install, sign in and remove.
-
-## How a conversation runs on it
-
-You write to the agent as always. pine hands your message to the program, and the program answers in
-its own loop. When it wants to act, it calls one of pine's tools, which pine offers it as an MCP
-server of its own: the same tools the agent has on any model. Each call goes through pine as any
-model's would: the sandbox, the approvals, the outside-content mark, plan mode. A no from you
-reaches the program as the tool's answer.
-
-- **Its own tools are off.** Where the program lets pine say so (Claude Agent, Antigravity, OpenCode), a session is opened as
-  a model and nothing more: without the program's own tools, and without what the account it is
-  signed in with brings (its settings, its connectors and MCP servers, its skills and instructions), so
-  it sees pine's prompt and pine's tools alone. Every program is offered no file system and no
-  terminal, every permission it asks for a tool of its own is refused, and it runs in a sandbox of its own in every mode: it reads its own folder,
-  writes its own home, and reaches the network (its vendor). It cannot read your files, pine's
-  configuration or any agent's workspace. If it uses a tool of its own anyway, the answer says so in
-  a line of pine's, and one that may have read something from outside (the web, a command) marks the
-  conversation as having read outside content.
-- **One program, many conversations.** pine starts a program at the first message to an agent that
-  runs on it, and stops it after 15 minutes without work (`idleMinutes` in `~/.pine/acp/acp.json`).
-  Each conversation and each sub-agent is a session of its own in it.
-- **A long tool call.** A program waits only so long for a tool (`toolPatienceSec`; Antigravity three
-  minutes). When a call takes longer, for example because pine waits for your yes, pine tells the
-  program that it still runs, and hands it the result in a message when it is there.
-- **History.** pine keeps the conversation as for any model. After a restart (of pine or of the
-  program) a conversation takes up the program's own session again where the program can resume one
-  (Claude Agent can) and the conversation is still what that session heard. After `/undo`, a branch
-  or a move, or where the program does not know the session any more, it gets a new session and is
-  told the conversation so far as text: what was said and which tools were called, not what they
-  returned.
-- **Usage limits.** Where a program says how much of its plan's limits is used (Claude Agent: the
-  five-hour and the weekly limit), its row in Settings > Models and `pine acp list` show it, with when
-  it resets. A turn that hits a limit fails with a message that names the limit and when it resets:
-  choose another model for the agent until then, or wait. Google Antigravity says nothing about its
-  limits until one is reached: a turn it ends at its quota fails with "quota exceeded".
-- **Its notices go to pine's log.** What the program says about itself (an MCP server that did not
-  start, another model it fell back to after a refusal) is not part of the answer: pine writes it into
-  its log (`~/.pine/data/pine.log`, a line `ACP <id> in <conversation>: ...`).
-- **Reasoning.** The agent's reasoning setting (`off` to `max`) is passed to the program's
-  `thought_level` option when it exposes one.
-- **No compaction by pine.** The program keeps its own context; when it reports its context
-  occupancy and window size (`usage_update`), pine displays them in the context indicator.
-- **The judge of a goal, the checker of a swarm.** Asked as one prompt in a session of its own,
-  without tools.
-- **Cost.** Shown where the program reports a cost (`usage_update.cost`). Subscription programs
-  that report tokens without a price (such as Antigravity) show token and context usage only.
-
-## Keys of acp.json
-
-`~/.pine/acp/acp.json` is written by `pine acp` and the control API. Edit it only to change these:
-
-| Key | What it is |
-|---|---|
-| `idleMinutes` | Minutes without work after which a program is stopped. 15 by default |
-| `toolPatienceSec` | Per program: how long it waits for a tool call. pine answers a longer call as still running a little before |
-
-## What does not work yet
-
-- A program on Windows outside WSL: pine has no sandbox there.
-- Programs of Python's packaging (`uvx` in the registry).
-- Reasoning levels are set only where the program offers them as an option.
-
-## Problems
-
-| What you see | What to do |
-|---|---|
-| `this computer has no sandbox for it` | pine runs ACP programs only in its sandbox: on Linux install bubblewrap (`pine init`) |
-| The answer is an error that the program wants a sign-in (`Authentication required`) | **Sign in** in Settings > Models > Agent Client Protocol, or `pine acp login <id>` and then `pine acp models <id>` |
-| `... runs on <program>. Choose another model there first.` | Another model for that agent (or the judge, the checker), then remove |
-| The agent says pine's tools are not there, or answers differently than the model you chose would | Look for the program's notices in `~/.pine/data/pine.log` (`ACP <id> in ...`): a server that did not start, a fallback to another model |
-| A line `[pine: <program> used a tool of its own ...]` | The program acted by itself; the sandbox held it. If it marked the conversation, what it read counts as outside content |
+| `this computer has no sandbox for it` | ACP requires a sandbox; on Linux install bubblewrap (`pine init`). |
+| `Authentication required` | Sign in via Settings > Models > Agent Client Protocol or `pine acp login <id>`, then `pine acp models <id>`. |
+| `... runs on <program>. Choose another model there first.` | Switch the named agent, `defaults.judge`, or `defaults.checker` to another model before `pine acp remove`. |
+| Tools missing or unexpected model fallback | Inspect `~/.pine/data/pine.log` for `ACP <id> in ...` notices (bridge failure, model fallback). |
+| `[pine: <program> used a tool of its own ...]` | The program acted outside pine's bridge; the sandbox contained it, and outside-facing tools tainted the conversation. |

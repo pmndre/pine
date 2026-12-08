@@ -24,19 +24,22 @@
 // When Streamdown is upgraded, read its defaults again (`defaultRehypePlugins`, the components
 // it draws, its controls) and run the desktop suite: its markdown test fails without each of the three.
 import { createCodePlugin } from "@streamdown/code";
+import type { HighlightResult } from "@streamdown/code";
 import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
-import { Children, createContext, createElement, isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Children, createContext, createElement, isValidElement, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
+import type { GrammarState } from "shiki/core";
 import { CLEAN } from "./markdown-clean.ts";
 export { CLEAN };
-import type { HighlightResult } from "@streamdown/code";
-import { defaultComponents, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
+import { Block, type BlockProps, defaultComponents, Streamdown, useIsCodeFenceIncomplete, type Components, type ControlsConfig, type ExtraProps } from "streamdown";
 import { CodeBlock, CodeBlockActions, CodeBlockContent, CodeBlockCopyButton, CodeBlockHeader, CodeBlockLine, CodeBlockTitle } from "@/components/ui/code-block";
 import { ImageLightboxAttachment, ImageLightboxTrigger } from "@/components/image-lightbox";
 import { DiffBlock } from "@/components/diff-block";
 import { MermaidBlock } from "@/components/mermaid-block";
 import { PINE_CODE_THEME } from "@/lib/code-theme";
+import { getLoadedHighlighter, hasFastHighlighter, loadHighlighter, type LineHighlighter } from "@/lib/highlighter";
+import { needsRawHtml, parsePlainParagraph, parseStandaloneFence } from "@/lib/markdown-fast";
 import { isMermaidLanguage, looksLikeMermaid } from "@/lib/mermaid-safe";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -104,7 +107,8 @@ function taskBoxes() {
 	return walk;
 }
 
-const REHYPE = [rehypeRaw, quietFootnotes, taskBoxes, [rehypeSanitize, CLEAN]] as const;
+const REHYPE_RAW = [rehypeRaw, quietFootnotes, taskBoxes, [rehypeSanitize, CLEAN]] as const;
+const REHYPE_PLAIN = [quietFootnotes, taskBoxes, [rehypeSanitize, CLEAN]] as const;
 
 const isWeb = (url: string) => /^https?:\/\//i.test(url);
 const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
@@ -351,85 +355,159 @@ function Code(props: React.ComponentProps<"code"> & ExtraProps) {
 	return <AnswerCode code={textOf(props.node).replace(/\n$/, "")} language={language} file={(title?.[1] ?? title?.[2] ?? title?.[3])?.trim() || undefined} />;
 }
 
-/** Bounded cache of Shiki highlight results keyed by `language\0code` so re-renders and tab switches skip re-tokenizing. */
-const CODE_HIGHLIGHT_CACHE = new Map<string, HighlightResult>();
-const CODE_HIGHLIGHT_MAX = 400;
-function cacheCodeTokens(key: string, tokens: HighlightResult): void {
-	if (CODE_HIGHLIGHT_CACHE.size >= CODE_HIGHLIGHT_MAX) {
-		const first = CODE_HIGHLIGHT_CACHE.keys().next().value;
-		if (first !== undefined) CODE_HIGHLIGHT_CACHE.delete(first);
+/** Bounded LRU cache of rendered code lines keyed by `language\0code` so re-renders and tab switches skip re-tokenizing. */
+const CODE_LINES_CACHE = new Map<string, ReactNode[]>();
+const CODE_LINES_MAX = 400;
+function getCachedCodeLines(key: string): ReactNode[] | undefined {
+	const hit = CODE_LINES_CACHE.get(key);
+	if (!hit) return undefined;
+	// Refresh LRU order
+	CODE_LINES_CACHE.delete(key);
+	CODE_LINES_CACHE.set(key, hit);
+	return hit;
+}
+function cacheCodeLines(key: string, lines: ReactNode[]): void {
+	if (CODE_LINES_CACHE.size >= CODE_LINES_MAX) {
+		const oldest = CODE_LINES_CACHE.keys().next().value;
+		if (oldest !== undefined) CODE_LINES_CACHE.delete(oldest);
 	}
-	CODE_HIGHLIGHT_CACHE.set(key, tokens);
+	CODE_LINES_CACHE.set(key, lines);
 }
 
-/** The lines of a block, colored by Streamdown's highlighter in pine's code colors (CODE_THEME), or plain
- *  while the highlighter loads and for a language it does not know. */
+function tokensToLines(result: HighlightResult): ReactNode[] {
+	return result.tokens.map((line) =>
+		line.map((token, i) => {
+			const raw = token.htmlStyle as Record<string, string> | undefined;
+			if (!raw) return token.content;
+			const color = raw.color;
+			const fontStyle = raw["--shiki-dark-font-style"] ?? raw["font-style"];
+			const fontWeight = raw["--shiki-dark-font-weight"] ?? raw["font-weight"];
+			const textDecoration = raw["--shiki-dark-text-decoration"] ?? raw["text-decoration"];
+			if (!color && !fontStyle && !fontWeight && !textDecoration) return token.content;
+			return (
+				<span key={i} style={{ color, fontStyle, fontWeight, textDecoration }}>
+					{token.content}
+				</span>
+			);
+		}),
+	);
+}
+
+/**
+ * Highlights a code block's lines in pine's code colors (`PINE_CODE_THEME`):
+ * - Completed blocks hit a bounded LRU cache in O(1) with zero Shiki work.
+ * - Common languages (`lib/highlighter.tsx`) stream incrementally line-by-line via Shiki grammar
+ *   state (O(1) per streamed line, synchronous once loaded, zero flash and zero fence-close stall).
+ * - Rarer languages fall back to `@streamdown/code` with a leading+trailing throttle and retain
+ *   already-highlighted lines while new lines arrive so code never flashes back to plain text.
+ */
 function useCodeLines(code: string, language: string, incomplete: boolean): ReactNode[] {
-	const known = language !== "" && PLUGINS.code.supportsLanguage(language as never);
-	const key = known ? `${language}\0${code}` : "";
-	const [late, setLate] = useState<{ key: string; tokens: HighlightResult } | undefined>();
-	const cached = known ? CODE_HIGHLIGHT_CACHE.get(key) : undefined;
-	// Try synchronous highlight only for complete blocks not yet cached, without calling setState during render.
-	const syncTokens = useMemo(() => {
-		if (!known || incomplete) return undefined;
-		const hit = CODE_HIGHLIGHT_CACHE.get(key);
-		if (hit) return hit;
-		const now = PLUGINS.code.highlight({ code, language: language as never, themes: CODE_THEMES, isIncomplete: false }, () => {});
-		if (now) cacheCodeTokens(key, now);
-		return now ?? undefined;
-	}, [known, incomplete, key, code, language]);
+	const fastSupported = language !== "" && hasFastHighlighter(language);
+	const fallbackSupported = !fastSupported && language !== "" && PLUGINS.code.supportsLanguage(language as never);
+	const key = fastSupported || fallbackSupported ? `${language}\0${code}` : "";
+	const cached = !incomplete && key ? getCachedCodeLines(key) : undefined;
+
+	// Fast incremental path (shiki/core JS engine with grammar state)
+	const syncHl = fastSupported ? getLoadedHighlighter(language) : null;
+	const [asyncHl, setAsyncHl] = useState<{ language: string; hl: LineHighlighter | null } | undefined>();
+	const fastHl = syncHl ?? (asyncHl?.language === language ? asyncHl.hl : null);
 
 	useEffect(() => {
-		if (!known || syncTokens || cached) return;
+		if (!fastSupported || syncHl || cached) return;
+		let alive = true;
+		void loadHighlighter(language).then((hl) => {
+			if (alive) setAsyncHl({ language, hl });
+		});
+		return () => {
+			alive = false;
+		};
+	}, [fastSupported, syncHl, cached, language]);
+
+	const committedRef = useRef<{
+		hl: LineHighlighter | null;
+		text: string;
+		lines: ReactNode[];
+		state?: GrammarState;
+	}>({ hl: null, text: "", lines: [] });
+
+	// Fallback path (@streamdown/code for rare languages)
+	const [fallback, setFallback] = useState<{ key: string; lines: ReactNode[] } | undefined>();
+	const lastFallbackRef = useRef<{ language: string; lines: ReactNode[] } | undefined>(undefined);
+	const throttleRef = useRef<{ timer: number | undefined; lastAt: number }>({ timer: undefined, lastAt: 0 });
+
+	useEffect(() => {
+		if (!fallbackSupported || cached) return;
 		let alive = true;
 		const run = () => {
-			const now = PLUGINS.code.highlight({ code, language: language as never, themes: CODE_THEMES, isIncomplete: incomplete }, (tokens) => {
-				if (!incomplete) cacheCodeTokens(key, tokens);
-				if (alive) setLate({ key, tokens });
-			});
-			if (now) {
-				if (!incomplete) cacheCodeTokens(key, now);
-				if (alive) setLate({ key, tokens: now });
-			}
+			throttleRef.current.timer = undefined;
+			throttleRef.current.lastAt = performance.now();
+			const finish = (tokens: HighlightResult) => {
+				const built = tokensToLines(tokens);
+				if (!incomplete) cacheCodeLines(key, built);
+				lastFallbackRef.current = { language, lines: built };
+				if (alive) setFallback({ key, lines: built });
+			};
+			const now = PLUGINS.code.highlight({ code, language: language as never, themes: CODE_THEMES, isIncomplete: incomplete }, finish);
+			if (now) finish(now);
 		};
-		// While a code fence is actively streaming, throttle Shiki re-highlighting instead of tokenizing every delta.
 		if (incomplete) {
-			const timer = window.setTimeout(run, 150);
+			const elapsed = performance.now() - throttleRef.current.lastAt;
+			const wait = elapsed >= 120 ? 0 : 120 - elapsed;
+			if (throttleRef.current.timer !== undefined) window.clearTimeout(throttleRef.current.timer);
+			throttleRef.current.timer = window.setTimeout(run, wait);
 			return () => {
 				alive = false;
-				window.clearTimeout(timer);
+				if (throttleRef.current.timer !== undefined) {
+					window.clearTimeout(throttleRef.current.timer);
+					throttleRef.current.timer = undefined;
+				}
 			};
 		}
 		run();
 		return () => {
 			alive = false;
 		};
-	}, [known, syncTokens, cached, key, code, language, incomplete]);
+	}, [fallbackSupported, cached, key, code, language, incomplete]);
 
-	const tokens = syncTokens ?? cached ?? (late?.key === key ? late.tokens : undefined);
 	return useMemo(() => {
-		if (!tokens) return code.split("\n");
-		// With two themes, a token's look is in its htmlStyle: its color, and its font style/weight as
-		// variables, which are read here since both themes are pine's.
-		return tokens.tokens.map((line) =>
-			line.map((token, i) => {
-				const style = (token.htmlStyle ?? {}) as Record<string, string>;
-				return (
-					<span
-						key={i}
-						style={{
-							color: style.color,
-							fontStyle: style["--shiki-dark-font-style"] ?? style["font-style"],
-							fontWeight: style["--shiki-dark-font-weight"] ?? style["font-weight"],
-							textDecoration: style["--shiki-dark-text-decoration"] ?? style["text-decoration"],
-						}}
-					>
-						{token.content}
-					</span>
-				);
-			}),
-		);
-	}, [tokens, code]);
+		if (cached) return cached;
+
+		if (fastSupported && fastHl) {
+			let cur = committedRef.current;
+			if (cur.hl !== fastHl || !code.startsWith(cur.text)) {
+				cur = { hl: fastHl, text: "", lines: [] };
+			}
+			const end = code.lastIndexOf("\n") + 1;
+			if (end > cur.text.length) {
+				const res = fastHl.highlight(code.slice(cur.text.length, end - 1), cur.state);
+				cur = {
+					hl: fastHl,
+					text: code.slice(0, end),
+					lines: [...cur.lines, ...res.lines],
+					state: res.state,
+				};
+			}
+			committedRef.current = cur;
+			const tail = code.slice(end);
+			const lines = [...cur.lines, fastHl.highlight(tail, cur.state).lines[0]];
+			if (!incomplete && key) cacheCodeLines(key, lines);
+			return lines;
+		}
+
+		if (fallbackSupported) {
+			if (fallback?.key === key) return fallback.lines;
+			const rawLines = code.split("\n");
+			const prev = lastFallbackRef.current;
+			// Keep already-highlighted prefix lines visible while streaming so the block never flashes plain.
+			if (prev && prev.language === language && prev.lines.length > 0) {
+				const keep = Math.min(prev.lines.length, Math.max(0, rawLines.length - 1));
+				if (keep > 0) return [...prev.lines.slice(0, keep), ...rawLines.slice(keep)];
+			}
+			return rawLines;
+		}
+
+		return code.split("\n");
+	}, [cached, fastSupported, fastHl, fallbackSupported, fallback, key, code, language, incomplete]);
 }
 
 /**
@@ -440,9 +518,10 @@ function useCodeLines(code: string, language: string, incomplete: boolean): Reac
  * this computer: where the app uses another machine's pine, there is none, and while the block is
  * still being written it waits.
  */
-function AnswerCode({ code, language, file }: { code: string; language: string; file?: string }) {
+const AnswerCode = memo(function AnswerCode({ code, language, file, incomplete: incompleteProp }: { code: string; language: string; file?: string; incomplete?: boolean }) {
 	const where = useContext(WhereContext);
-	const incomplete = useIsCodeFenceIncomplete();
+	const ctxIncomplete = useIsCodeFenceIncomplete();
+	const incomplete = incompleteProp ?? ctxIncomplete;
 	if (language === "diff" || language === "patch") return <DiffBlock text={code} language={language} file={file} />;
 	if (isMermaidLanguage(language)) {
 		const { onCopy, onAttach } = lightboxActions("", where);
@@ -450,14 +529,15 @@ function AnswerCode({ code, language, file }: { code: string; language: string; 
 	}
 	if ((language === "" || language === "flowchart") && looksLikeMermaid(code)) {
 		const { onCopy, onAttach } = lightboxActions("", where);
-		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} />} />;
+		return <MermaidBlock code={code} language="mermaid" file={file} incomplete={incomplete} onCopy={onCopy} onAttach={onAttach} fallback={<HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />} />;
 	}
-	return <HighlightedCode code={code} language={language} file={file} />;
-}
+	return <HighlightedCode code={code} language={language} file={file} incomplete={incomplete} />;
+});
 
-function HighlightedCode({ code, language, file }: { code: string; language: string; file?: string }) {
+const HighlightedCode = memo(function HighlightedCode({ code, language, file, incomplete: incompleteProp }: { code: string; language: string; file?: string; incomplete?: boolean }) {
 	const where = useContext(WhereContext);
-	const incomplete = useIsCodeFenceIncomplete();
+	const ctxIncomplete = useIsCodeFenceIncomplete();
+	const incomplete = incompleteProp ?? ctxIncomplete;
 	const lines = useCodeLines(code, language, incomplete);
 	const runnable = Boolean(where?.session) && SHELLS.has(language) && !store.remote;
 	// The header names the file the block's opening line gives (```ts title="src/app.ts"), with a file's
@@ -490,7 +570,7 @@ function HighlightedCode({ code, language, file }: { code: string; language: str
 			</CodeBlockContent>
 		</CodeBlock>
 	);
-}
+});
 
 // A table is shadcn's Table, not Streamdown's own (a frame of its own that stops at 300 pixels and
 // scrolls inside the conversation). It scrolls sideways in a ScrollArea, as shadcn scrolls sideways,
@@ -631,6 +711,37 @@ const LINK_SAFETY = { enabled: false } as const;
 // Details above. `data-slot="markdown"` and `data-live` are what the tests look for.
 const LOOK = "cursor-auto select-text wrap-anywhere";
 
+/**
+ * Memoized block renderer for Streamdown that fast-paths standalone fenced code blocks and plain
+ * prose paragraphs directly to React elements, and skips `rehype-raw` (`parse5`) on blocks without
+ * `<` while preserving `quietFootnotes`, `taskBoxes`, and `rehype-sanitize(CLEAN)` everywhere.
+ */
+const FastBlock = memo(
+	function FastBlock(props: BlockProps) {
+		const { content, isIncomplete, dir } = props;
+		const fence = parseStandaloneFence(content);
+		if (fence) {
+			return <AnswerCode code={fence.code} language={fence.language} file={fence.file} incomplete={Boolean(isIncomplete) || !fence.closed} />;
+		}
+		const plain = parsePlainParagraph(content);
+		if (plain !== null) {
+			return dir ? <p dir={dir}>{plain}</p> : <p>{plain}</p>;
+		}
+		const rehypePlugins = needsRawHtml(content) ? REHYPE_RAW : REHYPE_PLAIN;
+		return <Block {...props} rehypePlugins={rehypePlugins as never} />;
+	},
+	(a, b) =>
+		a.content === b.content &&
+		a.isIncomplete === b.isIncomplete &&
+		a.dir === b.dir &&
+		a.index === b.index &&
+		a.shouldNormalizeHtmlIndentation === b.shouldNormalizeHtmlIndentation &&
+		a.components === b.components &&
+		a.rehypePlugins === b.rehypePlugins &&
+		a.remarkPlugins === b.remarkPlugins &&
+		Boolean(a.animatePlugin) === Boolean(b.animatePlugin),
+);
+
 /** Markdown, drawn into the page. While `live`, the text grows; what the reader opened stays open. `follow` takes the
  *  links that are not web addresses, for text of pine's own: an answer has none, and its such links stay words. */
 export const Markdown = memo(
@@ -642,7 +753,22 @@ export const Markdown = memo(
 		return (
 			<WhereContext.Provider value={stableWhere}>
 				<FollowContext.Provider value={follow}>
-					<Streamdown data-slot="markdown" data-live={live || undefined} className={LOOK} caret="block" rehypePlugins={REHYPE as never} components={COMPONENTS} plugins={PLUGINS} controls={CONTROLS} linkSafety={LINK_SAFETY} shikiTheme={CODE_THEMES} isAnimating={!!live} lineNumbers={false}>
+					<Streamdown
+						data-slot="markdown"
+						data-live={live || undefined}
+						className={LOOK}
+						caret={live ? "block" : undefined}
+						parseIncompleteMarkdown={Boolean(live)}
+						BlockComponent={FastBlock}
+						rehypePlugins={REHYPE_RAW as never}
+						components={COMPONENTS}
+						plugins={PLUGINS}
+						controls={CONTROLS}
+						linkSafety={LINK_SAFETY}
+						shikiTheme={CODE_THEMES}
+						isAnimating={Boolean(live)}
+						lineNumbers={false}
+					>
 						{text}
 					</Streamdown>
 				</FollowContext.Provider>

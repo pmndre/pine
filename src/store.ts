@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { PineEvent, PublishOptions, Task, TaskStatus } from "./types.ts";
+import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
 const SCHEMA = `
@@ -23,7 +23,15 @@ CREATE TABLE IF NOT EXISTS tasks (
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status, id);
 CREATE INDEX IF NOT EXISTS tasks_agent_session ON tasks(agent, session, id);
 CREATE INDEX IF NOT EXISTS tasks_parent ON tasks(parent);
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, task INTEGER NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+  answer TEXT, by TEXT, message INTEGER, created INTEGER NOT NULL, decided INTEGER, UNIQUE (task, at)
+);
+CREATE INDEX IF NOT EXISTS questions_state ON questions(state, task);
 `;
+
+/** The task `t` is in a conversation the owner writes in (`ownerWrites`): only there is a question kept, listed and settled. */
+const OWNER_WRITES = "instr(t.session, '~') = 0 AND substr(t.session, 1, 1) != '_'";
 
 function tx<T>(db: DatabaseSync, fn: () => T): T {
 	db.exec("BEGIN");
@@ -41,7 +49,10 @@ export function openDb(dataDir: string): DatabaseSync {
 	fs.mkdirSync(dataDir, { recursive: true });
 	const db = new DatabaseSync(path.join(dataDir, "pine.db"));
 	db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+	const questions = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'questions'").get());
 	db.exec(SCHEMA);
+	// Questions asked before they had a table of their own: those of each conversation's latest turn, which were open then.
+	if (!questions) db.exec(`INSERT OR IGNORE INTO questions (task, at, created) SELECT t.id, j.key, COALESCE(json_extract(j.value, '$.when'), t.started, t.created) FROM tasks t, json_each(t.meta, '$.asked') j WHERE ${OWNER_WRITES} AND t.id IN (SELECT MAX(id) FROM tasks WHERE (parent IS NULL OR kind = 'thread') AND json_extract(meta, '$.steered') IS NULL GROUP BY agent, session)`);
 	return db;
 }
 
@@ -128,6 +139,7 @@ export class Bus {
 			const updMeta = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
 			for (const r of metaRows) updMeta.run(scrubJson(r.meta), r.id);
 
+			this.db.prepare("UPDATE questions SET answer = replace(answer, ?, '[redacted]') WHERE instr(answer, ?) > 0").run(secret, secret);
 			// Messages that were taken back wait in private storage for a redo (src/undo.ts): they are tasks all the same.
 			const kvRows = this.db.prepare("SELECT key, value FROM kv WHERE substr(key, 1, 7) = 'undone:' AND (instr(value, ?) > 0 OR instr(value, ?) > 0)").all(secret, escaped) as Array<{ key: string; value: string }>;
 			const updKv = this.db.prepare("UPDATE kv SET value = ? WHERE key = ?");
@@ -290,12 +302,13 @@ export class State {
 		return row ? (parse(row.value) as T) : undefined;
 	}
 
-	set(key: string, value: unknown, opts: { source?: string; cause?: PineEvent | null } = {}): void {
+	/** The `state/<key>` event carries the writer's trust: "untrusted" unless the caller vouches for it. */
+	set(key: string, value: unknown, opts: { source?: string; cause?: PineEvent | null; trust?: Trust } = {}): void {
 		if (!key || /[+#]/.test(key)) throw new Error(`invalid state key: ${JSON.stringify(key)}`);
 		const previous = this.get(key);
 		if (value === undefined || value === null) this.db.prepare("DELETE FROM state WHERE key = ?").run(key);
 		else this.db.prepare("INSERT INTO state (key, value, ts, source) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts, source = excluded.source").run(key, JSON.stringify(value), Date.now(), opts.source ?? "pine");
-		if (JSON.stringify(previous) !== JSON.stringify(value ?? undefined)) this.bus.publish(`state/${key}`, { value: value ?? null, previous: previous ?? null }, { source: opts.source ?? "pine", cause: opts.cause, hop: Boolean(opts.cause) });
+		if (JSON.stringify(previous) !== JSON.stringify(value ?? undefined)) this.bus.publish(`state/${key}`, { value: value ?? null, previous: previous ?? null }, { source: opts.source ?? "pine", cause: opts.cause, hop: Boolean(opts.cause), trust: opts.trust });
 	}
 
 	list(patterns: string | string[] = "#"): Array<{ key: string; value: unknown; ts: number; source: string }> {
@@ -364,6 +377,34 @@ export class Kv {
 	}
 }
 
+export type QuestionState = "open" | "answered" | "cancelled";
+
+/**
+ * A message of the owner's own came into the question's conversation after it was asked: a message
+ * (or one through a source that wants an answer) that is a turn of its own and came after the
+ * question's turn, or one steered into running work after the question. That answers it, with
+ * whatever else it says. A turn a schedule or an event started is none, nor one marked by outside
+ * content (`meta.tainted`), nor the answer to one other question (`meta.answers`). Derived, not stored: a message taken back with undo answers nothing.
+ */
+const ANSWERED_BY_MESSAGE = `EXISTS (SELECT 1 FROM tasks a JOIN tasks m ON m.agent = a.agent AND m.session = a.session AND m.id > a.id WHERE a.id = q.task AND m.parent IS NULL AND json_extract(m.meta, '$.trust') = 'owner' AND json_extract(m.meta, '$.tainted') IS NULL AND json_extract(m.meta, '$.answers') IS NULL AND (m.kind = 'prompt' OR (m.kind = 'event' AND m.reply IS NOT NULL)) AND (json_extract(m.meta, '$.steered') IS NULL OR m.created >= q.created))`;
+
+/** An explicitly-answered question whose answering task was removed (withdrawn or undone); if redo puts that task back, it is answered again. */
+const ANSWER_GONE = "q.state = 'answered' AND q.message IS NOT NULL AND q.message NOT IN (SELECT id FROM tasks)";
+
+/** A question as kept (`TaskStore.questions`): what was asked, from its turn, and how it was settled. `by`: "message" (the owner's next message), "api", or "source:<name>". */
+export interface KeptQuestion extends Omit<AskedQuestion, "when"> {
+	id: number;
+	agent: string;
+	session: string;
+	task: number;
+	at: number;
+	state: QuestionState;
+	answer?: string;
+	by?: string;
+	created: number;
+	decided?: number;
+}
+
 export class TaskStore {
 	private db: DatabaseSync;
 	private insertStmt: ReturnType<DatabaseSync["prepare"]>;
@@ -410,20 +451,68 @@ export class TaskStore {
 		return Boolean(this.db.prepare("SELECT 1 FROM tasks WHERE status = 'done' AND kind = 'prompt' AND json_extract(meta, '$.trust') = 'owner' LIMIT 1").get());
 	}
 
-	/** The latest turn of each conversation, or of one conversation: its latest top-level task (or message from another conversation) that is not steered into running work. */
-	latestTurns(agent?: string, session?: string): Task[] {
-		const where = ["(parent IS NULL OR kind = 'thread')", "json_extract(meta, '$.steered') IS NULL", ...(agent ? ["agent = ?"] : []), ...(session ? ["session = ?"] : [])];
-		const args = [...(agent ? [agent] : []), ...(session ? [session] : [])];
-		return this.db
-			.prepare(`SELECT * FROM tasks WHERE id IN (SELECT MAX(id) FROM tasks WHERE ${where.join(" AND ")} GROUP BY agent, session)`)
-			.all(...args)
-			.map((r) => this.fromRow(r));
+	/**
+	 * A question a turn asked its owner (`TaskMeta.asked[at]`), kept until it is settled. What was asked
+	 * stays in the task; the row holds whether and how it was answered. It belongs to its turn: it goes,
+	 * moves and comes back with it (reset, rename, undo and redo, branch).
+	 */
+	addQuestion(task: number, at: number, created = Date.now()): number {
+		return Number(this.db.prepare("INSERT INTO questions (task, at, created) VALUES (?, ?, ?)").run(task, at, created).lastInsertRowid);
 	}
 
-	/** When the latest message steered into this task came (ms), if any did. */
-	lastSteered(id: number): number | undefined {
-		const row = this.db.prepare("SELECT MAX(created) AS at FROM tasks WHERE parent IS NULL AND json_extract(meta, '$.steered') = ?").get(id) as { at: number | null } | undefined;
-		return row?.at ?? undefined;
+	/**
+	 * Questions whose turn is still there, newest first: by id, by their place in a turn, or by state,
+	 * agent and conversation. One still open counts as answered once a message of the owner's own came
+	 * into its conversation after it (`ANSWERED_BY_MESSAGE`): a turn a schedule or an event started does not.
+	 */
+	questions(q: { id?: number; task?: number; at?: number; state?: QuestionState; agent?: string; session?: string; limit?: number } = {}): KeptQuestion[] {
+		const where: string[] = [];
+		const args: (string | number)[] = [];
+		if (q.id !== undefined) where.push("id = ?"), args.push(q.id);
+		if (q.task !== undefined) where.push("task = ?", "at = ?"), args.push(q.task, q.at ?? 0);
+		if (q.state) where.push("now = ?"), args.push(q.state);
+		if (q.agent) where.push("agent = ?"), args.push(q.agent);
+		if (q.session) where.push("session = ?"), args.push(q.session);
+		const told = `(q.state = 'open' OR (${ANSWER_GONE})) AND ${ANSWERED_BY_MESSAGE}`;
+		const gone = `${ANSWER_GONE} AND NOT ${ANSWERED_BY_MESSAGE}`;
+		const sql = `SELECT * FROM (SELECT q.*, t.agent, t.session, t.meta, CASE WHEN ${told} THEN 'answered' WHEN ${gone} THEN 'open' ELSE q.state END AS now, CASE WHEN ${told} THEN 'message' WHEN ${gone} THEN NULL ELSE q.by END AS who, CASE WHEN ${told} OR ${gone} THEN NULL ELSE q.answer END AS ans, CASE WHEN ${told} OR ${gone} THEN NULL ELSE q.decided END AS dec FROM questions q JOIN tasks t ON t.id = q.task WHERE ${OWNER_WRITES})${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
+		const limit = Number.isFinite(q.limit) ? Math.min(Math.max(Math.floor(q.limit!), 1), 1000) : 100;
+		return (this.db.prepare(sql).all(...args, limit) as any[]).flatMap((r) => {
+			const asked = (parse(r.meta)?.asked as AskedQuestion[] | undefined)?.[r.at];
+			if (!asked) return [];
+			const { when: _, ...shown } = asked;
+			return [{ id: r.id, agent: r.agent, session: r.session, task: r.task, at: r.at, ...shown, state: r.now, ...(r.ans != null ? { answer: r.ans } : {}), ...(r.who != null ? { by: r.who } : {}), created: r.created, ...(r.dec != null ? { decided: r.dec } : {}) }];
+		});
+	}
+
+	/** Settle a question that is open, once, in one statement: false when it was settled already, or a message of the owner's answered it. */
+	settleQuestion(id: number, state: Exclude<QuestionState, "open">, by: string, answer?: string, message?: number): boolean {
+		return Number(this.db.prepare(`UPDATE questions AS q SET state = ?, answer = ?, by = ?, message = ?, decided = ? WHERE q.id = ? AND (q.state = 'open' OR (${ANSWER_GONE})) AND q.task IN (SELECT id FROM tasks) AND NOT ${ANSWERED_BY_MESSAGE}`).run(state, answer ?? null, by, message ?? null, Date.now(), id).changes) === 1;
+	}
+
+	/** Move an answered question's task link when a steered answer is requeued as a standalone turn. */
+	repointQuestionAnswer(fromTask: number, toTask: number): void {
+		this.db.prepare("UPDATE questions SET message = ? WHERE message = ?").run(toTask, fromTask);
+	}
+
+	/**
+	 * Drop questions settled before the window, by a message too, and those whose turn has been gone for
+	 * it. A turn taken back by undo may come back with a redo, so its questions wait out the window too.
+	 */
+	pruneQuestions(olderThanMs: number): number {
+		return Number(this.db.prepare(`DELETE FROM questions AS q WHERE COALESCE(q.decided, q.created) < ? AND ((q.state != 'open' AND NOT (${ANSWER_GONE})) OR q.task NOT IN (SELECT id FROM tasks) OR ${ANSWERED_BY_MESSAGE})`).run(Date.now() - olderThanMs).changes);
+	}
+
+	/** Delete tasks for good (a conversation reset or removed, an agent erased), and their questions with them. */
+	private drop(sql: string, ...args: string[]): number {
+		return tx(this.db, () => {
+			const ids = (this.db.prepare(`${sql} RETURNING id`).all(...args) as Array<{ id: number }>).map((r) => r.id);
+			for (let i = 0; i < ids.length; i += 400) {
+				const chunk = ids.slice(i, i + 400);
+				this.db.prepare(`DELETE FROM questions WHERE task IN (${chunk.map(() => "?").join(", ")})`).run(...chunk);
+			}
+			return ids.length;
+		});
 	}
 
 	/** Named sessions of an agent that have had tasks, most recently used first, with each session's first owner prompt as `topic`. */
@@ -460,7 +549,7 @@ export class TaskStore {
 		if (!sessions.length) return 0;
 		const marks = sessions.map(() => "?").join(", ");
 		const sql = `WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? AND session IN (${marks}) UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.kind != 'thread') DELETE FROM tasks WHERE id IN (SELECT id FROM gone)`;
-		return Number(this.db.prepare(sql).run(agent, ...sessions).changes);
+		return this.drop(sql, agent, ...sessions);
 	}
 
 	/**
@@ -473,13 +562,13 @@ export class TaskStore {
 		if (!sessions.length) return 0;
 		const marks = sessions.map(() => "?").join(", ");
 		const sql = `WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? AND session IN (${marks}) AND status NOT IN ('pending', 'running') UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.session LIKE '\\_t%' ESCAPE '\\' AND t.status NOT IN ('pending', 'running')) DELETE FROM tasks WHERE id IN (SELECT id FROM gone)`;
-		return Number(this.db.prepare(sql).run(agent, ...sessions).changes);
+		return this.drop(sql, agent, ...sessions);
 	}
 
 	/** Delete everything an agent was ever asked, with all the work that started (except messages sent into other agents' named conversations): for an agent that is removed. */
 	forgetAgent(agent: string): number {
 		const sql = "WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.kind != 'thread') DELETE FROM tasks WHERE id IN (SELECT id FROM gone)";
-		return Number(this.db.prepare(sql).run(agent).changes);
+		return this.drop(sql, agent);
 	}
 
 	/**
@@ -569,16 +658,41 @@ export class TaskStore {
 	copy(rows: Task[], session: string, agent?: string): Map<number, number> {
 		const ids = new Map<number, number>();
 		if (!rows.length) return ids;
+		const sorted = [...rows].sort((a, b) => a.id - b.id);
+		const answered: Array<{ id: number; meta: Task["meta"] }> = [];
 		const insert = this.db.prepare("INSERT INTO tasks (agent, session, kind, prompt, status, priority, created, started, finished, result, error, event, hops, parent, depth, reply, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+		const readQ = this.db.prepare("SELECT id, at, state, answer, by, message, created, decided FROM questions WHERE task = ? ORDER BY id ASC");
+		const insertQ = this.db.prepare("INSERT INTO questions (task, at, state, answer, by, message, created, decided) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
 		tx(this.db, () => {
-			for (const t of [...rows].sort((a, b) => a.id - b.id)) {
+			for (const t of sorted) {
 				const meta = { ...(t.meta ?? {}) } as Task["meta"];
 				if (meta.root !== undefined) meta.root = ids.get(meta.root);
 				if (meta.root === undefined) delete meta.root;
 				if (meta.quotes) meta.quotes = meta.quotes.map((q) => (!q.source || typeof q.source === "string" || !ids.has(q.source.task) ? q : { ...q, source: { ...q.source, task: ids.get(q.source.task) as number } }));
 				const parent = t.parent !== undefined ? ids.get(t.parent) : undefined;
 				const r = insert.run(agent ?? t.agent, session, t.kind, t.prompt, t.status, t.priority, t.created, t.started ?? null, t.finished ?? null, t.result ?? null, t.error ?? null, t.event ?? null, t.hops, parent ?? null, t.depth, t.reply ? JSON.stringify(t.reply) : null, JSON.stringify(meta));
-				ids.set(t.id, Number(r.lastInsertRowid));
+				const newId = Number(r.lastInsertRowid);
+				ids.set(t.id, newId);
+				if (meta.answers !== undefined) answered.push({ id: newId, meta });
+			}
+			// Second pass once every copied task has its new id: keep answers whose turn was copied too, and reopen those branched before their answer.
+			const qIds = new Map<number, number>();
+			for (const t of sorted) {
+				if (!t.meta?.asked?.length) continue;
+				const taskId = ids.get(t.id)!;
+				for (const q of readQ.all(t.id) as Array<{ id: number; at: number; state: string; answer: string | null; by: string | null; message: number | null; created: number; decided: number | null }>) {
+					const reopened = q.state === "answered" && q.message != null && !ids.has(q.message);
+					const message = q.message != null && ids.has(q.message) ? ids.get(q.message)! : null;
+					const r = insertQ.run(taskId, q.at, reopened ? "open" : q.state, reopened ? null : q.answer, reopened ? null : q.by, reopened ? null : message, q.created, reopened ? null : q.decided);
+					qIds.set(q.id, Number(r.lastInsertRowid));
+				}
+			}
+			if (qIds.size && answered.length) {
+				const updateMeta = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
+				for (const { id, meta } of answered) {
+					const mapped = qIds.get(meta.answers!);
+					if (mapped !== undefined) updateMeta.run(JSON.stringify({ ...meta, answers: mapped }), id);
+				}
 			}
 		});
 		return ids;

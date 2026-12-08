@@ -1,160 +1,105 @@
 # Operating apps on the computer
 
-The bundled `computer` MCP server lets an agent operate desktop apps on the computer running pine,
-much like a person does: reading windows, pressing buttons, filling in fields, picking from menus,
-clicking, and typing. It's meant for things that don't have a command line or web page: a note in
-Notes, a system setting, or an app you built.
+The bundled `computer` MCP server lets an agent operate apps on the machine running pine—reading windows, pressing controls, setting text, picking menus, clicking, and typing—for apps without a CLI or web interface.
 
-It works on macOS, Windows, and Linux with X11. Under Wayland or without a screen, the tools aren't
-available (`pine check` notes this on the agent's `apps` line). `pine init` writes
-`"computer": { "pine": "computer" }` into `pine.json`. Remove that entry or set `"enabled": false`
-to turn app control off.
+Works on macOS, Windows, and Linux under X11. Unavailable under Wayland or without a display (`pine check` reports this on the agent's `apps` line). `pine init` adds `"computer": { "pine": "computer" }` to `pine.json`; remove it or set `"enabled": false` to disable.
 
-## Who has it
+## Who gets it
 
-App control runs with your whole account, so it's only available to agents in `auto` or `bypass`
-mode (like the main agent by default), and only in your own conversations. Pine asks for permission
-once per app. Sub-agents inherit that access and those approvals when `subagents.mcp` is on (the
-default).
+App control runs with your full account, so pine registers it only for owner conversations of agents in `auto` or `bypass` mode (such as `main` by default). Sub-agents inherit access and existing per-app approvals when `subagents.mcp` is on (default), but cannot prompt you for a new app.
 
-Agents in `safe` or `manual` mode don't get app control, and neither do runs triggered from outside
-(email, webhooks, or someone else's messages). `request_access` won't grant it either: switch the
-agent to `auto` mode (`/mode auto`, or set `mode` in its `agent.json`; [security.md](security.md),
-"The whole account").
+Agents in `safe` or `manual` mode and runs triggered by outside events do not get app control. `request_access` cannot enable it—switch the agent to `auto` (`/mode auto`, or `mode` in `agent.json`; [security.md](security.md)).
 
-## Two ways to work
+## Accessibility outline vs. screenshots
 
-With any model, `app_snapshot` reads a window from the accessibility tree and returns it as a text
-outline:
+- **Outline (`app_snapshot`)**: Works with any model. Reads the window's accessibility tree into a compact text outline with control references (`[ref=e7]`) for `app_press` and `app_set_text`. References invalidate when the window changes; take a fresh snapshot after acting.
+- **Screenshots (`app_screenshot`)**: For vision models, drawings, maps, custom canvases, games, or visual checks. `app_click`, `app_drag`, and `app_scroll` take pixel coordinates (`x`, `y`) relative to the last screenshot regardless of window position or display scaling. Covered windows can still be captured; menus or sheets bring the app forward.
 
-```
-TextEdit, window 1 "Untitled".
-- button "Bold" [ref=e7]
-- text area [ref=e2] (focused): "Dear Ada"
-```
+Prefer `app_snapshot` when it works. Browser-based apps (Slack, VS Code) often expose fuller accessibility trees starting on the second snapshot.
 
-Each reference stays valid as long as its control exists, so take a fresh snapshot after anything
-changes.
+## Tools
 
-If your model supports vision, `app_screenshot` captures a picture of the window, and `app_click`,
-`app_drag`, and `app_scroll` take pixel coordinates (`x`, `y`) relative to that image regardless of
-where the window sits on screen. Even a covered window can be captured; opening a menu or sheet
-brings the app to the front.
-
-Stick to the text outline whenever it works. Fall back to pictures for drawings, maps, custom views,
-apps with sparse accessibility trees (like games that draw their own UI), or visual checks.
-Browser-based apps like Slack and Visual Studio Code often report more details from the second
-snapshot onward.
-
-## The tools
-
-Tools are named `mcp__computer__apps`, `mcp__computer__app_open`, and so on. Every tool except
-`apps` takes an `app` parameter: the name shown by `apps` (case-insensitive, like `TextEdit`), a
-bundle id (`com.apple.TextEdit`), or on Windows and Linux the program or window class (`notepad`,
-`gedit`).
+Registered as `mcp__computer__<tool>` (or actions of the `computer` tool in owner conversations). Every tool except `apps` takes `app`: the name from `apps` (case-insensitive, e.g. `TextEdit`), a macOS bundle id (`com.apple.TextEdit`), or on Windows/Linux the program or window class (`notepad`, `gedit`). Calls execute serially.
 
 | Tool | What it does |
 |---|---|
-| `apps` | Lists running apps, their windows (front first), and screens. Doesn't prompt for approval |
-| `app_open` | Opens an app by name (not a path), or brings it to the front |
-| `app_snapshot` | A window as an outline (`window`: number or part of the title). Cut at 24,000 characters |
-| `app_press` | Presses control `ref` (button, checkbox, link, tab, list row) |
-| `app_set_text` | Sets text field `ref` to `text`. Search fields still need `app_key` `return` afterward |
-| `app_menu` | Picks `path` like `File > Save`. Without `path`: the menus; with a menu's name: its entries |
-| `app_screenshot` | Captures a picture of a window (`app`, `window`), or the whole screen (`screen`) when `app` is omitted |
-| `app_click` | Clicks at `x`, `y` in the last picture. `count`: 2 or 3; `button`: `"right"` |
-| `app_drag` | From `x`, `y` to `to_x`, `to_y` |
-| `app_scroll` | At `x`, `y`; `direction` `up`, `down`, `left`, `right`; `amount` in lines, default 5 |
-| `app_type` | Types `text` at the cursor; a line break presses return. The app may autocorrect; `app_set_text` writes exactly |
-| `app_key` | Presses `keys`: `return`, `tab`, `escape`, `space`, `delete`, arrows, `home`, `end`, `pageup`, `pagedown`, `f1`-`f12`, a character, with `cmd`, `ctrl`, `alt`, `shift`, `fn` (`cmd+shift+z`); several separated by spaces. On Windows and Linux `cmd` is `ctrl` and `fn` is refused |
+| `apps` | Lists running apps (front first), windows, and screens (when multiple). Never prompts |
+| `app_open` | Launches an app by name (never a path; `.app` suffix stripped) or brings it forward |
+| `app_snapshot` | Window accessibility outline (`window`: index or title substring; default front). Cut at 24,000 chars |
+| `app_press` | Presses control `ref` (button, checkbox, link, tab, row); falls back to clicking its center |
+| `app_set_text` | Replaces text in field `ref` (falls back to click + select-all + type). Search/address fields still need `app_key` `return` |
+| `app_menu` | Picks `path` like `"File > Save"` (trailing `…`/`...` ignored; macOS skips Apple menu). Empty `path` lists menus; a menu name lists its entries. Inspecting menus is read-only; picking a leaf acts |
+| `app_screenshot` | Captures a window (`app`, `window`) or whole display (`screen`, default `1`) as PNG/JPEG |
+| `app_click` | Clicks `x`, `y` in the last screenshot. `button`: `"left"` (default) or `"right"`; `count`: `1`–`3` (default `1`) |
+| `app_drag` | Drags from `x`, `y` to `to_x`, `to_y` in the last screenshot |
+| `app_scroll` | Scrolls at `x`, `y` in `direction` (`up`, `down`, `left`, `right`); `amount`: `1`–`100` lines (default `5`) |
+| `app_type` | Types `text` at the cursor; newlines press return (25 s timeout). Subject to app autocorrect (`app_set_text` writes literally) |
+| `app_key` | Presses space/comma-separated keys: `return`, `tab`, `space`, `delete`, `forwarddelete`, `escape`, arrows, `home`, `end`, `pageup`, `pagedown`, `f1`–`f12`, or single characters (aliases: `enter`, `esc`, `backspace`, `del`, `pgup`/`pgdn`), with modifiers `cmd`, `ctrl`, `alt`, `shift`, `fn` (e.g. `cmd+shift+z`). On Windows/Linux `cmd` maps to `ctrl` and `fn` is refused |
 
-Calls run one at a time right on screen, so you can step in and take over whenever you like.
+## Approvals and boundaries
 
-## What the owner is asked
+- **Per app**: Asked once per app per conversation on the first call naming it. Holds for the conversation and its sub-agents until reset or restart. "Always" approves every app for that conversation. Refusing stops the agent without retries.
+- **Whole screen**: Asked once per conversation for `app_screenshot` without `app`. `apps` never asks.
+- **Modes**: `bypass` never asks; `plan` mode on an `auto`/`bypass` session allows only read-only tools (`apps`, `app_snapshot`, `app_screenshot`); switching mid-conversation to a sandboxed mode (`safe`, `manual`) blocks calls. `"approve": "always"` on the server prompts on every call.
 
-- **Per app:** Once per app in a conversation, on the first call that names it. Approving it holds
-  for the rest of the conversation and its sub-agents until a reset or restart, and "Always here"
-  covers every app. If you say no, the agent stops and doesn't try another route.
-- **Whole screen:** Once per conversation for `app_screenshot` without `app`. `apps` never prompts.
-- **By mode:** `bypass` mode never asks; `manual` mode asks before each action (not read-only
-  calls); `plan` mode only allows reading. Setting `"approve": "always"` prompts on every call.
+Everything read from a window marks the conversation as tainted ([security.md](security.md)). Actions are bound to the approved app: references must belong to its PID, coordinates must land inside its window, and keystrokes target only it.
 
-Anything read from a window counts as outside content and marks the conversation as tainted
-([security.md](security.md), "4. Taint and approvals"). Every action is locked to the app you
-approved: a reference must belong to that app, coordinates must fall inside its window, and
-keystrokes go only to it.
-
-Pine won't act in the terminal it started from or in the Pine app itself, where you answer approval
-questions (it can only look at them). Beyond that, there's no list of forbidden apps: saying yes to
-a terminal or Finder gives the agent everything you can reach there.
+pine refuses to click, type, or pick menu items in the terminal running pine or in the Pine app itself (read-only inspection still works). No other apps are blocked—approving a terminal or Finder grants full access there.
 
 ## Options
 
 | Option | Default | Meaning |
 |---|---|---|
-| `images` | `true` | `false`: no picture tools (`app_screenshot`, `app_click`, `app_drag`, `app_scroll`) |
-| `imageSize` | `1280` | Longer side of a picture in pixels (at most about 1.15 million pixels) |
-| `block` | none | Tools to leave out: `["app_type", "app_key"]` |
+| `images` | `true` | `false` hides `app_screenshot`, `app_click`, `app_drag`, and `app_scroll` |
+| `imageSize` | `1280` | Max edge in pixels (clamped `320`–`4000`; total area capped at 1,150,000 px) |
+| `block` | none | Tool names to omit, e.g. `["app_type", "app_key"]` |
 
-`description`, `enabled`, `agents`, `approve`, and `timeout` work just like they do on any other
-MCP server ([mcp.md](mcp.md)).
+Standard MCP keys (`description`, `enabled`, `agents`, `approve`, `timeout`) also apply ([mcp.md](mcp.md)).
 
-## What macOS has to be told, once
+## Platform setup
 
-The host app running pine (either the Pine app or the daemon's terminal) needs two permissions under
-System Settings > Privacy & Security. If either one is missing, the tool error tells you which.
+### macOS
 
-| Grant | Needed for | Where |
+The host app running pine (the Pine app or your terminal) needs two one-time grants under **System Settings > Privacy & Security**:
+
+| Grant | Required for | Location |
 |---|---|---|
-| Accessibility | All but `apps` and `app_open` | Accessibility |
-| Screen Recording | `app_screenshot` | Screen & System Audio Recording (or Screen Recording). Then reopen that app and restart pine |
+| Accessibility | Everything except `apps` and `app_open` | Privacy & Security > Accessibility |
+| Screen Recording | `app_screenshot` | Privacy & Security > Screen & System Audio Recording (or Screen Recording), then relaunch host app and restart pine |
 
-## The helper, and what it needs
+pine compiles `mcp/computer.swift` with `swiftc` on first use (~30 s; calls wait up to 20 s before asking to retry shortly). The Pine app ships a prebuilt binary. If command line tools are missing, run `xcode-select --install`.
 
-A small native helper reads windows and sends input. On macOS, pine compiles it with `swiftc` on
-first use (this takes about half a minute; calls in the meantime ask you to try again shortly). The
-Pine desktop app already bundles a prebuilt binary. If Apple's command line developer tools aren't
-already installed, run `xcode-select --install`.
+### Windows
 
-## Windows
+Compiles `mcp/computer.cs` with Windows' built-in C# compiler (`csc.exe`, or uses the Pine app's prebuilt binary). No extra system grants are needed. Input targets the foreground window, so pine activates the app, re-checks focus before each key/click, and aborts if another window takes focus. Administrator apps require running pine as administrator. `app_menu` opens menus to read items (close with `app_key` `escape`); menus drawn outside the parent window appear only in full-screen shots. `app_open` accepts program names (`notepad`, `excel`) or Start menu entries. Pine inside WSL cannot control Windows apps.
 
-Windows doesn't require extra system permissions. Because input goes to the foreground window, pine
-brings the target app to the front, re-checks focus before every key and click, and bails out if
-another window steals focus. Apps running as administrator can't be controlled unless you start pine
-as administrator too.
+### Linux
 
-`app_menu` opens a menu to inspect its items (press `escape` via `app_key` to close it), and any
-menu rendered outside its parent window only appears in a full-screen screenshot. `app_open` accepts
-a program name (`excel`, `notepad`) or a Start menu entry. Note that pine running inside WSL can't
-control native Windows apps.
-
-## Linux
-
-App control on Linux requires an X11 session (on Ubuntu, pick "Ubuntu on Xorg" at login) along with
-these packages (if any are missing, the tool output lists them):
+Requires an X11 session (e.g. "Ubuntu on Xorg" at login) and system packages (run via `/usr/bin/python3 -I` on `mcp/computer-linux.py`):
 
 ```bash
+# Debian / Ubuntu
 sudo apt install python3-pyatspi python3-xlib xdotool imagemagick
+# Fedora
+sudo dnf install python3-pyatspi python3-xlib xdotool ImageMagick
 ```
 
-Input and screenshots work just like on Windows, bringing the window to the front first. An app has
-to expose its accessibility tree (GTK, Qt, Firefox, and LibreOffice do), though some need the
-accessibility service turned on first (`gsettings set org.gnome.desktop.interface
-toolkit-accessibility true`, followed by logging back in). Many GNOME apps don't have a traditional
-menu bar, so `app_menu` returns nothing and you'll find the menu button in the outline instead.
+Focus handling matches Windows. Apps must expose AT-SPI (GTK, Qt, Firefox, LibreOffice); enable if needed with `gsettings set org.gnome.desktop.interface toolkit-accessibility true` and log out/in. GNOME apps without a menu bar return nothing from `app_menu`—use the menu button in `app_snapshot`.
 
-## When something does not work
+## Troubleshooting
 
-| What the agent is told | What it means |
+| Message | Meaning |
 |---|---|
-| "macOS does not let pine operate apps yet" | Accessibility permission missing |
-| "macOS does not let pine take pictures of the screen yet" | Screen Recording permission missing |
-| "App control needs Apple's command line developer tools" | `xcode-select --install` |
-| "pine is building the helper for app control" | First use; try again shortly |
-| "Another window came to the front ..." | Windows, Linux: someone else is using the screen |
-| "does not describe its windows" | No accessibility support, or started before the service: use pictures, or restart the app |
-| "At that position is ..., not ..." | Another app is there: new `app_screenshot`, or name that app |
-| "... is the app pine itself runs in", "... is the Pine app" | pine won't act where you answer its questions |
-| "... could not be brought to the front" | A system dialog or full-screen app holds the screen |
-| "Operating apps uses your owner's whole account, which this conversation does not have" | `safe` or `manual` mode; switch to `auto` |
-| The tools are not in the list | `safe` or `manual` mode, a run from outside, no usable desktop (Wayland), or no server entry |
+| `macOS does not let pine operate apps yet` | Grant Accessibility permission |
+| `macOS does not let pine take pictures of the screen yet` | Grant Screen Recording permission and restart host + pine |
+| `App control needs Apple's command line developer tools` | Run `xcode-select --install` |
+| `pine is building the helper for app control` | First-use compile still running; retry shortly |
+| `Another window came to the front ...` | Focus changed during input (Windows/Linux); re-inspect before retrying |
+| `That app runs as administrator` | Elevated Windows app; run step manually or run pine elevated |
+| `does not describe its windows` | No accessibility support or started before AT-SPI; use `app_screenshot` or restart the app |
+| `That window is put away in the Dock / taskbar` | Minimized window; bring forward with `app_open` first |
+| `At that position is ..., not ...` | Another app covers those coordinates; take a fresh `app_screenshot` or target that app |
+| `... is the app pine itself runs in` / `... is the Pine app` | pine will not act where approval prompts are answered |
+| `... could not be brought to the front` | Blocked by a system dialog or full-screen app |
+| `Operating apps uses your owner's whole account` | Conversation is in a sandboxed mode (`safe`/`manual`); switch to `auto` |
+| Tools missing from list | `safe`/`manual` mode, outside run, Wayland/headless Linux, or `computer` disabled |
