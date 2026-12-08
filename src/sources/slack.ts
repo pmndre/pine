@@ -399,7 +399,7 @@ export default async function slack(source: SourceApi): Promise<void> {
 	// A WebSocket is asked for over HTTP/1.1, so that it has a socket of its own, as with the SDK's own connections.
 	const line = net.compose((dispatch) => (opts, handler) => (opts.upgrade ? dispatch({ ...opts, allowH2: false } as typeof opts, noted(handler)) : dispatch(opts, handler)));
 
-	const ours = (at: URL) => at.host === api.host || (real && at.protocol === "https:" && (at.hostname === "slack.com" || at.hostname.endsWith(".slack.com")));
+	const ours = (at: URL) => (at.protocol === api.protocol && at.host === api.host) || (real && at.protocol === "https:" && (at.hostname === "slack.com" || at.hostname.endsWith(".slack.com")));
 	/** Every request of the SDK: only to Slack, never along a redirect, ended when the source stops. */
 	const send: FetchFunction = async (url, init = {}) => {
 		const at = new URL(String(url));
@@ -1261,7 +1261,23 @@ export default async function slack(source: SourceApi): Promise<void> {
 		else if (!sendTo.includes(target)) {
 			// An answer to a direct message names the conversation, and the list names the person: Slack says whether they are the same.
 			let theirs = false;
-			if (target.startsWith("D")) for (const user of sendTo.filter(isUser)) theirs ||= (await directly(user)) === target;
+			if (target.startsWith("D")) {
+				const users = sendTo.filter(isUser);
+				theirs = users.some((u) => direct.get(u) === target);
+				if (!theirs) {
+					for (const user of users) {
+						if (direct.has(user)) continue;
+						try {
+							if ((await directly(user)) === target) {
+								theirs = true;
+								break;
+							}
+						} catch {
+							// One user's DM lookup failing (e.g. missing im:write) must not block other allowed users.
+						}
+					}
+				}
+			}
 			if (!theirs) throw new Error(`"${target}" is not a ${isUser(target) ? "person" : "channel"} this source may send to (${sendTo.join(", ")})`);
 		}
 		const there = isUser(target) ? `${target} on Slack, directly` : `the Slack channel ${channel}`;

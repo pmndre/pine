@@ -75,39 +75,102 @@ interface Node {
 	to: number;
 }
 
+/** Find the closing `>` of an XML tag starting at `from`, respecting closed quotes in linear time. */
+function findXmlTagEnd(src: string, from: number): number {
+	let j = from;
+	while (j < src.length) {
+		const ch = src[j];
+		if (ch === ">") return j;
+		if (ch === '"' || ch === "'") {
+			const close = src.indexOf(ch, j + 1);
+			if (close >= 0) {
+				j = close + 1;
+				continue;
+			}
+		}
+		j++;
+	}
+	return -1;
+}
+
 /** A document's elements as a tree. Forgiving: what was never closed ends where the text ends (an answer is read up to 1 MB). */
 function tree(src: string): Node {
 	const root: Node = { name: "", attrs: {}, children: [], text: "", from: 0, to: src.length };
 	const open: Node[] = [root];
-	const re = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<\?[\s\S]*?\?>|<![^>]*>|<(\/?)([A-Za-z_][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+	const openCount = new Map<string, number>();
+	const MAX_DEPTH = 256;
 	let last = 0;
-	let m: RegExpExecArray | null;
-	while ((m = re.exec(src))) {
-		const top = open.at(-1)!;
-		top.text += unescaped(src.slice(last, m.index));
-		last = m.index + m[0].length;
-		if (m[1] !== undefined) {
-			top.text += m[1];
+	let pos = 0;
+	while (pos < src.length) {
+		const lt = src.indexOf("<", pos);
+		if (lt < 0) break;
+		if (src.startsWith("<!--", lt)) {
+			open.at(-1)!.text += unescaped(src.slice(last, lt));
+			const end = src.indexOf("-->", lt + 4);
+			last = pos = end < 0 ? src.length : end + 3;
 			continue;
 		}
-		if (!m[3]) continue;
+		if (src.startsWith("<![CDATA[", lt)) {
+			const top = open.at(-1)!;
+			top.text += unescaped(src.slice(last, lt));
+			const end = src.indexOf("]]>", lt + 9);
+			top.text += src.slice(lt + 9, end < 0 ? src.length : end);
+			last = pos = end < 0 ? src.length : end + 3;
+			continue;
+		}
+		if (src.startsWith("<?", lt)) {
+			const end = src.indexOf("?>", lt + 2);
+			if (end < 0) break;
+			open.at(-1)!.text += unescaped(src.slice(last, lt));
+			last = pos = end + 2;
+			continue;
+		}
+		if (src[lt + 1] === "!") {
+			const gt = src.indexOf(">", lt + 2);
+			if (gt < 0) break;
+			open.at(-1)!.text += unescaped(src.slice(last, lt));
+			last = pos = gt + 1;
+			continue;
+		}
+		const nameMatch = /^<(\/?)([A-Za-z_][\w:.-]*)/.exec(src.slice(lt, lt + 128));
+		if (!nameMatch) {
+			pos = lt + 1;
+			continue;
+		}
+		const afterName = lt + nameMatch[0].length;
+		const gt = findXmlTagEnd(src, afterName);
+		if (gt < 0) break;
+		const top = open.at(-1)!;
+		top.text += unescaped(src.slice(last, lt));
+		last = pos = gt + 1;
 		// Atom elements are the same whatever prefix a document gives them.
-		const name = m[3].toLowerCase().replace(/^(atom|a10):/, "");
-		if (m[2]) {
-			const i = open.findLastIndex((n) => n.name === name);
-			if (i > 0) {
-				for (let k = open.length - 1; k >= i; k--) open[k].to = m.index;
-				open.length = i;
+		const name = nameMatch[2].toLowerCase().replace(/^(atom|a10):/, "");
+		if (nameMatch[1]) {
+			if (openCount.get(name)) {
+				const i = open.findLastIndex((n) => n.name === name);
+				if (i > 0) {
+					for (let k = open.length - 1; k >= i; k--) {
+						open[k].to = lt;
+						const c = (openCount.get(open[k].name) ?? 1) - 1;
+						if (c > 0) openCount.set(open[k].name, c);
+						else openCount.delete(open[k].name);
+					}
+					open.length = i;
+				}
 			}
 			continue;
 		}
-		const attrs: Record<string, string> = {};
+		const attrText = src.slice(afterName, gt);
+		const attrs: Record<string, string> = Object.create(null);
 		const attrRe = /([^\s"'<>\/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 		let a: RegExpExecArray | null;
-		while ((a = attrRe.exec(m[4]))) attrs[a[1].toLowerCase()] ??= unescaped(a[2] ?? a[3] ?? "");
+		while ((a = attrRe.exec(attrText))) attrs[a[1].toLowerCase()] ??= unescaped(a[2] ?? a[3] ?? "");
 		const node: Node = { name, attrs, children: [], text: "", from: last, to: last };
 		top.children.push(node);
-		if (!/\/\s*$/.test(m[4])) open.push(node);
+		if (!/\/\s*$/.test(attrText) && open.length < MAX_DEPTH) {
+			open.push(node);
+			openCount.set(name, (openCount.get(name) ?? 0) + 1);
+		}
 	}
 	open.at(-1)!.text += unescaped(src.slice(last));
 	for (const n of open.slice(1)) n.to = src.length;

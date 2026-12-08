@@ -574,3 +574,16 @@ test("nearby: refusals further apart than ten minutes do not suspend", async () 
 	assert.equal(said.length, 0);
 	assert.equal(n.s.pairing.suspendedUntil(), undefined);
 });
+
+test("pairing: code-pairing client disconnecting before exec closes the pairing immediately", async () => {
+	const s = await setup();
+	const code = codeOf(s.pairing.open().link, s.store.machineId());
+	const client = await s.connect(`pair.${code}`);
+	const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+	client.end();
+	await closed;
+	// Wait briefly for server close callback to fire and clear `open`.
+	for (let i = 0; i < 50 && s.pairing.current() !== undefined; i++) await new Promise((r) => setTimeout(r, 10));
+	assert.equal(s.pairing.current(), undefined);
+	assert.equal(s.asked.length, 0);
+});

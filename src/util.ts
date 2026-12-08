@@ -92,6 +92,34 @@ export function renderDeep(value: unknown, ctx: unknown): unknown {
 	return value;
 }
 
+/** Detect simple nested-quantifier patterns that risk catastrophic backtracking in RegExp. */
+const NESTED_QUANTIFIER = /\([^()]*[+*][^()]*\)[+*?]|\([^()]*\{[0-9,]+\}[^()]*\)[+*?]/;
+
+/** Validate all `regex` clauses in a `when` filter at registration time. Throws on invalid or unsafe patterns. */
+export function validateWhen(when: Record<string, unknown> | undefined): void {
+	if (!when) return;
+	for (const [key, cond] of Object.entries(when)) {
+		if (!cond || typeof cond !== "object" || Array.isArray(cond)) continue;
+		const c = cond as Record<string, unknown>;
+		if ("regex" in c) {
+			if (typeof c.regex !== "string" || !c.regex) throw new Error(`when.${key}.regex must be a non-empty string`);
+			if (c.regex.length > 200) throw new Error(`when.${key}.regex is too long (max 200 chars)`);
+			if (NESTED_QUANTIFIER.test(c.regex)) throw new Error(`when.${key}.regex contains nested quantifiers`);
+			const flags = c.flags === undefined ? "" : String(c.flags);
+			if (!/^[gimsuy]*$/.test(flags)) throw new Error(`when.${key}.flags "${flags}" is invalid`);
+			try {
+				new RegExp(c.regex, flags);
+			} catch (e) {
+				throw new Error(`when.${key}.regex is not a valid regular expression: ${errText(e)}`);
+			}
+		}
+	}
+}
+
+function comparable(a: unknown, b: unknown): boolean {
+	return (typeof a === "number" && typeof b === "number" && !Number.isNaN(a) && !Number.isNaN(b)) || (typeof a === "string" && typeof b === "string");
+}
+
 /**
  * Declarative filter. Keys are dotted paths into `ctx`; a plain value means equality, an object
  * may use eq, ne, in, gt, gte, lt, lte, exists, contains, regex. All keys must match.
@@ -108,13 +136,20 @@ export function matchWhen(when: Record<string, unknown> | undefined, ctx: unknow
 		if ("eq" in c && JSON.stringify(v) !== JSON.stringify(c.eq)) return false;
 		if ("ne" in c && JSON.stringify(v) === JSON.stringify(c.ne)) return false;
 		if ("in" in c && !(Array.isArray(c.in) && c.in.some((x: unknown) => JSON.stringify(x) === JSON.stringify(v)))) return false;
-		if ("gt" in c && !(v > c.gt)) return false;
-		if ("gte" in c && !(v >= c.gte)) return false;
-		if ("lt" in c && !(v < c.lt)) return false;
-		if ("lte" in c && !(v <= c.lte)) return false;
+		if ("gt" in c && !(comparable(v, c.gt) && v > c.gt)) return false;
+		if ("gte" in c && !(comparable(v, c.gte) && v >= c.gte)) return false;
+		if ("lt" in c && !(comparable(v, c.lt) && v < c.lt)) return false;
+		if ("lte" in c && !(comparable(v, c.lte) && v <= c.lte)) return false;
 		if ("exists" in c && (v !== undefined && v !== null) !== Boolean(c.exists)) return false;
 		if ("contains" in c && !(typeof v === "string" || Array.isArray(v) ? v.includes(c.contains) : false)) return false;
-		if ("regex" in c && !(typeof v === "string" && new RegExp(c.regex, c.flags ?? "").test(v))) return false;
+		if ("regex" in c) {
+			if (typeof v !== "string" || typeof c.regex !== "string" || c.regex.length > 200 || NESTED_QUANTIFIER.test(c.regex)) return false;
+			try {
+				if (!new RegExp(c.regex, c.flags ?? "").test(v.slice(0, 64_000))) return false;
+			} catch {
+				return false;
+			}
+		}
 	}
 	return true;
 }
@@ -373,13 +408,16 @@ export const summaryOf = (fold: Fold) => (fold.summary ?? "").replace(/\s+/g, " 
  * A text with folded blocks for a place that folds nothing (a chat message): each block becomes
  * its summary on a line of its own with what it held under it, so that no tags are left to read.
  */
-export function unfolded(markdown: string): string {
+const MAX_FOLD_DEPTH = 16;
+
+export function unfolded(markdown: string, depth = 0): string {
+	if (depth >= MAX_FOLD_DEPTH) return markdown.replace(/<\/?(?:details|summary)\b[^>]*>/gi, "").trim();
 	const folds = foldsIn(markdown);
 	if (!folds.length) return markdown;
 	const parts: string[] = [];
 	let at = 0;
 	for (const f of folds) {
-		parts.push(markdown.slice(at, f.from).trim(), `▾ ${summaryOf(f)}\n${unfolded(f.body).trim()}`.trim());
+		parts.push(markdown.slice(at, f.from).trim(), `▾ ${summaryOf(f)}\n${unfolded(f.body, depth + 1).trim()}`.trim());
 		at = f.to;
 	}
 	parts.push(markdown.slice(at).trim());

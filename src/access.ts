@@ -12,6 +12,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isInside } from "./security.ts";
 import type { Logger } from "./util.ts";
@@ -257,6 +258,42 @@ interface Heredoc {
 	quoted: boolean;
 }
 
+/** Extract a balanced `$(...)` command substitution starting at `i` (where `s[i] === "$" && s[i + 1] === "("`). */
+function scanCommandSub(s: string, i: number): { inner: string; end: number } {
+	const start = i + 2;
+	let depth = 1;
+	let j = start;
+	for (; j < s.length && depth > 0; j++) {
+		const c = s[j];
+		if (c === "'") {
+			const end = s.indexOf("'", j + 1);
+			j = end < 0 ? s.length : end;
+		} else if (c === '"') {
+			for (j++; j < s.length && s[j] !== '"'; j++) {
+				if (s[j] === "\\" && j + 1 < s.length) j++;
+			}
+		} else if (c === "\\" && j + 1 < s.length) {
+			j++;
+		} else if (c === "(") {
+			depth++;
+		} else if (c === ")") {
+			depth--;
+		}
+	}
+	return { inner: s.slice(start, depth === 0 ? j - 1 : s.length), end: j - 1 };
+}
+
+/** Extract a backtick substitution starting at `i` (where `s[i] === "`"`). */
+function scanBacktick(s: string, i: number): { inner: string; end: number } {
+	let inner = "";
+	let j = i + 1;
+	for (; j < s.length && s[j] !== "`"; j++) {
+		if (s[j] === "\\" && j + 1 < s.length && "`\\$".includes(s[j + 1])) j++;
+		inner += s[j];
+	}
+	return { inner, end: j };
+}
+
 /** Command substitutions (`$(...)` and `` `...` ``) inside an unquoted heredoc body, in order. */
 function heredocSubstitutions(body: string): string[] {
 	const found: string[] = [];
@@ -267,53 +304,27 @@ function heredocSubstitutions(body: string): string[] {
 			continue;
 		}
 		if (ch === "$" && body[i + 1] === "(") {
-			// Arithmetic expansion $((...)) cannot run commands.
+			// Arithmetic expansion $((...)) can still contain nested $(...) or `...` command substitutions.
 			if (body[i + 2] === "(") {
-				let depth = 2;
-				for (i += 3; i < body.length && depth > 0; i++) {
-					if (body[i] === "(") depth++;
-					else if (body[i] === ")") depth--;
-				}
-				i--;
+				i += 2;
 				continue;
 			}
-			const start = i + 2;
-			let depth = 1;
-			for (i += 2; i < body.length && depth > 0; i++) {
-				const c = body[i];
-				if (c === "'") {
-					const end = body.indexOf("'", i + 1);
-					i = end < 0 ? body.length : end;
-				} else if (c === '"') {
-					for (i++; i < body.length && body[i] !== '"'; i++) {
-						if (body[i] === "\\" && i + 1 < body.length) i++;
-					}
-				} else if (c === "\\" && i + 1 < body.length) {
-					i++;
-				} else if (c === "(") {
-					depth++;
-				} else if (c === ")") {
-					depth--;
-				}
-			}
-			const end = depth === 0 ? i - 1 : body.length;
-			found.push(body.slice(start, end));
-			i--;
+			const sub = scanCommandSub(body, i);
+			found.push(sub.inner);
+			i = sub.end;
 		} else if (ch === "`") {
-			let inner = "";
-			for (i++; i < body.length && body[i] !== "`"; i++) {
-				if (body[i] === "\\" && i + 1 < body.length && "`\\$".includes(body[i + 1])) i++;
-				inner += body[i];
-			}
-			found.push(inner);
+			const sub = scanBacktick(body, i);
+			found.push(sub.inner);
+			i = sub.end;
 		}
 	}
 	return found;
 }
 
-/** A command line as simple commands of words. Quotes are taken off, heredoc bodies are skipped (except command substitutions in unquoted ones), and what is substituted at run time is left as it is written. */
+/** A command line as simple commands of words. Quotes are taken off, heredoc bodies are skipped (except command substitutions in unquoted ones), and command substitutions inside quotes or backticks are parsed recursively. */
 function words(command: string, depth = 0): Word[][] {
 	const out: Word[][] = [[]];
+	const extra: Word[][] = [];
 	const heredocs: Heredoc[] = [];
 	let cur = "";
 	let has = false;
@@ -323,6 +334,11 @@ function words(command: string, depth = 0): Word[][] {
 		if (has) redirect = false;
 		cur = "";
 		has = false;
+	};
+	const addSub = (inner: string) => {
+		if (depth < 4 && inner.trim()) {
+			for (const simple of words(inner, depth + 1)) extra.push(simple);
+		}
 	};
 	for (let i = 0; i < command.length; i++) {
 		const ch = command[i];
@@ -338,9 +354,38 @@ function words(command: string, depth = 0): Word[][] {
 		} else if (ch === '"') {
 			has = true;
 			for (i++; i < command.length && command[i] !== '"'; i++) {
-				if (command[i] === "\\" && i + 1 < command.length && '"\\$`'.includes(command[i + 1])) i++;
+				if (command[i] === "\\" && i + 1 < command.length && '"\\$`'.includes(command[i + 1])) {
+					cur += command[++i];
+					continue;
+				}
+				if (command[i] === "$" && command[i + 1] === "(" && command[i + 2] !== "(") {
+					const sub = scanCommandSub(command, i);
+					addSub(sub.inner);
+					cur += command.slice(i, sub.end + 1);
+					i = sub.end;
+					continue;
+				}
+				if (command[i] === "`") {
+					const sub = scanBacktick(command, i);
+					addSub(sub.inner);
+					cur += command.slice(i, sub.end + 1);
+					i = sub.end;
+					continue;
+				}
 				cur += command[i];
 			}
+		} else if (ch === "`") {
+			has = true;
+			const sub = scanBacktick(command, i);
+			addSub(sub.inner);
+			cur += command.slice(i, sub.end + 1);
+			i = sub.end;
+		} else if (ch === "$" && command[i + 1] === "(" && command[i + 2] !== "(") {
+			has = true;
+			const sub = scanCommandSub(command, i);
+			addSub(sub.inner);
+			cur += command.slice(i, sub.end + 1);
+			i = sub.end;
 		} else if (ch === "\\" && i + 1 < command.length) {
 			cur += command[++i];
 			has = true;
@@ -350,7 +395,7 @@ function words(command: string, depth = 0): Word[][] {
 				cur = "";
 				has = false;
 			} else push();
-			if (command[i + 1] === ">") i++;
+			if (command[i + 1] === ">" || command[i + 1] === "|") i++;
 			// ">&2" names no file.
 			redirect = command[i + 1] !== "&";
 			if (!redirect) i++;
@@ -436,15 +481,60 @@ function words(command: string, depth = 0): Word[][] {
 		}
 	}
 	push();
-	return out.filter((c) => c.length);
+	return [...out, ...extra].filter((c) => c.length);
 }
 
+/** Skip leading VAR=val assignments and wrapper commands (with their flags) to reach the actual verb word. */
+function firstVerbIndex(args: Word[]): number {
+	let first = 0;
+	while (first < args.length) {
+		const text = args[first].text;
+		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) {
+			first++;
+			continue;
+		}
+		const base = path.basename(text);
+		if (!WRAPPERS.has(base)) break;
+		first++;
+		const argFlags =
+			base === "env"
+				? new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"])
+				: base === "nice"
+					? new Set(["-n", "--adjustment"])
+					: base === "sudo"
+						? new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"])
+						: new Set<string>();
+		while (first < args.length) {
+			const flag = args[first].text;
+			if (flag === "--") {
+				first++;
+				break;
+			}
+			if (flag.startsWith("-") && flag.length > 1) {
+				first++;
+				if (argFlags.has(flag) && first < args.length) first++;
+				continue;
+			}
+			break;
+		}
+	}
+	return first;
+}
+
+const currentUsername = (() => {
+	try {
+		return os.userInfo().username;
+	} catch {
+		return process.env.USER || process.env.USERNAME || "";
+	}
+})();
+
 /** The program each simple command of a command line starts, without its folder ("git", "npm"). Quoted text is not taken for a command. */
-export function verbs(command: string): string[] {
-	return words(command.length > 20_000 ? command.slice(0, 20_000) : command).map((simple) => {
+export function verbs(command: string, opts: { unlimited?: boolean } = {}): string[] {
+	const input = !opts.unlimited && command.length > 20_000 ? command.slice(0, 20_000) : command;
+	return words(input).map((simple) => {
 		const args = simple.filter((w) => !w.redirect);
-		let first = 0;
-		while (first < args.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[first].text) || WRAPPERS.has(args[first].text))) first++;
+		const first = firstVerbIndex(args);
 		return path.basename(args[first]?.text ?? "");
 	});
 }
@@ -468,12 +558,12 @@ export function windowsPath(text: string): string | undefined {
 
 const WINDOWS = process.platform === "win32";
 
-export function reaches(command: string, where: { cwd: string; shellHome: string; ownerHome: string }, opts: { relative?: boolean } = {}): Reach[] {
+export function reaches(command: string, where: { cwd: string; shellHome: string; ownerHome: string }, opts: { relative?: boolean; unlimited?: boolean } = {}): Reach[] {
 	const out: Reach[] = [];
-	for (const simple of words(command.length > 20_000 ? command.slice(0, 20_000) : command)) {
+	const input = !opts.unlimited && command.length > 20_000 ? command.slice(0, 20_000) : command;
+	for (const simple of words(input)) {
 		const args = simple.filter((w) => !w.redirect);
-		let first = 0;
-		while (first < args.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[first].text) || WRAPPERS.has(args[first].text))) first++;
+		const first = firstVerbIndex(args);
 		const verb = path.basename(args[first]?.text ?? "");
 		const named: Array<{ reach: Reach; redirect: boolean }> = [];
 		for (const w of simple) {
@@ -493,10 +583,14 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 			}
 			let home = false;
 			const tilde = /^(~|\$HOME|\$\{HOME\})(\/|$)/.exec(text);
+			const namedTilde = !tilde && currentUsername && text.startsWith(`~${currentUsername}`) && (text.length === currentUsername.length + 1 || text[currentUsername.length + 1] === "/") ? `~${currentUsername}` : undefined;
 			if (tilde) {
 				home = true;
 				text = text.slice(tilde[1].length).replace(/^\//, "");
-			} else if (text.startsWith("../") || text === "..") text = path.join(where.cwd, text);
+			} else if (namedTilde) {
+				home = true;
+				text = text.slice(namedTilde.length).replace(/^\//, "");
+			} else if (/(^|\/)\.\.(\/|$)/.test(text)) text = path.join(where.cwd, text);
 			// A name without a folder lies where the command starts: only asked for where what is in the
 			// agent's own folders counts (its memory and instructions, `ownWrites` in src/agents.ts).
 			else if (!text.startsWith("/")) {
@@ -527,7 +621,8 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 		if (had) had.write ||= r.write;
 		else by.set(r.path, r);
 	}
-	return [...by.values()].slice(0, 40);
+	const list = [...by.values()];
+	return opts.unlimited ? list : list.slice(0, 40);
 }
 
 // ---- after a command has run ---------------------------------------------------------------------

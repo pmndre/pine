@@ -132,7 +132,7 @@ type AnswerRow = { block: Block; y?: number } | undefined;
 /** A summary as one line, with the bold and code in it drawn. Nothing in it may move the cursor or color the screen. */
 function drawLabel(summary: string): string {
 	// Inside a tag, models write tags for what markdown has marks for.
-	const text = stripTerminalSequences(summary).replace(/[\x00-\x1f\x7f]+/g, " ").replace(/<\/?(?:b|strong)>/gi, "**").replace(/<\/?(?:i|em)>/gi, "*").replace(/<\/?code>/gi, "`");
+	const text = stripTerminalSequences(summary).replace(/[\x00-\x1f\x7f\x80-\x9f]+/g, " ").replace(/<\/?(?:b|strong)>/gi, "**").replace(/<\/?(?:i|em)>/gi, "*").replace(/<\/?code>/gi, "`");
 	const lines = new Markdown(text, 0, 0, markdownTheme).render(2000).map((l) => l.trimEnd()).filter(Boolean);
 	return lines.join(" ") || text;
 }

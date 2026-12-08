@@ -138,6 +138,7 @@ final class Reader {
 
 	/** At most `max` bytes, as soon as some are there; nil at the end. */
 	func some(_ max: Int) async throws -> [UInt8]? {
+		if max <= 0 { return [] }
 		if at == buffer.count, try await !fill() { return nil }
 		let n = min(max, buffer.count - at)
 		defer { at += n }
@@ -145,12 +146,22 @@ final class Reader {
 	}
 }
 
+private let MAX_BODY_BYTES = 64 * 1024 * 1024
+
 /** The status and the headers (by lower-case name) of an HTTP answer. */
 struct Head {
 	let status: Int
 	let headers: [String: String]
 	var chunked: Bool { headers["transfer-encoding"]?.lowercased().contains("chunked") == true }
-	var length: Int? { headers["content-length"].flatMap { Int($0) } }
+	var length: Int? {
+		guard let raw = headers["content-length"]?.trimmingCharacters(in: .whitespaces),
+			!raw.isEmpty,
+			raw.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+			let n = Int(raw),
+			n >= 0
+		else { return nil }
+		return n
+	}
 }
 
 func readHead(_ reader: Reader) async throws -> Head {
@@ -165,7 +176,11 @@ func readHead(_ reader: Reader) async throws -> Head {
 			headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
 		}
 	}
-	return Head(status: status, headers: headers)
+	let head = Head(status: status, headers: headers)
+	if !head.chunked, headers["content-length"] != nil, head.length == nil {
+		throw HTTPTrouble("invalid Content-Length")
+	}
+	return head
 }
 
 /** The body after a head, as it arrives: by its length, in chunks, or to the end. A video or the event stream is not read whole first. */
@@ -187,7 +202,11 @@ final class Body {
 		if done { return nil }
 		if chunked {
 			if left == 0 {
-				guard let line = try await reader.line(), let size = Int(line.split(separator: ";").first?.trimmingCharacters(in: .whitespaces) ?? "", radix: 16) else { throw HTTPTrouble("a chunk without its size") }
+				guard let line = try await reader.line() else { throw HTTPTrouble("a chunk without its size") }
+				let raw = line.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces) ?? ""
+				guard !raw.isEmpty, raw.count <= 15, raw.allSatisfy({ $0.isHexDigit }), let size = Int(raw, radix: 16), size >= 0 else {
+					throw HTTPTrouble("a chunk without its size")
+				}
 				if size == 0 {
 					done = true
 					return nil
@@ -219,7 +238,10 @@ final class Body {
 	/** The whole body. */
 	func all() async throws -> [UInt8] {
 		var out: [UInt8] = []
-		while let bytes = try await next() { out.append(contentsOf: bytes) }
+		while let bytes = try await next() {
+			if out.count + bytes.count > MAX_BODY_BYTES { throw HTTPTrouble("response body too large") }
+			out.append(contentsOf: bytes)
+		}
 		return out
 	}
 }

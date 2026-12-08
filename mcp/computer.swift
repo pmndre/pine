@@ -262,7 +262,7 @@ func node(_ el: AXUIElement, depth: Int, walk: inout Walk) -> [String: Any]? {
 		if !s.isEmpty { n["value"] = s.count > 6000 ? String(s.prefix(6000)) : s }
 		if s.count > 6000 { n["more"] = s.count - 6000 }
 	} else if let num = v[4] as? NSNumber {
-		n["value"] = num
+		if num.doubleValue.isFinite { n["value"] = num }
 	}
 	if (v[5] as? Bool) == false { n["disabled"] = true }
 	if (v[6] as? Bool) == true { n["focused"] = true }
@@ -484,11 +484,12 @@ func pixels(_ file: URL) -> (Double, Double)? {
 	return (w, h)
 }
 
-/** Whose window is on top at a point, among ordinary windows. */
+/** Whose window is on top at a point, including floating panels/sheets/dialogs above normal layer 0. */
 func windowOwner(at p: CGPoint) -> pid_t? {
 	guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
 	for w in list {
-		guard (w[kCGWindowLayer as String] as? NSNumber)?.intValue == 0, ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0 else { continue }
+		let layer = (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+		guard layer >= 0, ((w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0 else { continue }
 		guard let b = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: b), rect.contains(p) else { continue }
 		return (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
 	}

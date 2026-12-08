@@ -6,7 +6,7 @@
 import os from "node:os";
 import path from "node:path";
 import { reaches, verbs } from "./access.ts";
-import { isGitRunPath, isInside, isInstructionPath, isOwnFile, ownFileOf, realish, type Roots, tilde } from "./security.ts";
+import { isGitRunPath, isInside, isInstructionPath, isOwn, isOwnFile, ownFileOf, realish, type Roots, tilde } from "./security.ts";
 
 /**
  * look:     only reads. Never asked about.
@@ -41,7 +41,18 @@ const PROTECTED_HOME = [
 const PROTECTED_ANYWHERE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/;
 const PROTECTED_ANYWHERE_ICASE = /(^|\/)\.git\/(modules\/.+\/)?(hooks(\/|$)|config$)|(^|\/)\.husky(\/|$)/i;
 /** The same names as they appear in a command line. */
-const PROTECTED_IN_COMMAND = /(^|[\s"'=/~])(\.(zshrc|zshenv|zprofile|bashrc|bash_profile|profile|netrc|npmrc|pypirc|gitconfig)\b|\.ssh\/|\.gnupg\/|\.aws\/|\.kube\/|LaunchAgents\/|\.git\/hooks\/|\.git\/config\b|authorized_keys\b)/;
+const PROTECTED_IN_COMMAND =
+	/(^|[\s"'=/~\\])(\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|profile|envrc|netrc|npmrc|yarnrc(\.yml)?|pypirc|gitconfig)\b|\.(ssh|gnupg|aws|azure|kube)(\/|\b)|\.config\/(fish|git|gcloud|systemd|autostart)(\/|\b)|\.docker\/config\.json\b|LaunchAgents(\/|\b)|\.git\/(modules\/[^\s"'/]+\/)?(hooks(\/|\b)|config\b)|\.husky(\/|\b)|authorized_keys\b|Documents[\\/](Windows)?PowerShell(\/|\b)|Start Menu[\\/]Programs[\\/]Startup(\/|\b))/i;
+
+/** Whether `p` is inside `root`, matching case-insensitively on macOS and Windows. */
+function isInsidePath(root: string, p: string): boolean {
+	if (process.platform === "darwin" || process.platform === "win32") {
+		const r = path.resolve(root).toLowerCase();
+		const q = path.resolve(p).toLowerCase();
+		return q === r || q.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+	}
+	return isInside(root, p);
+}
 
 /** Whether a file is one of the protected ones. */
 export function isProtectedPath(p: string): boolean {
@@ -49,7 +60,100 @@ export function isProtectedPath(p: string): boolean {
 	// (A path of Windows says the same with its own separator; macOS and Windows ignore case by default.)
 	const normalized = p.replace(/\\/g, "/");
 	if ((process.platform === "darwin" || process.platform === "win32" ? PROTECTED_ANYWHERE_ICASE : PROTECTED_ANYWHERE).test(normalized)) return true;
-	return PROTECTED_HOME.some((rel) => isInside(path.join(home, rel), p));
+	return PROTECTED_HOME.some((rel) => isInsidePath(path.join(home, rel), p));
+}
+
+/** Split one shell pipeline/list segment into unquoted words, or return undefined on tricky quoting. */
+function shellWords(part: string): string[] | undefined {
+	const words: string[] = [];
+	let cur = "";
+	let inWord = false;
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < part.length; i++) {
+		const ch = part[i];
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			else cur += ch;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '"') quote = null;
+			else if (ch === "\\" && i + 1 < part.length) {
+				const next = part[i + 1];
+				if (next === '"' || next === "\\" || next === "$" || next === "`") {
+					cur += next;
+					i++;
+				} else cur += ch;
+			} else cur += ch;
+			continue;
+		}
+		if (ch === " " || ch === "\t") {
+			if (inWord) {
+				words.push(cur);
+				cur = "";
+				inWord = false;
+			}
+			continue;
+		}
+		if (ch === "$" && part[i + 1] === "'") return undefined; // ANSI-C quoting ($'...') can hide arbitrary bytes
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			inWord = true;
+			continue;
+		}
+		if (ch === "\\") {
+			if (i + 1 >= part.length) return undefined;
+			cur += part[++i];
+			inWord = true;
+			continue;
+		}
+		cur += ch;
+		inWord = true;
+	}
+	if (quote !== null) return undefined;
+	if (inWord) words.push(cur);
+	return words;
+}
+
+/** Split a command on unquoted &&, ||, ;, |. Returns undefined if quotes are unclosed. */
+function splitSegments(text: string): string[] | undefined {
+	const segs: string[] = [];
+	let start = 0;
+	let quote: "'" | '"' | null = null;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (quote === "'") {
+			if (ch === "'") quote = null;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === "\\" && i + 1 < text.length) i++;
+			else if (ch === '"') quote = null;
+			continue;
+		}
+		if (ch === "\\") {
+			if (i + 1 >= text.length) return undefined;
+			i++;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		if (ch === ";" || ch === "|") {
+			const step = ch === "|" && text[i + 1] === "|" ? 2 : 1;
+			segs.push(text.slice(start, i));
+			i += step - 1;
+			start = i + 1;
+		} else if (ch === "&" && text[i + 1] === "&") {
+			segs.push(text.slice(start, i));
+			i += 1;
+			start = i + 1;
+		}
+	}
+	if (quote !== null) return undefined;
+	segs.push(text.slice(start));
+	return segs;
 }
 
 /** Commands that only look, as far as their name says. */
@@ -65,32 +169,53 @@ export function readOnlyCommand(command: string): boolean {
 	const text = command.trim();
 	// Reject redirections, substitutions, newlines/CR, and single '&' (background execution, not '&&').
 	if (!text || /[<>`\r\n]|\$\(|\$\{/.test(text) || /(^|[^&])&([^&]|$)/.test(text)) return false;
-	for (const part of text.split(/\s*(?:&&|\|\||;|\|)\s*/)) {
-		const words = part.trim().split(/\s+/);
-		const name = words[0]?.split("/").pop() ?? "";
+	const parts = splitSegments(text);
+	if (!parts) return false;
+	for (const part of parts) {
+		const words = shellWords(part.trim());
+		if (!words || !words.length) return false;
+		const name = words[0].split("/").pop() ?? "";
 		if (!name) return false;
+		const args = words.slice(1);
 		if (name === "git") {
-			// Reject config/exec overrides (-c, --config-env, --exec-path) that can run arbitrary programs.
-			if (words.slice(1).some((w) => w === "-c" || w.startsWith("-c") || w === "--config-env" || w.startsWith("--config-env=") || w === "--exec-path" || w.startsWith("--exec-path="))) return false;
+			// Reject config/exec/repo-dir overrides (-c, --config-env, --exec-path, --git-dir, --work-tree)
+			// that can execute core.fsmonitor/core.pager/diff.external from attacker-controlled config.
+			if (
+				args.some(
+					(w) =>
+						w === "-c" ||
+						w.startsWith("-c") ||
+						w === "--config-env" ||
+						w.startsWith("--config-env=") ||
+						w === "--exec-path" ||
+						w.startsWith("--exec-path=") ||
+						w === "--git-dir" ||
+						w.startsWith("--git-dir=") ||
+						w === "--work-tree" ||
+						w.startsWith("--work-tree="),
+				)
+			) {
+				return false;
+			}
 			let idx = 1;
 			while (idx < words.length && words[idx].startsWith("-")) {
 				// Global flags that take a separate argument (e.g. -C <dir>).
-				if (["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"].includes(words[idx])) idx += 2;
+				if (["-C", "--namespace", "--super-prefix"].includes(words[idx])) idx += 2;
 				else idx += 1;
 			}
 			const sub = words[idx] ?? "";
 			const rest = words.slice(idx + 1);
 			if (!READ_ONLY_GIT.has(sub)) return false;
 			// "git branch -D x", "git remote add", "git tag -d": the same word, another thing.
-			if (/\s(-[dDmM]\b|--delete\b|--force\b|add\b|remove\b|rm\b|set-url\b|rename\b)/.test(part)) return false;
+			if (rest.some((w) => /^-[^-]*[dDmM]/.test(w) || w === "--delete" || w === "--force" || w === "add" || w === "remove" || w === "rm" || w === "set-url" || w === "rename")) return false;
 			// Bare positional args on branch/tag create a new branch or tag; -a/-s/-u/-F on tag create tags.
 			if (sub === "branch") {
-				if (rest.some((w) => /^-[cCmMdDf]$|^--(move|copy|delete|force|create-reflog|set-upstream-to|unset-upstream|edit-description|track|no-track)(=|$)/.test(w))) return false;
+				if (rest.some((w) => /^-[^-]*[cCmMdDf]/.test(w) || /^--(move|copy|delete|force|create-reflog|set-upstream-to|unset-upstream|edit-description|track|no-track)(=|$)/.test(w))) return false;
 				const hasList = rest.some((w) => w === "-l" || w === "--list" || w === "--contains" || w === "--no-contains" || w === "--merged" || w === "--no-merged" || w === "--points-at");
 				if (!hasList && rest.some((w) => !w.startsWith("-"))) return false;
 			}
 			if (sub === "tag") {
-				if (rest.some((w) => /^-[asumFdDf]$|^--(annotate|sign|local-user|message|file|delete|force|cleanup)(=|$)/.test(w))) return false;
+				if (rest.some((w) => /^-[^-]*[asumFdDf]/.test(w) || /^--(annotate|sign|local-user|message|file|delete|force|cleanup)(=|$)/.test(w))) return false;
 				const hasList = rest.some((w) => w === "-l" || w === "--list" || w === "-v" || w === "--verify" || w === "--contains" || w === "--no-contains" || w === "--merged" || w === "--no-merged" || w === "--points-at");
 				if (!hasList && rest.some((w) => !w.startsWith("-"))) return false;
 			}
@@ -101,21 +226,21 @@ export function readOnlyCommand(command: string): boolean {
 			// "git diff --output $HOME/.zshrc": the subcommand only looks, the option writes its answer
 			// into a file, which the next program to start may read. (git has no short form of it:
 			// "git ls-files -o" is --others, and only looks.)
-			if (/--output(=|\s|$)/.test(part)) return false;
+			if (rest.some((w) => w === "--output" || w.startsWith("--output="))) return false;
 			continue;
 		}
 		if (!READ_ONLY.has(name)) return false;
-		if (name === "find" && /\s-(delete|exec|execdir|ok|okdir|fprint|fls)/.test(part)) return false;
-		if (name === "fd" && /\s(-[xX]\b|--exec\b|--exec-batch\b)/.test(part)) return false;
-		if (name === "rg" && /\s--pre(=|\s|$)/.test(part)) return false;
-		if ((name === "sort" || name === "tree" || name === "uniq") && /\s-o\b|\s--output/.test(part)) return false;
+		if (name === "find" && args.some((w) => /^-(delete|exec|execdir|ok|okdir|fprint|fls)/.test(w))) return false;
+		if (name === "fd" && args.some((w) => /^-[^-]*[xX]/.test(w) || w === "--exec" || w.startsWith("--exec=") || w === "--exec-batch" || w.startsWith("--exec-batch="))) return false;
+		if (name === "rg" && args.some((w) => w === "--pre" || w.startsWith("--pre="))) return false;
+		if ((name === "sort" || name === "tree" || name === "uniq") && args.some((w) => /^-[^-]*o/.test(w) || w === "--output" || w.startsWith("--output="))) return false;
 		// "uniq input output" writes to its second positional argument.
 		if (name === "uniq") {
 			let pos = 0;
-			for (let i = 1; i < words.length; i++) {
-				const w = words[i];
+			for (let i = 0; i < args.length; i++) {
+				const w = args[i];
 				if (w === "--") {
-					pos += words.length - i - 1;
+					pos += args.length - i - 1;
 					break;
 				}
 				if (w.startsWith("-") && w !== "-") {
@@ -126,7 +251,7 @@ export function readOnlyCommand(command: string): boolean {
 			}
 			if (pos > 1) return false;
 		}
-		if (name === "env" && words.length > 1) return false;
+		if (name === "env" && args.length > 0) return false;
 	}
 	return true;
 }
@@ -135,13 +260,14 @@ export function readOnlyCommand(command: string): boolean {
 export function criticalCommand(command: string): string | undefined {
 	const c = command;
 	if (/\b(curl|wget|fetch)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b|\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(python\d?|node|perl|ruby)\b/.test(c)) return "downloads a program and runs it in one step";
-	if (/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]*\s+)*["']?(\/|~|\$HOME|\/Users\/[^/\s"']+|\/home\/[^/\s"']+|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+|\/[a-z]\/Users\/[^/\s"']+|\/[a-z])[\\/]?["']?(\s|$)/i.test(c)) return "deletes a home folder or the whole disk";
-	if (/\bgit\s+push\b[^\n;&|]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)/.test(c)) return "rewrites what was pushed (force push)";
-	if (/\bgit\s+(reset\s+--hard|clean\s+-[a-zA-Z]*f|checkout\s+--\s+\.|restore\s+\.)/.test(c)) return "throws away changes that were not committed";
+	if (/\brm\s+((-[a-zA-Z]*|--[a-z-]+)\s+)*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+((-[a-zA-Z]*|--[a-z-]*)\s+)*["']?(\/|~|\$HOME|\$\{HOME\}|\/Users\/[^/\s"']+|\/home\/[^/\s"']+|[A-Za-z]:[\\/]?|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+|\/[a-z]\/Users\/[^/\s"']+|\/[a-z])[\\/]?(\*)?["']?(\s|$|[;&|)])/i.test(c)) return "deletes a home folder or the whole disk";
+	const gitPrefix = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|-[cC]\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|--bare))*`;
+	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b|\\s-f\\b|\\s--force-with-lease\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";
+	if (new RegExp(`${gitPrefix}\\s+(reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--\\s+\\.|restore\\s+\\.)`).test(c)) return "throws away changes that were not committed";
 	if (/\bsudo\b/.test(c)) return "runs with administrator rights";
 	if (!readOnlyCommand(c) && PROTECTED_IN_COMMAND.test(c)) return "touches a file that makes other programs run or holds the keys to the account";
-	if (/\b(chmod|chown)\s+-[a-zA-Z]*R[a-zA-Z]*\s+\S+\s+(\/|~|\$HOME)\/?(\s|$)/.test(c)) return "changes the permissions of a whole home folder or disk";
-	if (/\blaunchctl\s+(load|bootstrap|submit)\b|\bsystemctl\s+(--user\s+)?enable\b|\bcrontab\s+(?!-l\b)\S/.test(c)) return "installs something that keeps running or starts by itself";
+	if (/\b(chmod|chown)\s+-[a-zA-Z]*R[a-zA-Z]*\s+\S+\s+(\/|~|\$HOME|\$\{HOME\})\/?(\*)?(\s|$|[;&|)])/.test(c)) return "changes the permissions of a whole home folder or disk";
+	if (/\blaunchctl\s+(load|bootstrap|submit)\b|\bsystemctl\s+(--user\s+)?enable\b|\bcrontab\b(?!\s+-l\b)/.test(c)) return "installs something that keeps running or starts by itself";
 	return undefined;
 }
 
@@ -152,29 +278,40 @@ export function criticalCommand(command: string): string | undefined {
  * of the command line, so it is a net and not a wall: what a script or a variable holds is not
  * seen, and a command that walks a whole folder is not followed into it.
  */
-export function pineOwn(command: string, o: { home: string; own: string[]; code: string; cwd: string; ownerHome: string; port?: number; received?: string[]; acpRead?: string[] }): string | undefined {
+export function pineOwn(command: string, o: { home: string; own?: string[]; ownRead?: string[]; ownWrite?: string[]; code: string; cwd: string; ownerHome: string; port?: number; received?: string[]; acpRead?: string[] }): string | undefined {
 	const where = { cwd: o.cwd, shellHome: o.ownerHome, ownerHome: o.ownerHome };
-	const closed = (p: string) => isInside(o.home, p) && !o.own.some((r) => isInside(r, p));
+	const ownWrite = o.ownWrite ?? o.own ?? [];
+	const ownRead = o.ownRead ?? o.own ?? [];
+	const closedRead = (p: string) => isInside(o.home, p) && !ownRead.some((r) => isInside(r, p)) && !ownWrite.some((r) => isInside(r, p));
+	const closedWrite = (p: string) => isInside(o.home, p) && !ownWrite.some((r) => isInside(r, p));
 	// What the agent's event sources received lies in pine's home and is read all the same.
 	const fromSource = (p: string) => Boolean(o.received?.some((r) => isInside(r, p)));
 	// Spilled tool outputs of the conversation's ACP session lie in pine's home and are read-only.
 	const fromAcp = (p: string) => Boolean(o.acpRead?.some((r) => isInside(r, p)));
-	// A path with ".." is read from where the shell starts. After a "cd" that is no longer where
-	// the command is, so only what stands up to the first one is read that way.
+	// A relative path (including "./../../../.env" or ".pine/.env") is read from where the shell starts.
+	// After a "cd" that is no longer where the command is, so only what stands up to the first one is read that way.
 	const moved = /(^|[;&|(\n])\s*(cd|pushd)\s+("[^"]*"|'[^']*'|[^\s;&|)]+)/.exec(command);
 	const start = moved ? command.slice(0, moved.index + moved[0].length) : command;
-	const named = [...reaches(command, where).filter((r) => !r.text.startsWith("..")), ...reaches(start, where).filter((r) => r.text.startsWith(".."))];
-	const changed = named.find((r) => r.write && closed(realish(r.path)) && fromSource(realish(r.path)));
+	const hasDots = (t: string) => /(^|\/)\.\.(\/|$)/.test(t);
+	const named = [
+		...reaches(command, where, { unlimited: true }).filter((r) => !hasDots(r.text)),
+		...reaches(start, where, { relative: true, unlimited: true }),
+	];
+	const changed = named.find((r) => r.write && closedWrite(realish(r.path)) && fromSource(realish(r.path)));
 	if (changed) return `${changed.text} is a file an event source received, which you can read and not change: copy it into your workspace and work on the copy`;
-	const changedAcp = named.find((r) => r.write && closed(realish(r.path)) && fromAcp(realish(r.path)));
+	const changedAcp = named.find((r) => r.write && closedWrite(realish(r.path)) && fromAcp(realish(r.path)));
 	if (changedAcp) return `${changedAcp.text} is an ACP session output folder, which you can read and not change: copy it into your workspace and work on the copy`;
-	const hit = named.find((r) => closed(realish(r.path)) && !fromSource(realish(r.path)) && !fromAcp(realish(r.path)));
+	const hit = named.find((r) => {
+		const rp = realish(r.path);
+		if (r.write && closedWrite(rp) && !fromSource(rp) && !fromAcp(rp)) return true;
+		return closedRead(rp) && !fromSource(rp) && !fromAcp(rp);
+	});
 	if (hit) return `${hit.text} is part of pine itself, which is closed to every agent in every mode`;
 	// pine's program files can be read. What a command plainly writes there (a redirect, touch, rm, cp to it) is not run.
 	const written = named.find((r) => r.write && isInside(o.code, realish(r.path)));
 	if (written) return `${written.text} is part of pine's own code, which agents cannot change`;
-	if (verbs(command).some((v) => v === "pine" || v === "pine.js") || /(^|[\s"'/])bin\/pine\.js(\s|$)/.test(command)) return "the pine program is your owner's way to run and change pine, and not for agents";
-	if (o.port && new RegExp(`(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[?::1\\]?)(:|\\s+)${o.port}\\b`).test(command)) return `port ${o.port} on this computer is pine's own control port, which is closed to every agent`;
+	if (verbs(command, { unlimited: true }).some((v) => v.toLowerCase() === "pine" || v.toLowerCase() === "pine.js") || /(^|[\s"'/\\])bin[/\\]pine\.js(\s|$)/i.test(command)) return "the pine program is your owner's way to run and change pine, and not for agents";
+	if (o.port && new RegExp(`(localhost\\.?|127\\.\\d+(?:\\.\\d+){0,3}|0(?:\\.0\\.0\\.0)?|2130706433|\\[?::\\]?|\\[?(?:0*:)+0*(?:1|ffff:(?:127\\.\\d+\\.\\d+\\.\\d+|7f[0-9a-f]{2}:[0-9a-f]{1,4}))\\]?)(:|\\s+)${o.port}\\b`, "i").test(command)) return `port ${o.port} on this computer is pine's own control port, which is closed to every agent`;
 	return undefined;
 }
 
@@ -227,7 +364,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mutates =
 			input &&
 			typeof input === "object" &&
-			["conversationDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
+			["conversationDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
 				(k) => input[k] !== undefined && input[k] !== "",
 			);
 		return { cls: mutates ? "setup" : "look" };
@@ -266,7 +403,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		if (isProtectedPath(p)) return { cls: "critical", note: "a file that makes other programs run or holds the keys to the account" };
 		const watched = [ctx.roots.workspace, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		if (watched.some((r) => isGitRunPath(r, p))) return { cls: "critical", note: "a repository's hooks or configuration, which make git run programs" };
-		if (ctx.tainted && (watched.some((r) => isInstructionPath(r, p)) || isOwnFile(ctx.roots, p))) return { cls: "critical", note: "changes agent instructions, which another agent or later run will read" };
+		if (ctx.tainted && (watched.some((r) => isInstructionPath(r, p)) || isOwn(ctx.roots, p) || isOwnFile(ctx.roots, p))) return { cls: "critical", note: "changes agent instructions, which another agent or later run will read" };
 		if (tool === "download") return { cls: ctx.reachable(input?.url) ? "local" : "reach" };
 		const mine = [ctx.roots.workspace, ctx.roots.sandboxHome, ...(ctx.roots.folder ? [ctx.roots.folder] : [])];
 		return { cls: mine.some((r) => isInside(r, p)) ? "local" : "reach" };

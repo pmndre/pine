@@ -43,7 +43,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
-import { hostPort, isLocalName, isPrivateAddress } from "../src/net.ts";
+import { hostMatches, hostPort, isLocalName, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -154,8 +154,6 @@ export function toolAllowed(name: string, o: Pick<BrowserOptions, "tools" | "blo
 	return tools === "all" ? true : (tools === "core" ? CORE_TOOLS : tools).includes(name);
 }
 
-const hostMatches = (list: string[] | undefined, host: string) => (list ?? []).some((h) => host === h || host.endsWith(`.${h}`));
-
 type GuardOptions = Pick<BrowserOptions, "allowHosts" | "denyHosts" | "allowPrivate" | "localFile">;
 
 /** What the agent is told when a local address is refused in a conversation where the owner can be asked. */
@@ -177,7 +175,7 @@ function allowedLocal(o: GuardOptions): string[] {
  * the address it resolved to; for a local address the owner allowed (host and port), the host as given.
  */
 export async function vet(host: string, o: GuardOptions, port?: number): Promise<string> {
-	const name = host.replace(/^\[|\]$/g, "").toLowerCase();
+	const name = normalizeHost(host);
 	if (hostMatches(o.denyHosts, name)) throw new Error(`${name} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, name)) throw new Error(`${name} is not on the allow list`);
 	if (!o.allowPrivate && (isLocalName(name) || (net.isIP(name) && isPrivateAddress(name)))) {
@@ -872,14 +870,18 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		}
 		const mine = typeof msg.id === "string" ? own.get(msg.id) : undefined;
 		if (from !== child) return; // the last words of a browser that was replaced
-		for (const part of msg.result?.content ?? []) {
-			if (part.type !== "text" || typeof part.text !== "string") continue;
-			const url = part.text.match(/^- Page URL: (\S+)/m)?.[1];
-			if (url) page = url === "about:blank" ? undefined : url;
+		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
+		// Only accept Playwright's structured ### Page header, never raw page output from console/find tools.
+		const toolName = current?.params?.name;
+		if (toolName !== "browser_console_messages" && toolName !== "browser_find") {
+			for (const part of msg.result?.content ?? []) {
+				if (part.type !== "text" || typeof part.text !== "string") continue;
+				const url = part.text.match(/^### Page\r?\n- Page URL: (\S+)/m)?.[1];
+				if (url) page = url === "about:blank" ? undefined : url;
+			}
 		}
 		if (mine) return mine(msg);
 		if (listIds.delete(msg.id) && Array.isArray(msg.result?.tools)) msg.result.tools = [...msg.result.tools.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
-		const current = inFlight !== undefined && msg.id !== undefined && msg.id === inFlight.id ? inFlight : undefined;
 		// A page that is still loading its fonts makes a screenshot give up after five seconds. Once more does it.
 		if (current?.params?.name === "browser_take_screenshot" && msg.result?.isError && !current.again && /Timeout/.test(textOf(msg))) {
 			current.again = true;
@@ -1081,9 +1083,14 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			page = undefined;
 			lastTabs = undefined;
 			if (kept) await ask("tools/call", { name: "browser_set_storage_state", arguments: { filename: state } }, 10_000);
+			// Never auto-navigate the owner's unproxied Chrome to a non-http(s) or local/private address.
+			const safeAt =
+				at !== undefined && /^https?:\/\//i.test(at) && !(inChrome && !o.allowPrivate && localTarget(at))
+					? at
+					: undefined;
 			// In the owner's browser the page gets a tab of its own: the tabs that are in the group are theirs.
-			if (at !== undefined && inChrome) await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
-			if (at !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: at } }, 60_000))) page = at;
+			if (safeAt !== undefined && inChrome) await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
+			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) page = safeAt;
 			// A host's browser is the owner's too: from now on the agent is told when it was moved there.
 			seen = host && page !== undefined ? await tabsNow() : undefined;
 			shared = false;
@@ -1154,6 +1161,26 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (msg.method === "tools/list") listIds.add(msg.id);
 			if (msg.method === "tools/call" && !toolAllowed(String(msg.params?.name), o)) {
 				return io.send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `The tool ${msg.params?.name} is not available.` }], isError: true } });
+			}
+			// Reject non-web URL schemes (e.g. view-source:file://, file://, chrome://, data:) before reaching @playwright/mcp.
+			if (msg.method === "tools/call") {
+				const toolName = String(msg.params?.name ?? "");
+				const rawUrl = msg.params?.arguments?.url;
+				if ((toolName === "browser_navigate" || (toolName === "browser_tabs" && msg.params?.arguments?.action === "new")) && typeof rawUrl === "string" && rawUrl.trim() !== "") {
+					const trimmed = rawUrl.trim();
+					let ok = trimmed === "about:blank";
+					if (!ok) {
+						try {
+							const u = new URL(trimmed);
+							ok = u.protocol === "http:" || u.protocol === "https:";
+						} catch {
+							ok = false;
+						}
+					}
+					if (!ok) {
+						return io.send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `Refused URL "${trimmed.slice(0, 120)}": only http://, https://, and about:blank are allowed.` }], isError: true } });
+					}
+				}
 			}
 			if (msg.method === "tools/call" && msg.id !== undefined) {
 				waiting.push(msg);

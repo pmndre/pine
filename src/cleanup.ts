@@ -717,9 +717,10 @@ export async function restoreFromTrash(trashBase: string, agentId: string, rel: 
 		}
 	}
 	if (fs.lstatSync(dest, { throwIfNoEntry: false })) throw new Error(`"${original}" already exists in ${agentId}'s workspace`);
-	const script = 'set -e; mkdir -p -- "$(dirname -- "$2")"; mv -- "$1" "$2"';
+	const script = 'set -e; if [ -e "$2" ] || [ -L "$2" ]; then exit 17; fi; mkdir -p -- "$(dirname -- "$2")"; mv -- "$1" "$2"';
 	if (helperArgv([agentTrash, wsBase])) {
 		const done = await boxed([agentTrash, wsBase], [bin("sh"), "-c", script, "sh", src, dest])!;
+		if (done.code === 17) throw new Error(`"${original}" already exists in ${agentId}'s workspace`);
 		if (done.code !== 0) throw new Error(done.err.trim().split("\n")[0] || `the helper ended with ${done.code}`);
 	} else {
 		moveSync(src, dest);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import type { AgentManager } from "./agents.ts";
-import { mainAgentId, ownBoardEvent, ownListens, type PineConfig, type RouteConfig } from "./config.ts";
+import { mainAgentId, ownBoardEvent, ownListens, type PineConfig, replyProblem, RESERVED_TOPICS, type RouteConfig } from "./config.ts";
 /** One model call without tools or history, as a route's "call" makes it. */
 export interface CompleteOptions {
 	prompt: string;
@@ -14,7 +14,7 @@ import { type AskAnswers, type AskConfig, checkAnswers, dataText } from "./ask.t
 import type { Bus, State } from "./store.ts";
 import type { ImageRef, PineEvent, Trust } from "./types.ts";
 import { isInside, realish } from "./security.ts";
-import { errText, type Logger, matchWhen, render, renderDeep, truncate } from "./util.ts";
+import { errText, type Logger, matchesAny, matchWhen, render, renderDeep, topicMatches, truncate } from "./util.ts";
 
 /**
  * Turns events into work. Each route picks the cheapest handler that is enough:
@@ -100,8 +100,21 @@ export class Router {
 		this.offs = [];
 	}
 
-	private context(e: PineEvent, extra: Record<string, unknown> = {}, batch?: Batch) {
-		const state = new Proxy({}, { get: (_t, key) => (typeof key === "string" ? this.state.get(key) : undefined) });
+	private stateOwner(route: RouteConfig): string | undefined {
+		if (route.of) return route.of;
+		if (route.name.startsWith("sub:") && route.agent) return route.agent;
+		return undefined;
+	}
+
+	private canReadState(owner: string | undefined, key: string): boolean {
+		if (!owner || owner === mainAgentId(this.cfg)) return true;
+		const agent = Object.hasOwn(this.cfg.agents, owner) ? this.cfg.agents[owner] : undefined;
+		if (!agent) return false;
+		return topicMatches(`agent/${owner}/#`, key) || matchesAny(agent.state.read, key);
+	}
+
+	private context(e: PineEvent, extra: Record<string, unknown> = {}, batch?: Batch, owner?: string) {
+		const state = new Proxy({}, { get: (_t, key) => (typeof key === "string" && this.canReadState(owner, key) ? this.state.get(key) : undefined) });
 		// `count` is how many events this handling stands for, `events` the last of them (at most HELD), oldest first.
 		return { event: e, id: e.id, topic: e.topic, source: e.source, ts: e.ts, time: new Date(e.ts).toLocaleString("sv-SE"), payload: e.payload, count: batch?.count ?? 1, events: batch?.events ?? [e], state, ...extra };
 	}
@@ -116,8 +129,16 @@ export class Router {
 		// (a source for all agents, a key it may read, its owner's list) can be taken away after it was added,
 		// and a board of another agent's can have the name of one of its own.
 		if (route.of && (!ownListens(this.cfg, route.of, e.topic) || (e.topic.startsWith("board/") && !ownBoardEvent(route.of, e.payload)))) return;
-		const ctx = this.context(e);
-		if (!matchWhen(route.when, ctx)) return;
+		const ctx = this.context(e, {}, undefined, this.stateOwner(route));
+		let matched = false;
+		try {
+			matched = matchWhen(route.when, ctx);
+		} catch (err) {
+			this.log.warn(`route ${route.name} when-filter failed on ${e.topic} #${e.id}`, errText(err));
+			this.bus.publish("pine/route-failed", { route: route.name, topic: e.topic, event: e.id, error: errText(err) }, { source: "router", cause: e });
+			return;
+		}
+		if (!matched) return;
 		const key = `${route.name}|${render(route.key ?? "{{topic}}", ctx)}`;
 		const batch = one(e);
 		if (route.debounceMs) {
@@ -168,7 +189,8 @@ export class Router {
 		const source = `route:${route.name}`;
 		// Several events are as trusted as the least trusted of them.
 		const trust: Trust = route.trust ?? batch.trust;
-		const context = (extra: Record<string, unknown> = {}) => this.context(e, extra, batch);
+		const owner = this.stateOwner(route);
+		const context = (extra: Record<string, unknown> = {}) => this.context(e, extra, batch, owner);
 		try {
 			let ctx = context();
 			// With typed questions or a command, state is written after them, so that it can hold what they gave ({{answers.<name>}}, {{output}}).
@@ -192,6 +214,20 @@ export class Router {
 			if (route.run) ctx = context({ ...pick(ctx, ["result", "answers"]), output: await this.run(route, batch, ctx, trust) });
 			if (route.ask || route.run) setState();
 			if (route.publish) {
+				const topic = render(route.publish.topic, ctx).trim();
+				if (!topic || /\s/.test(topic) || /[+#]/.test(topic) || topic.split("/").some((p) => !p)) throw new Error(`invalid publish topic "${topic}"`);
+				if (matchesAny(RESERVED_TOPICS, topic)) throw new Error(`"${topic}" is a reserved topic and cannot be published by a route`);
+				if (topic.startsWith("out/") && !route.publish.topic.trim().startsWith("out/")) throw new Error(`"${topic}" cannot be targeted dynamically from a non-out publish template`);
+				if (route.of) {
+					const parts = topic.split("/");
+					const [out, src, name] = parts;
+					const suffix = `@${route.of}`;
+					const srcName = name?.endsWith(suffix) ? name.slice(0, -suffix.length) : "";
+					const ownSources = Object.hasOwn(this.cfg.agents, route.of) ? this.cfg.agents[route.of].sources : undefined;
+					if (!(parts.length === 3 && out === "out" && src === "source" && srcName && ownSources && Object.hasOwn(ownSources, srcName))) {
+						throw new Error(`route of ${route.of} cannot publish to "${topic}"`);
+					}
+				}
 				const payload =
 					route.publish.payload !== undefined
 						? renderDeep(route.publish.payload, ctx)
@@ -202,10 +238,17 @@ export class Router {
 								: route.ask
 									? { answers: (ctx as any).answers, of: e.payload }
 									: e.payload;
-				this.bus.publish(render(route.publish.topic, ctx), payload, { source, cause: e, hop: true, reply: e.reply, trust });
+				this.bus.publish(topic, payload, { source, cause: e, hop: true, reply: e.reply, trust });
 			}
 			if (route.agent) {
-				const reply = route.reply === false ? undefined : route.reply ? { topic: render(route.reply.topic, ctx), payload: renderDeep(route.reply.payload ?? {}, ctx) as Record<string, unknown> } : e.reply;
+				let reply: PineEvent["reply"];
+				if (route.reply === false) reply = undefined;
+				else if (route.reply) {
+					const rTopic = render(route.reply.topic, ctx).trim();
+					const wrong = replyProblem({ topic: rTopic }, route.of);
+					if (wrong) throw new Error(`invalid reply topic "${rTopic}": ${wrong}`);
+					reply = { topic: rTopic, payload: renderDeep(route.reply.payload ?? {}, ctx) as Record<string, unknown> };
+				} else reply = e.reply;
 				const text = this.told(route, batch, ctx);
 				this.manager.submit({
 					agent: route.agent,
@@ -243,7 +286,7 @@ export class Router {
 
 	/** Typed questions about `data`, put to the route's decision model, the answers checked. */
 	async decide(a: AskConfig, data: unknown): Promise<AskAnswers> {
-		if (!this.cfg.decisions[a.model]) throw new Error(`there is no decision model "${a.model}". ${Object.keys(this.cfg.decisions).join(", ") || "There is none"}: add one under Settings > Models, or ask the main agent`);
+		if (!Object.hasOwn(this.cfg.decisions, a.model)) throw new Error(`there is no decision model "${a.model}". ${Object.keys(this.cfg.decisions).join(", ") || "There is none"}: add one under Settings > Models, or ask the main agent`);
 		const text = truncate(dataText(data), this.cfg.limits.maxEventChars);
 		// The data as it is, unless it is long: then cut, as text.
 		const given = text.length < this.cfg.limits.maxEventChars ? data : text;

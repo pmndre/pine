@@ -227,7 +227,12 @@ export function listViews(home: string): ViewEntry[] {
 		}
 	}
 	// One name, one view: a .ts before a .js of the same name.
-	return out.filter((v, i) => out.findIndex((w) => w.id === v.id) === i);
+	const byId = new Map<string, ViewEntry>();
+	for (const v of out) {
+		const prev = byId.get(v.id);
+		if (!prev || (v.file.endsWith(".ts") && !prev.file.endsWith(".ts"))) byId.set(v.id, v);
+	}
+	return [...byId.values()];
 }
 
 /** The view the panel shows when the owner has chosen none: the one that says everything in words. */

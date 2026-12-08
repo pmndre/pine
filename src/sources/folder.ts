@@ -72,8 +72,26 @@ export const type: SourceType = {
 export default function folder(source: SourceApi): void {
 	const o = source.options;
 	if (typeof o.dir !== "string" || !o.dir) throw new Error(`needs "dir": the folder to watch`);
-	const dir = fs.realpathSync(resolvePath(o.dir, source.base));
-	if (!fs.statSync(dir).isDirectory()) throw new Error(`${dir} is not a folder`);
+	const configured = path.resolve(resolvePath(o.dir, source.base));
+	const resolveDir = (): string => {
+		if (fs.lstatSync(configured).isSymbolicLink()) throw new Error(`${o.dir} is a symbolic link and cannot be watched directly`);
+		const resolved = fs.realpathSync(configured);
+		if (!fs.statSync(resolved).isDirectory()) throw new Error(`${resolved} is not a folder`);
+		// If the configured path lies lexically inside the agent's workspace (or source.base),
+		// reject any symlink component that redirects it outside that boundary.
+		const realBase = realish(source.base);
+		if ((isInside(path.resolve(source.base), configured) || isInside(realBase, configured)) && !isInside(realBase, resolved)) {
+			throw new Error(`${o.dir} resolves outside its configured root via a symbolic link`);
+		}
+		if (source.workspace) {
+			const realWs = realish(source.workspace);
+			if ((isInside(path.resolve(source.workspace), configured) || isInside(realWs, configured)) && !isInside(realWs, resolved)) {
+				throw new Error(`${o.dir} resolves outside the workspace via a symbolic link`);
+			}
+		}
+		return resolved;
+	};
+	const dir = resolveDir();
 	const pattern = o.pattern ? new RegExp(String(o.pattern), "i") : undefined;
 	const mask = typeof o.mask === "string" && o.mask.trim() ? maskTest(o.mask) : undefined;
 	// What changes all the time in a project folder without anyone having done anything worth a turn.
@@ -94,7 +112,8 @@ export default function folder(source: SourceApi): void {
 		try {
 			stat = fs.statSync(file);
 			// A link that leads out of the folder is not a file of this folder.
-			if (!stat.isFile() || !fs.realpathSync(file).startsWith(dir + path.sep)) return;
+			const realFile = fs.realpathSync(file);
+			if (!stat.isFile() || realFile === dir || !isInside(dir, realFile)) return;
 		} catch {
 			return;
 		}
@@ -130,12 +149,14 @@ export default function folder(source: SourceApi): void {
 	const open = () => {
 		retry = undefined;
 		try {
+			if (resolveDir() !== dir) throw new Error(`${o.dir} changed target unexpectedly`);
 			watcher = fs.watch(dir, { recursive: o.recursive !== false }, (_type, name) => {
 				// One that reports something is a working one: the wait for a new one starts over.
 				waitMs = timing.retryMs;
 				if (!name) return;
+				const rel = String(name).replace(/\\/g, "/");
 				const file = path.join(dir, String(name));
-				if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(String(name)) || pending.has(file)) return;
+				if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(rel) || pending.has(file)) return;
 				pending.set(file, setTimeout(() => check(file, -1), 200));
 			});
 		} catch (e) {

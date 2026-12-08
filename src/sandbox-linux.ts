@@ -44,6 +44,8 @@ export interface Jail {
 	 */
 	shared?: string[];
 	network: boolean;
+	/** When false, isolate /tmp and /var/tmp on fresh tmpfs mounts so host sockets in /tmp are unreachable. Default: true. */
+	sharedTmp?: boolean;
 	variant: "normal" | "restricted";
 	/** For a run that has read outside content: what exists and may not be changed, and repositories whose folder may not be moved aside. */
 	frozen?: { paths: string[]; repositories: string[]; pins?: string[] };
@@ -106,10 +108,10 @@ export const SESSIONS = ["/run/user", "/tmp/.X11-unix", "/tmp/.ICE-unix"];
  * Undefined on a processor this was not written for.
  */
 export function noLocalSockets(arch: string = process.arch): Buffer | undefined {
-	// The processor's number in a system call's record, and the number of the socket call on it.
-	const known: Record<string, [number, number]> = { x64: [0xc000003e, 41], arm64: [0xc00000b7, 198] };
+	// The processor's number in a system call's record, the socket call, and io_uring_setup (which can also create AF_UNIX sockets).
+	const known: Record<string, [number, number, number]> = { x64: [0xc000003e, 41, 425], arm64: [0xc00000b7, 198, 425] };
 	if (!known[arch]) return undefined;
-	const [processor, socket] = known[arch];
+	const [processor, socket, ioUringSetup] = known[arch];
 	const LOAD = 0x20;
 	const EQUAL = 0x15;
 	const AT_LEAST = 0x35;
@@ -119,12 +121,13 @@ export function noLocalSockets(arch: string = process.arch): Buffer | undefined 
 	// [code, jump if true, jump if false, value]; a jump counts the instructions it skips.
 	const program: Array<[number, number, number, number]> = [
 		[LOAD, 0, 0, 4], // which processor the call was made for
-		[EQUAL, 0, 7, processor], // another one: refuse (9)
+		[EQUAL, 0, 8, processor], // another one: refuse (10)
 		[LOAD, 0, 0, 0], // which call
-		[AT_LEAST, 5, 0, 0x40000000], // the 32 bit calls of a 64 bit processor: refuse (9)
-		[EQUAL, 0, 2, socket], // not "socket": allow (7)
+		[AT_LEAST, 6, 0, 0x40000000], // the 32 bit calls of a 64 bit processor: refuse (10)
+		[EQUAL, 5, 0, ioUringSetup], // io_uring_setup can open AF_UNIX sockets without socket(2): refuse (10)
+		[EQUAL, 0, 2, socket], // not "socket": allow (8)
 		[LOAD, 0, 0, 16], // its first argument: the kind of socket
-		[EQUAL, 1, 0, 1], // AF_UNIX: refuse (8)
+		[EQUAL, 1, 0, 1], // AF_UNIX: refuse (9)
 		[RETURN, 0, 0, ALLOW],
 		[RETURN, 0, 0, refuse(1)], // "Operation not permitted"
 		[RETURN, 0, 0, refuse(38)], // "Function not implemented"
@@ -203,17 +206,26 @@ export function bwrapArgs(jail: Jail): string[] {
 
 	// Everything can be read and nothing written; devices and /proc are the sandbox's own.
 	args.push("--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc");
+	// When shared temp is off, isolate host /tmp and /var/tmp so host Unix sockets there (tmux, ssh-agent) stay hidden.
+	// Mounted before userHome/read/write/owned so any granted folder that happens to lie inside /tmp is still put back.
+	if (jail.sharedTmp === false) {
+		for (const tmp of ["/tmp", "/var/tmp"]) {
+			if (isDir(tmp) && !jail.read.includes(tmp) && !jail.write.includes(tmp)) empty(tmp);
+		}
+	}
 	// The owner's home is closed. What the agent was given is put back, folder by folder.
 	if (isDir(jail.userHome) && jail.userHome !== path.parse(jail.userHome).root) empty(jail.userHome);
 	for (const p of shallowFirst(jail.read)) ro(p);
 	for (const p of shallowFirst(jail.write)) rw(p);
 	owned();
+	const isClosed = (p: string) => jail.closed.some((c) => isInside(c, p));
+	const isFixed = (p: string) => (jail.fixed ?? []).some((f) => isInside(f, p));
 	// The folders above a closed skill folder become mounts of their own, so that none can be moved
 	// aside and another put in its place. Here, right after what the agent writes was opened and
 	// before anything in it is closed: a mount made later would open that again. Only inside what
 	// the agent writes, and never a folder that pine's home lies in.
 	if (jail.variant === "restricted") {
-		const mine = (p: string) => (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
+		const mine = (p: string) => !isClosed(p) && (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
 		for (const p of shallowFirst(jail.frozen?.pins ?? [])) if (mine(p) && !isInside(p, jail.pineHome)) rw(p);
 	}
 	// What must stay closed although it lies inside something that was just opened. Whatever lies
@@ -225,7 +237,8 @@ export function bwrapArgs(jail: Jail): string[] {
 	for (const p of shallowFirst(jail.closed)) if (!hidden(p)) close(p);
 	// Whether the agent writes there. In pine's home only its own folders count: the home is closed
 	// even where it lies inside a folder the agent writes (a home in the shared temp folder).
-	const writable = (p: string) => (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
+	// Paths inside jail.closed are never writable and must never be re-mounted open below.
+	const writable = (p: string) => !isClosed(p) && (isInside(jail.pineHome, p) ? jail.ownedWrite : [...jail.write, ...jail.ownedWrite]).some((r) => isInside(r, p));
 	// What its event sources received and read-only ACP session output folders are put back for reading,
 	// after everything was closed. A folder the agent writes anyway (a watched one in its workspace) is left as it is.
 	for (const p of shallowFirst([...(jail.sources ?? []), ...(jail.acpRead ?? [])])) if (!writable(p)) ro(p);
@@ -237,9 +250,10 @@ export function bwrapArgs(jail: Jail): string[] {
 	if (jail.variant === "restricted" && jail.frozen) {
 		// A repository's folder becomes a mount of its own, so that it cannot be moved aside and
 		// another put in its place. Then what exists and must not change is mounted read-only.
-		// Only where the agent can write at all: a mount would otherwise open what is closed to it.
-		for (const p of shallowFirst(jail.frozen.repositories.filter(writable))) rw(p);
-		for (const p of shallowFirst(jail.frozen.paths.filter(writable))) ro(p);
+		// Only where the agent can write at all (and not inside fixed read-only subtrees like other worktrees):
+		// a mount would otherwise re-open what is closed or read-only.
+		for (const p of shallowFirst(jail.frozen.repositories.filter((r) => writable(r) && !isFixed(r)))) rw(p);
+		for (const p of shallowFirst(jail.frozen.paths.filter((r) => writable(r) && !isFixed(r)))) ro(p);
 	}
 	seal();
 	if (!jail.network) args.push("--unshare-net");
@@ -273,6 +287,10 @@ export interface Protected {
 	open?: string[];
 	/** Folders that must stay where they are: the ones above a closed skill folder. */
 	pinned?: string[];
+	/** Additional writable anchor roots (e.g. sandbox.write) so Guard.restore can verify and clean `files` outside `roots`. */
+	anchorRoots?: string[];
+	/** Subtrees already frozen read-only (e.g. .pine/worktrees) that protectedNow should not walk into. */
+	skip?: string[];
 }
 
 /** How far down the look goes. Exported because it is a limit of the protection, and the manual states it. */
@@ -322,7 +340,9 @@ export function protectedNow(p: Protected, maxDirs = MAX_DIRS): { paths: string[
 		}
 		for (const e of readDir(dir)) {
 			const full = path.join(dir, e.name);
+			if (p.skip?.some((s) => isInside(s, full))) continue;
 			if (e.name === ".git") repository(full);
+			else if (e.name === ".husky") paths.add(full);
 			else if (top && p.dirs.includes(e.name)) paths.add(full);
 			else if (!e.isDirectory() && p.names.includes(e.name)) paths.add(full);
 			else if (e.isDirectory() && !e.isSymbolicLink() && depth < DEPTH && !SKIP.has(e.name)) visit(full, depth + 1, false);
@@ -354,6 +374,8 @@ export class Guard {
 	private before: Set<string>;
 	/** Whether a look stopped at its cap: what the guard then cannot say, it must not pass over in silence. */
 	private cut = false;
+	/** Protected paths that were created during the command but could not be removed. */
+	private unremovable: string[] = [];
 
 	constructor(p: Protected, maxDirs = MAX_DIRS) {
 		this.p = p;
@@ -368,6 +390,7 @@ export class Guard {
 	 * write that cannot be checked is not one the sandbox may allow (`sandbox-fs.ts`).
 	 */
 	uncertain(): string | undefined {
+		if (this.unremovable.length) return `A protected path created during the command (${this.unremovable[0]}) could not be removed.`;
 		if (!this.cut) return undefined;
 		return `The tree has more folders than the sandbox looks through (${this.cap}), so a protected file cannot be told from one that was already there.`;
 	}
@@ -381,15 +404,42 @@ export class Guard {
 
 	restore(): string[] {
 		const made = [...this.all()].filter((x) => !this.before.has(x)).sort((a, b) => a.length - b.length);
+		const anchors = [...new Set([...this.p.roots, ...(this.p.anchorRoots ?? [])])];
 		const gone: string[] = [];
+		const makeRemovable = (dir: string, depth = 0) => {
+			if (depth > 8 || !isRealDir(dir)) return;
+			try {
+				const mode = fs.lstatSync(dir).mode;
+				if ((mode & 0o700) !== 0o700) fs.chmodSync(dir, mode | 0o700);
+			} catch {}
+			for (const e of readDir(dir)) if (e.isDirectory() && !e.isSymbolicLink()) makeRemovable(path.join(dir, e.name), depth + 1);
+		};
 		for (const x of made) {
 			if (gone.some((g) => isInside(g, x))) continue;
-			if (!noSymlinkParent(this.p.roots, x)) continue;
+			if (!noSymlinkParent(anchors, x)) continue;
+			const parent = path.dirname(x);
+			let savedParentMode: number | undefined;
 			try {
+				if (isRealDir(parent)) {
+					const mode = fs.lstatSync(parent).mode;
+					if ((mode & 0o700) !== 0o700) {
+						savedParentMode = mode;
+						fs.chmodSync(parent, mode | 0o700);
+					}
+				}
+				if (isRealDir(x)) makeRemovable(x);
 				fs.rmSync(x, { recursive: true, force: true });
 				gone.push(x);
 			} catch {
-				// what cannot be removed is reported by whoever reads the list as still there
+				// Fail closed: report as refused/unremovable so callers never treat a stuck protected path as clean.
+				this.unremovable.push(x);
+				gone.push(x);
+			} finally {
+				if (savedParentMode !== undefined) {
+					try {
+						fs.chmodSync(parent, savedParentMode);
+					} catch {}
+				}
 			}
 		}
 		return gone;

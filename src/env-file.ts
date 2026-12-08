@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
@@ -8,6 +9,9 @@ import { parseEnv } from "node:util";
 
 const fileOf = (home: string) => path.join(home, ".env");
 
+/** Extract the variable name assigned by an .env line (including `export KEY=val` and whitespace around `=`), matching `util.parseEnv`. */
+const envLineName = (line: string): string | undefined => /^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=/.exec(line)?.[1];
+
 /** How a value is written so that it reads back exactly as it is. */
 function quoted(value: string): string {
 	if (/[\r\n]/.test(value)) throw new Error("a secret cannot contain a line break");
@@ -17,11 +21,19 @@ function quoted(value: string): string {
 
 /** Set entries in .env, replacing ones of the same name. The file stays readable by its owner only. */
 export function setEnv(home: string, entries: Record<string, string>): void {
-	const names = Object.keys(entries);
-	if (!names.length) return;
+	const names = new Set(Object.keys(entries));
+	if (!names.size) return;
 	for (const name of names) if (!/^[A-Z][A-Z0-9_]*$/.test(name)) throw new Error(`"${name}" is not a usable name for an .env entry`);
 	const lines = Object.entries(entries).map(([name, value]) => `${name}=${quoted(value)}`);
-	const kept = fs.existsSync(fileOf(home)) ? fs.readFileSync(fileOf(home), "utf8").split("\n").filter((line) => !names.some((name) => line.startsWith(`${name}=`))) : [];
+	const kept = fs.existsSync(fileOf(home))
+		? fs
+				.readFileSync(fileOf(home), "utf8")
+				.split("\n")
+				.filter((line) => {
+					const k = envLineName(line);
+					return !k || !names.has(k);
+				})
+		: [];
 	while (kept.length && !kept.at(-1)!.trim()) kept.pop();
 	fs.writeFileSync(fileOf(home), `${[...kept, ...lines].join("\n")}\n`, { mode: 0o600 });
 	fs.chmodSync(fileOf(home), 0o600);
@@ -30,27 +42,45 @@ export function setEnv(home: string, entries: Record<string, string>): void {
 /** Take entries out of .env again. */
 export function unsetEnv(home: string, names: string[]): void {
 	if (!names.length || !fs.existsSync(fileOf(home))) return;
+	const drop = new Set(names);
 	const lines = fs.readFileSync(fileOf(home), "utf8").split("\n");
-	const kept = lines.filter((line) => !names.some((name) => line.startsWith(`${name}=`)));
-	if (kept.length !== lines.length) fs.writeFileSync(fileOf(home), kept.join("\n"), { mode: 0o600 });
+	const kept = lines.filter((line) => {
+		const k = envLineName(line);
+		return !k || !drop.has(k);
+	});
+	if (kept.length !== lines.length) {
+		fs.writeFileSync(fileOf(home), kept.join("\n"), { mode: 0o600 });
+		fs.chmodSync(fileOf(home), 0o600);
+	}
 }
 
 /**
  * The name pine gives a secret it keeps for a source ("SOURCE") or an MCP server ("MCP") in .env:
  * the thing's name, the agent it belongs to (none for one of all agents) and the option.
+ * When any component contains separator characters (`_`, `-`, etc.) that could collide across
+ * global/agent boundaries (e.g. global `foo_a` vs agent `a`'s `foo`), append a short deterministic
+ * hash of the exact tuple so distinct scopes never share the same .env key.
  */
 export function secretName(kind: "SOURCE" | "MCP", name: string, agentId: string | undefined, option: string): string {
-	return `PINE_${kind}_${[name, ...(agentId ? [agentId] : []), option].join("_").replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}`;
+	const base = `PINE_${kind}_${[name, ...(agentId ? [agentId] : []), option].join("_").replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}`;
+	const ambiguous = /[^A-Za-z0-9]/.test(name) || (agentId !== undefined && /[^A-Za-z0-9]/.test(agentId)) || /[^A-Za-z0-9_]/.test(option);
+	if (!ambiguous) return base;
+	const tag = crypto.createHash("sha256").update(JSON.stringify([kind, name, agentId ?? null, option])).digest("hex").slice(0, 8).toUpperCase();
+	return `${base}_${tag}`;
 }
 
 /** Give entries of .env other names, keeping their values (an agent that was renamed). */
 export function renameEnv(home: string, pairs: Array<[from: string, to: string]>): void {
 	if (!pairs.length || !fs.existsSync(fileOf(home))) return;
 	for (const [, to] of pairs) if (!/^[A-Z][A-Z0-9_]*$/.test(to)) throw new Error(`"${to}" is not a usable name for an .env entry`);
+	const map = new Map(pairs);
 	const lines = fs.readFileSync(fileOf(home), "utf8").split("\n");
 	const renamed = lines.map((line) => {
-		const pair = pairs.find(([from]) => line.startsWith(`${from}=`));
-		return pair ? `${pair[1]}${line.slice(pair[0].length)}` : line;
+		const m = /^(\s*(?:export\s+)?)([A-Z][A-Z0-9_]*)(\s*=.*)$/.exec(line);
+		if (!m) return line;
+		const next = map.get(m[2]);
+		return next ? `${m[1]}${next}${m[3]}` : line;
 	});
 	fs.writeFileSync(fileOf(home), renamed.join("\n"), { mode: 0o600 });
+	fs.chmodSync(fileOf(home), 0o600);
 }

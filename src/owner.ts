@@ -287,7 +287,7 @@ export class OwnerApi {
 	}
 
 	private agent(id: unknown): AgentConfig {
-		const agent = typeof id === "string" ? this.cfg.agents[id] : undefined;
+		const agent = typeof id === "string" && Object.hasOwn(this.cfg.agents, id) ? this.cfg.agents[id] : undefined;
 		if (!agent) throw new Refusal(404, `there is no agent "${String(id)}". Agents: ${Object.keys(this.cfg.agents).join(", ")}`);
 		return agent;
 	}
@@ -692,7 +692,7 @@ export class OwnerApi {
 		}
 		if (at === "decisions/remove") {
 			const name = String(body.name ?? "");
-			if (!cfg.decisions[name]) throw new Refusal(404, `there is no decision model "${name}"`);
+			if (!Object.hasOwn(cfg.decisions, name)) throw new Refusal(404, `there is no decision model "${name}"`);
 			const users = usersOf(cfg, name);
 			if (users.length) throw new Refusal(409, `the route${users.length === 1 ? "" : "s"} ${users.join(", ")} ask${users.length === 1 ? "s" : ""} "${name}". Remove ${users.length === 1 ? "it" : "them"} first, under Events`, { users });
 			removeDecision(cfg, name);

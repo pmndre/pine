@@ -97,7 +97,7 @@ export class BrowserHost {
 		if (this.server) return;
 		const server = new WebSocketServer({ host: "127.0.0.1", port: 0, maxPayload: 64 * 1024 * 1024 });
 		this.server = server;
-		server.on("connection", (ws, req) => this.connect(ws, req));
+		server.on("connection", (ws, req) => void this.connect(ws, req).catch(() => ws.close(1011)));
 		await new Promise<void>((resolve, reject) => (server.once("listening", resolve), server.once("error", reject)));
 		this.port = (server.address() as { port: number }).port;
 	}
@@ -180,7 +180,13 @@ export class BrowserHost {
 
 	private async connect(ws: WebSocket, req: IncomingMessage): Promise<void> {
 		const url = new URL(req.url ?? "/", "http://host");
-		const [word, key] = url.pathname.slice(1).split("/").map((p) => decodeURIComponent(p));
+		let word: string | undefined;
+		let key: string | undefined;
+		try {
+			[word, key] = url.pathname.slice(1).split("/").map((p) => decodeURIComponent(p));
+		} catch {
+			return void ws.close(1008, "not for you");
+		}
 		const proxy = Number(url.searchParams.get("proxy"));
 		const said = Buffer.from(word ?? "");
 		const ok = said.length === this.token.length && crypto.timingSafeEqual(said, Buffer.from(this.token));
@@ -247,6 +253,7 @@ export class BrowserHost {
 		const stay = (e: { url: string; preventDefault(): void }) => void (goes(e.url) || e.preventDefault());
 		wc.on("will-navigate", stay);
 		wc.on("will-redirect", stay);
+		wc.on("will-frame-navigate", stay);
 		wc.on("devtools-opened", () => wc.closeDevTools());
 		// A tab without a page has no renderer, and its debugger answers nothing until it has one.
 		await wc.loadURL("about:blank");

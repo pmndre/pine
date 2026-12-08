@@ -129,11 +129,19 @@ export default async function smtp(source: SourceApi): Promise<void> {
 
 		let authed = !login;
 		let failures = 0;
+		let closed = false;
 		let from: string | undefined;
 		let to: string[] = [];
 		/** What the next line is: a command, part of a login, or (in `data`) the message itself. */
 		let expect: "command" | "plain" | "login-user" | "login-pass" = "command";
 		let name = "";
+		const closeSock = (line: string) => {
+			if (closed) return;
+			closed = true;
+			sock.pause();
+			reply(line);
+			sock.end(() => sock.destroy());
+		};
 		const reset = () => {
 			from = undefined;
 			to = [];
@@ -143,7 +151,7 @@ export default async function smtp(source: SourceApi): Promise<void> {
 			if (authed) return reply("235 Authenticated");
 			refused++;
 			say();
-			if (++failures >= 3) return void (reply("535 Bye"), sock.end());
+			if (++failures >= 3) return closeSock("535 Bye");
 			return reply("535 Login incorrect");
 		};
 		const decode = (b64: string) => Buffer.from(b64.trim(), "base64").toString("utf8");
@@ -192,7 +200,7 @@ export default async function smtp(source: SourceApi): Promise<void> {
 			}
 			const cmd = line.trim().split(/\s+/, 1)[0].toUpperCase();
 			const rest = line.trim().slice(cmd.length).trim();
-			if (cmd === "QUIT") return void (reply("221 Bye"), sock.end());
+			if (cmd === "QUIT") return closeSock("221 Bye");
 			if (cmd === "NOOP") return reply("250 OK");
 			if (cmd === "RSET") return void (reset(), reply("250 OK"));
 			if (cmd === "HELO") return void (reset(), reply("250 pine"));
@@ -257,11 +265,12 @@ export default async function smtp(source: SourceApi): Promise<void> {
 		const END = Buffer.from("\r\n.\r\n");
 
 		const feed = (chunk: Buffer): void => {
-			while (chunk.length) {
+			while (chunk.length && !closed) {
 				if (!inData) {
 					buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
 					chunk = Buffer.alloc(0);
 					for (;;) {
+						if (closed) return;
 						if (inData) {
 							// What follows the DATA command in the same packet is the message already.
 							chunk = buffer;
@@ -326,7 +335,11 @@ export default async function smtp(source: SourceApi): Promise<void> {
 
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(port, host, () => (server.removeListener("error", reject), resolve()));
+		server.listen(port, host, () => {
+			server.removeListener("error", reject);
+			server.on("error", (e) => source.log.warn("smtp server error", errText(e)));
+			resolve();
+		});
 	});
 	source.onStop(
 		() =>

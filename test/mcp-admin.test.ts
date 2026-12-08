@@ -125,7 +125,7 @@ test("pine mcp: add, list and remove from the shell, applied to a running daemon
 	const port = h.pine.http!.port;
 	const raw = JSON.parse(fs.readFileSync(path.join(h.home, "pine.json"), "utf8"));
 	fs.writeFileSync(path.join(h.home, "pine.json"), JSON.stringify({ ...raw, http: { port } }));
-	fs.rmSync(path.join(h.home, "data", "pi", "mcp.json"));
+	assert.ok(!fs.existsSync(path.join(h.home, "data", "pi", "mcp.json")), "stale data/pi/mcp.json is cleaned on daemon start");
 	assert.match(await pine("add", "second", stub.url), /second/);
 	await h.pine.agents.run({ agent: "main", prompt: "again", ...owner });
 	assert.deepEqual(mcpTools(h, h.mock.state.requests.at(-1)).sort(), ["mcp__open__lookup", "mcp__second__lookup"]);

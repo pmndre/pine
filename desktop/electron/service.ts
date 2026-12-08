@@ -55,7 +55,11 @@ export const named = (env: NodeJS.ProcessEnv, name: string) => env[name] ?? Obje
  */
 export function started(file: string, args: string[], platform: string = process.platform): { file: string; args: string[]; shell: boolean } {
 	if (platform !== "win32" || !/\.(cmd|bat)$/i.test(file)) return { file, args, shell: false };
-	const quoted = (word: string) => `"${word.replace(/"/g, '""')}"`;
+	// cmd.exe treats `"`, `%`, `!`, `\r`, `\n`, `\0` specially even inside double quotes; reject them instead of letting them break out.
+	const quoted = (word: string) => {
+		if (/[\r\n\0"%!]/.test(word)) throw new Error(`unsafe character in Windows command argument: ${word.slice(0, 80)}`);
+		return `"${word}"`;
+	};
 	return { file: [file, ...args].map(quoted).join(" "), args: [], shell: true };
 }
 
@@ -371,13 +375,18 @@ export function connect(launch: Launch, opts: { home?: string; keep?: boolean; h
 					if (gone || (opts.keep && !kept)) return;
 					// Its input is the leash: closed, the daemon stops its agents and closes its database, and
 					// ends within ten seconds. That works on every system: on Windows a signal is no request
-					// but the end of the process, and the database would be left open. One that does not end
-					// is told with a signal, and one that hangs is ended.
-					child.stdin?.end();
-					const term = setTimeout(() => child.kill("SIGTERM"), 11_000);
-					const hard = setTimeout(() => child.kill("SIGKILL"), 15_000);
+					// but the end of the process, and the database would be left open. For a `--keep` daemon
+					// (which has no stdin pipe), send SIGTERM right away instead of idling 11 seconds.
+					let term: ReturnType<typeof setTimeout> | undefined;
+					if (child.stdin) {
+						child.stdin.end();
+						term = setTimeout(() => child.kill("SIGTERM"), 11_000);
+					} else {
+						child.kill("SIGTERM");
+					}
+					const hard = setTimeout(() => child.kill("SIGKILL"), child.stdin ? 15_000 : 11_000);
 					await ended;
-					clearTimeout(term);
+					if (term) clearTimeout(term);
 					clearTimeout(hard);
 				},
 			});

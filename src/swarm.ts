@@ -172,7 +172,8 @@ export class Swarms extends LoopStore<Swarm, Manager> {
 		if (last?.passed) return this.save({ ...swarm, status: "done", task: undefined, checking: undefined, note: `done after ${plural(swarm.round)}: ${this.how(swarm)}, and the answer was checked` }, "done");
 		const round = swarm.round + 1;
 		const until = round > swarm.until ? swarm.round + this.rounds() : swarm.until;
-		const next = { ...swarm, status: "active" as const, round, until, checking: undefined };
+		const checks = swarm.checks >= MAX_CHECKS ? MAX_CHECKS - 1 : swarm.checks;
+		const next = { ...swarm, status: "active" as const, round, until, checks, checking: undefined };
 		const prompt = open.length || blocked.length ? continuePrompts.unfinished(swarm.objective, open, blocked) : last && swarm.checks < MAX_CHECKS ? continuePrompts.failed(swarm.objective, last.item.id) : continuePrompts.goOn(swarm.objective);
 		const task = this.submitNext(next, prompt);
 		return this.save({ ...next, task: task.id, note: `resumed: round ${round} of ${until}` }, "resumed");

@@ -3,7 +3,7 @@ import path from "node:path";
 import { parseEnv } from "node:util";
 import { type AskConfig, askProblem } from "./ask.ts";
 import type { ReplyTarget } from "./types.ts";
-import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, type LogLevel } from "./util.ts";
+import { expandHome, matchesAny, parseDuration, patternWithin, resolvePath, validateWhen, type LogLevel } from "./util.ts";
 
 /** One MCP server, in the shape of an `mcpServers` entry of pi's mcp.json, plus `agents` for global servers. */
 export interface McpServerConfig {
@@ -117,8 +117,9 @@ export function replyProblem(reply: unknown, own?: string): string | undefined {
 	const { topic, payload } = reply as Record<string, unknown>;
 	if (typeof topic !== "string" || !topic || /\s/.test(topic.replace(/\{\{.*?\}\}/g, "")) || /[+#]/.test(topic) || topic.split("/").some((p) => !p)) return '"reply.topic" is one topic, without spaces, wildcards or empty parts, for example out/source/telegram';
 	if (matchesAny(RESERVED_TOPICS, topic)) return `"${topic}" is a topic only pine itself publishes on. Pick one of your own, for example out/source/telegram`;
-	const [out, source, name] = topic.split("/");
-	if (own && !(out === "out" && source === "source" && name?.endsWith(`@${own}`) && name.length > own.length + 1 && !name.includes("{{"))) return `a route of yours replies only through your own sources (out/source/<name>@${own}, a source that can send), or with "reply": false`;
+	const parts = topic.split("/");
+	const [out, source, name] = parts;
+	if (own && !(parts.length === 3 && out === "out" && source === "source" && name?.endsWith(`@${own}`) && name.length > own.length + 1 && !name.includes("{{"))) return `a route of yours replies only through your own sources (out/source/<name>@${own}, a source that can send), or with "reply": false`;
 	if (payload !== undefined && (!payload || typeof payload !== "object" || Array.isArray(payload))) return '"reply.payload" is a JSON object';
 	return undefined;
 }
@@ -142,14 +143,14 @@ export const OWN_EVENTS = ["started", "done", "failed", "goal", "swarm"];
  * - listed: what its `listen` list names
  */
 export function ownListens(cfg: PineConfig, own: string, topic: string): "source" | "state" | "self" | "timer" | "start" | "board" | "listed" | undefined {
-	const agent = cfg.agents[own];
+	const agent = Object.hasOwn(cfg.agents, own) ? cfg.agents[own] : undefined;
 	if (!agent) return undefined;
 	const parts = topic.split("/");
 	const plain = (s: string | undefined) => Boolean(s) && !/[+#]/.test(s!);
 	if (parts[0] === "source" && plain(parts[1])) {
 		const [name, of] = parts[1].split("@");
-		if (of !== undefined) return of === own && agent.sources[name] ? "source" : undefined;
-		const all = cfg.sources[name];
+		if (of !== undefined) return of === own && Object.hasOwn(agent.sources, name) ? "source" : undefined;
+		const all = Object.hasOwn(cfg.sources, name) ? cfg.sources[name] : undefined;
 		return all && (!all.agents || all.agents.includes("*") || all.agents.includes(own)) ? "source" : undefined;
 	}
 	if (parts[0] === "state" && parts.length > 1) {
@@ -625,7 +626,7 @@ const readJson = (file: string, problems: string[]): any => {
 function interpolate(value: any, where: string, problems: string[], env: Record<string, string | undefined>): any {
 	if (typeof value === "string") {
 		return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_m, name, fallback) => {
-			const v = env[name] ?? fallback;
+			const v = Object.hasOwn(env, name) ? env[name] : fallback;
 			if (v === undefined) problems.push(`${where}: environment variable ${name} is not set`);
 			return v ?? "";
 		});
@@ -782,6 +783,7 @@ function loadRoutes(raw: unknown, problems: string[]): RouteConfig[] {
 		}
 		if (r.call && typeof r.call.prompt !== "string") problems.push(`${where}: call needs "prompt"`);
 		if (r.publish && typeof r.publish.topic !== "string") problems.push(`${where}: publish needs "topic"`);
+		else if (r.publish && matchesAny(RESERVED_TOPICS, r.publish.topic.trim())) problems.push(`${where}: "${r.publish.topic}" is a topic only pine itself publishes on`);
 		if (r.reply !== undefined) {
 			const wrong = replyProblem(r.reply, r.of);
 			if (wrong) problems.push(`${where}: ${wrong}`);
@@ -1059,7 +1061,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	for (const r of cfg.routes) if (r.agent && !cfg.agents[r.agent]) problems.push(`pine.json: route "${r.name}" names unknown agent "${r.agent}"`);
 	for (const [where, servers] of [["pine.json", cfg.mcp] as const, ...Object.values(cfg.agents).map((a) => [`agents/${a.id}/agent.json`, a.mcp] as const)]) {
 		for (const [name, s] of Object.entries(servers)) {
-			if (s.pine && !BUNDLED[s.pine]) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
+			if (s.pine && !Object.hasOwn(BUNDLED, s.pine)) problems.push(`${where}: mcp.${name}.pine "${s.pine}" is not a bundled server (have: ${Object.keys(BUNDLED).join(", ")})`);
 			if (!s.pine && !s.command && !s.url) problems.push(`${where}: mcp.${name} needs "command", "url" or "pine"`);
 		}
 	}
@@ -1201,7 +1203,7 @@ const BUNDLED: Record<string, { file: string; taints: boolean }> = {
 export function toPiMcp(name: string, server: McpServerConfig, extraOptions: Record<string, unknown> = {}): Record<string, unknown> {
 	const { agents: _a, pine, options, taints: _t, approve: _ap, session: _s, sandboxed: _sb, ...rest } = server;
 	if (!pine) return { exposure: "direct", ...rest };
-	const bundled = BUNDLED[pine];
+	const bundled = Object.hasOwn(BUNDLED, pine) ? BUNDLED[pine] : undefined;
 	if (!bundled) throw new Error(`mcp.${name}: unknown bundled server "${pine}" (have: ${Object.keys(BUNDLED).join(", ")})`);
 	return {
 		exposure: "direct",
@@ -1310,6 +1312,7 @@ function loadSubscriptions(raw: unknown, where: string, problems: string[]): Sub
 export function subscriptionFrom(v: Record<string, any>): SubscriptionConfig {
 	if (typeof v.source !== "string" || !v.source) throw new Error(`an entry needs "source": the name of the source`);
 	if (v.when !== undefined && (typeof v.when !== "object" || v.when === null || Array.isArray(v.when))) throw new Error(`"when" must be an object of conditions`);
+	validateWhen(v.when);
 	const separate = v.separate === true;
 	return {
 		source: v.source,
@@ -1326,14 +1329,14 @@ export function subscriptionFrom(v: Record<string, any>): SubscriptionConfig {
 
 /** The source an agent means by a name: its own first, then a global one it is allowed to use. */
 export function sourceFor(cfg: PineConfig, agentId: string, name: string): { source: SourceConfig; key: string; scope: string } | undefined {
-	const agent = cfg.agents[agentId];
-	if (agent?.sources[name]) return { source: agent.sources[name], key: `${name}@${agentId}`, scope: agentId };
-	const global = cfg.sources[name];
+	const agent = Object.hasOwn(cfg.agents, agentId) ? cfg.agents[agentId] : undefined;
+	if (agent && Object.hasOwn(agent.sources, name)) return { source: agent.sources[name], key: `${name}@${agentId}`, scope: agentId };
+	const global = Object.hasOwn(cfg.sources, name) ? cfg.sources[name] : undefined;
 	if (global && (!global.agents || global.agents.includes("*") || global.agents.includes(agentId))) return { source: global, key: name, scope: "global" };
 	return undefined;
 }
 
-export const mcpTaints = (server: McpServerConfig) => server.taints ?? (server.pine ? (BUNDLED[server.pine]?.taints ?? false) : false);
+export const mcpTaints = (server: McpServerConfig) => server.taints ?? (server.pine && Object.hasOwn(BUNDLED, server.pine) ? (BUNDLED[server.pine]?.taints ?? false) : false);
 
 /** Whom an agent may hand work to, in words: "*" said as what it means. */
 export function delegatesText(cfg: PineConfig, a: AgentConfig): string {

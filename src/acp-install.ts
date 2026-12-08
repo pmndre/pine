@@ -12,9 +12,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { type AcpEntry, acpDir, cannotRun, harnessArgv, harnessEnv, harnessHome, ID, readAcp, Rpc, writeAcp } from "./acp.ts";
+import { type AcpEntry, acpDir, cannotRun, harnessArgv, harnessEnv, harnessHome, ID, readAcp, Rpc, safeHarnessEnv, writeAcp } from "./acp.ts";
 import type { PineConfig } from "./config.ts";
-import { isInside, realish } from "./security.ts";
+import { publicOnlyAgent } from "./net.ts";
+import { helperArgv, isInside, realish } from "./security.ts";
 import { errText } from "./util.ts";
 
 export const REGISTRY = "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
@@ -164,7 +165,9 @@ export async function install(cfg: PineConfig, id: string, opts: { any?: boolean
 		} else {
 			const n = how.npx!;
 			const pkg = n.package;
-			if (!/^(@[\w.-]+\/)?[\w.-]+(@[\w.+-]+)?$/.test(pkg)) throw new Error(`"${pkg}" is not an npm package name`);
+			const basePkg = pkg.replace(/@[^@/]+$/, "");
+			const pkgParts = basePkg.startsWith("@") ? basePkg.slice(1).split("/") : [basePkg];
+			if (!/^(@[\w.-]+\/)?[\w.-]+(@[\w.+-]+)?$/.test(pkg) || pkgParts.some((p) => !p || p === "." || p === ".." || p.includes(".."))) throw new Error(`"${pkg}" is not an npm package name`);
 			tell({ step: "npm" });
 			await run(process.platform === "win32" ? "npm.cmd" : "npm", ["install", "--prefix", staged, "--no-audit", "--no-fund", "--omit=dev", ...(opts.scripts ? [] : ["--ignore-scripts"]), pkg], { timeout: 600_000, maxBuffer: 16 << 20, shell: process.platform === "win32" });
 			const name = pkg.replace(/@[^@/]+$/, "");
@@ -379,10 +382,35 @@ function parseVersion(text: string): string | undefined {
 }
 
 async function fetchOk(url: string): Promise<Response> {
-	if (!/^https:\/\//.test(url) && !(process.env.PINE_ACP_REGISTRY && /^http:\/\/127\.0\.0\.1:/.test(url))) throw new Error(`pine downloads programs over https only, not ${url}`);
-	const res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(600_000) });
-	if (!res.ok) throw new Error(`the download of ${url} failed: HTTP ${res.status}`);
-	return res;
+	let current = url;
+	for (let hops = 0; hops <= 10; hops++) {
+		const isLocalTest = Boolean(process.env.PINE_ACP_REGISTRY && /^http:\/\/127\.0\.0\.1:/.test(current));
+		if (!/^https:\/\//.test(current) && !isLocalTest) throw new Error(`pine downloads programs over https only, not ${current}`);
+		const guard = isLocalTest ? undefined : publicOnlyAgent(600_000);
+		const init: RequestInit & { dispatcher?: unknown } = { redirect: "manual", signal: AbortSignal.timeout(600_000), ...(guard ? { dispatcher: guard } : {}) };
+		let res: Response;
+		try {
+			res = await fetch(current, init);
+		} catch (e) {
+			guard?.close().catch(() => {});
+			throw e;
+		}
+		if (res.status >= 300 && res.status < 400) {
+			res.body?.cancel().catch(() => {});
+			guard?.close().catch(() => {});
+			const loc = res.headers.get("location");
+			if (!loc) throw new Error(`the download of ${current} returned redirect ${res.status} without location`);
+			current = new URL(loc, current).toString();
+			continue;
+		}
+		if (!res.ok) {
+			res.body?.cancel().catch(() => {});
+			guard?.close().catch(() => {});
+			throw new Error(`the download of ${current} failed: HTTP ${res.status}`);
+		}
+		return res;
+	}
+	throw new Error(`the download of ${url} redirected too many times`);
 }
 
 /** The archive written to `file` as it comes, its sha256 worked out on the way, the bytes told as they come. */
@@ -409,8 +437,10 @@ async function download(url: string, file: string, tell: (p: AcpProgress) => voi
 
 /** An archive unpacked by the system's own tools, which put nothing outside the folder. Then checked: no link that leads out. */
 async function unpack(file: string, into: string): Promise<void> {
-	if (/\.zip$/i.test(file)) await run("unzip", ["-q", "-o", file, "-d", into], { maxBuffer: 16 << 20 });
-	else if (/\.(tar\.gz|tgz|tar\.bz2|tar\.xz|tar)$/i.test(file)) await run("tar", ["-xf", file, "-C", into, "--no-same-owner"], { maxBuffer: 16 << 20 });
+	const box = helperArgv([into]);
+	const runBoxed = (cmd: string, args: string[]) => (box ? run(box[0], [...box.slice(1), cmd, ...args], { maxBuffer: 16 << 20 }) : run(cmd, args, { maxBuffer: 16 << 20 }));
+	if (/\.zip$/i.test(file)) await runBoxed("unzip", ["-q", "-o", file, "-d", into]);
+	else if (/\.(tar\.gz|tgz|tar\.bz2|tar\.xz|tar)$/i.test(file)) await runBoxed("tar", ["-xf", file, "-C", into, "--no-same-owner"]);
 	else throw new Error(`pine cannot unpack ${path.basename(file)}`);
 	const real = realish(into);
 	const walk = (dir: string) => {
@@ -482,8 +512,7 @@ export async function login(cfg: PineConfig, id: string, say: (line: string) => 
 			rpc.close(new Error("done"));
 			child.kill();
 			const args = Array.isArray(m.args) ? m.args.filter((a: unknown) => typeof a === "string") : [];
-			const extra: Record<string, string> = {};
-			for (const [k, v] of Object.entries(m.env && typeof m.env === "object" ? m.env : {})) if (/^[A-Z_][A-Z0-9_]*$/.test(k) && typeof v === "string") extra[k] = v;
+			const extra = safeHarnessEnv(m.env);
 			await new Promise<void>((resolve, reject) => {
 				const argv = [...jail, entry.command, ...(entry.args ?? []), ...args];
 				const run = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...env, ...extra }, stdio: io ? "pipe" : "inherit" });

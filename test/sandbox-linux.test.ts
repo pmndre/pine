@@ -167,24 +167,26 @@ test("linux sandbox: a run in a worktree writes its own part of the shared git f
 });
 
 test("linux sandbox: without the network a command cannot make a socket to another program", () => {
-	// A filter the kernel runs on every system call: ten instructions of eight bytes.
+	// A filter the kernel runs on every system call: eleven instructions of eight bytes (blocks AF_UNIX socket and io_uring_setup).
 	const x64 = noLocalSockets("x64")!;
 	const arm = noLocalSockets("arm64")!;
-	assert.equal(x64.length, 80);
+	assert.equal(x64.length, 88);
 	const words = (b: Buffer) => Array.from({ length: b.length / 8 }, (_, i) => [b.readUInt16LE(i * 8), b[i * 8 + 2], b[i * 8 + 3], b.readUInt32LE(i * 8 + 4)]);
-	assert.deepEqual(words(x64)[1], [0x15, 0, 7, 0xc000003e], "a call made for another processor is refused");
-	assert.deepEqual(words(x64)[4], [0x15, 0, 2, 41], "the socket call on x86-64");
-	assert.deepEqual(words(arm)[4], [0x15, 0, 2, 198], "and on arm64");
-	assert.deepEqual(words(arm)[6], [0x15, 1, 0, 1], "of the kind that connects programs on one machine");
-	assert.deepEqual(words(arm).slice(7).map((w) => w[3]), [0x7fff0000, 0x00050001, 0x00050026], "allowed, not permitted, not implemented");
+	assert.deepEqual(words(x64)[1], [0x15, 0, 8, 0xc000003e], "a call made for another processor is refused");
+	assert.deepEqual(words(x64)[4], [0x15, 5, 0, 425], "io_uring_setup is refused on x86-64");
+	assert.deepEqual(words(arm)[4], [0x15, 5, 0, 425], "io_uring_setup is refused on arm64");
+	assert.deepEqual(words(x64)[5], [0x15, 0, 2, 41], "the socket call on x86-64");
+	assert.deepEqual(words(arm)[5], [0x15, 0, 2, 198], "and on arm64");
+	assert.deepEqual(words(arm)[7], [0x15, 1, 0, 1], "of the kind that connects programs on one machine");
+	assert.deepEqual(words(arm).slice(8).map((w) => w[3]), [0x7fff0000, 0x00050001, 0x00050026], "allowed, not permitted, not implemented");
 	// Every jump lands inside the program.
-	for (const [i, [code, yes, no]] of words(arm).entries()) if (code === 0x15 || code === 0x35) assert.ok(i + 1 + yes < 10 && i + 1 + no < 10);
+	for (const [i, [code, yes, no]] of words(arm).entries()) if (code === 0x15 || code === 0x35) assert.ok(i + 1 + yes < 11 && i + 1 + no < 11);
 	assert.equal(noLocalSockets("riscv64"), undefined, "not on a processor it was not written for");
 
 	// bwrap reads the filter from an open file, which a shell opens for it.
 	const with_ = jailed("/usr/bin/bwrap", ["--ro-bind", "/", "/", "--"], false, "arm64");
 	assert.deepEqual([with_[1], with_[2], with_.slice(4, 7)], ["-c", 'exec 9< <(printf "$0") && exec "$@"', ["/usr/bin/bwrap", "--seccomp", "9"]]);
-	assert.ok(/^(\\[0-7]{3}){80}$/.test(with_[3]) && with_[3].startsWith("\\040\\000\\000\\000\\004"), with_[3].slice(0, 40));
+	assert.ok(/^(\\[0-7]{3}){88}$/.test(with_[3]) && with_[3].startsWith("\\040\\000\\000\\000\\004"), with_[3].slice(0, 40));
 	assert.deepEqual(jailed("/usr/bin/bwrap", ["--"], true, "arm64"), ["/usr/bin/bwrap", "--"], "with the network, sockets too");
 	assert.deepEqual(jailed("/usr/bin/bwrap", ["--"], false, "riscv64"), ["/usr/bin/bwrap", "--"]);
 });

@@ -168,7 +168,9 @@ test("remote: a pine there without the service command says to update it", { ski
 
 test("remote: where ssh has no control socket (Windows), the forward is a connection of its own that ends with the first", { skip: process.platform === "win32" && "the stand-in for ssh is a script that Windows does not start by itself" }, async () => {
 	const http = await import("node:http");
-	const server = http.createServer((req, res) => res.writeHead(req.headers.authorization === "Bearer far-token" ? 200 : 401).end("{}"));
+	const server = http.createServer((req, res) =>
+		req.url === "/health" ? res.writeHead(200).end('{"ok":true}') : res.writeHead(req.headers.authorization === "Bearer far-token" ? 200 : 401).end("{}"),
+	);
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const far = `http://127.0.0.1:${(server.address() as any).port}`;
 	const dir = temp();

@@ -47,8 +47,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
-import { type McpContent, type McpTool, options, serve } from "./lib.ts";
+import { type McpContent, type McpTool, onLines, options, serve } from "./lib.ts";
 import { APP_LOOK, hasDesktop, WHOLE_SCREEN } from "../src/computer.ts";
 import { buildCsharp, frameworkDir } from "../src/csharp.ts";
 import { prebuilt } from "../src/prebuilt.ts";
@@ -428,7 +427,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 	const wire = (c: ChildProcess) => {
 		let last = "";
 		c.stderr?.on("data", (d) => (last = `${last}${d}`.slice(-600)));
-		readline.createInterface({ input: c.stdout! }).on("line", (line) => {
+		onLines(c.stdout!, (line) => {
 			try {
 				const msg = JSON.parse(line);
 				waiting.get(msg.id)?.answer(msg);
@@ -554,7 +553,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 	/** That a point on the screen is in the app that was named, and what is there. */
 	const landsIn = async (a: AppInfo, at: { x: number; y: number }) => {
 		const there = await ask("at", at);
-		if (there.pid === a.pid || there.wpid === a.pid) return there.pid === a.pid ? (there as { role?: string; subrole?: string; title?: string }) : {};
+		if (there.pid !== undefined ? there.pid === a.pid : there.wpid === a.pid) return there.pid === a.pid ? (there as { role?: string; subrole?: string; title?: string }) : {};
 		const other = there.name ?? there.wname;
 		throw new Error(
 			other
@@ -753,6 +752,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 			const to = await place(a, args.to_x, args.to_y, "to_x and to_y");
 			await toFront(a, picture?.ref);
 			await landsIn(a, from);
+			await landsIn(a, to);
 			await ask("drag", { ...from, x2: to.x, y2: to.y, pid: a.pid });
 			return `Dragged from ${Math.round(Number(args.x))}, ${Math.round(Number(args.y))} to ${Math.round(Number(args.to_x))}, ${Math.round(Number(args.to_y))} in ${a.name}. Take a new app_screenshot to see what changed.`;
 		},

@@ -9,7 +9,7 @@ import { isPrivateAddress } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { parseDuration } from "../util.ts";
-import { clip } from "../watching.ts";
+import { capped, clip } from "../watching.ts";
 
 /**
  * Who is on the owner's own network: reports when a device joins it and when it has left.
@@ -193,7 +193,7 @@ export function tracker(awayMs: number, state: Record<string, Known> = {}) {
 const first = (...files: string[]) => files.find((f) => fs.existsSync(f));
 
 /** Whether this computer is on a local network at all. When it is not, nobody answering says nothing about who is at home. */
-const onNetwork = () => Object.values(os.networkInterfaces()).some((list) => (list ?? []).some((a) => !a.internal && a.family === "IPv4" && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address)));
+const onNetwork = () => Object.values(os.networkInterfaces()).some((list) => (list ?? []).some((a) => !a.internal && own(a.address)));
 
 /** Whether anything is at this address right now: it answers a ping, or it answers a connection, be it with a no. */
 export function answers(ip: string): Promise<boolean> {
@@ -298,7 +298,12 @@ export default async function presence(source: SourceApi): Promise<void> {
 	const awayMs = parseDuration(o.away ?? "10m");
 	const track = tracker(awayMs, source.kv.get<Record<string, Known>>("state") ?? {});
 	const text = (s: string, n: number) => clip(s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim(), n);
-	const report = (c: Change | undefined) => c && source.emit(c.event, c.payload);
+	const cap = capped(60);
+	const report = (c: Change | undefined) => {
+		if (!c || !cap.ok()) return;
+		const dropped = cap.dropped();
+		source.emit(c.event, dropped ? { ...c.payload, dropped } : c.payload);
+	};
 
 	// ---- devices that announce themselves --------------------------------------------------------
 	/** What was heard since the last look: by its full name, when, and what it is. */
@@ -380,15 +385,27 @@ export default async function presence(source: SourceApi): Promise<void> {
 			for (const c of children) c.kill("SIGKILL");
 		});
 	} else if (services.length) {
-		sock = await new Promise<dgram.Socket>((resolve) => {
-			const own = () => {
+		sock = await new Promise<dgram.Socket | undefined>((resolve) => {
+			const fallback = () => {
 				const s = dgram.createSocket("udp4");
-				s.bind(0, () => resolve(s));
+				s.once("error", () => {
+					blocked = true;
+					try {
+						s.close();
+					} catch {
+						// ignore
+					}
+					resolve(undefined);
+				});
+				s.bind(0, () => {
+					s.removeAllListeners("error");
+					resolve(s);
+				});
 			};
 			const s = dgram.createSocket({ type: "udp4", reuseAddr: true });
 			s.once("error", () => {
 				s.close();
-				own();
+				fallback();
 			});
 			s.bind(MDNS, () => {
 				try {
@@ -398,14 +415,16 @@ export default async function presence(source: SourceApi): Promise<void> {
 					resolve(s);
 				} catch {
 					s.close();
-					own();
+					fallback();
 				}
 			});
 		});
-		sock.on("error", (e: NodeJS.ErrnoException) => void (blocked ||= ["EHOSTUNREACH", "ENETUNREACH", "EPERM", "EACCES"].includes(e.code ?? "")));
-		sock.on("message", hear);
-		sock.unref();
-		source.onStop(() => void sock?.close());
+		if (sock) {
+			sock.on("error", (e: NodeJS.ErrnoException) => void (blocked ||= ["EHOSTUNREACH", "ENETUNREACH", "EPERM", "EACCES"].includes(e.code ?? "")));
+			sock.on("message", hear);
+			sock.unref();
+			source.onStop(() => void sock?.close());
+		}
 	}
 
 	let before = Date.now();
@@ -423,7 +442,7 @@ export default async function presence(source: SourceApi): Promise<void> {
 						// A device that is off has no name on the network.
 						return { h, ip: undefined, there: false };
 					}
-					if (!isPrivateAddress(ip)) throw new Error(`${h.name}: that name leads to an address that is not on your own network`);
+					if (!own(ip)) throw new Error(`${h.name}: that name leads to an address that is not on your own network`);
 				}
 				return { h, ip, there: await (standIn.answers ?? answers)(ip) };
 			}),
@@ -456,9 +475,14 @@ export default async function presence(source: SourceApi): Promise<void> {
 				report(track.sight(key, Boolean(b || (h && h.at >= before)), now, quiet, b ? { name: b.name, service: b.service } : h ? { name: h.name, service: h.service, address: h.address } : { name: k.name, service: k.service, address: k.address }));
 			}
 			for (const [key, h] of heard) if (h.at < began) heard.delete(key);
-			// Devices of a kind come and go; the ones that left long ago are forgotten, the oldest first.
+			// Devices of a kind come and go; prune gone entries first, then hard-cap total service entries so kv stays bounded.
 			const gone = Object.entries(track.state).filter(([k, v]) => k.startsWith("service:") && !v.there).sort((a, b) => (a[1].last ?? 0) - (b[1].last ?? 0));
 			for (const [k] of gone.slice(0, Math.max(0, Object.keys(track.state).length - 200))) delete track.state[k];
+			const svcEntries = Object.entries(track.state).filter(([k]) => k.startsWith("service:"));
+			if (svcEntries.length > 250) {
+				svcEntries.sort((a, b) => (a[1].last ?? 0) - (b[1].last ?? 0));
+				for (const [k] of svcEntries.slice(0, svcEntries.length - 250)) delete track.state[k];
+			}
 		}
 		before = began;
 		source.kv.set("state", track.state);

@@ -1064,6 +1064,9 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 	const [inlineEditing, setInlineEditing] = useState(false);
 	const inlineEditingRef = useRef(false);
 	inlineEditingRef.current = inlineEditing;
+	// Host-initiated inline edit target: text-edit commits from the artboard iframe are accepted
+	// only for the exact (file, nodeId) opened by an explicit user double-click.
+	const editingTargetRef = useRef<{ file: string; nodeId?: string } | undefined>(undefined);
 	const [spaceHeld, setSpaceHeld] = useState(false);
 	const [draggingPan, setDraggingPan] = useState(false);
 	const [droppingFile, setDroppingFile] = useState(false);
@@ -1471,6 +1474,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 		}
 		if (mode === "preview") {
 			hoverOverlayRef.current = null;
+			editingTargetRef.current = undefined;
 			setInlineEditing(false);
 		}
 		schedulePaint();
@@ -1781,8 +1785,17 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 			return;
 		}
 		if (m.type === "editing") {
-			setInlineEditing(Boolean(m.active));
-			if (m.active) hoverOverlayRef.current = null;
+			if (m.active) {
+				const target = editingTargetRef.current;
+				const nodeId = typeof m.nodeId === "string" ? m.nodeId : "";
+				if (!target || target.file !== file || target.nodeId || !nodeId || nodeId.startsWith("dyn")) return;
+				target.nodeId = nodeId;
+				setInlineEditing(true);
+				hoverOverlayRef.current = null;
+			} else {
+				if (editingTargetRef.current?.file === file) editingTargetRef.current = undefined;
+				setInlineEditing(false);
+			}
 			schedulePaint();
 			return;
 		}
@@ -1866,16 +1879,14 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 			return;
 		}
 		if (m.type === "text-edit" && typeof m.nodeId === "string" && typeof m.text === "string") {
+			const target = editingTargetRef.current;
+			if (!target || target.file !== file || target.nodeId !== m.nodeId) return;
+			editingTargetRef.current = undefined;
 			applyPatch(file, { op: "setText", nodeId: m.nodeId, text: m.text });
 			return;
 		}
-		if (m.type === "resize" && typeof m.nodeId === "string") {
-			const styles: Record<string, string | null> = {};
-			if (typeof m.width === "string") styles.width = m.width;
-			if (typeof m.height === "string") styles.height = m.height;
-			if (typeof m.left === "string") styles.left = m.left;
-			if (typeof m.top === "string") styles.top = m.top;
-			if (Object.keys(styles).length) applyPatch(file, { op: "setStyle", nodeId: m.nodeId, styles });
+		if (m.type === "resize") {
+			// Resize commits are computed and applied directly in the host from pointer deltas.
 			return;
 		}
 		if (m.type === "pin-at" && m.selection) {
@@ -1919,10 +1930,6 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 			setInspectorOpen(true);
 			setInspectorTab("notes");
 			return;
-		}
-		if (m.type === "context-action" && typeof m.nodeId === "string") {
-			if (m.action === "delete") applyPatch(file, { op: "delete", nodeId: m.nodeId });
-			else if (m.action === "duplicate") applyPatch(file, { op: "duplicate", nodeId: m.nodeId });
 		}
 	};
 
@@ -2196,6 +2203,7 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 		if (modeRef.current !== "select") return;
 		const hit = hitTestCanvas(e.clientX, e.clientY);
 		if (!hit?.frame || hit.frame.kind !== "html") return;
+		editingTargetRef.current = { file: hit.frame.file };
 		sendToFrame(hit.frame.file, { type: "dblclick", x: hit.lx, y: hit.ly });
 	};
 
@@ -2414,7 +2422,12 @@ export function DesignPanel({ tab }: { tab: Tab }) {
 			return;
 		}
 		if (r.lastW !== undefined || r.lastH !== undefined || r.lastLeft !== undefined || r.lastTop !== undefined) {
-			sendToFrame(r.file, { type: "resize-commit", nodeId: r.nodeId, width: r.lastW, height: r.lastH, left: r.lastLeft, top: r.lastTop });
+			const styles: Record<string, string | null> = {};
+			if (r.lastW !== undefined) styles.width = r.lastW;
+			if (r.lastH !== undefined) styles.height = r.lastH;
+			if (r.lastLeft !== undefined) styles.left = r.lastLeft;
+			if (r.lastTop !== undefined) styles.top = r.lastTop;
+			if (Object.keys(styles).length) applyPatch(r.file, { op: "setStyle", nodeId: r.nodeId, styles });
 		}
 	};
 

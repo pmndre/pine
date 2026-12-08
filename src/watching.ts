@@ -69,11 +69,60 @@ const ENTITIES: Record<string, string> = {
 	...{ auml: "ä", ouml: "ö", uuml: "ü", Auml: "Ä", Ouml: "Ö", Uuml: "Ü", szlig: "ß", eacute: "é", egrave: "è", ecirc: "ê", agrave: "à", aacute: "á", acirc: "â", ccedil: "ç", ntilde: "ñ", oacute: "ó", iacute: "í", uacute: "ú", aring: "å", oslash: "ø", aelig: "æ" },
 };
 
+/** Strip HTML comments in linear time even on repeated unclosed `<!--`. */
+function stripComments(s: string): string {
+	let out = "";
+	let i = 0;
+	while (i < s.length) {
+		const start = s.indexOf("<!--", i);
+		if (start < 0) return i === 0 ? s : out + s.slice(i);
+		const end = s.indexOf("-->", start + 4);
+		if (end < 0) return i === 0 ? s : out + s.slice(i);
+		out += s.slice(i, start);
+		i = end + 3;
+	}
+	return out;
+}
+
+/** Strip raw non-visible blocks (`script`, `style`, etc.) in linear time even when unclosed. */
+function stripRawBlocks(s: string): string {
+	const low = s.toLowerCase();
+	const re = /<(script|style|noscript|template|svg|head)\b/g;
+	const missing = new Set<string>();
+	let out = "";
+	let last = 0;
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(low))) {
+		const tag = m[1];
+		if (missing.has(tag)) continue;
+		const closeNeedle = `</${tag}`;
+		let searchFrom = m.index + m[0].length;
+		let closeEnd = -1;
+		while (true) {
+			const c = low.indexOf(closeNeedle, searchFrom);
+			if (c < 0) break;
+			let j = c + closeNeedle.length;
+			while (j < low.length && (low[j] === " " || low[j] === "\t" || low[j] === "\r" || low[j] === "\n")) j++;
+			if (low[j] === ">") {
+				closeEnd = j + 1;
+				break;
+			}
+			searchFrom = c + closeNeedle.length;
+		}
+		if (closeEnd < 0) {
+			missing.add(tag);
+			continue;
+		}
+		out += s.slice(last, m.index);
+		last = closeEnd;
+		re.lastIndex = closeEnd;
+	}
+	return last === 0 ? s : out + s.slice(last);
+}
+
 /** What a reader of a web page sees, line by line: no scripts, no styles, no markup. */
 export function pageText(html: string): string {
-	return html
-		.replace(/<!--[\s\S]*?-->/g, "")
-		.replace(/<(script|style|noscript|template|svg|head)\b[\s\S]*?<\/\1\s*>/gi, "")
+	return stripRawBlocks(stripComments(html))
 		.replace(/<(br|hr)\b[^>]*>|<\/(p|div|li|tr|h[1-6]|section|article|table|ul|ol|dd|dt|header|footer|main|nav|blockquote|pre|title)\s*>/gi, "\n")
 		.replace(/<[^>]+>/g, " ")
 		.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (all, name: string) => {
@@ -192,22 +241,77 @@ const ENDS: Record<string, string[]> = { li: ["li"], dt: ["dt", "dd"], dd: ["dt"
 const WALLS = new Set(["ul", "ol", "dl", "table", "select"]);
 const BLOCKS = new Set(["div", "ul", "ol", "table", "section", "article", "header", "footer", "main", "nav", "aside", "form", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "dl", "figure"]);
 
+/** Find the closing `>` of an HTML/XML tag starting at `from`, respecting closed quotes in linear time. */
+function findTagEnd(src: string, from: number): number {
+	let j = from;
+	while (j < src.length) {
+		const ch = src[j];
+		if (ch === ">") return j;
+		if (ch === '"' || ch === "'") {
+			const close = src.indexOf(ch, j + 1);
+			if (close >= 0) {
+				j = close + 1;
+				continue;
+			}
+		}
+		j++;
+	}
+	return -1;
+}
+
 /** The elements of a page in the order they begin, each with its place. Forgiving, as pages need it. */
 function elements(html: string): El[] {
 	const out: El[] = [];
 	const open: El[] = [];
+	const openCount = new Map<string, number>();
+	const MAX_DEPTH = 256;
 	const close = (upTo: number, at: number) => {
-		for (let i = open.length - 1; i >= upTo; i--) open[i].to = at;
+		for (let i = open.length - 1; i >= upTo; i--) {
+			open[i].to = at;
+			const c = (openCount.get(open[i].tag) ?? 1) - 1;
+			if (c > 0) openCount.set(open[i].tag, c);
+			else openCount.delete(open[i].tag);
+		}
 		open.length = upTo;
 	};
-	const tagRe = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>|<\?[^>]*>|<(\/?)([A-Za-z][A-Za-z0-9:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
-	let m: RegExpExecArray | null;
-	while ((m = tagRe.exec(html))) {
-		if (!m[2]) continue;
-		const tag = m[2].toLowerCase();
-		if (m[1]) {
-			const i = open.findLastIndex((e) => e.tag === tag);
-			if (i >= 0) close(i, m.index);
+	let pos = 0;
+	while (pos < html.length) {
+		const lt = html.indexOf("<", pos);
+		if (lt < 0) break;
+		if (html.startsWith("<!--", lt)) {
+			const end = html.indexOf("-->", lt + 4);
+			if (end < 0) break;
+			pos = end + 3;
+			continue;
+		}
+		if (html.startsWith("<![CDATA[", lt)) {
+			const end = html.indexOf("]]>", lt + 9);
+			if (end < 0) break;
+			pos = end + 3;
+			continue;
+		}
+		if (html[lt + 1] === "!" || html[lt + 1] === "?") {
+			const gt = html.indexOf(">", lt + 2);
+			if (gt < 0) break;
+			pos = gt + 1;
+			continue;
+		}
+		const nameMatch = /^<(\/?)([A-Za-z][A-Za-z0-9:-]*)/.exec(html.slice(lt, lt + 128));
+		if (!nameMatch) {
+			pos = lt + 1;
+			continue;
+		}
+		const afterName = lt + nameMatch[0].length;
+		const gt = findTagEnd(html, afterName);
+		if (gt < 0) break;
+		const end = gt + 1;
+		pos = end;
+		const tag = nameMatch[2].toLowerCase();
+		if (nameMatch[1]) {
+			if (openCount.get(tag)) {
+				const i = open.findLastIndex((e) => e.tag === tag);
+				if (i >= 0) close(i, lt);
+			}
 			continue;
 		}
 		// An opening tag ends what cannot contain it: a list item the one before, a block an open paragraph.
@@ -216,23 +320,26 @@ function elements(html: string): El[] {
 		if (enders) {
 			const wall = open.findLastIndex((e) => WALLS.has(e.tag));
 			const i = open.findIndex((e, at) => at > wall && enders.includes(e.tag));
-			if (i >= 0) close(i, m.index);
+			if (i >= 0) close(i, lt);
 		}
-		const attrs: Record<string, string> = {};
+		const attrText = html.slice(afterName, gt);
+		const attrs: Record<string, string> = Object.create(null);
 		const attrRe = /([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
 		let a: RegExpExecArray | null;
-		while ((a = attrRe.exec(m[3]))) attrs[a[1].toLowerCase()] ??= unescapeText(a[2] ?? a[3] ?? a[4] ?? "");
-		const end = m.index + m[0].length;
+		while ((a = attrRe.exec(attrText))) attrs[a[1].toLowerCase()] ??= unescapeText(a[2] ?? a[3] ?? a[4] ?? "");
 		const el: El = { tag, attrs, parent: open.at(-1), from: end, to: end };
 		out.push(el);
-		if (VOID.has(tag) || /\/\s*$/.test(m[3])) continue;
+		if (VOID.has(tag) || /\/\s*$/.test(attrText)) continue;
 		if (RAW.has(tag)) {
 			const stop = html.toLowerCase().indexOf(`</${tag}`, end);
 			el.to = stop < 0 ? html.length : stop;
-			tagRe.lastIndex = el.to;
+			pos = el.to;
 			continue;
 		}
-		open.push(el);
+		if (open.length < MAX_DEPTH) {
+			open.push(el);
+			openCount.set(tag, (openCount.get(tag) ?? 0) + 1);
+		}
 	}
 	close(0, html.length);
 	return out;
@@ -454,18 +561,20 @@ export async function ask(start: URL, o: Asking, guard: Agent | undefined, signa
 		}
 		const chunks: Buffer[] = [];
 		let size = 0;
+		let truncated = false;
 		const reader = res.body?.getReader();
 		while (reader) {
 			const { done, value } = await reader.read();
 			if (done) break;
-			chunks.push(Buffer.from(value.subarray(0, maxBody - size)));
+			if (size < maxBody) chunks.push(Buffer.from(value.subarray(0, maxBody - size)));
 			size += value.length;
-			if (size >= maxBody) {
+			if (size > maxBody) {
+				truncated = true;
 				await reader.cancel().catch(() => {});
 				break;
 			}
 		}
-		return { type: res.headers.get("content-type") ?? "", body: Buffer.concat(chunks).toString("utf8"), ...(size > maxBody ? { truncated: true } : {}), etag: res.headers.get("etag") ?? undefined, modified: res.headers.get("last-modified") ?? undefined };
+		return { type: res.headers.get("content-type") ?? "", body: Buffer.concat(chunks).toString("utf8"), ...(truncated ? { truncated: true } : {}), etag: res.headers.get("etag") ?? undefined, modified: res.headers.get("last-modified") ?? undefined };
 	}
 	throw new Error("it sends on and on (more than five redirects)");
 }

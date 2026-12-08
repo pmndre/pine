@@ -930,24 +930,32 @@ export interface PictureRef {
 	remote: boolean;
 }
 
+/** Strip terminal escape sequences and control characters from untrusted media captions/targets. */
+const stripTerminalControl = (s: string) =>
+	s
+		.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replace(/\x1b[@-Z\\-_]/g, "")
+		.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+
 /** The pictures an answer points at with ![caption](target). Code blocks are left alone. */
 export function picturesIn(markdown: string, max = 6): PictureRef[] {
 	const text = markdown.replace(/```[\s\S]*?(```|$)/g, "").replace(/`[^`\n]*`/g, "");
 	const found: PictureRef[] = [];
 	for (const m of text.matchAll(/!\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)/g)) {
-		let target = m[2];
-		if (/^data:/i.test(target)) continue;
+		let target = stripTerminalControl(m[2]);
+		if (!target || /^data:/i.test(target)) continue;
 		const remote = /^https?:\/\//i.test(target);
 		if (!remote) {
 			if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^file:/i.test(target)) continue;
 			target = target.replace(/^file:\/\//i, "");
 			try {
-				target = decodeURIComponent(target);
+				target = stripTerminalControl(decodeURIComponent(target));
 			} catch {
 				// keep it as written
 			}
 		}
-		if (!found.some((f) => f.target === target)) found.push({ caption: m[1].trim(), target, remote });
+		if (!found.some((f) => f.target === target)) found.push({ caption: stripTerminalControl(m[1]).trim(), target, remote });
 		if (found.length >= max) break;
 	}
 	return found;

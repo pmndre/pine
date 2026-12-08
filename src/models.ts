@@ -507,10 +507,12 @@ export function serverKey(home: string, name: string): string | undefined {
 	const raw = serverEntry(home, name).apiKey;
 	if (typeof raw !== "string" || raw === "" || raw === "none") return undefined;
 	if (raw.startsWith("!")) throw new Error(`the key of "${name}" comes from a command, which pine does not run to ask the server. Your owner adds the model to models.json by hand, or removes the server and adds it again`);
-	if (!namesIn(raw).length) return raw;
-	const key = modelKeys(home).keys[name];
-	if (!key) throw new Error(`the key of "${name}" is not in pine's .env file: pine check says which line is missing`);
-	return key;
+	const names = namesIn(raw);
+	if (!names.length) return raw;
+	const fileEnv = read(() => parseEnv(fs.readFileSync(path.join(home, ".env"), "utf8")) as Record<string, string>, {});
+	const known = (v: string) => fileEnv[v] || process.env[v] || undefined;
+	if (names.some((v) => !known(v))) throw new Error(`the key of "${name}" is not in pine's .env file: pine check says which line is missing`);
+	return raw.replace(REF, (_all, escaped, braced, bare) => escaped ?? known(braced ?? bare)!);
 }
 
 /** Add one model that a server of the owner's own serves to its entry. Returns it as "server/id". */

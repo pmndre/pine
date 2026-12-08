@@ -356,7 +356,7 @@ export function sseParser(on: (e: { event: string; data: string; id?: string }) 
 			if (size <= MAX_MESSAGE) data.push(value);
 		} else if (field === "event") event = value;
 		else if (field === "id") {
-			if (!value.includes("\0")) id = value.slice(0, 500);
+			if (!value.includes("\0") && /^[\x20-\x7e]*$/.test(value)) id = value.slice(0, 500);
 		} else if (field === "retry" && /^\d+$/.test(value)) retry(Number(value));
 	};
 	return (chunk) => {
@@ -429,7 +429,7 @@ export default function stream(source: SourceApi): void {
 		let at = url;
 		for (let hop = 0; ; hop++) {
 			if (hop > 5) throw new Plain("it sends on and on (more than five redirects)");
-			const res = await fetch(at, { headers: { accept: "text/event-stream", "cache-control": "no-cache", ...headers, ...(lastId !== undefined ? { "last-event-id": lastId } : {}) }, redirect: "manual", signal, ...(guard ? { dispatcher: guard } : {}) });
+			const res = await fetch(at, { headers: { accept: "text/event-stream", "cache-control": "no-cache", ...headers, ...(lastId !== undefined && /^[\x20-\x7e]*$/.test(lastId) ? { "last-event-id": lastId } : {}) }, redirect: "manual", signal, ...(guard ? { dispatcher: guard } : {}) });
 			const to = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
 			if (to) {
 				await res.body?.cancel().catch(() => {});

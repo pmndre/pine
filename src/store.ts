@@ -100,11 +100,38 @@ export class Bus {
 	 */
 	scrub(secret: string): void {
 		if (secret.length < 8) return;
+		const escaped = JSON.stringify(secret).slice(1, -1);
+		const scrubValue = (v: unknown): unknown => {
+			if (typeof v === "string") return v.includes(secret) ? v.split(secret).join("[redacted]") : v;
+			if (Array.isArray(v)) return v.map(scrubValue);
+			if (v && typeof v === "object") {
+				const out: Record<string, unknown> = {};
+				for (const [k, val] of Object.entries(v)) out[k] = scrubValue(val);
+				return out;
+			}
+			return v;
+		};
+		const scrubJson = (raw: string): string => {
+			try {
+				return JSON.stringify(scrubValue(JSON.parse(raw)));
+			} catch {
+				return raw.split(secret).join("[redacted]").split(escaped).join("[redacted]");
+			}
+		};
 		tx(this.db, () => {
-			this.db.prepare("UPDATE events SET payload = replace(payload, ?, '[redacted]') WHERE instr(payload, ?) > 0").run(secret, secret);
-			for (const col of ["prompt", "result", "error", "meta"]) this.db.prepare(`UPDATE tasks SET ${col} = replace(${col}, ?, '[redacted]') WHERE instr(${col}, ?) > 0`).run(secret, secret);
+			const evRows = this.db.prepare("SELECT id, payload FROM events WHERE instr(payload, ?) > 0 OR instr(payload, ?) > 0").all(secret, escaped) as Array<{ id: number; payload: string }>;
+			const updEv = this.db.prepare("UPDATE events SET payload = ? WHERE id = ?");
+			for (const r of evRows) updEv.run(scrubJson(r.payload), r.id);
+
+			for (const col of ["prompt", "result", "error"]) this.db.prepare(`UPDATE tasks SET ${col} = replace(${col}, ?, '[redacted]') WHERE instr(${col}, ?) > 0`).run(secret, secret);
+			const metaRows = this.db.prepare("SELECT id, meta FROM tasks WHERE instr(meta, ?) > 0 OR instr(meta, ?) > 0").all(secret, escaped) as Array<{ id: number; meta: string }>;
+			const updMeta = this.db.prepare("UPDATE tasks SET meta = ? WHERE id = ?");
+			for (const r of metaRows) updMeta.run(scrubJson(r.meta), r.id);
+
 			// Messages that were taken back wait in private storage for a redo (src/undo.ts): they are tasks all the same.
-			this.db.prepare("UPDATE kv SET value = replace(value, ?, '[redacted]') WHERE substr(key, 1, 7) = 'undone:' AND instr(value, ?) > 0").run(secret, secret);
+			const kvRows = this.db.prepare("SELECT key, value FROM kv WHERE substr(key, 1, 7) = 'undone:' AND (instr(value, ?) > 0 OR instr(value, ?) > 0)").all(secret, escaped) as Array<{ key: string; value: string }>;
+			const updKv = this.db.prepare("UPDATE kv SET value = ? WHERE key = ?");
+			for (const r of kvRows) updKv.run(scrubJson(r.value), r.key);
 		});
 	}
 
@@ -373,7 +400,9 @@ export class TaskStore {
 		if (q.agent) where.push("agent = ?"), args.push(q.agent);
 		if (q.session) where.push("session = ?"), args.push(q.session);
 		const sql = `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`;
-		return this.db.prepare(sql).all(...args, Math.min(q.limit ?? 50, 1000)).map((r) => this.fromRow(r));
+		const raw = q.limit ?? 50;
+		const limit = Number.isFinite(raw) ? Math.min(Math.max(Math.floor(raw), 0), 1000) : 50;
+		return this.db.prepare(sql).all(...args, limit).map((r) => this.fromRow(r));
 	}
 
 	/** Whether any owner prompt has ever succeeded (proving this pine has already been used past onboarding). */
@@ -489,9 +518,12 @@ export class TaskStore {
 				for (let cur = id; cur !== null && drop.has(cur); cur = parents.get(cur) ?? null) drop.delete(cur);
 			};
 			const ids = [...drop];
-			const marks = ids.map(() => "?").join(", ");
-			const held = this.db.prepare(`SELECT DISTINCT parent FROM tasks WHERE parent IN (${marks}) AND id NOT IN (${marks})`).all(...ids, ...ids) as Array<{ parent: number }>;
-			for (const h of held) protectAncestors(h.parent);
+			for (let i = 0; i < ids.length; i += 400) {
+				const chunk = ids.slice(i, i + 400);
+				const marks = chunk.map(() => "?").join(", ");
+				const children = this.db.prepare(`SELECT id, parent FROM tasks WHERE parent IN (${marks})`).all(...chunk) as Array<{ id: number; parent: number }>;
+				for (const c of children) if (!drop.has(c.id)) protectAncestors(c.parent);
+			}
 			for (const id of keep) protectAncestors(parents.get(id) ?? null);
 			if (!drop.size) return 0;
 			const finalIds = [...drop];

@@ -8,7 +8,7 @@
 import net from "node:net";
 import { fetch } from "undici";
 import { ENGINE_NAMES, ENGINES, type Engine, enginesOf, type SearchOptions } from "../src/engines.ts";
-import { isPrivateAddress, publicOnlyAgent } from "../src/net.ts";
+import { hostMatches, isLocalName, isPrivateAddress, normalizeHost, publicOnlyAgent } from "../src/net.ts";
 import { options, serve } from "./lib.ts";
 
 export { isPrivateAddress };
@@ -18,8 +18,6 @@ const MAX_BYTES = o.maxBytes ?? 2 * 1024 * 1024;
 const TIMEOUT = o.timeoutMs ?? 20_000;
 const MAX_URL = o.maxUrlLength ?? 2000;
 const UA = o.userAgent ?? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15";
-
-const hostMatches = (list: string[] | undefined, host: string) => (list ?? []).some((h) => host === h || host.endsWith(`.${h}`));
 
 const dispatcher = publicOnlyAgent(TIMEOUT, o.allowPrivate);
 
@@ -33,8 +31,8 @@ function checkUrl(raw: string): URL {
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("only http and https URLs can be fetched");
 	if (url.username || url.password) throw new Error("URLs with credentials are not fetched");
-	const host = url.hostname.replace(/^\[|\]$/g, "");
-	if (!o.allowPrivate && (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || (net.isIP(host) && isPrivateAddress(host)))) throw new Error("private and local addresses are not fetched");
+	const host = normalizeHost(url.hostname);
+	if (!o.allowPrivate && (isLocalName(host) || (net.isIP(host) && isPrivateAddress(host)))) throw new Error("private and local addresses are not fetched");
 	if (hostMatches(o.denyHosts, host)) throw new Error(`${host} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, host)) throw new Error(`${host} is not on the allow list`);
 	return url;
@@ -64,10 +62,17 @@ async function get(raw: string, headers: Record<string, string> = {}): Promise<{
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "-", mdash: "-", hellip: "...", copy: "(c)" };
-const decode = (s: string) => s.replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e) => (e[0] === "#" ? String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : (ENTITIES[e.toLowerCase()] ?? m)));
+const decode = (s: string) =>
+	s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(\w+));/gi, (m, hex?: string, dec?: string, named?: string) => {
+		if (hex !== undefined || dec !== undefined) {
+			const cp = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec!, 10);
+			return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+		}
+		return ENTITIES[named!.toLowerCase()] ?? m;
+	});
 
 export function htmlToText(html: string): { title: string; text: string } {
-	const title = decode((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").replace(/\s+/g, " ").trim());
+	const title = decode((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "").replace(/\s+/g, " ").trim()).slice(0, 300);
 	const text = decode(
 		html
 			.replace(/<!--[\s\S]*?-->/g, "")
@@ -144,7 +149,13 @@ async function search(engine: Engine, query: string, count: number, freshness: F
 	for (const m of page.body.matchAll(re)) {
 		let url = decode(m[1]);
 		const redirect = url.match(/[?&]uddg=([^&]+)/);
-		if (redirect) url = decodeURIComponent(redirect[1]);
+		if (redirect) {
+			try {
+				url = decodeURIComponent(redirect[1]);
+			} catch {
+				// malformed percent-encoding: keep raw value
+			}
+		}
 		if (url.startsWith("//")) url = `https:${url}`;
 		const snippet = m[3].match(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? "";
 		out.push({ title: htmlToText(m[2]).text, url, snippet: htmlToText(snippet).text });
@@ -199,7 +210,8 @@ if (import.meta.main) {
 				const max = Math.min(Math.max(Number(a.max_chars) || 20_000, 500), 100_000);
 				const part = text.slice(start, start + max);
 				const more = start + max < text.length ? `\n[${text.length - start - max} more characters; call again with start=${start + max}]` : "";
-				return fence(`${page.url} (HTTP ${page.status})${title ? `\nTitle: ${title}` : ""}`, part + more);
+				const body = `${title ? `Title: ${title}\n\n` : ""}${part}${more}`;
+				return fence(`${page.url} (HTTP ${page.status})`, body);
 			},
 		},
 	]);

@@ -52,9 +52,11 @@ interface ElementInfo {
 }
 
 // Private MessageChannel port transferred from Design.tsx before any design script executes.
-let hostPort: MessagePort | null = null;
+// Capture MessagePort.prototype.postMessage before any artboard script can override it.
+const nativePortPostMessage = MessagePort.prototype.postMessage;
+let sendToHost: ((msg: Record<string, unknown>) => void) | null = null;
 const tell = (msg: Record<string, unknown>) => {
-	if (hostPort) hostPort.postMessage(msg);
+	if (sendToHost) sendToHost(msg);
 };
 
 let currentFile = "";
@@ -65,6 +67,13 @@ let editingEl: HTMLElement | undefined;
 let editingOrigText = "";
 let pinNodeIds: string[] = [];
 let renderSeq = 0;
+
+// Capture native DOM getters before any artboard script can tamper with prototypes.
+const nativeGetAttribute = Element.prototype.getAttribute;
+const nativeHasAttribute = Element.prototype.hasAttribute;
+const nativeInnerTextGet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "innerText")?.get;
+const nativeTextContentGet = Object.getOwnPropertyDescriptor(Node.prototype, "textContent")?.get;
+const nativeElementFromPoint = Document.prototype.elementFromPoint;
 
 // Runtime IDs for dynamically JS-created DOM nodes (e.g. React/Vue/Chart elements without data-pine-id).
 let dynSeq = 0;
@@ -109,7 +118,7 @@ function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undef
 			const tag = cur.tagName.toLowerCase();
 			if (tag === "html" || tag === "body") break;
 			if (!fallback) fallback = cur;
-			if (cur.hasAttribute("data-pine-id")) {
+			if (nativeHasAttribute.call(cur, "data-pine-id")) {
 				// If we hit a small static element directly or an ancestor of a JS-rendered subtree,
 				// prefer the actual clicked JS element over an opaque `#root` wrapper so users can inspect
 				// React/JS-rendered components accurately!
@@ -125,7 +134,7 @@ function designTarget(raw: EventTarget | null): HTMLElement | SVGElement | undef
 }
 
 function elementAt(x: number, y: number): HTMLElement | SVGElement | undefined {
-	const raw = document.elementFromPoint(x - window.scrollX, y - window.scrollY);
+	const raw = nativeElementFromPoint.call(document, x - window.scrollX, y - window.scrollY);
 	return designTarget(raw);
 }
 
@@ -305,31 +314,41 @@ function emitRects() {
 
 // ---- Inline text editing -----------------------------------------------------------------------
 
+let editingNodeId = "";
+
+function readInlineText(el: HTMLElement): string {
+	const raw = nativeInnerTextGet ? nativeInnerTextGet.call(el) : nativeTextContentGet ? nativeTextContentGet.call(el) : el.innerText;
+	return String(raw ?? "").replace(/\r/g, "");
+}
+
 function finishInlineEdit(commit: boolean) {
 	if (!editingEl) return;
 	const el = editingEl;
-	const nodeId = el.getAttribute("data-pine-id") ?? "";
-	const nextText = (el.innerText ?? "").replace(/\r/g, "");
+	const nodeId = editingNodeId;
+	const nextText = readInlineText(el);
 	el.contentEditable = "false";
 	el.style.outline = "";
 	editingEl = undefined;
-	tell({ type: "editing", active: false });
+	editingNodeId = "";
 	if (commit && nodeId && nextText !== editingOrigText) {
 		tell({ type: "text-edit", nodeId, text: nextText });
 	} else if (!commit) {
 		el.textContent = editingOrigText;
 	}
+	tell({ type: "editing", active: false });
 	emitRects();
 }
 
 function startInlineEdit(el: HTMLElement) {
-	if (!el.hasAttribute("data-pine-id") || el.children.length > 0) return;
+	const nodeId = nativeGetAttribute.call(el, "data-pine-id") ?? "";
+	if (!nodeId || el.children.length > 0) return;
 	finishInlineEdit(true);
 	editingEl = el;
-	editingOrigText = (el.innerText ?? "").replace(/\r/g, "");
+	editingNodeId = nodeId;
+	editingOrigText = readInlineText(el);
 	el.contentEditable = "true";
 	el.style.outline = "2px solid #2563eb";
-	tell({ type: "editing", active: true, nodeId: el.getAttribute("data-pine-id") ?? "" });
+	tell({ type: "editing", active: true, nodeId });
 	el.focus();
 	const sel = window.getSelection();
 	if (sel) {
@@ -346,6 +365,7 @@ document.addEventListener(
 	"keydown",
 	(e) => {
 		if (editingEl) {
+			if (!e.isTrusted) return;
 			if (e.key === "Escape") {
 				e.preventDefault();
 				finishInlineEdit(false);
@@ -375,15 +395,15 @@ document.addEventListener(
 	true,
 );
 
-window.addEventListener("blur", () => {
+window.addEventListener("blur", (e) => {
 	tell({ type: "space", held: false });
-	if (editingEl) finishInlineEdit(true);
+	if (editingEl && e.isTrusted) finishInlineEdit(true);
 });
 
 document.addEventListener(
 	"focusout",
 	(e) => {
-		if (editingEl && e.target === editingEl) finishInlineEdit(true);
+		if (editingEl && e.isTrusted && e.target === editingEl) finishInlineEdit(true);
 	},
 	true,
 );
@@ -539,7 +559,8 @@ function runBlobScript(src: string, isModule: boolean): Promise<void> {
 	});
 }
 
-function bindInlineEventHandlers(root: ParentNode) {
+function bindInlineEventHandlers(root: ParentNode): boolean {
+	let bound = false;
 	const all = root.querySelectorAll("*");
 	const check = (el: Element) => {
 		for (const attr of [...el.attributes]) {
@@ -549,6 +570,7 @@ function bindInlineEventHandlers(root: ParentNode) {
 			el.removeAttribute(attr.name);
 			try {
 				const fn = new Function("event", code) as (ev: Event) => unknown;
+				bound = true;
 				el.addEventListener(name.slice(2), (ev) => {
 					try {
 						fn.call(el, ev);
@@ -563,6 +585,7 @@ function bindInlineEventHandlers(root: ParentNode) {
 	};
 	if (root instanceof Element) check(root);
 	for (const el of all) check(el);
+	return bound;
 }
 
 let lastHeadSignature = "";
@@ -656,7 +679,7 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	for (const attr of [...document.body.attributes]) document.body.removeAttribute(attr.name);
 	for (const attr of [...parsed.body.attributes]) document.body.setAttribute(attr.name, attr.value);
 	document.body.replaceChildren(...[...parsed.body.childNodes].map((n) => document.importNode(n, true)));
-	bindInlineEventHandlers(document.body);
+	let inlineHandlersBound = bindInlineEventHandlers(document.body);
 	window.scrollTo(scrollX, scrollY);
 
 	// Execute design scripts sequentially via blob: URLs (allowed by DESIGN_CSP `script-src 'self' blob:`).
@@ -682,7 +705,7 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 		await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 		if (seq !== renderSeq) return;
 		// Re-bind any `on*` inline handlers inserted dynamically via innerHTML so they work cleanly under CSP.
-		bindInlineEventHandlers(document.body);
+		inlineHandlersBound = bindInlineEventHandlers(document.body) || inlineHandlersBound;
 	}
 
 	const selEl = findEl(selectedId);
@@ -691,7 +714,7 @@ async function renderDocument(msg: Extract<InMsg, { type: "render" }>) {
 	tell({
 		type: "rendered",
 		file: currentFile,
-		hasScripts: pendingScripts.length > 0,
+		hasScripts: pendingScripts.length > 0 || inlineHandlersBound,
 		externalScripts,
 		scrollWidth: document.documentElement.scrollWidth,
 		scrollHeight: document.documentElement.scrollHeight,
@@ -852,9 +875,10 @@ const onBootstrap = (e: MessageEvent) => {
 	if (!m || typeof m !== "object") return;
 	if (m.type === "init-port" && e.ports[0]) {
 		window.removeEventListener("message", onBootstrap);
-		hostPort = e.ports[0];
-		hostPort.onmessage = (pe: MessageEvent<InMsg>) => handleMessage(pe.data);
-		hostPort.start();
+		const port = e.ports[0];
+		sendToHost = nativePortPostMessage.bind(port);
+		port.onmessage = (pe: MessageEvent<InMsg>) => handleMessage(pe.data);
+		port.start();
 		tell({ type: "port-ready" });
 	}
 };

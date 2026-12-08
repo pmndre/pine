@@ -123,6 +123,8 @@ final class PeerLink: @unchecked Sendable {
 	private var listener: (([UInt8]) -> Void)?
 	private var handler: ((PeerEvent) -> Void)?
 	private var over = false
+	private var inFlight = 0
+	private var pendingDelete: (pc: Int32, dc: Int32, token: Int)?
 	private let signal: @Sendable ([String: Any]) -> Void
 
 	/** A connection that offers itself through `signal` (the offer, then its candidates) and tells `events` what happens. */
@@ -187,12 +189,41 @@ final class PeerLink: @unchecked Sendable {
 		}
 	}
 
+	private func withHandles<T>(_ fallback: T, _ body: (Int32, Int32) -> T) -> T {
+		let handles: (Int32, Int32)? = lock.withLock {
+			if over { return nil }
+			inFlight += 1
+			return (pc, dc)
+		}
+		guard let (pc, dc) = handles else { return fallback }
+		defer {
+			let toDelete: (pc: Int32, dc: Int32, token: Int)? = lock.withLock {
+				inFlight -= 1
+				if inFlight == 0, let pending = pendingDelete {
+					pendingDelete = nil
+					return pending
+				}
+				return nil
+			}
+			if let del = toDelete {
+				DispatchQueue.global().async {
+					if del.dc >= 0 { rtcDelete(del.dc) }
+					if del.pc >= 0 { rtcDeletePeerConnection(del.pc) }
+					Links.shared.remove(del.token)
+				}
+			}
+		}
+		return body(pc, dc)
+	}
+
 	/** The computer's answer. */
-	func answer(_ sdp: String) -> Bool { rtcSetRemoteDescription(pc, sdp, "answer") >= 0 }
+	func answer(_ sdp: String) -> Bool {
+		withHandles(false) { pc, _ in pc >= 0 && rtcSetRemoteDescription(pc, sdp, "answer") >= 0 }
+	}
 
 	/** One of the computer's candidates. */
 	func candidate(_ line: String, mid: String?) {
-		_ = rtcAddRemoteCandidate(pc, line, mid ?? "0")
+		withHandles(()) { pc, _ in if pc >= 0 { _ = rtcAddRemoteCandidate(pc, line, mid ?? "0") } }
 	}
 
 	/**
@@ -211,30 +242,45 @@ final class PeerLink: @unchecked Sendable {
 	}
 
 	/** How many bytes wait in the channel to be sent. */
-	var buffered: Int { Int(max(0, rtcGetBufferedAmount(dc))) }
+	var buffered: Int {
+		withHandles(0) { _, dc in dc >= 0 ? Int(max(0, rtcGetBufferedAmount(dc))) : 0 }
+	}
 
 	/** Sends one piece; false when the channel took it not. */
 	func send(_ bytes: UnsafeRawBufferPointer) -> Bool {
-		rtcSendMessage(dc, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count)) >= 0
+		withHandles(false) { _, dc in
+			dc >= 0 && rtcSendMessage(dc, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(bytes.count)) >= 0
+		}
 	}
 
 	/** Ends the channel and the connection; `ended` is said once. Safe from any thread, a callback's included. */
 	func close() {
-		let (to, pc, dc, token) = lock.withLock { () -> (((PeerEvent) -> Void)?, Int32, Int32, Int) in
-			if over { return (nil, -1, -1, 0) }
+		let (to, del) = lock.withLock { () -> (((PeerEvent) -> Void)?, (pc: Int32, dc: Int32, token: Int)?) in
+			if over { return (nil, nil) }
 			over = true
 			listener = nil
 			early.removeAll()
-			defer { handler = nil }
-			return (handler, self.pc, self.dc, self.token)
+			let cb = handler
+			handler = nil
+			let info = (pc: self.pc, dc: self.dc, token: self.token)
+			self.pc = -1
+			self.dc = -1
+			self.token = 0
+			guard info.token != 0 else { return (nil, nil) }
+			if inFlight > 0 {
+				pendingDelete = info
+				return (cb, nil)
+			}
+			return (cb, info)
 		}
-		guard token != 0 else { return }
 		to?(.ended)
 		// libdatachannel's objects are never deleted from one of its own callbacks.
-		DispatchQueue.global().async {
-			if dc >= 0 { rtcDelete(dc) }
-			if pc >= 0 { rtcDeletePeerConnection(pc) }
-			Links.shared.remove(token)
+		if let del {
+			DispatchQueue.global().async {
+				if del.dc >= 0 { rtcDelete(del.dc) }
+				if del.pc >= 0 { rtcDeletePeerConnection(del.pc) }
+				Links.shared.remove(del.token)
+			}
 		}
 	}
 }
@@ -560,20 +606,32 @@ extension PeerLink {
 			setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
 		}
 		let link = self
+		let pumpChannel: Channel
+		var fd1Adopted = false
 		do {
-			_ = try await ClientBootstrap(group: group)
-				.channelInitializer { channel in channel.eventLoop.makeCompletedFuture { try channel.pipeline.syncOperations.addHandler(Pump(link)) } }
+			pumpChannel = try await ClientBootstrap(group: group)
+				.channelInitializer { channel in
+					fd1Adopted = true
+					return channel.eventLoop.makeCompletedFuture { try channel.pipeline.syncOperations.addHandler(Pump(link)) }
+				}
 				.withConnectedSocket(fds[1]).get()
 		} catch {
 			Darwin.close(fds[0])
-			Darwin.close(fds[1])
+			if !fd1Adopted { Darwin.close(fds[1]) }
 			close()
 			throw error
 		}
+		var fd0Adopted = false
 		do {
-			return try await ClientBootstrap(group: group).channelInitializer(initializer).withConnectedSocket(fds[0]).get()
+			return try await ClientBootstrap(group: group)
+				.channelInitializer { channel in
+					fd0Adopted = true
+					return initializer(channel)
+				}
+				.withConnectedSocket(fds[0]).get()
 		} catch {
-			Darwin.close(fds[0])
+			if !fd0Adopted { Darwin.close(fds[0]) }
+			pumpChannel.close(promise: nil)
 			close()
 			throw error
 		}

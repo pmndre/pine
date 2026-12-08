@@ -124,9 +124,8 @@ export async function ensureDaemon(cfg: PineConfig, attachTimeoutMs = ATTACH_TIM
 		const health = await askListening(`${base}/health`, deadline);
 		if (health.kind === "timeout") throw busyDaemonError(base);
 		if (health.kind === "error") throw wrongDaemonError(base, cfg);
-		const healthOk = health.res.ok;
-		await health.res.body?.cancel().catch(() => {});
-		if (!healthOk) throw wrongDaemonError(base, cfg);
+		const healthBody = health.res.ok ? await health.res.json().catch(() => null) : null;
+		if (!health.res.ok || (healthBody as { ok?: unknown } | null)?.ok !== true) throw wrongDaemonError(base, cfg);
 
 		const tokenFile = path.join(cfg.dataDir, "http-token");
 		const token = httpCfg.token ?? (fs.existsSync(tokenFile) ? fs.readFileSync(tokenFile, "utf8").trim() : "");

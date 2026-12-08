@@ -1,5 +1,4 @@
 // Minimal MCP server over stdio (newline-delimited JSON-RPC 2.0). No dependencies.
-import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 
 /** A part of a tool's result: text, or a picture for a model that can see. */
@@ -47,8 +46,7 @@ export function options<T = Record<string, any>>(): T {
 /** `missing`: what a call to a tool that is not offered is answered with, instead of "unknown tool". */
 export function serve(info: { name: string; version: string; instructions?: string }, tools: McpTool[], missing?: (name: string) => string): void {
 	const send = (msg: unknown) => process.stdout.write(`${JSON.stringify(msg)}\n`);
-	const rl = readline.createInterface({ input: process.stdin });
-	rl.on("line", async (line) => {
+	onLines(process.stdin, async (line) => {
 		if (!line.trim()) return;
 		let msg: any;
 		try {
@@ -78,6 +76,5 @@ export function serve(info: { name: string; version: string; instructions?: stri
 			default:
 				return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: `method not found: ${msg.method}` } });
 		}
-	});
-	rl.on("close", () => process.exit(0));
+	}, () => process.exit(0));
 }

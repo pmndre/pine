@@ -319,15 +319,17 @@ async function lookInto(store: string, scope: "global" | "agent", agent?: string
 		const about = there ? describe(at) : {};
 		// With "/" on every system: the list is read by the owner and by UIs, not opened.
 		const rel = (p: string) => (there && fs.statSync(at).isDirectory() ? path.relative(at, p).split(path.sep).join("/") : path.basename(p));
-		const exts = of(resolved.extensions as any, source);
-		// A skill is its folder; pi names the SKILL.md in it. Only paths inside the installed package count.
+		// Only paths inside the installed package root count, for both extensions and skills.
 		const pkgRoot = there ? realish(at) : "";
 		const storeRoot = realish(store);
 		const insidePkg = (p: string) => {
 			if (!pkgRoot) return false;
 			const r = realish(p);
-			return isInside(pkgRoot, r) && isInside(storeRoot, r);
+			return kind === "local" ? isInside(pkgRoot, r) : isInside(pkgRoot, r) && isInside(storeRoot, r);
 		};
+		const rawExts = of(resolved.extensions as any, source);
+		const exts = rawExts.filter(insidePkg);
+		const escapedExts = rawExts.length - exts.length;
 		const piSkills = [...new Set(of(resolved.skills as any, source).map((p) => (path.basename(p) === "SKILL.md" ? path.dirname(p) : p)).filter(insidePkg))];
 		const skills = (there ? claudePluginSkills(at)?.filter(insidePkg) : undefined) ?? piSkills;
 		const prompts = of(resolved.prompts as any, source).length;
@@ -347,7 +349,7 @@ async function lookInto(store: string, scope: "global" | "agent", agent?: string
 			skills: skills.map((p) => path.basename(p).replace(/\.md$/, "")),
 			load: { extensions: exts, skills },
 			unused: [...(prompts ? [`${prompts} prompt template${prompts === 1 ? "" : "s"}`] : []), ...(themes ? [`${themes} terminal theme${themes === 1 ? "" : "s"}`] : [])],
-			...(there ? {} : { problem: "it is not installed here any more; remove it and install it again" }),
+			...(there ? (escapedExts ? { problem: `ignored ${escapedExts} extension path${escapedExts === 1 ? "" : "s"} pointing outside the package folder` } : {}) : { problem: "it is not installed here any more; remove it and install it again" }),
 		};
 	});
 }

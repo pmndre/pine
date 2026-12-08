@@ -67,10 +67,120 @@ const unesc = (s: string) =>
 /** Text from a camera as an event carries it: one line, no control characters, not longer than `n`. */
 const clean = (s: string, n: number) => clip(unesc(s).replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim(), n);
 
+/** Find the closing `>` of an XML tag starting after `<`, respecting quoted attribute values. */
+function findXmlGt(xml: string, from: number): number {
+	let quote = 0;
+	for (let i = from; i < xml.length; i++) {
+		const c = xml.charCodeAt(i);
+		if (quote) {
+			if (c === quote) quote = 0;
+		} else if (c === 34 || c === 39) quote = c;
+		else if (c === 62) return i;
+	}
+	return -1;
+}
+
+/** Find the next element with local name `name` starting at `from`, in linear time without regex backtracking. */
+function nextElement(xml: string, name: string, from = 0): { attrs: string; inner: string; end: number } | undefined {
+	const openRe = new RegExp(`^<(?:[\\w.-]+:)?${name}(?=[\\s/>])`);
+	const closeRe = new RegExp(`^<\\/(?:[\\w.-]+:)?${name}\\s*>`);
+	let pos = from;
+	while (pos < xml.length) {
+		const lt = xml.indexOf("<", pos);
+		if (lt < 0) return undefined;
+		if (!openRe.test(xml.slice(lt, lt + name.length + 64))) {
+			pos = lt + 1;
+			continue;
+		}
+		const gt = findXmlGt(xml, lt + 1);
+		if (gt < 0) return undefined;
+		const head = xml.slice(lt, gt);
+		const tagEnd = /^<(?:[\w.-]+:)?[\w.-]+/.exec(head)![0].length;
+		const selfClosing = head.endsWith("/");
+		const rawAttrs = head.slice(tagEnd, selfClosing ? -1 : undefined);
+		if (selfClosing) return { attrs: rawAttrs, inner: "", end: gt + 1 };
+		let depth = 1;
+		let scan = gt + 1;
+		while (scan < xml.length) {
+			const nextLt = xml.indexOf("<", scan);
+			if (nextLt < 0) return undefined;
+			const slice = xml.slice(nextLt, nextLt + name.length + 64);
+			const cm = closeRe.exec(slice);
+			if (cm) {
+				depth -= 1;
+				if (depth === 0) return { attrs: rawAttrs, inner: xml.slice(gt + 1, nextLt), end: nextLt + cm[0].length };
+				scan = nextLt + cm[0].length;
+				continue;
+			}
+			if (openRe.test(slice)) {
+				const nestedGt = findXmlGt(xml, nextLt + 1);
+				if (nestedGt < 0) return undefined;
+				if (!xml.slice(nextLt, nestedGt).endsWith("/")) depth += 1;
+				scan = nestedGt + 1;
+				continue;
+			}
+			scan = nextLt + 1;
+		}
+		return undefined;
+	}
+	return undefined;
+}
+
 /** The first element with this local name, whatever prefix the camera gives its namespace: its attributes and what is inside. */
 export function element(xml: string, name: string): { attrs: string; inner: string } | undefined {
-	const m = new RegExp(`<(?:[\\w.-]+:)?${name}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</(?:[\\w.-]+:)?${name}\\s*>)`).exec(xml);
-	return m ? { attrs: m[1] ?? "", inner: m[2] ?? "" } : undefined;
+	const found = nextElement(xml, name, 0);
+	return found ? { attrs: found.attrs, inner: found.inner } : undefined;
+}
+
+const RESERVED_SOAP_TAGS = new Set(["action", "to", "replyto", "from", "faultto", "messageid", "relatesto", "security", "usernametoken", "envelope", "header", "body"]);
+
+/**
+ * Re-serialize simple `<ReferenceParameters>` elements safely so an untrusted camera cannot inject
+ * comments, DTDs, or forged SOAP/WS-Addressing/WS-Security headers into authenticated requests.
+ */
+function sanitizeReferenceParams(raw: string): string {
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.length > 2000 || /<!--|<\?|<!/.test(trimmed)) return "";
+	const out: string[] = [];
+	let pos = 0;
+	while (pos < trimmed.length && out.length < 16) {
+		while (pos < trimmed.length && /\s/.test(trimmed[pos])) pos++;
+		if (pos >= trimmed.length) break;
+		if (trimmed[pos] !== "<") return "";
+		const gt = findXmlGt(trimmed, pos + 1);
+		if (gt < 0) return "";
+		const head = trimmed.slice(pos + 1, gt);
+		const selfClosing = head.endsWith("/");
+		const openBody = (selfClosing ? head.slice(0, -1) : head).trim();
+		const nm = /^([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)([\s\S]*)$/.exec(openBody);
+		if (!nm) return "";
+		const tag = nm[1];
+		const local = (tag.includes(":") ? tag.split(":")[1] : tag).toLowerCase();
+		if (RESERVED_SOAP_TAGS.has(local)) return "";
+		const attrParts: string[] = [];
+		const attrRe = /([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+		let a: RegExpExecArray | null;
+		while ((a = attrRe.exec(nm[2]))) {
+			if (attrParts.length >= 12) break;
+			attrParts.push(`${a[1]}="${esc(unesc(a[2] ?? a[3] ?? ""))}"`);
+		}
+		const attrStr = attrParts.length ? ` ${attrParts.join(" ")}` : "";
+		if (selfClosing) {
+			out.push(`<${tag}${attrStr}/>`);
+			pos = gt + 1;
+			continue;
+		}
+		const closeTag = `</${tag}`;
+		const closeAt = trimmed.indexOf(closeTag, gt + 1);
+		if (closeAt < 0) return "";
+		const closeGt = trimmed.indexOf(">", closeAt + closeTag.length);
+		if (closeGt < 0 || trimmed.slice(closeAt + closeTag.length, closeGt).trim() !== "") return "";
+		const inner = trimmed.slice(gt + 1, closeAt);
+		if (inner.includes("<") || inner.includes(">")) return "";
+		out.push(`<${tag}${attrStr}>${esc(unesc(inner))}</${tag}>`);
+		pos = closeGt + 1;
+	}
+	return out.join("");
 }
 
 const attrs = (text: string): Record<string, string> => Object.fromEntries([...text.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [m[1].replace(/^.*:/, ""), m[2] ?? m[3] ?? ""]));
@@ -98,8 +208,12 @@ export interface Notification {
 /** The notifications in an answer to PullMessages. */
 export function notifications(xml: string): Notification[] {
 	const out: Notification[] = [];
-	for (const m of xml.matchAll(/<(?:[\w.-]+:)?NotificationMessage\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?NotificationMessage\s*>/g)) {
-		const body = m[1];
+	let pos = 0;
+	while (out.length < 50) {
+		const found = nextElement(xml, "NotificationMessage", pos);
+		if (!found) break;
+		pos = found.end;
+		const body = found.inner;
 		// "tns1:RuleEngine/CellMotionDetector/Motion": the prefixes say nothing to a reader.
 		const topic = clean(element(body, "Topic")?.inner ?? "", 200)
 			.split("/")
@@ -107,12 +221,21 @@ export function notifications(xml: string): Notification[] {
 			.filter(Boolean)
 			.join("/");
 		if (!topic) continue;
-		const message = /<(?:[\w.-]+:)?Message\b([^>]*\b(?:UtcTime|PropertyOperation)\s*=[^>]*)>/.exec(body);
-		const a = attrs(message?.[1] ?? "");
+		let a: Record<string, string> = {};
+		let scan: string | undefined = body;
+		for (let depth = 0; scan && depth < 4; depth++) {
+			const msg = element(scan, "Message");
+			if (!msg) break;
+			const parsed = attrs(msg.attrs);
+			if (parsed.UtcTime || parsed.PropertyOperation) {
+				a = parsed;
+				break;
+			}
+			scan = msg.inner;
+		}
 		const data: Notification["data"] = {};
 		for (const [k, v] of Object.entries(items(element(body, "Data")?.inner))) data[k] = v === "true" ? true : v === "false" ? false : /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
 		out.push({ topic, source: items(element(body, "Source")?.inner), data, ...(a.UtcTime ? { time: clean(a.UtcTime, 40) } : {}), ...(a.PropertyOperation ? { operation: clean(a.PropertyOperation, 20) } : {}) });
-		if (out.length >= 50) break;
 	}
 	return out;
 }
@@ -217,7 +340,23 @@ export default function onvif(source: SourceApi): void {
 			signal: AbortSignal.any([stop.signal, AbortSignal.timeout(opts.timeoutMs ?? 15_000)]),
 			...(guard ? { dispatcher: guard } : {}),
 		});
-		const text = (await res.text()).slice(0, 512 * 1024);
+		const chunks: Buffer[] = [];
+		let size = 0;
+		const MAX_SOAP = 512 * 1024;
+		const reader = res.body?.getReader();
+		if (reader) {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (size < MAX_SOAP) chunks.push(Buffer.from(value.subarray(0, MAX_SOAP - size)));
+				size += value.length;
+				if (size >= MAX_SOAP) {
+					await reader.cancel().catch(() => {});
+					break;
+				}
+			}
+		}
+		const text = Buffer.concat(chunks).toString("utf8");
 		const fault = element(text, "Fault");
 		if (fault || !res.ok) {
 			// What the camera says in a fault is its own text: it goes into the log, and a sentence of pine's into the status.
@@ -236,7 +375,8 @@ export default function onvif(source: SourceApi): void {
 			const t = element(await call(devicePath, ACTION.time, `<GetSystemDateAndTime xmlns="${NS.tds}"/>`, { auth: false }), "UTCDateTime")?.inner ?? "";
 			const n = (name: string) => Number(element(t, name)?.inner ?? Number.NaN);
 			const utc = Date.UTC(n("Year"), n("Month") - 1, n("Day"), n("Hour"), n("Minute"), n("Second"));
-			skew = Number.isFinite(utc) ? utc - Date.now() : 0;
+			const delta = utc - Date.now();
+			skew = Number.isFinite(utc) && Math.abs(delta) < 10 * 365 * 86_400_000 ? delta : 0;
 		} catch {
 			if (stop.signal.aborted) return;
 			skew = 0;
@@ -247,8 +387,7 @@ export default function onvif(source: SourceApi): void {
 		const ref = element(made, "SubscriptionReference")?.inner ?? "";
 		const at = here(element(ref, "Address")?.inner, events);
 		// Some cameras tell subscriptions apart by a parameter they want back in every header.
-		const params = element(ref, "ReferenceParameters")?.inner.trim() ?? "";
-		const reference = params.length <= 2000 ? params : "";
+		const reference = sanitizeReferenceParams(element(ref, "ReferenceParameters")?.inner ?? "");
 		alive();
 		let renewAt = Date.now() + (timing.leaseSec * 1000) / 2;
 		try {
@@ -257,14 +396,15 @@ export default function onvif(source: SourceApi): void {
 				const answer = await call(at, ACTION.pull, `<PullMessages xmlns="${NS.tev}"><Timeout>PT${timing.waitSec}S</Timeout><MessageLimit>10</MessageLimit></PullMessages>`, { reference, timeoutMs: (timing.waitSec + 15) * 1000 });
 				alive();
 				const got = notifications(answer);
+				const before = reported;
 				for (const n of got) take(n);
 				source.status(`subscribed to the camera, ${reported} event${reported === 1 ? "" : "s"} reported`);
 				if (Date.now() >= renewAt) {
 					await call(at, ACTION.renew, `<Renew xmlns="${NS.wsnt}"><TerminationTime>PT${timing.leaseSec}S</TerminationTime></Renew>`, { reference });
 					renewAt = Date.now() + (timing.leaseSec * 1000) / 2;
 				}
-				// A camera that answers at once with nothing is not asked in a tight loop.
-				if (!got.length && Date.now() - asked < timing.idleMs) await pause(timing.idleMs);
+				// A camera that answers at once with nothing (or only suppressed/rate-limited events) is not asked in a tight loop.
+				if ((!got.length || reported === before) && Date.now() - asked < timing.idleMs) await pause(timing.idleMs);
 			}
 		} finally {
 			// Told that nobody listens any more, where there is still time to say so; it runs out by itself otherwise.
@@ -288,21 +428,43 @@ export default function onvif(source: SourceApi): void {
 		}
 	};
 
+	const stateKeys: string[] = source.kv.get<string[]>("state:keys") ?? [];
+	const rememberState = (slot: string, value: string | null) => {
+		const idx = stateKeys.indexOf(slot);
+		if (idx >= 0) stateKeys.splice(idx, 1);
+		if (value === null) {
+			source.kv.set(slot, null);
+		} else {
+			stateKeys.push(slot);
+			while (stateKeys.length > 500) {
+				const evicted = stateKeys.shift()!;
+				source.kv.set(evicted, null);
+			}
+			source.kv.set(slot, value);
+		}
+		source.kv.set("state:keys", stateKeys);
+	};
+
 	const take = (n: Notification) => {
 		if (wanted.length && !wanted.some((w) => n.topic.toLowerCase().includes(w))) return;
 		// A state (the camera says so with an operation) is kept per topic and thing, and only a change of it is a report.
 		if (n.operation) {
 			const slot = `state:${crypto.createHash("sha1").update(`${n.topic}\n${JSON.stringify(Object.entries(n.source).sort())}`).digest("hex").slice(0, 20)}`;
-			if (/^deleted$/i.test(n.operation)) return void source.kv.set(slot, null);
+			if (/^deleted$/i.test(n.operation)) return void rememberState(slot, null);
 			const now = JSON.stringify(Object.entries(n.data).sort());
 			const was = source.kv.get<string | null>(slot) ?? undefined;
 			if (was === now) return;
-			source.kv.set(slot, now);
 			// What it says when the subscription begins is where things stand, not something that happened;
 			// unless pine knew it otherwise, and it changed while nobody listened.
-			if (/^initiali[sz]ed$/i.test(n.operation) && was === undefined) return;
+			if (/^initiali[sz]ed$/i.test(n.operation) && was === undefined) {
+				if (stateKeys.length < 500) rememberState(slot, now);
+				return;
+			}
+			if (!cap.ok()) return;
+			rememberState(slot, now);
+		} else if (!cap.ok()) {
+			return;
 		}
-		if (!cap.ok()) return;
 		const dropped = cap.dropped();
 		const flags = Object.values(n.data).filter((v) => typeof v === "boolean");
 		reported++;
@@ -325,5 +487,8 @@ export default function onvif(source: SourceApi): void {
 		}
 	};
 	void run();
-	source.onStop(() => stop.abort());
+	source.onStop(() => {
+		stop.abort();
+		void guard?.close().catch(() => {});
+	});
 }

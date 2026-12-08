@@ -14,7 +14,7 @@ import { pruneFiles } from "./mime.ts";
 import type { SourcePlan, SourceType } from "./source-types.ts";
 import type { AgentManager } from "./agents.ts";
 import { automationsChanged, type Router } from "./router.ts";
-import { type Approvals, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
+import { type Approvals, isInside, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
 import type { Bus, Kv } from "./store.ts";
 import type { PineEvent } from "./types.ts";
 import { errText, type Logger, parseDuration, resolvePath } from "./util.ts";
@@ -43,6 +43,8 @@ export interface SourceApi {
 	key: string;
 	/** The agent whose own source this is; absent for a source of all agents. */
 	agent?: string;
+	/** The owning agent's workspace path, when this source belongs to an agent. */
+	workspace?: string;
 	options: Record<string, any>;
 	/** Folder that relative paths in the options are meant from. */
 	base: string;
@@ -533,7 +535,7 @@ export class SourceHost {
 	async stop(): Promise<void> {
 		this.off?.();
 		this.offOut?.();
-		for (const key of [...this.running.keys()]) await this.halt(key);
+		for (const key of [...new Set([...this.starting.keys(), ...this.running.keys()])]) await this.halt(key);
 	}
 
 	private routeName = (agentId: string, sub: Pick<SubscriptionConfig, "source" | "session">) => `sub:${agentId}:${sub.source}:${sub.session}`;
@@ -615,11 +617,13 @@ export class SourceHost {
 		const prefix = `source:${key}:`;
 		// An agent's own source is that agent's: another agent's questions are not shown there, nor answered from there.
 		const owner = key.includes("@") ? key.slice(key.lastIndexOf("@") + 1) : undefined;
+		const ownerWorkspace = owner && Object.hasOwn(this.cfg.agents, owner) ? this.cfg.agents[owner].workspace : undefined;
 		const open = () => (this.approvals?.pending() ?? []).filter((r) => owner === undefined || r.agent === owner || r.of === owner);
 		const api: SourceApi = {
 			name,
 			key,
 			agent: owner,
+			workspace: ownerWorkspace,
 			options: source.options,
 			base: source.base,
 			controlPort: this.cfg.http?.port,
@@ -704,7 +708,24 @@ export class SourceHost {
 			follow: (command, onLine, opts) => this.follow(key, command, onLine, opts?.signal ? AbortSignal.any([opts.signal, ended.signal]) : ended.signal),
 			kv: { get: (k) => this.kv.get(prefix + k), set: (k, v) => this.kv.set(prefix + k, v) },
 			secret: (value) => this.redactor.add([value]),
-			media: (dir) => void this.media.set(key, [...new Set([...(this.media.get(key) ?? []), realish(dir)])]),
+			media: (dir) => {
+				const real = realish(dir);
+				const realData = realish(dataDir);
+				const realHome = realish(this.cfg.home);
+				const realWs = ownerWorkspace ? realish(ownerWorkspace) : undefined;
+				// Never register pine's home itself, an ancestor of pine's home, pine's internal
+				// directories (except this source's own dataDir or owning agent's workspace), or
+				// another agent's workspace as a media root.
+				const inOwnData = isInside(realData, real);
+				const inOwnWs = Boolean(realWs && isInside(realWs, real));
+				const inOtherAgent = Object.values(this.cfg.agents).some((a) => a.id !== owner && (isInside(realish(a.workspace), real) || isInside(real, realish(a.workspace))));
+				const internalDirs = ["data", "agents", "sessions", "logs", "skills", "views", "acp", "themes"].map((d) => realish(path.join(realHome, d)));
+				const inInternal = internalDirs.some((d) => isInside(d, real) || isInside(real, d));
+				if (!inOwnData && (inOtherAgent || isInside(real, realHome) || (!inOwnWs && inInternal))) {
+					throw new Error(`source ${key}: refusing to expose protected folder ${real}`);
+				}
+				this.media.set(key, [...new Set([...(this.media.get(key) ?? []), real])]);
+			},
 			keepMs: () => this.keepMsFor(source, owner),
 			http: (handler) => {
 				if (!this.httpEnabled) throw new Error("this source receives web requests, which needs the control API (\"http\" in pine.json) to be on");
@@ -857,6 +878,8 @@ export class SourceHost {
 	}
 
 	private async halt(key: string): Promise<void> {
+		const pending = this.starting.get(key);
+		if (pending) await pending.catch(() => {});
 		const run = this.running.get(key);
 		if (!run) return;
 		this.running.delete(key);
@@ -1058,6 +1081,8 @@ export class SourceHost {
 			for (const a of Object.values(this.cfg.agents)) if (sourceFor(this.cfg, a.id, name)?.key === key) await this.unsubscribe(a.id, name);
 		}
 		await this.halt(key);
+		this.errors.delete(key);
+		this.seen.delete(key);
 		// What it kept for itself goes with it: a source of the same name set up later starts from nothing (nobody paired, no place in a queue).
 		this.kv.forget(`source:${key}:`);
 		fs.rmSync(this.dataDirFor(key), { recursive: true, force: true });

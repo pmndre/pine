@@ -98,8 +98,8 @@ test("names are labels of letters, digits and inner hyphens, with one trailing d
 	}
 });
 
-test("Teredo and documentation addresses are refused", async () => {
-	for (const host of ["2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1", "192.0.2.1", "198.51.100.7", "203.0.113.7"]) {
+test("Teredo, NAT64 local-use, SIIT IPv4-translated, and documentation addresses are refused", async () => {
+	for (const host of ["2001::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "2001:db8::1", "64:ff9b:1::1", "64:ff9b:1::7f00:1", "::ffff:0:127.0.0.1", "192.0.2.1", "198.51.100.7", "203.0.113.7"]) {
 		assert.deepEqual(await refused(host), NOT_REACHED, host);
 	}
 });

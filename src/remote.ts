@@ -122,9 +122,14 @@ async function forwardApart(program: string, host: string, env: NodeJS.ProcessEn
 	f.once("error", (x) => ((over = true), (err = x.message)));
 	f.once("close", () => (over = true));
 	for (let i = 0; i < 60 && !over; i++) {
-		const ok = await fetch(`http://127.0.0.1:${port}/overview`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1000) })
-			.then((r) => r.ok)
+		const healthy = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })
+			.then(async (r) => r.ok && (await r.json().catch(() => null))?.ok === true)
 			.catch(() => false);
+		const ok =
+			healthy &&
+			(await fetch(`http://127.0.0.1:${port}/overview`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(1000) })
+				.then((r) => r.ok)
+				.catch(() => false));
 		if (ok) return { child: f, err };
 		await new Promise((r) => setTimeout(r, 250));
 	}
@@ -303,11 +308,16 @@ export const wslArgs = (distro: string, script: string) => ["--distribution", di
 /** What the relay runs in the distribution for one connection: the daemon's port, joined to wsl.exe's stdin and stdout. */
 const RELAY = `const s = require("net").connect(Number(process.argv[1]), process.argv[2]); process.stdin.pipe(s); s.pipe(process.stdout); s.on("error", () => process.exit(1)); s.on("close", () => process.exit(0));`;
 
-/** Whether a daemon answers at this address of Windows' loopback. */
-const answers = (base: string, token: string) =>
-	fetch(`${base}/overview`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) })
+/** Whether a pine daemon answers at this address of Windows' loopback. Verify /health first before sending the token. */
+const answers = async (base: string, token: string): Promise<boolean> => {
+	const healthy = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) })
+		.then(async (r) => r.ok && (await r.json().catch(() => null))?.ok === true)
+		.catch(() => false);
+	if (!healthy) return false;
+	return fetch(`${base}/overview`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(3000) })
 		.then((r) => r.ok)
 		.catch(() => false);
+};
 
 /**
  * The pine of a WSL distribution on this computer. `wsl` names the program (a stand-in in
@@ -321,6 +331,7 @@ export async function connectWsl(value: string, opts: { env?: NodeJS.ProcessEnv;
 	const program = opts.wsl || "wsl.exe";
 	const env = opts.env ?? process.env;
 	const child: ChildProcess = spawn(program, wslArgs(distro, WSL_SCRIPT), { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+	child.stdin?.on("error", () => {});
 	let gone = false;
 	let relay: net.Server | undefined;
 	const carried = new Set<net.Socket>();
@@ -358,9 +369,11 @@ export async function connectWsl(value: string, opts: { env?: NodeJS.ProcessEnv;
 				carried.add(sock);
 				sock.once("close", () => carried.delete(sock));
 				const c = spawn(program, wslArgs(distro, script), { env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+				const end = () => (sock.destroy(), c.kill());
+				c.stdin!.on("error", end);
+				c.stdout!.on("error", end);
 				sock.pipe(c.stdin!);
 				c.stdout!.pipe(sock);
-				const end = () => (sock.destroy(), c.kill());
 				sock.on("error", end).on("close", end);
 				c.on("error", end).on("close", end);
 			});

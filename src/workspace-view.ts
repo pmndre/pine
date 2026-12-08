@@ -331,8 +331,10 @@ export async function changes(root: string): Promise<{ repo: boolean; branch?: s
 	for (const f of files) {
 		if (f.status !== "?" || f.path.endsWith("/")) continue;
 		try {
-			const full = path.join(repo.top, f.path);
-			if (fs.statSync(full).size < 1_000_000) f.added = fs.readFileSync(full, "utf8").split("\n").length - 1;
+			const full = inside(repo.top, f.path);
+			if (!full) continue;
+			const st = fs.lstatSync(full);
+			if (st.isFile() && st.size < 1_000_000) f.added = fs.readFileSync(full, "utf8").split("\n").length - 1;
 		} catch {
 			// gone since
 		}
@@ -514,7 +516,7 @@ export function homeSecret(rel: string): boolean {
 	const parts = rel.split(/[\\/]+/).filter((p) => p && p !== ".");
 	if (!parts.length) return false;
 	const top = parts.join("/");
-	if (/^(data\/(pi|chrome|browser-view)|chrome)(\/|$)/.test(top) || top === "data/http-token") return true;
+	if (/^(data\/(pi|chrome|browser-view)|chrome|acp\/[^/]+\/home)(\/|$)/.test(top) || top === "data/http-token") return true;
 	const name = parts[parts.length - 1].toLowerCase();
 	return name.startsWith(".env") || name === "auth.json" || /^models.*\.(json|bak)$/.test(name) || /\.(pem|key|p12|pfx|keystore|jks)$/.test(name) || /^id_(rsa|ed25519|ecdsa|dsa)/.test(name) || /^\.?(netrc|npmrc|git-credentials|pgpass)$/.test(name) || /(token|secret|credential|password)/.test(name);
 }
@@ -679,7 +681,7 @@ export async function writeText(root: string, rel: string, text: string): Promis
 export function putInto(base: string, target: string, bytes: Buffer, mode = 0o644): Promise<{ code: number; err: string }> {
 	// A name nobody can have put there before; and should one be there, it is not written into (-C).
 	const fresh = `${target}.pine-${crypto.randomBytes(9).toString("hex")}`;
-	const script = 'set -eC; trap \'rm -f "$2"\' EXIT; cat > "$2"; chmod "$3" "$2"; mv -f "$2" "$1"';
+	const script = 'set -eC; mkdir -p "$(dirname "$1")"; trap \'rm -f "$2"\' EXIT; cat > "$2"; chmod "$3" "$2"; mv -f "$2" "$1"';
 	return inFolder(base, script, [target, fresh, (mode & 0o777).toString(8)], bytes);
 }
 
@@ -761,8 +763,8 @@ const TAKEN = 17;
 const SCRIPTS = {
 	folder: `if [ -e "$1" ] || [ -L "$1" ]; then exit ${TAKEN}; fi; mkdir -p -- "$1"`,
 	file: `set -e; if [ -e "$1" ] || [ -L "$1" ]; then exit ${TAKEN}; fi; mkdir -p -- "$(dirname -- "$1")"; set -C; : > "$1"`,
-	// A third argument says that only the case of the name changes, which a system that ignores case calls taken.
-	rename: `set -e; if [ -z "$3" ] && { [ -e "$2" ] || [ -L "$2" ]; }; then exit ${TAKEN}; fi; mkdir -p -- "$(dirname -- "$2")"; mv -- "$1" "$2"`,
+	// Only skip the target-exists check when source and destination are the same inode (case-only rename on a case-insensitive FS).
+	rename: `set -e; if { [ -e "$2" ] || [ -L "$2" ]; } && ! [ "$1" -ef "$2" ]; then exit ${TAKEN}; fi; mkdir -p -- "$(dirname -- "$2")"; mv -- "$1" "$2"`,
 	// -P: a link is copied as the link it is, never followed.
 	copy: `set -e; while [ $# -gt 1 ]; do if [ -e "$2" ] || [ -L "$2" ]; then exit ${TAKEN}; fi; cp -RP -- "$1" "$2"; shift 2; done`,
 	move: `set -e; while [ $# -gt 1 ]; do if [ -e "$2" ] || [ -L "$2" ]; then exit ${TAKEN}; fi; mv -- "$1" "$2"; shift 2; done`,
@@ -815,7 +817,7 @@ export async function changeFiles(root: string, change: FileChange, keep: string
 			if (own(from)) throw new Error(`${rel(from)} is one of the agent's own files: it can be edited, not renamed`);
 			if (to === from) return { paths: [rel(to)] };
 			if (isInside(from, to)) throw new Error(`${rel(from)} cannot go inside itself`);
-			await run(SCRIPTS.rename, [from, to, to.toLowerCase() === from.toLowerCase() ? "case" : ""], rel(to));
+			await run(SCRIPTS.rename, [from, to], rel(to));
 			return { paths: [rel(to)] };
 		}
 		case "copy":

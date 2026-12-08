@@ -64,7 +64,8 @@ interface State {
 	task?: number;
 }
 
-const plain = (s: string) => s.replace(/\t/g, "  ").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
+const NOT_TEXT = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x1b[P^_X][\s\S]*?\x1b\\|\x1b[@-Z\\-_]|\t|[\x00-\x09\x0b-\x1f\x7f\x80-\x9f]/g;
+const plain = (s: string) => s.replace(NOT_TEXT, (w) => (w === "\t" ? "  " : ""));
 const size = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const took = (ms?: number) => (ms === undefined ? "" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
 
@@ -321,14 +322,14 @@ export class CodePane {
 	}
 
 	private back(label: string, undo: (s: State) => void): Row {
-		return { text: `${c.accent("‹ back")} ${c.gray("·")} ${c.bold(label)}`, run: () => this.go(undo) };
+		return { text: `${c.accent("‹ back")} ${c.gray("·")} ${c.bold(plain(label))}`, run: () => this.go(undo) };
 	}
 
 	private build(): void {
 		const s = this.state;
 		const rows: Row[] = [];
 		if (!s) rows.push({ text: c.gray("Switch to a conversation tab: this pane shows the folder a conversation works in."), wrap: true });
-		else if (s.error) rows.push({ text: c.red(s.error), wrap: true });
+		else if (s.error) rows.push({ text: c.red(plain(s.error)), wrap: true });
 		else if (s.view === "changes") this.changesRows(s, rows);
 		else if (s.view === "files") this.filesRows(s, rows);
 		else if (s.view === "running") this.runningRows(s, rows);
@@ -439,7 +440,7 @@ export class CodePane {
 			if (v.tasks.length > 200) rows.push({ text: c.gray(`  the newest 200 of ${v.tasks.length} tasks`) });
 			const notes = v.notes.filter((x) => x.about === undefined).slice(-12);
 			if (notes.length) rows.push({ text: c.gray("  notes for all") });
-			for (const x of notes) rows.push({ text: `${oneLine(x.text, 600)}`, gutter: c.gray(`  ${who(x)}: `), wrap: true });
+			for (const x of notes) rows.push({ text: `${oneLine(x.text, 600)}`, gutter: c.gray(`  ${plain(who(x))}: `), wrap: true });
 			rows.push({ text: "" });
 		}
 	}
@@ -447,7 +448,7 @@ export class CodePane {
 	/** One task in full: what it says, how it stands, what came of it, and the notes about it. */
 	private taskRows(v: BoardView, t: BoardItem, rows: Row[]): void {
 		rows.push(this.back(`task #${t.id}`, (x) => (x.task = undefined)));
-		rows.push({ text: c.gray(`${boardTitle(v)} · posted by ${who(t)} · ${taskState(t)}${t.outside ? " · holds outside content" : ""}`), wrap: true });
+		rows.push({ text: c.gray(`${plain(boardTitle(v))} · posted by ${plain(who(t))} · ${plain(taskState(t))}${t.outside ? " · holds outside content" : ""}`), wrap: true });
 		rows.push({ text: "" });
 		for (const line of plain(t.text).split("\n")) rows.push({ text: line, wrap: true });
 		if (t.result) {
@@ -456,7 +457,7 @@ export class CodePane {
 		}
 		const about = v.notes.filter((x) => x.about === t.id);
 		if (about.length) rows.push({ text: "" }, { text: c.gray("Notes about it:") });
-		for (const x of about) rows.push({ text: oneLine(x.text, 1200), gutter: c.gray(`${who(x)}: `), wrap: true });
+		for (const x of about) rows.push({ text: oneLine(x.text, 1200), gutter: c.gray(`${plain(who(x))}: `), wrap: true });
 	}
 
 	/** A server or another program that the conversation's commands started and that is still there, each with a way to stop it. */
@@ -513,7 +514,7 @@ export class CodePane {
 		// The newest on top: that is the one looked for.
 		[...s.calls].reverse().forEach((call) => {
 			const e = call.entry;
-			rows.push({ text: `${mark(e)} ${c.bold(e.tool ?? "")} ${c.gray(plain(e.subject ?? "").replace(/\s+/g, " "))}${e.ms !== undefined ? c.gray(`  ${took(e.ms)}`) : ""}`, run: () => this.go((x) => (x.call = { task: call.task, n: call.n })) });
+			rows.push({ text: `${mark(e)} ${c.bold(plain(e.tool ?? ""))} ${c.gray(plain(e.subject ?? "").replace(/\s+/g, " "))}${e.ms !== undefined ? c.gray(`  ${took(e.ms)}`) : ""}`, run: () => this.go((x) => (x.call = { task: call.task, n: call.n })) });
 		});
 	}
 
@@ -546,7 +547,7 @@ export class CodePane {
 		const ch = s?.view === "changes" && s.scope !== "turn" ? s.changes : undefined;
 		const last = s?.view === "changes" && s.scope === "turn" ? s.turn : undefined;
 		// What is asked for first comes first; the folder's name is what gets cut when the pane is narrow.
-		const info = [...(last ? [last.files.length ? `${last.files.length}${last.more ? "+" : ""} changed by your last message` : "last message"] : []), ...(ch?.repo ? [`${ch.branch || "no branch"}${ch.worktree ? ` (worktree: ${ch.worktree.ahead} ahead of ${ch.worktree.base}${ch.worktree.behind ? `, ${ch.worktree.behind} behind` : ""})` : ""}`, ch.files.length ? `${ch.files.length}${ch.more ? "+" : ""} changed` : "clean"] : []), ...(s?.view === "output" && s.calls ? [`${s.calls.length} tool call${s.calls.length === 1 ? "" : "s"}`] : []), ...(s?.view === "running" && s.programs ? [s.programs.length ? `${s.programs.length} running` : "nothing running"] : []), where].filter(Boolean).join(" · ");
+		const info = [...(last ? [last.files.length ? `${last.files.length}${last.more ? "+" : ""} changed by your last message` : "last message"] : []), ...(ch?.repo ? [`${plain(ch.branch || "no branch")}${ch.worktree ? ` (worktree: ${ch.worktree.ahead} ahead of ${plain(ch.worktree.base)}${ch.worktree.behind ? `, ${ch.worktree.behind} behind` : ""})` : ""}`, ch.files.length ? `${ch.files.length}${ch.more ? "+" : ""} changed` : "clean"] : []), ...(s?.view === "output" && s.calls ? [`${s.calls.length} tool call${s.calls.length === 1 ? "" : "s"}`] : []), ...(s?.view === "running" && s.programs ? [s.programs.length ? `${s.programs.length} running` : "nothing running"] : []), plain(where)].filter(Boolean).join(" · ");
 		return [truncateToWidth(text, width), truncateToWidth(` ${c.gray(info)}`, width), c.gray("─".repeat(width)), ...this.stepsLines(width)];
 	}
 

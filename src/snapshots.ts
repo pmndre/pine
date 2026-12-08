@@ -172,7 +172,7 @@ export class Snapshots {
 			let stat: fs.Stats;
 			try {
 				// Only its size and kind are asked for, and a link is not followed.
-				stat = fs.lstatSync(Buffer.concat([bytes(`${at.base}/`), bytes(p)]));
+				stat = fs.lstatSync(Buffer.concat([Buffer.from(`${at.base}/`, "utf8"), bytes(p)]));
 			} catch {
 				continue; // deleted
 			}

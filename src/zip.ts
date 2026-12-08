@@ -1,3 +1,4 @@
+import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import zlib from "node:zlib";
 
@@ -25,7 +26,7 @@ const UTF8_FLAG = 0x0800;
 /** Normalize and validate an archive entry name so nothing inside a zip can climb out on extraction. */
 export function cleanZipName(raw: string, dir = false): string {
 	const parts = raw.replace(/\\/g, "/").split("/").filter((p) => p && p !== ".");
-	if (!parts.length || parts.some((p) => p === ".." || p.includes("\0"))) throw new Error(`invalid archive entry name: ${raw}`);
+	if (!parts.length || parts.some((p) => p === ".." || p.includes("\0")) || /^[A-Za-z]:/.test(parts[0])) throw new Error(`invalid archive entry name: ${raw}`);
 	const joined = parts.join("/");
 	return dir ? `${joined}/` : joined;
 }
@@ -51,14 +52,37 @@ function deflateRaw(raw: Buffer): Promise<Buffer> {
 	});
 }
 
+const MAX_ZIP_BYTES = 100 * 1024 * 1024;
+
+async function readZipFile(filePath: string, remaining: number): Promise<Buffer> {
+	const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+	const fh = await fs.open(filePath, flags);
+	try {
+		const st = await fh.stat();
+		if (!st.isFile()) throw new Error(`not a regular file: ${filePath}`);
+		if (st.size > remaining) throw new Error("archive exceeds maximum download size");
+		const buf = Buffer.allocUnsafe(st.size);
+		let read = 0;
+		while (read < st.size) {
+			const r = await fh.read(buf, read, st.size - read, read);
+			if (r.bytesRead === 0) break;
+			read += r.bytesRead;
+		}
+		return read === st.size ? buf : buf.subarray(0, read);
+	} finally {
+		await fh.close();
+	}
+}
+
 /**
  * Stream a ZIP archive of `entries`, emitting chunks via `emit` one file at a time so large
  * selections do not buffer the whole archive in memory. Stops early if `signal` aborts.
  */
-export async function writeZip(entries: ZipEntry[], emit: (chunk: Buffer) => Promise<void> | void, signal?: AbortSignal): Promise<void> {
+export async function writeZip(entries: ZipEntry[], emit: (chunk: Buffer) => Promise<void> | void, signal?: AbortSignal, maxBytes = MAX_ZIP_BYTES): Promise<void> {
 	if (entries.length > 0xffff) throw new Error("too many entries for a ZIP archive");
 	const central: Buffer[] = [];
 	let offset = 0;
+	let totalRaw = 0;
 
 	const push = async (chunk: Buffer) => {
 		if (signal?.aborted) throw new Error("download aborted");
@@ -75,9 +99,12 @@ export async function writeZip(entries: ZipEntry[], emit: (chunk: Buffer) => Pro
 
 		let raw: Buffer;
 		if (dir) raw = Buffer.alloc(0);
-		else if (entry.data !== undefined) raw = entry.data;
-		else if (entry.filePath !== undefined) raw = await fs.readFile(entry.filePath);
+		else if (entry.data !== undefined) {
+			if (entry.data.length > maxBytes - totalRaw) throw new Error("archive exceeds maximum download size");
+			raw = entry.data;
+		} else if (entry.filePath !== undefined) raw = await readZipFile(entry.filePath, maxBytes - totalRaw);
 		else raw = Buffer.alloc(0);
+		totalRaw += raw.length;
 
 		const crc = raw.length ? zlib.crc32(raw) >>> 0 : 0;
 		let method = 0;

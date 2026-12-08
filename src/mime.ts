@@ -201,10 +201,10 @@ export function fileName(given: string | undefined, fallback: string): string {
 		.split(/[\\/]/)
 		.pop()!
 		.replace(/[<>:"|?*]+/g, "_")
+		.slice(-120)
 		.replace(/^[.\s]+/, "")
-		.trim()
-		.slice(-120);
-	return name || fallback;
+		.trim();
+	return !name || name === "." || name === ".." ? fallback : name;
 }
 
 const EXT: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "application/pdf": "pdf", "text/plain": "txt", "text/html": "html", "text/csv": "csv", "text/calendar": "ics", "message/rfc822": "eml", "application/zip": "zip", "application/json": "json" };
@@ -222,6 +222,7 @@ export function parseMail(raw: Buffer, limits: MailLimits = {}): Mail {
 	const attachments: MailFile[] = [];
 	let parts = 0;
 	let textLeft = max.text;
+	let htmlLeft = 1_000_000;
 
 	const split = (text: string): [Headers, string] => {
 		// A message without headers begins with the empty line.
@@ -253,7 +254,20 @@ export function parseMail(raw: Buffer, limits: MailLimits = {}): Mail {
 			const boundary = type.params.boundary;
 			if (!boundary || depth >= max.depth) return;
 			const delim = `--${boundary}`;
-			let at = body.startsWith(delim) ? 0 : body.indexOf(`\n${delim}`);
+			const isDelimAt = (pos: number) => {
+				if (!body.startsWith(delim, pos)) return false;
+				const ch = body[pos + delim.length];
+				return ch === undefined || ch === "\r" || ch === "\n" || ch === " " || ch === "\t" || (ch === "-" && body[pos + delim.length + 1] === "-");
+			};
+			const findDelim = (from: number) => {
+				let i = body.indexOf(`\n${delim}`, from);
+				while (i >= 0) {
+					if (isDelimAt(i + 1)) return i;
+					i = body.indexOf(`\n${delim}`, i + 1);
+				}
+				return -1;
+			};
+			let at = isDelimAt(0) ? 0 : findDelim(0);
 			if (at < 0) return;
 			if (at > 0) at += 1;
 			while (at >= 0 && parts <= max.parts) {
@@ -261,7 +275,7 @@ export function parseMail(raw: Buffer, limits: MailLimits = {}): Mail {
 				if (body.startsWith("--", after)) break;
 				const lineEnd = body.indexOf("\n", after);
 				if (lineEnd < 0) break;
-				const next = body.indexOf(`\n${delim}`, lineEnd);
+				const next = findDelim(lineEnd);
 				const piece = body.slice(lineEnd + 1, next < 0 ? body.length : next).replace(/\r$/, "");
 				const [h, b] = split(piece);
 				walk(h, b, depth + 1);
@@ -274,12 +288,14 @@ export function parseMail(raw: Buffer, limits: MailLimits = {}): Mail {
 		const named = disposition.params.filename ?? type.params.name;
 		const isText = kind === "text/plain" || kind === "text/html";
 		if (isText && disposition.value !== "attachment" && !named) {
-			if (textLeft <= 0) return;
+			const budget = kind === "text/html" ? htmlLeft : textLeft;
+			if (budget <= 0) return;
 			const { bytes, skipped } = bodyBytes(body, encoding, 4 * 1024 * 1024);
 			if (skipped) return;
-			const text = decodeText(bytes, type.params.charset);
-			(kind === "text/html" ? html : plain).push(text.slice(0, kind === "text/html" ? 1_000_000 : textLeft));
-			if (kind === "text/plain") textLeft -= text.length;
+			const text = decodeText(bytes, type.params.charset).slice(0, budget);
+			(kind === "text/html" ? html : plain).push(text);
+			if (kind === "text/html") htmlLeft -= text.length;
+			else textLeft -= text.length;
 			return;
 		}
 		if (attachments.length >= max.attachments) return;

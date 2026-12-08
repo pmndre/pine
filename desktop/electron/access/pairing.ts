@@ -304,7 +304,7 @@ export function createPairing(options: PairingOptions): Pairing {
 		}
 		// The first connection that presents the code consumes it.
 		which.session = `${PAIRING_ID}${randomBytes(9).toString("base64url")}`;
-		const admission: Admission = { id: which.session, pine: false, exec: (command, accept) => request(which, key, command, accept) };
+		const admission: Admission = { id: which.session, pine: false, exec: (command, accept) => request(which, key, command, accept), left: () => close(which, "closed") };
 		return admission;
 	};
 

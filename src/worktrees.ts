@@ -211,6 +211,9 @@ export async function make(o: { folder: string; name: string; kind: Worktree["ki
 	const knobs = await neutral(at.top);
 	await must(at.top, [...knobs, "worktree", "add", "--quiet", "--lock", "--reason", "pine: a conversation works here", "-b", branch, where, at.head], { write: [at.common, dir], timeoutMs: LONG });
 	const admin = realish((await must(where, ["rev-parse", "--path-format=absolute", "--git-dir"])).trim());
+	// Pre-create an empty `config.worktree` inside the worktree admin dir so Linux bwrap always mounts it
+	// read-only (`fixed`), preventing an agent from creating it later to inject git hooks/aliases.
+	await shell('set -e; [ -e "$1" ] || [ -L "$1" ] || : > "$1"', [path.join(admin, "config.worktree")], [at.common]);
 	const { copied, linked } = await include(at.top, where, at.common, at.repo);
 	return {
 		repo: at.repo,

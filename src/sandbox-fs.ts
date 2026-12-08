@@ -30,6 +30,7 @@ const MAX_OUT = 40_000;
 
 export function sandboxExec(fs: SandboxFs, argv: string[], opts: { stdin?: string | Buffer; signal?: AbortSignal; maxBytes?: number; timeoutMs?: number } = {}): Promise<{ code: number; stdout: Buffer; stderr: string; truncated: boolean }> {
 	return new Promise((resolve, reject) => {
+		if (opts.signal?.aborted) return resolve({ code: 1, stdout: Buffer.alloc(0), stderr: "aborted", truncated: false });
 		// Empty where the call meets no sandbox ("auto" and "bypass" mode): the program runs as it is.
 		const jail = fs.prefix();
 		// The programs are named by where they lie on this system, never looked up on a PATH an agent could shape.
@@ -55,7 +56,11 @@ export function sandboxExec(fs: SandboxFs, argv: string[], opts: { stdin?: strin
 		const timer = setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs ?? 60_000);
 		const onAbort = () => child.kill("SIGKILL");
 		opts.signal?.addEventListener("abort", onAbort, { once: true });
-		child.on("error", (e) => (clearTimeout(timer), reject(e)));
+		child.on("error", (e) => {
+			clearTimeout(timer);
+			opts.signal?.removeEventListener("abort", onAbort);
+			reject(e);
+		});
 		child.on("close", (code) => {
 			clearTimeout(timer);
 			opts.signal?.removeEventListener("abort", onAbort);
@@ -113,7 +118,7 @@ export function sandboxedFileTools(fs: SandboxFs, enabled: string[]): any[] {
 		if (gone.length) throw explain(file, "Operation not permitted");
 		if (r.code !== 0) throw explain(file, r.stderr);
 	};
-	const writeFile = (file: string, content: string) => writing(file, ["/bin/sh", "-c", 'cat > "$1"', "sh", file], content);
+	const writeFile = (file: string, content: string) => writing(file, ["/bin/sh", "-c", '"$1" > "$2"', "sh", bin("cat"), file], content);
 	// Opening the file is the only check that tells "missing" from "not permitted".
 	const readable = async (file: string) => {
 		const r = await sandboxExec(fs, ["/usr/bin/head", "-c", "1", "--", file], { maxBytes: 16 });

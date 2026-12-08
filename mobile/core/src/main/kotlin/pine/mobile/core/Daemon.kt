@@ -92,13 +92,37 @@ private fun parsed(bytes: ByteArray): Any = try {
 /** An HTTP response as read from the connection: the status, the headers by lower-case name, the whole body. */
 internal class Response(val status: Int, val headers: Map<String, String>, val body: ByteArray)
 
+private const val MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+
+private fun parseLength(raw: String): Long {
+	val s = raw.trim()
+	if (!Regex("^[0-9]+$").matches(s)) throw IOException("invalid Content-Length")
+	val n = s.toLongOrNull() ?: throw IOException("invalid Content-Length")
+	if (n < 0L) throw IOException("invalid Content-Length")
+	return n
+}
+
+private fun readBounded(input: InputStream, max: Int = MAX_RESPONSE_BYTES): ByteArray {
+	val out = ByteArrayOutputStream()
+	val buf = ByteArray(16 * 1024)
+	var total = 0
+	while (true) {
+		val r = input.read(buf)
+		if (r < 0) break
+		total += r
+		if (total > max) throw IOException("response body too large")
+		out.write(buf, 0, r)
+	}
+	return out.toByteArray()
+}
+
 /** Reads an HTTP/1.1 response to a request sent with `Connection: close`: by its length, in chunks, or to the end. */
 internal fun readResponse(input: InputStream): Response {
 	val head = readHead(input)
 	val body = when {
-		head.chunked -> Chunked(input).readBytes()
-		head.headers["content-length"] != null -> exactly(input, head.headers["content-length"]!!.toLong())
-		else -> input.readBytes()
+		head.chunked -> readBounded(Chunked(input))
+		head.headers["content-length"] != null -> exactly(input, parseLength(head.headers["content-length"]!!))
+		else -> readBounded(input)
 	}
 	return Response(head.status, head.headers, body)
 }
@@ -124,7 +148,8 @@ internal fun readHead(input: InputStream): Head {
 /** The body after `head`, as it arrives: a video or the event stream is not read whole first. */
 internal fun bodyStream(head: Head, input: InputStream): InputStream {
 	if (head.chunked) return Chunked(input)
-	val length = head.headers["content-length"]?.toLongOrNull() ?: return input
+	val rawLen = head.headers["content-length"] ?: return input
+	val length = parseLength(rawLen)
 	return object : InputStream() {
 		var left = length
 		override fun read(): Int {
@@ -150,7 +175,10 @@ private class Chunked(private val input: InputStream) : InputStream() {
 	private fun next(): Boolean {
 		if (done) return false
 		if (left > 0) return true
-		val size = readLine(input)?.substringBefore(';')?.trim()?.toLongOrNull(16) ?: throw IOException("a chunk without its size")
+		val raw = readLine(input)?.substringBefore(';')?.trim() ?: throw IOException("a chunk without its size")
+		if (!Regex("^[0-9a-fA-F]{1,15}$").matches(raw)) throw IOException("a chunk without its size")
+		val size = raw.toLongOrNull(16) ?: throw IOException("a chunk without its size")
+		if (size < 0L) throw IOException("a chunk without its size")
 		if (size == 0L) {
 			done = true
 			return false
@@ -188,7 +216,7 @@ private fun readLine(input: InputStream): String? {
 }
 
 private fun exactly(input: InputStream, n: Long): ByteArray {
-	if (n < 0 || n > Int.MAX_VALUE) throw IOException("an answer of $n bytes")
+	if (n < 0 || n > MAX_RESPONSE_BYTES) throw IOException("an answer of $n bytes")
 	val bytes = ByteArray(n.toInt())
 	var at = 0
 	while (at < bytes.size) {

@@ -163,7 +163,8 @@ static class Helper {
 		return (int)pid;
 	}
 
-	static Dictionary<int, string> exeNames = new Dictionary<int, string>();
+	struct CachedName { public long started; public string name; }
+	static Dictionary<int, CachedName> exeNames = new Dictionary<int, CachedName>();
 
 	static string ExePath(int pid) {
 		IntPtr h = Native.OpenProcess(0x1000, false, pid);
@@ -176,10 +177,15 @@ static class Helper {
 	}
 
 	static string ProcessName(int pid) {
+		long started = Started(pid);
+		CachedName c;
+		if (started != long.MaxValue && exeNames.TryGetValue(pid, out c) && c.started == started) return c.name;
 		string n;
-		if (exeNames.TryGetValue(pid, out n)) return n;
 		try { n = Process.GetProcessById(pid).ProcessName; } catch (Exception) { n = ""; }
-		exeNames[pid] = n;
+		if (started != long.MaxValue) {
+			if (exeNames.Count > 512) exeNames.Clear();
+			exeNames[pid] = new CachedName { started = started, name = n };
+		}
 		return n;
 	}
 
@@ -348,12 +354,13 @@ static class Helper {
 
 	static bool selfElevated = Elevated(Process.GetCurrentProcess().Id);
 
-	static Dictionary<int, string> appNames = new Dictionary<int, string>();
+	static Dictionary<int, CachedName> appNames = new Dictionary<int, CachedName>();
 
 	static string NameOf(int pid) {
-		string n;
-		if (appNames.TryGetValue(pid, out n)) return n;
-		n = "";
+		long started = Started(pid);
+		CachedName c;
+		if (started != long.MaxValue && appNames.TryGetValue(pid, out c) && c.started == started) return c.name;
+		string n = "";
 		string file = ExePath(pid);
 		if (file.Length > 0) {
 			try {
@@ -363,7 +370,10 @@ static class Helper {
 		}
 		if (n.Length == 0) n = ProcessName(pid);
 		if (n.Length == 0) n = "pid " + pid.ToString(CultureInfo.InvariantCulture);
-		appNames[pid] = n;
+		if (started != long.MaxValue) {
+			if (appNames.Count > 512) appNames.Clear();
+			appNames[pid] = new CachedName { started = started, name = n };
+		}
 		return n;
 	}
 
@@ -1099,17 +1109,26 @@ static class Helper {
 			double x = Num(p, "x"), y = Num(p, "y"), x2 = Num(p, "x2"), y2 = Num(p, "y2");
 			int pid = Int(p, "pid", 0);
 			Under(pid, x, y);
+			Under(pid, x2, y2);
 			MoveTo(x, y);
 			Thread.Sleep(30);
+			Under(pid, x, y);
 			Send(new List<Native.INPUT> { Mouse(0x0002, 0, 0, 0) });
-			Thread.Sleep(80);
-			// In steps: an app only takes a drag for one when the pointer travels.
-			for (int i = 1; i <= 12; i++) {
-				MoveTo(x + (x2 - x) * i / 12, y + (y2 - y) * i / 12);
-				Thread.Sleep(15);
+			try {
+				Thread.Sleep(80);
+				// In steps: an app only takes a drag for one when the pointer travels.
+				for (int i = 1; i <= 12; i++) {
+					MoveTo(x + (x2 - x) * i / 12, y + (y2 - y) * i / 12);
+					Thread.Sleep(15);
+				}
+				Thread.Sleep(60);
+				Under(pid, x2, y2);
+				Send(new List<Native.INPUT> { Mouse(0x0004, 0, 0, 0) });
+			} catch (Exception) {
+				ushort esc = (ushort)Native.MapVirtualKey(0x1B, 0);
+				Send(new List<Native.INPUT> { Key(0x1B, esc, 0), Key(0x1B, esc, KEYUP), Mouse(0x0004, 0, 0, 0) });
+				throw;
 			}
-			Thread.Sleep(60);
-			Send(new List<Native.INPUT> { Mouse(0x0004, 0, 0, 0) });
 			return r;
 		}
 

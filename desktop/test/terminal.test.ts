@@ -397,3 +397,16 @@ for (const shell of process.platform === "win32" ? ["powershell.exe"] : pwsh ? [
 		}
 	});
 }
+
+test("terminal: run() enforces runnable() in the main process against escape and control sequences", { skip: posix }, async () => {
+	const w = world();
+	try {
+		await w.terms.open("main:guard", w.dir, 80, 24);
+		await assert.rejects(() => w.terms.run("main:guard", "echo ok\x1b[201~\nid"), /U\+001B/);
+		await assert.rejects(() => w.terms.run("main:guard", "echo\x07hi"), /U\+0007/);
+		await assert.rejects(() => w.terms.run("main:guard", "   \n  "), /empty/i);
+		await assert.rejects(() => w.terms.run("main:guard", null), /nothing to run/i);
+	} finally {
+		w.done();
+	}
+});

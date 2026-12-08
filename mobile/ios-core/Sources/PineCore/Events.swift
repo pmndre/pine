@@ -78,7 +78,9 @@ public final class Following: @unchecked Sendable {
 		opened()
 		on.connection(true)
 		var pending: [UInt8] = []
+		let maxFrameBytes = 16 * 1024 * 1024
 		while let bytes = try await body.next() {
+			if pending.count + bytes.count > maxFrameBytes { throw HTTPTrouble("event frame too large") }
 			pending.append(contentsOf: bytes)
 			// Each block up to an empty line is a frame.
 			while let end = frameEnd(pending) {

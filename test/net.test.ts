@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { test } from "node:test";
+import { fetch as undiciFetch } from "undici";
 import { vet } from "../mcp/browser.ts";
-import { isLocalHost, isPrivateAddress, localTarget } from "../src/net.ts";
+import { fetchToFile, isLocalHost, isPrivateAddress, localTarget, publicOnlyAgent } from "../src/net.ts";
 
 test("isPrivateAddress: recognizes IPv4-mapped IPv6 in both dotted and WHATWG hex forms", () => {
 	// WHATWG URL canonicalizes http://[::ffff:127.0.0.1]/ to hostname [::ffff:7f00:1].
@@ -100,5 +102,33 @@ test("isLocalHost, localTarget and browser vet treat IPv4-mapped and expanded IP
 
 	for (const host of ["[::ffff:7f00:1]", "[::ffff:a9fe:a9fe]", "[0:0:0:0:0:0:0:1]", "[0:0:0:0:0:ffff:127.0.0.1]", "[::127.0.0.1]"]) {
 		await assert.rejects(() => vet(host, {}), /private address/, host);
+	}
+});
+
+test("publicOnlyAgent blocks direct private/loopback IP literals before connecting", async (t) => {
+	let hits = 0;
+	const server = http.createServer((_req, res) => {
+		hits++;
+		res.writeHead(200).end("secret");
+	});
+	await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+	t.after(() => server.close());
+	const port = (server.address() as { port: number }).port;
+	const agent = publicOnlyAgent(5_000);
+	t.after(() => agent.close());
+
+	for (const url of [`http://127.0.0.1:${port}/`, `http://[::1]:${port}/`, `http://[::ffff:127.0.0.1]:${port}/`, "http://169.254.169.254/latest/meta-data/"]) {
+		await assert.rejects(() => undiciFetch(url, { dispatcher: agent, signal: AbortSignal.timeout(2_000) }), /private|refused|fetch failed/i, url);
+	}
+	assert.equal(hits, 0, "loopback server must never receive a request through publicOnlyAgent");
+});
+
+test("fetchToFile rejects non-http(s) URL schemes such as data: and file:", async () => {
+	for (const url of ["data:text/plain;base64,aGVsbG8=", "file:///etc/passwd", "ftp://example.com/a"]) {
+		await assert.rejects(
+			() => fetchToFile({ url, trusted: new Set(), open: true, maxBytes: 1024 }),
+			/only http and https/i,
+			url,
+		);
 	}
 });

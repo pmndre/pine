@@ -133,6 +133,13 @@ export function findServer(cfg: PineConfig, name: string, agentId?: string): Mcp
 	return cfg.mcp[name] ?? Object.values(cfg.agents).map((a) => a.mcp[name]).find(Boolean);
 }
 
+let piMcpQueue: Promise<unknown> = Promise.resolve();
+
+/** Remove any stale temporary `data/pi/mcp.json` left behind by an unclean daemon exit. */
+export function cleanStalePiMcp(dataDir: string): void {
+	fs.rmSync(path.join(dataDir, "pi", "mcp.json"), { force: true });
+}
+
 /**
  * Run pi's own `mcp` command (list, login, logout) for the given servers. pi keeps OAuth tokens per
  * server name and URL in its agent folder; pine points that folder at data/pi, which is where the
@@ -141,32 +148,40 @@ export function findServer(cfg: PineConfig, name: string, agentId?: string): Mcp
  * in agents.ts), so it cannot hand a server to an agent that is not meant to have it.
  */
 export function piMcp(cfg: PineConfig, servers: Record<string, McpServerConfig>, args: string[], opts: { capture?: boolean; onOutput?: (text: string) => void } = {}): Promise<{ code: number; out: string }> {
-	const dir = path.join(cfg.dataDir, "pi");
-	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const file = path.join(dir, "mcp.json");
-	const mcpServers = Object.fromEntries(Object.entries(servers).map(([name, s]) => [name, toPiMcp(name, s)]));
-	fs.writeFileSync(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
-	const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle", "cli.js");
-	return new Promise((resolve) => {
-		const child = spawn(process.execPath, [cli, "mcp", ...args], {
-			cwd: dir,
-			env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
-			stdio: opts.capture ? ["ignore", "pipe", "pipe"] : "inherit",
+	const run = (): Promise<{ code: number; out: string }> => {
+		const dir = path.join(cfg.dataDir, "pi");
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const file = path.join(dir, "mcp.json");
+		const mcpServers = Object.fromEntries(Object.entries(servers).map(([name, s]) => [name, toPiMcp(name, s)]));
+		fs.writeFileSync(file, JSON.stringify({ mcpServers }, null, 2), { mode: 0o600 });
+		const cli = path.join(path.dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "bundle", "cli.js");
+		return new Promise((resolve) => {
+			const child = spawn(process.execPath, [cli, "mcp", ...args], {
+				cwd: dir,
+				env: { ...process.env, PI_CODING_AGENT_DIR: dir, PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0" },
+				stdio: opts.capture ? ["ignore", "pipe", "pipe"] : "inherit",
+			});
+			let out = "";
+			const take = (d: Buffer) => {
+				out += d;
+				opts.onOutput?.(d.toString("utf8"));
+			};
+			child.stdout?.on("data", take);
+			child.stderr?.on("data", take);
+			let finished = false;
+			const done = (code: number) => {
+				if (finished) return;
+				finished = true;
+				fs.rmSync(file, { force: true });
+				resolve({ code, out });
+			};
+			child.on("error", (e) => ((out += e.message), done(1)));
+			child.on("close", (code) => done(code ?? 1));
 		});
-		let out = "";
-		const take = (d: Buffer) => {
-			out += d;
-			opts.onOutput?.(d.toString("utf8"));
-		};
-		child.stdout?.on("data", take);
-		child.stderr?.on("data", take);
-		const done = (code: number) => {
-			fs.rmSync(file, { force: true });
-			resolve({ code, out });
-		};
-		child.on("error", (e) => ((out += e.message), done(1)));
-		child.on("close", (code) => done(code ?? 1));
-	});
+	};
+	const next = piMcpQueue.then(run, run);
+	piMcpQueue = next.catch(() => {});
+	return next;
 }
 
 /** Connection state of every configured server, as pi reports it ("connected", "needs sign-in", an error). */

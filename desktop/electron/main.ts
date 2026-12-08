@@ -142,6 +142,16 @@ const publicPrefs = () => ({ ...prefs, bounds: undefined, layout: undefined, env
  */
 let prefsWritable = false;
 
+/** Normalizes and validates a local pine home path from prefs/IPC (rejects flags, relative paths, control chars). */
+function cleanHome(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed || trimmed.startsWith("-") || /[\x00-\x1f\x7f]/.test(trimmed)) return undefined;
+	const expanded = expandHomePath(trimmed);
+	if (!path.isAbsolute(expanded)) return undefined;
+	return path.resolve(expanded);
+}
+
 function loadPrefs(): void {
 	const read = readPrefsFile(prefsFile());
 	if (read.unreadable) {
@@ -153,7 +163,7 @@ function loadPrefs(): void {
 	if (raw) {
 		const hosts = readHosts(raw.hosts);
 		prefs = {
-			home: typeof raw.home === "string" && raw.home ? raw.home : undefined,
+			home: cleanHome(raw.home),
 			keepRunning: raw.keepRunning === true,
 			hosts,
 			use: undefined,
@@ -731,6 +741,15 @@ function refreshBadges(): void {
 
 /** A picture, video or sound of the daemon's, routed per window via `pine-media://window-<windowId>/...`. */
 async function media(request: Request): Promise<Response> {
+	const mode = request.headers.get("sec-fetch-mode");
+	const dest = request.headers.get("sec-fetch-dest");
+	if (mode === "navigate" || dest === "document" || dest === "iframe") {
+		return new Response("Forbidden", { status: 403 });
+	}
+	const referer = request.headers.get("referer");
+	if (referer && originOf(referer) !== ORIGIN) {
+		return new Response("Forbidden", { status: 403 });
+	}
 	const url = new URL(request.url);
 	const m = /^window-(.+)$/.exec(url.host);
 	const w = m ? windows.get(m[1]) : focusedWindow();
@@ -1040,6 +1059,13 @@ function createWindow(opts: CreateWindowOptions = {}): ManagedWindow {
 		if (originOf(url) !== ORIGIN) {
 			e.preventDefault();
 			openOutside(url);
+		}
+	});
+	win.webContents.on("will-frame-navigate", (e) => {
+		if (e.isMainFrame) return;
+		// Sandboxed iframes (view.html, design.html) must never navigate elsewhere (raw IPs, loopback, pine-media://).
+		if (e.url !== `${ORIGIN}/view.html` && e.url !== `${ORIGIN}/design.html`) {
+			e.preventDefault();
 		}
 	});
 	win.webContents.on("will-attach-webview", (e) => e.preventDefault());
@@ -1615,7 +1641,13 @@ function wire(): void {
 			const m = /^\/agents\/([^/]+)\/close$/.exec(url);
 			const session = body && typeof body === "object" && typeof (body as { session?: unknown }).session === "string" ? (body as { session: string }).session : "";
 			if (m && session) {
-				const key = `${decodeURIComponent(m[1])}:${session}`;
+				let agentId: string;
+				try {
+					agentId = decodeURIComponent(m[1]);
+				} catch {
+					return { ok: false, status: 400, error: "invalid agent" };
+				}
+				const key = `${agentId}:${session}`;
 				const heldElsewhere = windowsForHost(w.host).some((other) => other !== w && other.tabKeys.has(key));
 				if (heldElsewhere) return { ok: true, status: 200, data: { unsubscribed: [] } };
 			}
@@ -1663,7 +1695,8 @@ function wire(): void {
 	handle("pine:init", async (w) => {
 		launch ??= await findPine(APP_ROOT, app.isPackaged ? process.resourcesPath : undefined);
 		const linux = process.platform === "linux";
-		const args = ["init", ...(prefs.home ? [prefs.home] : []), ...(linux ? [] : ["--yes"])];
+		const home = cleanHome(prefs.home);
+		const args = ["init", ...(home ? [home] : []), ...(linux ? [] : ["--yes"])];
 		let leftToOwner = false;
 		const code = await runPine(
 			launch,
@@ -1783,7 +1816,7 @@ function wire(): void {
 			globalChanged = true;
 		}
 		if ("home" in change) {
-			const home = typeof change.home === "string" && change.home.trim() ? change.home.trim() : undefined;
+			const home = cleanHome(change.home);
 			if (home !== prefs.home) {
 				prefs.home = home;
 				globalChanged = true;
@@ -1947,7 +1980,7 @@ function wire(): void {
 				if (!s) return focusTab();
 				void callDaemon(s, "POST", `/approvals/${encodeURIComponent(id)}`, { allow: action.allow, always: action.always === true })
 					.then((res) => {
-						const decided = Boolean((res as { decided?: unknown } | undefined)?.decided);
+						const decided = res.ok && Boolean((res.data as { decided?: unknown } | undefined)?.decided);
 						if (!decided && streams.get(envKey)?.approvals.has(id)) focusTab();
 					})
 					.catch(() => {

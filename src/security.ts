@@ -31,8 +31,8 @@ export function realish(p: string): string {
 }
 
 export const isInside = (root: string, p: string) => {
-	// Windows: a path is the same whatever its case and its separators (C:\\Users\\Me, c:/users/me).
-	if (process.platform === "win32") {
+	// macOS (APFS default) and Windows ignore case by default; Windows also normalizes separators.
+	if (process.platform === "win32" || process.platform === "darwin") {
 		const [r, q] = [path.resolve(root).toLowerCase(), path.resolve(p).toLowerCase()];
 		return q === r || q.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
 	}
@@ -199,28 +199,31 @@ export function checkPath(roots: Roots, kind: "read" | "write", given: string, c
 	const p = realish(path.isAbsolute(target) ? target : path.join(cwd, target));
 	// The file tools take a relative path from where they start (`roots.cwd`), whatever `cwd` says.
 	const used = path.isAbsolute(target) ? p : realish(path.join(roots.cwd, target));
-	if (kind === "write" && fixedPath(roots, used)) return worktreeRefusal(roots, target, used);
 	const restricted = variant === true || variant === "restricted" || variant === "open-restricted";
-	// What a source received for this agent is read, wherever it lies. It is not written: pine keeps and deletes it.
-	const fromSource = roots.sources.some((s) => isInside(s, p));
-	if (fromSource && kind === "read") return undefined;
-	if (roots.secrets.some((s) => isInside(s, p))) return fromSource ? `${target} is a file an event source received. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy` : `${target} is not accessible to agents`;
-	// Spilled tool outputs of the conversation's ACP session (e.g. Antigravity's .system_generated): read-only, never written.
-	const fromAcp = (roots.acpRead ?? []).some((s) => isInside(s, p));
-	if (fromAcp) return kind === "read" ? undefined : `${target} is an ACP session output folder. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy`;
-	if (isOpen(variant)) {
-		// Said as what it is: a model that reads "pine's own configuration" does not think of the tools that are for this.
-		if (roots.others.some((o) => isInside(o, p))) return `${target} is in another agent's workspace, which is closed to you. ${BETWEEN_AGENTS} What that agent is told is read with the agents tool (id) and changed with update_agent (instructions, soul), by the main agent`;
-		if (isInside(roots.home, p) && !(kind === "read" ? roots.ownedRead : roots.ownedWrite).some((r) => isInside(r, p))) return `${target} is part of pine's own configuration, which stays closed in every mode`;
-		if (kind === "write" && isInside(PINE_CODE, p)) return `${target} is part of pine's own code, which agents cannot change`;
-		return undefined;
-	}
-	if (roots.others.some((o) => isInside(o, p))) return `${target} belongs to another agent, whose workspace is closed to you. ${BETWEEN_AGENTS}`;
-	// Inside pine's home only the agent's own folders count, even if a shared temp root would cover the path.
-	const inHome = isInside(roots.home, p);
-	const allowed = kind === "read" ? (inHome ? roots.ownedRead : roots.read) : inHome ? roots.ownedWrite : roots.write;
-	if (!allowed.some((r) => isInside(r, p))) return `${target} is outside the paths this agent may ${kind} (workspace: ${roots.workspace}). If you need it, call request_access with the path and the reason; your owner decides.`;
-	return kind === "write" && restricted ? ownRules(roots, target, p) : undefined;
+	const checkOne = (resolved: string): string | undefined => {
+		if (kind === "write" && fixedPath(roots, resolved)) return worktreeRefusal(roots, target, resolved);
+		// What a source received for this agent is read, wherever it lies. It is not written: pine keeps and deletes it.
+		const fromSource = roots.sources.some((s) => isInside(s, resolved));
+		if (fromSource && kind === "read") return undefined;
+		if (roots.secrets.some((s) => isInside(s, resolved))) return fromSource ? `${target} is a file an event source received. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy` : `${target} is not accessible to agents`;
+		// Spilled tool outputs of the conversation's ACP session (e.g. Antigravity's .system_generated): read-only, never written.
+		const fromAcp = (roots.acpRead ?? []).some((s) => isInside(s, resolved));
+		if (fromAcp) return kind === "read" ? undefined : `${target} is an ACP session output folder. You can read it, not change it: copy it into your workspace (${roots.workspace}) and work on the copy`;
+		if (isOpen(variant)) {
+			// Said as what it is: a model that reads "pine's own configuration" does not think of the tools that are for this.
+			if (roots.others.some((o) => isInside(o, resolved))) return `${target} is in another agent's workspace, which is closed to you. ${BETWEEN_AGENTS} What that agent is told is read with the agents tool (id) and changed with update_agent (instructions, soul), by the main agent`;
+			if (isInside(roots.home, resolved) && !(kind === "read" ? roots.ownedRead : roots.ownedWrite).some((r) => isInside(r, resolved))) return `${target} is part of pine's own configuration, which stays closed in every mode`;
+			if (kind === "write" && isInside(PINE_CODE, resolved)) return `${target} is part of pine's own code, which agents cannot change`;
+			return undefined;
+		}
+		if (roots.others.some((o) => isInside(o, resolved))) return `${target} belongs to another agent, whose workspace is closed to you. ${BETWEEN_AGENTS}`;
+		// Inside pine's home only the agent's own folders count, even if a shared temp root would cover the path.
+		const inHome = isInside(roots.home, resolved);
+		const allowed = kind === "read" ? (inHome ? roots.ownedRead : roots.read) : inHome ? roots.ownedWrite : roots.write;
+		if (!allowed.some((r) => isInside(r, resolved))) return `${target} is outside the paths this agent may ${kind} (workspace: ${roots.workspace}). If you need it, call request_access with the path and the reason; your owner decides.`;
+		return kind === "write" && restricted ? ownRules(roots, target, resolved) : undefined;
+	};
+	return checkOne(used) ?? (!samePath(p, used) ? checkOne(p) : undefined);
 }
 
 /** Where pine keeps the worktrees of a repository, from its top: what a run in the folder above never writes. */
@@ -229,7 +232,7 @@ const WORKTREES_RX = /(^|\/)\.pine\/worktrees(\/|$)/;
 /** Whether a path is one this run never writes: see `Roots.fixed`. */
 export function fixedPath(roots: Roots, p: string): boolean {
 	if ((roots.fixed ?? []).some((f) => isInside(f, p))) return true;
-	return roots.folder !== undefined && isInside(roots.folder, p) && p !== roots.folder && WORKTREES_RX.test(path.relative(roots.folder, p));
+	return roots.folder !== undefined && isInside(roots.folder, p) && !samePath(p, roots.folder) && WORKTREES_RX.test(folded(path.relative(roots.folder, p).split(path.sep).join("/")));
 }
 
 function worktreeRefusal(roots: Roots, target: string, p: string): string {
@@ -301,12 +304,12 @@ export function skillFolders(cfg: Pick<PineConfig, "skills">, agent: Pick<AgentC
 /** What a run that has handled outside content may not write in the agent's own folders, however far it reaches otherwise. */
 function ownRules(roots: Roots, target: string, p: string): string | undefined {
 	// Its own files, when the owner has said so for this conversation.
-	if (roots.ownOpen && ownFiles(roots).includes(p)) return undefined;
+	if (roots.ownOpen && ownFiles(roots).some((f) => samePath(f, p))) return undefined;
 	const mine = [roots.workspace, ...(roots.folder !== undefined ? [roots.folder] : [])];
 	if (mine.some((r) => isGitRunPath(r, p))) return `${target} is part of a repository's hooks or configuration, which make git run programs, and cannot be changed in a run that has handled outside content`;
 	if (mine.some((r) => isInstructionPath(r, p)) || isOwnFile(roots, p)) return `${target} holds agent instructions and cannot be changed in a run that has handled outside content`;
 	// Its own skills, and the folders on the way to them: with a folder above moved aside, another could be put in its place.
-	if (!roots.ownOpen && (roots.ownDirs.some((d) => isInside(d, p)) || pinned(roots).includes(p))) return `${target} is part of your skills, which are read as instructions, and cannot be changed in a run that has handled outside content`;
+	if (!roots.ownOpen && (roots.ownDirs.some((d) => isInside(d, p)) || pinned(roots).some((d) => samePath(d, p)))) return `${target} is part of your skills, which are read as instructions, and cannot be changed in a run that has handled outside content`;
 	return undefined;
 }
 
@@ -321,6 +324,7 @@ const pinned = (roots: Roots): string[] => [...new Set(roots.ownDirs.flatMap((d)
  * (These names only refuse: folding them on a volume that tells case apart refuses a little more.)
  */
 const folded = (name: string) => (process.platform === "darwin" || process.platform === "win32" ? name.toLowerCase() : name);
+const samePath = (a: string, b: string) => folded(path.resolve(a)) === folded(path.resolve(b));
 const named = (list: string[], name: string) => list.some((n) => folded(n) === folded(name));
 
 export function isInstructionPath(workspace: string, p: string): boolean {
@@ -332,12 +336,12 @@ export function isInstructionPath(workspace: string, p: string): boolean {
 
 /** Whether a path is one of the files that are read into the agent's prompt from its workspace, or one of those for all agents in pine's home. */
 export function isOwnFile(roots: Roots, p: string): boolean {
-	return roots.shared.includes(p) || (path.dirname(p) === roots.workspace && named(WORKSPACE_FILES, path.basename(p)));
+	return roots.shared.some((s) => samePath(s, p)) || (samePath(path.dirname(p), roots.workspace) && named(WORKSPACE_FILES, path.basename(p)));
 }
 
 /** The files an agent keeps itself: its memory and instructions at the top of its workspace, and for the main agent what holds for all agents. */
 export function ownFiles(roots: Roots): string[] {
-	return [...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f)), ...roots.shared.filter((f) => roots.ownedWrite.includes(f))];
+	return [...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f)), ...roots.shared.filter((f) => roots.ownedWrite.some((w) => samePath(w, f)))];
 }
 
 /**
@@ -360,7 +364,7 @@ export function ownFileOf(roots: Roots, given: string, cwd: string): string | un
 /** What an own file is, in words for the owner and the agent: its memory, its instructions, or a skill of its own. */
 export function ownKind(roots: Roots, p: string): "memory" | "instructions" | "skills" {
 	if (roots.ownDirs.some((d) => isInside(d, p))) return "skills";
-	return path.basename(p) === "MEMORY.md" ? "memory" : "instructions";
+	return folded(path.basename(p)) === folded("MEMORY.md") ? "memory" : "instructions";
 }
 
 /** Whether a path in one of the agent's folders is a repository's hooks or configuration, or the repository's own folder. */
@@ -376,11 +380,11 @@ export function isGitRunPath(root: string, p: string): boolean {
  * time they use git, so a run that has handled outside content cannot change them, nor move
  * the repository's folder aside to put another in its place.
  */
-const GIT_RUNS = /\/\.git(\/(modules\/.+\/)?(hooks(\/.*)?|config))?$/;
-const GIT_RUNS_PROFILE = String.raw`(.*/)?\.git(/(modules/.+/)?(hooks(/.*)?|config))?$`;
+const GIT_RUNS = /\/(\.git(\/(modules\/.+\/)?(hooks(\/.*)?|config))?|\.husky(\/.*)?)$/;
+const GIT_RUNS_PROFILE = String.raw`(.*/)?(\.git(/(modules/.+/)?(hooks(/.*)?|config))?|\.husky(/.*)?)$`;
 
 const q = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-const rx = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+const rx = (s: string) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&").replace(/"/g, "\\x22");
 const subpaths = (list: string[]) => list.map((p) => `(subpath ${q(p)})`).join(" ");
 /** The folders that lie between `root` and `p`, neither of the two among them. */
 const above = (root: string, p: string) => {
@@ -410,9 +414,14 @@ export function sandboxProfile(_cfg: PineConfig, agent: AgentConfig, roots: Root
 		// none is moved aside and another put in its place. Before the rules below, which hold inside
 		// a skill folder also after the yes.
 		const skills = roots.ownOpen ? "" : ` ${subpaths(roots.ownDirs)} ${pinned(roots).map((d) => `(literal ${q(d)})`).join(" ")}`.trimEnd();
-		const out = [`(deny file-write* ${[...roots.shared, ...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f))].map((f) => `(literal ${q(f)})`).join(" ")}${skills}${said})`];
+		const out = [
+			`(deny file-write* ${[...roots.shared, ...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f))].map((f) => `(literal ${q(f)})`).join(" ")}${skills}${said})`,
+			// Deny writing instruction files and git/husky hooks globally across all writable roots (including sandboxHome
+			// and shared temp) so a tainted run cannot stage them in another writable folder and rename the parent dir in.
+			`(deny file-write* (regex #"^(.*/)?(${INSTRUCTION_FILES.map(rx).join("|")})$") (regex #"^${GIT_RUNS_PROFILE}")${said})`,
+		];
 		for (const dir of [roots.workspace, ...(roots.folder ? [roots.folder] : [])]) {
-			out.push(`(deny file-write* (regex #"^${rx(dir)}/(.*/)?(${INSTRUCTION_FILES.map(rx).join("|")})$") (regex #"^${rx(dir)}/${GIT_RUNS_PROFILE}") ${subpaths(INSTRUCTION_DIRS.map((d) => path.join(dir, d)))}${said})`);
+			out.push(`(deny file-write* ${subpaths(INSTRUCTION_DIRS.map((d) => path.join(dir, d)))}${said})`);
 		}
 		// The owner let this conversation keep its own files: exactly those, by name, and nothing
 		// that was not the agent's to write before. The last rule that matches a file decides.
@@ -630,6 +639,8 @@ const protectedOf = (roots: Roots): Protected => ({
 	dirs: INSTRUCTION_DIRS.filter((d) => !d.includes("/")),
 	open: roots.ownOpen ? [...ownFiles(roots), ...roots.ownDirs] : [],
 	pinned: roots.ownOpen ? [] : pinned(roots),
+	anchorRoots: [...roots.ownedWrite, ...roots.write],
+	skip: roots.folder ? [path.join(roots.folder, ".pine", "worktrees")] : [],
 });
 
 /**
@@ -642,6 +653,8 @@ export function sandboxArgv(cfg: PineConfig, agent: AgentConfig, roots: Roots, v
 	if (k === "macos" || k === undefined) return ["/usr/bin/sandbox-exec", "-p", sandboxProfile(cfg, agent, roots, variant, network, tag)];
 	const v = variant === true ? "restricted" : variant === false ? "normal" : variant;
 	const net = agent.sandbox.network || network;
+	const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+	const tmuxDir = uid !== undefined ? [`/tmp/tmux-${uid}`] : [];
 	// Sockets between programs go with the network, as on macOS.
 	return jailed(
 		bwrap,
@@ -654,12 +667,13 @@ export function sandboxArgv(cfg: PineConfig, agent: AgentConfig, roots: Roots, v
 			write: roots.write.filter(present),
 			ownedRead: roots.ownedRead,
 			ownedWrite: roots.ownedWrite,
-			closed: [...roots.secrets, ...roots.others, ...SESSIONS],
+			closed: [...roots.secrets, ...roots.others, ...SESSIONS, ...tmuxDir],
 			// A mount cannot say "at any depth": the worktrees at the top of the folder, which is where pine makes them.
 			fixed: [...(roots.fixed ?? []), ...(roots.folder ? [path.join(roots.folder, ".pine", "worktrees")] : [])].filter(present),
 			sources: roots.sources.filter(present),
 			acpRead: (roots.acpRead ?? []).filter(present),
 			network: net,
+			sharedTmp: agent.sandbox.sharedTmp,
 			variant: v,
 			frozen: v === "restricted" ? protectedNow(protectedOf(roots)) : undefined,
 		}),
@@ -771,7 +785,7 @@ export function shellEnv(agent: AgentConfig, roots: Roots, sessionEnv: NodeJS.Pr
 		return { ...env, ...agent.sandbox.env };
 	}
 	for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
-	for (const [k, v] of Object.entries(sessionEnv)) if (k.startsWith("PI_") && !/KEY|TOKEN|SECRET|AUTH/i.test(k)) env[k] = v;
+	for (const [k, v] of Object.entries(sessionEnv)) if (k.startsWith("PI_") && !secretName(k)) env[k] = v;
 	env.HOME = roots.sandboxHome;
 	env.TMPDIR = path.join(roots.sandboxHome, "tmp");
 	env.GIT_CONFIG_GLOBAL = path.join(roots.sandboxHome, ".gitconfig");

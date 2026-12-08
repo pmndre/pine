@@ -37,7 +37,7 @@ export function whereIs(d: DecisionModel): string {
 
 /** Put typed questions to a decision model by its name. What comes back is unchecked; the router checks it. */
 export async function askDecision(cfg: PineConfig, name: string, questions: AskQuestions, data: unknown, signal: AbortSignal): Promise<Record<string, unknown>> {
-	const d = cfg.decisions[name];
+	const d = Object.hasOwn(cfg.decisions, name) ? cfg.decisions[name] : undefined;
 	if (!d) throw new Error(`there is no decision model "${name}"`);
 	let url: string;
 	let key: string | undefined;
@@ -113,7 +113,7 @@ export function typesafeSignedIn(cfg: PineConfig): boolean {
 export function checkDecision(cfg: PineConfig, input: { name: string; server?: string; url?: string; model?: string; local?: boolean }): { entry: Record<string, unknown>; lines: string[]; needsKey: boolean } {
 	const name = String(input.name ?? "").trim();
 	if (!NAME.test(name)) throw new Error(`"${name}" is not a usable name: lowercase letters, digits, - and _, starting with a letter (a route names it in ask.model)`);
-	if (cfg.decisions[name]) throw new Error(`there is a decision model "${name}" already. Remove it first to change it`);
+	if (Object.hasOwn(cfg.decisions, name)) throw new Error(`there is a decision model "${name}" already. Remove it first to change it`);
 	if (!input.server === !input.url) throw new Error('give "server" (a model server pine has, such as studio, or "typesafe" for TypeSafe) or "url" (another server that speaks TypeSafe\'s API), one of them');
 	if (input.model !== undefined && !MODEL.test(String(input.model))) throw new Error(`"${input.model}" is not a model name, such as decider or jev-latest`);
 	if (input.server === "typesafe") {
@@ -150,22 +150,29 @@ export const decisionKeyName = (name: string) => `PINE_DECISION_${name.replace(/
 /** Write a checked decision model into pine.json (its key, if any, into .env) and take it over. If the configuration does not load with it, the file is as it was. */
 export function addDecision(cfg: PineConfig, name: string, entry: Record<string, unknown>, key?: string): DecisionModel {
 	const file = path.join(cfg.home, "pine.json");
-	if (key) {
-		setEnv(cfg.home, { [decisionKeyName(name)]: key });
-		entry = { ...entry, key: `\${${decisionKeyName(name)}}` };
+	const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
+	const keyVar = key ? decisionKeyName(name) : undefined;
+	if (key && keyVar) {
+		setEnv(cfg.home, { [keyVar]: key });
+		entry = { ...entry, key: `\${${keyVar}}` };
 		if (key.length >= 8 && !cfg.secrets.includes(key)) cfg.secrets.push(key);
 	}
-	editJson(file, (raw) => {
-		raw.decisions = raw.decisions && typeof raw.decisions === "object" ? raw.decisions : {};
-		raw.decisions[name] = entry;
-	});
-	const made = loadConfig(cfg.home).decisions[name];
-	if (!made) {
-		removeDecision(cfg, name);
-		throw new Error("not added: it was not found after writing it");
+	try {
+		editJson(file, (raw) => {
+			raw.decisions = raw.decisions && typeof raw.decisions === "object" ? raw.decisions : {};
+			raw.decisions[name] = entry;
+		});
+		const loaded = loadConfig(cfg.home);
+		const made = Object.hasOwn(loaded.decisions, name) ? loaded.decisions[name] : undefined;
+		if (!made) throw new Error("not added: it was not found after writing it");
+		cfg.decisions[name] = made;
+		return made;
+	} catch (e) {
+		if (before !== undefined) fs.writeFileSync(file, before);
+		else fs.rmSync(file, { force: true });
+		if (keyVar) unsetEnv(cfg.home, [keyVar]);
+		throw e;
 	}
-	cfg.decisions[name] = made;
-	return made;
 }
 
 /** The routes that ask a decision model. */

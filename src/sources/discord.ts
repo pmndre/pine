@@ -174,24 +174,40 @@ export default function discord(source: SourceApi): void {
 		host,
 		run: async (signal, up) => {
 			gateway ??= String((await api("GET", "/gateway/bot", signal)).url ?? "");
+			const resuming = Boolean(session?.resume);
 			let address: URL;
 			try {
 				address = new URL(session?.resume || gateway);
 			} catch {
-				gateway = undefined;
+				if (resuming) {
+					session = undefined;
+					seq = null;
+				} else {
+					gateway = undefined;
+				}
 				throw new Plain("Discord gave no gateway address to connect to");
 			}
-			if (address.protocol !== "wss:" && guard) throw new Plain("Discord gave a gateway address that is not wss://");
+			if (address.protocol !== "wss:" && guard) {
+				if (resuming) {
+					session = undefined;
+					seq = null;
+				} else {
+					gateway = undefined;
+				}
+				throw new Plain("Discord gave a gateway address that is not wss://");
+			}
 			address.searchParams.set("v", "10");
 			address.searchParams.set("encoding", "json");
 			let first: NodeJS.Timeout | undefined;
 			let beat: NodeJS.Timeout | undefined;
 			let acked = true;
+			let opened = false;
 			try {
 				const code = await wire(address, {
 					guard,
 					signal,
 					onMessage: (raw, w) => {
+						opened = true;
 						let m: any;
 						try {
 							m = JSON.parse(raw);
@@ -248,6 +264,16 @@ export default function discord(source: SourceApi): void {
 					seq = null;
 					throw new Plain(CLOSED[code]);
 				}
+			} catch (e) {
+				if (!opened) {
+					if (resuming) {
+						session = undefined;
+						seq = null;
+					} else {
+						gateway = undefined;
+					}
+				}
+				throw e;
 			} finally {
 				clearTimeout(first);
 				clearInterval(beat);

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { Agent, fetch } from "undici";
+import { Agent, buildConnector, fetch } from "undici";
 
 function isPrivateIPv4(a: number, b: number, c: number): boolean {
 	// Of 192.0.x.x only two blocks are set aside (192.0.0.0/24 for protocols, 192.0.2.0/24 for examples). The rest
@@ -78,27 +78,48 @@ export function isPrivateAddress(ip: string): boolean {
  * address actually used, so a DNS answer that changes between check and use does not help an attacker.
  */
 export function publicOnlyAgent(timeoutMs: number, allowPrivate = false): Agent {
+	const lookup = (hostname: string, opts: any, cb: any) =>
+		dns.lookup(hostname, { ...opts, all: true }, (err, addrs: any) => {
+			if (err) return cb(err);
+			const list = Array.isArray(addrs) ? addrs : [{ address: addrs, family: net.isIPv6(addrs) ? 6 : 4 }];
+			if (!list.length) return cb(new Error(`${hostname} did not resolve to any address`));
+			if (!allowPrivate && list.some((a: any) => isPrivateAddress(a.address))) return cb(new Error(`${hostname} resolves to a private address`));
+			return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
+		});
+	// Node's net.connect skips `lookup` when given an IP literal, so wrap the connector and check literals here too.
+	const baseConnect = buildConnector({ lookup } as any);
 	return new Agent({
-		connect: {
-			lookup: (hostname: string, opts: any, cb: any) =>
-				dns.lookup(hostname, { ...opts, all: true }, (err, addrs: any) => {
-					if (err) return cb(err);
-					const list = Array.isArray(addrs) ? addrs : [{ address: addrs, family: net.isIPv6(addrs) ? 6 : 4 }];
-					if (!allowPrivate && list.some((a: any) => isPrivateAddress(a.address))) return cb(new Error(`${hostname} resolves to a private address`));
-					return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
-				}),
-		} as any,
+		connect: (opts: any, cb: any) => {
+			const host = String(opts?.hostname ?? "").replace(/^\[|\]$/g, "");
+			if (!allowPrivate && net.isIP(host) !== 0 && isPrivateAddress(host)) return cb(new Error(`${opts.hostname} is a private address`), null);
+			return baseConnect(opts, cb);
+		},
 		headersTimeout: timeoutMs,
 		bodyTimeout: timeoutMs,
 	});
 }
 
+/** Strip trailing DNS root dots so FQDN forms like "localhost." normalize to "localhost". */
+export const normalizeHost = (host: string) => host.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.+$/, "");
+
+/** Whether `host` matches any entry in an allow/deny host list (case-insensitive, trailing-dot safe). */
+export const hostMatches = (list: string[] | undefined, host: string) => {
+	const name = normalizeHost(host);
+	return (list ?? []).some((raw) => {
+		const h = normalizeHost(raw);
+		return Boolean(h) && (name === h || name.endsWith(`.${h}`));
+	});
+};
+
 /** Names that say by themselves that they are on this computer or the local network. */
-export const isLocalName = (host: string) => host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal");
+export const isLocalName = (host: string) => {
+	const h = normalizeHost(host);
+	return h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal");
+};
 
 /** A host that says by itself that it is this computer or the local network: such a name, or an address in a private range. */
 export const isLocalHost = (host: string) => {
-	const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+	const h = normalizeHost(host);
 	return isLocalName(h) || (net.isIP(h) !== 0 && isPrivateAddress(h));
 };
 
@@ -115,6 +136,7 @@ export function reachOptions(host: string, local = false): { lookup?: (hostname:
 			dns.lookup(hostname, { ...opts, all: true }, (err, addrs: any) => {
 				if (err) return cb(err);
 				const list = Array.isArray(addrs) ? addrs : [{ address: addrs, family: net.isIPv6(addrs) ? 6 : 4 }];
+				if (!list.length) return cb(new Error(`${hostname} did not resolve to any address`));
 				if (list.some((a: any) => isPrivateAddress(a.address))) return cb(new Error(`${hostname} leads to an address on your own network. If that is meant, set the source up again with "local": true`));
 				return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
 			}),
@@ -139,7 +161,7 @@ export function localTarget(raw: unknown): { host: string; port: number; key: st
 		return undefined;
 	}
 	if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-	const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	const host = normalizeHost(url.hostname);
 	if (!isLocalName(host) && !(net.isIP(host) && isPrivateAddress(host))) return undefined;
 	const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
 	return { host, port, key: hostPort(host, port) };
@@ -174,6 +196,7 @@ export async function fetchToFile(o: { url: string; trusted: Set<string>; open: 
 			throw new Error("not a valid URL");
 		}
 		if (url.username || url.password) throw new Error("URLs with credentials are not fetched");
+		if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("only http and https addresses can be downloaded");
 		if (o.trusted.has(url.origin)) return { url, trusted: true };
 		const host = url.hostname.replace(/^\[|\]$/g, "");
 		// `open` may answer per host, with the reason when it says no.

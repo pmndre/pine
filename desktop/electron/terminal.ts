@@ -14,6 +14,7 @@ import path from "node:path";
 import type { IPty } from "node-pty";
 import { withoutFds } from "./fds.ts";
 import { type Mark, MarkReader, withHooks } from "./shell-hooks.ts";
+import { runnable } from "../src/runnable.ts";
 
 /** How much of what a shell printed is kept for a page that opens it again. */
 const KEEP = 256 * 1024;
@@ -266,11 +267,13 @@ export class Terminals {
 	async run(id: string, code: unknown, windowId = ""): Promise<{ reports: boolean }> {
 		const shell = this.getShell(windowId, id);
 		if (!shell) throw new Error("This conversation's terminal is not open.");
-		if (typeof code !== "string" || !code.trim()) throw new Error("There is nothing to run.");
+		if (typeof code !== "string") throw new Error("There is nothing to run.");
+		const checked = runnable(code);
+		if (!checked.ok) throw new Error(checked.why);
 		if (shell.marks && !shell.prompted) await new Promise<void>((resolve) => (shell.waiting.push(resolve), setTimeout(resolve, FIRST_PROMPT_MS)));
 		if (this.getShell(shell.windowId, id) !== shell) throw new Error("The terminal ended before the block could run.");
 		if (shell.marks && (shell.busy || shell.run)) throw new Error("The terminal is busy with another command. Wait for it, or stop it with Ctrl-C, and run the block again.");
-		const text = code.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+		const text = checked.text;
 		if (shell.marks) {
 			const run: Run = { command: text, out: "", saidRunning: false, timers: {} };
 			shell.run = run;

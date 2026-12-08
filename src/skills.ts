@@ -43,6 +43,8 @@ export interface SkillInfo {
 	own?: boolean;
 	/** The skill folder it is in, when it is in one. */
 	folder?: string;
+	/** Resolved owning folder root (for symlink containment checks). */
+	rootDir?: string;
 	/** The installed extension that brought this skill, when it came from an extension package. */
 	fromExtension?: string;
 	/** Optional argument hint from SKILL.md frontmatter (`argument-hint:`), shown in `/skill:` autocomplete. */
@@ -96,8 +98,13 @@ const toSkillInfo = (s: { name: string; description: string; baseDir: string; fi
 	};
 };
 
-const read = (dir: string, scope: SkillScope, managed: boolean, own = false): SkillInfo[] =>
-	fs.existsSync(dir) ? loadSkillsFromDir({ dir, source: scope }).skills.map((s) => toSkillInfo(s, scope, managed, own ? { own: true, folder: dir } : {})) : [];
+const read = (dir: string, scope: SkillScope, managed: boolean, own = false): SkillInfo[] => {
+	if (!fs.existsSync(dir)) return [];
+	const root = realish(dir);
+	return loadSkillsFromDir({ dir, source: scope })
+		.skills.filter((s) => isInside(root, realish(s.filePath)))
+		.map((s) => ({ ...toSkillInfo(s, scope, managed, own ? { own: true, folder: dir } : {}), rootDir: root }));
+};
 
 interface Folder {
 	dir: string;
@@ -152,11 +159,13 @@ function whyUnread(message: string): string {
 /** The skill files of one folder that are there and are left out. pi says why; nothing else would. */
 function unreadIn(f: Folder): UnreadSkill[] {
 	if (!fs.existsSync(f.dir)) return [];
+	const root = realish(f.dir);
 	const { skills, diagnostics } = loadSkillsFromDir({ dir: f.dir, source: f.scope });
-	const loaded = new Set(skills.map((s) => s.filePath));
+	const loaded = new Set(skills.filter((s) => isInside(root, realish(s.filePath))).map((s) => s.filePath));
 	const out = new Map<string, UnreadSkill>();
 	for (const d of diagnostics) {
 		if (!d.path || path.basename(d.path) !== "SKILL.md" || loaded.has(d.path) || out.has(d.path)) continue;
+		if (!isInside(root, realish(d.path))) continue;
 		out.set(d.path, { file: d.path, why: whyUnread(d.message), scope: f.scope, managed: f.managed });
 	}
 	return [...out.values()];
@@ -278,11 +287,23 @@ export async function expandSkillPrompt(cfg: PineConfig, agent: AgentConfig, ses
 
 	const isFile = found.dir.endsWith(".md");
 	const file = isFile ? found.dir : path.join(found.dir, "SKILL.md");
-	const dirRoot = realish(isFile ? path.dirname(found.dir) : found.dir);
+	const dirRoot = found.rootDir ?? (found.folder ? realish(found.folder) : realish(isFile ? path.dirname(found.dir) : found.dir));
 	if (!fs.existsSync(file)) return undefined;
-	// Guard against symlinks inside a writable workspace skill folder escaping to arbitrary files.
+	// Guard against both file and directory symlinks inside a skill folder escaping to arbitrary files.
 	if (!isInside(dirRoot, realish(file))) return undefined;
-	const raw = fs.readFileSync(file, "utf8");
+	let raw: string;
+	try {
+		const flags = fs.constants.O_RDONLY | (found.own ? (fs.constants.O_NOFOLLOW ?? 0) : 0);
+		const fd = fs.openSync(file, flags);
+		try {
+			if (!fs.fstatSync(fd).isFile()) return undefined;
+			raw = fs.readFileSync(fd, "utf8");
+		} finally {
+			fs.closeSync(fd);
+		}
+	} catch {
+		return undefined;
+	}
 	const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "").trim();
 	const baseDir = isFile ? path.dirname(file) : found.dir;
 	const head = `<skill name="${found.name}" location="${file}">\nReferences are relative to ${baseDir}.\n\n${body}\n</skill>`;

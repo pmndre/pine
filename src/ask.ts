@@ -40,6 +40,7 @@ export interface AskConfig {
 }
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const FORBIDDEN_NAMES = new Set(["__proto__", "constructor", "prototype"]);
 const TEMPLATE = /\{\{/;
 
 /** What is wrong with a route's "ask", in words that say what to write instead. Nothing: it is fine. */
@@ -57,7 +58,7 @@ export function questionsProblem(questions: unknown): string | undefined {
 	if (!entries.length) return "at least one question is needed";
 	if (entries.length > 16) return "16 questions at most";
 	for (const [name, q] of entries) {
-		if (!NAME.test(name)) return `"${name}" is not a usable name for a question: letters, digits, - and _, starting with a letter (a filter reads the answer by it: payload.answers.${"<name>"})`;
+		if (!NAME.test(name) || FORBIDDEN_NAMES.has(name)) return `"${name}" is not a usable name for a question: letters, digits, - and _, starting with a letter (a filter reads the answer by it: payload.answers.${"<name>"})`;
 		if (!q || typeof q !== "object" || Array.isArray(q)) return `the question "${name}" is an object with a "type" and a "question"`;
 		if (!ASK_TYPES.includes(q.type)) return `the question "${name}" needs a "type": yesno (answered with the probability of yes), choice (one of named options) or score (one of levels, lowest first)`;
 		if (typeof q.question !== "string" || !q.question.trim()) return `the question "${name}" needs "question": what is asked, in your words`;
@@ -90,7 +91,8 @@ export function checkAnswers(raw: unknown, questions: AskQuestions): AskAnswers 
 	if (!given || typeof given !== "object" || Array.isArray(given)) throw new Error("the answer was not one JSON object");
 	const out: AskAnswers = {};
 	for (const [name, q] of Object.entries(questions)) {
-		const a = (given as Record<string, any>)[name];
+		if (FORBIDDEN_NAMES.has(name)) throw new Error(`"${name}" is not a usable name for a question`);
+		const a = Object.hasOwn(given, name) ? (given as Record<string, any>)[name] : undefined;
 		const v = a && typeof a === "object" ? a : { yesno: { yes: a }, choice: { choice: a }, score: { level: a } }[q.type];
 		if (q.type === "yesno") {
 			const yes = typeof v.yes === "number" ? v.yes : typeof v.yes === "boolean" ? Number(v.yes) : NaN;

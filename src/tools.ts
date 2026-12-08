@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { AGENT_TOOLS, checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
-import { type AgentManager, type Live, type Profile, subtaskReport, THINKING_LEVELS } from "./agents.ts";
+import { type AgentManager, type Live, parseSessionKey, type Profile, subtaskReport, THINKING_LEVELS } from "./agents.ts";
 import { HAND_BYTES, HAND_FILES, HAND_TOTAL, handedText, handList, placeFiles } from "./handover.ts";
 import { taskState, type Worktree, worktreeName } from "./worktrees.ts";
 import { NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, SUBAGENTS_LATER, serverTool } from "./catalogue.ts";
@@ -1950,9 +1950,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// (Not when the main agent added it for another agent: that agent is in the middle of nothing.)
 					if (!behalf && !profile.leaf && !r.task.session.startsWith("_t")) {
 						try {
+							const parsed = parseSessionKey(r.task.session);
 							manager.submit({
 								agent: agent.id,
-								session: r.task.session.replace(/~u$/, ""),
+								session: parsed.session,
+								level: parsed.level ?? r.task.meta.level,
+								tainted: live.tainted,
 								kind: "notify",
 								trust: "owner",
 								reply: r.task.reply,
@@ -3168,7 +3171,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 					const mine = here();
 					if (a.id === agent.id && key === mine) throw new Error("that is the conversation you are in right now; answer directly instead of messaging yourself.");
 					const target = lookUp(a, key);
-					const callerLevel = stricter(manager.sessionLevel(agent, mine), live.cap);
+					const callerLevel = manager.effectiveLevel(agent, live);
 					const targetLevel = manager.sessionLevel(a, key);
 					if (stricter(targetLevel, callerLevel) !== targetLevel) {
 						throw new Error(`cannot message conversation "${key}" of ${a.id}: ${a.id} runs in ${targetLevel} mode, which is wider than your current ${callerLevel} mode. Use read_conversation to look at it, or delegate for a task held to ${callerLevel} mode.`);

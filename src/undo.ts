@@ -530,10 +530,14 @@ export async function redoMessage(h: UndoHost, agentId: string, key: string): Pr
 	// A message that waits to be worked on makes the undo final the moment it starts; it already counts.
 	if (mine().some((t) => t.status === "pending" || t.status === "running")) throw new Error("something new is being worked on in this conversation, so what was taken back stays taken back");
 	return h.quiet(agentId, key, async () => {
-		const { rec, left } = h.turns.unpark(agentId, key);
+		// Re-check inside the quiet lock in case a new task arrived while waiting for the lock.
+		if (mine().some((t) => t.status === "pending" || t.status === "running")) throw new Error("something new is being worked on in this conversation, so what was taken back stays taken back");
+		const stack = h.turns.undone(agentId, key);
+		const rec = stack.at(-1);
 		if (!rec) throw new Error(NOTHING_TO_REDO);
 		const perm = `${agentId}:${key}`;
 		forward(rec.file && path.join(h.cfg.agents[agentId].dir, "sessions", key, rec.file), rec.leaf, rec.task);
+		const { left } = h.turns.unpark(agentId, key);
 		const files = await h.turns.again(rec);
 		h.tasks.putBack(rec.rows);
 		if (rec.turn) {

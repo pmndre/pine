@@ -132,7 +132,7 @@ class PinePlugin : Plugin() {
 		override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
 			val url = request.url.toString()
 			if (stays(url)) return false
-			if (outside(url)) openOutside(url)
+			if (request.isForMainFrame && request.hasGesture() && outside(url)) openOutside(url)
 			return true
 		}
 	}

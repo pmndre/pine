@@ -235,7 +235,11 @@ export default async function syslog(source: SourceApi): Promise<void> {
 		});
 		await new Promise<void>((resolve, reject) => {
 			server.once("error", (e) => reject(hint(e)));
-			server.listen(port, host, () => (server.removeAllListeners("error"), resolve()));
+			server.listen(port, host, () => {
+				server.removeAllListeners("error");
+				server.on("error", (e) => source.log.warn("syslog server error", errText(e)));
+				resolve();
+			});
 		});
 		source.onStop(
 			() =>

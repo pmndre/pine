@@ -47,6 +47,7 @@ export const type: SourceType = {
 		if (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535) throw new Error(`"port" must be a port number, for example 2121`);
 		if (o.password !== undefined && String(o.password).length < 8) throw new Error("the password must have 8 characters or more");
 		if (o.pasvPorts && o.pasvPorts.length !== 2) throw new Error(`"pasvPorts" is two numbers: [from, to]`);
+		if (o.maxFileMb !== undefined && (!Number.isFinite(o.maxFileMb) || o.maxFileMb <= 0 || o.maxFileMb > 500)) throw new Error(`"maxFileMb" must be a number between 1 and 500`);
 		const user = o.user ?? "device";
 		return {
 			options: { ...o, user, password: o.password ?? setup.random(9) },
@@ -68,7 +69,9 @@ export default async function ftp(source: SourceApi): Promise<void> {
 	const host = String(o.host ?? "0.0.0.0");
 	const allow: string[] = (Array.isArray(o.allow) ? o.allow : []).map(String);
 	const range: [number, number] | undefined = Array.isArray(o.pasvPorts) && o.pasvPorts.length === 2 ? [Number(o.pasvPorts[0]), Number(o.pasvPorts[1])] : undefined;
-	const maxBytes = Number(o.maxFileMb ?? 50) * 1024 * 1024;
+	const maxFileMb = Number(o.maxFileMb ?? 50);
+	if (!Number.isFinite(maxFileMb) || maxFileMb <= 0 || maxFileMb > 500) throw new Error(`"maxFileMb" must be a number between 1 and 500`);
+	const maxBytes = maxFileMb * 1024 * 1024;
 	// How long uploads are kept is the owner's cleanup setting, unless this source says its own (`keepDays`).
 	const keepMs = () => source.keepMs();
 	const dir = path.join(source.dataDir, "files");
@@ -82,28 +85,41 @@ export default async function ftp(source: SourceApi): Promise<void> {
 
 	const plain = (addr: string | undefined) => (addr ?? "").replace(/^::ffff:/, "");
 	const open = new Set<net.Socket>();
+	const activeData = new Set<net.Socket>();
 	let counter = 0;
 
 	const server = net.createServer((control) => {
 		const remote = plain(control.remoteAddress);
-		if (open.size >= 20 || (allow.length && !allow.some((a) => remote === a || (a.endsWith(".") && remote.startsWith(a))))) return void control.destroy();
+		if (open.size >= 20 || (allow.length && !allow.some((a) => remote === a || (/[.:]$/.test(a) && remote.startsWith(a))))) return void control.destroy();
 		open.add(control);
 		control.setTimeout(120_000, () => control.destroy());
 		control.setEncoding("utf8");
 		let name = "";
 		let authed = false;
 		let failures = 0;
+		let closed = false;
 		let cwd = "/";
 		let passive: net.Server | undefined;
 		let data: Promise<net.Socket> | undefined;
+		let activeSock: net.Socket | undefined;
 		const say = (line: string) => control.writable && control.write(`${line}\r\n`);
+		const closeControl = (line: string) => {
+			if (closed) return;
+			closed = true;
+			control.pause();
+			say(line);
+			control.end(() => control.destroy());
+		};
 		const closePassive = () => {
 			passive?.close();
 			passive = undefined;
 			data?.then((s) => s.destroy()).catch(() => {});
 			data = undefined;
+			activeSock?.destroy();
+			activeSock = undefined;
 		};
 		control.on("close", () => {
+			closed = true;
 			open.delete(control);
 			closePassive();
 		});
@@ -114,12 +130,23 @@ export default async function ftp(source: SourceApi): Promise<void> {
 			closePassive();
 			const s = net.createServer();
 			passive = s;
+			let settled = false;
 			data = new Promise<net.Socket>((resolve, reject) => {
-				const timer = setTimeout(() => reject(new Error("no data connection")), 20_000);
+				const timer = setTimeout(() => {
+					if (settled) return;
+					settled = true;
+					s.close();
+					reject(new Error("no data connection"));
+				}, 20_000);
 				s.on("connection", (sock) => {
-					if (plain(sock.remoteAddress) !== remote) return void sock.destroy();
+					sock.on("error", () => {});
+					if (settled || plain(sock.remoteAddress) !== remote) return void sock.destroy();
+					settled = true;
 					clearTimeout(timer);
 					s.close();
+					sock.setTimeout(60_000, () => sock.destroy());
+					activeData.add(sock);
+					sock.once("close", () => activeData.delete(sock));
 					resolve(sock);
 				});
 				s.on("close", () => clearTimeout(timer));
@@ -128,17 +155,27 @@ export default async function ftp(source: SourceApi): Promise<void> {
 			const tryPort = (p: number) =>
 				new Promise<number>((resolve, reject) => {
 					s.once("error", reject);
-					s.listen(p, host === "0.0.0.0" ? plain(control.localAddress) : host, () => (s.removeListener("error", reject), resolve((s.address() as net.AddressInfo).port)));
+					s.listen(p, host === "0.0.0.0" ? plain(control.localAddress) : host, () => {
+						s.removeListener("error", reject);
+						s.on("error", () => {});
+						resolve((s.address() as net.AddressInfo).port);
+					});
 				});
-			if (!range) return tryPort(0);
-			for (let p = range[0]; p <= range[1]; p++) {
-				try {
-					return await tryPort(p);
-				} catch {
-					// taken; try the next one
+			try {
+				if (!range) return await tryPort(0);
+				for (let p = range[0]; p <= range[1]; p++) {
+					try {
+						return await tryPort(p);
+					} catch {
+						// taken; try the next one
+					}
 				}
+				throw new Error("no free data port");
+			} catch (e) {
+				settled = true;
+				closePassive();
+				throw e;
 			}
-			throw new Error("no free data port");
 		};
 
 		const receive = async (given: string) => {
@@ -154,8 +191,11 @@ export default async function ftp(source: SourceApi): Promise<void> {
 				return say("425 No data connection");
 			}
 			data = undefined;
+			if (sock.destroyed) return say("425 No data connection");
+			activeSock = sock;
 			let size = 0;
 			let tooBig = false;
+			let writeErr = false;
 			// "wx": the name is new; nothing that exists is ever written over.
 			const out = fs.createWriteStream(target, { flags: "wx", mode: 0o600 });
 			sock.on("data", (chunk: Buffer) => {
@@ -167,16 +207,27 @@ export default async function ftp(source: SourceApi): Promise<void> {
 			});
 			sock.pipe(out);
 			await new Promise<void>((resolve) => {
-				out.on("close", resolve);
-				out.on("error", () => resolve());
+				let done = false;
+				const finish = () => {
+					if (done) return;
+					done = true;
+					resolve();
+				};
+				out.on("close", finish);
+				out.on("error", () => {
+					writeErr = true;
+					sock.destroy();
+					finish();
+				});
 				// A connection that is cut (by the device, or here because the file got too large) never
 				// says "end"; the file is closed all the same, so the transfer gets its answer.
 				sock.on("close", () => out.end());
 				sock.on("error", () => out.end());
 			});
-			if (tooBig || size === 0) {
+			if (activeSock === sock) activeSock = undefined;
+			if (writeErr || tooBig || size === 0) {
 				fs.rmSync(target, { force: true });
-				return say(tooBig ? "552 File too large" : "451 Nothing received");
+				return say(tooBig ? "552 File too large" : writeErr ? "451 Write failed" : "451 Nothing received");
 			}
 			say("226 Stored");
 			const mimeType = TYPES[path.extname(clean).toLowerCase()];
@@ -188,15 +239,16 @@ export default async function ftp(source: SourceApi): Promise<void> {
 		};
 
 		const handle = async (line: string) => {
+			if (closed) return;
 			const [verb, ...rest] = line.trim().split(" ");
 			const arg = rest.join(" ");
 			const cmd = verb.toUpperCase();
-			if (cmd === "QUIT") return void (say("221 Bye"), control.end());
+			if (cmd === "QUIT") return closeControl("221 Bye");
 			if (cmd === "USER") return void ((name = arg), say("331 Password"));
 			if (cmd === "PASS") {
 				authed = timingSafeEqual(name, user) && timingSafeEqual(arg, password);
 				if (authed) return say("230 Welcome");
-				if (++failures >= 3) return void (say("530 Bye"), control.end());
+				if (++failures >= 3) return closeControl("530 Bye");
 				return say("530 Login incorrect");
 			}
 			if (cmd === "SYST") return say("215 UNIX Type: L8");
@@ -225,9 +277,9 @@ export default async function ftp(source: SourceApi): Promise<void> {
 				case "XMKD":
 					return say(`257 "${path.posix.resolve(cwd, arg)}"`);
 				case "PASV": {
-					const p = await listen();
 					const ip = plain(control.localAddress).split(".");
 					if (ip.length !== 4) return say("425 Use EPSV");
+					const p = await listen();
 					return say(`227 Entering Passive Mode (${ip.join(",")},${p >> 8},${p & 255})`);
 				}
 				case "EPSV":
@@ -265,15 +317,25 @@ export default async function ftp(source: SourceApi): Promise<void> {
 		};
 
 		let buffer = "";
+		let queued = 0;
 		let busy: Promise<unknown> = Promise.resolve();
 		control.on("data", (chunk: string) => {
+			if (closed) return;
 			buffer += chunk;
 			if (buffer.length > 8192) return void control.destroy();
 			let i: number;
-			while ((i = buffer.indexOf("\n")) >= 0) {
+			while (!closed && (i = buffer.indexOf("\n")) >= 0) {
 				const line = buffer.slice(0, i).replace(/\r$/, "");
 				buffer = buffer.slice(i + 1);
-				busy = busy.then(() => handle(line)).catch((e) => (source.log.debug("ftp command failed", errText(e)), say("451 Failed")));
+				if (++queued > 64) return void control.destroy();
+				control.pause();
+				busy = busy
+					.then(() => handle(line))
+					.catch((e) => (source.log.debug("ftp command failed", errText(e)), say("451 Failed")))
+					.finally(() => {
+						queued--;
+						if (!closed && queued === 0) control.resume();
+					});
 			}
 		});
 		say("220 pine file drop");
@@ -281,13 +343,18 @@ export default async function ftp(source: SourceApi): Promise<void> {
 
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);
-		server.listen(port, host, () => (server.removeListener("error", reject), resolve()));
+		server.listen(port, host, () => {
+			server.removeListener("error", reject);
+			server.on("error", (e) => source.log.warn("ftp server error", errText(e)));
+			resolve();
+		});
 	});
 	source.onStop(
 		() =>
 			new Promise<void>((resolve) => {
 				clearInterval(pruner);
 				for (const s of open) s.destroy();
+				for (const s of activeData) s.destroy();
 				server.close(() => resolve());
 			}),
 	);

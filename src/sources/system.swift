@@ -19,15 +19,17 @@ func say(_ event: String, _ fields: [String: Any] = [:]) {
 
 /// Where the power comes from and how full the battery is. A Mac without a battery says only "ac".
 func power() -> [String: Any] {
-	let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-	let providing = IOPSGetProvidingPowerSourceType(info).takeUnretainedValue() as String
+	guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else { return ["on": "ac"] }
+	let providing = (IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue() as String?) ?? kIOPMACPowerKey
 	var out: [String: Any] = ["on": providing == kIOPMACPowerKey ? "ac" : (providing == kIOPMBatteryPowerKey ? "battery" : "ups")]
-	for source in IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef] {
-		guard let about = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { continue }
-		guard let now = about[kIOPSCurrentCapacityKey] as? Int, let full = about[kIOPSMaxCapacityKey] as? Int, full > 0 else { continue }
-		out["percent"] = now * 100 / full
-		if let charging = about[kIOPSIsChargingKey] as? Bool { out["charging"] = charging }
-		break
+	if let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
+		for source in list {
+			guard let about = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any] else { continue }
+			guard let now = about[kIOPSCurrentCapacityKey] as? Int, let full = about[kIOPSMaxCapacityKey] as? Int, full > 0 else { continue }
+			out["percent"] = now * 100 / full
+			if let charging = about[kIOPSIsChargingKey] as? Bool { out["charging"] = charging }
+			break
+		}
 	}
 	return out
 }
@@ -78,8 +80,9 @@ if on("apps") {
 if on("power") {
 	// Said once at the start, so that whoever listens knows what a later line differs from.
 	say("power", power())
-	let source = IOPSNotificationCreateRunLoopSource({ _ in say("power", power()) }, nil).takeRetainedValue()
-	CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+	if let source = IOPSNotificationCreateRunLoopSource({ _ in say("power", power()) }, nil)?.takeRetainedValue() {
+		CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
+	}
 }
 
 let monitor = NWPathMonitor()

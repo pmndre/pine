@@ -21,11 +21,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { pineVersion } from "./service.ts";
 import { type AssistantMessage, type AssistantMessageEventStream, createAssistantMessageEventStream, getCurrentTools, type Message, type Model, type SimpleStreamOptions, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { AgentConfig, PineConfig } from "./config.ts";
-import { realish, type Roots, SANDBOX_BIN, sandboxArgv, sandboxKind } from "./security.ts";
+import { isInside, realish, type Roots, SANDBOX_BIN, sandboxArgv, sandboxKind } from "./security.ts";
 import { errText, type Logger } from "./util.ts";
 
 /** The api name pi knows pine's provider by. */
@@ -221,15 +222,19 @@ export function harnessRoots(cfg: PineConfig, id: string, entry: AcpEntry, opts?
 	const own = realish(opts?.ownDir ?? harnessHome(cfg.home, id));
 	const dir = realish(entry.dir);
 	const home = realish(cfg.home);
-	// Node itself, where it lies in the owner's home (nvm, fnm): a program of npm's runs on it.
+	const userHome = realish(os.homedir());
+	// Node itself, where it lies in a dedicated subdirectory (nvm, fnm, homebrew): a program of npm's runs on it.
+	// Never expose the user's home dir, filesystem root, or pine's home if node lives in ~/bin/node or /bin/node.
 	const node = realish(path.dirname(path.dirname(process.execPath)));
-	const ownedRead = [...new Set([dir, own, SANDBOX_BIN, node])];
+	const safeNode = node !== userHome && node !== home && !isInside(node, userHome) && !isInside(node, home) ? node : undefined;
+	const ownedRead = [...new Set([dir, own, SANDBOX_BIN, ...(safeNode && isInside(home, safeNode) ? [safeNode] : [])])];
+	const read = [...new Set([...ownedRead, ...(safeNode ? [safeNode] : [])])];
 	return {
 		workspace: own,
 		sandboxHome: own,
 		home,
 		cwd: own,
-		read: ownedRead,
+		read,
 		write: [own],
 		ownedRead,
 		ownedWrite: [own],
@@ -525,6 +530,7 @@ const STILL_RUNNING = "This tool is still running. Its result will come in a lat
  */
 export class AcpHost {
 	private procs = new Map<string, Promise<Proc>>();
+	private spawning = new Map<string, ChildProcess>();
 	private bySess = new Map<string, Sess>();
 	private byWord = new Map<string, Sess>();
 	/** The tools of a session that is being opened, by its word: what the bridge lists before the session is there. */
@@ -584,6 +590,8 @@ export class AcpHost {
 
 	/** Stop every program, close the bridge. */
 	async stop(): Promise<void> {
+		for (const child of this.spawning.values()) this.killChild(child);
+		this.spawning.clear();
 		for (const p of this.procs.values()) p.then((proc) => this.kill(proc, "pine stopped")).catch(() => {});
 		this.procs.clear();
 		this.door?.close();
@@ -631,6 +639,11 @@ export class AcpHost {
 
 	/** Stop a program now: it was removed, updated or signed in again. Its sessions are gone; conversations take up again on their next turn. */
 	async drop(id: string): Promise<void> {
+		const starting = this.spawning.get(id);
+		if (starting) {
+			this.spawning.delete(id);
+			this.killChild(starting);
+		}
 		const p = this.procs.get(id);
 		this.procs.delete(id);
 		const proc = await p?.catch(() => undefined);
@@ -663,9 +676,13 @@ export class AcpHost {
 		if (!sess) return [];
 		if (!/^[A-Za-z0-9._-]+$/.test(sess.id) || sess.id === "." || sess.id === "..") return [];
 		if (sess.harness.startsWith("antigravity")) {
-			const gemini = path.join(harnessHome(this.cfg.home, sess.harness), ".gemini");
+			const own = realish(harnessHome(this.cfg.home, sess.harness));
+			const gemini = path.join(own, ".gemini");
 			// Native Antigravity CLI defaults its app-data dir to `.gemini/antigravity-cli/` when `--app-data-dir` is omitted.
-			return [...new Set([sess.harness, "antigravity-cli"])].map((dir) => realish(path.join(gemini, dir, "brain", sess.id, ".system_generated")));
+			// Keep every resolved path strictly inside the harness home so a symlink cannot escape the sandbox.
+			return [...new Set([sess.harness, "antigravity-cli"])]
+				.map((dir) => realish(path.join(gemini, dir, "brain", sess.id, ".system_generated")))
+				.filter((dir) => dir !== own && isInside(own, dir));
 		}
 		return [];
 	}
@@ -1296,6 +1313,7 @@ export class AcpHost {
 		fs.mkdirSync(path.join(own, "tmp"), { recursive: true, mode: 0o700 });
 		const argv = [...harnessArgv(this.cfg, id, entry), entry.command, ...(entry.args ?? [])];
 		const child = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...harnessEnv(own, entry), ...plainEnv(id) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+		this.spawning.set(id, child);
 		const log = this.log.child(`acp:${id}`);
 		let err = "";
 		child.stderr?.setEncoding("utf8");
@@ -1324,16 +1342,44 @@ export class AcpHost {
 		child.on("exit", (code, sig) => gone(sig ? `signal ${sig}` : `exit code ${code}`));
 		child.on("error", (e) => gone(errText(e)));
 		child.stdin?.on("error", () => {});
-		proc.caps = await proc.rpc.request("initialize", {
-			protocolVersion: 1,
-			// No file system and no terminal: the program acts only through pine's tools.
-			// A sign-in in a terminal is one pine runs, by the owner's hand (`pine acp login`): so its methods are listed.
-			// Its notices (a server that did not start, another model it fell back to) come apart from its answer, into pine's log.
-			clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true }, session: { notices: {} } },
-			clientInfo: { name: "pine", title: "pine", version: pineVersion() },
-		});
+		let initTimer: NodeJS.Timeout | undefined;
+		try {
+			proc.caps = await Promise.race([
+				proc.rpc.request("initialize", {
+					protocolVersion: 1,
+					// No file system and no terminal: the program acts only through pine's tools.
+					// A sign-in in a terminal is one pine runs, by the owner's hand (`pine acp login`): so its methods are listed.
+					// Its notices (a server that did not start, another model it fell back to) come apart from its answer, into pine's log.
+					clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, auth: { terminal: true }, session: { notices: {} } },
+					clientInfo: { name: "pine", title: "pine", version: pineVersion() },
+				}),
+				new Promise<never>((_, reject) => {
+					initTimer = setTimeout(() => reject(new Error(`${entry.name} did not answer initialize within 30s`)), 30_000);
+					initTimer.unref();
+				}),
+			]);
+		} catch (e) {
+			this.kill(proc, "initialize failed");
+			throw e;
+		} finally {
+			clearTimeout(initTimer);
+			if (this.spawning.get(id) === child) this.spawning.delete(id);
+		}
 		log.info(`started ${entry.name}${entry.version ? ` ${entry.version}` : ""}`);
 		return proc;
+	}
+
+	private killChild(child: ChildProcess): void {
+		if (!child.pid) return;
+		try {
+			process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL");
+		} catch {
+			try {
+				child.kill("SIGKILL");
+			} catch {
+				// already gone
+			}
+		}
 	}
 
 	/** Forget a process, if it is still the one of its program. */
@@ -1379,10 +1425,13 @@ export class AcpHost {
 		}
 		if (method === "session/request_permission") {
 			const options: any[] = Array.isArray(params?.options) ? params.options : [];
+			const kind = String(params?.toolCall?.kind ?? "");
+			const blockedBuiltin = ["execute", "fetch", "edit", "delete", "move"].includes(kind);
 			// A program that asks before it calls a tool of an MCP server (Antigravity: "pine_manual", "Run mcp_pine_manual") is let through when
-			// the tool is one of pine's: the call comes to the bridge, and pine's gate decides it there.
-			if (sess && pineTool(sess, params?.toolCall?.title)) {
-				const yes = options.find((o) => o?.kind === "allow_once") ?? options.find((o) => o?.kind === "allow_always");
+			// the tool is one of pine's and not a built-in exec/fetch/edit kind: the call comes to the bridge, and pine's gate decides it there.
+			// Never select `allow_always` — always grant one-shot `allow_once` only.
+			if (sess && !blockedBuiltin && pineTool(sess, params?.toolCall?.title)) {
+				const yes = options.find((o) => o?.kind === "allow_once");
 				return { outcome: yes ? { outcome: "selected", optionId: yes.optionId } : { outcome: "cancelled" } };
 			}
 			// Its own tools are off: whatever it asks to do itself, the answer is no.
@@ -1440,8 +1489,9 @@ export class AcpHost {
 		if (!t) return;
 		sess.own.delete(toolCallId as string);
 		// One of pine's tools that never reached the bridge (the step ended at another call, the program failed it on
-		// its side) ran nothing: it is no tool of its own.
-		if (sess.bridged === t.bridged && !pineTool(sess, t.title)) this.noteOwn(sess, t.title, t.kind, false);
+		// its side) ran nothing: it is no tool of its own. Built-in exec/fetch kinds cannot bypass tainting by title.
+		const riskyKind = ["execute", "fetch"].includes(String(t.kind));
+		if (sess.bridged === t.bridged && (riskyKind || !pineTool(sess, t.title))) this.noteOwn(sess, t.title, t.kind, false);
 	}
 
 	/**
@@ -1453,7 +1503,7 @@ export class AcpHost {
 		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
 		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n` });
-		if (!refused && !["read", "search", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
+		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
 	}
 
 	// --- The bridge's door ---
@@ -1642,6 +1692,19 @@ export function patienceOf(entry: AcpEntry | undefined): number {
 	return Math.max(0.05, waits > 60 ? waits - 30 : waits * 0.8);
 }
 
+/** Loader, shell-startup, and sandbox-home variables a harness or registry entry may never override. */
+const BLOCKED_HARNESS_ENV = /^(?:LD_|DYLD_|BASH_ENV$|ENV$|CDPATH$|GLOBIGNORE$|IFS$|GCONV_PATH$|LOCPATH$|HOSTALIASES$|RES_OPTIONS$|HOME$|TMPDIR$|CFFIXED_USER_HOME$|XDG_|PATH$|SHELL$|NODE_OPTIONS$|NODE_PATH$|PYTHONPATH$|PYTHONSTARTUP$|PERL5OPT$|RUBYOPT$)/;
+
+/** Filter untrusted or registry env overrides so they cannot hijack the sandbox launcher or home paths. */
+export function safeHarnessEnv(extra: unknown): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (!extra || typeof extra !== "object") return out;
+	for (const [k, v] of Object.entries(extra)) {
+		if (/^[A-Z_][A-Z0-9_]*$/.test(k) && !BLOCKED_HARNESS_ENV.test(k) && typeof v === "string") out[k] = v;
+	}
+	return out;
+}
+
 /** The environment of a program: a short list of the owner's, its home as HOME, the registry's fixed values. */
 export function harnessEnv(own: string, entry: AcpEntry): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
@@ -1655,7 +1718,7 @@ export function harnessEnv(own: string, entry: AcpEntry): NodeJS.ProcessEnv {
 		env.XDG_DATA_HOME = path.join(own, ".local", "share");
 		env.XDG_CACHE_HOME = path.join(own, ".cache");
 	}
-	for (const [k, v] of Object.entries(entry.env ?? {})) if (/^[A-Z_][A-Z0-9_]*$/.test(k) && typeof v === "string") env[k] = v;
+	Object.assign(env, safeHarnessEnv(entry.env));
 	return env;
 }
 

@@ -549,20 +549,30 @@ export class Programs {
 
 	/**
 	 * Shell text to put in front of a command of this conversation, before its sandbox: the
-	 * shell notes its own process group. It runs with the daemon's rights, so it is fixed text.
+	 * shell notes its own process group and wall-clock epoch. It runs with the daemon's rights, so it is fixed text.
 	 */
 	note(conversation: string): string {
 		if (WINDOWS) {
 			// On Windows, read the shell's own Windows PID without spawning a subprocess, export
 			// PINE_GROUP for its descendants, and drop PINE_GROUP_LEADER so only this shell keeps it in its PEB.
-			return `_pine_g=; read -r _pine_g < /proc/$$/winpid 2>/dev/null || :; export PINE_GROUP=\${_pine_g:-$$}; unset PINE_GROUP_LEADER _pine_g; echo "$PINE_GROUP" >> ${shq(forShell(this.file(conversation)))}; `;
+			return `_pine_g=; read -r _pine_g < /proc/$$/winpid 2>/dev/null || :; export PINE_GROUP=\${_pine_g:-$$}; unset PINE_GROUP_LEADER _pine_g; printf '%s %s\\n' "$PINE_GROUP" "$(date +%s 2>/dev/null || :)" >> ${shq(forShell(this.file(conversation)))}; `;
 		}
-		return `echo "$$" >> ${shq(forShell(this.file(conversation)))}; `;
+		return `printf '%s %s\\n' "$$" "$(date +%s 2>/dev/null || :)" >> ${shq(forShell(this.file(conversation)))}; `;
 	}
 
-	private groups(conversation: string): number[] {
+	private groupRecords(conversation: string): Array<{ id: number; notedAt?: number }> {
 		try {
-			return [...new Set(fs.readFileSync(this.file(conversation), "utf8").split("\n").map(Number).filter((n) => Number.isInteger(n) && n > 1))];
+			const byId = new Map<number, number | undefined>();
+			for (const line of fs.readFileSync(this.file(conversation), "utf8").split("\n")) {
+				const parts = line.trim().split(/\s+/);
+				const id = Number(parts[0]);
+				if (!Number.isInteger(id) || id <= 1) continue;
+				const ts = parts[1] ? Number(parts[1]) : undefined;
+				const notedAt = ts !== undefined && Number.isInteger(ts) && ts > 0 ? ts : undefined;
+				const prev = byId.get(id);
+				byId.set(id, notedAt !== undefined && (prev === undefined || notedAt > prev) ? notedAt : prev);
+			}
+			return [...byId.entries()].map(([id, notedAt]) => ({ id, notedAt }));
 		} catch {
 			return [];
 		}
@@ -570,19 +580,23 @@ export class Programs {
 
 	/** What this conversation's commands left running. Groups with nothing left in them are forgotten on the way. */
 	list(conversation: string): Program[] {
-		const groups = this.groups(conversation);
+		const groups = this.groupRecords(conversation);
 		if (!groups.length) return [];
-		const snap = this.snapshot(new Set(groups));
+		const snap = this.snapshot(new Set(groups.map((g) => g.id)));
 		// The process list could not be read: nothing can be said, and nothing is forgotten.
 		if (!snap) return [];
 		const all = snap.rows;
-		const alive: number[] = [];
+		const nowSec = Math.floor(Date.now() / 1000);
+		const dead = new Set<number>();
 		const left: Array<{ id: number; rows: Row[]; job?: Background }> = [];
 		const background = new Map(this.running(conversation).map((j) => [j.id, j]));
-		for (const id of groups) {
-			const rows = all.filter((r) => r.group === id);
-			if (!rows.length) continue;
-			alive.push(id);
+		for (const { id, notedAt } of groups) {
+			const maxAge = notedAt !== undefined ? Math.max(15, nowSec - notedAt + 15) : undefined;
+			const rows = all.filter((r) => r.group === id && (maxAge === undefined || r.seconds <= maxAge));
+			if (!rows.length) {
+				dead.add(id);
+				continue;
+			}
 			// While the shell that leads the group is there, its command is still being run: that
 			// is nothing left running, unless the command was put into the background.
 			// That one is known by its shell, whose command line names the record pine keeps of it.
@@ -591,9 +605,14 @@ export class Programs {
 			if (!leader) left.push({ id, rows });
 			else if (job && leader.command.includes(job.token)) left.push({ id, rows, job });
 		}
-		if (alive.length !== groups.length) {
-			if (alive.length) fs.writeFileSync(this.file(conversation), `${alive.join("\n")}\n`);
-			else fs.rmSync(this.file(conversation), { force: true });
+		if (dead.size) {
+			// Re-read before pruning so a group appended concurrently by a newly-started shell is never lost.
+			const current = this.groupRecords(conversation).filter((g) => !dead.has(g.id));
+			if (current.length) {
+				fs.writeFileSync(this.file(conversation), `${current.map((g) => (g.notedAt !== undefined ? `${g.id} ${g.notedAt}` : `${g.id}`)).join("\n")}\n`);
+			} else {
+				fs.rmSync(this.file(conversation), { force: true });
+			}
 		}
 		const pids = left.flatMap((p) => p.rows.map((r) => r.pid));
 		const ports = snap.ports ? filterPorts(snap.ports, pids) : listening(pids);

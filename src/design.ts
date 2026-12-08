@@ -110,6 +110,7 @@ export interface DesignWorkspaceInfo {
 	name: string;
 	createdAt: number;
 	updatedAt: number;
+	indexed?: boolean;
 	frames: DesignFrameLayout[];
 }
 
@@ -406,12 +407,20 @@ function lineAt(starts: number[], offset: number): number {
 
 export function decodeHtmlEntities(text: string): string {
 	return text
-		.replace(/&nbsp;/g, " ")
-		.replace(/&amp;/g, "&")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;|&apos;/g, "'");
+		.replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+			const cp = Number.parseInt(hex, 16);
+			return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+		})
+		.replace(/&#([0-9]+);?/g, (_, dec) => {
+			const cp = Number.parseInt(dec, 10);
+			return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+		})
+		.replace(/&nbsp;/gi, " ")
+		.replace(/&amp;/gi, "&")
+		.replace(/&lt;/gi, "<")
+		.replace(/&gt;/gi, ">")
+		.replace(/&quot;/gi, '"')
+		.replace(/&apos;/gi, "'");
 }
 
 export function escapeHtmlText(text: string): string {
@@ -468,8 +477,16 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		if (lt < 0) break;
 		i = lt;
 
-		// HTML comment <!-- ... -->
+		// HTML comment <!-- ... --> (including HTML5 abrupt empty comments <!--> and <!--->)
 		if (html.startsWith("<!--", i)) {
+			if (html.startsWith("<!-->", i)) {
+				i += 5;
+				continue;
+			}
+			if (html.startsWith("<!--->", i)) {
+				i += 6;
+				continue;
+			}
 			const end = html.indexOf("-->", i + 4);
 			i = end < 0 ? n : end + 3;
 			continue;
@@ -600,13 +617,16 @@ export function parseHtmlSource(html: string): ParsedHtml {
 		if (isVoid || selfClosing) continue;
 
 		// Raw-text elements (<script>, <style>, <textarea>, <title>): jump straight to matching closing tag.
+		// HTML5 closes a raw-text element on `</tag` followed by whitespace, `/`, or `>`.
 		if (RAW_TAGS.has(tag)) {
-			const re = new RegExp(`</${tag}\\s*>`, "gi");
+			const re = new RegExp(`</${tag}(?=[\\s/>]|$)`, "gi");
 			re.lastIndex = i;
 			const m = re.exec(html);
 			if (m) {
-				closeNode(node, m.index, m.index + m[0].length);
-				i = m.index + m[0].length;
+				const gt = html.indexOf(">", m.index + m[0].length);
+				const closeEnd = gt < 0 ? n : gt + 1;
+				closeNode(node, m.index, closeEnd);
+				i = closeEnd;
 			} else {
 				closeNode(node, n, n);
 				i = n;
@@ -703,7 +723,20 @@ export function extractArtboardMeta(html: string): DesignArtboardMeta {
 
 // ---- Relative path resolution & instrumentation ------------------------------------------------
 
-const URL_ATTRS = new Set(["src", "href", "poster", "xlink:href"]);
+const URL_ATTRS = new Set(["src", "href", "poster", "xlink:href", "action", "formaction"]);
+const DANGEROUS_TAGS = new Set(["script", "object", "embed", "applet", "base"]);
+
+function isDangerousUrl(raw: string, tag: string, attrName: string): boolean {
+	// Decode numeric/named entities and strip ASCII control chars & whitespace (HTML5 URL parsing ignores them).
+	const normalized = decodeHtmlEntities(raw).replace(/[\u0000-\u0020\u007f]+/g, "").toLowerCase();
+	if (/^(?:javascript|vbscript):/.test(normalized)) return true;
+	if (/^data:(?:text\/html|application\/xhtml|image\/svg\+xml)/i.test(normalized)) {
+		// Allow inline SVG data URIs only on <img> (where browsers forbid script execution); block on iframe/a/form/etc.
+		if (tag === "img" && attrName === "src" && /^data:image\/svg\+xml/i.test(normalized)) return false;
+		return true;
+	}
+	return false;
+}
 
 /** Resolves a relative URL against a design file's POSIX path (e.g. `designs/flyer.html` + `../img/a.png` -> `img/a.png`). */
 export function resolveRelativeAsset(baseFile: string, ref: string): string | undefined {
@@ -768,7 +801,7 @@ export function extractCssUrls(css: string): string[] {
 export function rewriteCssUrls(css: string, baseFile: string, assetMap: Record<string, string>): string {
 	return css.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/gi, (full, q: string, raw: string) => {
 		const resolved = resolveRelativeAsset(baseFile, raw);
-		if (!resolved || !assetMap[resolved]) return full;
+		if (!resolved || !Object.hasOwn(assetMap, resolved)) return full;
 		return `url(${q || '"'}${assetMap[resolved]}${q || '"'})`;
 	});
 }
@@ -810,7 +843,11 @@ export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap
 	const edits: TextEdit[] = [];
 
 	for (const node of parsed.nodes) {
-		if (stripScripts && node.tag === "script") {
+		if (stripScripts && DANGEROUS_TAGS.has(node.tag)) {
+			edits.push({ start: node.start, end: node.end, replace: "" });
+			continue;
+		}
+		if (stripScripts && node.tag === "meta" && node.attrs.some((a) => a.name === "http-equiv" && decodeHtmlEntities(a.value).trim().toLowerCase() === "refresh")) {
 			edits.push({ start: node.start, end: node.end, replace: "" });
 			continue;
 		}
@@ -828,18 +865,18 @@ export function instrumentHtml(html: string, opts: { baseFile?: string; assetMap
 				edits.push({ start: attr.start, end: attr.end, replace: `data-pine-id="${node.nodeId}"` });
 				continue;
 			}
-			if (stripScripts && attr.name.startsWith("on")) {
+			if (stripScripts && (attr.name.startsWith("on") || attr.name === "srcdoc")) {
 				edits.push({ start: attr.start, end: attr.end, replace: "" });
 				continue;
 			}
 			if (URL_ATTRS.has(attr.name)) {
 				const val = attr.value.trim();
-				if (stripScripts && /^\s*(?:javascript|vbscript):/i.test(val)) {
+				if (stripScripts && isDangerousUrl(val, node.tag, attr.name)) {
 					edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="#"` });
 					continue;
 				}
 				const resolved = resolveRelativeAsset(baseFile, val);
-				if (resolved && assetMap[resolved]) {
+				if (resolved && Object.hasOwn(assetMap, resolved)) {
 					edits.push({ start: attr.start, end: attr.end, replace: `${attr.name}="${escapeHtmlAttr(assetMap[resolved])}"` });
 				}
 			} else if (attr.name === "style" && attr.value.includes("url(") && Object.keys(assetMap).length) {

@@ -107,13 +107,19 @@ export async function exchange(
 			void channel.close().catch(() => {});
 			resolve();
 		};
+		const MAX_HEADER_BYTES = 64 * 1024;
 		// A chunked body: size lines and chunks, until the chunk of size 0.
 		const chunks = () => {
 			for (;;) {
 				const eol = indexOf(buf, CRLF);
-				if (eol < 0) return;
-				const size = parseInt(text.decode(buf.subarray(0, eol)), 16);
-				if (!Number.isFinite(size)) return reject(new Error("a chunk of the answer could not be read"));
+				if (eol < 0) {
+					if (buf.length > MAX_HEADER_BYTES) return reject(new Error("a chunk header is too large"));
+					return;
+				}
+				const rawSize = text.decode(buf.subarray(0, eol)).split(";")[0].trim();
+				if (!/^[0-9a-fA-F]{1,15}$/.test(rawSize)) return reject(new Error("a chunk of the answer could not be read"));
+				const size = parseInt(rawSize, 16);
+				if (!Number.isSafeInteger(size) || size < 0) return reject(new Error("a chunk of the answer could not be read"));
 				if (size === 0) return finish();
 				if (buf.length < eol + 2 + size + 2) return;
 				onBody(buf.slice(eol + 2, eol + 2 + size));
@@ -125,7 +131,14 @@ export async function exchange(
 			buf = concat(buf, data);
 			if (!head) {
 				const end = indexOf(buf, CRLFCRLF);
-				if (end < 0) return;
+				if (end < 0) {
+					if (buf.length > MAX_HEADER_BYTES) {
+						finished = true;
+						void channel.close().catch(() => {});
+						return reject(new Error("response headers are too large"));
+					}
+					return;
+				}
 				const [status, ...fields] = text.decode(buf.subarray(0, end)).split("\r\n");
 				const headers: Record<string, string> = {};
 				for (const f of fields) {
@@ -134,7 +147,16 @@ export async function exchange(
 				}
 				head = { status: Number(status.split(" ")[1]), headers };
 				chunked = /chunked/i.test(headers["transfer-encoding"] ?? "");
-				if (!chunked && headers["content-length"] !== undefined) left = Number(headers["content-length"]);
+				if (!chunked && headers["content-length"] !== undefined) {
+					const rawLen = headers["content-length"].trim();
+					const parsed = /^\d+$/.test(rawLen) ? Number(rawLen) : Number.NaN;
+					if (!Number.isSafeInteger(parsed) || parsed < 0) {
+						finished = true;
+						void channel.close().catch(() => {});
+						return reject(new Error("invalid Content-Length in response"));
+					}
+					left = parsed;
+				}
 				buf = buf.slice(end + 4);
 				try {
 					onHead(head);

@@ -82,10 +82,17 @@ function reason(e: unknown): string {
 }
 
 const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
+const unbracket = (host: string): string => (host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host);
 const hostName = (v: unknown, what: string): string => {
-	const host = String(v ?? "").trim();
-	if (!host || /[\s/:@]/.test(host.replace(/^\[.*\]$/, "x"))) throw new Error(`"${what}" is the name of a mail server alone, e.g. imap.example.com: no "imap://", no port, no path`);
-	return host;
+	const raw = String(v ?? "").trim();
+	const bare = unbracket(raw);
+	if (raw.startsWith("[") || raw.endsWith("]")) {
+		if (!(raw.startsWith("[") && raw.endsWith("]") && net.isIPv6(bare))) throw new Error(`"${what}" is not a valid IPv6 host address`);
+		return bare;
+	}
+	if (net.isIPv6(bare)) return bare;
+	if (!raw || /[\s/:@]/.test(raw)) throw new Error(`"${what}" is the name of a mail server alone, e.g. imap.example.com: no "imap://", no port, no path`);
+	return raw;
 };
 const portOf = (v: unknown, fallback: number, what: string): number => {
 	if (v === undefined) return fallback;
@@ -225,11 +232,22 @@ class Imap {
 		sock.on("close", () => this.end(said("the connection was closed")));
 	}
 
-	/** Let go of the socket, for it to be wrapped in TLS. */
+	/** Let go of the socket, for it to be wrapped in TLS. Rejects pipelined pre-TLS bytes (CVE-2011-0411). */
 	detach(): net.Socket {
 		this.sock.removeAllListeners("data");
 		this.sock.removeAllListeners("error");
 		this.sock.removeAllListeners("close");
+		if (this.queue.length || this.buf.length || this.need || this.cur.text || this.cur.literals.length) {
+			this.sock.destroy();
+			throw said("the server sent unexpected plaintext data after STARTTLS");
+		}
+		this.caps.clear();
+		this.buf = Buffer.alloc(0);
+		this.queue = [];
+		this.cur = { text: "", literals: [] };
+		this.lit = [];
+		this.litSize = 0;
+		this.need = 0;
 		return this.sock;
 	}
 
@@ -273,6 +291,7 @@ class Imap {
 			if (!m) {
 				this.cur.text += line;
 				if (/^\* \d+ (EXISTS|RECENT)\b/i.test(this.cur.text)) this.news++;
+				if (this.queue.length >= 2000) return this.fail("the server sent too many queued responses");
 				this.queue.push(this.cur);
 				this.cur = { text: "", literals: [] };
 				this.waiter?.();
@@ -280,7 +299,8 @@ class Imap {
 			}
 			this.cur.text += line.slice(0, m.index);
 			const n = Number(m[1]);
-			if (n > this.maxLiteral || this.cur.literals.length > 32) return this.fail("the server sent more than was asked for");
+			const usedBytes = this.cur.literals.reduce((sum, b) => sum + b.length, 0);
+			if (n > this.maxLiteral || usedBytes + n > this.maxLiteral || this.cur.literals.length >= 32) return this.fail("the server sent more than was asked for");
 			if (this.buf.length >= n) {
 				this.cur.literals.push(this.buf.subarray(0, n));
 				this.buf = this.buf.subarray(n);
@@ -337,7 +357,13 @@ class Imap {
 		const untagged: Response[] = [];
 		let pending = `${tag} `;
 		const answered = (r: Response): { untagged: Response[]; text: string } | undefined => {
-			if (!r.text.startsWith(`${tag} `)) return void untagged.push(r);
+			if (!r.text.startsWith(`${tag} `)) {
+				if (untagged.length >= 2000) {
+					this.fail("the server sent too many untagged responses");
+					throw said("the server sent too many untagged responses");
+				}
+				return void untagged.push(r);
+			}
 			const rest = r.text.slice(tag.length + 1);
 			if (/^OK\b/i.test(rest)) return { untagged, text: rest };
 			throw said(`the server refused to ${what}`, fatal);
@@ -402,9 +428,10 @@ class Imap {
 const arg = (s: string): string | Buffer => (/^[\x20-\x7e]*$/.test(s) ? `"${s.replace(/[\\"]/g, "\\$&")}"` : Buffer.from(s, "utf8"));
 
 function connect(host: string, port: number, secure: boolean, o: { local: boolean; insecure: boolean }): Promise<net.Socket> {
+	const bare = unbracket(host);
 	return new Promise((resolve, reject) => {
-		const opts = { host, port, ...reachOptions(host, o.local) };
-		const sock: net.Socket = secure ? tls.connect({ ...opts, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: !o.insecure }) : net.connect(opts);
+		const opts = { host: bare, port, ...reachOptions(bare, o.local) };
+		const sock: net.Socket = secure ? tls.connect({ ...opts, servername: net.isIP(bare) ? undefined : bare, rejectUnauthorized: !o.insecure }) : net.connect(opts);
 		const timer = setTimeout(() => sock.destroy(said("it did not answer in time")), pace.timeout);
 		sock.once(secure ? "secureConnect" : "connect", () => {
 			clearTimeout(timer);
@@ -420,8 +447,9 @@ function connect(host: string, port: number, secure: boolean, o: { local: boolea
 
 /** Wrap a connection that started in the clear into TLS. */
 function upgrade(plain: net.Socket, host: string, insecure: boolean): Promise<net.Socket> {
+	const bare = unbracket(host);
 	return new Promise((resolve, reject) => {
-		const sock = tls.connect({ socket: plain, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: !insecure });
+		const sock = tls.connect({ socket: plain, servername: net.isIP(bare) ? undefined : bare, rejectUnauthorized: !insecure });
 		const timer = setTimeout(() => sock.destroy(said("it did not answer in time")), pace.timeout);
 		sock.once("secureConnect", () => {
 			clearTimeout(timer);
@@ -948,6 +976,7 @@ export default async function mail(source: SourceApi): Promise<void> {
 		try {
 			await smtpSend({ host: smtpHost, port: Number(o.smtpPort ?? (signIn ? 587 : 465)), user, password, token: signedIn ? await signedIn.token(halt.signal) : undefined, local: o.local === true || isLocalHost(smtpHost), insecure, from: sender, to, message: composeMail({ from: sender, to, subject: title, text }) });
 		} catch (e) {
+			if (signedIn && /\b(535|530|534)\b|auth|xoauth|token|sign|cred/i.test(errText(e))) signedIn.spent();
 			throw new Error(`the mail was not sent: ${reason(e)}`);
 		}
 		return `sent to ${to}`;

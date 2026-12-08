@@ -76,7 +76,10 @@ export async function placeFiles(cfg: PineConfig, agent: AgentConfig, from: stri
 			if (r.code !== 0) throw new Error(`${names[i]} could not be put into ${agent.id}'s workspace (${r.stderr.trim().split("\n")[0] || "the copy failed"})`);
 		}
 	} else {
-		// No sandbox on this machine: the same place, checked the way a file from the owner is (`saveAttachments`).
+		// No sandbox on this machine: verify `inbox` is not a symlink escaping the workspace before mkdir.
+		const inboxDir = path.join(workspace, "inbox");
+		const inboxStat = fs.lstatSync(inboxDir, { throwIfNoEntry: false });
+		if (inboxStat?.isSymbolicLink() || (inboxStat && !isInside(workspace, realish(inboxDir)))) throw new Error(`the inbox folder of ${agent.id}'s workspace points outside the workspace`);
 		const dir = path.join(workspace, rel);
 		fs.mkdirSync(dir, { recursive: true });
 		if (!isInside(workspace, realish(dir))) throw new Error(`the inbox folder of ${agent.id}'s workspace points outside the workspace`);

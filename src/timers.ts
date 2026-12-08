@@ -8,12 +8,14 @@ import { errText, type Logger } from "./util.ts";
 
 type Field = Set<number> | null; // null: any value
 
+const MAX_DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
 function parseField(expr: string, min: number, max: number): Field {
-	if (expr === "*") return null;
+	if (expr === "*" || expr === "*/1") return null;
 	const out = new Set<number>();
 	for (const part of expr.split(",")) {
 		const m = part.match(/^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/);
-		if (!m) throw new Error(`invalid cron field "${expr}"`);
+		if (!m || (m[1] === "*" && m[2] !== undefined)) throw new Error(`invalid cron field "${expr}"`);
 		const step = m[3] ? Number(m[3]) : 1;
 		const from = m[1] === "*" ? min : Number(m[1]);
 		const to = m[1] === "*" ? max : m[2] !== undefined ? Number(m[2]) : m[3] ? max : from;
@@ -23,8 +25,15 @@ function parseField(expr: string, min: number, max: number): Field {
 	return out;
 }
 
-/** Five fields: minute hour day-of-month month day-of-week (0 or 7 is Sunday). Local time. */
-export function parseCron(expr: string): (d: Date) => boolean {
+interface CronFields {
+	minute: Field;
+	hour: Field;
+	dom: Field;
+	month: Field;
+	dow: Field;
+}
+
+function parseCronFields(expr: string): CronFields {
 	const f = expr.trim().split(/\s+/);
 	if (f.length !== 5) throw new Error(`cron expression needs 5 fields: "${expr}"`);
 	const minute = parseField(f[0], 0, 59);
@@ -33,6 +42,16 @@ export function parseCron(expr: string): (d: Date) => boolean {
 	const month = parseField(f[3], 1, 12);
 	const dowRaw = parseField(f[4], 0, 7);
 	const dow = dowRaw && new Set([...dowRaw].map((d) => d % 7));
+	if (!dow && dom && month) {
+		const possible = [...month].some((mo) => [...dom].some((day) => day <= MAX_DAYS_IN_MONTH[mo]));
+		if (!possible) throw new Error(`cron expression "${expr}" matches no valid calendar date`);
+	}
+	return { minute, hour, dom, month, dow };
+}
+
+/** Five fields: minute hour day-of-month month day-of-week (0 or 7 is Sunday). Local time. */
+export function parseCron(expr: string): (d: Date) => boolean {
+	const { minute, hour, dom, month, dow } = parseCronFields(expr);
 	return (d) => {
 		if (minute && !minute.has(d.getMinutes())) return false;
 		if (hour && !hour.has(d.getHours())) return false;
@@ -42,6 +61,40 @@ export function parseCron(expr: string): (d: Date) => boolean {
 		// As in cron: when both day fields are restricted, either may match.
 		return dom && dow ? domOk || dowOk : domOk && dowOk;
 	};
+}
+
+function nextCronTime(expr: string, fromMs: number): number | undefined {
+	const { minute, hour, dom, month, dow } = parseCronFields(expr);
+	const d = new Date((minuteOf(fromMs) + 1) * 60_000);
+	d.setSeconds(0, 0);
+	const limitYear = d.getFullYear() + 8;
+	const dayMatches = (dt: Date) => {
+		const domOk = !dom || dom.has(dt.getDate());
+		const dowOk = !dow || dow.has(dt.getDay());
+		return dom && dow ? domOk || dowOk : domOk && dowOk;
+	};
+	while (d.getFullYear() <= limitYear) {
+		if (month && !month.has(d.getMonth() + 1)) {
+			d.setMonth(d.getMonth() + 1, 1);
+			d.setHours(0, 0, 0, 0);
+			continue;
+		}
+		if (!dayMatches(d)) {
+			d.setDate(d.getDate() + 1);
+			d.setHours(0, 0, 0, 0);
+			continue;
+		}
+		if (hour && !hour.has(d.getHours())) {
+			d.setHours(d.getHours() + 1, 0, 0, 0);
+			continue;
+		}
+		if (minute && !minute.has(d.getMinutes())) {
+			d.setMinutes(d.getMinutes() + 1, 0, 0);
+			continue;
+		}
+		return d.getTime();
+	}
+	return undefined;
 }
 
 const minuteOf = (ms: number) => Math.floor(ms / 60_000);
@@ -197,13 +250,14 @@ export class Scheduler {
 				const route: RouteConfig = {
 					name: `schedule:${agent}:${e.key}`,
 					on: [e.s.topic],
+					// Only genuine timer events from Scheduler.fire() may trigger a schedule route.
+					when: { source: "timer" },
 					agent,
 					session: e.s.session ?? "main",
 					// The task as it was written, and a word on it when it comes late. Not a template of its own: braces in a task stay braces.
 					prompt: "{{payload.task}}{{payload.note}}",
 					preface: `[It is time for your schedule "${e.name}" (${whenText(e.s)}). It was set up at your owner's wish, and this is what it says to do now. If there is nothing to do or to tell, say so in one line.]`,
 					label: `schedule: ${e.name}`,
-					trust: "owner",
 				};
 				this.router.add(route);
 				this.routes.push(route.name);
@@ -280,11 +334,7 @@ export class Scheduler {
 		if (e.s.start) return undefined;
 		if (e.s.at !== undefined) return e.s.at;
 		if (e.s.every) return Date.now() + e.s.every;
-		const match = this.match(e.s.cron!);
-		const start = minuteOf(Date.now()) + 1;
-		// Far enough for anything a cron line can say, leap days aside.
-		for (let m = start; m < start + 366 * 24 * 60; m++) if (match(new Date(m * 60_000))) return m * 60_000;
-		return undefined;
+		return nextCronTime(e.s.cron!, Date.now());
 	}
 
 	private info(e: Entry): ScheduleInfo {
@@ -384,12 +434,15 @@ export class Scheduler {
 		const old = list[at];
 		const file = this.file(agentId);
 		const before = fs.readFileSync(file, "utf8");
+		const timerKey = `timer:${agentId ?? "global"}:${name}`;
+		const prevFired = this.kv.get<number>(timerKey);
 		this.drop(agentId, name);
 		try {
 			return this.add(agentId, this.check(raw));
 		} catch (e) {
 			fs.writeFileSync(file, before);
 			list.splice(at, 0, old);
+			if (prevFired !== undefined) this.kv.set(timerKey, prevFired);
 			this.wire();
 			this.arm();
 			throw e;

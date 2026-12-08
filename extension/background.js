@@ -262,12 +262,16 @@ async function leave(room) {
 
 /** The agent is done with its browser here: the tabs pine opened for this conversation are closed. The owner's stay. */
 async function clear(room) {
+	const gid = await groupOf(room);
 	for (const [id, of] of Object.entries(mine)) {
 		if (of !== room) continue;
 		const tabId = Number(id);
 		delete mine[id];
 		gone(tabId);
-		await chrome.tabs.remove(tabId).catch(() => {});
+		const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+		if (tab && gid !== undefined && tab.groupId === gid) {
+			await chrome.tabs.remove(tabId).catch(() => {});
+		}
 	}
 	save();
 	return {};
@@ -322,6 +326,9 @@ chrome.tabs.onUpdated.addListener(async (tabId, change) => {
 	if (was !== undefined && was !== room) {
 		gone(tabId);
 		await chrome.debugger.detach({ tabId }).catch(() => {});
+	} else if (mine[tabId] !== undefined && mine[tabId] !== room) {
+		delete mine[tabId];
+		save();
 	}
 	if (room === undefined || !rooms.has(room) || tabs.has(tabId)) return;
 	const targetInfo = await attach(tabId, room);

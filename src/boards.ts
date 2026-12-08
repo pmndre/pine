@@ -317,6 +317,7 @@ export class Boards {
 			if (item.state !== "open") return `task #${item.id} is ${item.state} already`;
 			const waits = this.waitsFor(item);
 			if (waits.length) return `task #${item.id} waits for ${waits.map((w) => `#${w}`).join(", ")}, which ${waits.length === 1 ? "is" : "are"} not done yet`;
+			if (o.from && !o.from(item)) return `task #${item.id} cannot be taken by this run`;
 		} else {
 			item = this.items(board.id, { kind: "task" }).find((t) => this.ready(t) && (o.from?.(t) ?? true));
 			if (!item) return "no task on this board is ready to be taken";
@@ -372,7 +373,10 @@ export class Boards {
 		const text = String(answer ?? "").trim();
 		if (!text) throw new Error("give the answer");
 		// The note is the answer, and says in a field which question it answers: whoever shows it can set the two apart.
-		this.post(board, { kind: "note", text, ...(item.result ? { data: { question: item.result.length > 600 ? `${item.result.slice(0, 600)}…` : item.result } } : {}), by: o.by, trust: o.trust, tainted: o.tainted, about: item.id, cause: o.cause });
+		// Copying the blocked task's question into the note carries its taint and untrusted origin along (Rule 14).
+		const tainted = o.tainted ?? (item.result ? item.tainted : undefined);
+		const trust: "owner" | "untrusted" = o.trust === "untrusted" || (item.result && item.trust === "untrusted") ? "untrusted" : o.trust;
+		this.post(board, { kind: "note", text, ...(item.result ? { data: { question: item.result.length > 600 ? `${item.result.slice(0, 600)}…` : item.result } } : {}), by: o.by, trust, tainted, about: item.id, cause: o.cause });
 		return this.reopen(id, { cause: o.cause });
 	}
 
@@ -389,9 +393,12 @@ export class Boards {
 		const rounds = Number(work.data?.reworked ?? 0);
 		if (rounds >= MAX_REWORK) return false;
 		const was = work.result ? `\n\nWhat the sub-agent before you answered:\n${cut(work.result, 600)}` : "";
+		// Both the check's report and the earlier result are embedded in the note, so their taint/trust must carry over (Rule 14).
+		const tainted = o.tainted ?? check.tainted ?? work.tainted;
+		const trust: "owner" | "untrusted" = o.trust === "untrusted" || check.trust === "untrusted" || work.trust === "untrusted" ? "untrusted" : o.trust;
 		// (The task is done again, as it stands: a task that was to look and report is not turned into one that changes
 		// what it looked at because a check found its report wrong.)
-		this.post(board, { kind: "note", text: `A sub-agent did this task before you, and a check found its result wrong or incomplete. Do the task again, as it is written, and get right what the check found. The task has not changed: change files only where the task itself says to (files it had you write are as that sub-agent left them).\n\nWhat the check found:\n${cut(check.result ?? "", 1200)}${was}`, data: { rework: rounds + 1 }, by: o.by, trust: o.trust, tainted: o.tainted, about: work.id, cause: o.cause });
+		this.post(board, { kind: "note", text: `A sub-agent did this task before you, and a check found its result wrong or incomplete. Do the task again, as it is written, and get right what the check found. The task has not changed: change files only where the task itself says to (files it had you write are as that sub-agent left them).\n\nWhat the check found:\n${cut(check.result ?? "", 1200)}${was}`, data: { rework: rounds + 1 }, by: o.by, trust, tainted, about: work.id, cause: o.cause });
 		this.setData(work.id, { ...(work.data ?? {}), reworked: rounds + 1 });
 		this.reopen(work.id, { cause: o.cause });
 		this.reopen(check.id, { cause: o.cause });

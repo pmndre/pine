@@ -3,10 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { Lexer, type Token } from "marked";
 import { Type } from "typebox";
+import { fetch as undiciFetch, FormData as UndiciFormData } from "undici";
 import { pruneFiles } from "../mime.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText, sleep, truncate, unfolded } from "../util.ts";
+import { guardFor, ownServer } from "./stream.ts";
 
 /**
  * A Telegram bot: the owner writes to it from wherever they are, and the agent answers there.
@@ -45,22 +47,15 @@ export const type: SourceType = {
 	plan(o) {
 		// Without a token yet (the owner is about to be asked for it) there is nothing to check.
 		if (o.token !== undefined && !/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(String(o.token))) throw new Error("that is not a bot token. @BotFather gives one that looks like 123456789:AAH... when a bot is created with /newbot");
-		if (o.apiBase !== undefined) {
-			let url: URL;
-			try {
-				url = new URL(o.apiBase);
-			} catch {
-				throw new Error(`"${o.apiBase}" is not an address`);
-			}
-			if (url.protocol !== "https:" && !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) throw new Error("a Bot API server of your own must be reached over https, or run on this machine");
-		}
+		const base = ownServer(o.apiBase, "https://api.telegram.org");
+		const custom = base !== "https://api.telegram.org";
 		const ids: number[] = o.allow ?? [];
 		return {
-			options: o,
+			options: { ...o, ...(custom ? { apiBase: base } : {}) },
 			opens: true,
 			owner: true,
 			does: [
-				"connect to Telegram as your bot and wait for messages",
+				custom ? `connect to the Bot API server ${base} as your bot and wait for messages (your bot token is sent there)` : "connect to Telegram as your bot and wait for messages",
 				ids.length ? `listen only to the Telegram user${ids.length === 1 ? "" : "s"} ${ids.join(", ")}` : "listen to nobody until you have paired your own account: the bot sends a code to the account that writes to it, and you type that code into pine",
 				"take what that account writes as coming from you, with everything your agents may do for you",
 				"send answers back to that chat, and nowhere else",
@@ -211,12 +206,13 @@ export default async function telegram(source: SourceApi): Promise<void> {
 	const token = String(o.token ?? "");
 	if (!token) throw new Error("the bot token is missing");
 	source.secret(token);
-	const base = String(o.apiBase ?? "https://api.telegram.org").replace(/\/+$/, "");
+	const base = ownServer(o.apiBase, "https://api.telegram.org");
+	const guard = guardFor(source, new URL(base).hostname, false, 180_000);
 	const stop = new AbortController();
 	source.onStop(() => stop.abort());
 
 	const api = async (method: string, body: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<any> => {
-		const res = await fetch(`${base}/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]) });
+		const res = await undiciFetch(`${base}/bot${token}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(timeoutMs)]), ...(guard ? { dispatcher: guard } : {}) });
 		const json: any = await res.json().catch(() => ({}));
 		if (!json.ok) throw Object.assign(new Error(`Telegram refused ${method}: ${json.description ?? res.status}`), { code: Number(json.error_code ?? res.status) });
 		return json.result;
@@ -287,12 +283,12 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const fits = chunks.length === 1 && chunks[0].html !== undefined && shownLength(chunks[0].html) <= MAX_CAPTION;
 		if (caption && !fits) await sendMarkdown(chatId, caption);
 		const upload = async (html: boolean) => {
-			const form = new FormData();
+			const form = new UndiciFormData();
 			form.set("chat_id", String(chatId));
 			if (fits) form.set("caption", html ? chunks[0].html! : caption);
 			if (fits && html) form.set("parse_mode", "HTML");
 			form.set(field, new Blob([new Uint8Array(file.bytes)], { type: file.mime }), file.name);
-			const res = await fetch(`${base}/bot${token}/${method}`, { method: "POST", body: form, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(180_000)]) });
+			const res = await undiciFetch(`${base}/bot${token}/${method}`, { method: "POST", body: form, redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(180_000)]), ...(guard ? { dispatcher: guard } : {}) });
 			const json: any = await res.json().catch(() => ({}));
 			if (!json.ok) throw new Error(`Telegram refused ${method}: ${json.description ?? res.status}`);
 		};
@@ -401,12 +397,35 @@ export default async function telegram(source: SourceApi): Promise<void> {
 		const best = sizes.filter((s) => (s.file_size ?? 0) <= MAX_PHOTO).at(-1);
 		if (!best) return undefined;
 		const file = await api("getFile", { file_id: best.file_id });
-		const res = await fetch(`${base}/file/bot${token}/${file.file_path}`, { signal: AbortSignal.timeout(30_000) });
-		if (!res.ok) return undefined;
-		const buf = Buffer.from(await res.arrayBuffer());
-		if (buf.length > MAX_PHOTO) return undefined;
-		const target = path.join(mediaDir, `${String(best.file_unique_id).replace(/[^A-Za-z0-9_-]/g, "")}.jpg`);
-		fs.writeFileSync(target, buf, { mode: 0o600 });
+		const relPath = typeof file?.file_path === "string" ? file.file_path : "";
+		if (!relPath || relPath.length > 512 || relPath.startsWith("/") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(relPath) || /[?#\\\x00-\x1f\x7f]/.test(relPath) || relPath.split("/").some((s: string) => !s || s === "." || s === "..")) return undefined;
+		const res = await undiciFetch(`${base}/file/bot${token}/${relPath}`, { redirect: "error", signal: AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]), ...(guard ? { dispatcher: guard } : {}) });
+		if (!res.ok || !res.body) {
+			await res.body?.cancel().catch(() => {});
+			return undefined;
+		}
+		const chunks: Buffer[] = [];
+		let size = 0;
+		const reader = res.body.getReader();
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				size += value.length;
+				if (size > MAX_PHOTO) {
+					await reader.cancel().catch(() => {});
+					return undefined;
+				}
+				chunks.push(Buffer.from(value));
+			}
+		} catch {
+			await reader.cancel().catch(() => {});
+			return undefined;
+		}
+		const buf = Buffer.concat(chunks);
+		const safeId = String(best.file_unique_id ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64) || "photo";
+		const target = path.join(mediaDir, `${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}-${safeId}.jpg`);
+		fs.writeFileSync(target, buf, { flag: "wx", mode: 0o600 });
 		return { path: target, mimeType: "image/jpeg" };
 	};
 
@@ -485,7 +504,7 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			return void api("answerCallbackQuery", { callback_query_id: c.id, text: ok ? "Answered" : "Already answered or gone" }).catch(() => {});
 		}
 		const m = String(c.data ?? "").match(/^ap:(\w+):([012])$/);
-		if (!heard(userId) || !m) return void api("answerCallbackQuery", { callback_query_id: c.id }).catch(() => {});
+		if (o.approvals === false || !heard(userId) || !m) return void api("answerCallbackQuery", { callback_query_id: c.id }).catch(() => {});
 		const ok = source.approvals.decide(m[1], m[2] !== "0", `telegram:${userId}`, m[2] === "2");
 		await api("answerCallbackQuery", { callback_query_id: c.id, text: ok ? (m[2] === "0" ? "Denied" : m[2] === "2" ? "Allowed for this conversation" : "Allowed") : "Already answered or expired" }).catch(() => {});
 	};

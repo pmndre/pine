@@ -1121,11 +1121,16 @@ def handle(cmd, p):
 		x2, y2 = round(num(p, "x2")), round(num(p, "y2"))
 		pid = int(p.get("pid") or 0)
 		under(pid, x, y)
+		under(pid, x2, y2)
 		steps = []
 		# In steps: an app only takes a drag for one when the pointer travels.
 		for i in range(1, 13):
 			steps += ["mousemove", round(x + (x2 - x) * i / 12), round(y + (y2 - y) * i / 12), "sleep", "0.015"]
-		must("mousemove", "--sync", x, y, "mousedown", 1, "sleep", "0.08", *steps, "sleep", "0.06", "mouseup", 1)
+		must("mousemove", "--sync", x, y, "mousedown", 1, "sleep", "0.08", *steps, "sleep", "0.06")
+		if pid and (not in_front(pid) or owner_at(x2, y2) != pid):
+			must("key", "Escape", "mouseup", 1)
+			raise RuntimeError("focus left the approved app during drag")
+		must("mouseup", 1)
 		return {}
 
 	if cmd == "scroll":

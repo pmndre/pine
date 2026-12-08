@@ -1237,13 +1237,13 @@ class ApprovalDialog implements Component {
 		const body = [
 			c.bold(c.yellow(this.fields.length ? "Approval needed, and something only you have" : "Approval needed")),
 			"",
-			`${c.gray("agent ")} ${this.req.agent}${this.req.task ? ` ${c.gray(`(task #${this.req.task})`)}` : ""}`,
+			`${c.gray("agent ")} ${asText(this.req.agent)}${this.req.task ? ` ${c.gray(`(task #${this.req.task})`)}` : ""}`,
 			`${c.gray("action")} ${c.bold(asText(this.req.tool))}`,
 			...asText(this.req.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`  ${l}`, inner)).slice(0, 12),
 			"",
 			...wrapTextWithAnsi(c.gray(`Why you are asked: ${asText(this.req.why)}`), inner),
-			...(this.req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${this.req.holds}: you are not asked about it again there.`), inner) : []),
-			...(this.req.remember ? wrapTextWithAnsi(c.gray(`"Always here" stops asking about ${this.req.remember} in this conversation.`), inner) : []),
+			...(this.req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${asText(this.req.holds)}: you are not asked about it again there.`), inner) : []),
+			...(this.req.remember ? wrapTextWithAnsi(c.gray(`"Always here" stops asking about ${asText(this.req.remember)} in this conversation.`), inner) : []),
 			...(!this.req.remember && !this.req.holds && !this.fields.length ? wrapTextWithAnsi(c.gray("You are asked about this each time: there is no \"always\" for it."), inner) : []),
 		];
 		// Each value is a block of its own: its name, what it is, and a bar to type into, with an empty
@@ -2218,7 +2218,7 @@ export class PineTui {
 		shown.pop();
 		if (shown.at(-1) instanceof Spacer) shown.pop();
 		// A model's text on one line: nothing in it may move the cursor or color the screen.
-		this.work(tab).add({ component: last, brief: () => short(oneLine(stripTerminalSequences(unfolded(said.block.text)).replace(/[\x00-\x1f\x7f]/g, " ")), 160) });
+		this.work(tab).add({ component: last, brief: () => short(oneLine(stripTerminalSequences(unfolded(said.block.text)).replace(/[\x00-\x1f\x7f\x80-\x9f]/g, " ")), 160) });
 	}
 
 	/** The turn is over: its work becomes one line, unless somebody opened it. */
@@ -2278,7 +2278,7 @@ export class PineTui {
 
 	/** A line that opens something on a click. */
 	private button(tab: Tab, text: string, run: () => void, gap = false): Button {
-		const b = new Button(new Text(text, 1, 0), run);
+		const b = new Button(new Text(asText(text, true), 1, 0), run);
 		this.add(tab, b, gap);
 		return b;
 	}
@@ -2312,7 +2312,7 @@ export class PineTui {
 			else if (got) slot.inner = new Picture(await prepare(got.bytes, got.mime, name));
 			else slot.inner = missing ? new Text(c.gray(missing), 1, 0) : undefined;
 		} catch (e) {
-			slot.inner = new Text(c.gray(`(picture ${name}: ${errText(e)})`), 1, 0);
+			slot.inner = new Text(c.gray(`(picture ${asText(name)}: ${asText(errText(e))})`), 1, 0);
 		}
 		this.tui.requestRender();
 	}
@@ -2321,7 +2321,8 @@ export class PineTui {
 	private keepVideo(bytes: Buffer, mime: string, name: string): string {
 		this.mediaDir ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pine-media-"));
 		const ext = SOUND_EXT[mime] ?? (mime === "video/webm" ? ".webm" : mime === "video/quicktime" ? ".mov" : ".mp4");
-		const file = path.join(this.mediaDir, `${this.mediaCount++}-${name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-60) || "video"}${/\.\w{2,5}$/.test(name) ? "" : ext}`);
+		const safe = name.replace(/[^A-Za-z0-9._-]+/g, "_").slice(-60) || "video";
+		const file = path.join(this.mediaDir, `${this.mediaCount++}-${safe.toLowerCase().endsWith(ext) ? safe : `${safe}${ext}`}`);
 		fs.writeFileSync(file, bytes, { mode: 0o600 });
 		return file;
 	}
@@ -2986,7 +2987,7 @@ export class PineTui {
 	 */
 	private attention(text: string): void {
 		if (!this.notify || this.focused || this.stopped) return;
-		this.opts.terminal.write(`\x07\x1b]9;${text.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 120)}\x1b\\`);
+		this.opts.terminal.write(`\x07\x1b]9;${text.replace(/[\x00-\x1f\x7f\x80-\x9f]/g, " ").slice(0, 120)}\x1b\\`);
 	}
 
 	/**
@@ -2995,7 +2996,8 @@ export class PineTui {
 	 */
 	private clipboardImage(): Promise<string | undefined> {
 		if (this.opts.clipboardImage) return this.opts.clipboardImage();
-		const file = path.join(os.tmpdir(), `pine-paste-${Date.now().toString(36)}.png`);
+		this.mediaDir ??= fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pine-media-"));
+		const file = path.join(this.mediaDir, `paste-${this.mediaCount++}-${Date.now().toString(36)}.png`);
 		const kept = () => {
 			try {
 				return fs.statSync(file).size > 0 ? file : (fs.rmSync(file, { force: true }), undefined);
@@ -3013,9 +3015,21 @@ export class PineTui {
 				return;
 			}
 			const [cmd, ...args] = process.env.WAYLAND_DISPLAY ? ["wl-paste", "-t", "image/png"] : ["xclip", "-selection", "clipboard", "-t", "image/png", "-o"];
-			const child = spawn(cmd, args, { stdio: ["ignore", fs.openSync(file, "w"), "ignore"] });
-			child.on("error", () => resolve(kept()));
-			child.on("close", () => resolve(kept()));
+			let fd: number | undefined;
+			try {
+				fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600);
+				const child = spawn(cmd, args, { stdio: ["ignore", fd, "ignore"] });
+				child.on("error", () => resolve(kept()));
+				child.on("close", () => resolve(kept()));
+			} catch {
+				resolve(undefined);
+			} finally {
+				if (fd !== undefined) {
+					try {
+						fs.closeSync(fd);
+					} catch {}
+				}
+			}
 		});
 	}
 
@@ -4220,7 +4234,7 @@ export class PineTui {
 	private renderHeader(width: number): string[] {
 		const line = new Line().add(c.bold(c.accent(" pine ")));
 		this.tabs.forEach((t, i) => {
-			const name = t.kind === "events" ? "events" : t.kind === "task" ? `${t.agent}↳#${t.task}` : !this.hasTitle(t.agent, t.session) ? t.agent : `${t.agent}·${this.titleOf(t.agent, t.session)}`;
+			const name = t.kind === "events" ? "events" : t.kind === "task" ? `${asText(t.agent)}↳#${t.task}` : !this.hasTitle(t.agent, t.session) ? asText(t.agent) : `${asText(t.agent)}·${asText(this.titleOf(t.agent, t.session))}`;
 			// A question that waits comes first: its task is still running, and a spinner would hide that it waits for the owner.
 			const mark = t.approvals.size ? c.yellow("!") : t.running.size ? c.yellow(SPINNER[this.frame % SPINNER.length]) : t.unread ? c.accent("•") : " ";
 			const star = t.kind === "chat" && this.pins.has(`${t.agent}:${t.session}`) ? "★ " : "";
@@ -4260,7 +4274,7 @@ export class PineTui {
 	private renderStatus(width: number): string[] {
 		const t = this.active;
 		let line = "";
-		if (this.notice) line = c.yellow(this.notice);
+		if (this.notice) line = c.yellow(asText(this.notice));
 		else if (this.voice) {
 			const v = this.voice;
 			line = v.fetching
@@ -4317,11 +4331,11 @@ export class PineTui {
 		// Each part opens its list on a click: agent, conversation, folder, model, reasoning, and the mode after them.
 		const line = new Line()
 			.add(" ")
-			.add(c.bold(t.agent), () => void this.pickAgent())
+			.add(c.bold(asText(t.agent)), () => void this.pickAgent())
 			.add(sep)
-			.add(c.gray(short(this.titleOf(t.agent, t.session), 32)), () => void this.pickSession())
+			.add(c.gray(short(asText(this.titleOf(t.agent, t.session)), 32)), () => void this.pickSession())
 			.add(sep)
-			.add(t.worktree ? c.cyan(`⎇ ${short(t.worktree.branch, 30)}`) : t.folder ? c.cyan(short(tilde(t.folder), 34)) : c.gray("no folder"), () => void (t.worktree ? this.worktreeMenu(t) : this.pickFolder()))
+			.add(t.worktree ? c.cyan(`⎇ ${short(asText(t.worktree.branch), 30)}`) : t.folder ? c.cyan(short(asText(tilde(t.folder)), 34)) : c.gray("no folder"), () => void (t.worktree ? this.worktreeMenu(t) : this.pickFolder()))
 			.add(sep)
 			.add(c.gray(this.modelOf(t) ?? ""), () => void this.pickModel())
 			.add(sep)

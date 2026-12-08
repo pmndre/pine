@@ -6,6 +6,7 @@ package pine.mobile.core
 
 import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -131,6 +132,7 @@ private fun frame(input: InputStream): String? {
 		val b = input.read()
 		if (b < 0) return null
 		if (b == '\n'.code && last == '\n'.code) return out.toString(Charsets.UTF_8).removeSuffix("\n")
+		if (out.size() >= 16 * 1024 * 1024) throw IOException("event frame too large")
 		out.write(b)
 		last = b
 	}

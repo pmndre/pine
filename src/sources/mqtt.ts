@@ -1,7 +1,9 @@
 import { Type } from "typebox";
+import { isLocalHost, reachOptions } from "../net.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText, matchesAny, parseDuration } from "../util.ts";
+import { capped, clip, shown } from "../watching.ts";
 
 /**
  * An MQTT broker: reports the messages on the topics you name. For home automation hubs, sensors,
@@ -30,6 +32,7 @@ export const type: SourceType = {
 			clientId: Type.Optional(Type.String({ description: "client id, for brokers that want a particular one" })),
 			minInterval: Type.Optional(Type.String({ description: 'drop messages that follow the last one on the same topic sooner than this, e.g. "30s". For devices that report many times a second' })),
 			insecureTls: Type.Optional(Type.Boolean({ description: "accept a certificate that cannot be verified, as devices with self-made ones need" })),
+			local: Type.Optional(Type.Boolean({ description: "set true only for a broker on your owner's own network whose name does not say so (for example a Tailscale name)" })),
 		},
 		{ additionalProperties: false },
 	),
@@ -41,6 +44,9 @@ export const type: SourceType = {
 			throw new Error(`"${o.url}" is not an address. An MQTT broker's looks like mqtt://192.168.1.10:1883`);
 		}
 		if (!["mqtt:", "mqtts:", "ws:", "wss:"].includes(url.protocol)) throw new Error("an MQTT broker's address starts with mqtt://, mqtts://, ws:// or wss://");
+		if (url.username || url.password) throw new Error('do not put a user name or password in "url": use "username" and "password" (asked of your owner) instead');
+		const local = o.local === true || isLocalHost(url.hostname);
+		if ((o.password || o.username) && !local && (url.protocol === "mqtt:" || url.protocol === "ws:")) throw new Error('a broker outside your owner\'s network with credentials must use mqtts:// or wss:// (or set "local": true for one on their network)');
 		const topics = (Array.isArray(o.topics) ? o.topics : String(o.topics).split(",")).map((t: string) => t.trim()).filter(Boolean);
 		if (!topics.length) throw new Error(`needs "topics": which MQTT topics to listen to`);
 		if (o.minInterval) parseDuration(o.minInterval);
@@ -53,24 +59,41 @@ export default async function mqttSource(source: SourceApi): Promise<void> {
 	const { default: mqtt } = await import("mqtt");
 	const o = source.options;
 	if (typeof o.url !== "string") throw new Error(`needs "url", for example mqtt://192.168.1.10:1883`);
+	const url = new URL(o.url);
+	if (!["mqtt:", "mqtts:", "ws:", "wss:"].includes(url.protocol)) throw new Error("an MQTT broker's address starts with mqtt://, mqtts://, ws:// or wss://");
+	if (url.username || url.password) throw new Error('do not put a user name or password in "url": use "username" and "password" instead');
+	const local = o.local === true || isLocalHost(url.hostname);
+	if ((o.password || o.username) && !local && (url.protocol === "mqtt:" || url.protocol === "ws:")) throw new Error("a broker outside your owner's network with credentials must use mqtts:// or wss://");
 	const topics: string[] = (Array.isArray(o.topics) ? o.topics : o.topics ? [o.topics] : []).map(String);
 	if (!topics.length) throw new Error(`needs "topics": which MQTT topics to listen to`);
 	const minMs = o.minInterval !== undefined ? parseDuration(o.minInterval) : 0;
 	source.secret(o.password);
 
-	const client = mqtt.connect(o.url, { username: o.username, password: o.password, clientId: o.clientId ?? `pine-${source.name}-${process.pid}`, reconnectPeriod: 5000, connectTimeout: 10_000, rejectUnauthorized: o.insecureTls !== true });
+	const reach = reachOptions(url.hostname, local);
+	const client = mqtt.connect(o.url, {
+		username: o.username,
+		password: o.password,
+		clientId: o.clientId ?? `pine-${source.name}-${process.pid}`,
+		reconnectPeriod: 5000,
+		connectTimeout: 10_000,
+		rejectUnauthorized: o.insecureTls !== true,
+		...reach,
+		...(url.protocol === "ws:" || url.protocol === "wss:" ? { wsOptions: { ...reach, rejectUnauthorized: o.insecureTls !== true } } : {}),
+	} as any);
 	source.onStop(() => new Promise<void>((r) => client.end(true, {}, () => r())));
 	client.on("error", (e) => source.log.warn("mqtt error", errText(e)));
 	client.on("connect", () => {
-		source.log.info(`connected to ${new URL(o.url).host}`);
+		source.log.info(`connected to ${url.host}`);
 		for (const t of topics) client.subscribe(t, (err) => err && source.log.warn(`subscribe ${t} failed`, errText(err)));
 	});
 	const last = new Map<string, number>();
+	const cap = capped(60);
 	client.on("message", (topic, buf) => {
 		const now = Date.now();
 		if (minMs && now - (last.get(topic) ?? 0) < minMs) return;
 		last.set(topic, now);
 		if (last.size > 5000) last.clear();
+		if (!cap.ok()) return;
 		const text = buf.length > 256 * 1024 ? "" : buf.toString("utf8");
 		let value: unknown = text;
 		try {
@@ -78,7 +101,8 @@ export default async function mqttSource(source: SourceApi): Promise<void> {
 		} catch {
 			// plain text
 		}
-		source.emit("message", { topic, value });
+		const dropped = cap.dropped();
+		source.emit("message", { topic: clip(topic, 200), value: shown(value), ...(dropped ? { dropped } : {}) });
 	});
 
 	// Sending: only to the topics the owner put on the list, and never to a filter.

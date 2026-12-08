@@ -243,7 +243,12 @@ export class HttpServer {
 		};
 		try {
 			const url = new URL(req.url ?? "/", "http://pine.local");
-			const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+			let parts: string[];
+			try {
+				parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+			} catch {
+				throw new HttpError(400, "invalid URL encoding");
+			}
 			const method = req.method ?? "GET";
 
 			if (method === "GET" && url.pathname === "/health") return send(200, { ok: true });
@@ -472,7 +477,7 @@ export class HttpServer {
 				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
-				req.on("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));
+				res.once("close", () => !res.writableEnded && body.cancelOnDisconnect && this.manager.cancel(task.id));
 				return send(200, await this.manager.wait(task.id));
 			}
 			// The Pine app: a command of an answer that the owner ran in their terminal is still running, or has ended.
@@ -1028,11 +1033,29 @@ export class HttpServer {
 	private async json(req: http.IncomingMessage, limit = MAX_BODY): Promise<unknown> {
 		if (!(req.headers["content-type"] ?? "").startsWith("application/json")) throw new HttpError(415, "content-type must be application/json");
 		const buf = await this.raw(req, limit);
+		let parsed: unknown;
 		try {
-			return buf.length ? JSON.parse(buf.toString("utf8")) : {};
+			parsed = buf.length ? JSON.parse(buf.toString("utf8")) : {};
 		} catch {
 			throw new HttpError(400, "invalid JSON");
 		}
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new HttpError(400, "JSON body must be an object");
+		return parsed;
+	}
+
+	private hitLimit(key: string, max: number): void {
+		const now = Date.now();
+		if (this.hits.size > 400) {
+			for (const [k, times] of this.hits) {
+				const live = times.filter((t) => now - t < 60_000);
+				if (live.length) this.hits.set(k, live);
+				else this.hits.delete(k);
+			}
+		}
+		const recent = (this.hits.get(key) ?? []).filter((t) => now - t < 60_000);
+		if (recent.length >= max) throw new HttpError(429, "too many requests");
+		recent.push(now);
+		this.hits.set(key, recent);
 	}
 
 	/** A webhook: outside content by definition, so the event is untrusted whatever it says. */
@@ -1042,29 +1065,25 @@ export class HttpServer {
 		// arrives through a tunnel or proxy that forwards /hook/ under its own name, and a real
 		// sender sends no Origin, so the page check alone leaves those working.
 		this.guardWebPage(req);
-		const hook = this.cfg.http!.hooks[name];
+		const hook = Object.hasOwn(this.cfg.http!.hooks, name) ? this.cfg.http!.hooks[name] : undefined;
 		// A running event source of type webhook (or one of your own) takes requests under its name.
 		const sourceHook = hook ? undefined : this.sources?.hookFor(name);
 		if (!hook && !sourceHook) throw new HttpError(404, "not found");
-		const now = Date.now();
-		if (this.hits.size > 200) {
-			for (const [k, times] of this.hits) {
-				const live = times.filter((t) => now - t < 60_000);
-				if (live.length) this.hits.set(k, live);
-				else this.hits.delete(k);
-			}
-		}
-		const recent = (this.hits.get(name) ?? []).filter((t) => now - t < 60_000);
-		if (recent.length >= 120) throw new HttpError(429, "too many requests");
-		recent.push(now);
-		this.hits.set(name, recent);
+		const peer = req.socket.remoteAddress ?? "unknown";
+		const failKey = `auth:${name}:${peer}`;
+		const failRecent = (this.hits.get(failKey) ?? []).filter((t) => Date.now() - t < 60_000);
+		if (failRecent.length >= 60) throw new HttpError(429, "too many requests");
 
 		const body = await this.raw(req);
 		if (sourceHook) {
 			try {
+				this.hitLimit(name, 120);
 				await sourceHook({ headers: req.headers, body });
 			} catch (e) {
-				throw new HttpError(typeof (e as any)?.status === "number" ? (e as any).status : 500, typeof (e as any)?.status === "number" ? errText(e) : "internal error");
+				if (e instanceof HttpError) throw e;
+				const status = typeof (e as any)?.status === "number" ? (e as any).status : 500;
+				if (status === 401 || status === 403) this.hitLimit(failKey, 60);
+				throw new HttpError(status, typeof (e as any)?.status === "number" ? errText(e) : "internal error");
 			}
 			return { id: 0 };
 		}
@@ -1073,8 +1092,13 @@ export class HttpServer {
 			const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
 			const sig = String(req.headers["x-hub-signature-256"] ?? req.headers["x-signature"] ?? "").replace(/^sha256=/, "");
 			const expected = crypto.createHmac("sha256", hook.secret).update(body).digest("hex");
-			if (!(bearer && timingSafeEqual(bearer, hook.secret)) && !(sig && timingSafeEqual(sig, expected))) throw new HttpError(401, "bad signature");
+			if (!(bearer && timingSafeEqual(bearer, hook.secret)) && !(sig && timingSafeEqual(sig, expected))) {
+				this.hitLimit(failKey, 60);
+				throw new HttpError(401, "bad signature");
+			}
 		}
+		// Count authenticated deliveries separately from failed auth probes so unauthenticated traffic cannot starve signed hooks.
+		this.hitLimit(name, 120);
 		let payload: unknown;
 		try {
 			payload = JSON.parse(body.toString("utf8"));

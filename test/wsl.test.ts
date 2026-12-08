@@ -53,8 +53,10 @@ async function distribution() {
 	fs.mkdirSync(bin, { recursive: true });
 	const log = path.join(dir, "log");
 	fs.writeFileSync(log, "");
-	// The daemon inside: a server that answers the control API's overview to its token alone.
-	const server = http.createServer((req, res) => res.writeHead(req.headers.authorization === "Bearer wsl-token" ? 200 : 401).end("{}"));
+	// The daemon inside: a server that answers /health and the control API's overview to its token alone.
+	const server = http.createServer((req, res) =>
+		req.url === "/health" ? res.writeHead(200).end('{"ok":true}') : res.writeHead(req.headers.authorization === "Bearer wsl-token" ? 200 : 401).end("{}"),
+	);
 	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const port = (server.address() as any).port;
 	// The pine the app put there: its service line, then it holds the connection as `pine service` does.

@@ -187,10 +187,10 @@ export class Quotas {
 	 */
 	async ask(provider: string | undefined, auth: QuotaAuth | undefined): Promise<Quota | undefined> {
 		if (!provider || !hasQuota(provider) || !auth?.isUsingOAuth(provider)) return this.get(provider);
-		const now = Date.now();
-		if (now - (this.asked.get(provider) ?? 0) < ASK_EVERY_MS) return this.get(provider);
 		const running = this.asking.get(provider);
 		if (running) return running;
+		const now = Date.now();
+		if (now - (this.asked.get(provider) ?? 0) < ASK_EVERY_MS) return this.get(provider);
 		this.asked.set(provider, now);
 		const going = this.fetchUsage(provider, auth)
 			.then((q) => {

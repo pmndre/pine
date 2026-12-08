@@ -36,8 +36,8 @@ import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmark
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
 import type { Bus, Kv, State, TaskStore } from "./store.ts";
 import { asksAtEnd, type Board, type BoardItem, type Boards, verdictOf } from "./boards.ts";
-import { editJson, removeServer } from "./mcp-config.ts";
-import { fetchToFile, localTarget } from "./net.ts";
+import { cleanStalePiMcp, editJson, removeServer } from "./mcp-config.ts";
+import { fetchToFile, hostMatches, localTarget, normalizeHost } from "./net.ts";
 import { APP_LOOK, appTarget, computerSession } from "./computer.ts";
 import { sandboxedFileTools, sandboxExec, sniffImage } from "./sandbox-fs.ts";
 import { handedText } from "./handover.ts";
@@ -231,6 +231,34 @@ ${PROMPT_LIMITS_TAIL}`;
 /** Up to this many characters, an instruction file that was rewritten during a conversation is said again in a note. */
 const REWRITTEN_IN_NOTE = 8000;
 const sessionKey = (name: string) => safeName(name).replace(/^_+/, "") || "main";
+
+const SESSION_LEVEL_RX = /~(safe|manual|auto|bypass|plan)$/;
+
+/** Parse a stored session key `<base>(~<level>)?(~u)?` back into its base session name and optional stricter level cap. */
+export function parseSessionKey(raw: string): { session: string; level?: Level } {
+	const noUntrusted = raw.replace(/~u$/, "");
+	const m = SESSION_LEVEL_RX.exec(noUntrusted);
+	if (!m) return { session: noUntrusted };
+	return { session: noUntrusted.slice(0, m.index), level: m[1] as Level };
+}
+
+/** Read a text file safely, refusing symlinks when `noFollow` is set and enforcing root containment when `root` is given. */
+function readContainedText(file: string, root?: string, noFollow = false): string | undefined {
+	try {
+		if (root && !isInside(realish(root), realish(file))) return undefined;
+		const target = noFollow ? file : realish(file);
+		const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+		const fd = fs.openSync(target, flags);
+		try {
+			if (!fs.fstatSync(fd).isFile()) return undefined;
+			return fs.readFileSync(fd, "utf8");
+		} finally {
+			fs.closeSync(fd);
+		}
+	} catch {
+		return undefined;
+	}
+}
 /**
  * A failure of the model server that passes by itself: asked again a little later, the same request is answered.
  * pi asks again a few times within a run; this is for what is left when it gave up. A limit of the account (a
@@ -554,7 +582,12 @@ interface Steering {
 	text: string;
 	/** What the work is given: the owner's message with pine's word that it is to be answered. */
 	said: string;
+	kind: Task["kind"];
 	images?: ImageRef[];
+	tainted?: string;
+	reply?: Task["reply"];
+	event?: PineEvent;
+	level?: Level;
 	read: boolean;
 }
 
@@ -801,8 +834,9 @@ export class AgentManager {
 	openerEnv(live: Live, who: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 		const http = this.cfg.http;
 		if (!http || !http.port) return env;
-		const key = `${live.perm}|${who}`;
-		let word = [...this.openWords].find(([, o]) => `${o.live.perm}|${o.who}` === key)?.[0];
+		// Key per Live instance (agent:session), never by shared live.perm, so sub-agents cannot overwrite or revoke the parent's opener token.
+		const key = `${live.agent.id}:${live.key}|${who}`;
+		let word = [...this.openWords].find(([, o]) => `${o.live.agent.id}:${o.live.key}|${o.who}` === key)?.[0];
 		if (!word) {
 			word = randomBytes(24).toString("base64url");
 			this.openWords.set(word, { live, who, times: [] });
@@ -826,6 +860,7 @@ export class AgentManager {
 		const url = checked.url;
 		const tell = (note: string) => (live.opened ??= []).push(`[pine: ${note}]`);
 		if (live.trust !== "owner") return { status: 403, text: "pine: not opened: this run was started from outside, and opens nothing in your owner's browser. Give the link in your answer." };
+		if (live.mode() === "plan") return { status: 403, text: "pine: not opened: you are in plan mode, which opens nothing in your owner's browser. Give the link in your answer." };
 		const now = Date.now();
 		o.times = o.times.filter((t) => now - t < 60_000);
 		if (o.times.length >= 5) return { status: 429, text: "pine: not opened: five pages in a minute is enough. Give the link in your answer." };
@@ -877,6 +912,7 @@ export class AgentManager {
 		this.approvals = deps.approvals;
 		this.log = deps.log;
 		this.acp = new AcpHost(deps.cfg, deps.log, (id) => this.acpConversation(id));
+		cleanStalePiMcp(deps.cfg.dataDir);
 		this.limiter = new Limiter(deps.cfg.limits.maxConcurrentRuns);
 		this.slots = new SlotBook(
 			this.kv.get<Record<string, Array<Occupant | undefined>>>("slots") ?? undefined,
@@ -1441,9 +1477,10 @@ export class AgentManager {
 		const quotes = fitted.length ? fitted : undefined;
 		const written = quotes ? withQuotes(quotes, o.prompt) : o.prompt;
 		// A message of the owner's own in a conversation that works on a goal: the goal waits for their word (src/goals.ts).
-		if (trust === "owner" && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
+		// Never let tainted events (e.g. untrusted source deliveries with `reply`) pause a goal or inject into a swarm.
+		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
 		// And one in a conversation whose swarm waits for their answer: the swarm goes on with it (src/swarm.ts).
-		if (trust === "owner" && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
+		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
 		let images = o.images;
 		if (o.attachments?.length) {
@@ -1489,7 +1526,7 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, images, read: false };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
 				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
@@ -2825,6 +2862,7 @@ export class AgentManager {
 		}
 		const folderDirs = [...repoFolders].slice(0, 30);
 		const auth = await resolveGitHubToken(this.cfg);
+		if (auth?.token) this.sources?.keepOut([auth.token]);
 		const configured = Boolean(auth);
 		const now = Date.now();
 		const slugTargets = new Map<string, string>();
@@ -3796,7 +3834,7 @@ export class AgentManager {
 			this.turns.rename(agentId, `${a}${end}`, `${b}${end}`);
 		}
 		// Per-conversation overrides and worktree keep their values under the new session key.
-		for (const mark of ["folder", "model", "thinking", "mode", "group", "worktree"]) {
+		for (const mark of ["folder", "model", "thinking", "mode", "group", "worktree", "chrome"]) {
 			const v = mark === "worktree" ? this.worktreeOf(agentId, a) : this.kv.get(`${mark}:${agentId}:${a}`);
 			this.kv.set(`${mark}:${agentId}:${a}`, null);
 			if (v) this.kv.set(`${mark}:${agentId}:${b}`, v);
@@ -5355,7 +5393,25 @@ export class AgentManager {
 				try {
 					live.session.clearQueue();
 				} catch {}
-				if (!this.stopping) for (const { text } of live.steering.splice(0)) this.submit({ agent: agent.id, session: task.session.replace(/~u$/, ""), prompt: text, trust: live.trust, kind: "prompt", priority: 10, requeued: true });
+				if (!this.stopping) {
+					const parsed = parseSessionKey(task.session);
+					for (const s of live.steering.splice(0)) {
+						this.submit({
+							agent: agent.id,
+							session: parsed.session,
+							level: s.level ?? parsed.level ?? task.meta.level,
+							prompt: s.text,
+							trust: live.trust,
+							kind: s.kind,
+							images: s.images,
+							tainted: s.tainted,
+							reply: s.reply,
+							event: s.event,
+							priority: 10,
+							requeued: true,
+						});
+					}
+				}
 				if (live.tainted) this.taints.set(task.id, live.tainted);
 				live.current = undefined;
 				live.lastUsed = Date.now();
@@ -5507,9 +5563,11 @@ export class AgentManager {
 		const res: TaskResult[] = rows.map((t, i) => (t ? this.resultOf(t) : { id: ids[i], agent: done.agent, status: "cancelled", text: "", error: "removed" }));
 		const trust = parent.meta.trust ?? "untrusted";
 		try {
+			const parsed = parent.session.startsWith("_t") ? { session: "main", level: undefined } : parseSessionKey(parent.session);
 			this.submit({
 				agent: parent.agent,
-				session: parent.session.startsWith("_t") ? "main" : parent.session.replace(/~u$/, ""),
+				session: parsed.session,
+				level: parsed.level ?? parent.meta.level,
 				kind: "notify",
 				prompt: `[answer of the sub-agents you started without waiting (tasks ${ids.map((id) => `#${id}`).join(", ")})]\n${subtaskReport(res)}`,
 				shown: subtaskReport(res),
@@ -5574,9 +5632,11 @@ export class AgentManager {
 			const head = task.kind === "thread" ? `[answer from conversation "${threadName}" (${task.agent}:${task.session})]` : `[answer to task #${task.id} that you handed to agent ${task.agent}]`;
 			const noteLabel = task.kind === "thread" ? (status === "done" ? `${task.agent} (${threadName}) answered` : `${task.agent} (${threadName}) could not finish`) : status === "done" ? `${task.agent} answered task #${task.id}` : `${task.agent} could not finish task #${task.id}`;
 			try {
+				const parsed = n.session.startsWith("_t") ? { session: "main", level: undefined } : parseSessionKey(n.session);
 				this.submit({
 					agent: n.agent,
-					session: n.session.startsWith("_t") ? "main" : n.session.replace(/~u$/, ""),
+					session: parsed.session,
+					level: parsed.level,
 					kind: "notify",
 					// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
 					prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
@@ -6103,9 +6163,9 @@ export class AgentManager {
 					// pi also discovers skills and instruction files in the user's home and in the folders
 					// above the workspace. An agent gets only what its own configuration names.
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
-					// Exactly the files pine names, read here: pi's own search would also take what lies in
+					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
-					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder).map((f) => ({ path: f, content: fs.readFileSync(f, "utf8") })) }),
+					agentsFilesOverride: () => ({ agentsFiles: this.instructionFiles(agent, folder).flatMap((f) => { const content = this.readInstructionFile(agent, folder, f); return content === undefined ? [] : [{ path: f, content }]; }) }),
 				},
 			});
 			const thinkingLevel = (live.thinking ?? (trust === "owner" ? this.sessionThinking(agent.id, this.permSession(task)) : undefined) ?? agent.thinking) as any;
@@ -6581,7 +6641,7 @@ export class AgentManager {
 			this.log.info(`conversation ${live.perm} has read outside content and may change the agent's own memory, instructions and skills`);
 		};
 		/** The own file a shell command writes, as far as its words say. */
-		const ownWrites = (command: string) => reaches(command, where(), { relative: true }).find((r) => r.write && isOwn(roots, realish(r.path)))?.path;
+		const ownWrites = (command: string) => reaches(command, where(), { relative: true, unlimited: true }).find((r) => r.write && isOwn(roots, realish(r.path)))?.path;
 		// What the conversation was granted before this session existed (a sub-agent starting later, or
 		// the conversation's own session coming back after a pause) applies from the start.
 		const sync = () => {
@@ -6837,7 +6897,7 @@ export class AgentManager {
 		// including that server's host lists.
 		const web = Object.values(profile.mcp).find((s) => s.enabled !== false && (s.pine === "web" || s.pine === "browser"));
 		const webOptions = (Object.values(profile.mcp).find((s) => s.enabled !== false && s.pine === "web")?.options ?? {}) as { allowHosts?: string[]; denyHosts?: string[]; allowPrivate?: boolean };
-		const listed = (list: string[] | undefined, host: string) => (list ?? []).some((h) => host === h || host.endsWith(`.${h}`));
+		const listed = hostMatches;
 		const webAllows = (host: string): string | true => {
 			if (!web) return `${host} is not one of your MCP servers, and this conversation has no network access. Ask your owner with request_access (network: true), then try again`;
 			if (listed(webOptions.denyHosts, host)) return `${host} is on the deny list of your web access`;
@@ -6847,7 +6907,7 @@ export class AgentManager {
 		const reachable = (url: unknown) => {
 			try {
 				const u = new URL(String(url));
-				return serverOrigins.has(u.origin) || webAllows(u.hostname.replace(/^\[|\]$/g, "")) === true;
+				return serverOrigins.has(u.origin) || webAllows(normalizeHost(u.hostname)) === true;
 			} catch {
 				return false;
 			}
@@ -7023,7 +7083,7 @@ export class AgentManager {
 							try {
 								if (sandboxFs) {
 									fs.chmodSync(got.file, 0o644);
-									const r = await sandboxExec(sandboxFs, ["/bin/sh", "-c", 'mkdir -p "$(dirname "$2")" && cp "$1" "$2"', "sh", got.file, tilde(p.path)], { signal });
+									const r = await sandboxExec(sandboxFs, ["/bin/sh", "-c", 'mkdir -p -- "$(dirname -- "$2")" && cp -- "$1" "$2"', "sh", got.file, tilde(p.path)], { signal });
 									if (r.code !== 0) throw new Error(`could not save to ${p.path}: ${r.stderr.trim() || `exit ${r.code}`}`);
 								} else {
 									const expanded = tilde(p.path);
@@ -7149,12 +7209,13 @@ export class AgentManager {
 					if (!jail && this.effectiveLevel(agent, live) === "safe") return { block: true, reason: "Not run: you are in safe mode, which runs your shell in a sandbox, and this machine has none. Your file tools work. Tell your owner what you wanted to run: they can switch you to auto mode, where your shell runs with their rights." };
 					// Without a sandbox nothing of the operating system keeps a command out of pine's own
 					// files. What the command names is read instead (pineOwn): a net, said to be one.
-					const own = boxed() ? undefined : pineOwn(command, { home: roots.home, own: [...roots.ownedRead, ...roots.ownedWrite], received: roots.sources, acpRead: roots.acpRead, code: realish(PINE_ROOT), cwd: roots.cwd, ownerHome: realish(os.homedir()), port: cfg.http ? cfg.http.port : undefined });
+					const own = boxed() ? undefined : pineOwn(command, { home: roots.home, ownRead: roots.ownedRead, ownWrite: roots.ownedWrite, received: roots.sources, acpRead: roots.acpRead, code: realish(PINE_ROOT), cwd: roots.cwd, ownerHome: realish(os.homedir()), port: cfg.http ? cfg.http.port : undefined });
 					if (own) return { block: true, reason: pineOwnRefusal(own) };
 				}
 				const fileKind = FILE_TOOLS[tool];
 				// The owner has said yes to this very call (and manual mode does not ask about it again).
-				let answered = false;
+				let answeredManual = false;
+				let answeredCall = false;
 				// The owner just granted sandbox access for this call: manual mode does not ask a second time,
 				// though critical actions, the approve list and sending after outside content still do.
 				let grantedHere = false;
@@ -7227,7 +7288,7 @@ export class AgentManager {
 						});
 						roots.ownOpen = ownOpenNow();
 						if (!roots.ownOpen) return { block: true, reason: refusal(run.ownRefused ? "they said no" : by) };
-						if (mine) answered = true;
+						if (mine) answeredManual = true;
 					}
 				}
 				if (fileKind) {
@@ -7302,7 +7363,7 @@ export class AgentManager {
 							),
 						);
 						if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). The browser cannot open ${local.key}. Do not retry; tell the user what you wanted to look at and why.` };
-						answered = true;
+						answeredCall = true;
 					}
 					this.allowLocal(sessionId, local.key);
 				}
@@ -7352,7 +7413,7 @@ export class AgentManager {
 							});
 							if (!allowedApp()) return { block: true, reason: `not approved (${by}). ${screen ? "You may not look at the whole screen" : `You may not operate ${app.name}`} in this conversation. Do not retry; tell the user what you wanted to do and why.` };
 							// The yes was given looking at this very call; one that only waited for it is judged like any later one.
-							if (mine) answered = true;
+							if (mine) answeredCall = true;
 						}
 					}
 				}
@@ -7388,10 +7449,9 @@ export class AgentManager {
 					remember = undefined;
 				} else if (critical) why = yes ? undefined : `this is a critical action: it ${action.note ?? "can do lasting harm"}${live.tainted ? `. Careful: this conversation has read content from outside (${live.tainted}), which may be where it comes from` : ""}`;
 				else if (readOnly || yes) why = undefined;
-				else if (mode === "manual" && !grantedHere) why = "manual mode: actions wait for your go-ahead";
-				else if (live.tainted && (tool === "subscribe" || action.cls === "send")) why = `this conversation has read content from outside (${live.tainted}), and ${tool === "delegate" ? "the other agent's answer can bring that agent's files into this conversation, from where they could be sent on" : tool === "ask_conversation" ? "messaging another conversation marks it as having read outside content too, and its answer can bring what it knows back here" : "this action can send information out or act on the world"}`;
-				// The owner has just said yes to this very call.
-				if (why && !answered) {
+				else if (mode === "manual" && !grantedHere && !answeredManual && !answeredCall) why = "manual mode: actions wait for your go-ahead";
+				else if (live.tainted && (tool === "subscribe" || action.cls === "send") && !answeredCall) why = `this conversation has read content from outside (${live.tainted}), and ${tool === "delegate" ? "the other agent's answer can bring that agent's files into this conversation, from where they could be sent on" : tool === "ask_conversation" ? "messaging another conversation marks it as having read outside content too, and its answer can bring what it knows back here" : "this action can send information out or act on the world"}`;
+				if (why) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
 					const decision = await run.slot.suspend(() => this.approvals.request({ agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal));
@@ -7574,7 +7634,7 @@ export class AgentManager {
 			// A memory that was rewritten is said in the note as it now reads (changedFiles), and the conversation goes
 			// on from where the model server has it. A rule that was changed or taken back is another matter: the files
 			// are taken anew, which has the conversation read again once, so that the old rule is not in front of the model.
-			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, this.readOr(f))) : false;
+			const rewritten = kept ? Object.entries(kept.files).some(([f, was]) => this.retakes(f, was, this.readInstructionFile(agent, live.folder, f))) : false;
 			if (kept && typeof kept.head === "string" && kept.key === key && kept.began === began && !rewritten) head = kept.head;
 			else this.kv.set(name, { key, began, head: headNow, files: this.fileTexts(agent, live.folder) });
 		}
@@ -7873,11 +7933,19 @@ export class AgentManager {
 		const file = realish(path.isAbsolute(target) ? target : path.join(live.folder ?? agent.workspace, target));
 		for (const f of this.instructionFiles(agent, live.folder)) {
 			if (realish(f) !== file) continue;
-			try {
-				this.kv.set(name, { ...kept, files: { ...kept.files, [f]: fs.readFileSync(f, "utf8") } });
-			} catch {
-				// read again when the note is made
-			}
+			const content = this.readInstructionFile(agent, live.folder, f);
+			if (content !== undefined) this.kv.set(name, { ...kept, files: { ...kept.files, [f]: content } });
+		}
+	}
+
+	private readInstructionFile(agent: AgentConfig, folder: string | undefined, file: string): string | undefined {
+		const ws = realish(agent.workspace);
+		if (isInside(ws, path.resolve(file))) return readContainedText(file, ws, true);
+		if (folder && isInside(realish(folder), path.resolve(file))) return readContainedText(file, folder, false);
+		try {
+			return fs.statSync(file).isFile() ? fs.readFileSync(file, "utf8") : undefined;
+		} catch {
+			return undefined;
 		}
 	}
 
@@ -7912,11 +7980,8 @@ export class AgentManager {
 	private fileTexts(agent: AgentConfig, folder?: string): Record<string, string> {
 		const out: Record<string, string> = {};
 		for (const f of this.instructionFiles(agent, folder)) {
-			try {
-				out[f] = fs.readFileSync(f, "utf8");
-			} catch {
-				// gone in this moment
-			}
+			const text = this.readInstructionFile(agent, folder, f);
+			if (text !== undefined) out[f] = text;
 		}
 		return out;
 	}
@@ -8028,16 +8093,18 @@ export class AgentManager {
 		// What is for all agents comes before the agent's own file of the same name: its own says what is different for it.
 		const all = [rules, path.join(agent.dir, "AGENTS.md"), own("AGENTS.md"), own("CLAUDE.md"), own("SOUL.md"), tools, own("TOOLS.md"), user, own("MEMORY.md"), ...(folder ? [path.join(folder, "AGENTS.md"), path.join(folder, "CLAUDE.md")] : []), ...agent.context];
 		const seen = new Set<string>();
-		const found = all.filter((f) => fs.existsSync(f) && fs.statSync(f).isFile() && !seen.has(realish(f)) && Boolean(seen.add(realish(f))));
-		// An empty file says nothing, and nor does one that still holds only what pine once put there: it is left out, which a small model reads faster.
-		const untouched = (f: string) => {
-			try {
-				return ownText(fs.readFileSync(f, "utf8")).trim() === "";
-			} catch {
-				return false;
-			}
-		};
-		return found.filter((f) => !untouched(f));
+		const out: string[] = [];
+		for (const f of all) {
+			const content = this.readInstructionFile(agent, folder, f);
+			if (content === undefined) continue;
+			const resolved = realish(f);
+			if (seen.has(resolved)) continue;
+			seen.add(resolved);
+			// An empty file says nothing, and nor does one that still holds only what pine once put there: it is left out, which a small model reads faster.
+			if (ownText(content).trim() === "") continue;
+			out.push(f);
+		}
+		return out;
 	}
 
 	private stamp(agent: AgentConfig, folder?: string): string {

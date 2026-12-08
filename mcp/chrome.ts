@@ -100,22 +100,36 @@ export class ChromeHost {
 	async start(): Promise<void> {
 		if (this.server) return;
 		// Beside the door for Playwright's server: one thing a browser server says itself (`bye`).
-		const web = http.createServer((req, res) => void this.said(req).then((status) => res.writeHead(status).end()));
+		const web = http.createServer((req, res) =>
+			void this.said(req)
+				.then((status) => res.writeHead(status).end())
+				.catch(() => res.writeHead(400).end()),
+		);
 		this.web = web;
 		const server = new WebSocketServer({ server: web, maxPayload: 64 * 1024 * 1024 });
 		this.server = server;
-		server.on("connection", (ws, req) => void this.connect(ws, req));
+		server.on("connection", (ws, req) => void this.connect(ws, req).catch(() => ws.close(1011, "error")));
 		await new Promise<void>((resolve, reject) => (web.once("listening", resolve), web.once("error", reject), web.listen(0, "127.0.0.1")));
 		this.port = (web.address() as { port: number }).port;
 	}
 
 	/** Who says the word, and from no page: the conversation they name, or nothing. */
 	private named(req: IncomingMessage): string[] | undefined {
-		const [word, ...rest] = new URL(req.url ?? "/", "http://host").pathname.slice(1).split("/").map((p) => decodeURIComponent(p));
+		// A page in some browser that found the port says where it comes from; check Origin before parsing.
+		if (req.headers.origin !== undefined) return undefined;
+		let parts: string[];
+		try {
+			parts = new URL(req.url ?? "/", "http://host").pathname
+				.slice(1)
+				.split("/")
+				.map((p) => decodeURIComponent(p));
+		} catch {
+			return undefined;
+		}
+		const [word, ...rest] = parts;
 		const said = Buffer.from(word ?? "");
 		const ok = said.length === this.token.length && crypto.timingSafeEqual(said, Buffer.from(this.token));
-		// A page in some browser that found the port says where it comes from; the browser server does not.
-		return ok && req.headers.origin === undefined && rest[0] && rest[0].length <= 300 ? rest : undefined;
+		return ok && rest[0] && rest[0].length <= 300 ? rest : undefined;
 	}
 
 	/**
@@ -236,10 +250,12 @@ export class ChromeHost {
 		try {
 			// The tabs that are in this conversation's group already.
 			const entered = await this.ask({ do: "enter", room: key, title: groupTitle(key) }, 30_000);
+			if (this.rooms.get(key) !== room || room.ws !== ws) return;
 			for (const t of Array.isArray(entered.tabs) ? entered.tabs : []) if (Number.isInteger(t?.tabId)) this.add(room, t.tabId, t.targetInfo);
 		} catch {
 			return void ws.close(1011, "the browser did not answer");
 		}
+		if (this.rooms.get(key) !== room || room.ws !== ws) return;
 		ws.off("message", keep);
 		ws.on("message", (data: Buffer) => void this.message(room, ws, data));
 		for (const data of early) void this.message(room, ws, data);
@@ -283,6 +299,9 @@ export class ChromeHost {
 				const tab = own ?? inner;
 				if (!tab) return fail("No session with given id");
 				if (NOT_IN_A_TAB.test(m.method)) return fail(`${m.method} is not available here`);
+				if (m.method === "Page.navigate" && (typeof m.params?.url !== "string" || !goes(m.params.url))) {
+					return fail("Page.navigate only allows http://, https://, or about:blank");
+				}
 				return reply((await this.ask({ do: "cdp", tabId: tab.tabId, ...(inner ? { sessionId: m.sessionId } : {}), method: m.method, params: m.params ?? {} })).result ?? {});
 			}
 			switch (m.method) {

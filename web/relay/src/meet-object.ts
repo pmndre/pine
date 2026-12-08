@@ -33,8 +33,20 @@ const workerdUpgrade: Upgrade = () => {
 
 function peer(ws: HibernatingSocket): Peer {
 	return {
-		send: (text) => ws.send(text),
-		close: (code, reason) => ws.close(code, reason),
+		send: (text) => {
+			try {
+				ws.send(text);
+			} catch {
+				try {
+					ws.close(1011, "");
+				} catch {}
+			}
+		},
+		close: (code, reason) => {
+			try {
+				ws.close(code, reason);
+			} catch {}
+		},
 		note: () => (ws.deserializeAttachment() as Note | null) ?? null,
 		keep: (note) => {
 			// A socket that is closing takes no attachment; the meeting has finished with it.
