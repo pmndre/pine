@@ -8,14 +8,12 @@ export const LENS_LABEL: Record<Lens, string> = {
 	all: "Agents",
 	work: "Work",
 	automations: "Automations",
-	search: "Search",
 };
 
 export const LENS_ABOUT: Record<Lens, string> = {
 	all: "Your agents and their conversations",
 	work: "Boards, step lists, goals and swarms",
 	automations: "Sources, schedules and routes, and the conversations they wake",
-	search: "Find agents, conversations, tabs and projects",
 };
 
 /** How each lens can cut its list into sections, the first being the default. */
@@ -23,7 +21,6 @@ export const GROUP_BY = {
 	all: ["agent", "folder", "time", "none"],
 	work: ["kind", "agent", "none"],
 	automations: ["kind", "agent", "none"],
-	search: ["none"],
 } as const satisfies Record<Lens, readonly string[]>;
 
 export type GroupBy = (typeof GROUP_BY)[Lens][number];
@@ -35,7 +32,6 @@ export const FILTERS = {
 	all: ["unread", "working", "pinned"],
 	work: ["active", "needs"],
 	automations: ["errors"],
-	search: [],
 } as const satisfies Record<Lens, readonly string[]>;
 
 export type Filter = (typeof FILTERS)[Lens][number];
@@ -84,7 +80,6 @@ export const freshLensViews = (): Record<string, LensView> => ({
 	all: { filters: [] },
 	work: { filters: [] },
 	automations: { filters: [] },
-	search: { filters: [] },
 });
 
 /**
@@ -684,15 +679,40 @@ export interface AutomationSection {
 	children?: AutomationSection[];
 }
 
+/** Whether an automation's title or contents match a lower-case sidebar search query. */
+export function matchesAutomation(a: Automation, q: string): boolean {
+	if (!q) return true;
+	const has = (text?: string) => Boolean(text && text.toLowerCase().includes(q));
+	if (a.kind === "source") {
+		const s = a.source;
+		return has(s.name) || has(s.description) || has(s.type) || has(s.topic) || has(s.error) || has(s.status);
+	}
+	if (a.kind === "schedule") {
+		const s = a.schedule;
+		return has(s.name) || has(s.task) || has(s.when);
+	}
+	const r = a.route;
+	return (
+		has(r.name) ||
+		r.on.some((t) => has(t)) ||
+		has(r.prompt) ||
+		has(r.call?.prompt) ||
+		has(r.call?.system) ||
+		has(r.run?.command) ||
+		has(r.publish?.topic) ||
+		(r.ask ? Object.values(r.ask.questions).some((ask) => has(ask.question)) : false)
+	);
+}
+
 /**
  * The Automations lens's sections for its group-by (single or nested). What is for every agent is in every scope; With errors keeps the
  * sources that fail. By agent, what is for all agents comes first, and a source subscribed by several agents is under
  * each. Empty sections are left out.
  */
-export function automationSections(group: GroupBy | readonly GroupBy[], lists: AutomationLists, input: { scope: string[]; order: string[]; filters: readonly Filter[]; main: string }): AutomationSection[] {
+export function automationSections(group: GroupBy | readonly GroupBy[], lists: AutomationLists, input: { scope: string[]; order: string[]; filters: readonly Filter[]; main: string; match?: (a: Automation) => boolean }): AutomationSection[] {
 	const all: Automation[] = [...lists.sources.map((source) => ({ kind: "source" as const, source })), ...lists.schedules.map((schedule) => ({ kind: "schedule" as const, schedule })), ...lists.routes.map((route) => ({ kind: "route" as const, route }))];
 	const errors = input.filters.includes("errors");
-	const items = all.filter((a) => (!errors || (a.kind === "source" && sourceFailing(a.source))) && ownersOf(a, input.main).some((who) => who === EVERY || inScope(input.scope, who)));
+	const items = all.filter((a) => (!errors || (a.kind === "source" && sourceFailing(a.source))) && ownersOf(a, input.main).some((who) => who === EVERY || inScope(input.scope, who)) && (!input.match || input.match(a)));
 	const levels = Array.isArray(group) ? group : [group];
 	const split = (remaining: readonly GroupBy[], list: Automation[], prefix: string): AutomationSection[] => {
 		const [head, ...rest] = remaining;
@@ -821,11 +841,29 @@ export interface WorkSection {
 	children?: WorkSection[];
 }
 
+/** Whether a work item's title or contents match a lower-case sidebar search query. */
+export function matchesWorkItem(w: WorkItem, q: string, titleOf: (agent: string, session: string) => string): boolean {
+	if (!q) return true;
+	const has = (text?: string) => Boolean(text && text.toLowerCase().includes(q));
+	if (w.kind === "board") {
+		const b = w.board;
+		const title = b.name || (b.scope === "local" ? titleOf(b.agent, b.session) : b.scope === "global" ? EVERY : b.agent);
+		return has(b.name) || has(title) || (b.scope === "local" && has(titleOf(b.agent, b.session)));
+	}
+	if (w.kind === "todos") {
+		return has(titleOf(w.todos.agent, w.todos.session)) || w.todos.items.some((i) => has(i.text));
+	}
+	if (w.kind === "goal") {
+		return has(w.goal.objective) || has(w.goal.reason) || has(w.goal.note) || has(titleOf(w.goal.agent, w.goal.session));
+	}
+	return has(w.swarm.objective) || has(w.swarm.note) || has(titleOf(w.swarm.agent, w.swarm.session));
+}
+
 /**
  * The Work lens's sections for its group-by (single or nested): boards, step lists, goals and swarms.
  * Global boards appear in every scope. `active` and `needs` narrow the list when enabled.
  */
-export function workSections(group: GroupBy | readonly GroupBy[], lists: WorkLists, input: { scope: string[]; order: string[]; filters: readonly Filter[] }): WorkSection[] {
+export function workSections(group: GroupBy | readonly GroupBy[], lists: WorkLists, input: { scope: string[]; order: string[]; filters: readonly Filter[]; match?: (w: WorkItem) => boolean }): WorkSection[] {
 	const all: WorkItem[] = [
 		...lists.boards.map((board) => ({ kind: "board" as const, board })),
 		...lists.todos.filter((t) => t.items.length > 0).map((todos) => ({ kind: "todos" as const, todos })),
@@ -838,6 +876,7 @@ export function workSections(group: GroupBy | readonly GroupBy[], lists: WorkLis
 		if (!workOwners(w).some((who) => who === EVERY || inScope(input.scope, who))) return false;
 		if (active && !workActive(w)) return false;
 		if (needs && !workNeeds(w)) return false;
+		if (input.match && !input.match(w)) return false;
 		return true;
 	});
 	const levels = Array.isArray(group) ? group : [group];

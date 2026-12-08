@@ -235,21 +235,93 @@ test("all-agents and each single agent keep their own group-by, filters, and sor
 	assert.equal(p.store.lensViews["all:coder"], undefined);
 });
 
-test("openSearch switches to the search lens, bumps focus on re-click, and tracks searchQuery in memory", async (t) => {
-	const p = await openPage({ agents: { main: {} } });
+test("sidebar search narrows only what is in the sidebar (scope, filters, group-by) by titles and contents", async (t) => {
+	const p = await openPage({ agents: { main: {}, dev: {}, scout: {} } });
 	t.after(() => p.close());
-	const before = p.store.searchFocus;
-	p.store.openSearch();
-	assert.equal(p.store.lens, "search");
-	assert.equal(p.store.searchFocus, before + 1);
 
+	const now = Date.now();
+	p.store.conversations = new Map([
+		[
+			"main",
+			[
+				{ session: "s-title", name: "Invoice Q4", tasks: 2, last: now - 1000, pinned: true, open: false },
+				{ session: "s-body", name: "Weekly sync", tasks: 2, last: now - 2000, pinned: false, open: false },
+			],
+		],
+		[
+			"dev",
+			[
+				{ session: "s-dev", name: "Build pipeline", tasks: 2, last: now - 3000, pinned: true, open: false, folder: "/repo/app" },
+				{ session: "s-other", name: "Lint cleanup", tasks: 2, last: now - 4000, pinned: false, open: false, folder: "/repo/docs" },
+			],
+		],
+		[
+			"scout",
+			[{ session: "s-scout", name: "Invoice vendors", tasks: 2, last: now - 5000, pinned: true, open: false }],
+		],
+	]);
+	p.store.said = [
+		{ id: 1, agent: "main", session: "s-body", kind: "prompt", prompt: "Please check the invoice PDF", result: "Checked it.", status: "done", created: now - 2000, depth: 0, meta: {} },
+		{ id: 2, agent: "dev", session: "s-dev", kind: "prompt", prompt: "Fix CI", result: "Added invoice generator step", status: "done", created: now - 3000, depth: 0, meta: {} },
+		{ id: 3, agent: "dev", session: "s-other", kind: "prompt", prompt: "Run eslint", result: "All clean", status: "done", created: now - 4000, depth: 0, meta: {} },
+	];
+	p.store.titled = true;
+
+	// Scope to main + dev (excludes scout even though scout's title matches "invoice").
+	p.store.setScope(["main", "dev"]);
 	p.store.setSearchQuery("invoice");
 	assert.equal(p.store.searchQuery, "invoice");
+	assert.equal(p.store.isSearching(), true);
 
-	// Re-clicking the active Search lens bumps searchFocus so the field takes focus again.
-	p.store.openSearch();
-	assert.equal(p.store.lens, "search");
-	assert.equal(p.store.searchFocus, before + 2);
+	// Grouped by agent: main matches by title (s-title) and prompt content (s-body); dev matches by answer content (s-dev); scout excluded by scope.
+	const byAgent = p.store.conversationTree();
+	assert.deepEqual(
+		byAgent.map((n) => (n.kind === "agent" ? [n.agent, n.entries.map((e) => e.c.session)] : null)),
+		[
+			["main", ["s-title", "s-body"]],
+			["dev", ["s-dev"]],
+		],
+	);
+	assert.deepEqual(p.store.agentBody("dev").rest.map((r) => r.c.session), ["s-dev"]);
+	assert.deepEqual(p.store.pinnedEntries().map((e) => `${e.agent}:${e.c.session}`), ["main:s-title", "dev:s-dev"]);
+
+	// Active filter (pinned) applies before search: s-body (unpinned) drops out even though its contents match.
+	p.store.toggleLensFilter("pinned", "all");
+	assert.deepEqual(
+		p.store.conversationTree().map((n) => (n.kind === "agent" ? [n.agent, n.entries.map((e) => e.c.session)] : null)),
+		[
+			["main", ["s-title"]],
+			["dev", ["s-dev"]],
+		],
+	);
+	assert.deepEqual(p.store.agentBody("main").rest.map((r) => r.c.session), ["s-title"]);
+
+	// Group-by folder preserves matching folders and omits folders with no matches (/repo/docs).
+	p.store.clearLensFilters("all");
+	p.store.setGroupBy("folder", "all");
+	assert.deepEqual(
+		p.store.conversationTree().map((n) => (n.kind === "folder" ? [n.project?.folder ?? null, n.entries.map((e) => e.c.session)] : null)),
+		[
+			["/repo/app", ["s-dev"]],
+			[null, ["s-title", "s-body"]],
+		],
+	);
+
+	// Clicking a content-matched conversation sets pendingFind; a title-only match does not.
+	await p.store.openFromSidebar("main", "s-body");
+	assert.deepEqual(p.store.pendingFind, { key: "main:s-body", query: "invoice" });
+	p.store.pendingFind = undefined;
+	await p.store.openFromSidebar("main", "s-title");
+	assert.equal(p.store.pendingFind, undefined);
+
+	// Non-matching query makes lensEmpty().empty true without marking unfilteredEmpty true (keeps ViewMenu enabled).
+	p.store.setSearchQuery("zzzz-no-hit");
+	assert.deepEqual(p.store.lensEmpty(), { empty: true, unfilteredEmpty: false });
+
+	// Clearing search restores the full scoped list.
+	p.store.setSearchQuery("");
+	assert.equal(p.store.isSearching(), false);
+	assert.equal(p.store.lensEmpty().empty, false);
 });
 
 test("running sub-agents appear under their parent conversation, open in a task tab, survive status sync, and disappear when done", async (t) => {

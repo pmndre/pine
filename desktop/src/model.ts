@@ -24,7 +24,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 
 /** A running child task (sub-agent or one-off delegated run) shown under its parent conversation in the side bar while it runs. */
@@ -2027,7 +2027,7 @@ export class Store extends Model {
 		})();
 		void this.refreshTaints();
 		void this.refreshConversations();
-		if (this.palette || this.lens === "search") void this.refreshSaid(true);
+		if (this.palette || this.isSearching()) void this.refreshSaid(true);
 		void this.pending();
 		void this.refreshThemes();
 		void this.refreshViews();
@@ -2360,6 +2360,7 @@ export class Store extends Model {
 		agentBodies?: Map<string, AgentBody>;
 		lensEmpty?: { empty: boolean; unfilteredEmpty: boolean };
 		allFilterCounts?: Partial<Record<Filter, number>>;
+		searchHits?: { q: string; keys: Set<string> };
 	};
 
 	private sideState() {
@@ -2466,31 +2467,80 @@ export class Store extends Model {
 		return m.allEntries;
 	}
 
-	/** The text currently typed in the sidebar's Search lens (in memory only, never persisted). */
+	/** The text currently typed in the sidebar's search field (in memory only, never persisted). */
 	searchQuery = "";
-	/** Incremented whenever the Search lens is opened or re-clicked, so its input takes keyboard focus. */
-	searchFocus = 0;
+
+	/** Whether the sidebar search field currently has a non-empty query. */
+	isSearching(): boolean {
+		return this.searchQuery.trim().length > 0;
+	}
 
 	setLens(lens: Lens): void {
 		if (lens === this.lens) return;
 		this.lens = lens;
 		this.selected = new Set();
-		if (lens === "search") void this.refreshSaid();
 		this.keepSidebar();
 		this.touch();
 	}
 
-	/** Switch to the sidebar's Search lens (or re-focus its field if already there). */
-	openSearch(): void {
-		this.searchFocus++;
-		if (this.lens !== "search") this.setLens("search");
-		else this.touch();
-	}
-
 	setSearchQuery(query: string): void {
 		if (query === this.searchQuery) return;
+		const prev = this.searchQuery;
 		this.searchQuery = query;
+		if (this.selected.size) this.selected = new Set();
+		if (query.trim() && (!prev.trim() || !this.titled)) void this.refreshSaid();
 		this.touch();
+	}
+
+	/** Conversation keys (`agent:session`) whose message contents match lower-case query `q`. */
+	private contentMatchKeys(q: string): Set<string> {
+		const m = this.sideState();
+		if (m.searchHits?.q === q) return m.searchHits.keys;
+		const keys = new Set<string>();
+		for (const t of this.said) {
+			const exact = conversationKey(t.agent, t.session);
+			const base = conversationKey(t.agent, t.session.replace(/~u$/, ""));
+			if (keys.has(exact) && keys.has(base)) continue;
+			if (ownerSaid(t).toLowerCase().includes(q) || (t.result ?? "").toLowerCase().includes(q)) {
+				keys.add(exact);
+				keys.add(base);
+			}
+		}
+		for (const tab of this.tabs) {
+			if (tab.kind !== "chat") continue;
+			const key = conversationKey(tab.agent, tab.session);
+			if (keys.has(key)) continue;
+			for (const item of tab.items) {
+				if ((item.t === "user" || item.t === "answer" || item.t === "note") && item.text.toLowerCase().includes(q)) {
+					keys.add(key);
+					break;
+				}
+				if (item.t === "event" && (item.label.toLowerCase().includes(q) || item.body.toLowerCase().includes(q))) {
+					keys.add(key);
+					break;
+				}
+				if (item.t === "compact" && item.summary?.toLowerCase().includes(q)) {
+					keys.add(key);
+					break;
+				}
+			}
+		}
+		m.searchHits = { q, keys };
+		return keys;
+	}
+
+	/** Whether a conversation's message contents match the active (or given lower-case) sidebar search query. */
+	matchesConversationContent(agent: string, session: string, q = this.searchQuery.trim().toLowerCase()): boolean {
+		if (!q) return false;
+		return this.contentMatchKeys(q).has(conversationKey(agent, session));
+	}
+
+	/** Whether a conversation's title or contents match the active (or given lower-case) sidebar search query. */
+	matchesConversation(agent: string, c: Conversation, q = this.searchQuery.trim().toLowerCase()): boolean {
+		if (!q) return true;
+		if (this.titleOf(agent, c.session).toLowerCase().includes(q)) return true;
+		if (c.topic?.toLowerCase().includes(q)) return true;
+		return this.matchesConversationContent(agent, c.session, q);
 	}
 
 	/** The view (group-by, sort, filters) for a lens and scope: each single agent keeps its own apart from All agents. */
@@ -2765,7 +2815,12 @@ export class Store extends Model {
 		if (cached) return cached;
 		const rows = this.agentRows(id);
 		const filtered = this.lensView("all").filters.length > 0;
-		const body = agentBody(rows, this.groups.get(id) ?? { order: "recent", groups: [] }, (session) => this.titleOf(id, session), filtered ? (c) => this.passesFilters("all", id, c) : undefined, this.sort());
+		const q = this.searchQuery.trim().toLowerCase();
+		const keep =
+			filtered || q
+				? (c: Conversation) => (!filtered || this.passesFilters("all", id, c)) && (!q || this.matchesConversation(id, c, q))
+				: undefined;
+		const body = agentBody(rows, this.groups.get(id) ?? { order: "recent", groups: [] }, (session) => this.titleOf(id, session), keep, this.sort());
 		m.agentBodies.set(id, body);
 		return body;
 	}
@@ -2776,16 +2831,17 @@ export class Store extends Model {
 			const levels = this.groupBys("all");
 			const filters = this.lensView("all").filters;
 			const byFolder = levels.includes("folder");
+			const q = this.searchQuery.trim().toLowerCase();
 			const entries = this.scopedEntries().filter((e) => {
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
-				return passes(filters, pinned, this.entryStanding(e));
+				return passes(filters, pinned, this.entryStanding(e)) && (!q || this.matchesConversation(e.agent, e.c, q));
 			});
 			return conversationTree(levels, entries, {
 				now: ts,
 				order: this.scopedAgents().map((a) => a.id),
 				sole: this.soleAgent()?.id,
-				filtered: filters.length > 0,
+				filtered: filters.length > 0 || Boolean(q),
 				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
 				pins: this.lensPins,
 				sort: this.sort(),
@@ -2821,7 +2877,8 @@ export class Store extends Model {
 		for (const e of this.scopedEntries()) add(e.agent, e.c);
 		// A pinned conversation nothing was said in yet is no entry of the lists by time, and is kept here all the same.
 		for (const a of this.scopedAgents()) for (const c of this.conversations.get(a.id) ?? []) add(a.id, c);
-		m.pinnedEntries = [...found.values()].filter((e) => this.passesFilters("all", e.agent, e.c)).sort(this.entryOrder());
+		const q = this.searchQuery.trim().toLowerCase();
+		m.pinnedEntries = [...found.values()].filter((e) => this.passesFilters("all", e.agent, e.c) && (!q || this.matchesConversation(e.agent, e.c, q))).sort(this.entryOrder());
 		return m.pinnedEntries;
 	}
 
@@ -2862,7 +2919,11 @@ export class Store extends Model {
 	/** The Agents lens by folder, for the scope and its filters: projects with their worktrees, then what works in no folder. */
 	folderView(): FolderView {
 		const m = this.sideState();
-		if (!m.folderView) m.folderView = folderView(this.scopedEntries(), { filters: this.lensView("all").filters, standing: (e) => this.entryStanding(e), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
+		if (!m.folderView) {
+			const q = this.searchQuery.trim().toLowerCase();
+			const entries = q ? this.scopedEntries().filter((e) => this.matchesConversation(e.agent, e.c, q)) : this.scopedEntries();
+			m.folderView = folderView(entries, { filters: this.lensView("all").filters, standing: (e) => this.entryStanding(e), pins: this.lensPins, sort: this.sort(), titleOf: (e) => this.titleOf(e.agent, e.c.session), nameOf: (folder) => this.projectName(folder) });
+		}
 		return m.folderView;
 	}
 
@@ -2872,7 +2933,7 @@ export class Store extends Model {
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
 		const empty = this.pinnedEntries().length === 0 && this.conversationTree().length === 0;
-		const unfilteredEmpty = this.lensView("all").filters.length === 0 ? empty : this.scopedEntries().length === 0;
+		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.isSearching() ? empty : this.scopedEntries().length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
 	}
 
@@ -2901,22 +2962,42 @@ export class Store extends Model {
 	/** The Automations lens's sections for the scope, its group-by and its filters, and the conversations they woke last (in scope). */
 	automationSections(lists: AutomationLists): { sections: AutomationSection[]; woke: Entry[] } {
 		const view = this.lensView("automations");
-		const sections = automationSections(this.groupBys("automations"), lists, { scope: this.scope, order: this.scopedAgents().map((a) => a.id), filters: view.filters, main: this.mainId() });
-		const shown = view.filters.length
+		const order = this.scopedAgents().map((a) => a.id);
+		const main = this.mainId();
+		const q = this.searchQuery.trim().toLowerCase();
+		const sections = automationSections(this.groupBys("automations"), lists, {
+			scope: this.scope,
+			order,
+			filters: view.filters,
+			main,
+			...(q ? { match: (a) => matchesAutomation(a, q) } : {}),
+		});
+		const filtered = view.filters.length
+			? automationSections("none", lists, { scope: this.scope, order, filters: view.filters, main })
+			: undefined;
+		const shown = filtered
 			? {
-				sources: sections.flatMap((s) => s.items.flatMap((a) => (a.kind === "source" ? [a.source] : []))),
-				schedules: sections.flatMap((s) => s.items.flatMap((a) => (a.kind === "schedule" ? [a.schedule] : []))),
-				routes: sections.flatMap((s) => s.items.flatMap((a) => (a.kind === "route" ? [a.route] : []))),
+				sources: filtered.flatMap((s) => s.items.flatMap((a) => (a.kind === "source" ? [a.source] : []))),
+				schedules: filtered.flatMap((s) => s.items.flatMap((a) => (a.kind === "schedule" ? [a.schedule] : []))),
+				routes: filtered.flatMap((s) => s.items.flatMap((a) => (a.kind === "route" ? [a.route] : []))),
 			}
 			: lists;
-		const woke = woken(wokeTargets(shown, this.agents.map((a) => a.id)), this.scopedEntries()).slice(0, WOKE_SHOWN);
+		const woke = woken(wokeTargets(shown, this.agents.map((a) => a.id)), this.scopedEntries())
+			.filter((e) => !q || this.matchesConversation(e.agent, e.c, q))
+			.slice(0, WOKE_SHOWN);
 		return { sections, woke };
 	}
 
 	/** The Work lens's sections for the scope, its group-by and its filters. */
 	workSections(lists: WorkLists): WorkSection[] {
 		const view = this.lensView("work");
-		return workSections(this.groupBys("work"), lists, { scope: this.scope, order: this.scopedAgents().map((a) => a.id), filters: view.filters });
+		const q = this.searchQuery.trim().toLowerCase();
+		return workSections(this.groupBys("work"), lists, {
+			scope: this.scope,
+			order: this.scopedAgents().map((a) => a.id),
+			filters: view.filters,
+			...(q ? { match: (w) => matchesWorkItem(w, q, (a, s) => this.titleOf(a, s)) } : {}),
+		});
 	}
 
 	toggleLensPin(key: string): void {
@@ -3790,9 +3871,13 @@ export class Store extends Model {
 
 	/** A row of the side bar opens its conversation: as `openTab`, without the side bar then moving to show what was just clicked. */
 	async openFromSidebar(agent: string, session: string): Promise<void> {
+		const q = this.searchQuery.trim();
+		const found = Boolean(q && this.matchesConversationContent(agent, session, q.toLowerCase()));
+		if (found) this.pendingFind = { key: `${agent}:${session}`, query: q };
 		this.fromSidebar = true;
 		try {
 			await this.openTab(agent, session);
+			if (found) this.ask_("find");
 		} finally {
 			this.fromSidebar = false;
 		}
@@ -7626,7 +7711,7 @@ export class Store extends Model {
 				this.installWhenDone();
 				// What an agent just did may have been making, changing or removing an agent.
 				void this.refreshAgents();
-				if (this.palette || this.lens === "search") void this.refreshSaid();
+				if (this.palette || this.isSearching()) void this.refreshSaid();
 			}
 		}
 

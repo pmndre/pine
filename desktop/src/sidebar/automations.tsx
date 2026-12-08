@@ -1,4 +1,4 @@
-import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
+import { ClockIcon, FolderIcon, type LucideIcon, MailIcon, RadarIcon, RssIcon, SearchIcon, SendIcon, WaypointsIcon, ZapIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -45,8 +45,9 @@ export function automationsEmpty() {
 	const view = store.lensView("automations");
 	const order = store.scopedAgents().map((a) => a.id);
 	const main = store.agents.find((a) => a.main)?.id ?? "main";
-	const empty = store.automationSections(lists).sections.length === 0;
-	const unfilteredEmpty = view.filters.length === 0 ? empty : automationSections("none", lists, { scope: store.scope, order, filters: [], main }).length === 0;
+	const { sections, woke } = store.automationSections(lists);
+	const empty = sections.length === 0 && woke.length === 0;
+	const unfilteredEmpty = view.filters.length === 0 && !store.isSearching() ? empty : automationSections("none", lists, { scope: store.scope, order, filters: [], main }).length === 0;
 	return { empty, unfilteredEmpty };
 }
 
@@ -251,6 +252,8 @@ function AutomationsBodyLoaded() {
 	const view = s.lensView("automations");
 	const sole = s.soleAgent();
 	const filtered = view.filters.length > 0;
+	const q = s.searchQuery.trim();
+	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
 	const renderSection = (section: AutomationSection, depth = 0) => (
 		<LensSection key={section.key} nested={depth > 0} name={section.key} label={section.kind ? KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={section.items.some((a) => a.kind === "source" && sourceFailing(a.source)) ? "failed" : undefined}>
@@ -264,12 +267,18 @@ function AutomationsBodyLoaded() {
 				<LensEmpty icon={ZapIcon} title="Nothing runs by itself" actions={<NewAutomationButton />}>
 					Ask an agent to watch something or to do something at a time: “watch ~/Scans”, “every morning at 7, read my mail”.
 				</LensEmpty>
-			) : sections.length ? null : (
+			) : sections.length || woke.length ? null : (
 				<LensEmpty
-					icon={ZapIcon}
-					title="No automations"
+					icon={searching ? SearchIcon : ZapIcon}
+					title={searching ? "No matches" : "No automations"}
 					actions={
-						filtered ? (
+						searching ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.setSearchQuery("")}>Clear search</Button>
+								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("automations")}>Clear filters</Button> : null}
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : filtered ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("automations")}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
@@ -282,7 +291,7 @@ function AutomationsBodyLoaded() {
 						)
 					}
 				>
-					{filtered ? "No source has an error right now." : sole ? `${sole.id} has no sources, schedules or routes yet.` : "None of the picked agents has sources, schedules or routes yet."}
+					{searching ? `No automations match “${q}”.` : filtered ? "No source has an error right now." : sole ? `${sole.id} has no sources, schedules or routes yet.` : "None of the picked agents has sources, schedules or routes yet."}
 				</LensEmpty>
 			)}
 			{sections.map((section) => renderSection(section))}

@@ -18,7 +18,7 @@ import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
 import { openSelectedWorktreeMenu } from "./rows.tsx";
-import { SearchHeader } from "./search.tsx";
+import { SidebarSearch } from "./search.tsx";
 
 const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 	{ value: "curved", label: "Curved rail" },
@@ -29,13 +29,13 @@ const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */
 let focusPickerUntil = 0;
 
-/** What every lens has at its top: which agents it shows beside its actions, and the selection bar when rows are picked. */
+/** What every lens has at its top: which agents it shows beside its actions, the sidebar search field, and the selection bar when rows are picked. */
 export function LensHeader({ picking, setPicking }: { picking: boolean; setPicking: (open: boolean) => void }) {
 	const s = store;
-	if (s.lens === "search") return <SearchHeader />;
 	return (
 		<>
 			<AgentToolbar picking={picking} setPicking={setPicking} />
+			<SidebarSearch />
 			{s.selected.size ? <SelectionBar /> : null}
 		</>
 	);

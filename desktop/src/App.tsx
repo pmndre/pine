@@ -264,7 +264,6 @@ export function Sidebar() {
 	const [picking, setPicking] = useState(false);
 	const calling = s.activity();
 	const openPicker = () => {
-		if (s.lens === "search") s.setLens("all");
 		setPicking(true);
 	};
 	const { Body } = LENS_VIEW[s.lens];
@@ -342,7 +341,7 @@ export function Sidebar() {
 				<HoverTooltip><TooltipTrigger render={<SidebarTrigger className={cn("flex-none", !isMobile && "[-webkit-app-region:no-drag]")} aria-label="Hide the sidebar" />} /><TooltipContent side="bottom">Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
 			</SidebarHeader>
 			<SidebarHeader className="pt-0">
-				<LensBar lens={s.lens} onChange={(lens) => (lens === "search" ? s.openSearch() : s.setLens(lens))} />
+				<LensBar lens={s.lens} onChange={(lens) => s.setLens(lens)} />
 				<LensHeader picking={picking} setPicking={setPicking} />
 			</SidebarHeader>
 			<SidebarContent ref={sideScroll}>

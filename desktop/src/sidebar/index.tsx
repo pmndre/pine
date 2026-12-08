@@ -3,7 +3,6 @@ import type { Filter, Lens } from "../lenses.ts";
 import { store } from "../model.ts";
 import { AllBody, AllNew } from "./all.tsx";
 import { AutomationsBody, AutomationsNew, automationCounts, automationsEmpty } from "./automations.tsx";
-import { SearchBody, SearchNew } from "./search.tsx";
 import { WorkBody, WorkNew, workCounts, workEmpty } from "./work.tsx";
 
 /** What a lens draws of its own: what it starts (the left of its toolbar), its list, its filter counts, and whether its list is empty. */
@@ -20,7 +19,6 @@ export const LENS_VIEW: Record<Lens, LensParts> = {
 	all: { New: AllNew, Body: AllBody, counts: () => store.filterCounts("all"), state: () => store.lensEmpty() },
 	work: { New: WorkNew, Body: WorkBody, counts: workCounts, state: workEmpty },
 	automations: { New: AutomationsNew, Body: AutomationsBody, counts: automationCounts, state: automationsEmpty },
-	search: { New: SearchNew, Body: SearchBody, counts: () => ({}), state: () => ({ empty: false, unfilteredEmpty: false }) },
 };
 
 export { AgentConversations } from "./agents.tsx";

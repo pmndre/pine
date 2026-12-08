@@ -37,13 +37,14 @@ export function LensSection({ name, label, standing, nested = false, children, c
 		if (nested) return <div data-slot="lens-section" data-section={name} className={cn("flex flex-col gap-1", className)} {...props}>{children}</div>;
 		return <SidebarGroup data-slot="lens-section" data-section={name} className={cn("gap-1 pt-0", className)} {...props}>{children}</SidebarGroup>;
 	}
-	const open = s.sectionOpen(name);
+	const searching = s.isSearching();
+	const open = searching || s.sectionOpen(name);
 	const mark = sectionStanding(standing, open);
 	const container = nested
 		? <div data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("flex flex-col py-0 data-[state=open]:pb-1", className)} {...props} />
 		: <SidebarGroup data-slot="lens-section" data-section={name} data-state={open ? "open" : "closed"} className={cn("py-0 data-[state=open]:pb-3", className)} {...props} />;
 	return (
-		<Collapsible open={open} onOpenChange={() => s.toggleSection(name)} render={container}>
+		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(name)} render={container}>
 			<SidebarGroupLabel render={<CollapsibleTrigger />} className="gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground">
 				{label}
 				{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
