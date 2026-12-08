@@ -58,7 +58,7 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 				<DropdownMenuGroup>
 					<DropdownMenuSub>
 						<Line data-view="group" label="Group by" value={groupValue} />
-						<DropdownMenuSubContent className="w-fit min-w-44">
+						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
 							<DropdownMenuGroup>
 								{groups.map((o) => {
 									const index = activeGroups.indexOf(o.value);
@@ -69,7 +69,6 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 											data-group-by={o.value}
 											data-checked={index >= 0 ? "" : undefined}
 											data-group-order={index >= 0 && activeGroups.length > 1 ? index + 1 : undefined}
-											className="pr-8"
 											onClick={(e) => {
 												if (canCombine && held(e)) {
 													e.preventBaseUIHandler();
@@ -86,9 +85,9 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 												}
 											}}
 										>
-											{o.label}
+											<span className="flex-1">{o.label}</span>
 											{index >= 0 ? (
-												<span className="pointer-events-none absolute right-2 flex items-center justify-center">
+												<span className="pointer-events-none ml-auto flex size-4 shrink-0 items-center justify-center">
 													{activeGroups.length > 1 ? <span data-slot="group-order" className="text-xs font-medium text-muted-foreground tabular-nums">{index + 1}</span> : <CheckIcon />}
 												</span>
 											) : null}
@@ -109,7 +108,7 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 					{sort ? (
 						<DropdownMenuSub>
 							<Line data-view="sort" label="Sort by" value={labelOf(sort.options, sort.by)} />
-							<DropdownMenuSubContent className="w-fit min-w-40">
+							<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-40">
 								<DropdownMenuRadioGroup value={sort.by} onValueChange={(v) => sort.onBy(v as S)}>
 									{sort.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sort-by={o.value}>{o.label}</DropdownMenuRadioItem>)}
 								</DropdownMenuRadioGroup>
@@ -123,14 +122,14 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 					) : null}
 					<DropdownMenuSub>
 						<Line data-view="show" label="Show" value={shown} />
-						<DropdownMenuSubContent className="w-fit min-w-44">
+						<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-44">
 							<Counted filters={filters} active={active} count={count} onToggle={onToggle} />
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
 					{layout ? (
 						<DropdownMenuSub>
 							<Line data-view="layout" label="Layout" value={labelOf(layout.options, layout.value)} />
-							<DropdownMenuSubContent className="w-fit min-w-40">
+							<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-40">
 								<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
 									{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
 								</DropdownMenuRadioGroup>

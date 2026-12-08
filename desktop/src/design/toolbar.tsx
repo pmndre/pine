@@ -159,7 +159,7 @@ export const DesignToolbar = memo(function DesignToolbar({
 					) : null}
 					<ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
 				</PopoverTrigger>
-				<PopoverContent align="start" className="w-72 p-2">
+				<PopoverContent align="start" className="w-72 gap-1.5 p-1.5">
 					<div className="relative">
 						<SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
 						<Input
@@ -168,11 +168,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 							value={pickerQuery}
 							onChange={(e) => setPickerQuery(e.target.value)}
 							placeholder="Search workspaces…"
-							className="h-7 pl-8 text-xs"
+							className="h-8 pl-8 text-sm"
 						/>
 					</div>
 					<ScrollArea className="max-h-60">
-						<div className="flex flex-col gap-0.5 py-1">
+						<div className="flex flex-col">
 							{filteredWorkspaces.length ? (
 								filteredWorkspaces.map((w) => {
 									const isCurrent = w.slug === workspace?.slug;
@@ -186,27 +186,27 @@ export const DesignToolbar = memo(function DesignToolbar({
 												onOpenWorkspace(w.slug, w.frames[0]?.file);
 											}}
 											className={cn(
-												"flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent",
-												isCurrent && "bg-accent/70 font-medium",
+												"flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors hover:bg-accent hover:text-accent-foreground",
+												isCurrent && "bg-accent font-medium text-accent-foreground",
 											)}
 										>
 											<span className="min-w-0 flex-1 truncate">{w.name}</span>
-											<span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+											<span className="shrink-0 font-mono text-xs text-muted-foreground">
 												{w.frames.length === 1 ? "1 frame" : `${w.frames.length} frames`}
 											</span>
-											{isCurrent ? <CheckIcon className="size-3.5 shrink-0 text-primary" /> : null}
+											{isCurrent ? <CheckIcon className="size-4 shrink-0" /> : null}
 										</button>
 									);
 								})
 							) : (
-								<p className="px-2 py-4 text-center text-xs text-muted-foreground">
+								<p className="px-2.5 py-4 text-center text-sm text-muted-foreground">
 									{workspaces.length ? "No matching workspaces." : "No saved workspaces yet."}
 								</p>
 							)}
 						</div>
 					</ScrollArea>
-					<Separator />
-					<div className="flex items-center gap-1 pt-0.5">
+					<Separator className="-mx-1.5" />
+					<div className="flex items-center gap-1">
 						<Button
 							size="xs"
 							variant="ghost"

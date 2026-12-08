@@ -15,9 +15,9 @@ export const Conversation: Story = {
 			{ id: "branch", label: "Branch" },
 			{ id: "pin", label: "Pin" },
 			{ id: "rename", label: "Rename…" },
-			{ id: "move", label: "Move to Group…" },
+			{ id: "move", label: "Move to Group", items: [{ id: "g:work", label: "Work" }, { id: "g:personal", label: "Personal" }] },
 			{ id: "sep", label: "", separator: true },
-			{ id: "remove", label: "Remove…" },
+			{ id: "remove", label: "Remove…", danger: true },
 		],
 	},
 };

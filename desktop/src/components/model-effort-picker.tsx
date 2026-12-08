@@ -211,7 +211,7 @@ function ModelEffortBody({
 							{loading ? (
 								<CommandGroup heading="Models">
 									{["w-1/2", "w-2/3", "w-2/5"].map((w) => (
-										<div key={w} className="flex h-8 items-center px-2">
+										<div key={w} className="flex h-8 items-center px-2.5">
 											<Skeleton className={cn("h-4", w)} />
 										</div>
 									))}
@@ -282,7 +282,7 @@ function ModelEffortBody({
 			{hasOverride ? (
 				<>
 					<Separator />
-					<div className="p-2">
+					<div className="p-1.5">
 						<Button type="button" variant="ghost" size="sm" className="w-full justify-start" data-action="reset-model-effort" onClick={reset}>
 							<RotateCcwIcon data-icon="inline-start" />
 							Reset to {agent}&apos;s default
