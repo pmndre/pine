@@ -171,9 +171,9 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`worktree / folder / group › parent branch ›
-  title`), bookmark count, and context usage. Clicking a `pine/<name>` worktree chip opens merge,
-  squash, update, commit, or discard actions.
+- **Breadcrumb header**: Displays a clickable path (`group › parent branch › title`), bookmark
+  count, and context usage. Where a conversation works (folder, branch, and worktree actions) lives
+  in the permanent footer bar below the composer.
 - **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
   the full opening prompt, timestamp, quotes, and attachments whenever it contains unseen text or
   media; clicking jumps back to the first message.
@@ -203,7 +203,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 | Control / Key | Behavior |
 |---|---|
 | Input bar (`+`, stash, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; click chip to insert `@name`; dropping a folder opens it locally). Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
-| Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, or `Browse…`; right-click for Copy Branch/Path, Show in Finder/Explorer/Files, Change Folder…) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; worktree actions or `Move into a worktree` once active). |
+| Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
 | Permanent footer bar (right) | `ModelEffortPicker` (searchable model list, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
 | **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
 | **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer (`↩` or typing stops; `esc` discards). Uses this computer's microphone even on remote pines. |

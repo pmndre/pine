@@ -39,15 +39,13 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
-import { LocationMenu } from "@/components/location-menu";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, api, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
-import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -1510,33 +1508,15 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 }
 
 /**
- * What a conversation is, in one line at its top, as a path from general to specific: where it works
- * (its worktree, folder, or group), what it branched from, and which conversation or task it is; plus
- * bookmarks and context usage on the right. Whose it is, its tab says.
+ * What a conversation is, in one line at its top, as a path from general to specific: its group (if
+ * any), what it branched from, and which conversation or task it is; plus bookmarks and context
+ * usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	const chat = tab.kind === "chat";
-	const branch = chat ? store.branchOf(tab) : undefined;
-	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
-	const where = chat && (tab.worktree || tab.folder) ? (
-		<LocationMenu
-			folder={tab.folder}
-			branch={tab.worktree ? undefined : branch}
-			worktree={tab.worktree}
-			loadWorktree={tab.worktree ? () => api.worktree(tab.agent, tab.session).then((r) => r.worktree, () => undefined) : undefined}
-			revealLabel={showIn}
-			onCopy={(text, said) => void store.copyText(text, said)}
-			onReveal={store.remote ? undefined : (p) => void bridge.reveal(p)}
-			onOpenTerminal={() => void store.command("code-terminal")}
-			onWorktreeAction={(info, action) => void store.runWorktreeAction(tab.agent, tab.session, info, action, tab)}
-			onManageWorktree={() => void store.worktreeMenu(tab)}
-			onMakeWorktree={tab.folder && tab.repo && !tab.worktree && !tab.session.endsWith("~u") ? () => void store.makeWorktree(tab) : undefined}
-			onChangeFolder={() => void store.pickFolder(tab)}
-		/>
-	) : null;
-	const group = !where ? conv?.group : undefined;
+	const group = conv?.group;
 	const ancestors = above(tab);
 	const titleKnown = !chat || store.titleKnown(tab.agent, tab.session);
 	const firstLine = firstPrompt?.text.split(/\r?\n/).find((l) => l.trim())?.trim();
@@ -1546,17 +1526,12 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
-	const leadButton = Boolean(where || (!group && !ancestors.length && chat && titleKnown && firstPrompt));
+	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
 			<Breadcrumb className="min-w-0 shrink">
 				<BreadcrumbList className="flex-nowrap text-xs">
-					{where ? (
-						<>
-							<BreadcrumbItem className="max-w-56 shrink-0">{where}</BreadcrumbItem>
-							<BreadcrumbSeparator className="shrink-0" />
-						</>
-					) : group ? (
+					{group ? (
 						<>
 							<BreadcrumbItem className="max-w-40 shrink-0">
 								<span data-slot="conversation-group" className="truncate">{group}</span>
