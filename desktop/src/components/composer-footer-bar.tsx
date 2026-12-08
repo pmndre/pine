@@ -208,8 +208,10 @@ function FooterTrigger({
 		<HoverTooltip disabled={open}>
 			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn("min-w-0 shrink", variant === "ghost" && "text-muted-foreground hover:text-foreground", "@max-[20rem]/footer:size-6 @max-[20rem]/footer:shrink-0 @max-[20rem]/footer:px-0!", className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
-				<span className="min-w-0 truncate @max-[20rem]/footer:hidden">{label}</span>
-				{suffix ? <span className="max-w-28 shrink-0 truncate font-mono text-muted-foreground @max-[24rem]/footer:hidden">{suffix}</span> : null}
+				<span className="inline-flex min-w-0 items-baseline gap-1.5 @max-[20rem]/footer:hidden">
+					<span className="min-w-0 truncate">{label}</span>
+					{suffix ? <span className="max-w-28 shrink-0 truncate font-mono text-[0.92em] text-muted-foreground @max-[24rem]/footer:hidden">{suffix}</span> : null}
+				</span>
 				<ChevronDownIcon data-icon="inline-end" className="@max-[26rem]/footer:hidden" />
 			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
@@ -238,7 +240,7 @@ export function ModePicker({ tab }: { tab: Tab }) {
 							render={
 								<InputGroupButton
 									size="sm"
-									variant={danger ? "destructive" : "outline"}
+									variant={danger ? "destructive" : "ghost"}
 									className="min-w-0 max-w-36 shrink @max-[26rem]/bar:size-8 @max-[26rem]/bar:shrink-0 @max-[26rem]/bar:px-0! @max-sm/bar:size-7"
 									data-control="mode"
 									data-value={mode}

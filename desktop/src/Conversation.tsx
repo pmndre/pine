@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, FolderIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MessageCircleQuestionIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Sound } from "@/components/sound";
 import { contextMenu } from "@/components/page-menu";
@@ -38,15 +38,13 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
-import { LocationMenu } from "@/components/location-menu";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { cn } from "@/lib/utils";
-import { type AgentDetail, api, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
+import { api, type AgentDetail, type AskedQuestion, media, type TranscriptEntry } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { Composer } from "./Composer.tsx";
-import { SHOW_IN } from "./FileActions.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -55,7 +53,7 @@ import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, baseName, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
 import { isQuotePart, sameSource } from "../../src/quotes.ts";
 
@@ -1523,31 +1521,25 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 }
 
 /**
- * What a conversation is, in one line at its top, as a path from general to specific: where it works
- * (its worktree, folder, or group), what it branched from, and which conversation or task it is; plus
- * bookmarks and context usage on the right. Whose it is, its tab says.
+ * What a conversation is, in one line at its top, as a path from general to specific: where it
+ * works (read-only folder, worktree, or group), what it branched from, and which conversation or
+ * task it is; plus bookmarks and context usage on the right. Interactive location actions live in
+ * the composer footer so there is no duplicate menu.
  */
 function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	const chat = tab.kind === "chat";
-	const branch = chat ? store.branchOf(tab) : undefined;
-	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const conv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
-	const where = chat && (tab.worktree || tab.folder) ? (
-		<LocationMenu
-			folder={tab.folder}
-			branch={tab.worktree ? undefined : branch}
-			worktree={tab.worktree}
-			loadWorktree={tab.worktree ? () => api.worktree(tab.agent, tab.session).then((r) => r.worktree, () => undefined) : undefined}
-			revealLabel={showIn}
-			onCopy={(text, said) => void store.copyText(text, said)}
-			onReveal={store.remote ? undefined : (p) => void bridge.reveal(p)}
-			onOpenTerminal={() => void store.command("code-terminal")}
-			onWorktreeAction={(info, action) => void store.runWorktreeAction(tab.agent, tab.session, info, action, tab)}
-			onManageWorktree={() => void store.worktreeMenu(tab)}
-			onMakeWorktree={tab.folder && tab.repo && !tab.worktree && !tab.session.endsWith("~u") ? () => void store.makeWorktree(tab) : undefined}
-			onChangeFolder={() => void store.pickFolder(tab)}
-		/>
+	const where = chat && tab.worktree ? (
+		<span data-slot="conversation-location" className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground" title={`Worktree ${tab.worktree.branch} (${tilde(tab.worktree.repo)})`}>
+			<GitBranchIcon className="size-3 shrink-0" />
+			<span className="truncate">{tab.worktree.branch}</span>
+		</span>
+	) : chat && tab.folder ? (
+		<span data-slot="conversation-location" className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground" title={tilde(tab.folder)}>
+			<FolderIcon className="size-3 shrink-0" />
+			<span className="truncate">{baseName(tab.folder)}</span>
+		</span>
 	) : null;
 	const group = !where ? conv?.group : undefined;
 	const ancestors = above(tab);
@@ -1559,7 +1551,7 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 			: chat
 				? store.titleOf(tab.agent, tab.session)
 				: `task #${tab.task}`;
-	const leadButton = Boolean(where || (!group && !ancestors.length && chat && titleKnown && firstPrompt));
+	const leadButton = Boolean(!where && !group && !ancestors.length && chat && titleKnown && firstPrompt);
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
 			<Breadcrumb className="min-w-0 shrink">

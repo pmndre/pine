@@ -109,7 +109,7 @@ export function ModelEffortPicker({
 						<PopoverTrigger
 							render={
 								<InputGroupButton
-									variant="outline"
+									variant="ghost"
 									size="sm"
 									className="min-w-0 max-w-56 shrink @max-sm/bar:h-7 @max-[19rem]/bar:size-7 @max-[19rem]/bar:shrink-0 @max-[19rem]/bar:px-0!"
 									data-control="model"
