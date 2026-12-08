@@ -458,8 +458,8 @@ function DraftLocationPopover({ tab }: { tab: Tab }) {
 						{draft.probing ? (
 							<>
 								<Separator />
-								<div className="p-2">
-									<Skeleton data-control="checkout-loading" className="h-7 w-full" />
+								<div className="flex flex-col gap-2 p-2">
+									<Skeleton data-control="checkout-loading" className="h-28 w-full" />
 								</div>
 							</>
 						) : folder && draft.repo ? (
@@ -491,15 +491,18 @@ function DraftLocationPopover({ tab }: { tab: Tab }) {
 											Worktree
 										</ToggleGroupItem>
 									</ToggleGroup>
-									{draft.worktree && branchList.length ? (
+									{branchList.length ? (
 										<div className="flex flex-col gap-1">
 											<div className="flex items-baseline justify-between gap-2 px-1">
 												<span className="text-xs font-medium text-muted-foreground">Branch from</span>
-												{branchList.length > 1 ? <span className="text-xs text-muted-foreground">{branchList.length} branches</span> : null}
+												<span className="text-xs text-muted-foreground">
+													{!draft.worktree ? "Worktree only" : branchList.length > 1 ? `${branchList.length} branches` : null}
+												</span>
 											</div>
 											<Button
 												variant="outline"
 												size="sm"
+												disabled={!draft.worktree}
 												data-control="pick-base-branch"
 												className="w-full justify-between font-normal"
 												onClick={() => setPickingBranch(true)}
