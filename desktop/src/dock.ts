@@ -343,21 +343,28 @@ export function layout(node: Node, rect: Rect, gap: number, least: Least = { row
 
 /**
  * The shares of a split after the edge `index` was dragged by `delta` pixels, with no child under its least: `least`
- * pixels for each, or each child's own (`Handle.least`), as far as the room of the two beside the edge allows. Only
- * the two neighbours of the edge change.
+ * pixels for each, or each child's own (`Handle.least`). When the immediate neighbour on the shrinking side hits its
+ * floor, remaining delta cascades into the panels beyond it.
  */
 export function dragEdge(sizes: number[], index: number, delta: number, length: number, least: number | number[]): number[] {
-	if (length <= 0 || index < 0 || index >= sizes.length - 1) return sizes;
-	const a = sizes[index] * length;
-	const b = sizes[index + 1] * length;
-	const [la, lb] = typeof least === "number" ? [least, least] : [least[index] ?? 0, least[index + 1] ?? 0];
-	// Two that have less room than their leasts together share it in proportion to them.
-	const k = la + lb > 0 ? Math.min(1, (a + b) / (la + lb)) : 1;
-	const moved = Math.max(la * k - a, Math.min(b - lb * k, delta));
-	const next = [...sizes];
-	next[index] = (a + moved) / length;
-	next[index + 1] = (b - moved) / length;
-	return next;
+	if (length <= 0 || index < 0 || index >= sizes.length - 1 || delta === 0) return sizes;
+	const px = sizes.map((s) => s * length);
+	const raw = sizes.map((_, i) => (typeof least === "number" ? least : (least[i] ?? 0)));
+	const need = raw.reduce((a, b) => a + b, 0);
+	const k = need > length && need > 0 ? length / need : 1;
+	const floors = raw.map((l) => l * k);
+	let remain = Math.abs(delta);
+	let gained = 0;
+	const grow = delta > 0 ? index : index + 1;
+	const step = delta > 0 ? 1 : -1;
+	for (let j = delta > 0 ? index + 1 : index; j >= 0 && j < px.length && remain > 0; j += step) {
+		const give = Math.min(remain, Math.max(0, px[j] - floors[j]));
+		px[j] -= give;
+		gained += give;
+		remain -= give;
+	}
+	px[grow] += gained;
+	return px.map((p) => p / length);
 }
 
 /** Where over a group's body a dragged tab would go: into it ("center"), or into a new group at one of its edges. */

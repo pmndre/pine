@@ -29,10 +29,9 @@ type HomeEntry = { name: string; dir: boolean; size: number; secret?: true };
 /** What the tree has read and shows: kept while the window is open, so that closing the tab and opening it again finds it as it was. */
 const home = { open: new Set<string>(), dirs: new Map<string, HomeEntry[]>(), failed: new Map<string, string>(), edits: new Map<string, { draft?: string; base?: string }>() };
 
-/** How wide the tree is, in pixels: where it starts, the least and the most it is dragged to, and where a browser keeps it. */
+/** How wide the tree is, in pixels: where it starts, the least it is dragged to, and where a browser keeps it. */
 const TREE_WIDTH = 288;
 const TREE_MIN = 180;
-const TREE_MAX = 640;
 const TREE_KEY = "pine.files.width";
 
 const indentOf = (depth: number) => ({ paddingLeft: `calc(var(--spacing) * ${2.5 + depth * 3.5})` });
@@ -155,14 +154,14 @@ export function HomeFiles() {
 			<FileView key={file} source={source} at="home" file={file} close={wide ? undefined : () => pick(undefined)} />
 		</div>
 	) : null;
-	const treeWidth = Math.min(TREE_MAX, Math.max(TREE_MIN, store.widthOf("files") ?? (Number(localStorage.getItem(TREE_KEY)) || TREE_WIDTH)));
+	const treeWidth = Math.max(TREE_MIN, store.widthOf("files") ?? (Number(localStorage.getItem(TREE_KEY)) || TREE_WIDTH));
 	return (
 		<div ref={frame} data-slot="home-files" className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border bg-background text-sm">
 			<SidebarProvider open className="min-h-0 w-full min-w-0 flex-1">
 				{/* One stable panel group across the `42rem` breakpoint so crossing it keeps the open `<FileView>` (or `<Tree>`) mounted in place. */}
 				<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => wide && meta.isUserInteraction && kept(layout)}>
 					{wide || !shown ? (
-						<ResizablePanel id="files-tree" className="flex" panelRef={panel} defaultSize={wide ? treeWidth : undefined} minSize={wide ? TREE_MIN : undefined} maxSize={wide ? TREE_MAX : undefined} groupResizeBehavior="preserve-pixel-size">
+						<ResizablePanel id="files-tree" className="flex" panelRef={panel} defaultSize={wide ? treeWidth : undefined} minSize={wide ? TREE_MIN : undefined} groupResizeBehavior="preserve-pixel-size">
 							{tree}
 						</ResizablePanel>
 					) : null}

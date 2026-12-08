@@ -2702,7 +2702,6 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 									: readStoredPx(INSPECTOR_H_KEY, INSPECTOR_H_MIN, INSPECTOR_H_DEFAULT)
 							}
 							minSize={inspectorWide ? INSPECTOR_W_MIN : INSPECTOR_H_MIN}
-							maxSize={inspectorWide ? "60%" : "70%"}
 							groupResizeBehavior="preserve-pixel-size"
 							className="flex min-h-0 min-w-0 flex-col bg-background text-sm"
 						>

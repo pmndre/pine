@@ -177,7 +177,7 @@ const VALID_BESIDE = new Set(["code", "aside", "view"]);
 /** Sanitizes a persisted or IPC-supplied pixel width. */
 function cleanWidth(value: unknown): number | undefined {
 	const n = Number(value);
-	return Number.isFinite(n) && n >= 120 && n <= 2000 ? Math.round(n) : undefined;
+	return Number.isFinite(n) && n >= 120 && n <= 20_000 ? Math.round(n) : undefined;
 }
 
 /** Sanitizes panel widths. */

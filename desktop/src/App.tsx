@@ -1503,7 +1503,6 @@ const SIDE_KEY = "pine.sidebar.width";
 const SIDE_WIDTH = 280;
 // Room for the Mac's window buttons and top bar, and the toolbar's agent picker (overlapping avatars + chevron) beside its action buttons.
 export const SIDE_MIN = 240;
-const SIDE_MAX = 460;
 // Keeps the main conversation/dock column at least as wide as one pane's floor when dragging the sidebar wider (`SIDE_MIN + MAIN_MIN <= 768`).
 export const MAIN_MIN = PANE_MIN;
 
@@ -1544,14 +1543,28 @@ export function App() {
 		document.title = windowTitle;
 	}, [windowTitle]);
 	const side = usePanelRef();
+	const [groupWidth, setGroupWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1280));
+	const measureRoot = useCallback((el: HTMLDivElement | null) => {
+		if (!el) return;
+		const observer = new ResizeObserver(([entry]) => {
+			const w = Math.round(entry.contentRect.width);
+			if (w > 0) setGroupWidth((was) => (was === w ? was : w));
+		});
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, []);
 	// Narrower than stock's breakpoint (Tailwind's `md`), the side bar lies over the page instead of beside it, as stock's
 	// own sheet. (The panel beside a conversation does the same below `lg`: CodePanel.tsx.)
 	const narrow = useIsMobile();
 	const column = s.sidebar && !narrow;
+	// Keep every open dock column at or above its minimum width when dragging the sidebar wider, clamped so SIDE_MIN + mainMin never exceeds the window.
+	const dockTree = s.tabs.length ? s.dock : NONE;
+	const dockMin = s.sheets ? MAIN_MIN : Math.ceil(dock.leastOf(dockTree, "row", least(), GAP) + GAP);
+	const mainMin = column ? Math.min(dockMin, Math.max(MAIN_MIN, groupWidth - SIDE_MIN)) : MAIN_MIN;
 	// The window itself: one continuous surface behind the sidebar, top tab bar, and panel gutters.
 	// When a backdrop material is active it uses --sidebar (frosted glass); otherwise solid --muted.
 	return (
-		<div className={cn("flex h-full text-sm", s.translucent ? "bg-sidebar" : "bg-muted")}>
+		<div ref={measureRoot} className={cn("flex h-full text-sm", s.translucent ? "bg-sidebar" : "bg-muted")}>
 			{!showWorkspace ? (
 				<Gate />
 			) : (
@@ -1563,13 +1576,13 @@ export function App() {
 					<ResizablePanelGroup orientation="horizontal" onLayoutChanged={(layout, meta) => meta.isUserInteraction && keepWidth(layout, "sidebar-panel", SIDE_KEY)}>
 						{column ? (
 							<>
-								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={Math.min(SIDE_MAX, Math.max(SIDE_MIN, store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)))} minSize={SIDE_MIN} maxSize={SIDE_MAX} groupResizeBehavior="preserve-pixel-size">
+								<ResizablePanel id="sidebar-panel" className="flex" panelRef={side} defaultSize={Math.max(SIDE_MIN, store.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH))} minSize={SIDE_MIN} groupResizeBehavior="preserve-pixel-size">
 									<Sidebar />
 								</ResizablePanel>
 								<ResizableHandle className="bg-transparent" disableDoubleClick onDoubleClick={() => (side.current?.resize(SIDE_WIDTH), store.setPanelWidth("sidebar", SIDE_WIDTH), typeof bridge.windowLayout !== "function" && localStorage.setItem(SIDE_KEY, String(SIDE_WIDTH)))} title="Drag to resize the sidebar" />
 							</>
 						) : null}
-						<ResizablePanel id="main" className="flex" minSize={MAIN_MIN}>
+						<ResizablePanel id="main" className="flex" minSize={mainMin}>
 							<SidebarSignals />
 							<DockArea column={column} />
 						</ResizablePanel>

@@ -61,7 +61,7 @@ test("cleanWindowLayout sanitizes defaults, clamps active index, filters bad fie
 		tabs: [{ agent: "main", session: "main" }, { agent: "scout", session: "main" }],
 		active: 99,
 		order: ["view", "invalid", "code", "view"],
-		widths: { sidebar: 260, code: 10 },
+		widths: { sidebar: 260, code: 10, aside: 2400, view: 30_000 },
 		folded: ["g1", "", "g1", "x".repeat(401), "g2"],
 		dock: {
 			kind: "split",
@@ -76,7 +76,7 @@ test("cleanWindowLayout sanitizes defaults, clamps active index, filters bad fie
 	});
 	assert.equal(cleaned?.active, 1);
 	assert.deepEqual(cleaned?.order, ["view", "code"]);
-	assert.deepEqual(cleaned?.widths, { sidebar: 260 });
+	assert.deepEqual(cleaned?.widths, { sidebar: 260, aside: 2400 });
 	assert.deepEqual(cleaned?.folded, ["g1", "g2"]);
 	assert.deepEqual(cleaned?.dock, {
 		kind: "split",
