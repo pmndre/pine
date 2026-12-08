@@ -299,15 +299,17 @@ function Side({ conversations, working = [], lens = "all", view = { scope: ["mai
 
 const side = { args: { local: true }, parameters: { layout: "centered" } } as const;
 
-/** The main agent, with one conversation: the picker names it, and the top bar's activity row says that another agent is at work while leaving drag space beside the collapse button. */
+/** The main agent, with one conversation: the top bar integrates the picker with the active agent stack filling up to the collapse button while keeping drag space above the controls, and search sits in the toolbar below. */
 export const OneAgentShown: Story = {
 	...side,
 	render: () => <Side conversations={{ main: [said("main", 2)], scout: [said("main", 0)] }} working={["scout:main"]} />,
 	play: async () => {
-		await waitFor(() => expect(document.querySelector("[data-slot=agent-picker]")).toHaveAttribute("data-scope", "main"));
-		const topBar = document.querySelector("[data-slot=sidebar-header]");
-		await expect(topBar?.querySelector("[data-slot=activity-row] [data-activity=scout]")).toHaveAttribute("data-standing", "working");
-		await expect(topBar?.querySelector<HTMLElement>("[data-slot=drag-space]")?.offsetWidth).toBeGreaterThanOrEqual(40);
+		const topBar = document.querySelector<HTMLElement>("[data-slot=sidebar-header]")!;
+		const picker = await waitFor(() => topBar.querySelector<HTMLElement>("[data-slot=agent-picker]")!);
+		await expect(picker).toHaveAttribute("data-scope", "main");
+		await expect(topBar.querySelector("[data-slot=activity-row] [data-activity=scout]")).toHaveAttribute("data-standing", "working");
+		await expect(picker.getBoundingClientRect().top - topBar.getBoundingClientRect().top).toBeGreaterThanOrEqual(8);
+		await expect(document.querySelector("[data-slot=lens-toolbar] [data-slot=sidebar-search]")).not.toBeNull();
 		await expect(document.querySelectorAll("[data-slot=lens-list] [data-slot=sidebar-menu-item][data-session]")).toHaveLength(1);
 	},
 };

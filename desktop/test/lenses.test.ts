@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Conversation } from "../src/api.ts";
-import { automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, matchesAutomation, matchesWorkItem, parseGroupBy, projectKey, revealSectionKeys, toggleGroupByIn, workSections } from "../src/lenses.ts";
+import { activity, activityLayout, automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, matchesAutomation, matchesWorkItem, mostStanding, parseGroupBy, projectKey, revealSectionKeys, toggleGroupByIn, workSections } from "../src/lenses.ts";
+import type { Standing } from "../src/standing.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -214,4 +215,44 @@ test("workSections and automationSections apply match after scope and filters, d
 	// Searching route prompt ("billing") matches the route under dev.
 	const billing = automationSections(["kind"], autoLists, { scope: ["dev"], order: ["dev"], filters: [], main: "main", match: (a) => matchesAutomation(a, "billing") });
 	assert.deepEqual(billing.map((s) => s.key), ["route"]);
+});
+
+test("standing priority puts waits (!) over failed, unread (green), working (grey), and queued", () => {
+	const standings: Record<string, Standing> = {
+		queuedAgent: "queued",
+		workingAgent: "working",
+		unreadAgent: "unread",
+		failedAgent: "failed",
+		waitsAgent: "waits",
+	};
+	const ordered = activity(["queuedAgent", "workingAgent", "unreadAgent", "failedAgent", "waitsAgent"], (id) => standings[id]);
+	assert.deepEqual(
+		ordered.map((c) => [c.agent, c.standing]),
+		[
+			["waitsAgent", "waits"],
+			["failedAgent", "failed"],
+			["unreadAgent", "unread"],
+			["workingAgent", "working"],
+			["queuedAgent", "queued"],
+		],
+	);
+	assert.equal(mostStanding(["queued", "working", "unread", "failed", "waits"]), "waits");
+	assert.equal(mostStanding(["queued", "working", "unread"]), "unread");
+	assert.equal(mostStanding(["queued", "working"]), "working");
+});
+
+test("activityLayout steps cleanly from unstacked to stacked to +N overflow as width shrinks", () => {
+	// Single agent is always unstacked with no overflow.
+	assert.deepEqual(activityLayout(1, 0), { mode: "unstacked", visible: 1, overflow: 0 });
+	// Two agents unstack when 64px+ is free and stack (never collapsing into 1 + `+1`) when narrower.
+	assert.deepEqual(activityLayout(2, 80), { mode: "unstacked", visible: 2, overflow: 0 });
+	assert.deepEqual(activityLayout(2, 56), { mode: "stacked", visible: 2, overflow: 0 });
+	assert.deepEqual(activityLayout(2, 10), { mode: "stacked", visible: 2, overflow: 0 });
+	// Four agents transition smoothly across all 4 tiers: 4 unstacked -> 4 stacked -> 2 + `+2` -> 1 + `+3`.
+	assert.deepEqual(activityLayout(4, 140), { mode: "unstacked", visible: 4, overflow: 0 });
+	assert.deepEqual(activityLayout(4, 96), { mode: "stacked", visible: 4, overflow: 0 });
+	assert.deepEqual(activityLayout(4, 76), { mode: "stacked", visible: 2, overflow: 2 });
+	assert.deepEqual(activityLayout(4, 30), { mode: "stacked", visible: 1, overflow: 3 });
+	// Twelve agents cap the stacked preview at 4 + `+8` even on very wide sidebars once unstacked doesn't fit.
+	assert.deepEqual(activityLayout(12, 180), { mode: "stacked", visible: 4, overflow: 8 });
 });

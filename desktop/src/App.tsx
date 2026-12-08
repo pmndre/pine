@@ -39,10 +39,9 @@ import { onPick } from "./lists.tsx";
 import { Logo } from "@/components/logo";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ActivityRow } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { LensBar } from "@/components/lens-bar";
-import { LensHeader } from "./sidebar/header.tsx";
+import { LensHeader, SidebarAgentPicker } from "./sidebar/header.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
 import { AutomationItems } from "./sidebar/automations.tsx";
@@ -263,9 +262,6 @@ export function Sidebar() {
 	const { isMobile } = useSidebar();
 	const [picking, setPicking] = useState(false);
 	const calling = s.activity();
-	const openPicker = () => {
-		setPicking(true);
-	};
 	const { Body } = LENS_VIEW[s.lens];
 	const sideScroll = useRef<HTMLDivElement>(null);
 	const sideRestored = useRef(false);
@@ -335,14 +331,12 @@ export function Sidebar() {
 	return (
 		<SidebarRoot collapsible={isMobile ? "offcanvas" : "none"} className="w-full min-w-0 bg-transparent text-sm">
 			<SidebarHeader className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				<ActivityRow calling={calling} onOpen={(id) => void s.openCalling(id)} onMore={openPicker} noDrag={!isMobile} className="flex-1" />
-				{/* Keep a dedicated drag handle beside the collapse button even when active agents overflow. */}
-				<span data-slot="drag-space" className={cn("h-full", calling.length ? (!isMobile && s.local ? "w-12 flex-none" : "hidden") : "min-w-0 flex-1")} />
+				<SidebarAgentPicker picking={picking} setPicking={setPicking} calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} noDrag={!isMobile} />
 				<HoverTooltip><TooltipTrigger render={<SidebarTrigger className={cn("flex-none", !isMobile && "[-webkit-app-region:no-drag]")} aria-label="Hide the sidebar" />} /><TooltipContent side="bottom">Hide the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>
 			</SidebarHeader>
-			<SidebarHeader className="pt-0">
+			<SidebarHeader className="pt-0.5">
 				<LensBar lens={s.lens} onChange={(lens) => s.setLens(lens)} />
-				<LensHeader picking={picking} setPicking={setPicking} />
+				<LensHeader />
 			</SidebarHeader>
 			<SidebarContent ref={sideScroll}>
 				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade *:data-[slot=scroll-area-scrollbar]:pointer-events-none *:data-[slot=scroll-area-scrollbar]:opacity-0 *:data-[slot=scroll-area-scrollbar]:transition-opacity *:data-[slot=scroll-area-scrollbar]:data-hovering:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-hovering:opacity-100 *:data-[slot=scroll-area-scrollbar]:data-scrolling:pointer-events-auto *:data-[slot=scroll-area-scrollbar]:data-scrolling:opacity-100">
@@ -1500,7 +1494,7 @@ function StartNotice({ notice }: { notice: Notice }) {
 
 const SIDE_KEY = "pine.sidebar.width";
 const SIDE_WIDTH = 280;
-// Room for the Mac's window buttons and top bar, and the toolbar's agent picker (overlapping avatars + chevron) beside its action buttons.
+// Room for the Mac's window buttons, the top bar's integrated picker + activity stack, and the collapse button.
 export const SIDE_MIN = 240;
 const SIDE_MAX = 460;
 // Keeps the main conversation/dock column at least as wide as one pane's floor when dragging the sidebar wider (`SIDE_MIN + MAIN_MIN <= 768`).

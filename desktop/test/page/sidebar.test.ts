@@ -443,3 +443,42 @@ test("toggleGroupBy combines levels in order, persists across reload, updates ro
 	assert.deepEqual(p.store.groupBys("all"), ["agent"]);
 	assert.equal(p.store.viewAtDefault("all"), true);
 });
+
+test("clearUnread clears unread marks across tabs and background runs while keeping waits, failed, and working", async (t) => {
+	const p = await openPage({ agents: { main: {}, dev: {}, scout: {}, ops: {} } });
+	t.after(() => p.close());
+
+	// Open a chat tab for dev and mark it unread, plus background ended unread/failed and busy working.
+	await p.store.openTab("dev", "main");
+	const devTab = p.tab();
+	await p.store.openTab("main", "main");
+	devTab.unread = true;
+	const internal = p.store as unknown as { ended: Map<string, "unread" | "failed">; busy: Map<string, Set<string>> };
+	internal.ended.set("scout:main", "unread");
+	internal.ended.set("ops:main", "failed");
+	internal.busy.set("main:main", new Set(["task-1"]));
+	p.store.touch();
+
+	assert.deepEqual(
+		p.store.activity().map((c) => [c.agent.id, c.standing]),
+		[
+			["ops", "failed"],
+			["dev", "unread"],
+			["scout", "unread"],
+			["main", "working"],
+		],
+	);
+
+	p.store.clearUnread();
+
+	assert.equal(devTab.unread, false);
+	assert.equal(internal.ended.has("scout:main"), false);
+	assert.equal(internal.ended.get("ops:main"), "failed");
+	assert.deepEqual(
+		p.store.activity().map((c) => [c.agent.id, c.standing]),
+		[
+			["ops", "failed"],
+			["main", "working"],
+		],
+	);
+});

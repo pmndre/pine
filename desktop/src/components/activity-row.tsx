@@ -1,73 +1,317 @@
-import { type RefObject, useRef } from "react";
-import { useResizeObserver } from "usehooks-ts";
-import { AvatarBadge } from "@/components/ui/avatar";
+import { CheckCheckIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AvatarBadge, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
+import { pulseDelay } from "@/lib/pulse";
 import { cn } from "@/lib/utils";
-import { type Standing, STANDING_WORD } from "@/standing";
+import { activityLayout } from "@/lenses";
+import { type Standing, STANDING_WEIGHT, STANDING_WORD } from "@/standing";
+import { plural } from "@/text";
 
-type Calling = { agent: { id: string; color?: string; main?: boolean }; standing: Standing };
+export type CallingAgent = { agent: { id: string; color?: string; main?: boolean }; standing: Standing };
 
-/** The corner dot of each standing, in StatusMark's roles. */
-const BADGE: Record<Standing, string> = { waits: "bg-destructive", failed: "bg-destructive", working: "bg-muted-foreground", queued: "bg-muted-foreground", unread: "bg-primary" };
+const ACTIVITY_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
+
+/** Stack order so earlier (higher-priority) avatars and their status badges stay unobstructed above later ones. */
+const STACK_Z = ["z-40", "z-30", "z-20", "z-10"] as const;
+
+/** Semantic text color for a standing label inside the activity popover grid. */
+const STANDING_TEXT: Record<Standing, string> = {
+	waits: "text-destructive",
+	failed: "text-destructive",
+	unread: "text-primary",
+	working: "text-muted-foreground",
+	queued: "text-muted-foreground",
+};
 
 /**
- * The agents that call for something, as a line of avatars in the sidebar's top bar, the weightiest first: each with a
- * dot for what it calls for, and a click that goes there (`onOpen`). As many as fit, then "+N", which opens the
- * picker (`onMore`). Nothing is drawn when no agent calls for anything. `noDrag` marks only the avatar buttons as
- * non-draggable so any unused space beside them stays part of the window's drag bar.
+ * Corner status badge on an agent's avatar: `!` (needs you) and `×` (failed) in destructive red, a primary dot for a
+ * new answer, a stepped pulsing grey dot while working (in step with `Pulse`), and a steady muted dot while queued.
  */
-export function ActivityRow({ calling, onOpen, onMore, className, noDrag }: { calling: Calling[]; onOpen: (id: string) => void; onMore: () => void; className?: string; noDrag?: boolean }) {
-	return calling.length ? <Avatars calling={calling} onOpen={onOpen} onMore={onMore} className={className} noDrag={noDrag} /> : null;
+export function StandingBadge({ standing, size = "sm", className }: { standing: Standing; size?: "sm" | "default"; className?: string }) {
+	const [animationDelay] = useState(() => pulseDelay());
+	if (standing === "waits" || standing === "failed") {
+		return (
+			<AvatarBadge
+				data-standing={standing}
+				className={cn(
+					"bg-destructive font-bold leading-none text-destructive-foreground",
+					size === "sm"
+						? "group-data-[size=sm]/avatar:size-3 text-[9px]"
+						: "group-data-[size=default]/avatar:size-3.5 text-[10px]",
+					className,
+				)}
+			>
+				{standing === "waits" ? "!" : "×"}
+			</AvatarBadge>
+		);
+	}
+	if (standing === "unread") {
+		return <AvatarBadge data-standing={standing} className={cn("bg-primary", className)} />;
+	}
+	if (standing === "working") {
+		return (
+			<AvatarBadge
+				data-standing={standing}
+				style={{ animationDelay }}
+				className={cn(
+					"animate-pulse bg-muted-foreground [animation-timing-function:steps(4,jump-none)]",
+					className,
+				)}
+			/>
+		);
+	}
+	return <AvatarBadge data-standing={standing} className={cn("bg-muted-foreground", className)} />;
+}
+
+/** Short summary of calling agents by standing priority (`! > failed > unread > working > queued`) for tooltips and aria-labels. */
+function activitySummary(sorted: CallingAgent[]): string {
+	const counts = new Map<Standing, number>();
+	for (const c of sorted) counts.set(c.standing, (counts.get(c.standing) ?? 0) + 1);
+	const parts = [...counts.entries()].map(([s, n]) => `${n} ${STANDING_WORD[s]}`);
+	return `${plural(sorted.length, "active agent")} · ${parts.join(", ")}`;
 }
 
 /**
- * The line itself, mounted only while someone calls, so that the observer watches the element from its first draw
- * (one on a part that was not drawn yet never sees it come). Until the first measure every avatar is drawn and the
- * line clips them.
+ * The agents that call for something, sitting borderless beside the top-bar agent picker, the highest priority first
+ * (`waits` `!` > `failed` `×` > `unread` green > `working` grey > `queued`). Adapts to `availableWidth`:
+ *
+ * - Wide enough for all icons unstacked: spaced side by side (`gap-1`), each directly clickable, no popover.
+ * - Narrower, all fit stacked (no `+N`): overlapping `AvatarGroup` with higher priority on top, each still directly
+ *   clickable on hover/focus, no popover.
+ * - Overflow (`+N`): stacked preview + `+N` ghost trigger that opens the Activity grid popover showing every active agent.
  */
-function Avatars({ calling, onOpen, onMore, className, noDrag }: { calling: Calling[]; onOpen: (id: string) => void; onMore: () => void; className?: string; noDrag?: boolean }) {
-	const line = useRef<HTMLDivElement>(null);
-	// usehooks-ts types its ref without the null that useRef starts with.
-	const { width } = useResizeObserver({ ref: line as RefObject<HTMLDivElement> });
-	const shown = calling.slice(0, fitting(line.current, width, calling.length));
-	const left = calling.length - shown.length;
-	const itemClass = cn(noDrag && "[-webkit-app-region:no-drag]");
+export function ActivityRow({
+	calling,
+	onOpen,
+	onClearUnread,
+	availableWidth,
+	className,
+	noDrag,
+}: {
+	calling: CallingAgent[];
+	onOpen: (id: string) => void;
+	onClearUnread?: () => void;
+	availableWidth?: number;
+	className?: string;
+	noDrag?: boolean;
+}) {
+	const [open, setOpen] = useState(false);
+	const sorted = [...calling].sort((a, b) => STANDING_WEIGHT[b.standing] - STANDING_WEIGHT[a.standing]);
+	const layout = activityLayout(sorted.length, availableWidth);
+	const shown = sorted.slice(0, layout.visible);
+	const left = layout.overflow;
+
+	// Close the overflow popover whenever activity drops back out of `+N` mode so it does not re-open later.
+	useEffect(() => {
+		if (left === 0 && open) setOpen(false);
+	}, [left, open]);
+
+	if (!calling.length) return null;
+
+	const dragClass = noDrag ? "[-webkit-app-region:no-drag]" : undefined;
+
+	// Single active agent: one borderless ghost button that jumps straight to it.
+	if (sorted.length === 1) {
+		const { agent, standing } = sorted[0];
+		const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+		return (
+			<HoverTooltip>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="ghost"
+							data-slot="activity-row"
+							data-activity-layout="unstacked"
+							data-standing={standing}
+							aria-label={label}
+							className={cn("h-8 shrink-0 px-1", dragClass, className)}
+							onClick={() => onOpen(agent.id)}
+						/>
+					}
+				>
+					<span data-activity={agent.id} data-standing={standing} className="inline-flex">
+						<AgentAvatar agent={agent} size="sm">
+							<StandingBadge standing={standing} />
+						</AgentAvatar>
+					</span>
+				</TooltipTrigger>
+				<TooltipContent side="bottom">{label}</TooltipContent>
+			</HoverTooltip>
+		);
+	}
+
+	// All active agents fit (either unstacked with breathing room, or stacked without `+N`): borderless and directly clickable, no popover.
+	if (left === 0) {
+		const stacked = layout.mode === "stacked";
+		return (
+			<div
+				data-slot="activity-row"
+				data-activity-layout={layout.mode}
+				data-standing={sorted[0].standing}
+				className={cn("inline-flex h-8 shrink-0 items-center px-0.5", dragClass, className)}
+			>
+				{stacked ? (
+					<AvatarGroup className="isolate -space-x-1.5">
+						{shown.map(({ agent, standing }, i) => {
+							const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+							return (
+								<HoverTooltip key={agent.id}>
+									<TooltipTrigger
+										render={
+											<button
+												type="button"
+												data-activity={agent.id}
+												data-standing={standing}
+												aria-label={label}
+												className={cn(
+													"relative rounded-full outline-none transition-transform hover:z-50 hover:scale-105 focus-visible:z-50 focus-visible:ring-1 focus-visible:ring-ring",
+													STACK_Z[i] ?? "z-10",
+												)}
+												onClick={() => onOpen(agent.id)}
+											/>
+										}
+									>
+										<AgentAvatar agent={agent} size="sm">
+											<StandingBadge standing={standing} />
+										</AgentAvatar>
+									</TooltipTrigger>
+									<TooltipContent side="bottom">{label}</TooltipContent>
+								</HoverTooltip>
+							);
+						})}
+					</AvatarGroup>
+				) : (
+					<div className="flex items-center gap-1">
+						{shown.map(({ agent, standing }) => {
+							const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+							return (
+								<HoverTooltip key={agent.id}>
+									<TooltipTrigger
+										render={
+											<button
+												type="button"
+												data-activity={agent.id}
+												data-standing={standing}
+												aria-label={label}
+												className="rounded-full outline-none transition-transform hover:scale-105 focus-visible:ring-1 focus-visible:ring-ring"
+												onClick={() => onOpen(agent.id)}
+											/>
+										}
+									>
+										<AgentAvatar agent={agent} size="sm">
+											<StandingBadge standing={standing} />
+										</AgentAvatar>
+									</TooltipTrigger>
+									<TooltipContent side="bottom">{label}</TooltipContent>
+								</HoverTooltip>
+							);
+						})}
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	// Overflow (`+N` mode): stacked preview + `+N` trigger opening the full Activity grid popover.
+	const summary = activitySummary(sorted);
+	const unreadCount = sorted.filter((c) => c.standing === "unread").length;
 	return (
-		<div ref={line} data-slot="activity-row" className={cn("flex min-w-0 items-center gap-0.5 overflow-hidden", className)}>
-			{shown.map(({ agent, standing }) => {
-				const label = `${agent.id} · ${STANDING_WORD[standing]}`;
-				return (
-					<HoverTooltip key={agent.id}>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={itemClass} data-activity={agent.id} data-standing={standing} aria-label={label} onClick={() => onOpen(agent.id)} />}>
-							<AgentAvatar agent={agent} size="sm">
-								<AvatarBadge className={BADGE[standing]} />
-							</AgentAvatar>
-						</TooltipTrigger>
-						<TooltipContent side="bottom">{label}</TooltipContent>
-					</HoverTooltip>
-				);
-			})}
-			{left ? (
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-sm" className={itemClass} data-activity-more={left} aria-label={`${left} more agents`} onClick={onMore} />}>
-						<span className="text-muted-foreground tabular-nums">{`+${left}`}</span>
-					</TooltipTrigger>
-					<TooltipContent side="bottom">{`${left} more agents`}</TooltipContent>
-				</HoverTooltip>
-			) : null}
-		</div>
+		// Modal so Base UI's portal backdrop covers window drag regions and iframes, letting any click outside close it.
+		<Popover modal open={open} onOpenChange={setOpen}>
+			<HoverTooltip disabled={open}>
+				<TooltipTrigger
+					render={
+						<PopoverTrigger
+							render={
+								<Button
+									variant="ghost"
+									data-slot="activity-row"
+									data-activity-layout="overflow"
+									data-activity-more={left}
+									data-standing={sorted[0].standing}
+									aria-label={`${summary}. Open activity`}
+									className={cn("h-8 shrink-0 px-1", dragClass, className)}
+								/>
+							}
+						/>
+					}
+				>
+					<AvatarGroup className="isolate -space-x-1.5">
+						{shown.map(({ agent, standing }, i) => (
+							<span key={agent.id} data-activity={agent.id} data-standing={standing} className={cn("relative inline-flex", STACK_Z[i] ?? "z-10")}>
+								<AgentAvatar agent={agent} size="sm">
+									<StandingBadge standing={standing} />
+								</AgentAvatar>
+							</span>
+						))}
+						<AvatarGroupCount className="z-0 pl-1 text-[10px] font-medium tabular-nums">{`+${left}`}</AvatarGroupCount>
+					</AvatarGroup>
+				</TooltipTrigger>
+				<TooltipContent side="bottom">{summary}</TooltipContent>
+			</HoverTooltip>
+			<PopoverContent align="end" side="bottom" className="w-72 p-2" data-slot="activity-popover">
+				<div className="flex min-h-6 items-center justify-between gap-2 px-1.5 pb-1.5">
+					<div className="flex items-center gap-1.5">
+						<span className="text-xs font-medium text-muted-foreground">Activity</span>
+						<span className="text-xs text-muted-foreground/70 tabular-nums">{sorted.length}</span>
+					</div>
+					{onClearUnread && unreadCount > 0 ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										variant="ghost"
+										size="xs"
+										data-action="clear-unread"
+										aria-label={`Clear ${plural(unreadCount, "new answer")}`}
+										className="-mr-1 text-muted-foreground"
+										onClick={() => onClearUnread()}
+									/>
+								}
+							>
+								<CheckCheckIcon data-icon="inline-start" />
+								Clear new
+							</TooltipTrigger>
+							<TooltipContent side="bottom">{`Clear ${plural(unreadCount, "new answer")}`}</TooltipContent>
+						</HoverTooltip>
+					) : null}
+				</div>
+				<ScrollArea data-slot="activity-grid-scroll" className={ACTIVITY_LIST_CLASS}>
+					<ScrollContent>
+						<div data-slot="activity-grid" className="grid grid-cols-3 gap-1">
+							{sorted.map(({ agent, standing }) => {
+								const label = `${agent.id} · ${STANDING_WORD[standing]}`;
+								return (
+									<Button
+										key={agent.id}
+										variant="ghost"
+										data-activity-item={agent.id}
+										data-standing={standing}
+										aria-label={label}
+										className="h-auto min-w-0 flex-col gap-1 px-1.5 py-2 font-normal"
+										onClick={() => (setOpen(false), onOpen(agent.id))}
+									>
+										<AgentAvatar agent={agent} size="default">
+											<StandingBadge standing={standing} size="default" />
+										</AgentAvatar>
+										<span className="w-full truncate text-center text-xs font-medium">{agent.id}</span>
+										<span className={cn("w-full truncate text-center text-[11px]", STANDING_TEXT[standing])}>
+											{STANDING_WORD[standing]}
+										</span>
+									</Button>
+								);
+							})}
+						</div>
+					</ScrollContent>
+				</ScrollArea>
+			</PopoverContent>
+		</Popover>
 	);
-}
-
-/** How many avatars fit in the line with room left for "+N"; all of them before it was measured. */
-function fitting(line: HTMLElement | null, width: number | undefined, count: number): number {
-	const first = line?.firstElementChild;
-	if (!line || !width || !(first instanceof HTMLElement)) return count;
-	const gap = Number.parseFloat(getComputedStyle(line).columnGap) || 0;
-	const slot = first.offsetWidth + gap;
-	if (count * slot - gap <= width) return count;
-	return Math.max(0, Math.floor((width + gap) / slot) - 1);
 }

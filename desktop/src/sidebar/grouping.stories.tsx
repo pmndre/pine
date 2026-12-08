@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
 import { expect, waitFor } from "storybook/test";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -71,14 +70,13 @@ const WORKTREES: [string, GitBrief][] = [
 
 function SidebarFrame({ lens = "all", group, width = 300 }: { lens?: Lens; group: GroupBy[]; width?: number }) {
 	useModel(store);
-	const [picking, setPicking] = useState(false);
 	store.lens = lens;
 	store.lensViews = { ...freshLensViews(), [lens]: { group, filters: [] } };
 	const { Body } = LENS_VIEW[lens];
 	return (
 		<TooltipProvider>
 			<SidebarProvider className="min-h-0 flex-col bg-sidebar text-sidebar-foreground rounded-xl border border-sidebar-border p-2 shadow-sm" style={{ width }}>
-				<LensHeader picking={picking} setPicking={setPicking} />
+				<LensHeader />
 				<div className="mt-1 flex flex-col">
 					<Body />
 				</div>

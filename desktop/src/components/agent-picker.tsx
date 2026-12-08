@@ -30,7 +30,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
  * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -52,12 +52,27 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 			: picked.length > 1
 				? `${plural(picked.length, "agent")}: ${picked.map((a) => a.id).join(", ")}`
 				: `All agents (${plural(agents.length, "agent")})`);
-	const defaultTrigger = (
-		<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={`Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`} onContextMenu={onContextMenu}>
-			<Shown picked={picked} />
-			<ChevronsUpDownIcon className="text-muted-foreground" />
-		</SidebarMenuButton>
-	);
+	const ariaLabel = `Agents shown: ${picked.length ? picked.map((a) => a.id).join(", ") : "all agents"}. Pick others`;
+	const shownContent = <Shown picked={picked} />;
+	const defaultTrigger =
+		variant === "outline" ? (
+			<Button
+				variant="outline"
+				data-slot="agent-picker"
+				data-scope={scope.join(" ")}
+				className={cn("min-w-0 flex-1 justify-start gap-1.5 px-2 font-normal", noDrag && "[-webkit-app-region:no-drag]")}
+				aria-label={ariaLabel}
+				onContextMenu={onContextMenu}
+			>
+				{shownContent}
+				<ChevronsUpDownIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground" />
+			</Button>
+		) : (
+			<SidebarMenuButton data-slot="agent-picker" data-scope={scope.join(" ")} className="min-w-0 flex-1" aria-label={ariaLabel} onContextMenu={onContextMenu}>
+				{shownContent}
+				<ChevronsUpDownIcon className="text-muted-foreground" />
+			</SidebarMenuButton>
+		);
 	return (
 		// Modal so Base UI's portal backdrop covers the window's drag regions and iframes, letting any click outside close it.
 		<Popover modal open={shown} onOpenChange={show} onOpenChangeComplete={(opened) => !opened && onClosed?.()}>
@@ -127,14 +142,14 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 	);
 }
 
-/** What the trigger says: all agents, the one picked, or the several picked, on one line beside the lens's actions. */
+/** What the trigger says: all agents, the one picked, or the several picked, on one line. */
 function Shown({ picked }: { picked: PickerAgent[] }) {
 	if (picked.length === 1) {
 		const a = picked[0];
 		return (
 			<>
 				<AgentAvatar agent={a} size="sm" />
-				<span data-slot="agent-name" className="min-w-0 flex-1 truncate font-medium">{a.id}</span>
+				<span data-slot="agent-name" className="min-w-0 flex-1 truncate text-left font-medium">{a.id}</span>
 			</>
 		);
 	}
@@ -142,7 +157,7 @@ function Shown({ picked }: { picked: PickerAgent[] }) {
 	return (
 		<>
 			<Avatar size="sm"><AvatarFallback><BotsIcon /></AvatarFallback></Avatar>
-			<span data-slot="agent-name" className="min-w-0 flex-1 truncate font-medium">All agents</span>
+			<span data-slot="agent-name" className="min-w-0 flex-1 truncate text-left font-medium">All agents</span>
 		</>
 	);
 }
@@ -162,13 +177,15 @@ function PickedGroup({ picked }: { picked: PickerAgent[] }) {
 	}, [picked.length]);
 	const visible = fittingAvatars(row.current, label.current, width, picked.length);
 	const rest = picked.length - visible;
+	// Drop the count text when the picker is squeezed so narrow that only the avatars + chevron fit.
+	const compact = width !== undefined && width < 64;
 	return (
-		<span ref={row} className="flex min-w-0 flex-1 items-center gap-2">
-			<AvatarGroup>
+		<span ref={row} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+			<AvatarGroup className="shrink-0">
 				{picked.slice(0, visible).map((a) => <AgentAvatar key={a.id} agent={a} size="sm" />)}
-				{rest ? <AvatarGroupCount>{`+${rest}`}</AvatarGroupCount> : null}
+				{rest ? <AvatarGroupCount className="text-[10px] tabular-nums">{`+${rest}`}</AvatarGroupCount> : null}
 			</AvatarGroup>
-			<span data-slot="agent-name" className="min-w-0 flex-1 truncate font-medium">
+			<span data-slot="agent-name" className={cn("min-w-0 flex-1 truncate text-left font-medium", compact && "sr-only")}>
 				<span ref={label}>{plural(picked.length, "agent")}</span>
 			</span>
 		</span>
@@ -182,6 +199,7 @@ function PickedGroup({ picked }: { picked: PickerAgent[] }) {
  */
 function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, width: number | undefined, count: number): number {
 	if (count <= 2) return count;
+	if (width !== undefined && width < 64) return 1;
 	const group = row?.firstElementChild;
 	const first = group?.firstElementChild;
 	const second = first?.nextElementSibling;

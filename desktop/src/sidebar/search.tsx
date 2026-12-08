@@ -1,7 +1,6 @@
 import { SearchIcon, XIcon } from "lucide-react";
 import { useRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { SidebarMenu, SidebarMenuItem } from "@/components/ui/sidebar";
 import type { Lens } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 
@@ -49,33 +48,29 @@ export function SidebarSearch() {
 	};
 
 	return (
-		<SidebarMenu>
-			<SidebarMenuItem data-slot="search-header">
-				<InputGroup>
-					<InputGroupAddon>
-						<SearchIcon />
-					</InputGroupAddon>
-					<InputGroupInput
-						ref={input}
-						data-slot="sidebar-search"
-						type="text"
-						disabled={waiting}
-						aria-label={LABEL[s.lens]}
-						placeholder={PLACEHOLDER[s.lens]}
-						value={s.searchQuery}
-						onFocus={() => void s.refreshSaid()}
-						onChange={(e) => s.setSearchQuery(e.target.value)}
-						onKeyDown={onKeyDown}
-					/>
-					{s.searchQuery && !waiting ? (
-						<InputGroupAddon align="inline-end">
-							<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={clear}>
-								<XIcon />
-							</InputGroupButton>
-						</InputGroupAddon>
-					) : null}
-				</InputGroup>
-			</SidebarMenuItem>
-		</SidebarMenu>
+		<InputGroup data-slot="search-header" className="min-w-0 flex-1">
+			<InputGroupAddon>
+				<SearchIcon />
+			</InputGroupAddon>
+			<InputGroupInput
+				ref={input}
+				data-slot="sidebar-search"
+				type="text"
+				disabled={waiting}
+				aria-label={LABEL[s.lens]}
+				placeholder={PLACEHOLDER[s.lens]}
+				value={s.searchQuery}
+				onFocus={() => void s.refreshSaid()}
+				onChange={(e) => s.setSearchQuery(e.target.value)}
+				onKeyDown={onKeyDown}
+			/>
+			{s.searchQuery && !waiting ? (
+				<InputGroupAddon align="inline-end">
+					<InputGroupButton size="icon-xs" aria-label="Clear search" onClick={clear}>
+						<XIcon />
+					</InputGroupButton>
+				</InputGroupAddon>
+			) : null}
+		</InputGroup>
 	);
 }

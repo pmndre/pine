@@ -96,26 +96,28 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 `Pine <folder>` to open a conversation in that folder. The app badge counts conversations waiting
 for you across connected machines.
 
-- **Top bar**: Left side holds the window drag bar with **`ActivityRow`** (active/calling agent
-  avatars beside the window buttons, preserving dedicated drag space next to the sidebar collapse
-  button `⌘B`). Right of the tab bar sits the **window menu (`☰`)** opening **Code panel**
-  (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app
-  menus on Linux/Windows).
+- **Top bar**: Left side holds the window drag bar with the **agent picker** and a borderless,
+  responsive **activity monitor** beside it (`!` needs you > `×` failed > green new answer > pulsing grey
+  working > queued: spaced unstacked when room allows, stacked when tighter, and collapsing to `+N`
+  with an **Activity** grid popover — including a one-click **Clear new** action when unread answers
+  are present — only when overflowing) filling between the window buttons and
+  the sidebar collapse button (`⌘B`), with the top drag strip above the controls. Right of the tab
+  bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`), **Events**,
+  **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 
 ### Sidebar lenses
 
-The lens bar below the title bar switches between four lenses (agent filter scope persists across
+The lens bar below the title bar switches between three lenses (agent filter scope persists across
 lenses; per-lens grouping, sort, and filters persist per window separately for All agents and each
-single agent):
+single agent), with an inline search field beside the lens's primary `+` action and view menu:
 
 | Lens | Contents | Group by | Filters | Primary action |
 |---|---|---|---|---|
 | `Agents` | Agents and their conversations (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time`, `None` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
 | `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent`, `None` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
 | `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent`, `None` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
-| `Search` | Real-time search box for agents, conversations, open tabs, and projects | `None` | — | — |
 
 - **Multi-level Group by**: In the toolbar's view menu, click a grouping to replace it, or
   `⌘`-click (`Ctrl`-click on Linux/Windows; `⌘↩`/`Ctrl+↩` via keyboard) to combine multiple levels

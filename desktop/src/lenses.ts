@@ -234,6 +234,42 @@ export function activityFirst(agents: string[], standing: (agent: string) => Sta
 	return [...first, ...agents.filter((id) => !first.includes(id))];
 }
 
+const ACTIVITY_PAD_X = 12; // px-1.5 (6px each side)
+const ACTIVITY_AVATAR = 24; // size-6
+const ACTIVITY_GAP = 4; // gap-1 when unstacked
+const ACTIVITY_STEP = 18; // size-6 with -space-x-1.5 when stacked
+const ACTIVITY_MAX_STACKED = 4;
+
+export type ActivityLayout =
+	| { mode: "unstacked"; visible: number; overflow: 0 }
+	| { mode: "stacked"; visible: number; overflow: number };
+
+/**
+ * Picks how many active agent avatars fit in `availableWidth` and whether to space them out or stack them:
+ * - Unstacked when all `count` fit side by side (`gap-1`): every icon is directly clickable, no popover.
+ * - Stacked without `+N` when all `count` fit overlapped (up to 4, or a pair at any width since 2 avatars take the
+ *   same width as 1 + `+1`): every icon stays directly clickable, no popover.
+ * - Stacked with `+N` once even stacking overflows: clicking opens the Activity grid popover.
+ */
+export function activityLayout(count: number, availableWidth?: number): ActivityLayout {
+	if (count <= 1) return { mode: "unstacked", visible: count, overflow: 0 };
+	if (availableWidth === undefined) {
+		const visible = Math.min(count, 2);
+		return { mode: "stacked", visible, overflow: count - visible };
+	}
+	const unstackedNeed = ACTIVITY_PAD_X + count * ACTIVITY_AVATAR + (count - 1) * ACTIVITY_GAP;
+	if (unstackedNeed <= availableWidth) {
+		return { mode: "unstacked", visible: count, overflow: 0 };
+	}
+	const stackedAllNeed = ACTIVITY_PAD_X + ACTIVITY_AVATAR + (count - 1) * ACTIVITY_STEP;
+	if (count <= 2 || (count <= ACTIVITY_MAX_STACKED && stackedAllNeed <= availableWidth)) {
+		return { mode: "stacked", visible: count, overflow: 0 };
+	}
+	const maxSlots = Math.floor((availableWidth - ACTIVITY_PAD_X - ACTIVITY_AVATAR) / ACTIVITY_STEP);
+	const visible = Math.max(1, Math.min(ACTIVITY_MAX_STACKED, count - 1, maxSlots));
+	return { mode: "stacked", visible, overflow: count - visible };
+}
+
 // ---- conversations --------------------------------------------------------------------------------------
 
 export const projectKey = (folder: string) => `project:${folder}`;

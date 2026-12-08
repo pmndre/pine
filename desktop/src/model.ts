@@ -2721,12 +2721,11 @@ export class Store extends Model {
 	}
 
 	/**
-	 * The agents that call for something, the weightiest first (needs you, working, failed, new answer), without the one
-	 * agent the side bar shows alone: what the activity row lists.
+	 * The agents that call for something, the weightiest first (`waits` `!`, `failed`, `unread`, `working`, `queued`):
+	 * what the integrated top-bar activity stack lists.
 	 */
 	activity(): Array<{ agent: AgentInfo; standing: Standing }> {
-		const leaveOut = this.soleAgent()?.id;
-		return activity(this.agents.map((a) => a.id), (id) => this.standing(id), leaveOut).flatMap((c) => {
+		return activity(this.agents.map((a) => a.id), (id) => this.standing(id)).flatMap((c) => {
 			const agent = this.agent(c.agent);
 			return agent ? [{ agent, standing: c.standing }] : [];
 		});
@@ -2736,6 +2735,26 @@ export class Store extends Model {
 	async openCalling(agent: string): Promise<void> {
 		const at = this.calling(agent);
 		await this.openTab(at?.agent ?? agent, at?.session ?? "main");
+	}
+
+	/** Clear every unread ("new answer") mark across open tabs and background runs; waits, failures, and running work stay. */
+	clearUnread(): void {
+		let changed = false;
+		for (const [key, kind] of [...this.ended.entries()]) {
+			if (kind === "unread") {
+				this.ended.delete(key);
+				changed = true;
+			}
+		}
+		for (const t of this.tabs) {
+			if (t.kind === "chat" && t.unread) {
+				t.unread = false;
+				changed = true;
+			}
+		}
+		if (!changed) return;
+		this.touch();
+		this.badge();
 	}
 
 	/** The agents in scope with those in the activity first: what a "+" menu offers. */
