@@ -2912,6 +2912,19 @@ export class AgentManager {
 			for (const dir of folderDirs) slugTargets.set(realish(dir), dir);
 			for (const r of records) if (fs.existsSync(r.tree.repo)) slugTargets.set(realish(r.tree.repo), r.tree.repo);
 		}
+		// A merged pull request says the branch landed even when origin's copy of the base was not
+		// fetched since: GitHub's squash and rebase merges give the base new shas, so neither the
+		// branch's commits nor their content are found in it here, and it reads as ahead with all of
+		// its work unmerged. Worked out before the counts below, so a landed branch counts only what
+		// is not committed in it.
+		const landedByPr = new Set<string>();
+		if (configured) {
+			for (const r of records) {
+				const slug = this.slugCache.get(realish(r.tree.repo))?.slug;
+				if (!slug) continue;
+				if (this.prCache.get(slug)?.prs.get(r.tree.branch)?.state === "merged") landedByPr.add(`${r.agent}:${r.session}`);
+			}
+		}
 		const jobs: Array<() => Promise<void>> = [
 			...folderDirs.map((dir) => async () => {
 				const s = await gitBrief(dir).catch(() => undefined);
@@ -2920,18 +2933,22 @@ export class AgentManager {
 			...records.map((r) => async () => {
 				const s = await worktrees.status(r.tree).catch(() => undefined);
 				if (!s) return;
+				// Only a branch that has commits of its own can have landed; one that was never
+				// committed in has nothing in the base, whatever a pull request of that name says.
+				const landed = landedByPr.has(`${r.agent}:${r.session}`) && Boolean(s.head) && s.head !== r.tree.from;
+				const ahead = landed ? 0 : s.ahead;
 				const stat = s.gone
 					? undefined
-					: s.ahead > 0
+					: ahead > 0
 						? await worktreeDiffStat(r.tree.path, r.tree.base, r.tree.from, s.dirty > 0).catch(() => undefined)
 						: s.dirty > 0
 							? await uncommittedDiffStat(r.tree.path).catch(() => undefined)
 							: undefined;
-				const merged = s.gone ? false : await worktrees.wasMerged(r.tree, s).catch(() => false);
+				const merged = s.gone ? false : landed || (await worktrees.wasMerged(r.tree, s).catch(() => false));
 				trees[`${r.agent}:${r.session}`] = {
 					branch: r.tree.branch,
 					base: r.tree.base,
-					ahead: s.ahead,
+					ahead,
 					behind: s.behind,
 					dirty: s.dirty,
 					...(stat && stat.added > 0 ? { added: stat.added } : {}),

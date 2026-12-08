@@ -839,3 +839,77 @@ test("folder checkouts ignore historical merged PRs and integration branches sta
 	assert.equal(res.body.worktrees["main:wt1"]?.stack, undefined);
 	assert.equal(res.body.worktrees["main:wt2"]?.stack, undefined);
 });
+
+test("a worktree whose pull request is merged reads as merged, even with the base never fetched", boxed, async (t) => {
+	const { dir } = makeRepo(t, "git@github.com:pmndre/pine.git");
+	const server = await mockGitHub((req, _body, res) => {
+		if (req.url === "/graphql") {
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end(
+				JSON.stringify({
+					data: {
+						repository: {
+							open: { nodes: [] },
+							// GitHub squashed it into main over there; nothing of it is in this checkout.
+							b0: {
+								nodes: [
+									{
+										number: 255,
+										title: "Landed on GitHub",
+										url: "https://github.com/pmndre/pine/pull/255",
+										state: "MERGED",
+										isDraft: false,
+										headRefName: "pine/landed",
+										baseRefName: "main",
+										commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
+									},
+								],
+							},
+						},
+					},
+				}),
+			);
+			return;
+		}
+		res.writeHead(404);
+		res.end();
+	});
+	t.after(() => server.close());
+	const was = { ...GITHUB };
+	GITHUB.url = server.url;
+	GITHUB.readGhToken = async () => GOOD_TOKEN;
+	clearGhTokenCache();
+	t.after(() => {
+		Object.assign(GITHUB, was);
+		clearGhTokenCache();
+	});
+
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const api = async (url: string) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${url}`, { headers: { authorization: `Bearer ${h.pine.token}` } });
+		assert.equal(res.status, 200);
+		return (await res.json()) as any;
+	};
+
+	await h.pine.agents.setFolder("main", "landed", dir);
+	const wt = await h.pine.agents.makeWorktree("main", "landed");
+	fs.writeFileSync(path.join(wt.path, "shipped.txt"), "one\ntwo\nthree\n");
+	execFileSync("git", ["-C", wt.path, "add", "shipped.txt"], { stdio: "pipe" });
+	execFileSync("git", ["-C", wt.path, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qam", "shipped"], { stdio: "pipe" });
+
+	// Before GitHub is asked, the branch is one commit ahead with its lines counted.
+	const before = (await api("/git/status?fresh=1")).worktrees["main:landed"];
+	assert.equal(before.ahead, 1);
+	assert.equal(before.added, 3);
+	assert.equal(before.merged, undefined);
+
+	await until(async () => Boolean((await api("/git/status")).worktrees["main:landed"]?.pr), 5000, "the merged pull request");
+	const after = (await api("/git/status")).worktrees["main:landed"];
+	assert.equal(after.pr.state, "merged");
+	assert.equal(after.merged, true, "a merged pull request says the work landed");
+	assert.equal(after.ahead, 0);
+	assert.equal(after.added, undefined, "and its landed lines are no longer counted as changes");
+	assert.equal(after.removed, undefined);
+	assert.equal(after.stack, undefined, "a landed branch is no part of a stack");
+});

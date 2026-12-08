@@ -51,6 +51,8 @@ The Pine app exposes the same worktree actions ([desktop.md](desktop.md)). Only 
 
 On conflict nothing changes and pine lists conflicting files. If the base branch is checked out, git fast-forwards it (refusing to overwrite local edits) and waits while a conversation works there. Detached `HEAD` bases cannot merge via pine.
 
+A worktree counts as merged whoever merged it: pine, git by hand, or GitHub. A squash or a rebase merge gives the base new commits, so none of the branch's own are in it; pine recognizes the work by content (`git patch-id`, commit by commit and the branch as one patch), and a merged pull request for that branch says so too. It then shows merged with nothing ahead instead of counting the landed lines as unmerged work. A merge that changed the work on the way (a conflict resolved differently, a part dropped) is not recognized and keeps reading as ahead.
+
 Worktrees survive renames and resets. Deleting a conversation removes a merged worktree; unmerged ones stay as orphans shown by `pine storage`, `pine check` (daemon running), and `GET /worktrees`. pine removes an orphan once merged or folds it after `cleanup.worktreeDays` (default 7 days: commits tracked/untracked non-symlink files, saves detached `HEAD` on the branch, removes the folder). Manual control: `pine storage fold <path>` / `pine storage discard <path>` ([cleanup.md](cleanup.md)). Deleted folders are forgotten automatically.
 
 ### Worktree limits

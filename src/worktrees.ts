@@ -416,9 +416,107 @@ export interface Status {
 	behind: number;
 	/** Whether everything of the branch is in the base. */
 	merged: boolean;
+	/**
+	 * Every commit of the branch is in the base by content under another sha: what a squash or a
+	 * rebase merge made outside pine (GitHub's "Squash and merge") leaves behind. `ahead` is 0 then,
+	 * because nothing of the branch is missing from the base.
+	 */
+	upstreamed?: boolean;
 	/** The base is a branch (and not a commit), so the worktree can be merged into it. */
 	mergeable: boolean;
 	head?: string;
+}
+
+/**
+ * Refs that stand for a worktree's base: the local branch, what it tracks, and origin's copy of
+ * it. A base branch that was never pulled is behind the remote, and a merge that landed there is
+ * only visible on the remote ref (`worktreeDiffStat` measures from the same three).
+ */
+function baseRefs(base: string): string[] {
+	if (!base || base.startsWith("-") || base.includes("..") || base.includes("@{")) return [];
+	return [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`];
+}
+
+// Answers of alreadyUpstream, by the two commits they were worked out from. Both are immutable, so
+// an answer never goes stale; the sidebar asks for a worktree's status again every few seconds.
+const upstreamedAnswers = new Map<string, boolean>();
+const UPSTREAMED_KEPT = 500;
+/** Commits of the branch that are compared by content; a longer branch is left as it reads. */
+const UPSTREAMED_MAX = 200;
+/** Commits the base got since the branch left it that are searched for the squashed one. */
+const UPSTREAMED_BASE_MAX = 60;
+const UPSTREAMED_BYTES = 8_000_000;
+
+/** What `git patch-id` makes of a patch: its content without the sha, the line numbers or the message. */
+async function patchIds(repo: string, patch: string): Promise<string[]> {
+	if (!patch) return [];
+	const r = await git(repo, ["patch-id", "--stable"], { stdin: patch, maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (r.code !== 0) return [];
+	return r.out
+		.split("\n")
+		.map((l) => l.split(" ")[0])
+		.filter((id) => /^[0-9a-f]{40,}$/i.test(id));
+}
+
+/**
+ * Whether the work of the branch is already in one of the base's refs under other shas, which is
+ * what a squash or a rebase merge made outside pine leaves behind: GitHub's "Squash and merge"
+ * commits the whole branch as one new commit, "Rebase and merge" copies every commit. Not one sha
+ * of the branch is then in the base, so without this the worktree reads as commits ahead with
+ * every line of its landed work counted as unmerged.
+ *
+ * Two ways, both by `git patch-id`, which knows a patch by its content alone:
+ *  - commit by commit (`git cherry`), which catches a rebase merge and a branch of one commit;
+ *  - the whole branch as one patch against the commits the base got since, which catches a squash
+ *    of several commits into one.
+ *
+ * A merge somebody made by hand that changed the work on the way (a conflict settled differently,
+ * a part dropped) has other content and is not found here; that worktree keeps reading as ahead.
+ */
+async function alreadyUpstream(w: Worktree, tip: string, ahead: number): Promise<boolean> {
+	if (ahead > UPSTREAMED_MAX) return false;
+	for (const ref of baseRefs(w.base)) {
+		const at = await git(w.repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+		if (at.code !== 0) continue;
+		const sha = at.out.trim();
+		if (!/^[0-9a-f]{40,}$/i.test(sha)) continue;
+		const key = `${tip} ${sha}`;
+		const known = upstreamedAnswers.get(key);
+		if (known !== undefined) {
+			if (known) return true;
+			continue;
+		}
+		const landed = await landedIn(w.repo, sha, tip);
+		if (upstreamedAnswers.size >= UPSTREAMED_KEPT) upstreamedAnswers.clear();
+		upstreamedAnswers.set(key, landed);
+		if (landed) return true;
+	}
+	return false;
+}
+
+/** Whether everything `tip` carries over its merge-base with `base` is in `base` by content. */
+async function landedIn(repo: string, base: string, tip: string): Promise<boolean> {
+	// Commit by commit: nothing listed means the base holds the tip itself, "+" a commit it lacks.
+	const cherry = await git(repo, ["cherry", base, tip], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (cherry.code !== 0) return false;
+	const own = cherry.out.trimEnd().split("\n").filter(Boolean);
+	if (own.every((l) => l.startsWith("-"))) return true;
+	if (own.length < 2) return false;
+
+	// Squashed: the branch as one patch, against the patches of what the base got since it left.
+	const fork = await git(repo, ["merge-base", base, tip]);
+	const from = fork.code === 0 ? fork.out.trim() : "";
+	if (!/^[0-9a-f]{40,}$/i.test(from)) return false;
+	const since = await git(repo, ["rev-list", "--count", `${from}..${base}`]);
+	const count = Number(since.out.trim());
+	if (!Number.isFinite(count) || count < 1 || count > UPSTREAMED_BASE_MAX) return false;
+	const whole = await git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", from, tip], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (whole.code !== 0) return false;
+	const [ours] = await patchIds(repo, whole.out);
+	if (!ours) return false;
+	const theirs = await git(repo, ["log", "-p", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", `${from}..${base}`], { maxBytes: UPSTREAMED_BYTES, timeoutMs: LONG });
+	if (theirs.code !== 0) return false;
+	return (await patchIds(repo, theirs.out)).includes(ours);
 }
 
 /** The commit a worktree's base stands at now. */
@@ -446,8 +544,11 @@ export async function status(w: Worktree): Promise<Status> {
 		const m = /^(\d+)\s+(\d+)/.exec(c.out.trim());
 		if (m) [behind, ahead] = [Number(m[1]), Number(m[2])];
 	}
-	const merged = Boolean(tip) && (ahead === 0 || tip === w.squashed);
-	return { gone: gone || undefined, dirty, ahead: tip === w.squashed ? 0 : ahead, behind, merged, mergeable: base.branch, head: tip };
+	// pine's own squash is remembered as w.squashed; one made elsewhere is recognized by content.
+	const upstreamed = Boolean(tip) && tip !== w.squashed && ahead > 0 && (await alreadyUpstream(w, tip!, ahead));
+	const landed = tip === w.squashed || upstreamed;
+	const merged = Boolean(tip) && (ahead === 0 || landed);
+	return { gone: gone || undefined, dirty, ahead: landed ? 0 : ahead, behind, merged, ...(upstreamed ? { upstreamed: true } : {}), mergeable: base.branch, head: tip };
 }
 
 /**
@@ -458,6 +559,8 @@ export async function status(w: Worktree): Promise<Status> {
 export async function wasMerged(w: Worktree, s: Status): Promise<boolean> {
 	if (!s.merged || !s.head || s.head === w.from) return false;
 	if (s.head === w.mergedCommit || s.head === w.squashed) return true;
+	// Its commits are in the base by content, so they were merged, whoever did it and however.
+	if (s.upstreamed) return true;
 	if (s.behind === 0) return false;
 	const base = (await baseCommit(w)).commit;
 	if (!base || base === s.head) return false;
