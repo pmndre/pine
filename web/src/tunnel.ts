@@ -278,8 +278,9 @@ export async function mediaOf(daemon: Daemon, target: string, max = MEDIA_MAX): 
 		{ method: "GET", path: target, host: hostHeader(daemon), headers: { Authorization: `Bearer ${daemon.token}` } },
 		(head) => {
 			type = head.headers["content-type"] ?? "";
+			const lower = type.trim().toLowerCase();
 			if (head.status < 200 || head.status > 299) throw new MediaRefused("not found");
-			if (!/^(image|video|audio)\//.test(type) || type.startsWith("image/svg")) throw new MediaRefused("not shown: it is not a picture, a video or a sound");
+			if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) throw new MediaRefused("not shown: it is not a picture, a video or a sound");
 		},
 		(data) => {
 			size += data.length;

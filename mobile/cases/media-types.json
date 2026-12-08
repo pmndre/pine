@@ -7,6 +7,7 @@
 		{ "name": "a picture with a parameter", "status": 200, "contentType": "image/jpeg; q=1", "expect": 200 },
 		{ "name": "a page of HTML", "status": 200, "contentType": "text/html", "expect": 415 },
 		{ "name": "a drawing that can hold a script", "status": 200, "contentType": "image/svg+xml", "expect": 415 },
+		{ "name": "an uppercase SVG drawing", "status": 200, "contentType": "image/SVG+xml", "expect": 415 },
 		{ "name": "JSON", "status": 200, "contentType": "application/json", "expect": 415 },
 		{ "name": "no type", "status": 200, "contentType": null, "expect": 415 },
 		{ "name": "a type that only contains image/", "status": 200, "contentType": "text/x-image/png", "expect": 415 },

@@ -250,6 +250,22 @@ export function meeting(room: Room, options: Options = {}) {
 			sweep();
 			return Boolean(waiting());
 		},
+		/** If a new socket of `kind` would be refused right away, the close code and reason (so a DO can refuse before `acceptWebSocket`). */
+		refusal(kind: "host" | "join"): { code: number; reason: string } | null {
+			sweep();
+			if (kind === "join") {
+				if (!waiting()) return { code: CLOSE.absent, reason: "No computer waits under this id." };
+				const joiners = live().filter((p) => p.note()!.role === "join").length;
+				if (joiners >= MAX_JOINERS) return { code: CLOSE.limits, reason: "Too many browsers trying to connect." };
+				return null;
+			}
+			const unproven = live().filter((p) => {
+				const n = p.note()!;
+				return n.role === "host" && !n.proven;
+			}).length;
+			if (unproven >= MAX_UNPROVEN_HOSTS) return { code: CLOSE.limits, reason: "Too many hosts trying to connect." };
+			return null;
+		},
 		/** Close any unproven hosts or joiners past their deadline. */
 		sweep,
 		/** Earliest deadline (ms epoch) among active unproven hosts and joiners, for Durable Object alarms. */

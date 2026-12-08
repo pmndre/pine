@@ -180,8 +180,12 @@ export class MarkReader {
 		let text = this.carry + data;
 		this.carry = "";
 		// An unfinished mark at the end (never more than a few bytes) waits for the rest.
-		const open = text.endsWith("\x1b") ? text.length - 1 : text.lastIndexOf("\x1b]");
-		if (open >= 0 && text.length - open < 64 && !/\x07|\x1b\\/.test(text.slice(open + 1))) {
+		// Check for an unclosed OSC (`\x1b]`) before checking a bare trailing `\x1b`, so an ST
+		// terminator (`\x1b\\`) split between `\x1b` and `\\` carries the whole mark.
+		const lastOsc = text.lastIndexOf("\x1b]");
+		const oscOpen = lastOsc >= 0 && text.length - lastOsc < 64 && !/\x07|\x1b\\/.test(text.slice(lastOsc + 1));
+		const open = oscOpen ? lastOsc : text.endsWith("\x1b") ? text.length - 1 : -1;
+		if (open >= 0) {
 			this.carry = text.slice(open);
 			text = text.slice(0, open);
 		}

@@ -20,7 +20,7 @@ public func mediaAsked(method: String, path: String, search: String) -> Bool {
  */
 public func mediaShown(status: Int, contentType: String?) -> Int {
 	guard (200...299).contains(status) else { return 404 }
-	let type = contentType ?? "application/octet-stream"
+	let type = (contentType ?? "application/octet-stream").trimmingCharacters(in: .whitespaces).lowercased()
 	let shown = ["image/", "video/", "audio/"].contains { type.hasPrefix($0) } && !type.hasPrefix("image/svg")
 	return shown ? 200 : 415
 }
@@ -106,6 +106,7 @@ enum Asked: Equatable {
 
 /** The bytes a `Range` header asks for: `bytes=a-b`, `bytes=a-` or `bytes=-n`, one range only. */
 func byteRange(_ header: String, total: Int) -> Asked {
+	guard total >= 0 else { return .none }
 	guard let m = wholeMatch(#"bytes=([0-9]{0,15})-([0-9]{0,15})"#, header.trimmingCharacters(in: .whitespaces)) else { return .whole }
 	switch (Int(m[1]), Int(m[2])) {
 	case (nil, nil):
@@ -175,11 +176,12 @@ public func mediaFromDaemon(_ daemon: Daemon?, method: String, path: String, sea
 			headers["content-range"] = part
 			return MediaAnswer(status: 206, headers: headers, body: MediaBody(source: body.next, close: close))
 		}
-		guard type.hasPrefix("video/") || type.hasPrefix("audio/") else {
+		let lowerType = type.trimmingCharacters(in: .whitespaces).lowercased()
+		guard lowerType.hasPrefix("video/") || lowerType.hasPrefix("audio/") else {
 			return MediaAnswer(status: 200, headers: mediaHeaders(contentType: type, contentLength: length), body: MediaBody(source: body.next, close: close))
 		}
 		// A player asks for parts: it is told that it may, and how long the whole is.
-		var total = length.flatMap { Int($0) }
+		var total = length.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.flatMap { $0 >= 0 ? $0 : nil }
 		var whole: [UInt8]?
 		if range != nil, total == nil {
 			let all = try await body.all()

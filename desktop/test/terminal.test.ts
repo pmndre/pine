@@ -230,6 +230,10 @@ test("marks: read out of output however it is cut", () => {
 
 test("marks: another integration's, with more after the code (WezTerm's aid), give the code", () => {
 	assert.deepEqual(new MarkReader().read("\x1b]133;C;\x07\x1b]133;D;1;aid=4125891\x07\x1b]133;A;cl=m;aid=4125891\x07"), [{ kind: "C", code: undefined }, { kind: "D", code: 1 }, { kind: "A", code: undefined }]);
+	// An ST-terminated mark (\x1b\\) split right between ESC and backslash must still parse as one mark.
+	const splitSt = new MarkReader();
+	assert.deepEqual(splitSt.read("out\x1b]133;D;0\x1b"), ["out"]);
+	assert.deepEqual(splitSt.read("\\next"), [{ kind: "D", code: 0 }, "next"]);
 });
 
 // The owner's prompt marks after pine's hooks, as WezTerm's integration does in every login shell where its package is

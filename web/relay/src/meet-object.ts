@@ -5,7 +5,7 @@
 //
 // Not an RPC class: the Worker reaches it by fetch() alone, so it needs nothing of
 // `cloudflare:workers` and runs under Node in the tests.
-import { CLOSE, meeting, route, type Note, type Options, type Peer } from "./meet.ts";
+import { meeting, route, type Note, type Options, type Peer } from "./meet.ts";
 
 /** A WebSocket the object accepted for hibernation: the part of workerd's the meeting uses. */
 export type HibernatingSocket = {
@@ -74,11 +74,12 @@ export class Meeting {
 		const where = route(url);
 		if (!where) return new Response("Name a machine id: /meet/host?id=<id> or /meet/join?id=<id>.\n", { status: 400 });
 		const { socket, response } = this.#upgrade();
-		if (where.kind === "join" && !this.#meet.present()) {
+		const refused = this.#meet.refusal(where.kind);
+		if (refused) {
 			// workerd never finishes the close of a hibernating socket closed before its upgrade
 			// was answered; a plain one is closed at once.
 			socket.accept();
-			socket.close(CLOSE.absent, "No computer waits under this id.");
+			socket.close(refused.code, refused.reason);
 			return response;
 		}
 		this.#state.acceptWebSocket(socket);

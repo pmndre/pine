@@ -623,48 +623,49 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	return {
 		state,
 		async set(change) {
-			const prefs = { ...options.prefs.read() };
-			if (change.service !== undefined) prefs.service = String(change.service).trim() ? serviceAddress(String(change.service)) : undefined;
-			if (typeof change.enabled === "boolean") prefs.enabled = change.enabled;
-			if (typeof change.visible === "boolean") {
-				if (change.visible) delete prefs.visible;
-				else prefs.visible = false;
-			}
-			if (typeof change.testServices === "boolean") {
-				if (change.testServices) prefs.testServices = true;
-				else delete prefs.testServices;
-			}
-			if (prefs.enabled && change.enabled === true) {
-				const problem = blocked(prefs);
-				if (problem) throw new Error(problem.message);
-			}
-			const moved = serviceOf(prefs) !== serviceOf(options.prefs.read());
-			// The relay: checked before anything is written. An empty address removes it, and its password with it.
-			let password: { keep: true } | { set: string | undefined } = { keep: true };
-			if (change.relay !== undefined) {
-				const address = String(change.relay.address ?? "").trim();
-				if (address) {
-					prefs.relay = { address: relayAddress(address).address, username: relayUser(change.relay.username) };
-					const given = typeof change.relay.password === "string" ? change.relay.password.slice(0, CREDENTIAL_LENGTH) : "";
-					const before = relayOf(options.prefs.read());
-					const now = relayOf(prefs)!;
-					const same = before !== undefined && before.hostname === now.hostname && before.port === now.port && before.username === now.username;
-					// A kept password is the one relay's it was given for: another server, port or user
-					// name saved without one is saved without a password, never with the old one.
-					if (given) password = { set: given };
-					else if (!same) password = { set: undefined };
-				} else {
-					delete prefs.relay;
-					password = { set: undefined };
-				}
-				if (!options.cipher()) throw new Error(NO_KEYCHAIN);
-			}
-			// Set every time it is asked: the owner may have taken the item out in the system's settings.
-			if (typeof change.openAtLogin === "boolean") {
-				options.loginItem(change.openAtLogin);
-				prefs.openAtLogin = change.openAtLogin;
-			}
+			let updatedPrefs!: AccessPrefs;
 			await serial(async () => {
+				const prefs = { ...options.prefs.read() };
+				if (change.service !== undefined) prefs.service = String(change.service).trim() ? serviceAddress(String(change.service)) : undefined;
+				if (typeof change.enabled === "boolean") prefs.enabled = change.enabled;
+				if (typeof change.visible === "boolean") {
+					if (change.visible) delete prefs.visible;
+					else prefs.visible = false;
+				}
+				if (typeof change.testServices === "boolean") {
+					if (change.testServices) prefs.testServices = true;
+					else delete prefs.testServices;
+				}
+				if (prefs.enabled && change.enabled === true) {
+					const problem = blocked(prefs);
+					if (problem) throw new Error(problem.message);
+				}
+				const moved = serviceOf(prefs) !== serviceOf(options.prefs.read());
+				// The relay: checked before anything is written. An empty address removes it, and its password with it.
+				let password: { keep: true } | { set: string | undefined } = { keep: true };
+				if (change.relay !== undefined) {
+					const address = String(change.relay.address ?? "").trim();
+					if (address) {
+						prefs.relay = { address: relayAddress(address).address, username: relayUser(change.relay.username) };
+						const given = typeof change.relay.password === "string" ? change.relay.password.slice(0, CREDENTIAL_LENGTH) : "";
+						const before = relayOf(options.prefs.read());
+						const now = relayOf(prefs)!;
+						const same = before !== undefined && before.hostname === now.hostname && before.port === now.port && before.username === now.username;
+						// A kept password is the one relay's it was given for: another server, port or user
+						// name saved without one is saved without a password, never with the old one.
+						if (given) password = { set: given };
+						else if (!same) password = { set: undefined };
+					} else {
+						delete prefs.relay;
+						password = { set: undefined };
+					}
+					if (!options.cipher()) throw new Error(NO_KEYCHAIN);
+				}
+				// Set every time it is asked: the owner may have taken the item out in the system's settings.
+				if (typeof change.openAtLogin === "boolean") {
+					options.loginItem(change.openAtLogin);
+					prefs.openAtLogin = change.openAtLogin;
+				}
 				// Off, another service or no more test services: any secondary test host is stopped.
 				const leaveTest = !prefs.enabled || moved || !prefs.testServices;
 				const keepTest = !leaveTest && testActive ? testAt : undefined;
@@ -682,6 +683,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 					}
 				}
 				options.prefs.write(prefs);
+				updatedPrefs = prefs;
 				// Turned on by the owner: a suspension after refusals ends now.
 				if (change.visible === true) {
 					pairing?.resume();
@@ -695,7 +697,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				}
 			});
 			// Not waited for: a relay that is down for a moment is kept all the same, and the try says so.
-			if (change.relay !== undefined) void tryKept(prefs);
+			if (change.relay !== undefined) void tryKept(updatedPrefs);
 			emit();
 			return state();
 		},
@@ -749,12 +751,14 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			emit();
 		},
 		async remove(id) {
-			let removed: boolean;
-			if (host) removed = await host.remove(id);
-			else removed = (await (await kept())?.remove(id)) ?? false;
-			testHost?.server.cut(id);
-			emit();
-			return removed;
+			return serial(async () => {
+				let removed: boolean;
+				if (host) removed = await host.remove(id);
+				else removed = (await (await kept())?.remove(id)) ?? false;
+				testHost?.server.cut(id);
+				emit();
+				return removed;
+			});
 		},
 		start: () => serial(() => up(options.prefs.read())),
 		stop: () =>

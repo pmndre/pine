@@ -203,10 +203,14 @@ export async function mediaFromDaemon(
 				},
 			});
 		}
-		if (!res.ok) return new Response("not found", { status: 404 });
+		if (!res.ok) {
+			void res.body?.cancel().catch(() => {});
+			return new Response("not found", { status: 404 });
+		}
 		const type = res.headers.get("content-type") ?? "application/octet-stream";
+		const lower = type.trim().toLowerCase();
 		// Only what is drawn or played. A page of HTML or a script under this name would be content from outside.
-		if (!/^(image|video|audio)\//.test(type) || type.startsWith("image/svg")) {
+		if (!/^(image|video|audio)\//.test(lower) || lower.startsWith("image/svg")) {
 			void res.body?.cancel().catch(() => {});
 			return new Response("not shown", { status: 415 });
 		}

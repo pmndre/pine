@@ -353,7 +353,9 @@ class ChannelStream extends Duplex {
 		dc.onBufferedAmountLow(() => this.#resume());
 		// A data channel cannot be paused: what arrives is held by the stream until it is read.
 		// SSH's own windows keep that small.
-		dc.onMessage((msg) => this.push(typeof msg === "string" ? Buffer.from(msg) : Buffer.from(msg as ArrayBuffer)));
+		dc.onMessage((msg) => {
+			if (!this.#over) this.push(typeof msg === "string" ? Buffer.from(msg) : Buffer.from(msg as ArrayBuffer));
+		});
 		dc.onClosed(() => this.#onGone());
 		dc.onError(() => this.#onGone());
 	}

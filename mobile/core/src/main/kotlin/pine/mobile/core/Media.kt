@@ -33,8 +33,9 @@ fun mediaFromDaemon(daemon: Daemon?, method: String, path: String, search: Strin
 		val head = readHead(conn.input)
 		if (head.status !in 200..299) return plain(404, "not found").also { conn.close() }
 		val type = head.headers["content-type"] ?: "application/octet-stream"
+		val lower = type.trim().lowercase()
 		// Only what is drawn or played. A page of HTML or a script under this name would be content from outside.
-		if (!SHOWN.containsMatchIn(type) || type.startsWith("image/svg")) return plain(415, "not shown").also { conn.close() }
+		if (!SHOWN.containsMatchIn(lower) || lower.startsWith("image/svg")) return plain(415, "not shown").also { conn.close() }
 		val headers = mutableMapOf("content-type" to type, "cache-control" to "no-store", "x-content-type-options" to "nosniff")
 		// With its size: a player is told by it how long a video or a sound runs.
 		if (!head.chunked) head.headers["content-length"]?.let { headers["content-length"] = it }

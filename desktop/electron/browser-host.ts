@@ -202,18 +202,19 @@ export class BrowserHost {
 		}
 		room.ws = ws;
 		room.auto = false;
+		const r = room;
 		const messages: Buffer[] = [];
 		const early = (data: Buffer) => void messages.push(data);
 		ws.on("message", early);
-		// Nothing is loaded before the guard is in place.
-		await room.ses.setProxy({ mode: "fixed_servers", proxyRules: `http://127.0.0.1:${proxy}`, proxyBypassRules: "<-loopback>" });
-		const r = room;
-		ws.off("message", early);
-		ws.on("message", (data: Buffer) => void this.message(r, ws, data));
 		ws.on("close", () => {
 			// The browser server let go (the agent closed the browser, pine stopped): its tabs end with it.
 			if (r.ws === ws) this.drop(r);
 		});
+		// Nothing is loaded before the guard is in place.
+		await room.ses.setProxy({ mode: "fixed_servers", proxyRules: `http://127.0.0.1:${proxy}`, proxyBypassRules: "<-loopback>" });
+		ws.off("message", early);
+		if (r.ws !== ws || ws.readyState !== 1) return;
+		ws.on("message", (data: Buffer) => void this.message(r, ws, data));
 		for (const data of messages) void this.message(r, ws, data);
 	}
 
@@ -257,8 +258,21 @@ export class BrowserHost {
 		wc.on("devtools-opened", () => wc.closeDevTools());
 		// A tab without a page has no renderer, and its debugger answers nothing until it has one.
 		await wc.loadURL("about:blank");
+		if (this.rooms.get(room.key) !== room) {
+			if (!wc.isDestroyed()) wc.close();
+			throw new Error("browser session closed");
+		}
 		wc.debugger.attach("1.3");
 		const id = (await wc.debugger.sendCommand("Target.getTargetInfo")).targetInfo.targetId as string;
+		if (this.rooms.get(room.key) !== room) {
+			if (!wc.isDestroyed()) {
+				try {
+					wc.debugger.detach();
+				} catch {}
+				wc.close();
+			}
+			throw new Error("browser session closed");
+		}
 		const tab: Tab = { id, view, session: `pine-${++this.n}` };
 		room.tabs.push(tab);
 		wc.debugger.on("message", (_e, method: string, params: any, sessionId?: string) => {
@@ -318,6 +332,9 @@ export class BrowserHost {
 				const tab = own ?? inner;
 				if (!tab || tab.view.webContents.isDestroyed()) return fail("No session with given id");
 				if (NOT_IN_A_TAB.test(m.method)) return fail(`${m.method} is not available here`);
+				if (m.method === "Page.navigate" && typeof m.params?.url === "string" && !goes(m.params.url)) {
+					return fail("Page.navigate refused: only http(s) and about:blank URLs are allowed");
+				}
 				return reply(await tab.view.webContents.debugger.sendCommand(m.method, m.params ?? {}, inner ? m.sessionId : undefined));
 			}
 			switch (m.method) {

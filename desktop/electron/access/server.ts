@@ -185,7 +185,10 @@ export function createAccessServer(options: AccessServerOptions): AccessServer {
 							ctx.reject(["publickey"]);
 							return end(entry);
 						}
-						if (!admission || !live.has(entry)) return ctx.reject(["publickey"]);
+						if (!admission || !live.has(entry)) {
+							if (admission) admission.left?.();
+							return ctx.reject(["publickey"]);
+						}
 						entry.admission = admission;
 						ctx.accept();
 					},

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Channel } from "../src/ssh.ts";
-import { exchange } from "../src/tunnel.ts";
+import { exchange, mediaOf } from "../src/tunnel.ts";
 
 function fakeChannel(response: string): Channel {
 	let listener: ((data: Uint8Array) => void) | undefined;
@@ -56,5 +56,19 @@ test("exchange rejects unbounded response headers over 64 KiB", async () => {
 	await assert.rejects(
 		() => exchange(fakeChannel(raw), REQ, () => {}, () => {}),
 		/too large/,
+	);
+});
+
+test("mediaOf rejects uppercase image/SVG+xml content types", async () => {
+	const raw = "HTTP/1.1 200 OK\r\nContent-Type: image/SVG+xml\r\nContent-Length: 6\r\n\r\n<svg/>";
+	const daemon = {
+		connection: { forward: async () => fakeChannel(raw) } as any,
+		host: "127.0.0.1",
+		port: 4159,
+		token: "tok",
+	};
+	await assert.rejects(
+		() => mediaOf(daemon, "/media/tool/drawing"),
+		/not shown/,
 	);
 });
