@@ -2347,6 +2347,7 @@ export class Store extends Model {
 		endedSize: number;
 		busySize: number;
 		queuedSize: number;
+		subtasksSize: number;
 		standingBySession?: Map<string, Standing>;
 		standingByAgent?: Map<string, Standing>;
 		allEntries?: Entry[];
@@ -2374,6 +2375,7 @@ export class Store extends Model {
 			m.endedSize === this.ended.size &&
 			m.busySize === this.busy.size &&
 			m.queuedSize === this.queued.size &&
+			m.subtasksSize === this.subtasks.size &&
 			m.convRefs.every(([id, ref, len]) => {
 				const cur = this.conversations.get(id);
 				return cur === ref && cur.length === len;
@@ -2393,6 +2395,7 @@ export class Store extends Model {
 			endedSize: this.ended.size,
 			busySize: this.busy.size,
 			queuedSize: this.queued.size,
+			subtasksSize: this.subtasks.size,
 		};
 		this.sideMemo = next;
 		return next;
@@ -2403,55 +2406,49 @@ export class Store extends Model {
 		if (m.standingBySession && m.standingByAgent) return { bySession: m.standingBySession, byAgent: m.standingByAgent };
 		const bySession = new Map<string, Standing>();
 		const byAgent = new Map<string, Standing>();
-		const raise = (map: Map<string, Standing>, key: string, s: Standing) => {
-			const prev = map.get(key);
-			if (!prev || STANDING_WEIGHT[s] > STANDING_WEIGHT[prev]) map.set(key, s);
+		// Within a single conversation, active work always supersedes an earlier unread or failed mark:
+		// a green "done" dot must never appear on a conversation that is still running.
+		const sessionWeight: Record<Standing, number> = { waits: 5, working: 4, queued: 3, failed: 2, unread: 1 };
+		const raiseSession = (key: string, s: Standing) => {
+			const prev = bySession.get(key);
+			if (!prev || sessionWeight[s] > sessionWeight[prev]) bySession.set(key, s);
+		};
+		const raiseAgent = (agent: string, s: Standing) => {
+			const prev = byAgent.get(agent);
+			if (!prev || STANDING_WEIGHT[s] > STANDING_WEIGHT[prev]) byAgent.set(agent, s);
 		};
 		for (const [key, tasks] of this.busy) {
-			if (!tasks.size) continue;
-			const sep = key.indexOf(":");
-			if (sep < 0) continue;
-			raise(bySession, key, "working");
-			raise(byAgent, key.slice(0, sep), "working");
+			if (!tasks.size || !key.includes(":")) continue;
+			raiseSession(key, "working");
+		}
+		for (const sub of this.subtasks.values()) {
+			raiseSession(`${sub.origin.agent}:${sub.origin.session}`, "working");
 		}
 		for (const [key, tasks] of this.queued) {
-			if (!tasks.size) continue;
-			const sep = key.indexOf(":");
-			if (sep < 0) continue;
-			raise(bySession, key, "queued");
-			raise(byAgent, key.slice(0, sep), "queued");
+			if (!tasks.size || !key.includes(":")) continue;
+			raiseSession(key, "queued");
 		}
 		for (const [key, kind] of this.ended) {
-			const sep = key.indexOf(":");
-			if (sep < 0) continue;
-			const s: Standing = kind === "failed" ? "failed" : "unread";
-			raise(bySession, key, s);
-			raise(byAgent, key.slice(0, sep), s);
+			if (!key.includes(":")) continue;
+			raiseSession(key, kind === "failed" ? "failed" : "unread");
 		}
 		for (const t of this.tabs) {
 			if (t.kind !== "chat") continue;
 			const key = `${t.agent}:${t.session}`;
-			if (this.openQuestions(t)) {
-				raise(bySession, key, "waits");
-				raise(byAgent, t.agent, "waits");
-			}
+			if (this.openQuestions(t)) raiseSession(key, "waits");
 			for (const item of t.approvals.values()) {
 				const a = item.req.agent;
-				if (a === t.agent) raise(bySession, key, "waits");
-				raise(byAgent, a, "waits");
+				if (a === t.agent) raiseSession(key, "waits");
+				else raiseAgent(a, "waits");
 			}
-			if (t.busy) {
-				raise(bySession, key, "working");
-				raise(byAgent, t.agent, "working");
-			}
-			if (t.isQueued) {
-				raise(bySession, key, "queued");
-				raise(byAgent, t.agent, "queued");
-			}
-			if (t.unread) {
-				raise(bySession, key, "unread");
-				raise(byAgent, t.agent, "unread");
-			}
+			if (t.busy) raiseSession(key, "working");
+			if (t.isQueued) raiseSession(key, "queued");
+			if (!t.busy && !t.isQueued && (t.goal?.status === "active" || t.swarm?.status === "active")) raiseSession(key, "working");
+			if (t.unread) raiseSession(key, "unread");
+		}
+		for (const [key, s] of bySession) {
+			const sep = key.indexOf(":");
+			if (sep > 0) raiseAgent(key.slice(0, sep), s);
 		}
 		m.standingBySession = bySession;
 		m.standingByAgent = byAgent;
@@ -3091,6 +3088,7 @@ export class Store extends Model {
 		const sessions = new Set<string>();
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
 		for (const key of [...this.busy.keys(), ...this.queued.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		for (const sub of this.subtasks.values()) if (sub.origin.agent === agent) sessions.add(sub.origin.session);
 		let most: { agent: string; session: string; standing: Standing } | undefined;
 		for (const session of sessions) {
 			const standing = this.standing(agent, [session]);
@@ -4263,7 +4261,6 @@ export class Store extends Model {
 		const skipLiveFetch = fresh || filled;
 		if (front) this.activate(tab, { skipLiveFetch });
 		else {
-			tab.unread = !this.restoring;
 			this.saveTabs();
 			this.touch();
 		}
@@ -4500,6 +4497,8 @@ export class Store extends Model {
 				for (const id of tab.running) this.busy.get(key)!.add(id);
 				if (typeof runningStarted === "number") this.busySince.set(key, runningStarted);
 				else if (!this.busySince.has(key)) this.busySince.set(key, tab.startedAt);
+				tab.unread = false;
+				this.ended.delete(key);
 				this.dirty.add(this);
 			} else if (opts.refill && this.busy.delete(key)) {
 				this.busySince.delete(key);
@@ -4557,8 +4556,8 @@ export class Store extends Model {
 					refilled = true;
 				}
 			}
-			if (tab !== this.active) {
-				const finished = history.filter((t) => (t.status === "done" || t.status === "failed") && (!prevRoots.has(t.id) || prevRunning.has(t.id)));
+			if (tab !== this.active && !hasRunning) {
+				const finished = history.filter((t) => (t.status === "failed" || (t.status === "done" && !(typeof t.result === "string" && silent(t.result)))) && (!prevRoots.has(t.id) || prevRunning.has(t.id)));
 				if (finished.length) {
 					tab.unread = true;
 					const key = `${agent}:${session}`;
@@ -5099,7 +5098,6 @@ export class Store extends Model {
 		if (tab.approvals.has(req.id)) return;
 		if (fresh) this.endWork(tab);
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
-		if (tab !== this.active) tab.unread = true;
 		if (fresh) {
 			const n = formatApprovalNotification(req, this.notificationContext(tab));
 			this.attention(n.title, n.body, tab, n.options);
@@ -5957,6 +5955,7 @@ export class Store extends Model {
 				const key = `${r.agent}:${r.session}`;
 				if (!this.busy.has(key)) this.busy.set(key, new Set());
 				this.busy.get(key)!.add(r.task);
+				this.ended.delete(key);
 				if (typeof r.started === "number") this.busySince.set(key, r.started);
 				else if (!this.busySince.has(key)) this.busySince.set(key, Date.now());
 			}
@@ -7645,7 +7644,6 @@ export class Store extends Model {
 			if (p.at !== 0) return;
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent) ?? this.active;
 			if (!tab) return;
-			if (tab !== this.active) tab.unread = true;
 			const n = formatQuestionNotification(String(p.agent), { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined }, this.notificationContext(tab));
 			this.attention(n.title, n.body, tab, n.options);
 			this.dirty.add(tab);
@@ -7761,6 +7759,7 @@ export class Store extends Model {
 				if (!this.busy.has(key)) this.busy.set(key, new Set());
 				this.busy.get(key)!.add(p.task);
 				if (!this.busySince.has(key)) this.busySince.set(key, typeof p.started === "number" ? p.started : e.ts || Date.now());
+				this.ended.delete(key);
 				if (p.kind === "prompt" && !p.compact && !this.titles.has(key)) {
 					const conv = this.conversations.get(p.agent)?.find((c) => c.session === p.session);
 					const rawText = typeof p.body === "string" && p.body.trim() ? p.body : typeof p.prompt === "string" ? p.prompt : "";
@@ -7779,7 +7778,13 @@ export class Store extends Model {
 				// What the run left stays marked on its conversation, also one no tab shows, until the owner looks at it.
 				const status = typeof p.status === "string" ? p.status : kind;
 				const front = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
-				if (!front && (status === "failed" || status === "done")) this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
+				const stillBusy = (this.busy.get(key)?.size ?? 0) > 0;
+				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+				const loopActive = tab?.goal?.status === "active" || tab?.swarm?.status === "active";
+				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
+				if (!front && !stillBusy && !loopActive && !noReply && (status === "failed" || status === "done")) {
+					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
+				}
 				this.dirty.add(this);
 				this.installWhenDone();
 				// What an agent just did may have been making, changing or removing an agent.
@@ -7956,6 +7961,7 @@ export class Store extends Model {
 				}
 				own.roots.add(p.task);
 				own.running.add(p.task);
+				if (own.unread) own.unread = false;
 				if (own.running.size === 1) {
 					own.startedAt = Date.now();
 					own.toolCalls = 0;
@@ -8031,6 +8037,13 @@ export class Store extends Model {
 	}
 
 	private swarmEvent(p: any): void {
+		const key = `${p.agent}:${p.session}`;
+		const active = p.status === "active";
+		if (active) this.ended.delete(key);
+		else if (p.event !== "cleared") {
+			const front = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
+			if (!front) this.ended.set(key, this.ended.get(key) === "failed" ? "failed" : "unread");
+		}
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
 			tab.swarm = p.event === "cleared" ? undefined : (p as SwarmInfo);
@@ -8041,19 +8054,30 @@ export class Store extends Model {
 			} else {
 				tab.add({ t: "swarm", swarm: p as SwarmInfo });
 			}
-			if (tab !== this.active) tab.unread = true;
+			if (active) tab.unread = false;
+			else if (tab !== this.active && p.event !== "cleared") tab.unread = true;
 			this.dirty.add(tab).add(this);
 		}
+		if (active || p.event !== "cleared") this.dirty.add(this);
 	}
 
 	private goalEvent(p: any): void {
+		const key = `${p.agent}:${p.session}`;
+		const active = p.status === "active";
+		if (active) this.ended.delete(key);
+		else if (p.event !== "cleared") {
+			const front = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
+			if (!front) this.ended.set(key, this.ended.get(key) === "failed" ? "failed" : "unread");
+		}
 		for (const tab of this.tabs) {
 			if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
 			tab.goal = p.event === "cleared" ? undefined : (p as GoalInfo);
 			tab.add({ t: "goal", goal: p as GoalInfo });
-			if (tab !== this.active) tab.unread = true;
+			if (active) tab.unread = false;
+			else if (tab !== this.active && p.event !== "cleared") tab.unread = true;
 			this.dirty.add(tab).add(this);
 		}
+		if (active || p.event !== "cleared") this.dirty.add(this);
 	}
 
 	/** The work of the turn that is going on: one block for as long as nothing else comes in between. */
@@ -8204,6 +8228,10 @@ export class Store extends Model {
 				if (depth <= 0) {
 					tab.running.add(p.task);
 					tab.startedAt = at;
+					if (tab.unread) {
+						tab.unread = false;
+						this.dirty.add(this);
+					}
 					if (tab.steps) tab.steps.v++; // its step in work is at work again
 					break;
 				}
@@ -8397,12 +8425,11 @@ export class Store extends Model {
 				this.takeStats(tab, p.stats);
 				tab.programsWatchUntil = Date.now() + 6000;
 				if (tab === this.active) void this.pollPrograms();
-				if (p.kind !== "thread" && p.status !== "cancelled" && !tab.busy) {
-					const rawAnswer = typeof p.text === "string" && p.text.trim() ? p.text : item?.text || (tab.said?.task === p.task ? tab.said?.item.text : "") || "";
-					if (!(p.status === "done" && silent(rawAnswer))) {
-						const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
-						this.attention(n.title, n.body, tab, n.options);
-					}
+				const rawAnswer = typeof p.text === "string" && p.text.trim() ? p.text : item?.text || (tab.said?.task === p.task ? tab.said?.item.text : "") || "";
+				const isSilent = p.status === "done" && silent(rawAnswer);
+				if (p.kind !== "thread" && p.status !== "cancelled" && !tab.busy && !isSilent) {
+					const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
+					this.attention(n.title, n.body, tab, n.options);
 				}
 				const compactItem = tab.items.findLast((it): it is Of<"compact"> => it.t === "compact" && it.task === p.task);
 				if (compactItem || p.compact) {
@@ -8440,15 +8467,15 @@ export class Store extends Model {
 				tab.streamed.delete(p.task);
 				if (tab.kind === "task") tab.add({ t: "divider", text: taskSummary(p.status, p.stats) });
 				else void this.refreshTaints();
+				const loopActive = tab.goal?.status === "active" || tab.swarm?.status === "active";
+				if (!replay && tab !== this.active && !tab.busy && !loopActive && p.status !== "cancelled" && !isSilent) {
+					tab.unread = true;
+				}
 				tab.codeTick++;
 				this.dirty.add(this);
 				void this.refreshConversations(tab.agent);
 				break;
 			}
-		}
-		if (!replay && tab !== this.active) {
-			if (!tab.unread) this.dirty.add(this);
-			tab.unread = true;
 		}
 	}
 }

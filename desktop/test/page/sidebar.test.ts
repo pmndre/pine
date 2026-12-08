@@ -510,3 +510,81 @@ test("clearUnread clears unread marks across tabs and background runs while keep
 		],
 	);
 });
+
+test("working background conversation stays working in sidebar and active agents through thinking/tools and turns unread only when done", async (t) => {
+	const p = await openPage({ agents: { main: {}, dev: {} } });
+	t.after(() => p.close());
+
+	await p.store.openTab("dev", "main");
+	const devTab = p.tab();
+	await p.until(() => devTab.loaded, "dev tab loaded");
+
+	let finishFirst = false;
+	let finishSecond = false;
+	t.after(() => {
+		finishFirst = true;
+		finishSecond = true;
+	});
+	p.h.mock.state.scripts.step1 = [
+		{ reasoning: "planning the edit", tools: [{ name: "ls", args: {} }] },
+		{ until: () => finishFirst, reasoning: "wrapping up", text: "FIRST-DONE" },
+	];
+	p.h.mock.state.scripts.step2 = [
+		{ until: () => finishSecond, reasoning: "second round", text: "SECOND-DONE" },
+	];
+
+	// Start turn 1 in dev:main and immediately switch to main:main while dev:main streams thinking + tool calls.
+	await p.store.submit(devTab, "@@REF:step1@@ work ");
+	await p.until(() => devTab.busy, "dev turn 1 started");
+	await p.store.openTab("main", "main");
+	assert.notEqual(p.store.active, devTab);
+
+	// Wait until the background tab has processed mid-turn thinking + completed tool call while still running.
+	await p.until(
+		() => devTab.items.some((i) => i.t === "work" && i.parts.some((part) => part.p === "thought") && i.parts.some((part) => part.p === "tool" && part.status !== "run")),
+		"background thinking and tool call finished mid-turn",
+	);
+	assert.equal(devTab.busy, true, "dev turn 1 is still working");
+	assert.equal(devTab.unread, false, "mid-turn thinking and tool events must not mark the tab unread");
+	assert.equal(p.store.standing("dev", ["main"]), "working", "sidebar row stays working while turn is running");
+	assert.equal(p.store.standing("dev"), "working", "active agents dot stays working while turn is running");
+	assert.deepEqual(p.store.activity().map((c) => [c.agent.id, c.standing]), [["dev", "working"]]);
+
+	// Once turn 1 completes, both sidebar and active agents turn green ("unread").
+	finishFirst = true;
+	await p.until(() => !devTab.busy && p.answers(devTab).includes("FIRST-DONE"), "dev turn 1 finished");
+	assert.equal(devTab.unread, true);
+	assert.equal(p.store.standing("dev", ["main"]), "unread", "sidebar row shows unread once done");
+	assert.equal(p.store.standing("dev"), "unread", "active agents shows unread once done");
+	assert.deepEqual(p.store.activity().map((c) => [c.agent.id, c.standing]), [["dev", "unread"]]);
+
+	// Starting a second turn on that still-unread conversation must switch it back to working until turn 2 finishes.
+	const secondRun = p.call("POST", "/agents/dev/prompt", { prompt: "@@REF:step2@@ again ", session: "main" });
+	await p.until(() => devTab.busy, "dev turn 2 started");
+	assert.equal(devTab.unread, false, "starting a new turn clears stale unread");
+	assert.equal(p.store.standing("dev", ["main"]), "working", "sidebar row returns to working during turn 2");
+	assert.equal(p.store.standing("dev"), "working", "active agents returns to working during turn 2");
+
+	// Even if another conversation on the same agent is unread, the working conversation stays working and clicking the agent opens the finished unread one.
+	const internal = p.store as unknown as { ended: Map<string, "unread" | "failed"> };
+	internal.ended.set("dev:finished-other", "unread");
+	p.store.touch();
+	assert.equal(p.store.standing("dev", ["main"]), "working");
+	assert.equal(p.store.standing("dev", ["finished-other"]), "unread");
+	assert.equal(p.store.standing("dev"), "unread");
+	assert.equal(p.store.calling("dev")?.session, "finished-other");
+	internal.ended.delete("dev:finished-other");
+	p.store.touch();
+
+	finishSecond = true;
+	await secondRun;
+	await p.until(() => !devTab.busy && p.answers(devTab).includes("SECOND-DONE"), "dev turn 2 finished");
+	assert.equal(p.store.standing("dev", ["main"]), "unread");
+	assert.equal(p.store.standing("dev"), "unread");
+
+	// Clicking the finished conversation clears its unread mark.
+	p.store.activate(devTab);
+	assert.equal(devTab.unread, false);
+	assert.equal(p.store.standing("dev", ["main"]), undefined);
+	assert.equal(p.store.standing("dev"), undefined);
+});
