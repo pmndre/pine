@@ -208,8 +208,8 @@ function FooterTrigger({
 		<HoverTooltip disabled={open}>
 			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn("min-w-0 shrink", variant === "ghost" && "text-muted-foreground hover:text-foreground", "@max-[20rem]/footer:size-6 @max-[20rem]/footer:shrink-0 @max-[20rem]/footer:px-0!", className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
-				<span className="truncate @max-[20rem]/footer:hidden">{label}</span>
-				{suffix ? <span className="shrink-0 font-mono text-muted-foreground @max-[20rem]/footer:hidden">{suffix}</span> : null}
+				<span className="min-w-0 truncate @max-[20rem]/footer:hidden">{label}</span>
+				{suffix ? <span className="max-w-28 shrink-0 truncate font-mono text-muted-foreground @max-[24rem]/footer:hidden">{suffix}</span> : null}
 				<ChevronDownIcon data-icon="inline-end" className="@max-[26rem]/footer:hidden" />
 			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
@@ -239,7 +239,7 @@ export function ModePicker({ tab }: { tab: Tab }) {
 								<InputGroupButton
 									size="sm"
 									variant={danger ? "destructive" : "outline"}
-									className="shrink-0 @max-sm/bar:h-7 @max-[24rem]/bar:size-7 @max-[24rem]/bar:px-0!"
+									className="min-w-0 max-w-36 shrink @max-[26rem]/bar:size-8 @max-[26rem]/bar:shrink-0 @max-[26rem]/bar:px-0! @max-sm/bar:size-7"
 									data-control="mode"
 									data-value={mode}
 									aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
@@ -248,12 +248,12 @@ export function ModePicker({ tab }: { tab: Tab }) {
 						/>
 					}
 				>
-					<ShieldIcon className="hidden @max-[24rem]/bar:block" />
-					<span className="truncate @max-[24rem]/bar:hidden">
+					<ShieldIcon className="hidden @max-[26rem]/bar:block" />
+					<span className="truncate @max-[26rem]/bar:hidden">
 						{label}
 						{paused ? " (paused)" : ""}
 					</span>
-					<ChevronDownIcon className="@max-[24rem]/bar:hidden" />
+					<ChevronDownIcon className="@max-[26rem]/bar:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>

@@ -111,7 +111,7 @@ export function ModelEffortPicker({
 								<InputGroupButton
 									variant="outline"
 									size="sm"
-									className="min-w-0 max-w-56 shrink @max-sm/bar:h-7 @max-[20rem]/bar:size-7 @max-[20rem]/bar:shrink-0 @max-[20rem]/bar:px-0!"
+									className="min-w-0 max-w-56 shrink @max-sm/bar:h-7 @max-[19rem]/bar:size-7 @max-[19rem]/bar:shrink-0 @max-[19rem]/bar:px-0!"
 									data-control="model"
 									data-value={displayModel}
 									data-reasoning={thinking}
@@ -121,10 +121,10 @@ export function ModelEffortPicker({
 						/>
 					}
 				>
-					<CpuIcon className="hidden @max-[20rem]/bar:block" />
-					<span className="truncate @max-[20rem]/bar:hidden">{shortModel}</span>
-					<span className="shrink-0 text-muted-foreground @max-[26rem]/bar:hidden">{thinking}</span>
-					<ChevronDownIcon className="@max-[26rem]/bar:hidden" />
+					<CpuIcon className="hidden @max-[19rem]/bar:block" />
+					<span className="truncate @max-[19rem]/bar:hidden">{shortModel}</span>
+					<span className="shrink-0 text-muted-foreground @max-[30rem]/bar:hidden">{thinking}</span>
+					<ChevronDownIcon className="@max-[30rem]/bar:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>
