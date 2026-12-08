@@ -644,7 +644,7 @@ function General() {
 						<Field orientation="horizontal" data-find="keep-running">
 							<FieldContent>
 								<FieldLabel htmlFor={`${field}-keep-running`}>Keep pine running after the app quits</FieldLabel>
-								<FieldDescription>When on, Pine stays running after you quit the app so schedules, sources, and Telegram keep working. When off, quitting the app stops Pine too.</FieldDescription>
+								<FieldDescription>{s.platform === "linux" || s.platform === "win32" ? "When on, closing the last window keeps Pine in the system tray, and schedules, sources, and Telegram keep working even after you quit. When off, closing the last window quits and stops Pine too." : "When on, Pine stays running after you quit the app so schedules, sources, and Telegram keep working. When off, quitting the app stops Pine too."}</FieldDescription>
 							</FieldContent>
 							<Switch id={`${field}-keep-running`} checked={s.prefs.keepRunning} onCheckedChange={(keepRunning) => void setPref({ keepRunning })} />
 						</Field>

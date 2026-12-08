@@ -79,11 +79,16 @@ Pine calls `pine service` ([commands.md](commands.md)) on startup:
 - **Running daemon**: Attaches (`attached`); quitting leaves it running. If the daemon is older
   than the app's bundled pine, the sidebar footer shows **An older pine is running**.
 - **No daemon**: Starts its own (`started here`, logs to `data/pine.log`), auto-restarts it if it
-  drops, and stops it on quit (`⌘Q` on macOS; closing the last window elsewhere).
-- **General settings**: **Keep pine running after the app quits**, **Home folder** (default
-  `~/.pine`), **Notifications** (when no Pine window is focused; sanitized plain text; plain
-  approvals include **Allow once** / **Always here** / **Deny** buttons and auto-dismiss when
-  handled), and **Answer questions with a card** (saved in `prefs.json`).
+  drops, and stops it on quit (`⌘Q` on macOS; closing the last window elsewhere unless kept in the
+  system tray).
+- **General settings**: **Keep pine running after the app quits** (leaves schedules, sources, and
+  Telegram active after quit; on Linux and Windows, also adds a system tray icon with a waiting
+  dot, click to reopen, and a menu with **Open Pine**, **New Window**, **Add a Device…**, and
+  **Quit**, and keeps the app in the tray when the last window closes; on Linux desktops without a
+  tray indicator such as stock GNOME without AppIndicator, launching Pine again reopens the running
+  app), **Home folder** (default `~/.pine`), **Notifications** (when no Pine window is focused;
+  sanitized plain text; plain approvals include **Allow once** / **Always here** / **Deny** buttons
+  and auto-dismiss when handled), and **Answer questions with a card** (saved in `prefs.json`).
 
 ## Window layout and sidebar
 

@@ -200,6 +200,7 @@ const SYNONYMS: string[][] = [
 	["notify", "notification", "bell", "sound", "alert", "ping", "finished", "done"],
 	["compact", "compaction", "shorten", "summarise", "summarize", "summary", "full"],
 	["app", "application", "program", "desktop", "mac", "macos", "computer", "gui", "native"],
+	["tray", "systray", "appindicator", "statusnotifier", "taskbar", "indicator"],
 	["click", "press", "tap", "mouse", "pointer", "button", "control", "operate", "drive", "automate"],
 	["type", "typing", "keystroke", "hotkey", "shortcut", "keyboard"],
 	["accessibility", "outline", "snapshot", "grant", "privacy"],
