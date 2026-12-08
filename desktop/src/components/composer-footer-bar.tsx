@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ClipboardListIcon, EyeIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, ClipboardListIcon, ExternalLinkIcon, EyeIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, SquareTerminalIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
@@ -107,8 +107,7 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 
 /**
  * Permanent borderless footer bar below the composer for conversation-level invariants and thread status:
- * - Left: Folder (`Agent workspace` default, parent repo in a worktree, known Pine folders, `Browse…`)
- *   and Git checkout mode (`Local` / `Worktree` popover in draft, or active repo/worktree menu).
+ * - Left: Single unified Location control (`Agent workspace`, folder, Git checkout / worktree actions).
  * - Right: `outside content` / `Trust thread` status mark when the thread has read outside content.
  * Per-turn controls (Model/Effort and Security Mode) live inside the composer's own bottom bar.
  */
@@ -117,8 +116,6 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	useModel(tab);
 	const draft = tab.draftSetup;
 	const isDraft = draft !== undefined;
-	const folder = isDraft ? draft.folder : tab.folder;
-	const repo = isDraft ? draft.repo : tab.repo;
 	const tainted = s.taints.get(`${tab.agent}:${tab.session}`);
 	const untrusted = tab.session.endsWith("~u");
 
@@ -138,16 +135,7 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	return (
 		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="@container/footer flex min-h-6 flex-nowrap items-center justify-between gap-2 px-1 text-muted-foreground">
 			<div className="flex min-w-0 shrink items-center gap-1">
-				<FolderMenu tab={tab} folder={folder} isDraft={isDraft} />
-				{isDraft ? (
-					draft.probing ? (
-						<Skeleton data-control="checkout-loading" className="h-6 w-28" />
-					) : repo ? (
-						<DraftCheckoutPopover tab={tab} />
-					) : null
-				) : tab.worktree || (folder && repo) ? (
-					<ActiveRepoMenu tab={tab} branch={s.branchOf(tab)} />
-				) : null}
+				{isDraft ? <DraftLocationPopover tab={tab} /> : <ActiveLocationMenu tab={tab} branch={s.branchOf(tab)} />}
 			</div>
 			{tainted ? (
 				<div className="flex shrink-0 items-center gap-1" data-mark="tainted">
@@ -199,6 +187,7 @@ function FooterTrigger({
 	open,
 	icon: Icon,
 	label,
+	suffix,
 	tip,
 	variant = "ghost",
 	container = "footer",
@@ -209,6 +198,8 @@ function FooterTrigger({
 	open: boolean;
 	icon: LucideIcon;
 	label: ReactNode;
+	/** Optional mono metadata (e.g. checked-out branch) shown beside the primary label. */
+	suffix?: ReactNode;
 	tip: ReactNode;
 	variant?: "ghost" | "destructive";
 	/** Named container query scope (`footer` for ComposerFooterBar, `bar` for inside the composer). */
@@ -226,6 +217,7 @@ function FooterTrigger({
 			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn("min-w-0 shrink", variant === "ghost" && "text-muted-foreground hover:text-foreground", iconOnlyClass, className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
 				<span className={cn("truncate", hideLabelClass)}>{label}</span>
+				{suffix ? <span className={cn("shrink-0 font-mono text-muted-foreground", hideLabelClass)}>{suffix}</span> : null}
 				<ChevronDownIcon data-icon="inline-end" className={hideChevronClass} />
 			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
@@ -309,13 +301,23 @@ export function ModePicker({ tab }: { tab: Tab }) {
 	);
 }
 
-function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDraft: boolean }) {
+/** Unified draft location popover: searchable folder picker + Git Checkout (`Local`/`Worktree`) & `Branch from`. */
+function DraftLocationPopover({ tab }: { tab: Tab }) {
 	const s = store;
+	const draft = tab.draftSetup!;
 	const [open, setOpen] = useState(false);
+	const [pickingBranch, setPickingBranch] = useState(false);
+	const touch = useMediaQuery("(pointer: coarse)");
+	const find = useRef<HTMLInputElement>(null);
+	const branchFind = useRef<HTMLInputElement>(null);
+	const popup = useRef<HTMLDivElement>(null);
 	const known = s.knownFolders();
-	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
-	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
-	const displayFolder = !isDraft && tab.worktree ? tab.worktree.repo : folder;
+	const folder = draft.folder;
+	const isWorktree = Boolean(folder && draft.repo && draft.worktree);
+	const baseLabel = draft.base ?? draft.head;
+	const branchList = draft.branches.length ? draft.branches : baseLabel ? [baseLabel] : [];
+	const selectedBranch = draft.base ?? draft.head;
+
 	const browse = async () => {
 		const picked = s.remote
 			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
@@ -323,100 +325,48 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 		if (picked?.trim()) void s.setFolder(tab, picked.trim());
 	};
 
-	return (
-		<DropdownMenu open={open} onOpenChange={setOpen}>
-			<FooterTrigger
-				Trigger={DropdownMenuTrigger}
-				open={open}
-				icon={FolderIcon}
-				data-control="folder"
-				className="max-w-48"
-				label={displayFolder ? baseName(displayFolder) : "Agent workspace"}
-				aria-label={displayFolder ? `Folder: ${displayFolder}` : "Folder: Agent workspace"}
-				tip={
-					!isDraft && tab.worktree
-						? `Works in worktree of ${tilde(tab.worktree.repo)} (${tilde(tab.worktree.path)})`
-						: folder
-							? `Works in ${tilde(folder)}`
-							: `${tab.agent}'s own workspace (optional — click to attach a folder)`
-				}
-			/>
-			<DropdownMenuContent side="top" align="start" className="w-72">
-				<DropdownMenuGroup>
-					<DropdownMenuLabel>Folder</DropdownMenuLabel>
-					<DropdownMenuRadioGroup value={displayFolder ?? "__workspace__"} onValueChange={(next: string) => void s.setFolder(tab, next === "__workspace__" ? null : next)}>
-						<DropdownMenuRadioItem value="__workspace__" data-folder-option="workspace" disabled={locked} closeOnClick>
-							<HomeIcon />
-							<span className="min-w-0 flex-1 truncate">Agent workspace</span>
-							<span className="shrink-0 text-xs text-muted-foreground">default</span>
-						</DropdownMenuRadioItem>
-						{known.map((dir) => (
-							<DropdownMenuRadioItem key={dir} value={dir} disabled={locked} closeOnClick title={tilde(dir)}>
-								<FolderIcon />
-								<span className="min-w-0 flex-1 truncate">{baseName(dir)}</span>
-								<span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{tilde(dir)}</span>
-							</DropdownMenuRadioItem>
-						))}
-					</DropdownMenuRadioGroup>
-				</DropdownMenuGroup>
-				<DropdownMenuSeparator />
-				<DropdownMenuGroup>
-					<DropdownMenuItem data-folder-option="browse" disabled={locked} onClick={() => void browse()}>
-						<FolderOpenIcon />
-						{s.remote ? `Enter path on ${s.remote}…` : "Browse…"}
-					</DropdownMenuItem>
-					{!isDraft && folder && !s.remote ? (
-						<DropdownMenuItem data-folder-option="reveal" onClick={() => void bridge.reveal(folder)}>
-							<FolderIcon />
-							{showIn}
-						</DropdownMenuItem>
-					) : null}
-				</DropdownMenuGroup>
-			</DropdownMenuContent>
-		</DropdownMenu>
-	);
-}
+	const icon = !folder ? HomeIcon : isWorktree ? GitBranchIcon : FolderIcon;
+	const label = folder ? baseName(folder) : "Agent workspace";
+	const suffix = folder && draft.repo ? baseLabel : undefined;
+	const tip = !folder
+		? `${tab.agent}'s own workspace (optional — click to attach a folder)`
+		: isWorktree
+			? `Creates a Git worktree of ${tilde(folder)} branched from ${baseLabel ?? "HEAD"} when you send`
+			: draft.repo
+				? `Works directly in ${tilde(folder)}${baseLabel ? ` (${baseLabel})` : ""}`
+				: `Works in ${tilde(folder)}`;
 
-/** Unified draft checkout popover — twin of ModelEffortPicker: searchable `Branch from` list + `Local`/`Worktree` ToggleGroup. */
-function DraftCheckoutPopover({ tab }: { tab: Tab }) {
-	const s = store;
-	const draft = tab.draftSetup!;
-	const [open, setOpen] = useState(false);
-	const touch = useMediaQuery("(pointer: coarse)");
-	const find = useRef<HTMLInputElement>(null);
-	const popup = useRef<HTMLDivElement>(null);
-	const baseLabel = draft.base ?? draft.head;
-	const modeWord = draft.worktree ? "Worktree" : "Local";
-	const ariaLabel = `${modeWord}${baseLabel ? ` · ${baseLabel}` : ""}`;
-	const label = baseLabel ? (
-		<>
-			<span className="@max-[30rem]/footer:hidden">{modeWord} · </span>
-			{baseLabel}
-		</>
-	) : (
-		modeWord
-	);
-	const branchList = draft.branches.length ? draft.branches : baseLabel ? [baseLabel] : [];
-	const selectedBranch = draft.base ?? draft.head;
+	const handleOpenChange = (next: boolean) => {
+		setOpen(next);
+		if (!next) setPickingBranch(false);
+	};
 
 	return (
-		<Popover modal open={open} onOpenChange={setOpen}>
+		<Popover modal open={open} onOpenChange={handleOpenChange}>
 			<FooterTrigger
 				Trigger={PopoverTrigger}
 				open={open}
-				icon={draft.worktree ? GitForkIcon : GitBranchIcon}
-				data-control="checkout"
-				data-mode={draft.worktree ? "worktree" : "local"}
-				className="max-w-56"
+				icon={icon}
+				data-control="location"
+				data-mode={folder && draft.repo ? (draft.worktree ? "worktree" : "local") : "folder"}
+				className="max-w-72"
 				label={label}
-				aria-label={`Checkout: ${ariaLabel}`}
-				tip={draft.worktree ? `Creates a Git worktree branched from ${baseLabel ?? "HEAD"} when you send` : "Works directly in the repository checkout"}
+				suffix={suffix}
+				aria-label={folder ? `Location: ${folder}${suffix ? ` (${isWorktree ? "worktree from " : ""}${suffix})` : ""}` : "Location: Agent workspace"}
+				tip={tip}
 			/>
-			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="w-76 max-w-[calc(100vw-2rem)] gap-0 p-0">
-				{branchList.length ? (
+			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : pickingBranch ? branchFind : find} className="w-80 max-w-[calc(100vw-2rem)] gap-0 p-0">
+				{pickingBranch && draft.repo && branchList.length ? (
 					<>
-						<Command loop>
-							<CommandInput ref={find} placeholder="Filter branches…" aria-label="Filter branches" />
+						<div className="flex items-center gap-1 border-b px-1.5 py-1.5">
+							<Button variant="ghost" size="xs" onClick={() => setPickingBranch(false)}>
+								<ArrowLeftIcon data-icon="inline-start" />
+								Folder
+							</Button>
+							<span className="ml-auto truncate pr-1.5 text-xs text-muted-foreground">{folder ? baseName(folder) : ""}</span>
+						</div>
+						<Command loop className="p-0">
+							<CommandInput ref={branchFind} placeholder="Filter branches…" aria-label="Filter branches" />
 							<CommandList className="max-h-none">
 								<CommandEmpty>No matching branch.</CommandEmpty>
 								<ScrollArea className={BRANCH_LIST_CLASS}>
@@ -431,6 +381,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 													onSelect={() => {
 														s.setDraftBase(tab, b);
 														if (!draft.worktree) s.setDraftWorktree(tab, true);
+														setPickingBranch(false);
 													}}
 												>
 													<GitBranchIcon />
@@ -443,79 +394,211 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 								</ScrollArea>
 							</CommandList>
 						</Command>
-						<Separator />
 					</>
-				) : null}
-				<div className="flex flex-col gap-1.5 p-2">
-					<div className="flex items-baseline justify-between gap-2 px-2 py-0.5">
-						<span className="text-xs font-medium text-muted-foreground">Checkout</span>
-						<span className="truncate text-xs text-muted-foreground">{draft.worktree ? "Isolated worktree" : "Direct checkout"}</span>
-					</div>
-					<ToggleGroup
-						aria-label="Git checkout mode"
-						variant="outline"
-						size="sm"
-						spacing={0}
-						className="w-full"
-						value={[draft.worktree ? "worktree" : "local"]}
-						onValueChange={(next) => {
-							if (next[0] === "local") s.setDraftWorktree(tab, false);
-							else if (next[0] === "worktree") s.setDraftWorktree(tab, true);
-						}}
-					>
-						<ToggleGroupItem value="local" data-checkout-mode="local" className="min-w-0 flex-1">
-							<GitBranchIcon />
-							Local
-						</ToggleGroupItem>
-						<ToggleGroupItem value="worktree" data-checkout-mode="worktree" className="min-w-0 flex-1">
-							<GitForkIcon />
-							Worktree
-						</ToggleGroupItem>
-					</ToggleGroup>
-				</div>
+				) : (
+					<>
+						<Command loop className="p-0">
+							<CommandInput ref={find} placeholder="Find a folder…" aria-label="Find a folder" />
+							<CommandList className="max-h-none">
+								<CommandEmpty>No matching folder.</CommandEmpty>
+								<ScrollArea className={BRANCH_LIST_CLASS}>
+									<ScrollContent>
+										<CommandGroup heading="Folder">
+											<CommandItem
+												value="Agent workspace default"
+												data-folder-option="workspace"
+												data-checked={!folder}
+												onSelect={() => {
+													void s.setFolder(tab, null);
+													setOpen(false);
+												}}
+											>
+												<HomeIcon />
+												<span className="min-w-0 flex-1 truncate">Agent workspace</span>
+												<span className="shrink-0 text-xs text-muted-foreground">default</span>
+											</CommandItem>
+											{known.map((dir) => (
+												<CommandItem
+													key={dir}
+													value={`${baseName(dir)} ${tilde(dir)}`}
+													data-checked={folder === dir}
+													title={tilde(dir)}
+													onSelect={() => void s.setFolder(tab, dir)}
+												>
+													<FolderIcon />
+													<span className="min-w-0 flex-1 truncate">{baseName(dir)}</span>
+													<span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{tilde(dir)}</span>
+												</CommandItem>
+											))}
+											<CommandItem
+												value="Browse folder"
+												data-folder-option="browse"
+												onSelect={() => {
+													setOpen(false);
+													void browse();
+												}}
+											>
+												<FolderOpenIcon />
+												<span className="min-w-0 flex-1 truncate">{s.remote ? `Enter path on ${s.remote}…` : "Browse…"}</span>
+											</CommandItem>
+										</CommandGroup>
+									</ScrollContent>
+								</ScrollArea>
+							</CommandList>
+						</Command>
+						{draft.probing ? (
+							<>
+								<Separator />
+								<div className="p-2">
+									<Skeleton data-control="checkout-loading" className="h-7 w-full" />
+								</div>
+							</>
+						) : folder && draft.repo ? (
+							<>
+								<Separator />
+								<div className="flex flex-col gap-2 p-2">
+									<div className="flex items-baseline justify-between gap-2 px-1">
+										<span className="text-xs font-medium text-muted-foreground">Checkout</span>
+										<span className="truncate text-xs text-muted-foreground">{draft.worktree ? "Isolated worktree" : "Direct checkout"}</span>
+									</div>
+									<ToggleGroup
+										aria-label="Git checkout mode"
+										variant="outline"
+										size="sm"
+										spacing={0}
+										className="w-full"
+										value={[draft.worktree ? "worktree" : "local"]}
+										onValueChange={(next) => {
+											if (next[0] === "local") s.setDraftWorktree(tab, false);
+											else if (next[0] === "worktree") s.setDraftWorktree(tab, true);
+										}}
+									>
+										<ToggleGroupItem value="local" data-checkout-mode="local" className="min-w-0 flex-1">
+											<FolderIcon />
+											Local
+										</ToggleGroupItem>
+										<ToggleGroupItem value="worktree" data-checkout-mode="worktree" className="min-w-0 flex-1">
+											<GitBranchIcon />
+											Worktree
+										</ToggleGroupItem>
+									</ToggleGroup>
+									{draft.worktree && branchList.length ? (
+										<div className="flex flex-col gap-1">
+											<div className="flex items-baseline justify-between gap-2 px-1">
+												<span className="text-xs font-medium text-muted-foreground">Branch from</span>
+												{branchList.length > 1 ? <span className="text-xs text-muted-foreground">{branchList.length} branches</span> : null}
+											</div>
+											<Button
+												variant="outline"
+												size="sm"
+												data-control="pick-base-branch"
+												className="w-full justify-between font-normal"
+												onClick={() => setPickingBranch(true)}
+											>
+												<span className="flex min-w-0 items-center gap-1.5">
+													<GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" />
+													<code className="truncate font-mono text-xs">{selectedBranch}</code>
+													{selectedBranch === draft.head ? <span className="shrink-0 text-xs text-muted-foreground">current</span> : null}
+												</span>
+												<ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+											</Button>
+										</div>
+									) : null}
+								</div>
+							</>
+						) : null}
+					</>
+				)}
 			</PopoverContent>
 		</Popover>
 	);
 }
 
-function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
+/** Unified active location menu: shows `⎇ branch` in a worktree (no repeated folder) or `📁 folder branch` in local. */
+function ActiveLocationMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
 	const wt = tab.worktree;
-	const { info, loading, onOpenChange: syncWorktree } = useWorktreeInfo(wt, () => api.worktree(tab.agent, tab.session).then((r) => r.worktree));
+	const folder = tab.folder;
+	const known = s.knownFolders();
+	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
+	const { info, loading, onOpenChange: syncWorktree } = useWorktreeInfo(wt, () => api.worktree(tab.agent, tab.session).then((r) => r.worktree, () => undefined));
 	const shownBranch = wt?.branch ?? branch;
-	const label = wt ? wt.branch : (branch ?? "Local");
-	const canMakeWorktree = !wt && Boolean(tab.folder && tab.repo) && !tab.session.endsWith("~u");
+	const path = folder ?? wt?.path;
+	const canMakeWorktree = !wt && Boolean(folder && tab.repo) && !tab.session.endsWith("~u");
+	const locked = Boolean(wt) || tab.busy;
+
+	const browse = async () => {
+		const picked = s.remote
+			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
+			: await s.chooseFolder(`Folder for ${tab.agent}`);
+		if (picked?.trim()) void s.setFolder(tab, picked.trim());
+	};
 
 	const handleOpenChange = (next: boolean) => {
 		setOpen(next);
 		syncWorktree(next);
 	};
 
+	const icon = wt ? GitBranchIcon : folder ? FolderIcon : HomeIcon;
+	const label = wt ? wt.branch : folder ? baseName(folder) : "Agent workspace";
+	const suffix = !wt && folder && tab.repo ? branch : undefined;
+	const tip = wt
+		? `Works in worktree ${wt.branch} of ${tilde(wt.repo)} (from ${wt.base})`
+		: folder
+			? `Works in ${tilde(folder)}${branch ? ` (${branch})` : ""}`
+			: `${tab.agent}'s own workspace (click to attach a folder)`;
+
 	const heading = wt
-		? `Worktree · ${info ? worktreeSummary(info) : `from ${wt.base}`}`
-		: branch
-			? `Local · on ${branch}`
-			: "Local checkout";
+		? `Worktree · ${baseName(wt.repo)} · ${info ? worktreeSummary(info) : `from ${wt.base}`}`
+		: folder
+			? `${baseName(folder)}${branch ? ` · on ${branch}` : ""}`
+			: "Folder";
 
 	return (
 		<DropdownMenu open={open} onOpenChange={handleOpenChange}>
 			<FooterTrigger
 				Trigger={DropdownMenuTrigger}
 				open={open}
-				icon={wt ? GitForkIcon : GitBranchIcon}
-				data-control="checkout"
-				data-mode={wt ? "worktree" : "local"}
-				className="max-w-56"
+				icon={icon}
+				data-control="location"
+				data-mode={wt ? "worktree" : folder && tab.repo ? "local" : "folder"}
+				className="max-w-72"
 				label={label}
-				aria-label={wt ? `Worktree: ${wt.branch}` : `Checkout: ${label}`}
-				tip={wt ? `Worktree ${wt.branch} (branched from ${wt.base})` : "Working directly in the repository checkout"}
+				suffix={suffix}
+				aria-label={wt ? `Worktree: ${wt.branch}` : folder ? `Folder: ${folder}${branch ? ` (${branch})` : ""}` : "Folder: Agent workspace"}
+				tip={tip}
 			/>
-			<DropdownMenuContent side="top" align="start" className="w-72">
-				<DropdownMenuGroup>
-					<DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
-					{shownBranch ? <CopyMenuItem action="copy-branch" label="Copy branch" value={shownBranch} onCopy={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)} /> : null}
-				</DropdownMenuGroup>
+			<DropdownMenuContent side="top" align="start" className="w-80">
+				{wt || folder ? (
+					<>
+						<DropdownMenuGroup>
+							<DropdownMenuLabel className="truncate">{heading}</DropdownMenuLabel>
+							{shownBranch ? <CopyMenuItem action="copy-branch" label="Copy branch" value={shownBranch} onCopy={() => void s.copyText(shownBranch, `Copied ${shownBranch}.`)} /> : null}
+							{path ? <CopyMenuItem action="copy-path" label="Copy path" value={path} display={tilde(path)} onCopy={() => void s.copyText(path, "Copied the path.")} /> : null}
+							{wt?.repo && wt.repo !== path ? <CopyMenuItem action="copy-repo" label="Copy repository path" value={wt.repo} display={tilde(wt.repo)} onCopy={() => void s.copyText(wt.repo, "Copied the repository path.")} /> : null}
+						</DropdownMenuGroup>
+						<DropdownMenuSeparator />
+						<DropdownMenuGroup>
+							{!s.remote && path ? (
+								<DropdownMenuItem data-action="reveal" onClick={() => void bridge.reveal(path)}>
+									<ExternalLinkIcon />
+									{showIn}
+								</DropdownMenuItem>
+							) : null}
+							<DropdownMenuItem data-action="terminal" onClick={() => void s.command("code-terminal")}>
+								<SquareTerminalIcon />
+								Open terminal
+							</DropdownMenuItem>
+							{canMakeWorktree ? (
+								<DropdownMenuItem data-action="make-worktree" disabled={tab.busy} onClick={() => void s.makeWorktree(tab)}>
+									<GitBranchPlusIcon />
+									Move into a worktree
+								</DropdownMenuItem>
+							) : null}
+						</DropdownMenuGroup>
+					</>
+				) : null}
 				{wt ? (
 					<>
 						<DropdownMenuSeparator />
@@ -526,17 +609,32 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 							onManageWorktree={() => void s.worktreeMenu(tab)}
 						/>
 					</>
-				) : canMakeWorktree ? (
+				) : (
 					<>
-						<DropdownMenuSeparator />
+						{folder ? <DropdownMenuSeparator /> : null}
 						<DropdownMenuGroup>
-							<DropdownMenuItem data-action="make-worktree" disabled={tab.busy} onClick={() => void s.makeWorktree(tab)}>
-								<GitBranchPlusIcon />
-								Move into a worktree
+							<DropdownMenuLabel>{folder ? "Switch folder" : "Folder"}</DropdownMenuLabel>
+							<DropdownMenuRadioGroup value={folder ?? "__workspace__"} onValueChange={(next: string) => void s.setFolder(tab, next === "__workspace__" ? null : next)}>
+								<DropdownMenuRadioItem value="__workspace__" data-folder-option="workspace" disabled={locked} closeOnClick>
+									<HomeIcon />
+									<span className="min-w-0 flex-1 truncate">Agent workspace</span>
+									<span className="shrink-0 text-xs text-muted-foreground">default</span>
+								</DropdownMenuRadioItem>
+								{known.map((dir) => (
+									<DropdownMenuRadioItem key={dir} value={dir} disabled={locked} closeOnClick title={tilde(dir)}>
+										<FolderIcon />
+										<span className="min-w-0 flex-1 truncate">{baseName(dir)}</span>
+										<span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{tilde(dir)}</span>
+									</DropdownMenuRadioItem>
+								))}
+							</DropdownMenuRadioGroup>
+							<DropdownMenuItem data-folder-option="browse" disabled={locked} onClick={() => void browse()}>
+								<FolderOpenIcon />
+								{s.remote ? `Enter path on ${s.remote}…` : "Browse…"}
 							</DropdownMenuItem>
 						</DropdownMenuGroup>
 					</>
-				) : null}
+				)}
 			</DropdownMenuContent>
 		</DropdownMenu>
 	);
