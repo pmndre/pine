@@ -5,6 +5,7 @@ import type { FileChange, Snap, Snapshots } from "./snapshots.ts";
 import type { PineConfig } from "./config.ts";
 import type { Bus, Kv, TaskStore } from "./store.ts";
 import type { Task } from "./types.ts";
+import { hasSentDesign, type SentDesign } from "./design.ts";
 import type { SentQuote } from "./quotes.ts";
 import { errText, type Logger } from "./util.ts";
 
@@ -86,6 +87,7 @@ export interface UndoResult {
 	/** The message as the owner wrote it. */
 	prompt: string;
 	quotes?: SentQuote[];
+	design?: SentDesign;
 	body?: string;
 	/** How many running tasks were stopped first. */
 	stopped: number;
@@ -106,7 +108,7 @@ export interface UndoResult {
 	 * With `to`: the later messages that still waited their turn and were withdrawn with it, oldest first. Nothing
 	 * a redo brings back holds them, so they are handed back to the owner here, as they wrote them.
 	 */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; design?: SentDesign; body?: string }>;
 }
 
 export interface TurnView {
@@ -131,9 +133,18 @@ export const ownerMessage = (t: Task) => t.kind === "prompt" && t.meta.trust ===
 export const typed = (prompt: string) => prompt.replace(/\n\n\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
 /** What the owner wrote, as a UI shows it: without the frame pine put around the first message of a goal or a swarm. */
-const wrote = (t: Task) => typed(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt));
+const wrote = (t: Task) => typed(t.meta.quotes?.length || hasSentDesign(t.meta.design) ? t.prompt : (t.meta.body ?? t.prompt));
 
-const quotesOf = (t: Task): { quotes?: SentQuote[]; body?: string } => (t.meta.quotes?.length ? { quotes: t.meta.quotes, body: typed(t.meta.body ?? "") } : {});
+const quotesOf = (t: Task): { quotes?: SentQuote[]; design?: SentDesign; body?: string } => {
+	const hasQuotes = Boolean(t.meta.quotes?.length);
+	const hasDesign = hasSentDesign(t.meta.design);
+	if (!hasQuotes && !hasDesign) return {};
+	return {
+		...(hasQuotes ? { quotes: t.meta.quotes } : {}),
+		...(hasDesign ? { design: t.meta.design } : {}),
+		body: typed(t.meta.body ?? ""),
+	};
+};
 
 const tally = (root: string, files: FileChange[], left: string[]): Restored => ({
 	root,
@@ -519,7 +530,7 @@ export async function undoTo(h: UndoHost, agentId: string, key: string, to: numb
 		// The newest message is taken first, so `to` comes last; one older than it would be a step too far.
 		if (r.task <= to) return { ...r, stopped, restored, note: notes.size ? [...notes].join("; ") : undefined, taken, withdrawn: withdrawn.length ? withdrawn : undefined };
 		// A later message that had not started is kept nowhere a redo looks: it goes back to the owner with the answer.
-		if (r.waiting) withdrawn.unshift({ prompt: r.prompt, ...(r.quotes ? { quotes: r.quotes, body: r.body } : {}) });
+		if (r.waiting) withdrawn.unshift({ prompt: r.prompt, ...(r.quotes ? { quotes: r.quotes } : {}), ...(r.design ? { design: r.design } : {}), ...(r.quotes || r.design ? { body: r.body } : {}) });
 	}
 }
 
@@ -549,7 +560,7 @@ export async function redoMessage(h: UndoHost, agentId: string, key: string): Pr
 		const msg = rec.rows.find((t) => t.id === rec.task);
 		h.log.info(`conversation ${perm}: the owner brought back message #${rec.task}${files.restored ? `, ${files.restored.changed + files.restored.removed + files.restored.back} files restored in ${files.restored.root}` : ""}${files.note ? ` (${files.note})` : ""}`);
 		h.bus.publish(`agent/${agentId}/redone`, { agent: agentId, session: key, message: rec.task, tasks: rec.rows.length, files: files.restored ? files.restored.changed + files.restored.removed + files.restored.back : undefined }, { source: "pine" });
-		return { task: rec.task, prompt: msg ? wrote(msg) : "", stopped: 0, restored: files.restored, note: files.note, redo: left, more: mine().some(ownerMessage) };
+		return { task: rec.task, prompt: msg ? wrote(msg) : "", ...(msg ? quotesOf(msg) : {}), stopped: 0, restored: files.restored, note: files.note, redo: left, more: mine().some(ownerMessage) };
 	});
 }
 

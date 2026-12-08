@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { designSummary, hasSentDesign, type SentDesign } from "./design.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
@@ -524,17 +525,23 @@ export class TaskStore {
 			)
 			.all(agent) as Array<{ session: string; prompt: string; meta: string | null }>;
 		for (const r of firsts) {
-			let meta: { body?: unknown; quotes?: unknown[] } | undefined;
+			let meta: { body?: unknown; quotes?: unknown[]; design?: SentDesign } | undefined;
 			try {
 				meta = r.meta ? JSON.parse(r.meta) : undefined;
 			} catch {}
-			const raw = Array.isArray(meta?.quotes) && meta.quotes.length
-				? typeof meta.body === "string" && meta.body.trim()
+			const hasDesign = hasSentDesign(meta?.design);
+			const hasQuotes = Array.isArray(meta?.quotes) && meta.quotes.length > 0;
+			const raw = hasDesign
+				? typeof meta?.body === "string" && meta.body.trim()
 					? meta.body
-					: r.prompt
-				: typeof meta?.body === "string"
-					? meta.body
-					: r.prompt;
+					: designSummary(meta?.design) || r.prompt
+				: hasQuotes
+					? typeof meta?.body === "string" && meta.body.trim()
+						? meta.body
+						: r.prompt
+					: typeof meta?.body === "string"
+						? meta.body
+						: r.prompt;
 			const topic = promptTopic(raw);
 			if (topic) topics.set(r.session, topic);
 		}

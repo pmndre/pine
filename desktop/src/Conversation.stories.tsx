@@ -272,6 +272,99 @@ export const OwnerMessageActions: Story = { args: { items: [] }, render: () => <
 /** The owner's turn while it loads. */
 export const OwnerTurnSkeleton: Story = { args: { items: [] }, render: () => <OwnerTurn skeleton /> };
 
+/** Sent design attachments: (a) selected element with message text, (b) single pin sent on its own, and (c) multiple pins with message text. */
+const designAttachments: Made[] = [
+	{
+		t: "user",
+		text: "Give this card more breathing room and soften the border.",
+		task: 1,
+		at: now,
+		design: {
+			workspace: "spring-flyer",
+			selection: {
+				file: "flyer.html",
+				nodeId: "n4",
+				tag: "div",
+				id: "hero-card",
+				selector: "main > div#hero-card.card",
+				lines: { start: 18, end: 26 },
+				text: "Spring Open House",
+				source: "canvas",
+			},
+		},
+	},
+	{
+		t: "answer",
+		task: 1,
+		agent: "main",
+		live: false,
+		text: "Increased padding to `24px` and softened the border tone on `#hero-card`.",
+	},
+	{
+		t: "user",
+		text: "",
+		task: 2,
+		at: now,
+		design: {
+			workspace: "spring-flyer",
+			pins: [
+				{
+					id: "p1",
+					file: "flyer.html",
+					nodeId: "n2",
+					tag: "h1",
+					selector: "header > h1.title",
+					lines: { start: 8, end: 8 },
+					text: "Spring Open House",
+					note: "Switch to Playfair Display and tighten letter-spacing.",
+					source: "canvas",
+				},
+			],
+		},
+	},
+	{
+		t: "answer",
+		task: 2,
+		agent: "main",
+		live: false,
+		text: "Updated the heading font to Playfair Display with `-0.02em` tracking.",
+	},
+	{
+		t: "user",
+		text: "Please apply both tweaks and keep the footer aligned on one line.",
+		task: 3,
+		at: now,
+		design: {
+			workspace: "spring-flyer",
+			pins: [
+				{
+					id: "p2",
+					file: "flyer.html",
+					nodeId: "n6",
+					tag: "button",
+					selector: "section.cta > button.primary",
+					lines: { start: 34, end: 36 },
+					text: "RSVP now",
+					note: "Increase contrast on the button label.",
+					source: "canvas",
+				},
+				{
+					id: "p3",
+					file: "flyer.html",
+					nodeId: "n9",
+					tag: "footer",
+					selector: "body > footer.meta",
+					lines: { start: 42, end: 46 },
+					text: "Saturday · 10:00–16:00",
+					note: "Right-align the venue address.",
+					source: "canvas",
+				},
+			],
+		},
+	},
+];
+export const DesignAttachments: Story = { args: { items: designAttachments } };
+
 /** Where a conversation begins, while the agent is not known yet. */
 export const WelcomeSkeleton: Story = { args: { items: [] }, render: () => <Welcome skeleton /> };
 

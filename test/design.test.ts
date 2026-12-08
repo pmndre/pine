@@ -7,20 +7,29 @@ import { classify } from "../src/actions.ts";
 import { agentDesignsDir } from "../src/config.ts";
 import {
 	blankDesignHtml,
+	designSummary,
 	extractArtboardMeta,
 	extractTokens,
 	formatDesignNote,
 	formatDesignPinsForPrompt,
 	formatDesignStatus,
+	formatSentDesignForPrompt,
+	hasSentDesign,
 	instrumentHtml,
 	parseHtmlSource,
 	patchHtml,
+	readSentDesign,
+	sameDesignTarget,
 	sanitizeDesignState,
+	shortSentDesign,
+	toSentDesignPin,
+	toSentDesignSelection,
+	withDesign,
 } from "../src/design.ts";
 import { designExporting, exportFileName, renderDesignExport } from "../src/design-export.ts";
 import { rootsFor } from "../src/security.ts";
 import { bundleDesignFile, exportStandaloneHtml, listDesignFiles } from "../src/workspace-view.ts";
-import { harness, mockMsg, notesOf } from "./support/harness.ts";
+import { harness, mockMsg, notesOf, textOf, until } from "./support/harness.ts";
 
 const SAMPLE_HTML = `<!doctype html>
 <html lang="en">
@@ -666,4 +675,309 @@ if (html.includes("FORCE_HANG")) {
 		assert.equal(entry.envKeys.includes("PINE_TEST_EXPORT_SECRET"), false, "daemon secrets never leak into export helper");
 	}
 	assert.equal(logged[logged.length - 1].hasInlineBg, true);
+});
+
+test("SentDesign helpers: readSentDesign, sameDesignTarget, formatSentDesignForPrompt, withDesign, shortSentDesign, designSummary", () => {
+	// sameDesignTarget: file + nodeId match, or file + selector + lines.start match
+	assert.equal(
+		sameDesignTarget(
+			{ file: "index.html", selector: "h1.hero", nodeId: "n4", lines: { start: 10, end: 10 } },
+			{ file: "index.html", selector: "h1", nodeId: "n4", lines: { start: 99, end: 99 } },
+		),
+		true,
+	);
+	assert.equal(
+		sameDesignTarget(
+			{ file: "index.html", selector: "h1.hero", lines: { start: 10, end: 12 } },
+			{ file: "index.html", selector: "h1.hero", lines: { start: 10, end: 15 } },
+		),
+		true,
+	);
+	assert.equal(
+		sameDesignTarget(
+			{ file: "index.html", selector: "h1.hero", lines: { start: 10, end: 12 } },
+			{ file: "other.html", selector: "h1.hero", lines: { start: 10, end: 12 } },
+		),
+		false,
+	);
+	assert.equal(
+		sameDesignTarget(
+			{ file: "index.html", selector: "h1.hero", lines: { start: 10, end: 12 } },
+			{ file: "index.html", selector: "h1.hero", lines: { start: 11, end: 12 } },
+		),
+		false,
+	);
+
+	// toSentDesignSelection / toSentDesignPin strip heavy fields and undefineds
+	const compactSel = toSentDesignSelection({
+		file: "index.html",
+		nodeId: "n2",
+		tag: "h1",
+		id: "title",
+		classes: ["hero"],
+		selector: "h1#title.hero",
+		lines: { start: 5, end: 5 },
+		text: "Hello",
+		html: "<h1>Hello</h1>",
+		styles: { color: "red" },
+		source: "canvas",
+	});
+	assert.deepEqual(compactSel, {
+		file: "index.html",
+		nodeId: "n2",
+		tag: "h1",
+		id: "title",
+		selector: "h1#title.hero",
+		lines: { start: 5, end: 5 },
+		text: "Hello",
+		source: "canvas",
+	});
+
+	const compactPin = toSentDesignPin({
+		id: "p1",
+		file: "index.html",
+		tag: "p",
+		selector: "p.lead",
+		note: "Tighten spacing",
+		x: 10,
+		y: 20,
+		at: 123,
+	});
+	assert.deepEqual(compactPin, {
+		id: "p1",
+		file: "index.html",
+		tag: "p",
+		selector: "p.lead",
+		note: "Tighten spacing",
+	});
+
+	// readSentDesign validation & deduplication
+	assert.equal(typeof readSentDesign("nope"), "string");
+	assert.equal(typeof readSentDesign([]), "string");
+	assert.equal(typeof readSentDesign({ workspace: "../bad", selection: { file: "a.html", tag: "h1", selector: "h1" } }), "string");
+	assert.equal(typeof readSentDesign({ selection: { file: "../etc/passwd", tag: "h1", selector: "h1" } }), "string");
+	assert.equal(typeof readSentDesign({ selection: { file: "a.html", tag: "h1" } }), "string");
+	assert.equal(typeof readSentDesign({ pins: "not-array" }), "string");
+	assert.equal(typeof readSentDesign({ pins: [{ file: "a.html", tag: "h1", selector: "h1", note: "   " }] }), "string");
+	assert.equal(
+		typeof readSentDesign({
+			pins: Array.from({ length: 51 }, (_, i) => ({ file: "a.html", tag: "p", selector: `p:nth-of-type(${i + 1})`, note: "fix" })),
+		}),
+		"string",
+	);
+	assert.equal(readSentDesign({}), undefined);
+	assert.equal(readSentDesign({ workspace: "flyer", pins: [] }), undefined);
+
+	// Deduplicates selection when pins already target the same element
+	const deduped = readSentDesign({
+		workspace: "flyer",
+		selection: { file: "index.html", nodeId: "n4", tag: "H1", selector: "h1.hero", lines: { start: 10, end: 10 }, text: "Spring" },
+		pins: [{ file: "index.html", nodeId: "n4", tag: "H1", selector: "h1.hero", lines: { start: 10, end: 10 }, note: "Make larger" }],
+	});
+	assert.ok(deduped && typeof deduped === "object");
+	assert.equal(deduped.workspace, "flyer");
+	assert.equal(deduped.selection, undefined, "selection omitted when covered by pin");
+	assert.equal(deduped.pins?.length, 1);
+	assert.equal(deduped.pins![0].tag, "h1");
+	assert.equal(hasSentDesign(deduped), true);
+	assert.equal(hasSentDesign(undefined), false);
+
+	// Keeps both pins and selection when they target different elements
+	const both = readSentDesign({
+		selection: { file: "index.html", tag: "a", selector: "a.cta", lines: { start: 20, end: 20 }, text: "RSVP" },
+		pins: [{ file: "index.html", tag: "h1", selector: "h1.hero", lines: { start: 10, end: 10 }, note: "More contrast" }],
+	});
+	assert.ok(both && typeof both === "object");
+	assert.ok(both.selection);
+	assert.equal(both.pins?.length, 1);
+
+	const formatted = formatSentDesignForPrompt(both);
+	assert.match(formatted, /^\[Design annotations\]\n1\. index\.html:10-10 `h1\.hero` \(<h1>\)\n   Note: More contrast\n\n\[Design selection\] index\.html:20-20 `a\.cta` \(<a>\) \| text: "RSVP"$/);
+	assert.equal(withDesign(both, "Apply both please"), `${formatted}\n\nApply both please`);
+	assert.equal(withDesign(both, "   "), formatted);
+	assert.equal(withDesign(undefined, "plain"), "plain");
+
+	// shortSentDesign truncates text and note
+	const long = "x".repeat(50);
+	const shortened = shortSentDesign(
+		{
+			workspace: "flyer",
+			selection: { file: "index.html", tag: "h1", selector: "h1", text: long },
+			pins: [{ file: "index.html", tag: "p", selector: "p", text: long, note: long }],
+		},
+		10,
+	);
+	assert.equal(shortened?.selection?.text, `${"x".repeat(10)}…`);
+	assert.equal(shortened?.pins?.[0].text, `${"x".repeat(10)}…`);
+	assert.equal(shortened?.pins?.[0].note, `${"x".repeat(10)}…`);
+
+	// designSummary prefers first pin note, falls back to <tag> (file)
+	assert.equal(designSummary(both), "More contrast");
+	assert.equal(designSummary({ selection: both.selection }), "<a> (index.html)");
+	assert.equal(designSummary(undefined), "");
+});
+
+test("SentDesign HTTP prompt attachments: selection + text, steered turn, pins-only empty prompt, and 400 validation", async (t) => {
+	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
+	t.after(() => h.close());
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const headers = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
+	const users = (req: any) =>
+		(req.body.messages ?? [])
+			.filter((m: any) => m.role === "user")
+			.map((m: any) => textOf(m.content))
+			.join("\n");
+
+	// 1. Invalid body.design returns 400
+	for (const bad of ["oops", { selection: { file: "../bad.html", tag: "h1", selector: "h1" } }, { pins: [{ file: "index.html", tag: "h1", selector: "h1", note: "" }] }]) {
+		const res = await fetch(`${base}/agents/main/prompt`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ session: "bad", prompt: "hi", design: bad, wait: false }),
+		});
+		assert.equal(res.status, 400);
+	}
+
+	// 2. design.selection + text sends [Design selection] to model, stores meta.design and clean meta.body
+	const sel = { file: "index.html", nodeId: "n4", tag: "h1", selector: "h1.hero", lines: { start: 18, end: 18 }, text: "Spring Meetup", source: "canvas" as const };
+	h.mock.state.scripts.selTurn = [{ text: "UPDATED-SELECTION" }];
+	const selRes = await fetch(`${base}/agents/main/prompt`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			session: "design-sel",
+			prompt: "Make this heading larger @@REF:selTurn@@",
+			design: { workspace: "meetup", selection: sel },
+			wait: true,
+		}),
+	});
+	assert.equal(selRes.status, 200);
+	const selResult = (await selRes.json()) as any;
+	assert.equal(selResult.text, "UPDATED-SELECTION");
+	const selTask = h.pine.tasks.get(selResult.id)!;
+	assert.deepEqual(selTask.meta.design, { workspace: "meetup", selection: sel });
+	assert.equal(selTask.meta.body, "Make this heading larger @@REF:selTurn@@");
+	assert.match(selTask.prompt, /^\[Design selection\] index\.html:18-18 `h1\.hero` \(<h1>\) \| text: "Spring Meetup"\n\nMake this heading larger/);
+	const selReq = h.mock.state.requests.find((q: any) => users(q).includes("Make this heading larger"));
+	assert.ok(selReq, "model received selection turn");
+	assert.match(users(selReq), /\[Design selection\] index\.html:18-18 `h1\.hero` \(<h1>\)/);
+
+	// 3. Steered design.selection + text into a busy turn
+	let release = false;
+	h.mock.state.scripts.busy = [{ tools: [{ name: "ls", args: { path: "." } }], until: () => release }, { text: "BUSY-DONE" }];
+	const first = h.pine.agents.submit({ agent: "main", session: "design-steer", trust: "owner", kind: "prompt", prompt: "Start work @@REF:busy@@" });
+	await until(() => h.pine.agents.status().running.length === 1 && h.mock.state.requests.some((q: any) => users(q).includes("Start work")), 5000, "busy task at model");
+	const steeredSel = { file: "index.html", tag: "a", selector: "a.cta", lines: { start: 20, end: 20 }, text: "RSVP Now", source: "canvas" as const };
+	const steerRes = await fetch(`${base}/agents/main/prompt`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			session: "design-steer",
+			prompt: "Also center this button",
+			design: { workspace: "meetup", selection: steeredSel },
+			whenBusy: "steer",
+			wait: false,
+		}),
+	});
+	assert.equal(steerRes.status, 202);
+	const steeredJson = (await steerRes.json()) as any;
+	assert.equal(steeredJson.steered, first.id);
+	const steeredTask = h.pine.tasks.get(steeredJson.task)!;
+	assert.deepEqual(steeredTask.meta.design, { workspace: "meetup", selection: steeredSel });
+	assert.equal(steeredTask.meta.body, "Also center this button");
+	release = true;
+	await h.pine.agents.wait(first.id);
+	const steerReq = h.mock.state.requests.find((q: any) => users(q).includes("Also center this button"));
+	assert.ok(steerReq, "running turn saw steered design message");
+	assert.match(users(steerReq), /\[Design selection\] index\.html:20-20 `a\.cta` \(<a>\) \| text: "RSVP Now"/);
+
+	// 4. design.pins with empty prompt "" is accepted (202), sends [Design annotations], stores meta.design & meta.body === "", and sessions() topic uses the pin note
+	const reqCountBefore = h.mock.state.requests.length;
+	const pin = { id: "p1", file: "index.html", tag: "p", selector: "p.lead", lines: { start: 19, end: 19 }, text: "Join us", note: "Increase line height to 1.6" };
+	const pinRes = await fetch(`${base}/agents/main/prompt`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			session: "design-pins-only",
+			prompt: "",
+			design: { workspace: "meetup", pins: [pin] },
+			wait: false,
+		}),
+	});
+	assert.equal(pinRes.status, 202);
+	const pinJson = (await pinRes.json()) as any;
+	await h.pine.agents.wait(pinJson.task);
+	const pinTask = h.pine.tasks.get(pinJson.task)!;
+	assert.deepEqual(pinTask.meta.design, { workspace: "meetup", pins: [pin] });
+	assert.equal(pinTask.meta.body, "");
+	assert.match(pinTask.prompt, /^\[Design annotations\]\n1\. index\.html:19-19 `p\.lead` \(<p>\) \| text: "Join us"\n   Note: Increase line height to 1\.6$/);
+	const pinReq = h.mock.state.requests.slice(reqCountBefore).find((q: any) => users(q).includes("Increase line height to 1.6"));
+	assert.ok(pinReq, "model received pins-only message");
+	assert.match(users(pinReq), /\[Design annotations\]/);
+
+	const sessions = h.pine.tasks.sessions("main");
+	const pinSession = sessions.find((s) => s.session === "design-pins-only");
+	assert.equal(pinSession?.topic, "Increase line height to 1.6");
+	const selSession = sessions.find((s) => s.session === "design-sel");
+	assert.equal(selSession?.topic, "Make this heading larger @@REF:selTurn@@");
+
+	// 5. design + attached file keeps clean meta.body without leaking pine attachment suffix
+	const attachRes = await fetch(`${base}/agents/main/prompt`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			session: "design-attach",
+			prompt: "Apply this style reference",
+			design: { workspace: "meetup", selection: sel },
+			attachments: [{ name: "ref.txt", data: Buffer.from("palette: warm").toString("base64") }],
+			wait: false,
+		}),
+	});
+	assert.equal(attachRes.status, 202);
+	const attachJson = (await attachRes.json()) as any;
+	await h.pine.agents.wait(attachJson.task);
+	const attachTask = h.pine.tasks.get(attachJson.task)!;
+	assert.equal(attachTask.meta.body, "Apply this style reference");
+	assert.doesNotMatch(attachTask.meta.body ?? "", /\[files attached by your owner/);
+	assert.match(attachTask.prompt, /\[Design selection\]/);
+	assert.match(attachTask.prompt, /\[files attached by your owner, saved in your workspace:/);
+
+	// Empty prompt with pin + attached file keeps meta.body === ""
+	const pinAttachRes = await fetch(`${base}/agents/main/prompt`, {
+		method: "POST",
+		headers,
+		body: JSON.stringify({
+			session: "design-pin-attach",
+			prompt: "",
+			design: { workspace: "meetup", pins: [pin] },
+			attachments: [{ name: "ref2.txt", data: Buffer.from("palette: cool").toString("base64") }],
+			wait: false,
+		}),
+	});
+	assert.equal(pinAttachRes.status, 202);
+	const pinAttachJson = (await pinAttachRes.json()) as any;
+	await h.pine.agents.wait(pinAttachJson.task);
+	const pinAttachTask = h.pine.tasks.get(pinAttachJson.task)!;
+	assert.equal(pinAttachTask.meta.body, "");
+	assert.match(pinAttachTask.prompt, /\[Design annotations\]/);
+	assert.match(pinAttachTask.prompt, /\[files attached by your owner, saved in your workspace:/);
+});
+
+test("sameDesignTarget distinguishes distinct nodeIds on the same line and selector", () => {
+	const a = { file: "index.html", nodeId: "n4", selector: "ul > li", lines: { start: 10, end: 10 } };
+	const b = { file: "index.html", nodeId: "n5", selector: "ul > li", lines: { start: 10, end: 10 } };
+	const aSame = { file: "index.html", nodeId: "n4", selector: "ul > li.other", lines: { start: 12, end: 12 } };
+	const noId = { file: "index.html", selector: "ul > li", lines: { start: 10, end: 10 } };
+
+	assert.equal(sameDesignTarget(a, b), false, "distinct nodeIds on the same line/selector do not collide");
+	assert.equal(sameDesignTarget(a, aSame), true, "identical nodeIds on the same file match");
+	assert.equal(sameDesignTarget(a, noId), true, "falls back to selector+line when one lacks nodeId");
+
+	const kept = readSentDesign({
+		selection: { ...b, tag: "li", text: "Second" },
+		pins: [{ ...a, tag: "li", text: "First", note: "Highlight first item" }],
+	});
+	assert.ok(kept && typeof kept === "object");
+	assert.ok(kept.selection, "selection with distinct nodeId is not deduplicated against pin on same line/selector");
+	assert.equal(kept.pins?.length, 1);
 });

@@ -71,6 +71,35 @@ export interface DesignPin {
 	at: number;
 }
 
+export interface SentDesignSelection {
+	file: string;
+	nodeId?: string;
+	tag: string;
+	id?: string;
+	selector: string;
+	lines?: { start: number; end: number };
+	text?: string;
+	source?: "canvas" | "browser";
+}
+
+export interface SentDesignPin {
+	id?: string;
+	file: string;
+	nodeId?: string;
+	tag: string;
+	selector: string;
+	lines?: { start: number; end: number };
+	text?: string;
+	note: string;
+	source?: "canvas" | "browser";
+}
+
+export interface SentDesign {
+	workspace?: string;
+	selection?: SentDesignSelection;
+	pins?: SentDesignPin[];
+}
+
 export type DesignFrameKind = "html" | "image";
 
 export const DESIGN_IMAGE_RE = /\.(?:png|jpe?g|webp|gif|svg|avif|bmp|ico)$/i;
@@ -1202,7 +1231,7 @@ export function formatDesignStatus(state: DesignState, workspaceDir?: string): s
 }
 
 /** Formats pinned annotations (and an optional pointed-out selection) into a clean message prefix for the agent. */
-export function formatDesignPinsForPrompt(pins: ReadonlyArray<DesignPin>, selection?: DesignSelection): string {
+export function formatDesignPinsForPrompt(pins: ReadonlyArray<SentDesignPin>, selection?: SentDesignSelection): string {
 	const blocks: string[] = [];
 	if (pins.length) {
 		blocks.push(
@@ -1215,12 +1244,174 @@ export function formatDesignPinsForPrompt(pins: ReadonlyArray<DesignPin>, select
 				}),
 			].join("\n"),
 		);
-	} else if (selection) {
+	}
+	if (selection && !pins.some((p) => sameDesignTarget(p, selection))) {
 		const loc = selection.lines ? `:${selection.lines.start}-${selection.lines.end}` : "";
 		const text = selection.text ? ` | text: "${selection.text.replace(/\s+/g, " ").slice(0, 120)}"` : "";
 		blocks.push(`[Design selection] ${selection.file}${loc} \`${selection.selector}\` (<${selection.tag}>)${text}`);
 	}
 	return blocks.join("\n\n");
+}
+
+export function hasSentDesign(design: SentDesign | undefined): boolean {
+	return Boolean(design && (design.selection || design.pins?.length));
+}
+
+export function sameDesignTarget(
+	a: { file: string; selector: string; nodeId?: string; lines?: { start: number; end: number } },
+	b: { file: string; selector: string; nodeId?: string; lines?: { start: number; end: number } },
+): boolean {
+	if (a.file !== b.file) return false;
+	if (a.nodeId && b.nodeId) return a.nodeId === b.nodeId;
+	return a.selector === b.selector && a.lines?.start === b.lines?.start;
+}
+
+export function toSentDesignSelection(s: DesignSelection): SentDesignSelection {
+	return {
+		file: s.file,
+		...(s.nodeId ? { nodeId: s.nodeId } : {}),
+		tag: s.tag,
+		...(s.id ? { id: s.id } : {}),
+		selector: s.selector,
+		...(s.lines ? { lines: { start: s.lines.start, end: s.lines.end } } : {}),
+		...(s.text ? { text: s.text } : {}),
+		...(s.source ? { source: s.source } : {}),
+	};
+}
+
+export function toSentDesignPin(p: DesignPin): SentDesignPin {
+	return {
+		...(p.id ? { id: p.id } : {}),
+		file: p.file,
+		...(p.nodeId ? { nodeId: p.nodeId } : {}),
+		tag: p.tag,
+		selector: p.selector,
+		...(p.lines ? { lines: { start: p.lines.start, end: p.lines.end } } : {}),
+		...(p.text ? { text: p.text } : {}),
+		note: p.note,
+		...(p.source ? { source: p.source } : {}),
+	};
+}
+
+export function readSentDesign(raw: unknown): SentDesign | string | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "design must be an object with selection and/or pins";
+	const r = raw as Record<string, unknown>;
+	let workspace: string | undefined;
+	if (r.workspace !== undefined) {
+		workspace = cleanWorkspaceSlug(r.workspace);
+		if (!workspace) return "design.workspace is not a valid workspace slug";
+	}
+	let selection: SentDesignSelection | undefined;
+	if (r.selection !== undefined) {
+		if (!r.selection || typeof r.selection !== "object" || Array.isArray(r.selection)) return "design.selection must be an object";
+		const s = r.selection as Record<string, unknown>;
+		if (s.source !== undefined && s.source !== "canvas" && s.source !== "browser") return 'design.selection.source must be "canvas" or "browser"';
+		const source = s.source === "browser" ? "browser" : s.source === "canvas" ? "canvas" : undefined;
+		const file = cleanTarget(s.file, source);
+		const tag = cleanLine(s.tag, 40).toLowerCase();
+		const selector = cleanLine(s.selector, 300);
+		if (!file || !tag || !selector) return "design.selection requires file, tag, and selector";
+		const nodeId = typeof s.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(s.nodeId) ? s.nodeId : undefined;
+		const id = cleanLine(s.id, 120) || undefined;
+		const lines = cleanLines(s.lines);
+		const text = cleanBlock(s.text, 600) || undefined;
+		selection = {
+			file,
+			...(nodeId ? { nodeId } : {}),
+			tag,
+			...(id ? { id } : {}),
+			selector,
+			...(lines ? { lines } : {}),
+			...(text ? { text } : {}),
+			...(source ? { source } : {}),
+		};
+	}
+	let pins: SentDesignPin[] | undefined;
+	if (r.pins !== undefined) {
+		if (!Array.isArray(r.pins)) return "design.pins must be a list";
+		if (r.pins.length > MAX_PINS) return `at most ${MAX_PINS} design pins`;
+		const out: SentDesignPin[] = [];
+		for (const item of r.pins) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) return "each design pin must be an object";
+			const p = item as Record<string, unknown>;
+			if (p.source !== undefined && p.source !== "canvas" && p.source !== "browser") return 'design pin source must be "canvas" or "browser"';
+			const source = p.source === "browser" ? "browser" : p.source === "canvas" ? "canvas" : undefined;
+			const file = cleanTarget(p.file, source);
+			const tag = cleanLine(p.tag, 40).toLowerCase();
+			const selector = cleanLine(p.selector, 300);
+			const note = cleanBlock(p.note, 2000);
+			if (!file || !tag || !selector || !note) return "each design pin requires file, tag, selector, and note";
+			const id = cleanLine(p.id, 64) || undefined;
+			const nodeId = typeof p.nodeId === "string" && /^(?:n|dyn)\d{1,6}$/.test(p.nodeId) ? p.nodeId : undefined;
+			const lines = cleanLines(p.lines);
+			const text = cleanBlock(p.text, 400) || undefined;
+			out.push({
+				...(id ? { id } : {}),
+				file,
+				...(nodeId ? { nodeId } : {}),
+				tag,
+				selector,
+				...(lines ? { lines } : {}),
+				...(text ? { text } : {}),
+				note,
+				...(source ? { source } : {}),
+			});
+		}
+		if (out.length) pins = out;
+	}
+	if (selection && pins?.some((p) => sameDesignTarget(p, selection!))) selection = undefined;
+	if (!selection && !pins?.length) return undefined;
+	return {
+		...(workspace ? { workspace } : {}),
+		...(selection ? { selection } : {}),
+		...(pins?.length ? { pins } : {}),
+	};
+}
+
+export function shortSentDesign(design: SentDesign | undefined, max = 400): SentDesign | undefined {
+	if (!hasSentDesign(design)) return undefined;
+	const cut = (s: string) => (s.length > max ? `${s.slice(0, max)}…` : s);
+	return {
+		...(design!.workspace ? { workspace: design!.workspace } : {}),
+		...(design!.selection
+			? {
+					selection: {
+						...design!.selection,
+						...(design!.selection.text === undefined ? {} : { text: cut(design!.selection.text) }),
+					},
+				}
+			: {}),
+		...(design!.pins?.length
+			? {
+					pins: design!.pins.map((p) => ({
+						...p,
+						note: cut(p.note),
+						...(p.text === undefined ? {} : { text: cut(p.text) }),
+					})),
+				}
+			: {}),
+	};
+}
+
+export function designSummary(design: SentDesign | undefined): string {
+	if (!design) return "";
+	if (design.pins?.length) {
+		const note = design.pins[0].note.replace(/\s+/g, " ").trim();
+		if (note) return note;
+	}
+	if (design.selection) {
+		return `<${design.selection.tag}> (${design.selection.file})`;
+	}
+	return "";
+}
+
+export function formatSentDesignForPrompt(design: SentDesign | undefined): string {
+	return design ? formatDesignPinsForPrompt(design.pins ?? [], design.selection) : "";
+}
+
+export function withDesign(design: SentDesign | undefined, body: string): string {
+	if (!hasSentDesign(design)) return body;
+	return [formatSentDesignForPrompt(design), body.trim()].filter(Boolean).join("\n\n");
 }
 
 /** Clean starter HTML template when the owner creates a new blank artboard from the Design pane. */

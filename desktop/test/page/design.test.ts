@@ -68,11 +68,267 @@ test("design pane opens a workspace via /design, syncs pins into submitted promp
 	assert.ok(prompt, "prompt reached model");
 	assert.match(prompt, /\[Design annotations\]/);
 	assert.match(prompt, /Use Playfair Display and make it larger/);
+	assert.doesNotMatch(prompt, /\[Design selection\]/);
 	assert.equal(tab.design.pins.length, 0, "pins cleared after submit");
+	assert.equal(tab.design.selection, undefined, "selection cleared after submit");
+	const sent = tab.items.findLast((i) => i.t === "user")!;
+	assert.ok(sent.text.startsWith("Please update the flyer"), "user item keeps clean typed text");
+	assert.ok(!sent.text.includes("[Design annotations]"), "formatted block not duplicated into user item text");
+	assert.equal(sent.design?.pins?.length, 1);
+	assert.equal(sent.design?.pins?.[0]?.note, "Use Playfair Display and make it larger");
+	assert.equal(sent.design?.selection, undefined, "redundant selection omitted when pin targets same element");
 
 	// /design off closes the code panel and persists open: false.
 	await runSlash("design off", tab);
 	await p.until(() => !p.store.shown("code") && !tab.design.open, "design closed");
+});
+
+test("selecting a <div> attaches [Design selection] to idle and steered prompts, survives reload, and clears selection", async (t) => {
+	let p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "tab loaded");
+
+	const wsDir = path.join(p.h.pine.agents.designsDir("main")!, "card-layout");
+	fs.mkdirSync(wsDir, { recursive: true });
+	fs.writeFileSync(path.join(wsDir, "card.html"), `<!doctype html><html><body><div id="hero" class="card">Hero</div></body></html>`);
+
+	await p.store.openDesign(tab, "card-layout", "card.html");
+	const divSelection = {
+		file: "card.html",
+		nodeId: "n2",
+		tag: "div",
+		id: "hero",
+		classes: ["card"],
+		selector: "body > div#hero.card",
+		lines: { start: 1, end: 1 },
+		text: "Hero",
+		source: "canvas" as const,
+	};
+	await p.store.updateDesign(tab, { activeFile: "card.html", selection: divSelection });
+	assert.equal(tab.design.selection?.tag, "div");
+
+	// Idle submit with a selected <div>.
+	await p.store.submit(tab, mockMsg([{ text: "IDLE-DIV-DONE" }], "Center this container "));
+	await p.until(() => p.answers().includes("IDLE-DIV-DONE") && !tab.busy, "idle div answer");
+
+	const idlePrompt = lastUserPrompt(p, "Center this container");
+	assert.ok(idlePrompt, "idle prompt reached model");
+	assert.match(idlePrompt, /\[Design selection\]/);
+	assert.match(idlePrompt, /body > div#hero\.card/);
+	assert.equal(tab.design.selection, undefined, "selection cleared after idle submit");
+
+	const idleItem = tab.items.findLast((i) => i.t === "user")!;
+	assert.ok(idleItem.text.startsWith("Center this container"), idleItem.text);
+	assert.ok(!idleItem.text.includes("[Design selection]"));
+	assert.equal(idleItem.design?.workspace, "card-layout");
+	assert.equal(idleItem.design?.selection?.tag, "div");
+	assert.equal(idleItem.design?.selection?.id, "hero");
+	assert.equal(idleItem.design?.selection?.selector, "body > div#hero.card");
+
+	// Steered submit while the agent is busy also attaches [Design selection].
+	let go = false;
+	t.after(() => void (go = true));
+	const reqsBefore = p.h.mock.state.requests.length;
+	p.h.mock.state.scripts.held = [{ tools: [{ name: "ls", args: { path: "." } }], until: () => go }, { text: "HELD-STEER-DONE" }];
+	await p.store.submit(tab, "work on card @@REF:held@@");
+	await p.until(() => tab.busy && p.h.mock.state.requests.length > reqsBefore, "held work at model");
+
+	await p.store.updateDesign(tab, { activeFile: "card.html", selection: divSelection });
+	await p.store.submit(tab, "also round the corners");
+	assert.equal(tab.design.selection, undefined, "selection cleared after steered submit");
+	const steeredItem = tab.items.findLast((i) => i.t === "user")!;
+	await p.until(() => steeredItem.steer !== undefined, "steered item linked");
+	assert.equal(steeredItem.text, "also round the corners");
+	assert.equal(steeredItem.design?.selection?.tag, "div");
+	assert.equal(steeredItem.design?.selection?.selector, "body > div#hero.card");
+
+	go = true;
+	await p.until(() => !tab.busy && p.answers().length >= 2, "held work finished");
+
+	const steeredPrompt = lastUserPrompt(p, "also round the corners");
+	assert.ok(steeredPrompt, "steered prompt reached model");
+	assert.match(steeredPrompt, /\[Design selection\]/);
+	assert.match(steeredPrompt, /body > div#hero\.card/);
+
+	// Both idle and steered structured design attachments survive a full page reload.
+	p = await p.reload();
+	await p.until(() => p.tab().loaded, "reloaded conversation");
+	const users = p.tab().items.filter((i) => i.t === "user");
+	const reloadedIdle = users.find((u) => u.text.startsWith("Center this container"));
+	const reloadedSteer = users.find((u) => u.text === "also round the corners");
+	assert.ok(reloadedIdle, "idle item present after reload");
+	assert.ok(!reloadedIdle.text.includes("[Design selection]"));
+	assert.equal(reloadedIdle.design?.workspace, "card-layout");
+	assert.equal(reloadedIdle.design?.selection?.tag, "div");
+	assert.equal(reloadedIdle.design?.selection?.selector, "body > div#hero.card");
+	assert.ok(reloadedSteer, "steered item present after reload");
+	assert.equal(reloadedSteer.design?.workspace, "card-layout");
+	assert.equal(reloadedSteer.design?.selection?.tag, "div");
+	assert.equal(reloadedSteer.design?.selection?.selector, "body > div#hero.card");
+});
+
+test("pinning an element and submitting with empty text sends [Design annotations], clears pins & selection, and survives reload", async (t) => {
+	let p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "tab loaded");
+
+	const wsDir = path.join(p.h.pine.agents.designsDir("main")!, "pin-only");
+	fs.mkdirSync(wsDir, { recursive: true });
+	fs.writeFileSync(path.join(wsDir, "flyer.html"), `<!doctype html><html><body><h1 class="title">Hello</h1></body></html>`);
+
+	await p.store.openDesign(tab, "pin-only", "flyer.html");
+	await p.store.updateDesign(tab, {
+		activeFile: "flyer.html",
+		selection: {
+			file: "flyer.html",
+			nodeId: "n2",
+			tag: "h1",
+			classes: ["title"],
+			selector: "body > h1.title",
+			lines: { start: 1, end: 1 },
+			text: "Hello",
+			source: "canvas",
+		},
+	});
+	await p.store.addDesignPin(tab, {
+		file: "flyer.html",
+		nodeId: "n2",
+		tag: "h1",
+		selector: "body > h1.title",
+		lines: { start: 1, end: 1 },
+		text: "Hello",
+		note: "Use Playfair Display",
+		x: 50,
+		y: 20,
+		source: "canvas",
+	});
+
+	// Pin & send submits with empty text.
+	await p.store.submit(tab, "");
+	await p.until(() => p.answers().length === 1 && !tab.busy, "agent answered pin-only submit");
+
+	const prompt = lastUserPrompt(p, "Use Playfair Display");
+	assert.ok(prompt, "pin-only prompt reached model");
+	assert.match(prompt, /\[Design annotations\]/);
+	assert.doesNotMatch(prompt, /\[Design selection\]/);
+	assert.equal(tab.design.pins.length, 0, "pins cleared");
+	assert.equal(tab.design.selection, undefined, "selection cleared");
+
+	const sent = tab.items.findLast((i) => i.t === "user")!;
+	assert.equal(sent.text, "");
+	assert.equal(sent.design?.workspace, "pin-only");
+	assert.equal(sent.design?.selection, undefined);
+	assert.equal(sent.design?.pins?.length, 1);
+	assert.equal(sent.design?.pins?.[0]?.note, "Use Playfair Display");
+
+	p = await p.reload();
+	await p.until(() => p.tab().loaded, "reloaded conversation");
+	const reloaded = p.tab().items.findLast((i) => i.t === "user")!;
+	assert.equal(reloaded.text, "");
+	assert.equal(reloaded.design?.workspace, "pin-only");
+	assert.equal(reloaded.design?.selection, undefined);
+	assert.equal(reloaded.design?.pins?.length, 1);
+	assert.equal(reloaded.design?.pins?.[0]?.note, "Use Playfair Display");
+});
+
+test("openSentDesign focuses canvas elements (switching workspaces when needed) and opens Browser for browser targets", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "tab loaded");
+
+	const { api } = await p.load<typeof import("../../src/api.ts")>("api.ts");
+	const wsA = await api.createDesignWorkspace(tab.agent, { name: "Board A", preset: "slide" });
+	const wsB = await api.createDesignWorkspace(tab.agent, { name: "Board B", preset: "slide" });
+	const fileA = wsA.workspace.frames[0].file;
+
+	await p.store.openDesign(tab, wsB.workspace.slug);
+	p.store.close("code");
+	assert.equal(p.store.shown("code"), false);
+
+	await p.store.openSentDesign(tab, { file: fileA, nodeId: "n5", tag: "div", selector: "main > div", source: "canvas" }, wsA.workspace.slug);
+	assert.equal(p.store.shown("code"), true);
+	assert.equal(p.store.codeView, "design");
+	assert.equal(tab.design.workspace, wsA.workspace.slug);
+	assert.equal(tab.design.activeFile, fileA);
+	assert.equal(tab.designFocus?.file, fileA);
+	assert.equal(tab.designFocus?.nodeId, "n5");
+
+	await p.store.openSentDesign(tab, { file: "https://example.com", tag: "button", selector: "button.cta", source: "browser" });
+	assert.equal(p.store.shown("code"), true);
+	assert.equal(p.store.codeView, "browser");
+});
+
+test("withdrawing a waiting message with design attachments restores draft text and design selection/pins", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "tab loaded");
+
+	const wsDir = path.join(p.h.pine.agents.designsDir("main")!, "withdraw-ws");
+	fs.mkdirSync(wsDir, { recursive: true });
+	fs.writeFileSync(path.join(wsDir, "page.html"), `<!doctype html><html><body><h1>Title</h1><div id="card">Body</div></body></html>`);
+	await p.store.openDesign(tab, "withdraw-ws", "page.html");
+
+	let go = false;
+	t.after(() => void (go = true));
+	p.h.mock.state.scripts.held = [{ until: () => go, text: "first-done" }];
+	await p.store.submit(tab, "work @@REF:held@@");
+	await p.until(() => tab.busy && p.h.mock.state.requests.length >= 1, "first task at model");
+
+	// Attach both a selected <div> and a pin on a different element (<h1>).
+	await p.store.updateDesign(tab, {
+		activeFile: "page.html",
+		selection: {
+			file: "page.html",
+			nodeId: "n3",
+			tag: "div",
+			id: "card",
+			classes: [],
+			selector: "body > div#card",
+			lines: { start: 1, end: 1 },
+			text: "Body",
+			source: "canvas",
+		},
+	});
+	await p.store.addDesignPin(tab, {
+		file: "page.html",
+		nodeId: "n2",
+		tag: "h1",
+		selector: "body > h1",
+		lines: { start: 1, end: 1 },
+		text: "Title",
+		note: "Make headline bolder",
+		x: 10,
+		y: 10,
+		source: "canvas",
+	});
+
+	await p.store.submit(tab, "adjust spacing", "queue");
+	const queued = tab.items.findLast((i) => i.t === "user")!;
+	await p.until(() => typeof queued.waits === "number", "queued message waiting");
+	assert.equal(tab.design.selection, undefined, "selection cleared on submit");
+	assert.equal(tab.design.pins.length, 0, "pins cleared on submit");
+
+	await p.store.withdrawWaiting(tab, queued.waits as number, true);
+	assert.ok(!tab.items.includes(queued), "withdrawn queued message removed from thread");
+	assert.equal(tab.draft, "adjust spacing");
+	const restored = p.tab().design;
+	assert.equal(restored.open, true);
+	assert.equal(restored.workspace, "withdraw-ws");
+	assert.equal(restored.selection?.tag, "div");
+	assert.equal(restored.selection?.selector, "body > div#card");
+	assert.equal(restored.pins.length, 1);
+	assert.equal(restored.pins[0].note, "Make headline bolder");
+
+	go = true;
+	await p.until(() => !tab.busy && p.answers().includes("first-done"), "first task finished");
 });
 
 test("agent calling design tool automatically opens the multi-frame Design workspace over SSE", async (t) => {
@@ -231,4 +487,71 @@ process.stdout.write(JSON.stringify({ ok: true, bytes: data.length }) + "\\n");
 	const png = await api.designExportFile(tab.agent, { workspace: created.workspace.slug, file, format: "png", width: 794, height: 1123, scale: 2 });
 	assert.equal(png.mime, "image/png");
 	assert.deepEqual([...Buffer.from(png.base64, "base64")], [0x89, 0x50, 0x4e, 0x47]);
+});
+
+test("undo restores draft and design pins/selection, and redo clears them cleanly", async (t) => {
+	const p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+
+	const tab = p.tab();
+	await p.until(() => tab.loaded, "tab loaded");
+
+	const wsDir = path.join(p.h.pine.agents.designsDir("main")!, "undo-redo-ws");
+	fs.mkdirSync(wsDir, { recursive: true });
+	fs.writeFileSync(path.join(wsDir, "card.html"), `<!doctype html><html><body><h1>Title</h1><div id="box">Body</div></body></html>`);
+	await p.store.openDesign(tab, "undo-redo-ws", "card.html");
+
+	await p.store.updateDesign(tab, {
+		activeFile: "card.html",
+		selection: {
+			file: "card.html",
+			nodeId: "n3",
+			tag: "div",
+			id: "box",
+			classes: [],
+			selector: "body > div#box",
+			lines: { start: 1, end: 1 },
+			text: "Body",
+			source: "canvas",
+		},
+	});
+	await p.store.addDesignPin(tab, {
+		file: "card.html",
+		nodeId: "n2",
+		tag: "h1",
+		selector: "body > h1",
+		lines: { start: 1, end: 1 },
+		text: "Title",
+		note: "Make title warmer",
+		x: 20,
+		y: 12,
+		source: "canvas",
+	});
+
+	p.h.mock.state.scripts.undoTurn = [{ text: "UNDO-REDO-DONE" }];
+	await p.store.submit(tab, "Polish this card @@REF:undoTurn@@");
+	await p.until(() => p.answers().includes("UNDO-REDO-DONE") && !tab.busy, "turn completed");
+	assert.equal(tab.design.selection, undefined, "selection cleared on submit");
+	assert.equal(tab.design.pins.length, 0, "pins cleared on submit");
+
+	// Undo restores the typed draft text and the sent design selection & pin.
+	await p.store.undo(tab, false);
+	assert.equal(tab.draft, "Polish this card @@REF:undoTurn@@");
+	const restored = p.tab().design;
+	assert.equal(restored.workspace, "undo-redo-ws");
+	assert.equal(restored.selection?.selector, "body > div#box");
+	assert.equal(restored.pins.length, 1);
+	assert.equal(restored.pins[0].note, "Make title warmer");
+
+	// Redo brings the message back and clears the restored draft, selection, and pins.
+	await p.store.undo(tab, true);
+	await tab.designChain;
+	const afterRedo = p.tab().design;
+	assert.equal(tab.draft, "", "draft cleared on redo");
+	assert.equal(afterRedo.selection, undefined, "restored selection cleared on redo");
+	assert.equal(afterRedo.pins.length, 0, "restored pins cleared on redo");
+	const redone = tab.items.findLast((i) => i.t === "user");
+	assert.equal(redone?.text, "Polish this card @@REF:undoTurn@@");
+	assert.equal(redone?.design?.selection?.selector, "body > div#box");
+	assert.equal(redone?.design?.pins?.[0]?.note, "Make title warmer");
 });

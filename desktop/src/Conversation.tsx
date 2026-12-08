@@ -36,6 +36,7 @@ import { ScrollContent } from "@/components/scroll-content";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { DesignPinChip, DesignSelectionChip } from "@/components/design-chip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
@@ -57,6 +58,7 @@ import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
 import { isQuotePart, sameSource } from "../../src/quotes.ts";
+import { hasSentDesign, sameDesignTarget, type SentDesign, type SentDesignPin, type SentDesignSelection } from "../../src/design.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
 const NOTE_TONE: Record<string, string | undefined> = { warn: "text-warn", bad: "text-destructive", good: "text-primary", accent: "text-primary" };
@@ -306,7 +308,7 @@ function FileAttachment({ name, className }: { name: string; className?: string 
 
 /** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files and pictures it brought. */
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, design, onDesign }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; design?: SentDesign; onDesign?: (target: SentDesignSelection | SentDesignPin, workspace?: string) => void; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -316,6 +318,8 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 			</Message>
 		);
 	const body = text ?? "";
+	const pins = design?.pins ?? [];
+	const sel = design?.selection && !pins.some((p) => sameDesignTarget(p, design.selection!)) ? design.selection : undefined;
 	return (
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
@@ -339,9 +343,26 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 					</AttachmentGroup>
 				) : null}
 				{/* Files sent without a word: no empty bubble under them. */}
-				{body.trim() || quotes?.length ? (
+				{body.trim() || quotes?.length || hasSentDesign(design) ? (
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
+							{pins.length ? (
+								<div className={cn("flex flex-col gap-3", (sel || quotes?.length || body.trim()) && "mb-3")}>
+									{pins.map((p, i) => (
+										<div key={p.id ?? i} data-slot="design-pin-with-note" className="flex min-w-0 flex-col items-start gap-1">
+											<DesignPinChip pin={p} index={pins.length > 1 ? i + 1 : undefined} className="bg-background whitespace-normal" onOpen={onDesign ? () => onDesign(p, design?.workspace) : undefined} />
+											<div data-slot="design-pin-note" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
+												<span className="min-w-0 break-words">{p.note}</span>
+											</div>
+										</div>
+									))}
+								</div>
+							) : null}
+							{sel ? (
+								<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", (quotes?.length || body.trim()) && "mb-2")}>
+									<DesignSelectionChip selection={sel} className="bg-background" onOpen={onDesign ? () => onDesign(sel, design?.workspace) : undefined} />
+								</div>
+							) : null}
 							{quotes?.length && quotes.some((q) => q.reply?.trim()) ? (
 								<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
 									{quotes.map((q, i) => (
@@ -879,7 +900,8 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			const copyText = item.text.trim() ? item.text : (item.design?.pins?.length ? item.design.pins.map((p) => p.note).join("\n") : "");
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} design={item.design} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} onDesign={tab.kind === "chat" ? (target, workspace) => void store.openSentDesign(tab, target, workspace) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={copyText} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (
@@ -1454,8 +1476,11 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 	useTick(60_000, Boolean(open && prompt.at));
 	const body = prompt.text.trim();
 	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
-	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
-	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || body !== title);
+	const hasDesign = hasSentDesign(prompt.design);
+	const designPins = prompt.design?.pins ?? [];
+	const designSel = prompt.design?.selection && !designPins.some((p) => sameDesignTarget(p, prompt.design!.selection!)) ? prompt.design.selection : undefined;
+	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length || hasDesign);
+	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || hasDesign || body !== title);
 	const onOpenChange = (next: boolean) => {
 		if (!next) return setOpen(false);
 		if (!hasContent) return;
@@ -1493,21 +1518,34 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 					) : null}
 				</div>
 				<Separator />
-				{body || prompt.quotes?.length ? (
+				{body || prompt.quotes?.length || hasDesign ? (
 					<ScrollArea className="flex max-h-60 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-						<ScrollContent>
-							<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-xs leading-relaxed text-muted-foreground italic select-text">
-								{prompt.quotes?.length ? (
-									<div className="flex flex-col gap-1.5">
-										{prompt.quotes.map((q, i) => (
-											<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground/80">
-												{q.text}
-											</p>
-										))}
-									</div>
-								) : null}
-								{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
-							</blockquote>
+						<ScrollContent className="flex flex-col gap-2">
+							{designPins.length ? (
+								<div className="flex flex-col gap-2">
+									{designPins.map((p, i) => (
+										<div key={p.id ?? i} className="flex min-w-0 flex-col items-start gap-1">
+											<DesignPinChip pin={p} index={designPins.length > 1 ? i + 1 : undefined} className="max-w-full" />
+											<p className="border-s-2 border-border ps-2 text-xs leading-relaxed whitespace-pre-wrap break-words text-muted-foreground select-text">{p.note}</p>
+										</div>
+									))}
+								</div>
+							) : null}
+							{designSel ? <DesignSelectionChip selection={designSel} className="max-w-full" /> : null}
+							{body || prompt.quotes?.length ? (
+								<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-xs leading-relaxed text-muted-foreground italic select-text">
+									{prompt.quotes?.length ? (
+										<div className="flex flex-col gap-1.5">
+											{prompt.quotes.map((q, i) => (
+												<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground/80">
+													{q.text}
+												</p>
+											))}
+										</div>
+									) : null}
+									{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
+								</blockquote>
+							) : null}
 						</ScrollContent>
 					</ScrollArea>
 				) : null}

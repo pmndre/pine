@@ -1,4 +1,5 @@
 import type { Level } from "./config.ts";
+import type { SentDesign } from "./design.ts";
 import type { CallTiming } from "./util.ts";
 import type { SentQuote } from "./quotes.ts";
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
@@ -73,8 +74,9 @@ export interface TaskMeta {
 	 */
 	handed?: string[];
 	quotes?: SentQuote[];
+	design?: SentDesign;
 	/**
-	 * What a UI shows of the message instead of `prompt`: with `quotes`, what was typed after them; without,
+	 * What a UI shows of the message instead of `prompt`: with `quotes` or `design`, what was typed after them; without,
 	 * the owner's own words where pine wrote its own around them (the first message of a goal or a swarm),
 	 * and of a note of pine's (`notify`), what it reports without its instructions to the agent.
 	 */

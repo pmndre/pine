@@ -30,7 +30,7 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
-import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState } from "./design.ts";
+import { type DesignState, EMPTY_DESIGN, formatDesignNote, formatSentDesignForPrompt, hasSentDesign, sanitizeDesignState, type SentDesign, shortSentDesign, withDesign } from "./design.ts";
 import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
 import { Denials, fromOutput, gather, looksFailed, reaches, sortDenials, there, type Want, wantKey, wantText } from "./access.ts";
@@ -462,6 +462,7 @@ export interface SubmitOptions {
 	/** Files of the conversation's folder that the owner pointed at in the message ("src/a.ts", "src/a.ts#20-45"). */
 	mentions?: string[];
 	quotes?: SentQuote[];
+	design?: SentDesign;
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -533,6 +534,7 @@ export interface Withdrawn {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
+	design?: SentDesign;
 	body?: string;
 	steered?: number;
 }
@@ -540,7 +542,7 @@ export interface Withdrawn {
 /** Remove the notes pine appended to an owner's prompt (mentions, attachments) so editing restores what was typed. */
 const stripPineSuffix = (s: string) =>
 	s
-		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
+		.replace(/(?:\n\n)?\[your owner points at [^\]]*\]$/, "")
 		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
 /** A message given to running work (see `whenBusy: "steer"`), and its task (`meta.steered`). */
@@ -553,6 +555,11 @@ interface Steering {
 	kind: Task["kind"];
 	label?: string;
 	images?: ImageRef[];
+	quotes?: SentQuote[];
+	design?: SentDesign;
+	body?: string;
+	/** Trailing pine notes (attachments / @mentions) appended after the owner's text, preserved on requeue. */
+	suffix?: string;
 	tainted?: string;
 	reply?: Task["reply"];
 	event?: PineEvent;
@@ -1510,17 +1517,28 @@ export class AgentManager {
 		// A leading underscore is reserved for one-off sessions ("_t<task id>").
 		const session = ephemeral ? "pending" : `${sessionKey(wanted)}${level ? `~${level}` : ""}${trust === "untrusted" ? "~u" : ""}`;
 		const limit = Math.max(this.cfg.limits.maxEventChars, 1000) * (trust === "owner" ? 10 : 1);
-		// What the owner quoted goes first, as markdown quotes. Quotes give way to what was typed: they are cut
-		// to the room it leaves (half the limit at least), never the typed text to make room for them.
-		const fitted = trust === "owner" && o.quotes?.length ? fitQuotes(o.quotes, Math.max(limit - o.prompt.length - 2, Math.floor(limit / 2))) : [];
+		// What the owner pinned/selected in the Design pane or quoted goes first. Quotes give way to what was typed:
+		// they are cut to the room it leaves (half the limit at least), never the typed text to make room for them.
+		const design = trust === "owner" && hasSentDesign(o.design) ? o.design : undefined;
+		const designHead = design ? formatSentDesignForPrompt(design) : "";
+		const fitted = trust === "owner" && o.quotes?.length ? fitQuotes(o.quotes, Math.max(limit - o.prompt.length - (designHead ? designHead.length + 2 : 0) - 2, Math.floor(limit / 2))) : [];
 		const quotes = fitted.length ? fitted : undefined;
-		const written = quotes ? withQuotes(quotes, o.prompt) : o.prompt;
+		const withQ = quotes ? withQuotes(quotes, o.prompt) : o.prompt;
+		const written = design ? withDesign(design, withQ) : withQ;
 		// A message of the owner's own in a conversation that works on a goal: the goal waits for their word (src/goals.ts).
 		// Never let tainted events (e.g. untrusted source deliveries with `reply`) pause a goal or inject into a swarm.
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.goals.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply));
 		// And one in a conversation whose swarm waits for their answer: the swarm goes on with it (src/swarm.ts).
 		if (trust === "owner" && !o.tainted && !ephemeral && !o.parent) this.swarms.incoming(agent.id, session, o.kind ?? (o.event ? "event" : "prompt"), Boolean(o.reply), o.event ? "" : String(o.shown ?? written ?? ""));
 		let prompt = truncate(written, limit);
+		const head = design || quotes ? withDesign(design, quotes ? withQuotes(quotes, "") : "") : "";
+		const rawBody = head ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : undefined;
+		const body = head
+			? (o.requeued ? stripPineSuffix(rawBody!) : rawBody!)
+			: (trust === "owner" || o.kind === "notify") && typeof o.shown === "string"
+				? truncate(o.shown, limit)
+				: undefined;
+		const baseLen = prompt.length;
 		let images = o.images;
 		if (o.attachments?.length) {
 			if (trust !== "owner") throw new Error("only the owner can attach files");
@@ -1543,14 +1561,13 @@ export class AgentManager {
 			});
 			prompt += `\n\n[your owner points at ${named.length === 1 ? "this file" : "these files"} in your working folder: ${named.join(", ")}. Read ${named.length === 1 ? "it" : "them"} before you answer.]`;
 		}
+		const suffix = prompt.slice(baseLen);
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
 		const told = (message: number) => {
 			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
 		};
-		const head = quotes ? withQuotes(quotes, "") : "";
-		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : (trust === "owner" || o.kind === "notify") && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
 
 		if (o.whenBusy === "steer" && !ephemeral) {
 			const live = this.lives.get(`${agent.id}:${session}`);
@@ -1560,7 +1577,7 @@ export class AgentManager {
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, design, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1572,10 +1589,10 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, quotes, design, body, ...(suffix ? { suffix } : {}), tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), design: shortSentDesign(design), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -1614,6 +1631,7 @@ export class AgentManager {
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
 				quotes,
+				design,
 				body,
 				trust,
 				tainted: o.tainted,
@@ -1784,12 +1802,17 @@ export class AgentManager {
 	withdraw(id: number): Withdrawn | undefined {
 		const t = this.tasks.get(id);
 		if (!t || t.kind !== "prompt" || t.meta.trust !== "owner" || t.parent !== undefined || t.session.startsWith("_t") || t.session.endsWith("~u")) return undefined;
-		const words = (): Withdrawn => ({
-			task: t.id,
-			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
-			...(t.meta.quotes?.length ? { quotes: t.meta.quotes, body: stripPineSuffix(t.meta.body ?? "") } : {}),
-			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
-		});
+		const words = (): Withdrawn => {
+			const hasExtra = Boolean(t.meta.quotes?.length || hasSentDesign(t.meta.design));
+			return {
+				task: t.id,
+				prompt: stripPineSuffix(hasExtra ? t.prompt : (t.meta.body ?? t.prompt)),
+				...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
+				...(hasSentDesign(t.meta.design) ? { design: t.meta.design } : {}),
+				...(hasExtra ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
+				...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
+			};
+		};
 		if (t.meta.steered !== undefined) {
 			const active = this.running.get(t.meta.steered);
 			const live = active?.live;
@@ -5277,7 +5300,7 @@ export class AgentManager {
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
 			this.tasks.update(task.id, { status: "running", started });
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), design: shortSentDesign(task.meta.design), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			this.liveTurns.delete(task.id);
@@ -5567,7 +5590,9 @@ export class AgentManager {
 							agent: agent.id,
 							session: parsed.session,
 							level: s.level ?? parsed.level ?? task.meta.level,
-							prompt: s.text,
+							prompt: s.quotes?.length || hasSentDesign(s.design) ? [s.body ?? "", s.suffix?.trimStart() ?? ""].filter(Boolean).join("\n\n") : s.text,
+							quotes: s.quotes,
+							design: s.design,
 							trust: live.trust,
 							kind: s.kind,
 							label: s.label,
