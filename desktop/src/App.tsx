@@ -870,9 +870,11 @@ function TabListButton({ items, front, noDrag }: { items: string[]; front?: stri
 /**
  * A row of tabs: a group's in a wide window, every tab of the window in a narrow one. Where nothing is to click, a
  * tab let go there goes to its end, and on the window's top row the bar around the tabs moves the window. Only the
- * outer non-scrolling row box carries `no-drag` (never the scrolled tabs inside ScrollArea, which otherwise leak
- * unclipped regions leftward over the sidebar in Electron 44+), so clicks, tab drag-and-drop and horizontal wheel
- * scrolling work while the strip above and below the tabs stays draggable.
+ * outer non-scrolling row box carries `no-drag`, and ScrollArea resets `-webkit-app-region` to `initial` (`none`)
+ * because the property is inherited — otherwise scrolled-off tabs inside ScrollArea inherit `no-drag` and leak
+ * unclipped non-draggable regions leftward over the sidebar and rightward over `drag-space` in Electron 44+, while
+ * keeping clicks, tab drag-and-drop and horizontal wheel scrolling working inside the row and the strip above/below
+ * it draggable.
  */
 function TabRow({ items, group, front, noDrag }: { items: string[]; group?: string; front?: string; noDrag?: boolean }) {
 	const s = useModel(store);
@@ -881,7 +883,7 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 	// The row and its end are one box, so that the end, which takes no room, takes no gap of the bar either.
 	return (
 		<div data-slot="tab-row" className={cn("flex min-w-0 items-center", noDrag && "[-webkit-app-region:no-drag]")}>
-			<ScrollArea className="flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
+			<ScrollArea className={cn("flex min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x", noDrag && "[-webkit-app-region:initial]")}>
 				<ScrollContent className="min-w-fit">
 					<Tabs value={front ?? null} onValueChange={(item) => typeof item === "string" && store.front(item)}>
 						<TabsList aria-label="Tabs" className="gap-1">
