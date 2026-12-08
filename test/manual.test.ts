@@ -49,6 +49,26 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["remove_worktree", /^(coding|setup)($|#)/],
 		["desktop app", /^desktop($|#)/],
 		["design flyer artboard annotate", /^design($|#)/],
+		["design export pdf png", /^design($|#)/],
+		["designDays cleanup", /^(cleanup|configuration)($|#)/],
+		["lightbox slideshow filmstrip", /^desktop($|#)/],
+		["mermaid flowchart diagram", /^desktop($|#)/],
+		["sidebar curved straight flush rail", /^desktop($|#)/],
+		["github pr ci branch stack", /^desktop($|#)/],
+		["events trace causal", /^(api|events)($|#)/],
+		["whenBusy steer reply route", /^(events|api|sources)($|#)/],
+		["acp local binary", /^(acp|commands)($|#)/],
+		["relay loopback tailscale", /^web($|#)/],
+		["windows wsl sandbox", /^(security|operations|stack)($|#)/],
+		["action classes gate order", /^security($|#)/],
+		["install pi extension npm", /^extensions($|#)/],
+		["board swarm check verify", /^boards($|#)/],
+		["GET /questions answer cancel", /^api#questions/],
+		["queued slot position in line", /^(api|desktop|tui)($|#)/],
+		["custom view panel script", /^views($|#)/],
+		["operate desktop app click accessibility", /^computer($|#)/],
+		["iphone android pairing qr", /^mobile($|#)/],
+		["skill slash command", /^(desktop|tui|agents)($|#)/],
 	];
 	const missed = landmarks.filter(([q, want]) => !top(q).some((id) => want.test(id))).map(([q]) => `${q} → ${top(q).join(", ")}`);
 	assert.deepEqual(missed, []);
@@ -95,7 +115,7 @@ test("manual: every agent gets the manual tool (including local source types) in
 	const req = h.mock.state.requests[0];
 	assert.ok(h.toolsOffered(req).includes("manual"));
 	assert.ok(!h.system(req).includes("<name>pine</name>"), "manual is not embedded in the system prompt");
-	assert.ok(h.system(req).length < 9000, `fixed system prompt stays small: ${h.system(req).length}`);
+	assert.ok(h.system(req).length < 5200, `fixed system prompt stays small: ${h.system(req).length}`);
 });
 
 test("manual: chapters, chapter lookup, path traversal rejection, and lookUp", () => {

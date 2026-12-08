@@ -1,114 +1,145 @@
 # Design
 
-Design is a per-agent, multi-frame infinite canvas inside the Code panel (**Design** tab) for building, inspecting, editing, and annotating HTML artboards and reference images side by side.
+Design is a per-agent, multi-frame infinite canvas in the Code panel (**Design** tab) for building,
+inspecting, live-editing, exporting, and annotating HTML artboards and reference images side by
+side.
 
-## Storage and workspace layout
+## Workspaces and frame discovery
 
-Each agent keeps its design workspaces in its own `designs/` directory, alongside `workspace/`, `skills/`, and `packages/`:
+Each agent stores workspaces under `~/.pine/agents/<agent-id>/designs/<workspace-slug>/`, alongside
+`workspace/`, `skills/`, and `packages/`. Every agent has full read/write access to its own
+`designs/` directory in all sandbox modes and cannot access another agent's `designs/`.
 
 ```text
-~/.pine/agents/<agent-id>/designs/
-  <workspace-slug>/
-    workspace.json
-    flyer-portrait.html
-    flyer-landscape.html
-    moodboard.png
-    assets/
+~/.pine/agents/<agent-id>/designs/<workspace-slug>/
+  workspace.json        # Display name, optional indexed flag, ordered frames with (x, y, width, height, preset)
+  flyer-portrait.html   # HTML artboard frame
+  moodboard.png         # Reference image frame or asset
+  exports/              # Offline PDF/PNG exports created by the agent's design tool
 ```
 
-- Every subdirectory of `agents/<agent-id>/designs/` is one **design workspace**.
-- An agent has full read/write access to its own `agents/<agent-id>/designs/` folder in all sandbox modes, and cannot read or write another agent's `designs/`.
-- `workspace.json` stores the workspace display name, optional `indexed` flag, and ordered frame list:
+| Frame kind | Extensions | Discovery and default sizing |
+|---|---|---|
+| `html` | `.html`, `.htm` | Auto-added to the canvas in normal workspaces (`indexed` omitted/false). Dimensions come from `<meta name="pine-artboard" content="WxH" data-label="Label">`; otherwise `1280×900` (or the requested preset). |
+| `image` | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.avif`, `.bmp`, `.ico` | Never auto-added (so `<img>` assets stay assets). Registered when loaded via **Load file**, drag-and-drop, or `design({ action: "open", file/files })`. Intrinsic dimensions scale down to a max side of `760px` (min `120px`; fallback `560×420`). |
+| Indexed workspace | `indexed: true` | Created by **Open folder…**. Only root `index.html` registers automatically; extra frames are added explicitly. |
 
-```json
-{
-  "name": "Spring Campaign",
-  "indexed": false,
-  "frames": [
-    { "file": "flyer-portrait.html", "kind": "html", "label": "A4 Flyer", "x": 0, "y": 0, "width": 794, "height": 1123, "preset": "flyer-a4" },
-    { "file": "flyer-landscape.html", "kind": "html", "label": "Landscape", "x": 854, "y": 0, "width": 1123, "height": 794 },
-    { "file": "moodboard.png", "kind": "image", "x": 2037, "y": 0, "width": 800, "height": 600 }
-  ]
-}
-```
+## Opening, creating, and importing
 
-### Frame discovery rules
-
-- **HTML frames (`kind: "html"`)**: `.html` and `.htm` files. In a normal workspace (`indexed` is false/omitted), any top-level `.html`/`.htm` file written into the workspace folder is automatically picked up and placed beside existing frames. Dimensions come from `<meta name="pine-artboard" content="WxH" data-label="Label">` if present, otherwise `1024×900`.
-- **Image frames (`kind: "image"`)**: `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.avif`, `.bmp`, `.ico`. Images are **not** auto-added as frames just by existing in the folder (so images used by `<img src="...">` inside an HTML artboard stay assets). An image becomes a canvas frame when loaded via **Load file** / drag-and-drop or explicitly passed in `file`/`files` to the `design` tool.
-- **Indexed workspaces (`indexed: true`)**: created when importing a folder. Only `index.html` is registered as a frame automatically; additional frames are added explicitly.
-
-## Opening, creating, and loading
-
-- **Open Design**: click the **Design** tab in the Code panel (`⌥⌘B` / `Ctrl+Alt+B`), press `⇧⌘U` (`Ctrl+Shift+U`), or run `/design` (`/design <workspace>` to open one by slug, `/design off` to close).
-- **Links in chat**: always open in the browser, never in Design.
-- **Workspace picker**: searchable dropdown in the top-left of the Design toolbar listing all workspaces in `agents/<agent-id>/designs/`.
+- **Open Design**: click **Design** in the Code panel (`⌥⌘B` / `Ctrl+Alt+B`), press `⇧⌘U`
+  (`Ctrl+Shift+U`), or run `/design` (`/design <workspace>`, `/design off`). Links in chat always
+  open in the browser, never in Design.
+- **Workspace picker & actions**: searchable top-left dropdown lists all workspaces in
+  `agents/<agent-id>/designs/`. The `⋯` menu renames, refreshes, fits all frames, or deletes the
+  workspace.
 - **`+` menu**:
-  - **New design**: creates a new workspace with a blank HTML artboard, or adds a blank artboard frame to the active workspace.
-  - **Load file (HTML or image)…**: copies one or more `.html`/`.htm` or image files into `agents/<agent-id>/designs/<workspace>/` (into the active workspace, or a new workspace if none is open). Dragging files onto the canvas does the same.
-  - **Open folder…**: copies an existing folder into `agents/<agent-id>/designs/<slug>/` and opens its root `index.html`. The folder **must** contain an `index.html` at its root; if `index.html` is missing, nothing is copied and an error explains what is missing.
+  - **Add frame / New design**: creates a blank HTML artboard in preset sizes (A4 Flyer, Webpage,
+    Slide 16:9, Social Post) in the current workspace or a new one.
+  - **Load file (HTML or image)…** (or drag-and-drop onto canvas): copies files into the workspace
+    (max `25 MB` per file).
+  - **Open folder…**: copies an existing folder containing a root `index.html` into a new indexed
+    workspace (max `500` files / `100 MB`; skips `.git`, `node_modules`, `.DS_Store`, `Thumbs.db`,
+    `.pine`). Missing `index.html` aborts without copying.
 
-## Multi-frame canvas and inspector
+## Canvas, live editing, inspector, and export
 
-All frames of the active workspace render simultaneously on one infinite pan/zoom canvas:
+All frames of the active workspace render together on one pan/zoom canvas.
 
-- **Navigate**: scroll/trackpad to pan, pinch or `⌘`/`Ctrl`+wheel to zoom, hold `Space` + drag (or drag empty canvas) to pan, click the zoom percentage to fit all frames.
-- **Arrange & export frames**: drag any frame's top label bar to move it on the canvas (persists `(x, y)` to `workspace.json`). Use the frame's `⋯` menu or the toolbar's **Export** button to rename, duplicate, export as **PDF**, **PNG (2× or 1×)**, or **standalone HTML** (with local CSS, scripts, images, and fonts inlined), or delete a frame. PDF and PNG exports render offline at the frame's artboard dimensions using Pine's headless browser (`pine browser-install`).
-- **Select and edit HTML elements**:
-  - Click any static or JS-rendered element to inspect tag, selector, source lines, classes, attributes, and computed styles.
-  - Double-click text on an artboard or edit in **Style > Text** for instant preview and surgical file patching.
-  - Drag any of the 8 resize handles to resize an element; edit typography, colors, spacing, border, layout, attributes (`class`, `src`, `alt`, `href`), or `:root` CSS custom properties in **Tokens**.
-  - Reorder, duplicate, delete, and undo/redo per HTML frame.
-- **Select and edit image frames**:
-  - Click an image frame to select it, drag its 8 resize handles to resize it on the canvas, or switch to **Annotate** mode to pin feedback directly at `(x, y)` on the image.
-- **Presets**: Auto, Desktop (`1440×900`), Tablet (`768×1024`), Mobile (`390×844`), A4 Flyer (`794×1123`), US Letter (`816×1056`), Square Post (`1080×1080`), Story 9:16 (`1080×1920`), Slide 16:9 (`1280×720`). Change a frame's preset or `W×H` in the top of the **Style** inspector.
-- **Annotate**: switch to **Annotate** mode (or use **Point out to agent** in the inspector) to place numbered pins across any HTML or image frame. Pins and the current selection appear as chips above the composer; sending a message delivers all pins to the agent and clears them.
+- **Pan & zoom**: scroll/trackpad or `Space` + drag (or drag empty canvas) to pan; pinch or
+  `⌘`/`Ctrl`+wheel to zoom; click the zoom percentage to fit all frames. Drag a frame's top label
+  bar to reposition it (saved to `workspace.json`).
+- **Canvas modes**: **Select & edit** (click elements to style, double-click text to edit inline),
+  **Annotate** (place numbered feedback pins at `(x, y)` on any HTML or image frame), and
+  **Interactive preview** (hides overlays and pins so you can interact with the page).
+- **Live editing & shortcuts**: click any static or JS-rendered element to inspect selector, source
+  lines, attributes, and computed styles. Drag any of the 8 resize handles on an element or image
+  frame to resize. `Delete`/`Backspace` deletes and `⌘D`/`Ctrl+D` duplicates a selected static
+  element; `Esc` clears selection; per-frame Undo/Redo sits in the toolbar.
+- **Inspector tabs** (resizable panel on the right, or below when narrow):
+  - **Style**: focused frame label, size preset, and `W×H`, plus element **Content & Attributes**
+    (`class`, `src`, `alt`, `href`, `target`, `placeholder`, `type`), **Layout & Spacing**,
+    **Typography**, **Fill & Background**, and **Border & Radius**.
+  - **Layers**: DOM tree for the focused HTML frame (reorder, duplicate, delete).
+  - **Tokens**: live editor for `:root` CSS custom properties (`--*`).
+  - **Notes**: numbered pins across the workspace. Pins and the current selection appear as chips
+    above the composer; sending a message delivers them to the agent and clears the pins.
+- **Frame presets**:
 
-## Inspecting live pages in the Browser tab
+| Preset | Dimensions | Preset | Dimensions |
+|---|---|---|---|
+| `auto` | Content / `<meta>` | `flyer-a4` | `794×1123` |
+| `desktop` | `1440×900` | `flyer-letter` | `816×1056` |
+| `tablet` | `768×1024` | `square` | `1080×1080` |
+| `mobile` | `390×844` | `story` | `1080×1920` |
+| `slide` | `1280×720` | | |
 
-In the Code panel's **Browser** tab, click the **Inspect** crosshair to pick any element on a live web page. Its selector, bounding box, text, and computed styles sync as the active selection and can be pinned to the composer the same way.
+- **Exporting**: use a frame's `⋯` menu or the toolbar's **Export** button to export **PDF**,
+  **PNG (2× or 1×)**, or **standalone HTML** (inlining local CSS, scripts, images, and fonts).
+  PDF/PNG export renders offline at artboard dimensions via Pine's headless Chromium helper
+  (`pine browser-install`) with all network access blocked (`64–10000` px bounds, `1–4×` PNG scale,
+  max 2 concurrent jobs, `30 s` timeout, `50 MB` output limit).
+- **Live Browser inspection**: click the **Inspect** crosshair in the Code panel's **Browser** tab
+  to select and pin elements on live web pages with the same composer chip workflow.
 
-## Agent guide: the `design` tool
+## Agent tool: `design`
 
-Owner-trusted agents control and inspect Design through the `design` tool.
-
-### Actions and arguments
+Available in owner-trusted conversations only.
 
 | Action | Arguments | Behavior |
 |---|---|---|
-| `list` | — | Returns the exact `designs/` directory path and every workspace (`slug`, `name`, and frame list with dimensions). |
-| `open` | `workspace?`, `file?`, `files?`, `preset?` | Opens the Design pane on the given workspace (defaults to the active workspace or `"default"`), creates it if missing, registers any explicit `file`/`files` (HTML or images) as frames, and displays all frames side by side. Returns the workspace path and frame list. |
-| `status` | — | Returns the open workspace, its directory path, all frames, the currently selected element (file, selector, source lines, snippet, computed styles, rect), and all pinned annotations. |
-| `export` | `format`, `workspace?`, `file?`, `scale?` | Renders an HTML artboard offline to `"pdf"` or `"png"` (at the frame's dimensions; PNG defaults to `scale: 2`) and writes the file into `exports/<name>.pdf` or `exports/<name>.png` inside the workspace. |
-| `clear_pins` | `ids?` | Clears specific pin IDs, or all pins if `ids` is omitted. |
+| `list` | — | Returns the agent's exact `designs/` directory path and every workspace (`slug`, `name`, frames with dimensions). |
+| `open` | `workspace?`, `file?`, `files?`, `preset?` | Opens the Design pane (defaults to active workspace, else path prefix/filename slug, else first existing workspace, else `"design"`), creates it if missing, registers explicit `file`/`files`, and shows all frames side by side. |
+| `status` | — | Returns the open workspace, directory path, frames, active selection (file, selector, lines, HTML, styles, rect), and all pinned annotations. |
+| `export` | `format`, `workspace?`, `file?`, `scale?` | Renders an HTML frame offline to `"pdf"` or `"png"` (`scale` `1–4`, default `2`) and saves to `<workspace>/exports/<name>.<ext>`. |
+| `clear_pins` | `ids?` | Clears listed pin IDs, or all pins when `ids` is omitted. |
 | `close` | — | Closes the Design pane. |
 
-### Exact workflow for agents
+**Agent workflow**:
+1. Call `design({ action: "list" })` (or check `<pine-note>`) for the exact `designs/` path. Write
+   project files into `agents/<your-id>/designs/<workspace-slug>/`, not `workspace/`.
+2. Define theme variables in `:root { --bg: ...; }` (for **Tokens**), declare dimensions via
+   `<meta name="pine-artboard" content="794x1123" data-label="A4 Flyer">`, and reference local
+   assets with relative paths (`./hero.png`).
+3. Call `design({ action: "open", workspace: "<slug>", files: ["portrait.html", "mood.png"] })`.
+4. Read active workspace, selection, and pin count from `<pine-note>` on each turn; after applying
+   pinned edits, call `design({ action: "clear_pins" })` if any remain.
 
-1. **Locate your designs directory**: call `design({ action: "list" })` (or read the path already provided in `<pine-note>`). Never write Design files into `workspace/` unless the owner specifically asked for them there — put them in `agents/<your-id>/designs/<workspace-slug>/`.
-2. **Write artboards and assets into one workspace folder**:
-   - Use one folder per project (for example `agents/design/designs/summer-flyer/`).
-   - Put theme colors, fonts, and spacing in `:root { --bg: ...; --accent: ...; }` so the owner can edit them in the **Tokens** tab.
-   - Declare native artboard dimensions with `<meta name="pine-artboard" content="794x1123" data-label="A4 Flyer">` (or `1123x794` for landscape, `1280x720` for slides, etc.).
-   - Keep images, CSS, fonts, and local JS inside the same workspace folder using relative paths (`./hero.png`, `./styles.css`).
-3. **Open the workspace**: call `design({ action: "open", workspace: "summer-flyer", files: ["portrait.html", "landscape.html", "moodboard.png"] })`. All listed frames appear side by side on the infinite canvas.
-4. **Respond to feedback**:
-   - On every turn while Design is open, `<pine-note>` tells you the open workspace slug, exact folder path, frame list, current selection (file, selector, source lines, HTML, styles), and pin count.
-   - When the owner sends pinned notes, apply the edits directly to the files inside that workspace folder, then call `design({ action: "clear_pins" })` if any remain.
+## Control API endpoints
 
-## Settings, storage, and automatic cleanup
+All endpoints require owner auth and operate under `agents/<id>/designs/`:
 
-Design workspaces are tracked in disk usage and cleaned up automatically when unused:
+| Endpoint | Purpose |
+|---|---|
+| `POST /agents/<id>/design/workspace` | Create workspace (`name?`, `slug?`, `preset?`, `blank?`). |
+| `POST /agents/<id>/design/workspace/rename` | Rename workspace (`workspace`, `name`). |
+| `POST /agents/<id>/design/workspace/delete` | Delete workspace (`workspace`). |
+| `POST /agents/<id>/design/workspace/layout` | Persist frame coordinates/sizes (`workspace`, `frames`). |
+| `POST /agents/<id>/design/frame/create` | Create blank HTML frame (`workspace`, `title?`, `preset?`, `file?`). |
+| `POST /agents/<id>/design/frame/write` | Write HTML frame text (`workspace`, `file`, `text`). |
+| `POST /agents/<id>/design/frame/duplicate` | Duplicate frame (`workspace`, `file`). |
+| `POST /agents/<id>/design/frame/rename` | Rename frame (`workspace`, `file`, `to`). |
+| `POST /agents/<id>/design/frame/delete` | Delete frame (`workspace`, `file`). |
+| `POST /agents/<id>/design/import-file` | Import HTML or image file (`workspace?`, `name`, `data`, `encoding?`, `width?`, `height?`). |
+| `POST /agents/<id>/design/import-folder` | Import folder with root `index.html` (`sourceDir`, `name?`). |
+| `POST /agents/<id>/design/export` | Render HTML frame offline and return binary PDF/PNG (`workspace`, `file`, `format`, `width?`, `height?`, `scale?`). |
 
-- **Settings > Storage > Disk usage**: shows each agent's `designs` size alongside workspace, temp files, caches, and trash, with **Clear > Designs** to delete all workspaces for that agent.
-- **Settings > Agents > `<agent>` > Overview**: shows the `designs/` path and workspace count with **Show** and **Clear…** actions.
-- **CLI**: `pine storage` lists designs disk usage; `pine storage clear <agent> designs` deletes all workspaces for that agent.
-- **Automatic cleanup (`cleanup.designDays`)**: default `30` days (`0` keeps forever). Workspaces whose files have not been modified for `designDays` are removed during periodic tidy passes (`pine storage tidy` / **Tidy now**). Any workspace currently open in a conversation is never pruned. Configure globally in **Settings > Storage > Cleanup rules** or per agent in **Settings > Agents > `<agent>` > Cleanup** (or via `cleanup` tool's `designDays` argument).
+## Storage and cleanup
+
+| Setting / Command | Details |
+|---|---|
+| `cleanup.designDays` | Default `30` days (`0` keeps forever, max `3650`). Unused workspaces older than `designDays` are pruned during tidy passes (`pine storage tidy` / **Tidy now**). Any workspace open in a conversation is never pruned. Configurable globally in **Settings > Storage > Cleanup rules**, per agent in **Settings > Agents > `<agent>` > Cleanup**, or via the `cleanup` tool. |
+| Disk usage & clearing | **Settings > Storage > Disk usage** (`Clear > Designs`), **Settings > Agents > `<agent>` > Overview** (`Show` / `Clear…`), or CLI `pine storage` / `pine storage clear <agent> designs`. |
 
 ## Security
 
-- Each HTML artboard renders inside its own opaque-origin `<iframe src="design.html" sandbox="allow-scripts">` with strict `DESIGN_CSP`: no `allow-same-origin`, no forms, no popups, no network (`connect-src 'none'`, `frame-src 'none'`, `object-src 'none'`, `worker-src 'none'`), and no remote scripts (`script-src 'self' blob: 'unsafe-eval'`).
-- Inline `<script>` blocks and local `.js`/`.mjs` files inside the workspace execute offline via `blob:` URLs; external remote scripts are blocked and flagged in a banner.
-- Each iframe binds a private `MessageChannel` port once on boot before any design script runs, preventing design scripts from spoofing host messages or writing files.
-- Local assets and image frames resolve strictly inside the workspace directory (blocking path traversal and symlinks escaping the workspace).
-- All workspace mutations run through Pine's OS-sandboxed file helpers, and the `design` tool is only exposed in owner-trusted conversations.
+- Each HTML artboard renders in its own opaque-origin `<iframe src="design.html" sandbox="allow-scripts">`
+  under `DESIGN_CSP` (`default-src 'none'`, `script-src 'self' blob: 'unsafe-eval'`,
+  `style-src 'self' 'unsafe-inline' blob: data:`, `img-src data: blob:`, `font-src 'self' data: blob:`,
+  `media-src data: blob:`, `connect-src 'none'`, `frame-src 'none'`, `object-src 'none'`,
+  `worker-src 'none'`, `form-action 'none'`).
+- Inline `<script>` blocks and local `.js`/`.mjs` files run offline via `blob:` URLs; external
+  remote scripts are blocked and flagged in a banner.
+- Each iframe receives a private `MessageChannel` port once at boot before design scripts run, so
+  page scripts cannot spoof host messages or trigger writes.
+- All asset resolution rejects path traversal and symlinks escaping the workspace; all file writes
+  and deletes run through Pine's OS-sandboxed file helpers.

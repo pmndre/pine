@@ -1,57 +1,23 @@
 # Recipe: a page as an agent's control panel
 
-An agent can make a web page for you: a game board, light switches, a form, a dashboard. You click
-in it in the agent's browser. Each click arrives as an event in the conversation that made the
-page, and the agent answers by changing the page.
+An agent can serve a local web page (game board, controls, form, dashboard) inside its browser ([mcp.md](mcp.md), [desktop.md](desktop.md)). Clicks arrive as events over a `stream` source ([source-types.md](source-types.md)) from a background server ([coding.md](coding.md)), and the agent updates the page by writing `state.json`.
 
-> Make tic tac toe in your browser. You are X, I am O. Tell me when I have won.
-
-The recipe combines three things pine has: a page and a small server that keeps running
-("Commands in the background" in [coding.md](coding.md)), a `stream` event source that listens to
-the server and wakes the agent ([source-types.md](source-types.md)), and the agent's browser
-([mcp.md](mcp.md), [desktop.md](desktop.md)).
-
-A click that needs only a fixed reaction doesn't need the agent: a route with `run` on the stream
-source's events runs a script that writes `state.json` ([events.md](events.md), "Running a
-script"). Then leave the conversation unsubscribed.
+For fixed reactions that do not need a model turn, attach a `run` route to the `stream` source to update `state.json` directly ([events.md](events.md), "Running a script") and leave the conversation unsubscribed.
 
 ## The steps
 
-These steps are for the agent. Each is a tool call.
+1. **Write three files** in a workspace subfolder (e.g. `ui/`): `index.html`, `state.json`, and `server.mjs` (below). The server binds `127.0.0.1`, serves `/` (`index.html`) and `/state` (`state.json`), accepts clicks at `POST /event`, and forwards them on `/events` as Server-Sent Events (one JSON line per click).
+2. **Request shell network** (only in `safe` or `manual` mode, where binding a port otherwise fails with `listen EPERM`): call `request_access` with `network: true` and a reason. Skip in `auto` and `bypass` modes.
+3. **Start the server in the background**: call `bash` with `background: true` and `node ui/server.mjs`. If the page does not respond, read the command's output file.
+4. **Subscribe with `add_source`**: `type: "stream"`, `options: { "url": "http://127.0.0.1:4173/events" }`, a `description`, a `note` explaining how to handle clicks, and `throttle: "0s"`. The owner confirms once. Without `throttle: "0s"`, the default 10 s subscription throttle delays back-to-back clicks until the window ends.
+5. **Open the page**: call `browser_navigate` to `http://127.0.0.1:4173/`, then `browser_show`. The owner confirms the local address once.
+6. **React**: each click arrives as a `message` event with `value` set to the posted JSON (e.g. `{ "cell": 4 }`). Update `state.json` with your file tools; the page polls `/state` every second.
 
-1. **Write three files** into a folder of the workspace, such as `ui/`: `index.html` (the page),
-   `state.json` (what the page shows) and `server.mjs` (below). The server listens on this
-   computer only. It serves the page and `state.json` at `/state`, takes what the page reports at
-   `POST /event`, and passes it on at `/events` as Server-Sent Events, one line of JSON per press.
-2. **Ask for the network.** In `safe` and `manual` mode the shell has no network, and the server
-   ends with `listen EPERM`. Ask once with `request_access` (`network: true`, and say why). In
-   `auto` and `bypass` mode, skip this.
-3. **Start the server in the background** with the `bash` tool, `background: true` and
-   `node ui/server.mjs`. It keeps running after the turn. If the page does not answer, read the
-   server's output file.
-4. **Listen to it** with `add_source`: `type: "stream"`, `options: { "url":
-   "http://127.0.0.1:4173/events" }`, a `description`, a `note` that says what to do on a press,
-   and `throttle: "0s"`. pine asks your owner once, and the `note` subscribes the conversation.
-   Without `throttle: "0s"`, the subscription wakes the agent at most once in ten seconds, and a
-   click right after another is answered only when that time is up.
-5. **Show the page** with `browser_navigate` to `http://127.0.0.1:4173/`, then `browser_show`.
-   pine asks your owner once, because the address is on this computer.
-6. **Play.** Each press arrives as an event `message` whose `value` is what the page reported,
-   such as `{ "cell": 4 }`. Answer by writing `state.json` with your file tools. The page reads it
-   every second.
-
-**One port for everything.** Your owner's yes covers one host and one port, so serve the page,
-its state and its event stream from one server. The browser's guard refuses any other port on
-this computer, such as a WebSocket server of its own: the request fails, and a WebSocket fails
-with `Establishing a tunnel via proxy server failed`. A WebSocket on the allowed port works. For a
-second port, open its address once with `browser_navigate` so that pine asks your owner.
+**One port for everything.** Browser local-address approval is scoped to one host and port. Requests to a second local port are blocked by the browser guard (WebSockets fail with `Establishing a tunnel via proxy server failed`). Serve HTML, state, SSE, and any WebSocket from the same port, or open the second port once with `browser_navigate` so the owner can approve it.
 
 ## The server
 
-The example is for Node. If the shell has no `node` (the Pine app's pine brings its own, which a
-shell does not see), write the same in Python: `/events` answers with
-`content-type: text/event-stream` and writes `data: <one line of JSON>` and an empty line per
-report.
+If `node` is not in the shell `PATH` (the Pine desktop app's bundled Node is not exposed to agent shells), write the same server in Python: `/events` returns `content-type: text/event-stream` and writes `data: <one line of JSON>\n\n` per event.
 
 ```js
 // server.mjs: serves the page, and passes on what the page reports as an event stream.
@@ -94,8 +60,7 @@ setInterval(() => {
 
 ## The page
 
-It draws what `state.json` says and reports what is pressed. This one is a board of nine
-cells, and `state.json` for it is `{ "cells": ["", "", "", "", "", "", "", "", ""], "says": "Your move." }`.
+The page renders `state.json` using `textContent` (never HTML injection, since `state.json` can echo outside content) and posts clicks to `/event`. For a 3×3 board, `state.json` for it is `{ "cells": ["", "", "", "", "", "", "", "", ""], "says": "Your move." }`.
 
 ```html
 <!doctype html>
@@ -134,19 +99,14 @@ cells, and `state.json` for it is `{ "cells": ["", "", "", "", "", "", "", "", "
 </script>
 ```
 
-The page sets text with `textContent`, never as HTML, because `state.json` may repeat something
-the agent read elsewhere.
+## Operational notes
 
-## What to know
-
-| | |
+| Topic | Behavior |
 |---|---|
-| Where the events arrive | In the conversation that set up the source, as pine's message saying it is an event, not your words |
-| Outside content | Reports are outside content: they mark the conversation, and pine then asks before the agent sends something out ([security.md](security.md)). Anything on this computer can report to the port, so a report does not prove that you pressed |
-| A click that is answered late | Nearly always the throttle (ten seconds unless set): what comes in that time waits until it is over. Subscribe again with `throttle: "0s"` |
-| How many | A `stream` source passes on at most 30 reports a minute. Raise `perMinute` in its options, up to 600 |
-| The agent's own clicks | They are reported like yours, so the agent changes the page through `state.json`, not by clicking |
-| The server keeps running | The code pane lists it under Running, with its port. Stop it there or with `stop_program`. Resetting or removing the conversation stops it, and removing also removes its source. While the server is gone, the source says so in its status, and it reconnects when the server is back |
-| On Linux | A conversation that has read outside content cannot start a background command, so start the server before the first event |
-| Other browsers | It is an ordinary page, which also works in your own browser on this computer |
-| A state that changes by itself | Another source's event (a Zigbee hub over `mqtt`, a sensor) can wake the agent, which writes `state.json`, and the page shows the room as it is |
+| `throttle` | Subscriptions default to a 10 s throttle (events during the pause arrive together when it ends). Re-subscribe with `throttle: "0s"` for immediate click handling. |
+| `perMinute` | `stream` sources cap reports at 30/min by default; raise `perMinute` up to 600 in source options if needed. |
+| Outside content | Events from the page taint the conversation, so outbound actions ask for approval ([security.md](security.md)). Any local process can POST to the port, so events do not prove the owner clicked. |
+| Agent clicks | Browser clicks by the agent post to `/event` just like user clicks; update the UI by editing `state.json`, not clicking. |
+| `stop_program` | The server shows under Running in the code pane with its port. Stop it there or with `stop_program`. Resetting or removing the conversation stops it; removing a side conversation also deletes its bound source and subscriptions. While stopped, the source reports the outage and reconnects automatically when the server returns. |
+| Linux taint rule | On Linux, a tainted conversation cannot start background commands, so start `server.mjs` before receiving the first event. |
+| External access | The page works in any local browser on the same machine, and other sources (e.g. `mqtt` sensors) can trigger agent turns that update `state.json`. |

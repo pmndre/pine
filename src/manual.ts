@@ -4,10 +4,10 @@ import path from "node:path";
 // pine's manual, made searchable.
 //
 // An agent has to know pine well: its tools, its configuration, what a source type takes, what
-// asks the owner and why. All of that is written down in docs/, about 200 KB of it, and none of
-// it belongs into every prompt. So the manual is cut into small parts (one per heading, and one
-// per row of a table that describes a key, a tool or a command), and an agent searches them:
-// a few ranked parts with the line that matched, then the one part it needs.
+// asks the owner and why. All of that is written down in docs/, and none of it belongs in every
+// prompt. So the manual is cut into small parts (one per heading, and one per row of a table that
+// describes a key, a tool or a command), and an agent searches them: a few ranked parts with the
+// line that matched, then the one part it needs.
 //
 // Ranking is BM25 over four fields of a part (its title, the headings above it, the code terms
 // in it, its text). Words an agent would use and the manual does not ("cron job", "reminder",
@@ -186,10 +186,19 @@ const SYNONYMS: string[][] = [
 	["plan", "propose", "proposal", "outline", "preview", "dry"],
 	["todo", "step", "checklist", "track", "progress", "tasklist"],
 	["question", "choose", "choice", "decide", "decision", "pick", "option"],
-	["design", "designs", "artboard", "artboards", "canvas", "frame", "frames", "flyer", "poster", "slide", "layout", "annotate", "annotation", "inspector", "mockup", "wireframe"],
-	["export", "save", "transcript", "markdown", "copy"],
+	["design", "designs", "artboard", "artboards", "canvas", "frame", "frames", "flyer", "poster", "slide", "layout", "annotate", "annotation", "inspector", "mockup", "wireframe", "designdays"],
+	["slideshow", "lightbox", "filmstrip", "gallery", "zoom", "pan", "annotate", "annotations"],
+	["mermaid", "flowchart", "diagram", "sequence", "graph"],
+	["pr", "pullrequest", "github", "ci", "checks", "stack", "stacks"],
+	["rail", "curved", "straight", "flush", "sidebar"],
+	["stash", "draft", "drafts"],
+	["export", "save", "transcript", "markdown", "copy", "pdf", "png", "zip"],
+	["trace", "causal", "cause", "caused", "lineage", "resume", "replay"],
+	["steer", "steering", "whenbusy", "queue", "queued", "busy"],
+	["windows", "win32", "wsl", "winget", "scoop", "powershell"],
+	["privacy", "policy", "telemetry", "analytics"],
 	["notify", "notification", "bell", "sound", "alert", "ping", "finished", "done"],
-	["compact", "shorten", "summarise", "summarize", "full"],
+	["compact", "compaction", "shorten", "summarise", "summarize", "summary", "full"],
 	["app", "application", "program", "desktop", "mac", "macos", "computer", "gui", "native"],
 	["click", "press", "tap", "mouse", "pointer", "button", "control", "operate", "drive", "automate"],
 	["type", "typing", "keystroke", "hotkey", "shortcut", "keyboard"],

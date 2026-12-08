@@ -1,231 +1,148 @@
 # Working on code
 
-A conversation can work in a **folder** or a **worktree** of yours. The **code pane** shows what
-changes, and `/undo` takes a message back, files included.
+A conversation can work in a **folder** or a git **worktree**, inspect changes in the **code pane**, run **background commands**, and take turns back with `/undo` (files included).
 
 ```bash
 cd ~/dev/shop
 pine .
 ```
 
-![The code pane beside a conversation, showing the diff of a file the agent changed](../images/code.png)
-
 ## A folder for a conversation
 
-You can give a conversation a folder of yours (a repository, a project) besides the agent's own
-workspace. From the next message on, the agent's shell and file tools start there, and it may read
-and change the folder. The folder's `AGENTS.md` or `CLAUDE.md` apply next to the agent's own.
+Gives the agent's shell and file tools that directory as their starting cwd alongside its workspace. The folder's `AGENTS.md` or `CLAUDE.md` also load as instructions.
 
-Nothing else changes: in the sandbox (`safe`, `manual`) the rest of your home and the network stay
-closed, and in `auto` the agent reaches your account anyway. The folder belongs to that conversation, its sub-agents, and another agent doing one task
-handed over from it (`delegate` without a thread). It stays through restarts and renames until you
-close it or remove the conversation.
+Sandbox rules do not change (`safe`/`manual` keep home and network closed; `auto`/`bypass` reach your account). The folder covers this conversation, its sub-agents, and threadless `delegate` tasks, persisting across restarts and renames until closed or deleted.
 
-| How | |
+| How | Effect |
 |---|---|
-| `pine .`, `pine <folder>` | The terminal UI with a tab for the main agent's conversation in that folder (new, or the one already there) |
-| The folder in the bottom bar | A list of folders to switch to, and "Pick a folder …" (macOS) |
-| `/folder <path>`, `/folder none` | The same by command (`off` and `-` mean `none`). `/folder` alone opens the list |
-| A folder dropped on the terminal | Becomes the folder of the conversation in front (a dropped file is attached) |
-| The Pine app | The folder in the conversation's header ([desktop.md](desktop.md)) |
+| `pine .`, `pine <folder>` | Opens the TUI on the main agent's conversation for that folder (existing or new) |
+| `/folder <path>`, `/folder none` | Sets or closes the conversation's folder (`off` and `-` also close it; `/folder` alone opens the picker) |
+| Bottom bar folder button | Switches folders; includes "Pick a folder …" on macOS |
+| Drag a folder onto the terminal | Sets the active conversation's folder (dropping a file attaches it) |
+| Pine app header | Opens or switches the folder ([desktop.md](desktop.md)) |
 
-![The folder menu over a conversation that works in a project folder](../images/folder.png)
-
-Only you open a folder; no agent has a tool for it. pine refuses a folder that is, contains or lies
-in pine's home (your home folder contains `~/.pine`), pine's own program, or another agent's
-workspace. You can't change it while the conversation is working or in a worktree.
-
-For a project an agent always works in, set `workspace` in its `agent.json` ([agents.md](agents.md#workspaces)).
+Only you can open a folder (no agent tool). pine refuses folders that are, contain, or lie inside pine's home (including `~`), pine's own code, or another agent's workspace, and blocks changes while busy or in a worktree. For a permanent project folder, set `workspace` in `agent.json` ([agents.md](agents.md#workspaces)).
 
 ## A worktree for a conversation
 
-Conversations or sub-agents in the same repository at the same time write over each other's files,
-and an undo in one restores what another wrote. Give each a **worktree**: its own checkout on its
-own branch, sharing the history. Its changes stay out of the folder until you merge them.
+Parallel conversations or sub-agents in one repo overwrite each other's files and collide on `/undo`. A **worktree** gives each its own locked checkout at `.pine/worktrees/<name>` (ignored via `.pine/.gitignore`) on branch `pine/<name>` from `HEAD`. Uncommitted edits stay in the main folder; the conversation starts in the matching subfolder.
 
-pine makes it at `.pine/worktrees/<name>` (git ignores `.pine`) on a new branch `pine/<name>`, from
-the last commit the folder has checked out. Uncommitted changes stay in the folder. The conversation
-works in the same subfolder of the worktree.
+Names sanitize to `[A-Za-z0-9._-]`: repeated dots collapse to `.`, leading/trailing `.`/`-` and trailing `.lock` strip, max 40 chars (fallback `work`), and collisions append `-2`, `-3`, …
 
-| | |
+| Entry point | Behaviour |
 |---|---|
-| `/worktree [name]` | Moves the conversation into a new worktree. In one already: merge, squash, update, ask the agent to commit, discard. The bottom bar shows `⎇ pine/<name>`, and the code pane how far it is ahead and behind |
-| `/new --worktree [name]`, `/branch --worktree [name]`, `pine <folder> --worktree [name]` | A new conversation, or a branch of this one ([agents.md](agents.md#branching-a-conversation)), in a worktree |
-| `.worktreeinclude` | A file at the top of the repository in `.gitignore` patterns (as Claude Code reads it). Ignored regular files it names (`.env`) are copied into a new worktree (no tracked files or links, at most 200 files of 1 MB). Ignored directories matched as a whole (`node_modules/`, `.venv/`) are symlinked into the worktree (at most 20) and opened read-only in the worktree's sandbox so builds and tests work without copying gigabytes or mutating the main checkout |
-| `worktree` of `subagent` and `delegate` | `true`: a fresh worktree per task (`pine/<conversation>-sub`, `-sub-2`, ...). `"<name>"` (or a list `["pr-198", "pr-199", ...]` on `subagent`, one per task): creates named worktrees (`.pine/worktrees/<name>`, branch `pine/<name>`) or re-enters existing open sub-task worktrees of this conversation. Works with `pool`, `note`, `check`, `verify`, and `stages` (`check` inspects the same worktree as the task it checks). Worktrees with changes or a moved `HEAD` stay open with no auto-commit so you can inspect them, send follow-up sub-agents back into them, or merge their branches; untouched newly-created ones are removed automatically. Use `worktree` when parallel tasks write files or need different git states (such as reviewing and testing PRs simultaneously); omit it for plain read-only checks on the current checkout |
-| `remove_worktree` | Lists or removes open sub-task worktrees owned by this conversation (`name` to remove, `keepBranch: true` to keep the branch; omit `name` to list them). Never touches a conversation's own worktree |
+| `/worktree [name]` | Moves this conversation into a new worktree. Inside one, opens the menu: merge, squash, update, ask the agent to commit, discard. Bottom bar shows `⎇ pine/<name>`; code pane shows ahead/behind counts |
+| `/new --worktree [name]`, `/branch --worktree [name]` | New conversation or branch ([agents.md](agents.md#branching-a-conversation)) in a worktree. TUI also accepts `-w` |
+| `pine <folder> --worktree [name]` | Opens a new conversation in a worktree of `<folder>` (also with `pine --ssh <host> <folder> --worktree [name]`). Requires `<folder>` and long `--worktree` (not `-w`) |
+| `.worktreeinclude` | Repo-root file using `.gitignore` syntax. Ignored regular files matched by it (e.g. `.env`) are copied into new worktrees (no tracked files or symlinks; max 200 files, 1 MB each). Ignored whole directories (e.g. `node_modules/`, `.venv/`) are symlinked into the worktree (max 20, never outside the repo) and opened read-only in its sandbox; if `.gitignore` uses a trailing slash, pine adds `/<path>` to `.git/info/exclude` so git does not flag the symlink as untracked |
+| `worktree` on `subagent` / `delegate` | Owner conversations with a folder only. `true`: fresh worktree per task (`pine/<conversation>-sub`, `-sub-2`, …). `"<name>"` (single task) or `["a", "b"]` (flat `subagent` `tasks`, exact count match, no duplicate names across parallel tasks): creates named worktrees or re-enters existing open sub-task worktrees owned by this conversation. `stages` only allows `true`. Requires waiting (`wait !== false`), and on `delegate` requires no `thread`. Works with `pool`, `note`, `check`, `verify`, and `stages` (`check` inspects the checked task's worktree). Untouched newly-created worktrees are removed automatically; ones with edits or a moved `HEAD` stay open with no auto-commit |
+| `remove_worktree` | Lists open sub-task worktrees of this conversation when `name` is omitted (handle, branch/HEAD, path, commits, dirty count, busy flag). With `name` (handle, `pine/<name>`, or path), removes the folder and branch (`keepBranch: true` keeps the branch). Never touches a conversation's own worktree |
 
-The Pine app has the same ([desktop.md](desktop.md)). Only you make, merge, update and discard
-a conversation's own worktree; agents can only create, re-enter and remove their own conversation's
-sub-task worktrees (`worktree` on `subagent`/`delegate`, and `remove_worktree`).
+The Pine app exposes the same worktree actions ([desktop.md](desktop.md)). Only you create, merge, update, or discard a conversation's own worktree; agents only manage sub-task worktrees for their conversation.
 
 ### Merging, updating, discarding
 
-| | |
+| Action | Behaviour |
 |---|---|
-| Merge | The commits go into the branch the worktree came from (a fast-forward, else a merge commit). Uncommitted work stays; pine offers to ask the agent to commit it |
-| Squash | The same, as one commit |
-| Update | The base's new commits come into the worktree as a merge commit |
-| Discard | The folder and branch go ("Discard, keep the branch" keeps it). pine asks first if work is unmerged |
+| Merge | Brings worktree commits into the base branch (fast-forward if possible, else a merge commit via `git merge-tree --write-tree`, which requires **git 2.38+**). Uncommitted files block the merge; pine offers to ask the agent to commit first |
+| Squash | Same as Merge, written as a single commit |
+| Update | Merges new commits from the base branch into the worktree. Aborts cleanly on conflict so nothing stays dirty; ask the agent to merge the base and resolve it |
+| Discard | Deletes the worktree folder and branch (`keepBranch` keeps the branch). Asks first if work is unmerged or uncommitted |
 
-On a conflict nothing changes, and pine names the files both sides changed. Where the base branch is
-checked out (usually your folder), its files move with it, and git refuses to overwrite a change of
-yours. A merge waits while a conversation in that folder works. When an update conflicts, ask the
-agent to merge the base and settle it.
+On conflict nothing changes and pine lists conflicting files. If the base branch is checked out, git fast-forwards it (refusing to overwrite local edits) and waits while a conversation works there. Detached `HEAD` bases cannot merge via pine.
 
-A worktree stays through a rename or a reset. When you remove the conversation, a merged worktree
-goes with it. One that holds work stays, listed as nobody's by `pine storage`, `pine check` (daemon
-running) and `GET /worktrees`. pine removes it once its work is merged, and folds it after
-`cleanup.worktreeDays` (7 days: its work is committed on its branch and the folder goes); `pine storage fold` and `pine storage discard` do it by
-hand ([cleanup.md](cleanup.md), "Abandoned worktrees"). pine forgets a worktree whose folder
-you removed.
+Worktrees survive renames and resets. Deleting a conversation removes a merged worktree; unmerged ones stay as orphans shown by `pine storage`, `pine check` (daemon running), and `GET /worktrees`. pine removes an orphan once merged or folds it after `cleanup.worktreeDays` (default 7 days: commits tracked/untracked non-symlink files, saves detached `HEAD` on the branch, removes the folder). Manual control: `pine storage fold <path>` / `pine storage discard <path>` ([cleanup.md](cleanup.md)). Deleted folders are forgotten automatically.
 
-### What a worktree does not do
+### Worktree limits
 
-- Merging and updating run git with hooks, filters and merge drivers off: Git LFS files arrive as
-  pointers, a file with its own merge driver counts as a conflict, and commits are not signed.
-- `node_modules` and other ignored dependency directories are not copied. Add `node_modules/` to
-  `.worktreeinclude` to symlink them read-only into new worktrees automatically, or let the agent
-  install packages when it needs separate ones.
-- Tools that read the repository without git (test runners, file watchers) may see
-  `.pine/worktrees`. Exclude `.pine` there.
-- A repository without a commit, or whose git folder is not a `.git` folder at its top, gets none.
-- Without a sandbox (`auto`, `bypass`), a worktree keeps conversations apart only by where their
-  tools start ([security.md](security.md), "Worktrees").
+- Merging and updating run git with hooks, filters (`cat`), merge drivers (`false`), and GPG signing disabled: Git LFS files land as pointers, custom merge drivers surface as conflicts, and commits are unsigned.
+- Ignored dependency directories (`node_modules`) are not copied. Add `node_modules/` to `.worktreeinclude` to symlink them read-only, or install inside the worktree.
+- Non-git tools (watchers, test runners) may scan `.pine/worktrees`; exclude `.pine` in their config.
+- Repositories with no commits, bare repos, or repos made with `--separate-git-dir` cannot use worktrees.
+- In unsandboxed modes (`auto`, `bypass`), worktrees isolate conversations only by starting directory ([security.md](security.md)).
 
 ## The code pane
 
-`▤ code` at the right of the tab bar, `ctrl+g` or `/code` opens a pane beside the conversation with
-its folder (or the agent's workspace). It takes half a terminal of 100 columns or more, else the
-whole width. It reads again after each tool call; `↻` reads by hand, `×` or `/code off` closes it.
+Open with `▤ code` in the tab bar, `ctrl+g`, or `/code`. It takes half the terminal (44–96 columns) at 100 columns or wider, or the full width below 100 columns. It refreshes after each tool call; `↻` refreshes manually, `×` or `/code off` closes it.
 
-| View | Shows | A click |
-|---|---|---|
-| **Changes** (`/code changes`) | Files that differ from the last commit (`M`, `A`, `+`, `D`, `R`), with lines added and removed. **by your last message** (`/code turn`): what `/undo` would restore | a file's diff |
-| **Files** (`/code files`) | The folder as a tree | a file's text, or a picture |
-| **Output** (`/code output`) | Tool calls of the last 8 messages, newest first | everything it printed |
-| **Running** (`/code running`) | What the conversation's commands left running, with ports | `■ stop` ends it |
-| **Board** (`/code board`, `/board`) | The conversation's board and up to six named ones ([boards.md](boards.md)) | a task in full |
+| View | Command | Shows | On click |
+|---|---|---|---|
+| **Changes** | `/code changes` | Files differing from `HEAD` (`M`, `A`, `D`, `R`, `+` in TUI; raw `?` in `/view/changes`) with line counts | File diff |
+| **Last message** | `/code turn` | Changes made by your last message (what `/undo` restores) | File diff |
+| **Files** | `/code files` | Folder tree (omits `.git` and `.DS_Store`; skips links leading outside) | File text or image |
+| **Output** | `/code output` | Tool calls from the last 8 top-level messages, newest first | Full tool output |
+| **Running** | `/code running` | Programs and background commands running for this conversation, with ports | `■ stop` ends immediately |
+| **Board** | `/code board`, `/board` | Up to 6 boards total (conversation's board first, then named boards it can use; last 200 tasks and 12 unattached notes each) ([boards.md](boards.md)) | Full task details |
 
-Apart from `■ stop` the pane only shows: it changes no file, runs nothing of the project and
-sends nothing to a model. Limits:
-a file 256 KB, a diff 200 000 characters, a tool's output 200 000 characters and 4000 lines, 300
-changed files, 500 entries of a folder. Binary files are only named.
+Aside from `■ stop`, the pane is strictly read-only, runs no project code, and sends nothing to a model. Caps: 256 KB per file preview, 200,000 characters per diff, 200,000 characters and 4,000 lines per tool output, 300 changed files, 500 entries per directory. Binary files show size only.
 
 ## Commands in the background
 
-pine stops a shell command at the time limit (`bashTimeoutSec`). For a long build, a test run, an
-install or a dev server, the agent sets `background` and goes on working. pine tells the
-conversation when the command has ended.
+Waiting shell commands stop at `bashTimeoutSec` (default 900 s). For builds, test suites, installs, or dev servers, the agent passes `background: true` and keeps working; pine notifies the conversation when commands finish.
 
-| Name | What it does |
+| Name | Behaviour |
 |---|---|
-| `background` | `bash` argument. `true`: returns at once with the command's id and output file; no time limit |
-| `timeout` | `bash` argument: seconds a waited-for command may take, at most `bashTimeoutSec`. When it runs out, pine tells the agent to use `background: true` |
-| `stop_program` | Ends a background command by id. Without an id it lists what runs |
+| `background` | `bash` parameter. `true` starts the command in the conversation's sandbox and folder with no time limit, returning its id and log path immediately |
+| `timeout` | `bash` parameter (seconds, capped at `bashTimeoutSec`). On timeout, pine hints the agent to retry with `background: true` |
+| `stop_program` | Stops a background command or left-running program by id; lists running ones when called without an id |
 
-- It runs in the conversation's sandbox and folder. Its output goes to
-  `sandbox/<agent>/tmp/background/` in pine's home, which the agent can read; pine keeps the files.
-- When it ends, a message from pine (not from you) gives the id, the command, how it ended, how long
-  it ran, and its last lines. Commands that end close together share a message. It counts as
-  outside content if the conversation had read some when the command started.
-- `■ stop` in the code pane ends it, and the agent is told. A command that ends but leaves a program
-  running counts as ended; the program shows under Running.
-- Resetting or removing the conversation ends its commands silently. After a restart of pine, pine
-  watches them again and reports one that ended meanwhile.
+- Logs go to `sandbox/<agent>/tmp/background/<token>.log` (agent-readable). Finished logs age out after `cleanup.scratchDays` (default 7 days); active logs stay.
+- On exit, pine posts a system notice (id, command, exit status, duration, tail lines; exits within 300 ms share one notice; inherits start-time taint).
+- `■ stop` ends it immediately (no confirmation dialog) and notifies the agent. A finished command with surviving children moves to **Running**.
+- Resetting/deleting stops commands silently. After a daemon restart, pine re-adopts live ones and reports ones that finished meanwhile.
 
-At most 8 run at once per conversation. A sub-agent can start them. A run started by an outside
-event can't, nor can a run with no conversation of yours (the session `new`, a task handed over
-without a thread), nor on Linux a conversation that has read outside content
-([security.md](security.md), "On Linux").
+Max 8 per conversation; sub-agents can start them. Refused for outside events, threadless single runs (`new`, threadless `delegate`), and tainted Linux conversations ([security.md](security.md)).
 
 ## What an agent left running
 
-An agent that starts a server with `npm run dev &` leaves it running. pine finds what still runs
-after a command has ended:
+If a command starts a background process (e.g. `npm run dev &`) and exits, pine detects the surviving processes by process group on macOS/Linux (`ps` + `lsof`/`ss`) or by `PINE_GROUP` PEB tracking + its Win32 helper on Windows:
 
-- **Running** in the code pane lists it. `■ stop` ends it after a question (killed after two
-  seconds).
-- The agent is told in its next message, with the ports, and ends it with `stop_program` ("stop the
-  servers you started").
-- The status line shows it while the agent is idle.
-- Resetting or removing the conversation stops it. Quitting pine and `/undo` don't; after a restart
-  it is listed again.
+- **Running** in the code pane lists each group with listening TCP ports. `■ stop` ends it immediately with no confirmation dialog (`SIGTERM` then `SIGKILL` after 2 s on Unix; immediate process-tree termination on Windows).
+- The agent sees active programs and ports in its next `<pine-note>` and stops them with `stop_program`.
+- The status line displays active programs while idle.
+- Resetting or removing the conversation stops them. Quitting pine and `/undo` leave them running, and pine re-lists them after restart.
 
-pine misses a program that detaches completely (a daemon with its own session). On Linux in the
-sandbox nothing outlives its command: use `background`.
-
-In the sandbox (`safe`, `manual`) a server can't listen on a port you or the browser reach (on
-Linux it has a network of its own). The agent asks with `request_access` and `network: true` (yes
-holds for the conversation), or `sandbox.network: true` in `agent.json` gives it always
-([configuration.md](configuration.md)). `auto` and `bypass` need nothing.
+Programs that detach into a new session are not tracked. Inside the Linux sandbox, nothing outlives its command—use `background: true`. Sandboxed (`safe`, `manual`) servers cannot bind ports reachable from outside without `request_access` (`network: true`, holds for the conversation) or `sandbox.network: true` in `agent.json` ([configuration.md](configuration.md)). `auto` and `bypass` need neither.
 
 ## Taking a message back
 
-`/undo` takes back your last message: pine stops its work (sub-agents and delegated tasks too),
-puts the folder's files (or the workspace's) back as they were, the conversation forgets the
-message and what came after, and its text is back in the input.
+`/undo` reverts your last typed message: pine cancels its active work (including sub-agents and delegated tasks), restores changed files in the folder (or workspace), rewinds the conversation, restores prior taint/grants, and puts the message text back in the input box.
 
-To go further back at once, rewind to an earlier message of yours: in the Pine app, the rewind
-button under that message (shown when the pointer or the focus is on it). That message and every
-later one are taken back together, newest first, as that many undos would: files, answers, and
-what each brought (the outside-content mark, approvals, access) are as they were before it, and
-its text is back in the input. `/redo` then brings them back one at a time, that message first.
+To jump back several turns at once, click the rewind button under an earlier message in the Pine app (or pass `to` to `POST /agents/<id>/undo`). pine undoes that message and every later one newest-first; `/redo` restores them one at a time, starting with the target message.
 
-| Command | What it does |
+| Command | Behaviour |
 |---|---|
-| `/undo` | Take back your last message, its work and its file changes. Again: the one before |
-| `/redo` | Bring back what `/undo` took, one message at a time, until you send a new one |
-| `/code turn` | Show what your last message changed: what `/undo` would restore |
+| `/undo` | Reverts your last message, its work, and its file changes (keeps last 40 turns) |
+| `/redo` | Re-applies the last `/undo`, one message at a time, until a new message is sent (keeps last 20 undone messages) |
+| `/code turn` | Lists files changed by your last message (what `/undo` restores) |
 
 ### What is restored, and what is not
 
-pine records the folder before a message's first tool call and when its work ends. An undo sets
-back only the files that differ between the two, whoever changed them, so your later changes
-elsewhere stay. The records are in `data/snapshots` in pine's home; your repository and its history
-are never touched, and a folder that is not a repository works too.
+pine snapshots the folder into bare git repositories under `data/snapshots/` before a turn's first tool call and after its work ends—never touching your `.git` directory or history, and working on non-git folders too. Only files that changed during the turn are reverted, so your own edits elsewhere remain intact.
 
 Not restored:
+- Ignored files (`.gitignore` and `.git/info/exclude`, never your global gitignore) and files over **2 MB** (skipped and listed in `left`).
+- Nested git repositories (submodules, inner clones).
+- Turns where recording failed: > 50,000 new/changed files, > 512 MB new/changed data, > 1,000 skipped large files, or an excluded filename containing a newline (the conversation still rewinds).
+- Changes outside the folder, commits/branches in `.git`, outbound requests/messages, or pine config changes (sources, schedules, MCP servers, skills).
 
-- files the folder's ignore rules leave out (`node_modules`, build output; its `.gitignore` files
-  and `info/exclude`, not your global one), and files over 2 MB (the undo names them);
-- a git repository inside the folder (a clone, a submodule);
-- anything, when more than 50 000 files or 512 MB changed at once (the conversation is still taken
-  back);
-- what commands did outside the folder (a package installed, a database row);
-- commits, branches and anything else in `.git`;
-- anything sent out (a message, a web request, an event);
-- what the agent set up in pine (a source, a schedule, an MCP server, a skill).
+An undo also reverts `"always"` approvals, `request_access` grants, and the outside-content mark added by that turn; `/redo` restores them.
 
-An undo also takes back what the message brought: an "always" in an approval, access from
-`request_access`, and the outside-content mark. A redo brings them back.
+Only you can undo (UI or control API), and only your own typed messages (not steered messages or outside runs). A pending message is withdrawn immediately without entering the redo stack. File recording requires git and a sandbox (macOS, or Linux with bubblewrap); without them only the conversation rewinds. Snapshot garbage collection runs at most once per day per folder (`git gc --prune=3.days.ago`), deleting directories for missing or unreferenced folders after 1 day idle.
 
-Only you undo, in a UI or through the control API, and only your own messages, not what an outside
-event started. A message still waiting is withdrawn. Recording needs git and pine's sandbox (macOS,
-or Linux with bubblewrap); without them only the conversation is taken back. The last 40 messages
-can be undone.
+## Safety
 
-## What it is safe against
+Code-pane git calls run in a read-only, network-free sandbox with hooks, diff drivers, and fsmonitor off; symlinks pointing outside the folder are ignored. Undo writes through git in a sandbox restricted to the target folder and `data/snapshots/`, with global/system git config, hooks, filters, and attributes disabled, and never writes through symlinks. Outside events run in the agent's workspace, never in an opened folder ([security.md](security.md)).
 
-The code pane's git runs in a sandbox without writes or network, with diff drivers, hooks and file
-system monitors off. Paths stay inside the folder; a link that leads out is not followed. An undo
-writes the folder through git in a sandbox that can write only the folder and pine's record, with no
-git settings, hooks or filters, and never through a link. A run started by an outside event works
-in the agent's own workspace, not in the folder ([security.md](security.md)).
+An opened folder's `AGENTS.md`/`CLAUDE.md` act as agent instructions, and `.git/hooks` / `.git/config` execute when you run git: only open folders you trust. After outside content, file tools cannot modify instruction or git hook/config files; in `safe`/`manual` neither can bash, and in `auto` bash commands naming hooks or `.git/config` prompt for approval.
 
-An opened folder's `AGENTS.md` and `CLAUDE.md` are instructions to the agent, and `.git/hooks` and
-`.git/config` run with your rights next time you use git there: open only folders you trust. After
-outside content, the file tools can't change these files, and in `safe` and `manual` mode neither
-can a shell command. In `auto` nothing checks a shell command for instruction files, but a command
-that names a hook or `.git/config` asks you ([security.md](security.md), "4. Taint and approvals").
-The conversation can still commit and branch.
+## Control API details
 
-## From a script
+Full route list in [api.md](api.md). Key coding endpoints:
 
-The routes are in [api.md](api.md). Details of three:
-
-| Request | Purpose |
+| Endpoint | Behaviour |
 |---|---|
-| `POST /agents/<id>/view/write` `{ session?, path, text }` | Saves a file of the conversation's folder, as an editor does: at most 2 MB, into a folder that exists, keeping the file's rights. A sandbox lets it write only that folder, so a link changes nothing outside. Refused for a path that leads out, and on a system without a sandbox |
-| `POST /agents/<id>/view/files` `{ session?, op, path?, to?, paths?, into? }` | The Pine app's file tree: make (`folder`, `file`: `path`), rename (`path` to `to`), copy or move (`paths` into `into`, `""` for the top), delete (`paths`). A copy never overwrites; it gets a free name. A link is acted on as itself. An agent's `AGENTS.md`, `SOUL.md`, `TOOLS.md` and `MEMORY.md` can't be deleted, moved or renamed |
-| `POST /agents/<id>/undo` `{ session, to? }`, `POST /agents/<id>/redo` `{ session }` | `to`: the number of one of your messages, to take it back with every later one (`taken` says how many; `stopped` and `restored` count over all of them). Answers with the message's text (`prompt`; with quotes also `quotes` of `{ text, source, reply? }` and `body`), `restored` (`root`, `changed`, `removed`, `back`, the first `files`, `left` for files too large), a `note` when no file was restored, `stopped`, `redo` (how many can come back) and `more` |
+| `GET /agents/<id>/view/changes?session=` | Working-tree diff summary against `HEAD` (up to 300 files). Raw status codes: `M`, `A`, `D`, `R`, `?` (untracked) |
+| `POST /agents/<id>/view/write` `{ session?, path, text }` | Writes a file atomically via a folder-only sandboxed helper: max **32 MB**, parent folder must exist, preserves file mode, refuses paths/symlinks escaping the folder and systems without a sandbox |
+| `POST /agents/<id>/view/files` `{ session?, op, path?, to?, paths?, into? }` | File-tree operations (`folder`, `file`, `rename`, `copy`, `move`, `delete`; up to 1,000 paths per batch). Copies pick a free name; symlinks act as links; `AGENTS.md`, `SOUL.md`, `TOOLS.md`, and `MEMORY.md` in an agent's workspace cannot be deleted, moved, or renamed |
+| `POST /agents/<id>/undo` `{ session, to? }`, `POST /agents/<id>/redo` `{ session }` | Rewinds one message or down to message `to` (`taken` counts undone messages; `withdrawn` returns any later pending messages). Returns `prompt`, optional `quotes` (`{ text, source?, reply? }`, max 20 quotes of 10,000 chars, `source` optional: `"letter" \| "welcome" \| { task, part }`) and `body`, `restored` (`root`, `changed`, `removed`, `back`, first 20 `files`, `left`), `note`, `stopped`, `waiting`, `redo`, and `more` |
