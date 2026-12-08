@@ -36,6 +36,8 @@ export interface AgentChange {
 	initials?: string;
 	/** Where its conversations go in the Pine app when the owner sends a message: top or follow (`SCROLLS`); "default" is top. */
 	scroll?: string;
+	/** Whether UIs notify the owner when this agent finishes, stops, or needs input while unfocused (default true). */
+	notify?: boolean;
 	/** The whole new text of its instruction file (AGENTS.md in its workspace), whose first paragraph says what it is for. */
 	instructions?: string;
 	/** The whole new text of its SOUL.md: who it is, its character and tone. */
@@ -131,6 +133,11 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		const next = none ? "top" : change.scroll;
 		lines.push(`when you send a message: ${scrollText(agent.scroll)} -> ${scrollText(next)}`);
 		steps.push((raw) => (none || next === "top" ? delete raw.scroll : (raw.scroll = next)));
+	}
+	if (change.notify !== undefined) {
+		if (typeof change.notify !== "boolean") throw new Error('"notify" must be true or false');
+		lines.push(`notifications: ${agent.notify ? "on" : "off"} -> ${change.notify ? "on" : "off"}`);
+		steps.push((raw) => (change.notify ? delete raw.notify : (raw.notify = false)));
 	}
 	if (change.model !== undefined) {
 		const none = change.model === "default" || change.model === "";
@@ -384,7 +391,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	// Its own tooling can be empty: then only what holds for all agents holds for it.
 	const tooling = change.tooling?.trim();
 	if (tooling !== undefined) lines.push(tooling ? `the agent's own defaults and preferences for tools (the agent's TOOLS.md) replaced by:\n${tooling.length > 1200 ? `${tooling.slice(0, 1200)}...` : tooling}` : "the agent's own defaults and preferences for tools (the agent's TOOLS.md) taken back: the file is emptied");
-	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, subagentWait, cleanup");
+	if (!lines.length) throw new Error("nothing to change: give at least one of description, color, initials, scroll, notify, instructions, soul, tooling, model, thinking, mode, tools, delegates, network, read, write, forget, listen, context, subagentWait, cleanup");
 	return { lines, warnings, json: (raw) => steps.forEach((s) => s(raw)), instructions, soul, tooling };
 }
 

@@ -96,8 +96,8 @@ Schedules, skills, the manual
 Agents (the main agent does the same when you ask it: create_agent, update_agent, rename_agent, remove_agent)
   pine agent list                 the agents: what each is for, the model, the reach, what it has
   pine agent add <id> [--description "what it is for"] [--instructions "who it is and how it works"]
-       [--instructions-file <file>] [--model provider/model] [--tools read,bash,...]
-  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow]
+       [--instructions-file <file>] [--model provider/model] [--tools read,bash,...] [--notify | --no-notify]
+  pine agent update <id> [--instructions ... | --instructions-file <file>] [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow] [--notify | --no-notify]
        [--soul ... | --soul-file <file>] [--tooling ... | --tooling-file <file>]
        [--model provider/model|default] [--thinking off|low|...|max]
        [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*]
@@ -220,13 +220,15 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 		}
 		case "add": {
 			const id = rest[0];
-			const usage = 'usage: pine agent add <id> [--description "what it is for"] [--instructions "..." | --instructions-file <file>] [--model provider/model] [--tools read,bash,...]';
+			const usage = 'usage: pine agent add <id> [--description "what it is for"] [--instructions "..." | --instructions-file <file>] [--model provider/model] [--tools read,bash,...] [--notify | --no-notify]';
 			const fromFile = typeof flags["instructions-file"] === "string" ? fs.readFileSync(expandHome(flags["instructions-file"]), "utf8") : undefined;
 			// What it is for is the first paragraph of its instructions; without instructions it is all they say, and it keeps the file itself from then on.
 			const instructions = instructionsWith(id ?? "", flags.description, fromFile ?? flags.instructions);
 			if (!id || !instructions) throw new Error(usage);
 			const tools = typeof flags.tools === "string" ? flags.tools.split(",").map((t) => t.trim()).filter(Boolean) : undefined;
-			const spec = { id, instructions, model: typeof flags.model === "string" ? flags.model : undefined, tools };
+			if (flags.notify !== undefined && flags["no-notify"] !== undefined) throw new Error("give --notify or --no-notify, not both");
+			const notify = flags.notify === true ? true : flags["no-notify"] === true ? false : undefined;
+			const spec = { id, instructions, model: typeof flags.model === "string" ? flags.model : undefined, tools, ...(notify !== undefined ? { notify } : {}) };
 			checkNewAgent(cfg, spec);
 			const api = await daemon();
 			const workspace = api ? ((await api.post("/agents", spec)) as any).workspace : createAgent(cfg, spec).workspace;
@@ -244,7 +246,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				}
 				throw new Error(`--cleanup takes JSON with what changes, for example --cleanup '{"conversationDays": 3, "folders": {"audio": 2}}'`);
 			};
-			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
+			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--notify | --no-notify] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
 			if (!id) throw new Error(usage);
 			const agent = cfg.agents[id];
 			if (!agent) throw new Error(`there is no agent "${id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
@@ -256,6 +258,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				color: str(flags.color),
 				initials: str(flags.initials),
 				scroll: str(flags.scroll),
+				notify: typeof flags.notify === "boolean" ? flags.notify : undefined,
 				instructions: fromFile ?? str(flags.instructions),
 				soul: typeof flags["soul-file"] === "string" ? fs.readFileSync(expandHome(flags["soul-file"]), "utf8") : str(flags.soul),
 				tooling: typeof flags["tooling-file"] === "string" ? fs.readFileSync(expandHome(flags["tooling-file"]), "utf8") : str(flags.tooling),

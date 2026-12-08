@@ -111,7 +111,7 @@ Each family takes a selector key and that action's arguments. Most families use 
 | `pine_agents` | `action` | Main agent only: `create_agent`, `update_agent`, `rename_agent`, `remove_agent`, `workspace_files`, `clean_workspace`. |
 | `pine_settings` | `action` | All agents: `add_route`, `remove_route` (own routes). Main agent also gets `set_setting`, `add_decision_model`, `remove_decision_model`, `add_model_server`, `remove_model_server`, `add_model`, `configure_model`, `remove_model`, `sign_in`, `sign_out`. |
 | `pine_board` | `action` | `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` ([boards.md](boards.md)). |
-| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
+| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `set_notifications`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
 | `pine_conversations` | `action` | All agents: `read_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`. |
 | `browser` (and other MCP servers) | `tool` / `action` | One family per MCP server, named after the server (`mcp_<name>` if reserved). `browser` uses `tool` (e.g. `tool: "browser_navigate"`). |
 
@@ -325,6 +325,22 @@ Agents can attach own routes to readable `state/<key>` topics ([events.md](event
 ## Answers and silence
 
 A task's final text goes to its reply target (if any). Answering with exactly `NO_REPLY` or `SILENT` suppresses all display and delivery. Failed tasks report `<agent> could not finish: …` to the reply target; cancelled tasks send nothing.
+
+## Background notifications
+
+Each agent has a `notify` setting in `agent.json` (default `true`, so existing homes keep notifications on unchanged). It controls whether the Pine app (desktop, web, mobile) and terminal UI send **background/unfocused alerts** (OS notifications and terminal bell/OSC 9) when that agent finishes a turn, fails, asks a question, or requests approval while Pine is not focused.
+
+**When to turn them off (`notify: false`) vs. keep them on (`notify: true`):**
+
+- **Turn off (`false`)** for autonomous or background agents that already reach the owner through their own channel (Telegram, Slack, Discord, Matrix, email, webhooks) or run quietly on schedules/events and should not double-notify or buzz Pine on every turn.
+- **Keep on (`true`, default)** for interactive agents the owner chats with directly in the Pine app or terminal UI, where unfocused alerts signal that a task finished, failed, or needs input.
+- **Difference from `NO_REPLY` / `SILENT`:** `NO_REPLY` and `SILENT` suppress one turn's output and delivery everywhere. Setting `notify: false` keeps conversation history, unread badges, in-app dialogs, and external channel messages working normally — it only mutes Pine's unfocused OS/terminal alerts for that agent.
+
+| Who | How |
+|---|---|
+| Agent (for itself) | `set_notifications` (`pine_other`): pass `enabled: false` to mute or `enabled: true` to turn back on; omit `enabled` to check current state. Applies immediately in clean non-`manual` owner turns; asks confirmation in `manual` mode or after outside content ([setup.md](setup.md)). |
+| Main agent (for any agent) | `create_agent` (`notify: false`) or `update_agent` (`notify: false \| true`). |
+| Owner | Pine app sidebar agent menu (**Mute Notifications** / **Turn On Notifications**), **Settings > Agents > [agent] > Overview > Notifications**, `pine agent add` / `pine agent update <id>` (`--no-notify` / `--notify`), Control API (`POST /agents` / `POST /agents/<id>/update`), or `"notify": false` in `agents/<id>/agent.json`. |
 
 ## Skills
 

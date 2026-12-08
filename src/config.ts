@@ -433,6 +433,8 @@ export interface AgentConfig {
 	initials?: string;
 	/** Where a conversation with it goes when the owner sends a message (`SCROLLS`). Display only. */
 	scroll: Scroll;
+	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Default true. */
+	notify: boolean;
 	workspace: string;
 	model?: string;
 	thinking: string;
@@ -686,6 +688,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 	if (raw.color !== undefined && !isColor(raw.color)) problems.push(`${where}: color must be written #rrggbb, for example #e0805a (got ${JSON.stringify(raw.color)})`);
 	if (raw.initials !== undefined && !isInitials(raw.initials)) problems.push(`${where}: initials are one or two characters, for example "AB" or "7" (got ${JSON.stringify(raw.initials)})`);
 	if (raw.scroll !== undefined && !isScroll(raw.scroll)) problems.push(`${where}: scroll is one of ${SCROLLS.join(", ")} (got ${JSON.stringify(raw.scroll)})`);
+	if (raw.notify !== undefined && typeof raw.notify !== "boolean") problems.push(`${where}: notify must be true or false (got ${JSON.stringify(raw.notify)})`);
 	if (sub.wait !== undefined && !SUBAGENT_WAITS.includes(sub.wait)) problems.push(`${where}: subagents.wait is one of ${SUBAGENT_WAITS.join(", ")} (got ${JSON.stringify(sub.wait)})`);
 	return {
 		id,
@@ -696,6 +699,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		// The same for the initials.
 		initials: isInitials(raw.initials) ? raw.initials : undefined,
 		scroll: isScroll(raw.scroll) ? raw.scroll : "top",
+		notify: raw.notify !== false,
 		workspace,
 		model: raw.model,
 		thinking: raw.thinking ?? cfg.defaults.thinking,

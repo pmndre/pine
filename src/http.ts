@@ -291,7 +291,7 @@ export class HttpServer {
 					const problems = await this.manager.modelProblems();
 					const mainId = mainAgentId(this.cfg);
 					const onboarded = this.manager.onboarded();
-					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
+					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, await this.manager.availableModels());
@@ -581,7 +581,7 @@ export class HttpServer {
 				// What it is for is the first paragraph of its instructions; `description`, where a client still sends it, becomes that paragraph.
 				const instructions = typeof body.id === "string" ? instructionsWith(body.id, body.description, body.instructions) : "";
 				if (typeof body.id !== "string" || !instructions) throw new HttpError(400, "id and instructions required: who the agent is and how it works, the first paragraph saying what it is for");
-				const spec = { id: body.id, instructions, model: typeof body.model === "string" ? body.model : undefined, tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined, color: typeof body.color === "string" ? body.color : undefined };
+				const spec = { id: body.id, instructions, model: typeof body.model === "string" ? body.model : undefined, tools: Array.isArray(body.tools) ? body.tools.map(String) : undefined, color: typeof body.color === "string" ? body.color : undefined, ...(body.notify !== undefined ? { notify: body.notify as boolean } : {}) };
 				// What is wrong with the owner's values is theirs to correct, not a failure of the daemon.
 				try {
 					checkNewAgent(this.cfg, spec);

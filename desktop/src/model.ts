@@ -1333,6 +1333,14 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Whether desktop notifications are sent for an agent while the app is unfocused, set at once. */
+	async notifyAgent(id: string, notify: boolean): Promise<void> {
+		if (!(await this.attempt(() => api.updateAgent(id, { notify })))) return;
+		this.agents = await this.askAgents().catch(() => this.agents);
+		this.touch();
+		this.flash(notify ? `Notifications on for ${id}.` : `Notifications off for ${id}.`);
+	}
+
 	/** The update the app downloaded, installed: the app quits and comes back on the new version, with the pine it started. */
 	async installUpdate(): Promise<void> {
 		this.updateAsk = false;
@@ -2141,8 +2149,8 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
@@ -3614,10 +3622,12 @@ export class Store extends Model {
 
 	/**
 	 * Call for the owner while they are away from the app. The main process also suppresses any
-	 * notification while another Pine window is focused.
+	 * notification while another Pine window is focused. Suppressed for agents with notifications off.
 	 */
-	private attention(title: string, body: string, tab: Tab, options?: NotifyOptions): void {
+	private attention(title: string, body: string, tab: Tab, options?: NotifyOptions, agent?: string): void {
 		if (this.focused) return;
+		const who = agent ?? (tab.kind === "chat" || tab.kind === "task" ? tab.agent : undefined);
+		if (who && this.agent(who)?.notify === false) return;
 		void bridge.notify(title, body, tab.key, { groupId: tab.key, ...options });
 	}
 
@@ -5100,7 +5110,7 @@ export class Store extends Model {
 		tab.approvals.set(req.id, tab.add({ t: "approval", req, state: "open" }));
 		if (fresh) {
 			const n = formatApprovalNotification(req, this.notificationContext(tab));
-			this.attention(n.title, n.body, tab, n.options);
+			this.attention(n.title, n.body, tab, n.options, req.agent);
 		}
 		tab.touch();
 		this.touch();
@@ -7645,7 +7655,7 @@ export class Store extends Model {
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent) ?? this.active;
 			if (!tab) return;
 			const n = formatQuestionNotification(String(p.agent), { header: typeof p.header === "string" ? p.header : undefined, question: typeof p.question === "string" ? p.question : undefined }, this.notificationContext(tab));
-			this.attention(n.title, n.body, tab, n.options);
+			this.attention(n.title, n.body, tab, n.options, String(p.agent));
 			this.dirty.add(tab);
 			return;
 		}
@@ -7697,6 +7707,7 @@ export class Store extends Model {
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
 		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
 		if (kind === "swarm") return (WORK.touch(), this.swarmEvent(p));
@@ -8429,7 +8440,7 @@ export class Store extends Model {
 				const isSilent = p.status === "done" && silent(rawAnswer);
 				if (p.kind !== "thread" && p.status !== "cancelled" && !tab.busy && !isSilent) {
 					const n = formatDoneNotification(tab.agent, String(p.status ?? ""), rawAnswer, typeof p.error === "string" ? p.error : undefined, this.notificationContext(tab));
-					this.attention(n.title, n.body, tab, n.options);
+					this.attention(n.title, n.body, tab, n.options, tab.agent);
 				}
 				const compactItem = tab.items.findLast((it): it is Of<"compact"> => it.t === "compact" && it.task === p.task);
 				if (compactItem || p.compact) {

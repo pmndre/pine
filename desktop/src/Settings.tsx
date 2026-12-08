@@ -918,6 +918,11 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const reasoningItems = REASONING.map((r) => ({ value: r, label: r }));
 	const scroll = now("scroll") ?? "top";
 	const scrollItems = SCROLLS.map((x) => ({ value: x.value, label: x.label }));
+	const notify = now("notify") !== false;
+	const setNotify = (on: boolean) => {
+		const { notify: omit, ...rest } = change;
+		setChange(on === (d.notify !== false) ? rest : { ...rest, notify: on });
+	};
 	const globalWait = SUBAGENT_WAITS.find((x) => x.value === (d.defaultSubagentWait ?? "agent"));
 	const ownWait = change.subagentWait === "default" ? "" : ((change.subagentWait as string | undefined) ?? d.subagentWait ?? "");
 	const waitItems = [{ value: "", label: `Use the global setting (${globalWait?.label})` }, ...SUBAGENT_WAITS.map((x) => ({ value: x.value, label: x.label }))];
@@ -975,7 +980,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 			<Choose row id={fieldId} items={items} value={value} onChange={onChange} />
 		</Control>
 	);
-	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "subagentWait" in change;
+	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "notify" in change || "subagentWait" in change;
 	const instructionsDirty = dirtyFiles.length > 0;
 	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "read" in change || "write" in change || "forget" in change;
 	const cleanupDirty = "cleanup" in change;
@@ -1037,6 +1042,17 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 									{select(`${field}-subagent-wait`, waitItems, ownWait, setWait)}
 								</Field>
 							)}
+							<Field orientation="horizontal" data-find="agent-notify">
+								<FieldContent className="min-w-0">
+									<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>
+									<FieldDescription>
+										{s.prefs.notify
+											? "Send a desktop notification when Pine is in the background and this agent finishes, stops, or needs your OK."
+											: "Send a desktop notification when Pine is in the background and this agent finishes, stops, or needs your OK. Desktop notifications are currently turned off in General settings."}
+									</FieldDescription>
+								</FieldContent>
+								<Switch id={`${field}-notify`} checked={notify} onCheckedChange={setNotify} />
+							</Field>
 						</SettingsRows>
 					</Section>
 					<Section data-find="agent-conversations" title="Conversations & workspace">
@@ -1382,6 +1398,7 @@ function Agents() {
 											{a.main ? <Badge variant="secondary">administers pine</Badge> : null}
 											{/* A mode is a fact, gray like the mode everywhere else; only bypass, where nothing asks, is marked. */}
 											<Badge variant={a.mode === "bypass" ? "destructive" : "secondary"}>{a.mode}</Badge>
+											{a.notify === false ? <Badge variant="outline">muted</Badge> : null}
 										</>}
 										description={a.description || "No description yet"}
 										actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}

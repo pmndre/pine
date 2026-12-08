@@ -88,7 +88,7 @@ Pine calls `pine service` ([commands.md](commands.md)) on startup:
   tray indicator such as stock GNOME without AppIndicator, launching Pine again reopens the running
   app), **Home folder** (default `~/.pine`), **Notifications** (when no Pine window is focused;
   sanitized plain text; plain approvals include **Allow once** / **Always here** / **Deny** buttons
-  and auto-dismiss when handled), and **Answer questions with a card** (saved in `prefs.json`).
+  and auto-dismiss when handled; individual agents can also be muted in **Settings > Agents > [agent] > Overview**, the sidebar agent menu, or via `set_notifications`), and **Answer questions with a card** (saved in `prefs.json`).
 
 ## Window layout and sidebar
 
@@ -135,7 +135,7 @@ filters persist per window separately for All agents and each single agent):
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
   for that agent, group, or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New
   Conversation, Open a Folder…, New Group…, Rename…, **Avatar…** (avatar color & 1–2 char initials),
-  Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
+  **Mute / Turn On Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
   **Color…** (tints the folder section), Pin/Unpin.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
   under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
@@ -353,7 +353,7 @@ skills, sources, schedules, routes, and machines.
 |---|---|---|
 | Core | `General` | **Appearance & conversations**: theme, window blur/backdrop & background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, default worktree for repos, `ui.toolCalls`. **App & pine**: updates, daemon status/restart, Keep pine running, `pine` CLI link, home folder, Worth a look (`pine check`). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. |
 | Core | `Models` | **Providers**: missing-model alerts, `defaults.model`, browser OAuth subscriptions, API keys, local model servers (incl. Pinecone) with per-model concurrency (`limits.models`). **ACP**: install/sign-in/refresh/remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
-| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
+| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |
 | Capabilities | `Skills` | Shared skills (create/edit/delete) and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |

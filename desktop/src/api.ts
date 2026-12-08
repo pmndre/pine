@@ -186,6 +186,8 @@ export interface AgentInfo {
 	initials?: string;
 	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
 	scroll?: Scroll;
+	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Omitted on older daemons (default true). */
+	notify?: boolean;
 	workspace: string;
 	model: string;
 	/** True when this agent has its own per-agent model override in agent.json rather than inheriting defaults.model. */
@@ -498,6 +500,7 @@ export interface AgentDetail {
 	color?: string;
 	initials?: string;
 	scroll?: Scroll;
+	notify?: boolean;
 	workspace: string;
 	designsDir?: string;
 	dir: string;
