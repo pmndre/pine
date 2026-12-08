@@ -5197,9 +5197,13 @@ export class Store extends Model {
 			}
 		}
 		const session = this.freshSessionFor(id);
-		await this.openTab(id, session, true, true, undefined, true);
+		if (group) this.placed.set(`${id}:${session}`, group);
+		await this.openTab(id, session, true, true, folder ? { folder } : undefined, true);
 		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === id && t.session === session);
-		if (!tab) return undefined;
+		if (!tab) {
+			if (group) this.placed.delete(`${id}:${session}`);
+			return undefined;
+		}
 		tab.draftSetup = {
 			branches: [],
 			worktree: opts.worktree ?? false,
@@ -5207,7 +5211,6 @@ export class Store extends Model {
 			...(group ? { group } : {}),
 			...(loop ? { loop } : {}),
 		};
-		if (group) this.placed.set(tab.key, group);
 		if (folder) {
 			await this.setDraftFolder(tab, folder, { worktree: opts.worktree, base: opts.base });
 		}
@@ -5350,8 +5353,8 @@ export class Store extends Model {
 	// with its branches, and a branch is never moved by itself.
 
 	/** A new conversation with an agent, placed into a group lazily on first prompt. */
-	async newConversationIn(agent: string, group: string): Promise<void> {
-		await this.openDraft({ agent, group });
+	async newConversationIn(agent: string, group: string, folder?: string): Promise<void> {
+		await this.openDraft({ agent, group, ...(folder ? { folder } : {}) });
 	}
 
 	/** Put a conversation into a group (made if there is none of that name), or with null take it out. */

@@ -14,7 +14,7 @@ import { type FolderView, type Project, projectEntries, projectKey, sectionStand
 import { store } from "../model.ts";
 import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
-import { oneAgent } from "./add-menu.tsx";
+import { agentEntries, oneAgent, StartWith } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
 import { agentRail, EntryRows, rowSlot, treeRail, WideSlot } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
@@ -26,7 +26,7 @@ import { LensSection } from "./section.tsx";
  * conversation in it — with an "As worktree" option for git repositories — and More). Its right click and More are
  * the folder's menu.
  */
-export function ProjectLine({ project, sectionKey, children }: { project: Project; sectionKey?: string; children?: ReactNode }) {
+export function ProjectLine({ project, sectionKey, agent, group, children }: { project: Project; sectionKey?: string; agent?: string; group?: string; children?: ReactNode }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const pinKey = projectKey(project.folder);
@@ -51,16 +51,16 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 		: "@[190px]/row:pr-10 @[190px]/row:group-has-data-[sidebar=menu-action]/menu-item:pr-10 group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14!";
 	const [coloring, setColoring] = useState(false);
 	const color = s.sectionColor(pinKey);
-	const fresh = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder, worktree: false });
-	const inWorktree = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder, worktree: true });
-	const start = (agent?: string) => s.openDraft({ ...(agent ? { agent } : {}), folder: project.folder });
+	const fresh = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: false, ...(group ? { group } : {}) });
+	const inWorktree = (who: string) => s.openDraft({ agent: who, folder: project.folder, worktree: true, ...(group ? { group } : {}) });
+	const start = (who: string) => s.openDraft({ agent: who, folder: project.folder, ...(group ? { group } : {}) });
 	const menu = async (where?: { x: number; y: number }) => {
-		const one = oneAgent();
+		const who = agent ?? oneAgent()?.id;
 		const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 		const picked = await contextMenu(
 			[
-				{ id: "new", label: `New Conversation in ${name}` },
-				...(isRepo ? [{ id: "worktree", label: "New Worktree" }] : []),
+				{ id: who ? `new:${who}` : "new", label: `New Conversation in ${name}`, ...(who ? {} : { items: agentEntries("new:") }) },
+				...(isRepo ? [{ id: who ? `worktree:${who}` : "worktree", label: "New Worktree", ...(who ? {} : { items: agentEntries("worktree:") }) }] : []),
 				{ id: "sep-copy", label: "", separator: true },
 				{ id: "copy-path", label: "Copy Path" },
 				...(git?.branch ? [{ id: "copy-branch", label: "Copy Branch" }] : []),
@@ -73,8 +73,8 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 			],
 			where,
 		);
-		if (picked === "new") await fresh(one?.id);
-		if (picked === "worktree") await inWorktree(one?.id);
+		if (picked?.startsWith("new:")) await fresh(picked.slice(4));
+		if (picked?.startsWith("worktree:")) await inWorktree(picked.slice(9));
 		if (picked === "copy-path") await s.copyText(project.folder, "Copied the path.");
 		if (picked === "copy-branch" && git?.branch) await s.copyText(git.branch, `Copied ${git.branch}.`);
 		if (picked === "reveal") void bridge.reveal(project.folder);
@@ -126,12 +126,15 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 						{mark ? <StatusMark standing={mark} /> : null}
 					</CollapsibleTrigger>
 					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-project-action="more" aria-haspopup="menu" aria-label={`More for ${name}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename ${name}, pin it and more`}</TooltipContent></HoverTooltip>
-					<HoverTooltip>
-						<TooltipTrigger render={<SidebarMenuAction data-project-action="new" aria-label={`New conversation in ${name}`} onClick={() => void start(oneAgent()?.id)} />}>
-							<PlusIcon />
-						</TooltipTrigger>
-						<TooltipContent>{`New conversation in ${name}`}</TooltipContent>
-					</HoverTooltip>
+					<StartWith
+						agent={agent}
+						render={<SidebarMenuAction data-project-action="new" aria-label={`New conversation in ${name}`} />}
+						label={`New conversation in ${name} with`}
+						tooltip={(who) => (who ? `New conversation in ${name}, with ${who}` : `New conversation in ${name}: pick the agent`)}
+						onPick={(who) => void start(who)}
+					>
+						<PlusIcon />
+					</StartWith>
 				</SidebarMenuItem>
 			</SidebarMenu>
 			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", (wide ? agentRail : treeRail)(s.sidebarLayout))}>

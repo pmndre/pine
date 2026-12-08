@@ -156,18 +156,24 @@ function LooseGroupRows({ agent, entries }: { agent: string; entries: Conversati
 	);
 }
 
+interface NodeContext {
+	agent?: string;
+	folder?: string;
+	group?: string;
+}
+
 /** Unified recursive renderer for every conversation grouping level (single or combined). */
-function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth: number }) {
+function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode[]; depth: number; ctx?: NodeContext }) {
 	const s = store;
 	const filtered = s.lensView("all").filters.length > 0;
 	const searching = s.isSearching();
 	const nested = depth > 0;
 	const hasProjects = nodes.some((n) => n.kind === "folder" && Boolean(n.project));
 	const hasNamedGroups = nodes.some((n) => n.kind === "group" && Boolean(n.group));
-	const childNodes = (node: ConversationNode) =>
-		node.children?.length ? <ConversationNodes nodes={node.children} depth={depth + 1} /> : undefined;
-	const bodyOf = (node: ConversationNode, ariaLabel: string) =>
-		childNodes(node) ?? <EntryRows label={ariaLabel} entries={node.entries} />;
+	const childNodes = (node: ConversationNode, next: NodeContext = ctx) =>
+		node.children?.length ? <ConversationNodes nodes={node.children} depth={depth + 1} ctx={next} /> : undefined;
+	const bodyOf = (node: ConversationNode, ariaLabel: string, next: NodeContext = ctx) =>
+		childNodes(node, next) ?? <EntryRows label={ariaLabel} entries={node.entries} />;
 
 	if (!nodes.length) return null;
 
@@ -181,7 +187,7 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 					if (!a) return null;
 					return (
 						<AgentSection key={node.key} a={a} sessions={filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>
-							{childNodes(node)}
+							{childNodes(node, { ...ctx, agent: node.agent })}
 						</AgentSection>
 					);
 				})}
@@ -196,8 +202,8 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 				{projects.length ? (
 					<SidebarGroup data-slot="lens-section" data-section="folders" className="gap-2 pt-0">
 						{projects.map((node) => (
-							<ProjectLine key={node.key} project={node.project!} sectionKey={node.key}>
-								{childNodes(node)}
+							<ProjectLine key={node.key} project={node.project!} sectionKey={node.key} agent={ctx.agent} group={ctx.group}>
+								{childNodes(node, { ...ctx, folder: node.project!.folder })}
 							</ProjectLine>
 						))}
 					</SidebarGroup>
@@ -217,14 +223,14 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 					if (node.kind !== "group") return null;
 					if (node.group) {
 						return (
-							<ConversationGroup key={node.key} agent={node.agent} name={node.group} rows={threaded(node.entries.map((e) => e.c))}>
-								{childNodes(node)}
+							<ConversationGroup key={node.key} agent={node.agent} name={node.group} folder={ctx.folder} rows={threaded(node.entries.map((e) => e.c))}>
+								{childNodes(node, { ...ctx, agent: node.agent, group: node.group })}
 							</ConversationGroup>
 						);
 					}
 					return node.children?.length ? (
 						<LensSection key={node.key} nested name={node.key} label={hasNamedGroups ? "Ungrouped" : undefined} standing={s.entriesStanding(node.entries)}>
-							{childNodes(node)}
+							{childNodes(node, { ...ctx, agent: node.agent })}
 						</LensSection>
 					) : (
 						<LooseGroupRows key={node.key} agent={node.agent} entries={node.entries} />
@@ -247,8 +253,8 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 				if (node.kind === "folder") {
 					if (node.project) {
 						return (
-							<ProjectLine key={node.key} project={node.project} sectionKey={node.key}>
-								{childNodes(node)}
+							<ProjectLine key={node.key} project={node.project} sectionKey={node.key} agent={ctx.agent} group={ctx.group}>
+								{childNodes(node, { ...ctx, folder: node.project.folder })}
 							</ProjectLine>
 						);
 					}
@@ -261,21 +267,21 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 				if (node.kind === "agent") {
 					return (
 						<LensSection key={node.key} nested={nested} name={node.key} label={<AgentLabel id={node.agent} />} standing={s.entriesStanding(node.entries)}>
-							{bodyOf(node, `Conversations with ${node.agent}`)}
+							{bodyOf(node, `Conversations with ${node.agent}`, { ...ctx, agent: node.agent })}
 						</LensSection>
 					);
 				}
 				if (node.kind === "group") {
 					if (node.group) {
 						return (
-							<ConversationGroup key={node.key} agent={node.agent} name={node.group} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key}>
-								{childNodes(node)}
+							<ConversationGroup key={node.key} agent={node.agent} name={node.group} folder={ctx.folder} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key}>
+								{childNodes(node, { ...ctx, agent: node.agent, group: node.group })}
 							</ConversationGroup>
 						);
 					}
 					return (
 						<LensSection key={node.key} nested={nested} name={node.key} label={hasNamedGroups ? "Ungrouped" : undefined} standing={s.entriesStanding(node.entries)}>
-							{bodyOf(node, "Conversations")}
+							{bodyOf(node, "Conversations", { ...ctx, agent: node.agent })}
 						</LensSection>
 					);
 				}

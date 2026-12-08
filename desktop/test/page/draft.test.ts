@@ -8,6 +8,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { sandboxAvailable } from "../../../src/security.ts";
 import { mockMsg } from "../../../test/support/harness.ts";
+import { projectKey } from "../../src/lenses.ts";
 import { openPage } from "../support/page.ts";
 
 const sandboxed = { skip: !sandboxAvailable() && "no sandbox on this system" };
@@ -286,3 +287,31 @@ test("concurrent double-submit on a worktree draft does not re-materialize, rest
 	);
 });
 
+test("opening a folder draft for a specific agent unfolds that agent's folder instead of the front agent's", async (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-draft-shared-")));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+	const p = await openPage({ agents: { main: {}, dev: {}, snatch: {} } });
+	t.after(() => p.close());
+
+	p.store.setScope(["main", "dev", "snatch"]);
+	p.store.setGroupBy(["agent", "folder", "time"], "all");
+
+	// Active conversation is snatch in the shared folder, and dev's folder section is collapsed.
+	await p.store.openDraft({ agent: "snatch", folder: dir });
+	assert.equal(p.tab().agent, "snatch");
+	const devFolderKey = `agent:dev/${projectKey(dir)}`;
+	const devTodayKey = `${devFolderKey}/today`;
+	p.store.toggleSection(devFolderKey);
+	p.store.toggleSection(devTodayKey);
+	assert.equal(p.store.sectionOpen(devFolderKey), false);
+	assert.equal(p.store.sectionOpen(devTodayKey), false);
+
+	// Opening a draft for dev in the same folder opens under dev (never reusing snatch's draft) and reveals dev's folder.
+	const devDraft = await p.store.openDraft({ agent: "dev", folder: dir });
+	assert.equal(devDraft?.agent, "dev");
+	assert.equal(p.tab().agent, "dev");
+	assert.ok(samePlace(p.tab().folder, dir));
+	assert.equal(p.store.sectionOpen(devFolderKey), true);
+	assert.equal(p.store.sectionOpen(devTodayKey), true);
+});
