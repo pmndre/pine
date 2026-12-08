@@ -881,7 +881,7 @@ export class AgentManager {
 		this.approvals = deps.approvals;
 		this.log = deps.log;
 		this.acp = new AcpHost(deps.cfg, deps.log, (id) => this.acpConversation(id));
-		this.limiter = new Limiter(deps.cfg.limits.maxConcurrentRuns);
+		this.limiter = new Limiter(deps.cfg.limits.maxConcurrentRuns, () => this.syncQueue(this.limiter));
 		this.slots = new SlotBook(
 			this.kv.get<Record<string, Array<Occupant | undefined>>>("slots") ?? undefined,
 			(all) => this.kv.set("slots", all),
@@ -1278,6 +1278,17 @@ export class AgentManager {
 
 	/** The queues of the models that have a limit of runs of their own (`limits.models`), by the model's whole name. */
 	private modelQueues = new Map<string, Limiter>();
+	/** Tasks currently waiting for a model slot in a Limiter, by task id. */
+	private waiting = new Map<number, {
+		task: Task;
+		limiter: Limiter;
+		model?: string;
+		since: number;
+		position?: number;
+		waiting?: number;
+		active?: number;
+		max?: number;
+	}>();
 
 	/**
 	 * The queue a run on this model waits in: the model's own where the owner gave it a number of runs at a time
@@ -1288,9 +1299,65 @@ export class AgentManager {
 		const max = ref !== undefined ? this.cfg.limits.models[ref] : undefined;
 		if (ref === undefined || max === undefined) return this.limiter;
 		let queue = this.modelQueues.get(ref);
-		if (!queue) this.modelQueues.set(ref, (queue = new Limiter(max)));
+		if (!queue) {
+			const made = new Limiter(max, () => this.syncQueue(made));
+			this.modelQueues.set(ref, (queue = made));
+		}
 		queue.setMax(max);
 		return queue;
+	}
+
+	/** Publish `agent/<id>/queued` whenever a task enters a limiter queue or its place in line changes. */
+	private syncQueue(limiter: Limiter): void {
+		const list = limiter.waitingList();
+		const stats = limiter.stats;
+		const present = new Set<number>();
+		for (const entry of list) {
+			if (entry.key === undefined) continue;
+			present.add(entry.key);
+			const w = this.waiting.get(entry.key);
+			if (!w) continue;
+			const session = this.tasks.get(w.task.id)?.session ?? w.task.session;
+			w.task.session = session;
+			if (w.position === entry.position && w.waiting === stats.waiting && w.active === stats.active && w.max === stats.max) continue;
+			w.position = entry.position;
+			w.waiting = stats.waiting;
+			w.active = stats.active;
+			w.max = stats.max;
+			const origin = session.startsWith("_t") ? this.parentConversation(w.task) : undefined;
+			this.bus.publish(
+				`agent/${w.task.agent}/queued`,
+				{
+					task: w.task.id,
+					agent: w.task.agent,
+					session,
+					root: w.task.meta.root ?? w.task.id,
+					parent: w.task.parent,
+					depth: w.task.depth,
+					kind: w.task.kind,
+					label: w.task.meta.label,
+					...(origin ? { origin } : {}),
+					position: entry.position,
+					waiting: stats.waiting,
+					active: stats.active,
+					max: stats.max,
+					...(w.model ? { model: w.model } : {}),
+					since: w.since,
+				},
+				{ persist: false, source: `agent:${w.task.agent}` },
+			);
+		}
+		for (const [id, w] of this.waiting) {
+			if (w.limiter === limiter && !present.has(id)) this.waiting.delete(id);
+		}
+	}
+
+	/** Take a task out of its limiter queue immediately (cancelled, withdrawn, or shutting down). */
+	private dropQueued(id: number): void {
+		const w = this.waiting.get(id);
+		if (!w) return;
+		this.waiting.delete(id);
+		w.limiter.drop(id);
 	}
 
 	/** The model a run of this task is on, as "provider/id": the one a sub-agent was given, its conversation's, its agent's, or the default. */
@@ -1733,6 +1800,7 @@ export class AgentManager {
 		if (t.status !== "pending" || t.meta.compact) return undefined;
 		this.tasks.take([t.id]);
 		this.taints.delete(t.id);
+		this.dropQueued(t.id);
 		const res: TaskResult = { id: t.id, agent: t.agent, status: "cancelled", text: "", error: "withdrawn" };
 		for (const w of this.waiters.get(t.id) ?? []) w(res);
 		this.waiters.delete(t.id);
@@ -1768,6 +1836,7 @@ export class AgentManager {
 		}
 		const t = this.tasks.get(id);
 		if (t?.status !== "pending") return false;
+		this.dropQueued(t.id);
 		this.finish(t, "cancelled", "", "cancelled", undefined);
 		return true;
 	}
@@ -2061,6 +2130,28 @@ export class AgentManager {
 					...(origin ? { origin } : {}),
 				};
 			}),
+			queued: [...this.waiting.values()]
+				.filter((w) => w.position !== undefined)
+				.sort((a, b) => a.position! - b.position! || a.since - b.since)
+				.map((w) => {
+					const session = this.tasks.get(w.task.id)?.session ?? w.task.session;
+					const origin = session.startsWith("_t") ? this.parentConversation(w.task) : undefined;
+					return {
+						task: w.task.id,
+						agent: w.task.agent,
+						session,
+						kind: w.task.kind,
+						position: w.position!,
+						waiting: w.waiting!,
+						active: w.active!,
+						max: w.max!,
+						...(w.model ? { model: w.model } : {}),
+						since: w.since,
+						...(w.task.parent !== undefined ? { parent: w.task.parent } : {}),
+						...(w.task.meta.label ? { label: w.task.meta.label } : {}),
+						...(origin ? { origin } : {}),
+					};
+				}),
 			sessions: [...this.lives.values()].map((l) => ({ agent: l.agent.id, session: l.key, busy: Boolean(l.current), tainted: l.tainted, trust: l.trust, mode: l.mode(), context: contextOf(l.session, this.acp), cost: sessionCostOf(l.session, this.acp), quota: this.quotas.get(l.session?.model?.provider) })),
 			modes: Object.fromEntries(Object.values(this.cfg.agents).map((a) => [a.id, a.mode])),
 		};
@@ -5093,6 +5184,7 @@ export class AgentManager {
 		this.programs.close();
 		this.denials.stop();
 		this.approvals.denyAll("shutdown");
+		for (const id of [...this.waiting.keys()]) this.dropQueued(id);
 		for (const r of this.running.values()) {
 			r.cancelled = true;
 			void r.live?.session.abort().catch(() => {});
@@ -5124,7 +5216,17 @@ export class AgentManager {
 		const agent = this.cfg.agents[task.agent];
 		if (!agent) return this.finish(task, "failed", "", `agent ${task.agent} no longer exists`, undefined);
 		// (In its model server's own queue, where that server has a limit of its own.)
-		const slot = await this.limiterOf(this.modelRefOf(task, agent)).acquire(task.priority);
+		const ref = this.modelRefOf(task, agent);
+		const limiter = this.limiterOf(ref);
+		const perModel = limiter !== this.limiter ? ref : undefined;
+		this.waiting.set(task.id, { task, limiter, model: perModel, since: Date.now() });
+		let slot: Slot | undefined;
+		try {
+			slot = await limiter.tryAcquire(task.priority, task.id);
+		} finally {
+			this.waiting.delete(task.id);
+		}
+		if (!slot) return;
 		const stored = this.tasks.get(task.id);
 		if (this.stopping || stored?.status !== "pending") return slot.release();
 		task.session = stored.session;

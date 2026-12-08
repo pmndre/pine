@@ -13,13 +13,16 @@ export const StatusMarkWaits: Story = { args: { standing: "waits" } };
 /** An agent is at work. */
 export const StatusMarkWorking: Story = { args: { standing: "working" } };
 
+/** A turn is waiting in line for a free model slot. */
+export const StatusMarkQueued: Story = { args: { standing: "queued" } };
+
 /** Something new that the owner has not seen. */
 export const StatusMarkUnread: Story = { args: { standing: "unread" } };
 
 /** The last run failed, and the owner has not looked at it. */
 export const StatusMarkFailed: Story = { args: { standing: "failed" } };
 
-const ALL: Standing[] = ["waits", "working", "failed", "unread"];
+const ALL: Standing[] = ["waits", "working", "queued", "failed", "unread"];
 
 /** Every state in one column, as the side bar stacks them: each mark is the same box, and their centres line up. */
 export const StatusMarkColumn: Story = {

@@ -297,7 +297,7 @@ export function passes(filters: readonly Filter[], pinned: boolean, standing: St
 	const unread = filters.includes("unread");
 	const working = filters.includes("working");
 	if (!unread && !working) return true;
-	return standing === "working" ? working : standing !== undefined && unread;
+	return standing === "working" || standing === "queued" ? working : standing !== undefined && unread;
 }
 
 /** A section of conversation rows across agents: Pinned, a day by time, or the one list. */

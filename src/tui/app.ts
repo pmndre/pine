@@ -79,6 +79,8 @@ interface Tab {
 	/** Top-level tasks shown in this tab, and the ones still running. */
 	roots: Set<number>;
 	running: Set<number>;
+	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
+	queued: Map<number, { task: number; position: number; waiting: number; active: number; max: number; model?: string; since: number }>;
 	/** Prompts sent from here whose task has not reported in yet. */
 	awaiting: string[];
 	/** The assistant message currently being streamed, per task. */
@@ -1711,10 +1713,20 @@ export class PineTui {
 			},
 		);
 		this.tui.start();
+		let lastQueuedSec = 0;
 		this.spinner = setInterval(() => {
-			if (!this.tabs.some((t) => t.running.size || [...t.children.values()].some((x) => x.running))) return;
-			this.frame++;
-			this.tui.requestRender();
+			if (this.tabs.some((t) => t.running.size || [...t.children.values()].some((x) => x.running))) {
+				this.frame++;
+				this.tui.requestRender();
+				return;
+			}
+			if (this.tabs.some((t) => t.queued.size)) {
+				const sec = Math.floor(Date.now() / 1000);
+				if (sec !== lastQueuedSec) {
+					lastQueuedSec = sec;
+					this.tui.requestRender();
+				}
+			}
 		}, 120);
 		this.spinner.unref?.();
 		// What a conversation's commands left running is not an event: it is asked for on the timer
@@ -1823,7 +1835,7 @@ export class PineTui {
 				{ component: body, basis: 0, grow: 1, shrink: 1, minSize: 1 },
 				{ component: this.dock, basis: "auto", grow: 0, shrink: 1, minSize: 1 },
 			]),
-			roots: new Set(), running: new Set(), awaiting: [], blocks: new Map(), thoughts: new Map(), tools: new Map(), streamed: new Map(), approvals: new Map(), baseDepth: 0, children: new Map(),
+			roots: new Set(), running: new Set(), queued: new Map(), awaiting: [], blocks: new Map(), thoughts: new Map(), tools: new Map(), streamed: new Map(), approvals: new Map(), baseDepth: 0, children: new Map(),
 			unread: false, startedAt: 0, toolCalls: 0, tokens: { input: 0, output: 0, cached: 0 }, thinking: false, lines: [], attachments: [], pauseNoted: false, files: new Set(),
 		};
 		this.tabs.push(tab);
@@ -2399,7 +2411,7 @@ export class PineTui {
 		if (tab.kind !== "chat") return this.flash("switch to a conversation tab first");
 		const r = redo ? await this.client.redo(tab.agent, tab.session) : await this.client.undo(tab.agent, tab.session);
 		tab.doc.clear();
-		for (const live of [tab.roots, tab.running, tab.blocks, tab.thoughts, tab.tools, tab.streamed, tab.children]) live.clear();
+		for (const live of [tab.roots, tab.running, tab.queued, tab.blocks, tab.thoughts, tab.tools, tab.streamed, tab.children]) live.clear();
 		tab.awaiting = [];
 		tab.thinking = false;
 		this.endWork(tab);
@@ -2673,7 +2685,7 @@ export class PineTui {
 			}
 			return false;
 		}
-		if (matchesKey(data, "escape") && this.active.running.size) return void this.stopRunning(this.active), true;
+		if (matchesKey(data, "escape") && (this.active.running.size || this.active.queued.size)) return void this.stopRunning(this.active), true;
 		// Between two rounds of a goal nothing runs, but the next round is about to start: esc holds it back.
 		if (matchesKey(data, "escape") && this.active.goal?.status === "active") return void this.loopCmd("goal", "pause").catch((e) => this.flash(errText(e))), true;
 		if (matchesKey(data, "escape") && this.active.swarm?.status === "active") return void this.loopCmd("swarm", "pause").catch((e) => this.flash(errText(e))), true;
@@ -3067,6 +3079,12 @@ export class PineTui {
 	 * alone a message that was waiting when it was pressed.
 	 */
 	private async stopRunning(tab: Tab): Promise<void> {
+		if (!tab.running.size) {
+			if (!tab.queued.size) return;
+			for (const id of [...tab.queued.keys()]) await this.client.cancel(id).catch(() => {});
+			this.flash("cancelling…", 1500);
+			return;
+		}
 		const recent = tab.stopped && Date.now() - tab.stopped.at < STOP_GRACE ? tab.stopped : undefined;
 		const ids = [...tab.running].filter((id) => !recent?.spared.has(id));
 		if (!ids.length) return this.flash("stopped. This is your next message being answered; esc again in a moment stops it too", 4000);
@@ -3303,7 +3321,7 @@ export class PineTui {
 				getArgumentCompletions: (prefix) => this.loopCompletions("swarm", prefix),
 				run: (args) => this.loopCmd("swarm", args.trim()),
 			},
-			{ name: "stop", description: "Stop what the agent is doing (also: esc)", run: () => (this.active.running.size ? this.stopRunning(this.active) : this.flash("nothing is running")) },
+			{ name: "stop", description: "Stop what the agent is doing (also: esc)", run: () => (this.active.running.size || this.active.queued.size ? this.stopRunning(this.active) : this.flash("nothing is running")) },
 			{
 				name: "model", description: "Show or switch this conversation's model", argumentHint: "[provider/id|default]",
 				getArgumentCompletions: async (prefix) => {
@@ -3373,6 +3391,7 @@ export class PineTui {
 					const lines = [
 						`${c.gray("model slots")} ${s.limiter.active}/${s.limiter.max} busy, ${s.limiter.waiting} waiting`,
 						...s.running.map((r: any) => `${c.yellow("●")} task #${r.task} ${r.agent}/${r.session} ${c.gray(r.kind)}`),
+						...(s.queued ?? []).map((q: any) => `${c.yellow("◷")} task #${q.task} ${q.agent}/${q.session} ${c.gray(`${q.kind} · ${q.waiting > 1 ? `#${q.position} of ${q.waiting}` : `#${q.position}`} in line${q.model ? ` (${q.model})` : ""}`)}`),
 						...s.sessions.map((x: any) => `${c.gray("session")} ${x.agent}/${x.session}${x.busy ? c.yellow(" busy") : ""}${x.tainted ? c.yellow(` tainted: ${x.tainted}`) : ""}`),
 					];
 					this.say(this.active, lines.join("\n"));
@@ -3754,6 +3773,50 @@ export class PineTui {
 			if (t.kind !== "task") continue;
 			if (kind === "started" && p.parent !== undefined && t.roots.has(p.parent)) t.roots.add(p.task);
 			if (t.roots.has(p.task)) this.live(t, kind, p, (p.depth ?? 0) - t.baseDepth);
+		}
+
+		if (kind === "queued" && typeof p.task === "number") {
+			const q = {
+				task: p.task,
+				position: Number(p.position) || 1,
+				waiting: Number(p.waiting) || 1,
+				active: Number(p.active) || 0,
+				max: Number(p.max) || 1,
+				...(typeof p.model === "string" ? { model: p.model } : {}),
+				since: typeof p.since === "number" ? p.since : Date.now(),
+			};
+			let changed = false;
+			if (isConversationTurn(p)) {
+				const own = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+				if (own && !own.running.has(q.task)) {
+					own.queued.set(q.task, q);
+					own.roots.add(q.task);
+					changed = true;
+				}
+			}
+			for (const t of this.tabs) {
+				if (t.kind === "task" && t.task === q.task && !t.running.has(q.task)) {
+					t.queued.set(q.task, q);
+					changed = true;
+				}
+			}
+			if (changed) this.tui.requestRender();
+			return;
+		}
+
+		if (kind === "withdrawn" && typeof p.task === "number") {
+			let changed = false;
+			for (const t of this.tabs) {
+				if (t.queued.delete(p.task)) changed = true;
+			}
+			if (changed) this.tui.requestRender();
+			return;
+		}
+
+		if (kind === "started" || kind === "done" || kind === "failed") {
+			if (typeof p.task === "number") {
+				for (const t of this.tabs) t.queued.delete(p.task);
+			}
 		}
 
 		if (kind === "steered") {
@@ -4199,6 +4262,14 @@ export class PineTui {
 				const info = this.agents.find((a) => a.id === id);
 				if (info) info.mode = mode as any;
 			}
+			for (const t of this.tabs) {
+				t.queued.clear();
+				for (const q of s.queued ?? []) {
+					if ((t.kind === "chat" && t.agent === q.agent && t.session === q.session && isConversationTurn({ depth: q.parent === undefined ? 0 : 1, kind: q.kind, session: q.session })) || (t.kind === "task" && t.task === q.task)) {
+						if (!t.running.has(q.task)) t.queued.set(q.task, q);
+					}
+				}
+			}
 			// Bypass that stopped applying must not go unnoticed.
 			for (const t of this.tabs) {
 				if (t.kind !== "chat" || t.pauseNoted || !this.bypassPaused(t)) continue;
@@ -4222,7 +4293,7 @@ export class PineTui {
 		this.tabs.forEach((t, i) => {
 			const name = t.kind === "events" ? "events" : t.kind === "task" ? `${t.agent}↳#${t.task}` : !this.hasTitle(t.agent, t.session) ? t.agent : `${t.agent}·${this.titleOf(t.agent, t.session)}`;
 			// A question that waits comes first: its task is still running, and a spinner would hide that it waits for the owner.
-			const mark = t.approvals.size ? c.yellow("!") : t.running.size ? c.yellow(SPINNER[this.frame % SPINNER.length]) : t.unread ? c.accent("•") : " ";
+			const mark = t.approvals.size ? c.yellow("!") : t.running.size ? c.yellow(SPINNER[this.frame % SPINNER.length]) : t.queued.size ? c.yellow("◷") : t.unread ? c.accent("•") : " ";
 			const star = t.kind === "chat" && this.pins.has(`${t.agent}:${t.session}`) ? "★ " : "";
 			const label = ` ${i + 1} ${star}${short(name, 22)} `;
 			line.add(t === this.active ? c.bgAccent(label) : c.gray(label), () => this.activate(t));
@@ -4286,6 +4357,15 @@ export class PineTui {
 			if (t.goal?.status === "active") parts.unshift(`goal · round ${t.goal.round} of ${t.goal.until}`);
 			if (t.swarm?.status === "active") parts.unshift(`swarm · round ${t.swarm.round} of ${t.swarm.until}`);
 			line = `${c.yellow(SPINNER[this.frame % SPINNER.length])} ${c.gray(parts.join(" · "))}`;
+		} else if (t.queued.size) {
+			const q = [...t.queued.values()].sort((a, b) => a.position - b.position || a.since - b.since)[0];
+			const secs = Math.max(0, Math.round((Date.now() - q.since) / 1000));
+			const place = q.waiting > 1 ? `#${q.position} of ${q.waiting} in line` : `#${q.position} in line`;
+			const slots = q.model ? `${q.model} (${q.active}/${q.max} busy)` : `${q.active}/${q.max} busy`;
+			const parts = ["queued", place, slots, `${secs}s`, "esc to stop"];
+			if (t.goal?.status === "active") parts.unshift(`goal · round ${t.goal.round} of ${t.goal.until}`);
+			if (t.swarm?.status === "active") parts.unshift(`swarm · round ${t.swarm.round} of ${t.swarm.until}`);
+			line = `${c.yellow("◷")} ${c.gray(parts.join(" · "))}`;
 		} else if (t.goal?.status === "active") line = c.gray(`◎ goal · round ${t.goal.round} of ${t.goal.until} · checking whether it is met · esc to pause`);
 		// A swarm between two turns of its lead: pine looks at the board, or has the answer checked.
 		else if (t.swarm?.status === "active") line = c.gray(`◎ swarm · round ${t.swarm.round} of ${t.swarm.until} · ${t.swarm.checking ? "checking the answer" : "looking at the board"} · esc to pause`);

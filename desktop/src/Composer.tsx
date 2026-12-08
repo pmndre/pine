@@ -421,7 +421,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			e.preventDefault();
 			return void send(e.altKey ? "queue" : "steer");
 		}
-		if (e.key === "Escape" && tab.busy) {
+		if (e.key === "Escape" && (tab.busy || tab.isQueued)) {
 			e.preventDefault();
 			return void store.stop(tab);
 		}
@@ -788,11 +788,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									</TooltipContent>
 								</HoverTooltip>
 							) : null}
-							{tab.busy && !text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length ? (
+							{(tab.busy || tab.isQueued) && !text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length ? (
 								<HoverTooltip>
-									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label="Stop" />}><SquareIcon /></TooltipTrigger>
+									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7" onClick={() => void store.stop(tab)} data-action="stop" aria-label={tab.busy ? "Stop" : "Cancel queued"} />}><SquareIcon /></TooltipTrigger>
 									<TooltipContent>
-										Stop
+										{tab.busy ? "Stop" : "Cancel queued"}
 										<Kbd>esc</Kbd>
 									</TooltipContent>
 								</HoverTooltip>

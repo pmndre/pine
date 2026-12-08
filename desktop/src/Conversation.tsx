@@ -55,7 +55,7 @@ import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
 import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
-import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
+import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
 import { isQuotePart, sameSource } from "../../src/quotes.ts";
 
@@ -470,12 +470,14 @@ function SteerLine({ tab, steer }: { tab: Tab; steer: Steer }) {
 	);
 }
 
-/** Under a message queued for after the current work (⌥↩): pull it back to edit, or cancel it. */
+/** Under a message waiting to start (queued after the current work, or waiting for a model slot): pull it back to edit, or cancel it. */
 function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable: boolean }) {
-	if (!editable) return <span data-slot="queued" className="font-normal">queued, after the current work</span>;
+	const slot = tab.queued.get(task);
+	const label = slot ? `queued · ${queuePlace(slot)}` : "queued, after the current work";
+	if (!editable) return <span data-slot="queued" className="font-normal">{label}</span>;
 	return (
 		<span data-slot="queued" className="flex flex-wrap items-center justify-end gap-1">
-			<span className="font-normal">queued, after the current work</span>
+			<span className="font-normal">{label}</span>
 			<WaitingActions tab={tab} task={task} editLabel="Edit queued message" editTip="Edit: pulls this message back into the input box before it starts" cancelLabel="Cancel queued message" cancelTip="Cancel: removes this queued message before it starts" />
 		</span>
 	);
@@ -859,7 +861,8 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "user": {
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : typeof item.waits === "number" ? <QueuedLine tab={tab} task={item.waits} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (
@@ -1245,7 +1248,7 @@ function FindBar({ root, close, initial }: { root: () => HTMLElement | null; clo
 
 /** The line above the input: what is going on right now, and the way to stop it. */
 function StatusLine({ tab }: { tab: Tab }) {
-	useTick(1000, tab.busy);
+	useTick(1000, tab.busy || tab.isQueued);
 	// What this conversation was asked. A question of another conversation this tab holds (that one has no
 	// tab of its own) is said as waiting there, and never answered from here.
 	const waiting = [...tab.approvals.values()].filter((a) => !isPick(a.req) || store.ownAsk(tab, a.req));
@@ -1267,6 +1270,20 @@ function StatusLine({ tab }: { tab: Tab }) {
 	);
 	if (!tab.busy) {
 		if (waiting.length) return line(<TriangleAlertIcon />, isPick(waiting[0].req) ? "A question is waiting for your answer." : "A request is waiting for your approval.", approval ? <Button variant="outline" size="xs" data-action="open" onClick={() => store.ask(approval.req.id)}>Open</Button> : null, true, isPick(waiting[0].req) ? "question" : "approval");
+		const queued = tab.firstQueued;
+		if (queued) {
+			const secs = Math.max(0, Math.round((Date.now() - queued.since) / 1000));
+			const slots = queued.model ? `${queued.model} (${queued.active}/${queued.max} busy)` : `${queued.active}/${queued.max} busy`;
+			const parts = [
+				goal ? `goal · round ${goal.round} of ${goal.until}` : "",
+				swarm ? `swarm · round ${swarm.round} of ${swarm.until}` : "",
+				"queued",
+				queuePlace(queued),
+				slots,
+				clock(secs),
+			].filter(Boolean);
+			return line(<ClockIcon />, parts.join(" · "), <Button variant="outline" size="xs" data-action="cancel-queued" onClick={() => void store.cancelQueued(tab, queued.task)}>Cancel</Button>, false, "queued");
+		}
 		if (swarm) return line(<UsersIcon />, `swarm · round ${swarm.round} of ${swarm.until} · ${swarm.checking ? "checking the answer" : "looking at the board"}`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setSwarm(tab, "pause")}>Pause</Button>, false, "swarm");
 		if (goal) return line(<TargetIcon />, `goal · round ${goal.round} of ${goal.until} · checking whether it is met`, <Button variant="outline" size="xs" data-action="pause" onClick={() => void store.setGoal(tab, "pause")}>Pause</Button>, false, "goal");
 		if (held) return line(<TriangleAlertIcon />, `${held.req.agent} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
@@ -1981,7 +1998,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<StatusLine tab={tab} />
 					{chat ? (
 						<Composer tab={tab} host={slot} />
-					) : tab.busy ? (
+					) : tab.busy || tab.isQueued ? (
 						<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="outline" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
 					) : null}
 				</div>

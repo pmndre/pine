@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -351,6 +351,8 @@ export class Tab extends Model {
 
 	roots = new Set<number>();
 	running = new Set<number>();
+	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
+	queued = new Map<number, QueuedTask>();
 	awaiting: string[] = [];
 	answers = new Map<number, Of<"answer">>();
 	streamed = new Set<number>();
@@ -476,6 +478,19 @@ export class Tab extends Model {
 		return this.draftSetup !== undefined;
 	}
 
+	get isQueued(): boolean {
+		return this.queued.size > 0;
+	}
+
+	/** The task of this tab closest to the front of its waiting line, if any. */
+	get firstQueued(): QueuedTask | undefined {
+		let best: QueuedTask | undefined;
+		for (const q of this.queued.values()) {
+			if (!best || q.position < best.position || (q.position === best.position && q.since < best.since)) best = q;
+		}
+		return best;
+	}
+
 	get drafted(): boolean {
 		return !!(this.draft.trim() || this.attachments.length || this.quotes.length);
 	}
@@ -548,7 +563,7 @@ export class Tab extends Model {
 
 	clear(): void {
 		this.items = [];
-		for (const live of [this.roots, this.running, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
+		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
 		this.work = this.said = this.lastThought = this.steps = this.folded = undefined;
 		this.thinking = false;
@@ -766,6 +781,8 @@ export class Store extends Model {
 	busy = new Map<string, Set<number>>();
 	/** When the current turn of each busy conversation started (ms since epoch): "agent:session". */
 	busySince = new Map<string, number>();
+	/** Conversations with a turn waiting for a model slot in a daemon limiter, whether a tab shows them or not: "agent:session". */
+	queued = new Map<string, Map<number, QueuedTask>>();
 	/** Running child tasks (sub-agents and one-off delegated runs) keyed by task id, shown under their parent conversation in the side bar. */
 	subtasks = new Map<number, ActiveSubtask>();
 	/** Git summary per repository folder path, for the side bar. */
@@ -1331,6 +1348,7 @@ export class Store extends Model {
 	get working(): number {
 		const keys = new Set<string>();
 		for (const [key, tasks] of this.busy) if (tasks.size) keys.add(key);
+		for (const [key, tasks] of this.queued) if (tasks.size) keys.add(key);
 		for (const s of this.subtasks.values()) keys.add(`${s.origin.agent}:${s.origin.session}`);
 		return keys.size;
 	}
@@ -1668,6 +1686,7 @@ export class Store extends Model {
 		this.pins = new Set();
 		this.busy = new Map();
 		this.busySince = new Map();
+		this.queued = new Map();
 		this.subtasks = new Map();
 		this.gitFolders = new Map();
 		this.gitWorktrees = new Map();
@@ -2330,6 +2349,7 @@ export class Store extends Model {
 		convRefs: Array<[string, Conversation[], number]>;
 		endedSize: number;
 		busySize: number;
+		queuedSize: number;
 		standingBySession?: Map<string, Standing>;
 		standingByAgent?: Map<string, Standing>;
 		allEntries?: Entry[];
@@ -2355,6 +2375,7 @@ export class Store extends Model {
 			m.convsSize === this.conversations.size &&
 			m.endedSize === this.ended.size &&
 			m.busySize === this.busy.size &&
+			m.queuedSize === this.queued.size &&
 			m.convRefs.every(([id, ref, len]) => {
 				const cur = this.conversations.get(id);
 				return cur === ref && cur.length === len;
@@ -2373,6 +2394,7 @@ export class Store extends Model {
 			convRefs,
 			endedSize: this.ended.size,
 			busySize: this.busy.size,
+			queuedSize: this.queued.size,
 		};
 		this.sideMemo = next;
 		return next;
@@ -2393,6 +2415,13 @@ export class Store extends Model {
 			if (sep < 0) continue;
 			raise(bySession, key, "working");
 			raise(byAgent, key.slice(0, sep), "working");
+		}
+		for (const [key, tasks] of this.queued) {
+			if (!tasks.size) continue;
+			const sep = key.indexOf(":");
+			if (sep < 0) continue;
+			raise(bySession, key, "queued");
+			raise(byAgent, key.slice(0, sep), "queued");
 		}
 		for (const [key, kind] of this.ended) {
 			const sep = key.indexOf(":");
@@ -2416,6 +2445,10 @@ export class Store extends Model {
 			if (t.busy) {
 				raise(bySession, key, "working");
 				raise(byAgent, t.agent, "working");
+			}
+			if (t.isQueued) {
+				raise(bySession, key, "queued");
+				raise(byAgent, t.agent, "queued");
 			}
 			if (t.unread) {
 				raise(bySession, key, "unread");
@@ -2947,7 +2980,7 @@ export class Store extends Model {
 	calling(agent: string): { agent: string; session: string; standing: Standing } | undefined {
 		const sessions = new Set<string>();
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
-		for (const key of [...this.busy.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		for (const key of [...this.busy.keys(), ...this.queued.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
 		let most: { agent: string; session: string; standing: Standing } | undefined;
 		for (const session of sessions) {
 			const standing = this.standing(agent, [session]);
@@ -2965,6 +2998,17 @@ export class Store extends Model {
 		}
 		if (out.length > 1) out.sort((a, b) => a.started - b.started || a.task - b.task);
 		return out;
+	}
+
+	/** The task of a conversation closest to the front of its waiting line, if any. */
+	queuedOf(agent: string, session: string): QueuedTask | undefined {
+		const map = this.queued.get(`${agent}:${session}`);
+		if (!map?.size) return undefined;
+		let best: QueuedTask | undefined;
+		for (const q of map.values()) {
+			if (!best || q.position < best.position || (q.position === best.position && q.since < best.since)) best = q;
+		}
+		return best;
 	}
 
 	/** Whether an agent is at work in a conversation, open in a tab or not. */
@@ -4253,6 +4297,15 @@ export class Store extends Model {
 			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
 		}
 		for (const t of history) this.past(tab, t);
+		const knownQueued = this.queued.get(`${agent}:${session}`);
+		if (knownQueued) {
+			for (const [id, q] of knownQueued) {
+				if (!done.has(id) && !tab.running.has(id)) {
+					tab.queued.set(id, q);
+					tab.roots.add(id);
+				}
+			}
+		}
 		const told = new Set(history.map((t) => t.id));
 		for (const t of history) {
 			if (t.status === "pending" || !prevAwaiting.length) continue;
@@ -4319,9 +4372,9 @@ export class Store extends Model {
 			const kind = e.topic.split("/")[2];
 			const task = Number(p.task);
 			const root = Number(p.root ?? p.task);
-			const covered = kind !== "steered" && kind !== "withdrawn" && (replayed.has(task) || replayed.has(root));
+			const covered = kind !== "steered" && kind !== "withdrawn" && kind !== "queued" && (replayed.has(task) || replayed.has(root));
 			if (replayedSeq > 0 && covered && typeof e.seq === "number" && e.seq <= replayedSeq) continue;
-			if (kind === "withdrawn" || (!done.has(task) && !done.has(root))) this.turnEvent(kind, p, e, (t) => t === tab);
+			if (kind === "withdrawn" || (kind === "queued" ? !done.has(task) && !tab.running.has(task) : !done.has(task) && !done.has(root))) this.turnEvent(kind, p, e, (t) => t === tab);
 			// Its message is not waited for any more.
 			else if (kind === "started" && p.depth === 0) tab.awaiting = tab.awaiting.filter((x) => !ownMessage(p.prompt, x));
 		}
@@ -4434,9 +4487,34 @@ export class Store extends Model {
 	/** Waiting message ids currently being withdrawn, so a double click does not fire twice. */
 	private withdrawing = new Set<number>();
 
+	/** Mark any user bubble belonging to `task` dirty so its queued/waiting footer redraws. */
+	private bumpTaskItem(tab: Tab, task: number): void {
+		for (const it of tab.items) if (it.t === "user" && (it.task === task || it.waits === task)) it.v++;
+	}
+
+	/** Remove a task from limiter-queued state across store and open tabs (it started, ended, or was withdrawn). */
+	private clearQueued(task: number): void {
+		let changed = false;
+		for (const [key, map] of this.queued) {
+			if (map.delete(task)) {
+				if (!map.size) this.queued.delete(key);
+				changed = true;
+			}
+		}
+		for (const tab of this.tabs) {
+			if (tab.queued.delete(task)) {
+				this.bumpTaskItem(tab, task);
+				this.dirty.add(tab);
+				changed = true;
+			}
+		}
+		if (changed) this.dirty.add(this);
+	}
+
 	/** Remove a withdrawn waiting message (and any standalone media for it) from a tab; returns what was removed, if still present. */
 	private dropWaiting(tab: Tab, task: number): { item?: Of<"user">; files?: Attachment[] } {
 		const hadRoot = tab.roots.delete(task);
+		this.clearQueued(task);
 		const item = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && (x.steer?.task === task || x.task === task));
 		if (!item) return hadRoot ? {} : {};
 		const files = this.sentFiles.get(item);
@@ -5672,6 +5750,7 @@ export class Store extends Model {
 				taints: [...this.taints],
 				sessionModes: [...this.sessionModes],
 				busy: [...this.busy].map(([k, v]) => [k, [...v], this.busySince.get(k)]),
+				queued: [...this.queued].map(([k, m]) => [k, [...m.values()]]),
 				subtasks: [...this.subtasks],
 				modes: this.agents.map((a) => [a.id, a.mode]),
 			});
@@ -5684,6 +5763,37 @@ export class Store extends Model {
 				if (!s.running.some((r) => `${r.agent}:${r.session}` === key && tasks.has(r.task))) {
 					this.busy.delete(key);
 					this.busySince.delete(key);
+				}
+			}
+			const nextQueued = new Map<string, Map<number, QueuedTask>>();
+			const queuedByTask = new Map<number, QueuedTask>();
+			for (const q of s.queued ?? []) {
+				queuedByTask.set(q.task, q);
+				if (isConversationTurn({ depth: q.parent === undefined ? 0 : 1, kind: q.kind, session: q.session })) {
+					const key = `${q.agent}:${q.session}`;
+					if (!nextQueued.has(key)) nextQueued.set(key, new Map());
+					nextQueued.get(key)!.set(q.task, q);
+				}
+			}
+			this.queued = nextQueued;
+			for (const tab of this.tabs) {
+				const prev = JSON.stringify([...tab.queued.entries()]);
+				const prevIds = new Set(tab.queued.keys());
+				tab.queued.clear();
+				if (tab.kind === "chat") {
+					const map = nextQueued.get(`${tab.agent}:${tab.session}`);
+					if (map) {
+						for (const [id, q] of map) {
+							if (!tab.running.has(id)) tab.queued.set(id, q);
+						}
+					}
+				} else if (tab.kind === "task" && tab.task !== undefined) {
+					const q = queuedByTask.get(tab.task);
+					if (q && !tab.running.has(q.task)) tab.queued.set(q.task, q);
+				}
+				if (JSON.stringify([...tab.queued.entries()]) !== prev) {
+					for (const id of new Set([...prevIds, ...tab.queued.keys()])) this.bumpTaskItem(tab, id);
+					tab.touch();
 				}
 			}
 			const liveIds = new Set(s.running.map((r) => r.task));
@@ -6056,8 +6166,8 @@ export class Store extends Model {
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
 		if (!alone) tab.draft = "";
-		// Sent while work goes on, it waits below that work until its own turn starts (queued) or the work reads it (steered).
-		const waits = tab.busy ? { waits: true as const } : {};
+		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
+		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
 		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, at: Date.now(), ...waits });
@@ -6099,7 +6209,7 @@ export class Store extends Model {
 				if (!mine.steer.read && tab.running.has(steered)) this.waitAs(tab, mine, task);
 				else this.unwait(tab, mine);
 			}
-			if (this.sentAs(tab, mine, task, steered)) tab.touch();
+			if (this.sentAs(tab, mine, task, steered) || tab.queued.has(task)) tab.touch();
 			if (steered !== undefined) {
 				this.flash(`Sent to the agent while it works. Use ${shortcut("⌥↩")} to queue a message until the agent is done instead.`, "muted", 3000);
 			} else if (busy) this.flash("Queued. The agent answers it after finishing the current work.", "muted", 3000);
@@ -6122,12 +6232,24 @@ export class Store extends Model {
 	 * So for a few seconds after a stop, the next one leaves alone a message that was waiting.
 	 */
 	async stop(tab: Tab): Promise<void> {
-		if (!tab.busy) return;
+		if (!tab.busy) {
+			if (!tab.isQueued) return;
+			for (const id of [...tab.queued.keys()]) await api.cancel(id).catch(() => {});
+			return;
+		}
 		const recent = tab.stopped && Date.now() - tab.stopped.at < STOP_GRACE ? tab.stopped : undefined;
 		const ids = [...tab.running].filter((id) => !recent?.spared.has(id));
 		if (!ids.length) return this.flash("Stopped. The agent is now answering your next message. Stop again in a moment to stop that too.");
 		tab.stopped = { at: Date.now(), waiting: tab.awaiting.length, spared: recent?.spared ?? new Set() };
 		for (const id of ids) await api.cancel(id).catch(() => {});
+	}
+
+	/** Cancel a turn waiting in a limiter queue: withdraws an editable owner message cleanly, else cancels the task. */
+	async cancelQueued(tab: Tab, task?: number): Promise<void> {
+		const id = task ?? tab.firstQueued?.task;
+		if (id === undefined) return;
+		if (tab.kind === "chat" && tab.items.some((x) => x.t === "user" && x.task === id)) return this.withdrawWaiting(tab, id, false);
+		await api.cancel(id).catch(() => {});
 	}
 
 	/** A message steered into work that has not read it yet: that work stops the step it is on and reads it now. */
@@ -7442,7 +7564,39 @@ export class Store extends Model {
 			}
 		}
 
-		// Which conversations are at work, also those no tab shows: the side bar says so beside each agent.
+		// Which conversations are at work or waiting for a model slot, also those no tab shows: the side bar says so beside each agent.
+		if (kind === "queued" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
+			const q: QueuedTask = {
+				task: p.task,
+				agent: p.agent,
+				session: p.session,
+				kind: String(p.kind ?? "prompt"),
+				position: Number(p.position) || 1,
+				waiting: Number(p.waiting) || 1,
+				active: Number(p.active) || 0,
+				max: Number(p.max) || 1,
+				...(typeof p.model === "string" ? { model: p.model } : {}),
+				since: typeof p.since === "number" ? p.since : e.ts || Date.now(),
+				...(typeof p.parent === "number" ? { parent: p.parent } : {}),
+				...(typeof p.label === "string" ? { label: p.label } : {}),
+				...(p.origin?.agent && p.origin?.session ? { origin: { agent: p.origin.agent, session: p.origin.session } } : {}),
+			};
+			if (isConversationTurn(p)) {
+				const key = `${p.agent}:${p.session}`;
+				if (!this.queued.has(key)) this.queued.set(key, new Map());
+				this.queued.get(key)!.set(p.task, q);
+				this.dirty.add(this);
+			}
+			for (const t of this.tabs) {
+				if (t.kind === "task" && t.task === p.task) {
+					t.queued.set(p.task, q);
+					this.dirty.add(t);
+				}
+			}
+		}
+		if (kind === "started" || kind === "done" || kind === "failed" || kind === "withdrawn") {
+			if (typeof p.task === "number") this.clearQueued(p.task);
+		}
 		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
 			const key = `${p.agent}:${p.session}`;
 			if (kind === "started") {
@@ -7497,6 +7651,33 @@ export class Store extends Model {
 
 	/** What happened in a turn of a conversation, for the tab(s) that show it. */
 	private turnEvent(kind: string, p: any, e: PineEvent, allow: (t: Tab) => boolean = () => true): void {
+		if (kind === "queued" && isConversationTurn(p) && typeof p.task === "number") {
+			const q: QueuedTask = {
+				task: p.task,
+				agent: String(p.agent ?? ""),
+				session: String(p.session ?? ""),
+				kind: String(p.kind ?? "prompt"),
+				position: Number(p.position) || 1,
+				waiting: Number(p.waiting) || 1,
+				active: Number(p.active) || 0,
+				max: Number(p.max) || 1,
+				...(typeof p.model === "string" ? { model: p.model } : {}),
+				since: typeof p.since === "number" ? p.since : e.ts || Date.now(),
+				...(typeof p.parent === "number" ? { parent: p.parent } : {}),
+				...(typeof p.label === "string" ? { label: p.label } : {}),
+				...(p.origin?.agent && p.origin?.session ? { origin: { agent: p.origin.agent, session: p.origin.session } } : {}),
+			};
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== q.agent || tab.session !== q.session || !allow(tab)) continue;
+				if (tab.running.has(q.task)) continue;
+				tab.queued.set(q.task, q);
+				tab.roots.add(q.task);
+				this.bumpTaskItem(tab, q.task);
+				this.dirty.add(tab).add(this);
+			}
+			return;
+		}
+
 		if (kind === "read") {
 			// The work read a message that was steered into it: drop it into the thread at this point.
 			for (const tab of this.tabs) {
@@ -7654,6 +7835,13 @@ export class Store extends Model {
 			if (showing.length) this.saveTabs();
 			const tasks = this.busy.get(`${agent}:${session}`);
 			if (tasks) this.busy.delete(`${agent}:${session}`), this.busy.set(`${agent}:${p.to}`, new Set([...(this.busy.get(`${agent}:${p.to}`) ?? []), ...tasks]));
+			const queued = this.queued.get(`${agent}:${session}`);
+			if (queued) {
+				this.queued.delete(`${agent}:${session}`);
+				const target = this.queued.get(`${agent}:${p.to}`) ?? new Map<number, QueuedTask>();
+				for (const [id, q] of queued) target.set(id, { ...q, session: p.to });
+				this.queued.set(`${agent}:${p.to}`, target);
+			}
 			for (const sub of this.subtasks.values()) {
 				if (sub.origin.agent === agent && sub.origin.session === session) sub.origin = { agent, session: p.to };
 			}

@@ -237,3 +237,52 @@ test("fresh conversation opens immediately without history fetch, and draft/stre
 	assert.equal(tab.streamModel.v, streamVBefore + 1, "steady-state delta bumps tab.streamModel");
 	assert.equal((tab.items.at(-1) as any).text, "Hello world");
 });
+
+test("when all model slots are full, an idle conversation shows queued status with live line position and can cancel or run when freed", async (t) => {
+	const p = await openPage({ pine: { limits: { maxConcurrentRuns: 1 } }, agents: { main: {} } });
+	t.after(() => p.close());
+
+	let release = false;
+	t.after(() => void (release = true));
+	p.h.mock.state.scripts.hold = [{ until: () => release, text: "holder-done" }];
+
+	// Occupy the only slot in a background session.
+	const holder = p.h.pine.agents.submit({ agent: "main", session: "holder", prompt: "go @@REF:hold@@", trust: "owner" });
+	await p.until(() => p.h.pine.agents.limiter.stats.active === 1, "holder occupies the sole slot");
+
+	// User sends a prompt in an idle tab: it immediately reports queued at #1 of 1.
+	const tab1 = p.tab();
+	await p.until(() => tab1.loaded, "tab1 loaded");
+	await p.store.submit(tab1, mockMsg([{ text: "first-done" }], "first-in-line "));
+	await p.until(() => tab1.firstQueued?.position === 1 && tab1.firstQueued?.waiting === 1, "tab1 queued at #1 of 1");
+	assert.equal(tab1.busy, false, "not actively running yet");
+	assert.equal(tab1.isQueued, true);
+	assert.equal(tab1.firstQueued?.active, 1);
+	assert.equal(tab1.firstQueued?.max, 1);
+	assert.equal(p.store.standing("main", [tab1.session]), "queued");
+
+	// A second idle conversation queues behind it: #1 of 2 and #2 of 2 update live.
+	await p.store.newConversation("main");
+	const tab2 = p.tab();
+	await p.store.submit(tab2, mockMsg([{ text: "second-done" }], "second-in-line "));
+	await p.until(
+		() => tab1.firstQueued?.position === 1 && tab1.firstQueued?.waiting === 2 && tab2.firstQueued?.position === 2 && tab2.firstQueued?.waiting === 2,
+		"both tabs show live waiting line positions",
+	);
+	assert.equal(p.store.standing("main", [tab2.session]), "queued");
+
+	// Cancelling tab1's queued prompt withdraws it and shifts tab2 to #1 of 1 immediately.
+	await p.store.cancelQueued(tab1);
+	await p.until(() => !tab1.isQueued && tab2.firstQueued?.position === 1 && tab2.firstQueued?.waiting === 1, "tab2 shifts to #1 after tab1 cancels");
+	assert.ok(!tab1.items.some((i) => i.t === "user" && i.text.includes("first-in-line")), "cancelled queued owner prompt was withdrawn");
+
+	// Reconciling with GET /status keeps queued state intact (as after a reload or reconnect).
+	await p.store.refreshTaints();
+	assert.equal(tab2.firstQueued?.position, 1);
+	assert.equal(tab2.firstQueued?.waiting, 1);
+
+	// Releasing the holder lets tab2 transition cleanly from queued to working to done.
+	release = true;
+	await p.h.pine.agents.wait(holder.id);
+	await p.until(() => !tab2.isQueued && !tab2.busy && p.answers(tab2).includes("second-done"), "tab2 finishes after slot opens");
+});

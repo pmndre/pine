@@ -858,9 +858,26 @@ export interface UnreadSkill {
 	session?: string;
 }
 
+export interface QueuedTask {
+	task: number;
+	agent: string;
+	session: string;
+	kind: string;
+	position: number;
+	waiting: number;
+	active: number;
+	max: number;
+	model?: string;
+	since: number;
+	parent?: number;
+	label?: string;
+	origin?: { agent: string; session: string };
+}
+
 export interface Status {
 	limiter: Record<string, unknown>;
 	running: Array<{ task: number; agent: string; session: string; kind: string; started?: number; parent?: number; label?: string; origin?: { agent: string; session: string } }>;
+	queued?: QueuedTask[];
 	sessions: Array<{ agent: string; session: string; busy: boolean; tainted?: string; trust: string; mode: string; context?: { percent?: number; window?: number; tokens?: number }; cost?: CostUse; quota?: Quota }>;
 	modes: Record<string, Mode>;
 	agents: string[];
