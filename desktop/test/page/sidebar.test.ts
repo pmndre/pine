@@ -179,13 +179,13 @@ test("all-agents and each single agent keep their own group-by, filters, and sor
 	p.store.setSort({ by: "name", up: true });
 	assert.equal(p.store.groupBy("all"), "time");
 	assert.deepEqual(p.store.lensView("all").filters, ["unread"]);
-	assert.deepEqual(p.store.sort(), { by: "name", up: true });
+	assert.deepEqual(p.store.sort(), { by: ["name"], up: true });
 
 	// Narrowing to dev starts at dev's own defaults (Folder, no filters, Last used descending).
 	p.store.setScope(["dev"]);
 	assert.equal(p.store.groupBy("all"), "folder");
 	assert.deepEqual(p.store.lensView("all").filters, []);
-	assert.deepEqual(p.store.sort(), { by: "last", up: false });
+	assert.deepEqual(p.store.sort(), { by: ["last"], up: false });
 	assert.equal(p.store.viewAtDefault("all"), true);
 
 	// Customize dev (Working filter) and scout (Groups + Pinned) independently.
@@ -204,13 +204,13 @@ test("all-agents and each single agent keep their own group-by, filters, and sor
 	p.store.setScope([]);
 	assert.equal(p.store.groupBy("all"), "time");
 	assert.deepEqual(p.store.lensView("all").filters, ["unread"]);
-	assert.deepEqual(p.store.sort(), { by: "name", up: true });
+	assert.deepEqual(p.store.sort(), { by: ["name"], up: true });
 
 	// Reload persists All agents and each single agent's view.
 	p = await p.reload();
 	assert.equal(p.store.groupBy("all"), "time");
 	assert.deepEqual(p.store.lensView("all").filters, ["unread"]);
-	assert.deepEqual(p.store.sort(), { by: "name", up: true });
+	assert.deepEqual(p.store.sort(), { by: ["name"], up: true });
 	p.store.setScope(["dev"]);
 	assert.equal(p.store.groupBy("all"), "folder");
 	assert.deepEqual(p.store.lensView("all").filters, ["working"]);
@@ -442,6 +442,34 @@ test("toggleGroupBy combines levels in order, persists across reload, updates ro
 	p.store.toggleGroupBy("folder", "all");
 	assert.deepEqual(p.store.groupBys("all"), ["agent"]);
 	assert.equal(p.store.viewAtDefault("all"), true);
+
+	// Unchecking the last remaining level switches to ungrouped ("none"); checking another starts from it.
+	p.store.toggleGroupBy("agent", "all");
+	assert.deepEqual(p.store.groupBys("all"), ["none"]);
+	assert.equal(p.store.viewAtDefault("all"), false);
+	p.store.toggleGroupBy("time", "all");
+	assert.deepEqual(p.store.groupBys("all"), ["time"]);
+	p.store.toggleGroupBy("folder", "all");
+	assert.deepEqual(p.store.groupBys("all"), ["time", "folder"]);
+	// Reordering checked levels directly updates the nesting order.
+	p.store.setGroupBy(["folder", "time"], "all");
+	assert.deepEqual(p.store.groupBys("all"), ["folder", "time"]);
+
+	// Sort by supports checkboxes (Last used, Name, Active), reordering, empty ("none"), and reload persistence.
+	p.store.resetView("all");
+	assert.deepEqual(p.store.sort(), { by: ["last"], up: false });
+	p.store.toggleSortBy("active");
+	assert.deepEqual(p.store.sort(), { by: ["last", "active"], up: false });
+	p.store.setSort({ by: ["active", "last"] });
+	assert.deepEqual(p.store.sort(), { by: ["active", "last"], up: false });
+	p = await p.reload();
+	assert.deepEqual(p.store.sort(), { by: ["active", "last"], up: false });
+	p.store.toggleSortBy("active");
+	assert.deepEqual(p.store.sort(), { by: ["last"], up: false });
+	assert.equal(p.store.viewAtDefault("all"), true);
+	p.store.toggleSortBy("last");
+	assert.deepEqual(p.store.sort(), { by: [], up: false });
+	assert.equal(p.store.viewAtDefault("all"), false);
 });
 
 test("clearUnread clears unread marks across tabs and background runs while keeping waits, failed, and working", async (t) => {

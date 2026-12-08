@@ -24,7 +24,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { STANDING_WEIGHT, type Standing } from "./standing.ts";
-import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, isSort, type Sort, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
+import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 
 /** A running child task (sub-agent or one-off delegated run) shown under its parent conversation in the side bar while it runs. */
@@ -621,9 +621,8 @@ function storedLensViews(kept: SideView | undefined): Record<string, LensView> {
 		if (!lens) continue;
 		const group = parseGroupBy(lens, kept?.grouped?.[key]);
 		const filters = (kept?.filtered?.[key] ?? []).filter((f): f is Filter => (FILTERS[lens] as readonly string[]).includes(f));
-		const [by, way] = (kept?.sorted?.[key] ?? "").split(":");
-		const sort = { by, up: way === "up" };
-		const view: LensView = { ...(group ? { group } : {}), ...(isSort(sort) ? { sort } : {}), filters };
+		const sort = parseSort(kept?.sorted?.[key]);
+		const view: LensView = { ...(group ? { group } : {}), ...(sort ? { sort } : {}), filters };
 		if (isLens(key) || view.group || view.sort || view.filters.length) views[key] = view;
 	}
 	return views;
@@ -2584,7 +2583,7 @@ export class Store extends Model {
 		this.patchLens(lens, { group: sameGroupBy(next, def) ? undefined : next });
 	}
 
-	/** Adds or removes a group-by level via modifier-click, keeping the selection order (`toggleGroupByIn`). */
+	/** Adds or removes a group-by level, keeping the selection order (`toggleGroupByIn`). */
 	toggleGroupBy(group: GroupBy, lens: Lens = this.lens): void {
 		const allowed = GROUP_BY[lens].filter((g) => g !== "agent" || lens === "all" || this.scope.length !== 1);
 		const next = toggleGroupByIn(this.groupBys(lens), group, allowed);
@@ -2596,10 +2595,17 @@ export class Store extends Model {
 		return this.lensView("all").sort ?? DEFAULT_SORT;
 	}
 
-	/** The owner's order for the list: what it is by, which way, or both. */
-	setSort(to: Partial<Sort>): void {
-		const next = { ...this.sort(), ...to };
-		this.patchLens("all", { sort: next.by === DEFAULT_SORT.by && next.up === DEFAULT_SORT.up ? undefined : next });
+	/** The owner's order for the list: what it is by (single or priority list), which way, or both. */
+	setSort(to: { by?: SortBy | readonly SortBy[]; up?: boolean }): void {
+		const cur = this.sort();
+		const by = to.by === undefined ? cur.by : normalizeSortBy(Array.isArray(to.by) ? to.by : [to.by]);
+		const next: Sort = { by, up: to.up ?? cur.up };
+		this.patchLens("all", { sort: sameSort(next, DEFAULT_SORT) ? undefined : next });
+	}
+
+	/** Checks or unchecks a sort criterion in priority order (`toggleSortByIn`). */
+	toggleSortBy(by: SortBy): void {
+		this.setSort({ by: toggleSortByIn(this.sort().by, by) });
 	}
 
 	/** The list as a window first shows it: grouped and ordered by default, no filter. The agents shown stay. */
@@ -2611,12 +2617,17 @@ export class Store extends Model {
 	viewAtDefault(lens: Lens = this.lens): boolean {
 		const view = this.lensView(lens);
 		const sort = view.sort ?? DEFAULT_SORT;
-		return sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) && view.filters.length === 0 && sort.by === DEFAULT_SORT.by && sort.up === DEFAULT_SORT.up;
+		return sameGroupBy(this.groupBys(lens), [defaultGroupBy(lens, this.scope)]) && view.filters.length === 0 && sameSort(sort, DEFAULT_SORT);
 	}
 
-	/** The side bar's order for conversations across agents, by when each was last used or by its title. */
+	/** The side bar's order for conversations across agents, by active standing, when each was last used, or title. */
 	private entryOrder(): (x: Entry, y: Entry) => number {
-		return compareBy<Entry>(this.sort(), (e) => e.c.last, (e) => this.titleOf(e.agent, e.c.session));
+		return compareBy<Entry>(
+			this.sort(),
+			(e) => e.c.last,
+			(e) => this.titleOf(e.agent, e.c.session),
+			(e) => standingWeight(this.entryStanding(e)),
+		);
 	}
 
 	/** How the side bar's list is shown, as it is kept with the window: what the owner chose, and nothing for what is at its default. */
@@ -2624,7 +2635,7 @@ export class Store extends Model {
 		const entries = Object.entries(this.lensViews);
 		const grouped = Object.fromEntries(entries.flatMap(([key, view]) => (view.group?.length ? [[key, formatGroupBy(view.group)]] : [])));
 		const filtered = Object.fromEntries(entries.flatMap(([key, view]) => (view.filters.length ? [[key, [...view.filters]]] : [])));
-		const sorted = Object.fromEntries(entries.flatMap(([key, view]) => (view.sort ? [[key, `${view.sort.by}:${view.sort.up ? "up" : "down"}`]] : [])));
+		const sorted = Object.fromEntries(entries.flatMap(([key, view]) => (view.sort ? [[key, formatSort(view.sort)]] : [])));
 		return { ...(Object.keys(grouped).length ? { grouped } : {}), ...(Object.keys(sorted).length ? { sorted } : {}), ...(Object.keys(filtered).length ? { filtered } : {}), ...(this.scope.length ? { shown: [...this.scope] } : {}) };
 	}
 
@@ -2837,7 +2848,7 @@ export class Store extends Model {
 			filtered || q
 				? (c: Conversation) => (!filtered || this.passesFilters("all", id, c)) && (!q || this.matchesConversation(id, c, q))
 				: undefined;
-		const body = agentBody(rows, this.groups.get(id) ?? { order: "recent", groups: [] }, (session) => this.titleOf(id, session), keep, this.sort());
+		const body = agentBody(rows, this.groups.get(id) ?? { order: "recent", groups: [] }, (session) => this.titleOf(id, session), keep, this.sort(), (c) => this.standing(id, [c.session]));
 		m.agentBodies.set(id, body);
 		return body;
 	}
@@ -2862,6 +2873,7 @@ export class Store extends Model {
 				groupsOf: (id) => this.groups.get(id) ?? { order: "recent", groups: [] },
 				pins: this.lensPins,
 				sort: this.sort(),
+				standing: (e) => this.entryStanding(e),
 				titleOf: (e) => this.titleOf(e.agent, e.c.session),
 				nameOf: (folder) => this.projectName(folder),
 				entryOrder: this.entryOrder(),

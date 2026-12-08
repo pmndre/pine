@@ -118,14 +118,15 @@ filters persist per window separately for All agents and each single agent):
 
 | Lens | Contents | Group by | Filters | Primary action |
 |---|---|---|---|---|
-| `Conversations` | Conversations by agent, folder, or time (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time`, `None` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
-| `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent`, `None` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
-| `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent`, `None` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
+| `Conversations` | Conversations by agent, folder, or time (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
+| `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
+| `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
 
-- **Multi-level Group by**: In the toolbar's view menu, click a grouping to replace it, or
-  `⌘`-click (`Ctrl`-click on Linux/Windows; `⌘↩`/`Ctrl+↩` via keyboard) to combine multiple levels
-  in numbered nesting order (`1`, `2`, …). **Sort by** orders by `Last used` or `Name`
-  (Descending/Ascending).
+- **Multi-level Group by & Sort by**: In the toolbar's view menu, check any combination of grouping
+  levels or sort criteria (`Last used` default, `Name`, `Active` for conversations calling for
+  attention/working) — checked boxes show their priority (`1`, `2`, `3`, …) and move to the top,
+  unchecking all selects `None`, and dragging checked items (or `Alt+↑`/`Alt+↓` via keyboard)
+  reorders them. **Sort by** also sets Descending/Ascending direction.
 - **Compact sidebar layouts**: **Layout** in the view menu (synced with **Settings > General >
   Sidebar layout**) switches between `Curved rail`, `Straight rail`, and `Flush` (flush-left for
   wider titles).

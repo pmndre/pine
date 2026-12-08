@@ -50,27 +50,80 @@ export interface LensView {
 	filters: Filter[];
 }
 
-/** What a list of conversations is ordered by, and which way: `up` is ascending (the oldest first, A before Z). */
+/** What a list of conversations is ordered by (in tie-breaking priority order; empty means unsorted), and which way (`up` is ascending: oldest first, A before Z, idle before active). */
 export interface Sort {
-	by: SortBy;
+	by: SortBy[];
 	up: boolean;
 }
 
-export const SORT_BY = ["last", "name"] as const;
+export const SORT_BY = ["last", "name", "active"] as const;
 
 export type SortBy = (typeof SORT_BY)[number];
 
-export const SORT_LABEL: Record<SortBy, string> = { last: "Last used", name: "Name" };
+export const SORT_LABEL: Record<SortBy, string> = { last: "Last used", name: "Name", active: "Active" };
 
 /** The order a list has while the owner chose none: the last used first. */
-export const DEFAULT_SORT: Sort = { by: "last", up: false };
+export const DEFAULT_SORT: Sort = { by: ["last"], up: false };
 
-export const isSort = (value: unknown): value is Sort => Boolean(value) && typeof value === "object" && (SORT_BY as readonly unknown[]).includes((value as Sort).by) && typeof (value as Sort).up === "boolean";
+/** Normalizes a raw list of sort keys: keeps valid options and deduplicates in priority order. */
+export function normalizeSortBy(raw: readonly SortBy[]): SortBy[] {
+	const allowed = SORT_BY as readonly SortBy[];
+	const out: SortBy[] = [];
+	for (const s of raw) {
+		if (allowed.includes(s) && !out.includes(s)) out.push(s);
+	}
+	return out;
+}
 
-/** Compares two things by a sort: by when each was last used, or by what each is called. */
-export function compareBy<T>(sort: Sort, last: (x: T) => number, name: (x: T) => string): (x: T, y: T) => number {
+/** Whether two sorts carry the exact same priority keys and direction. */
+export function sameSort(a: Sort, b: Sort): boolean {
+	return a.up === b.up && a.by.length === b.by.length && a.by.every((v, i) => v === b.by[i]);
+}
+
+/** Toggles a sort criterion on or off in priority order (unchecking the last leaves `[]`). */
+export function toggleSortByIn(current: readonly SortBy[], picked: SortBy): SortBy[] {
+	if (!(SORT_BY as readonly SortBy[]).includes(picked)) return [...current];
+	const active = normalizeSortBy(current);
+	return active.includes(picked) ? active.filter((s) => s !== picked) : [...active, picked];
+}
+
+/** Parses a persisted sort string ("name:up", "active,last:down", or "none:down") into a normalized `Sort`. */
+export function parseSort(raw: string | undefined): Sort | undefined {
+	if (!raw) return undefined;
+	const [keys, way] = raw.split(":");
+	if (way !== "up" && way !== "down") return undefined;
+	if (keys === "none") return { by: [], up: way === "up" };
+	const by = normalizeSortBy(keys.split(",") as SortBy[]);
+	return by.length ? { by, up: way === "up" } : undefined;
+}
+
+/** Serializes a `Sort` for window-layout / localStorage persistence ("name:up", "active,last:down", "none:down"). */
+export function formatSort(sort: Sort): string {
+	return `${sort.by.length ? sort.by.join(",") : "none"}:${sort.up ? "up" : "down"}`;
+}
+
+export const isSort = (value: unknown): value is Sort => {
+	if (!value || typeof value !== "object") return false;
+	const v = value as { by?: unknown; up?: unknown };
+	return Array.isArray(v.by) && v.by.every((s) => (SORT_BY as readonly unknown[]).includes(s)) && typeof v.up === "boolean";
+};
+
+/** Numeric priority for a conversation or section standing (0 when idle). */
+export const standingWeight = (standing: Standing | undefined): number => (standing ? STANDING_WEIGHT[standing] : 0);
+
+/** Compares two things by a multi-level sort: when last used, name, and/or active standing, in priority order. */
+export function compareBy<T>(sort: Sort, last: (x: T) => number, name: (x: T) => string, active?: (x: T) => number): (x: T, y: T) => number {
 	const way = sort.up ? 1 : -1;
-	return sort.by === "name" ? (x, y) => way * name(x).localeCompare(name(y)) : (x, y) => way * (last(x) - last(y));
+	return (x, y) => {
+		for (const by of sort.by) {
+			let diff = 0;
+			if (by === "name") diff = way * name(x).localeCompare(name(y));
+			else if (by === "last") diff = way * (last(x) - last(y));
+			else if (by === "active" && active) diff = way * (active(x) - active(y));
+			if (diff !== 0) return diff;
+		}
+		return 0;
+	};
 }
 
 /** An order of conversations across agents; without one, the last used first. */
@@ -157,7 +210,7 @@ export function formatGroupBy(groups: readonly GroupBy[]): string {
 	return groups.join(",");
 }
 
-/** Toggles a group-by option via modifier-click: appends as a sub-level, removes if already active (falling back to `none` when removing the last), and keeps `none` exclusive. */
+/** Toggles a group-by option: appends as a sub-level when checked, removes when unchecked (falling back to `none` when none remain), and keeps `none` exclusive. */
 export function toggleGroupByIn(current: readonly GroupBy[], picked: GroupBy, allowed: readonly GroupBy[]): GroupBy[] {
 	if (!allowed.includes(picked)) return [...current];
 	if (picked === "none") return ["none"];
@@ -167,6 +220,16 @@ export function toggleGroupByIn(current: readonly GroupBy[], picked: GroupBy, al
 		return rest.length ? rest : ["none"];
 	}
 	return [...active, picked];
+}
+
+/** Moves an active group-by level `from` before or after another active level `to`, keeping other levels' relative order. */
+export function reorderGroupByIn<G extends string>(current: readonly G[], from: G, to: G, place: "before" | "after"): G[] {
+	const active = current.filter((g) => g !== "none");
+	if (from === to || !active.includes(from) || !active.includes(to)) return [...current];
+	const next = active.filter((g) => g !== from);
+	const target = next.indexOf(to);
+	next.splice(place === "after" ? target + 1 : target, 0, from);
+	return next;
 }
 
 /** The ordered group-by levels a lens draws with now. Always non-empty. */
@@ -183,12 +246,13 @@ export function groupByOf(lens: Lens, scope: string[], group?: GroupBy | readonl
 }
 
 /**
- * The modes the view menu offers, the default first. With one agent shown there are no agents to group by: by folder
- * is then the default, and the agent mode is that agent's own list in the groups it keeps its conversations in, called Groups.
+ * The grouping levels the view menu offers as checkboxes (excluding `none`, since unchecking all levels shows an
+ * ungrouped list), the default first. With one agent shown there are no agents to group by: by folder is then the
+ * default, and the agent mode is that agent's own list in the groups it keeps its conversations in, called Groups.
  */
-export function groupByOptions(lens: Lens, scope: string[]): Array<{ value: GroupBy; label: string }> {
+export function groupByOptions(lens: Lens, scope: string[]): Array<{ value: Exclude<GroupBy, "none">; label: string }> {
 	const single = lens === "all" && scope.length === 1;
-	const list = GROUP_BY[lens].filter((g) => g !== "agent" || agentOffered(lens, scope));
+	const list = GROUP_BY[lens].filter((g): g is Exclude<GroupBy, "none"> => g !== "none" && (g !== "agent" || agentOffered(lens, scope)));
 	const ordered = single ? ["folder" as const, ...list.filter((g) => g !== "folder")] : list;
 	return ordered.map((g) => ({ value: g, label: g === "agent" && single ? "Groups" : GROUP_BY_LABEL[g] }));
 }
@@ -396,7 +460,14 @@ export interface AgentBody {
  * (filters on) only the conversations it keeps are, and a group left empty is not. `sort` is the side bar's order,
  * for the conversations and for the groups; without it, the order the agent keeps (`grouping.order`).
  */
-export function agentBody(rows: Conversation[], grouping: GroupList, titleOf: (session: string) => string, keep?: (c: Conversation) => boolean, sort: Sort = { by: grouping.order === "name" ? "name" : "last", up: grouping.order === "name" }): AgentBody {
+export function agentBody(
+	rows: Conversation[],
+	grouping: GroupList,
+	titleOf: (session: string) => string,
+	keep?: (c: Conversation) => boolean,
+	sort: Sort = { by: [grouping.order === "name" ? "name" : "last"], up: grouping.order === "name" },
+	standing?: (c: Conversation) => Standing | undefined,
+): AgentBody {
 	const names = grouping.groups.map((g) => g.name);
 	const nameSet = new Set(names);
 	const byGroup = new Map<string, Conversation[]>();
@@ -415,10 +486,10 @@ export function agentBody(rows: Conversation[], grouping: GroupList, titleOf: (s
 			looseRows.push(c);
 		}
 	}
-	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session));
+	const inOrder = compareBy<Conversation>(sort, (c) => c.last, (c) => titleOf(c.session), standing ? (c) => standingWeight(standing(c)) : undefined);
 	// In every list what is pinned first, then the order.
 	const ordered = (cs: Conversation[]) => [...cs].sort((x, y) => Number(y.pinned) - Number(x.pinned) || inOrder(x, y));
-	const order = [...names].sort(compareBy<string>(sort, (name) => latestByGroup.get(name) ?? -1, (name) => name));
+	const order = [...names].sort(compareBy<string>(sort, (name) => latestByGroup.get(name) ?? -1, (name) => name, standing ? (name) => standingWeight(mostStanding(byGroup.get(name)!.map(standing))) : undefined));
 	const groups = order.map((name) => ({ name, rows: threaded(ordered(byGroup.get(name)!)) })).filter((g) => !keep || g.rows.length);
 	const loose = threaded(ordered(looseRows));
 	return { head: [], groups, rest: loose };
@@ -452,6 +523,7 @@ export function conversationTree(
 		groupsOf?: (agent: string) => GroupList;
 		pins: ReadonlySet<string>;
 		sort?: Sort;
+		standing?: (e: Entry) => Standing | undefined;
 		titleOf?: (e: Entry) => string;
 		nameOf?: (folder: string) => string;
 		entryOrder?: EntryOrder;
@@ -460,7 +532,8 @@ export function conversationTree(
 	const sort = input.sort ?? DEFAULT_SORT;
 	const titleOf = input.titleOf ?? ((e: Entry) => e.c.session);
 	const nameOf = input.nameOf ?? ((folder: string) => folder);
-	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf);
+	const standing = input.standing;
+	const entryOrder = input.entryOrder ?? compareBy<Entry>(sort, (e) => e.c.last, titleOf, standing ? (e) => standingWeight(standing(e)) : undefined);
 	const split = (remaining: readonly GroupBy[], items: Entry[], prefix: string): ConversationNode[] => {
 		const [head, ...rest] = remaining;
 		if (!head) return [];
@@ -481,7 +554,7 @@ export function conversationTree(
 						loose.push(e);
 					}
 				}
-				const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n));
+				const orderedNames = [...names].sort(compareBy<string>(sort, (n) => latestByGroup.get(n) ?? -1, (n) => n, standing ? (n) => standingWeight(mostStanding(byGroup.get(n)!.map(standing))) : undefined));
 				const keepEmpty = !input.filtered && !rest.length && !prefix;
 				const out: ConversationNode[] = [];
 				for (const name of orderedNames) {
@@ -509,7 +582,7 @@ export function conversationTree(
 		}
 		if (!items.length) return [];
 		if (head === "folder") {
-			const fv = folderView(items, { filters: [], standing: () => undefined, pins: input.pins, sort, titleOf, nameOf });
+			const fv = folderView(items, { filters: [], standing: standing ?? (() => undefined), pins: input.pins, sort, titleOf, nameOf });
 			const out: ConversationNode[] = [];
 			for (const project of fv.projects) {
 				const key = nestKey(prefix, projectKey(project.folder));
@@ -652,9 +725,9 @@ export interface FolderView {
 export function folderView(entries: Entry[], input: { filters: readonly Filter[]; standing: (e: Entry) => Standing | undefined; pins: ReadonlySet<string>; sort?: Sort; titleOf?: (e: Entry) => string; nameOf?: (folder: string) => string }): FolderView {
 	const { filters, standing, pins, sort = DEFAULT_SORT, titleOf = (e) => e.c.session, nameOf = (folder) => folder } = input;
 	// The side bar's order, for the folders and the conversations in each; what is pinned still comes first.
-	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf);
-	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder));
-	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch);
+	const rows = compareBy<Entry>(sort, (e) => e.c.last, titleOf, (e) => standingWeight(standing(e)));
+	const folders = compareBy<Project>(sort, (p) => p.last, (p) => nameOf(p.folder), (p) => standingWeight(mostStanding(p.entries.map(standing))));
+	const trees = compareBy<WorktreeGroup>(sort, (w) => w.last, (w) => w.branch, (w) => standingWeight(mostStanding(w.entries.map(standing))));
 	const inOrder = filterProjects(projects(entries), filters, standing, pins)
 		.map((p) => ({ ...p, entries: [...p.entries].sort(rows), worktrees: [...p.worktrees].sort(trees).map((w) => ({ ...w, entries: [...w.entries].sort(rows) })) }))
 		.sort(folders);

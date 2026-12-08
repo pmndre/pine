@@ -711,6 +711,10 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="command-item"][data-variant="destructive"] > svg {
 	color: var(--destructive);
 }
+/* Keep a numbered Group-by/Sort-by checkbox legible when its parent menu item is highlighted (`focus:**:text-accent-foreground`). */
+[data-slot="dropdown-menu-item"]:focus [data-slot="order-box"][data-checked] {
+	color: var(--primary-foreground);
+}
 :is(
 	[data-slot="command-item"][data-variant="destructive"][data-selected="true"],
 	[data-slot="command-item"][data-variant="destructive"][aria-selected="true"]

@@ -17,7 +17,7 @@ import { contextMenu } from "@/components/page-menu";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
-import { FILTER_LABEL, FILTERS, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
+import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
@@ -164,11 +164,22 @@ function LensToolbar() {
 				<New />
 				<ViewMenu
 					groups={groupByOptions(lens, s.scope)}
-					group={s.groupBys(lens)}
-					onGroup={(g) => s.setGroupBy(g)}
+					group={s.groupBys(lens).filter((g): g is Exclude<GroupBy, "none"> => g !== "none")}
 					onToggleGroup={(g) => s.toggleGroupBy(g)}
+					onReorderGroup={(next) => s.setGroupBy(next)}
 					// One order for the conversations, in every grouping; the automations have their own.
-					sort={lens === "all" ? { options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })), by: sort.by, up: sort.up, onBy: (by) => s.setSort({ by }), onUp: (up) => s.setSort({ up }) } : undefined}
+					sort={
+						lens === "all"
+							? {
+									options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })),
+									by: sort.by,
+									up: sort.up,
+									onToggleBy: (by) => s.toggleSortBy(by),
+									onReorderBy: (by) => s.setSort({ by }),
+									onUp: (up) => s.setSort({ up }),
+								}
+							: undefined
+					}
 					filters={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))}
 					active={view.filters}
 					count={counts}
