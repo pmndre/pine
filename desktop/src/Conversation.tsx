@@ -21,9 +21,10 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbP
 import { Button } from "@/components/ui/button";
 import { Printed } from "@/components/printed";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Card, CardContent } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import { Item as Card, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { Item as ItemCard, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { AskedInFull, AskedLines, COMPOSER_QUESTION, ComposerCardSlot, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -539,7 +540,7 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	if (question) return null;
 	return (
 		<div data-item="approval" data-state={state}>
-			<Card variant="outline" size="sm">
+			<ItemCard variant="outline" size="sm">
 				<ItemMedia variant="icon"><TriangleAlertIcon /></ItemMedia>
 				<ItemContent>
 					<ItemTitle>
@@ -564,17 +565,18 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 						</>
 					)}
 				</ItemActions>
-			</Card>
+			</ItemCard>
 		</div>
 	);
 }
 
 /**
- * A turn's questions in the conversation, by the rule of open questions (`openQuestions`): one line
- * each while their card above the composer shows them; in full, read only, while the owner folded the
- * card away or turned it off (Settings > General); one line each again once the owner's next message (which follows) or the agent's next
- * turn closed them. Each is numbered in its turn ("Q2"), whichever of those it is in, and the text
- * is quoted as an answer's is (`data-quote-part="questions"`).
+ * A turn's questions in the conversation, by the rule of open questions (`openQuestions`): while
+ * open, an interactive `QuestionsCard` right inside the chat (or `AskedInFull`, read only, when
+ * cards are turned off in Settings > General), so the owner can freely scroll the conversation
+ * above them; once the owner's next message (which follows) or the agent's next turn closed them,
+ * one line each (`AskedLines`). Each is numbered in its turn ("Q2"), and the text is quoted as an
+ * answer's is (`data-quote-part="questions"`).
  */
 function Questions({ item, tab, open }: { item: Extract<Item, { t: "questions" }>; tab: Tab; open?: boolean }) {
 	if (open) return <LiveQuestions item={item} tab={tab} />;
@@ -592,16 +594,35 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	const open = store.openQuestions(tab);
 	const asking = open?.task === item.task ? open.asked : [];
 	const answered = all.filter((q) => !asking.includes(q));
-	const state = !asking.length ? "closed" : store.shownQuestions(tab)?.task === item.task ? "open" : "folded";
 	const quote = { "data-quote-task": item.task, "data-quote-part": "questions" };
 	const lines = (questions: AskedQuestion[], state: string) => <AskedLines data-item="questions" data-state={state} {...quote} questions={questions} numbers={questionNumbers(item.asked, questions)} />;
-	if (state === "closed") return lines(all, state);
-	return (
-		<>
-			{answered.length > 0 && lines(answered, "closed")}
-			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
-		</>
+	if (!asking.length) return lines(all, "closed");
+	const numbers = questionNumbers(item.asked, asking);
+	const openBlock = store.questionCards ? (
+		<div data-item="questions" data-state="open" {...quote}>
+			<Card>
+				<CardContent>
+					<QuestionsCard
+						key={item.task}
+						questions={asking}
+						numbers={numbers}
+						from={`${item.agent} asks`}
+						outside={store.taints.has(`${tab.agent}:${tab.session}`)}
+						autoFocus={keyboardFree() && Boolean(asking[0]?.options?.length)}
+						onSend={(text) => void store.answerQuestions(tab, text)}
+					/>
+				</CardContent>
+			</Card>
+		</div>
+	) : (
+		<AskedInFull data-item="questions" data-state="plain" {...quote} questions={asking} numbers={numbers} from={`${item.agent} asks`} />
 	);
+	return answered.length > 0 ? (
+		<div className="flex flex-col gap-3">
+			{lines(answered, "closed")}
+			{openBlock}
+		</div>
+	) : openBlock;
 }
 
 /**
@@ -614,39 +635,9 @@ function keyboardFree(): boolean {
 }
 
 /**
- * The open questions of a conversation's latest turn, as a card inline above its composer: never a
- * dialog that opens by itself. What the card sends is the owner's message, as typed.
- */
-function ComposerQuestions({ tab }: { tab: Tab }) {
-	const item = store.shownQuestions(tab);
-	if (!item) return null;
-	const questions = item.asked.filter(Boolean);
-	// Numbered by the turn's whole record, as the thread numbers them: some may be answered already.
-	const turn = tab.items.findLast((it) => it.t === "questions" && it.task === item.task);
-	return (
-		<ScrollArea data-slot="composer-question" className={COMPOSER_QUESTION}>
-			<ScrollContent>
-				<QuestionsCard
-					key={item.task}
-					questions={questions}
-					numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
-					from={`${item.agent} asks`}
-					outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-					autoFocus={keyboardFree() && Boolean(questions[0]?.options?.length)}
-					fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
-					onSend={(text) => void store.answerQuestions(tab, text)}
-				/>
-			</ScrollContent>
-		</ScrollArea>
-	);
-}
-
-/**
- * The button in the top right corner of the card above the composer that folds it away: the card's
- * own control, in the corner where shadcn's Card example puts its progress. `FoldedCard` then stands
- * in the card's place and brings it back. Folded, the thread shows the questions in full, and what
- * the owner types goes as an ordinary message, as it always does. (A folded sign-in's choice is
- * closed without an answer by that message, `submit`, so that its flow goes on.)
+ * The button in the top right corner of a sign-in choice card above the composer that folds it
+ * away: `FoldedCard` then stands in the card's place and brings it back. What the owner types
+ * while a sign-in choice is folded closes it without an answer (`submit`), so that its flow goes on.
  */
 function FoldButton({ label, onClick }: { label: string; onClick: () => void }) {
 	return (
@@ -660,20 +651,16 @@ function FoldButton({ label, onClick }: { label: string; onClick: () => void }) 
 }
 
 /**
- * In the place of a card the owner folded away (a sign-in's choice, or the agent's open questions):
- * one line that says who asks and how much, and brings the card back. The status line says nothing of it.
+ * In the place of a sign-in choice card the owner folded away: one line that says who asks, and
+ * brings the card back. The status line says nothing of it.
  */
 function FoldedCard({ tab }: { tab: Tab }) {
 	const choice = store.hiddenChoice(tab);
-	// With the card turned off (Settings > General) there is nothing to bring back: the thread shows the questions in full.
-	const questions = choice || !store.questionCards || store.shownQuestions(tab) ? undefined : store.openQuestions(tab);
-	if (!choice && !questions) return null;
-	const count = choice ? 1 : questions!.asked.filter(Boolean).length;
-	const agent = choice?.req.agent ?? questions!.agent;
+	if (!choice) return null;
 	return (
-		<Button data-question-toggle variant="ghost" size="sm" className="self-start" aria-expanded={false} onClick={() => (choice ? store.ask(choice.req.id) : store.foldQuestions(tab, false))}>
+		<Button data-question-toggle variant="ghost" size="sm" className="self-start" aria-expanded={false} onClick={() => store.ask(choice.req.id)}>
 			<MessageCircleQuestionIcon data-icon="inline-start" />
-			{agent} asks you {count === 1 ? "a question" : `${count} questions`}
+			{choice.req.agent} asks you a question
 			<ChevronUpIcon data-icon="inline-end" />
 		</Button>
 	);
@@ -1989,11 +1976,10 @@ export function Conversation({ tab }: { tab: Tab }) {
 			)}
 			<div className="flex min-h-0 flex-col px-4 pb-2">
 				<div className="relative mx-auto flex min-h-0 w-full max-w-3xl flex-col gap-2">
-					{/* What is asked comes first (a sign-in's choice, then the agent's questions); pine's own step in "Onboarding" is there when nothing is. */}
+					{/* A sign-in's choice comes first; pine's own step in "Onboarding" is there when nothing is. Agent questions live inline in the chat thread above. */}
 					<QuestionCardHost.Provider value={slot}>
-						{/* A folded card's line is there whatever card is shown: a folded sign-in's choice waits behind the agent's questions too. */}
 						<FoldedCard tab={tab} />
-						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "questions" ? <ComposerQuestions tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
+						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
 					<StatusLine tab={tab} />
 					{chat ? (

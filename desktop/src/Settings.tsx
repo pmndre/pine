@@ -583,7 +583,7 @@ function General() {
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-question-cards`}>Answer questions with a card</FieldLabel>
-							<FieldDescription>When on, an agent's questions pop up in a neat card right above the message box. When off, they show up inside the chat instead.</FieldDescription>
+							<FieldDescription>When on, an agent's questions appear as interactive option cards inside the chat. When off, they show as plain text and you answer by typing.</FieldDescription>
 						</FieldContent>
 						<Switch id={`${field}-question-cards`} checked={s.prefs.questionCards !== false} onCheckedChange={(questionCards) => void setPref({ questionCards })} />
 					</Field>

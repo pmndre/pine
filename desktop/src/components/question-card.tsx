@@ -279,7 +279,7 @@ export function answerText(questions: AskedQuestion[], picked: number[][], numbe
 }
 
 /**
- * The questions an agent's latest turn asked, inline above the composer of its conversation: shadcn's
+ * The questions an agent's latest turn asked, inline in the conversation thread: shadcn's
  * `Questionnaire` with one item per question, in the order they were asked, laid out flat as
  * `QuestionCard` is. Each item: the question as its title, its few words and who asks as its
  * description, its options as rows. Several go one by one with Previous, Skip and Next, and stock
@@ -291,7 +291,7 @@ export function answerText(questions: AskedQuestion[], picked: number[][], numbe
  * question without options says to answer by typing. With `outside`, a quiet line says that the
  * conversation has read outside content, which the questions may come from.
  */
-export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fold, onSend }: {
+export function QuestionsCard({ questions, numbers, from, outside, autoFocus, onSend }: {
 	questions: AskedQuestion[];
 	/** Each question's number in its turn (`questionNumbers`), which the answer names; by default their order here. */
 	numbers?: number[];
@@ -301,8 +301,6 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fo
 	outside?: boolean;
 	/** Takes the keyboard as it is shown: the arrows then reach the options, and a digit picks. */
 	autoFocus?: boolean;
-	/** The button that folds the card away, at the top right beside the progress. */
-	fold?: React.ReactNode;
 	onSend: (text: string) => void;
 }) {
 	const several = questions.length > 1;
@@ -313,7 +311,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fo
 	// Only as it is shown: the turn goes on after it asked, and the card is drawn again while the owner types below.
 	const [focusFirst] = useState(autoFocus);
 	useEffect(() => {
-		// Without scrolling: in a short pane the card's slot would otherwise start scrolled, its top cut and faded.
+		// Without scrolling: keeps the reader's scroll position untouched when they scrolled up to read earlier messages.
 		if (focusFirst) first.current?.focus({ preventScroll: true });
 	}, [focusFirst]);
 	const lone = !several && !questions[0]?.options?.length;
@@ -321,7 +319,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fo
 		<Questionnaire
 			defaultItem="q0"
 			shortcuts="numbers"
-			className={cn((several || fold) && "relative")}
+			className={cn(several && "relative")}
 			onItemChange={(name) => setCurrent(Number(name.slice(1)) || 0)}
 			onSubmit={(e) => {
 				e.preventDefault();
@@ -330,19 +328,16 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fo
 				if (text) onSend(text);
 			}}
 		>
-			{several || fold ? (
+			{several ? (
 				<div className="absolute end-0 top-0 flex items-center gap-2">
-					{several ? (
-						<QuestionnaireProgress className="min-w-0">
-							{current + 1} / {questions.length}
-						</QuestionnaireProgress>
-					) : null}
-					{fold}
+					<QuestionnaireProgress className="min-w-0">
+						{current + 1} / {questions.length}
+					</QuestionnaireProgress>
 				</div>
 			) : null}
 			{questions.map((q, i) => (
 				<QuestionnaireItem key={i} ref={i === 0 ? first : undefined} name={`q${i}`} multiple={q.multiSelect} aria-labelledby={`${id}-${i}`} onStatusChange={(status) => setAnswered((a) => Object.assign([...a], { [i]: status === "answered" }))}>
-					<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
+					<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12")}>
 						{q.question}
 					</QuestionnaireTitle>
 					<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
@@ -388,9 +383,8 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, fo
 
 /**
  * A turn's questions in the conversation, one line each, "Q<n> · <question>" by its number in the
- * turn (`numbers`, by default their order here), so that the owner can refer to it: while their card
- * is open above the composer (which shows them in full), and once the owner's next message answered
- * them or the agent's next turn left them behind (that message follows in the thread).
+ * turn (`numbers`, by default their order here), once the owner's next message answered them or the
+ * agent's next turn left them behind (that message follows in the thread).
  */
 export function AskedLines({ questions, numbers, ...props }: React.ComponentProps<typeof Trace> & { questions: AskedQuestion[]; numbers?: number[] }) {
 	return (
@@ -406,9 +400,9 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
 }
 
 /**
- * A turn's questions in full, read only, in the conversation while their card is folded away: each
- * an Item with its number and the question ("Q<n> · ...", as `AskedLines` numbers it), its few words
- * and who asks, and its options with what each means.
+ * A turn's open questions in full, read only, in the conversation when interactive question cards
+ * are turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
+ * `AskedLines` numbers it), its few words and who asks, and its options with what each means.
  */
 export function AskedInFull({ questions, numbers, from, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string }) {
 	return (

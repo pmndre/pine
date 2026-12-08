@@ -206,10 +206,10 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 ### Question cards and approvals
 
-- **Question cards**: Open `question` calls render as a non-blocking card above the input (digits,
-  arrows, Space, `↩` pick when input is empty; multi-question paging with Next/Previous/Skip;
-  collapsible chevron; disable globally in Settings > General). Typing in the input answers in your
-  own words.
+- **Question cards**: Open `question` calls render as an interactive card inline in the
+  conversation (so earlier messages stay freely scrollable; digits, arrows, Space, `↩` pick when
+  input is empty; multi-question paging with Next/Previous/Skip; switch to plain read-only text in
+  Settings > General). Typing in the input answers in your own words.
 - **Grouped approvals**: Concurrent approvals in one conversation combine into one dialog (**N
   approvals needed**) with `critical`, `after outside content`, and `for this conversation` badges,
   **Allow all** (`a`, 0.5 s guard after new rows arrive), **Deny all** (`d`), and per-row controls.

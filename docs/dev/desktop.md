@@ -216,7 +216,7 @@ desktop/
     api.ts         the control API, typed
     App.tsx        the window: side bar, tab groups, dialogs for keys, updates and the browser
     dock.ts        a window's arrangement of tabs: a tree of splits and groups (no DOM)
-    ApprovalDialog.tsx, components/question-card.tsx  an approval; the cards above the input (an agent's questions, from its turn; pine's own steps; a sign-in's choice)
+    ApprovalDialog.tsx, components/question-card.tsx  an approval; question cards (an agent's questions inline in the chat; pine's own steps and a sign-in's choice above the input)
     Palette.tsx, PickDialog.tsx  everything by name; a choice from a list
     Conversation.tsx, Composer.tsx, markdown.tsx  a conversation, the input, an answer drawn
     CodePanel.tsx  the side panel; Board.tsx its Board tab; Browser.tsx its browser
