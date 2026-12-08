@@ -7,6 +7,7 @@ import { cn } from "cn";
 import { ChevronDownIcon, CpuIcon, RotateCcwIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -107,10 +108,10 @@ export function ModelEffortPicker({
 					render={
 						<PopoverTrigger
 							render={
-								<Button
-									variant="ghost"
-									size="xs"
-									className="min-w-0 max-w-56 shrink text-muted-foreground hover:text-foreground @max-[20rem]/bar:size-6 @max-[20rem]/bar:shrink-0 @max-[20rem]/bar:px-0!"
+								<InputGroupButton
+									variant="outline"
+									size="sm"
+									className="min-w-0 max-w-56 shrink @max-sm/bar:h-7 @max-[20rem]/bar:size-7 @max-[20rem]/bar:shrink-0 @max-[20rem]/bar:px-0!"
 									data-control="model"
 									data-value={displayModel}
 									data-reasoning={thinking}
@@ -120,10 +121,10 @@ export function ModelEffortPicker({
 						/>
 					}
 				>
-					<CpuIcon data-icon="inline-start" />
-					<span className="truncate font-medium text-foreground @max-[20rem]/bar:hidden">{shortModel}</span>
+					<CpuIcon className="hidden @max-[20rem]/bar:block" />
+					<span className="truncate @max-[20rem]/bar:hidden">{shortModel}</span>
 					<span className="shrink-0 text-muted-foreground @max-[26rem]/bar:hidden">{thinking}</span>
-					<ChevronDownIcon data-icon="inline-end" className="@max-[26rem]/bar:hidden" />
+					<ChevronDownIcon className="@max-[26rem]/bar:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>

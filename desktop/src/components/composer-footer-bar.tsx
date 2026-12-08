@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { InputGroupButton } from "@/components/ui/input-group";
 import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -190,7 +191,6 @@ function FooterTrigger({
 	suffix,
 	tip,
 	variant = "ghost",
-	container = "footer",
 	className,
 	...props
 }: {
@@ -202,23 +202,15 @@ function FooterTrigger({
 	suffix?: ReactNode;
 	tip: ReactNode;
 	variant?: "ghost" | "destructive";
-	/** Named container query scope (`footer` for ComposerFooterBar, `bar` for inside the composer). */
-	container?: "footer" | "bar";
 	className?: string;
 } & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
-	const iconOnlyClass =
-		container === "bar"
-			? "@max-[24rem]/bar:size-6 @max-[24rem]/bar:shrink-0 @max-[24rem]/bar:px-0!"
-			: "@max-[20rem]/footer:size-6 @max-[20rem]/footer:shrink-0 @max-[20rem]/footer:px-0!";
-	const hideLabelClass = container === "bar" ? "@max-[24rem]/bar:hidden" : "@max-[20rem]/footer:hidden";
-	const hideChevronClass = container === "bar" ? "@max-[26rem]/bar:hidden" : "@max-[26rem]/footer:hidden";
 	return (
 		<HoverTooltip disabled={open}>
-			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn("min-w-0 shrink", variant === "ghost" && "text-muted-foreground hover:text-foreground", iconOnlyClass, className)} {...props} />} />}>
+			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn("min-w-0 shrink", variant === "ghost" && "text-muted-foreground hover:text-foreground", "@max-[20rem]/footer:size-6 @max-[20rem]/footer:shrink-0 @max-[20rem]/footer:px-0!", className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
-				<span className={cn("truncate", hideLabelClass)}>{label}</span>
-				{suffix ? <span className={cn("shrink-0 font-mono text-muted-foreground", hideLabelClass)}>{suffix}</span> : null}
-				<ChevronDownIcon data-icon="inline-end" className={hideChevronClass} />
+				<span className="truncate @max-[20rem]/footer:hidden">{label}</span>
+				{suffix ? <span className="shrink-0 font-mono text-muted-foreground @max-[20rem]/footer:hidden">{suffix}</span> : null}
+				<ChevronDownIcon data-icon="inline-end" className="@max-[26rem]/footer:hidden" />
 			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
 		</HoverTooltip>
@@ -235,21 +227,36 @@ export function ModePicker({ tab }: { tab: Tab }) {
 	const untrusted = tab.session.endsWith("~u");
 	const label = MODES.find((m) => m.value === mode)?.label ?? mode;
 	const danger = mode === "bypass" && !paused;
+	const tip = `Mode: ${label}${paused ? " (paused)" : ""}${tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking`;
 
 	return (
 		<DropdownMenu open={open} onOpenChange={setOpen}>
-			<FooterTrigger
-				Trigger={DropdownMenuTrigger}
-				open={open}
-				icon={ShieldIcon}
-				variant={danger ? "destructive" : "ghost"}
-				container="bar"
-				data-control="mode"
-				data-value={mode}
-				label={`${label}${paused ? " (paused)" : ""}`}
-				aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
-				tip={`Mode: ${label}${paused ? " (paused)" : ""}${tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking`}
-			/>
+			<HoverTooltip disabled={open}>
+				<TooltipTrigger
+					render={
+						<DropdownMenuTrigger
+							render={
+								<InputGroupButton
+									size="sm"
+									variant={danger ? "destructive" : "outline"}
+									className="shrink-0 @max-sm/bar:h-7 @max-[24rem]/bar:size-7 @max-[24rem]/bar:px-0!"
+									data-control="mode"
+									data-value={mode}
+									aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
+								/>
+							}
+						/>
+					}
+				>
+					<ShieldIcon className="hidden @max-[24rem]/bar:block" />
+					<span className="truncate @max-[24rem]/bar:hidden">
+						{label}
+						{paused ? " (paused)" : ""}
+					</span>
+					<ChevronDownIcon className="@max-[24rem]/bar:hidden" />
+				</TooltipTrigger>
+				<TooltipContent>{tip}</TooltipContent>
+			</HoverTooltip>
 			<DropdownMenuContent side="top" align="start" className="w-76">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>Security mode</DropdownMenuLabel>

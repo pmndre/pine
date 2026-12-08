@@ -726,7 +726,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						</ComboboxContent>
 					</Combobox>
 					<InputGroupAddon align="block-end" className="@container/bar min-w-0 flex-nowrap justify-between gap-x-2 @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
-						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
+						<div className="flex min-w-0 flex-1 items-center gap-1.5 @max-sm/bar:gap-1">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
 								<TooltipContent>Attach files (or drop them here)</TooltipContent>
