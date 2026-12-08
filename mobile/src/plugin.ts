@@ -49,6 +49,8 @@ export interface PagePrefs {
 	worktreeByDefault: boolean;
 	/** How the sidebar indents rows under folders and agents (absent: "flush"). */
 	sidebarLayout: "curved" | "tree" | "flush";
+	/** How many lines each conversation row shows in the sidebar (absent: "compact"). */
+	sidebarRows: "compact" | "two";
 	/** The theme the page was last drawn in, as cleanLook made it safe; none: pmndre. */
 	look?: Look;
 }

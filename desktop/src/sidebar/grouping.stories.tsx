@@ -99,7 +99,7 @@ const meta = {
 		store.lensPins = new Set();
 		store.gitFolders = new Map(FOLDERS);
 		store.gitWorktrees = new Map(WORKTREES);
-		store.prefs = { ...prefs, sidebarLayout: "curved" };
+		store.prefs = { ...prefs, sidebarLayout: "curved", sidebarRows: "compact" };
 		store.service = { status: "ready", mode: "started here", started: true, home: "~/.pine", from: "preview" };
 		store.connected = true;
 		return () => void Object.assign(store, { agents, conversations, titled, scope, lens, lensViews, folded, lensPins, gitFolders, gitWorktrees, prefs, service, connected });
@@ -128,7 +128,7 @@ export const AgentThenFolderThenTime: Story = {
 export const FlushByAgent: Story = {
 	args: { lens: "all", group: ["agent"] },
 	beforeEach: () => {
-		store.prefs = { ...store.prefs, sidebarLayout: "flush" };
+		store.prefs = { ...store.prefs, sidebarLayout: "flush", sidebarRows: "compact" };
 	},
 	play: async ({ canvasElement }) => {
 		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=agent-section]")).toHaveLength(3));

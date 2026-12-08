@@ -399,6 +399,36 @@ test("sidebarLayout defaults to curved, persists via prefs, and stays independen
 	assert.equal(p.prefs().sidebarLayout, "curved");
 });
 
+test("sidebarRows defaults to compact, persists via prefs and reload, and stays independent of view reset", async (t) => {
+	let p = await openPage({ agents: { main: {} } });
+	t.after(() => p.close());
+	assert.equal(p.store.sidebarRows, "compact");
+	assert.equal(p.prefs().sidebarRows, "compact");
+	assert.equal(p.store.viewAtDefault("all"), true);
+
+	await p.store.setSidebarRows("two");
+	assert.equal(p.store.sidebarRows, "two");
+	assert.equal(p.prefs().sidebarRows, "two");
+	// Row density is a global presentation preference, not a lens filter or grouping override.
+	assert.equal(p.store.viewAtDefault("all"), true);
+
+	// Resetting the view (group/sort/filters) leaves sidebarRows intact.
+	p.store.setGroupBy("time");
+	assert.equal(p.store.viewAtDefault("all"), false);
+	p.store.resetView();
+	assert.equal(p.store.viewAtDefault("all"), true);
+	assert.equal(p.store.sidebarRows, "two");
+
+	// Reloading keeps the saved row density from prefs.
+	p = await p.reload();
+	assert.equal(p.store.sidebarRows, "two");
+	assert.equal(p.prefs().sidebarRows, "two");
+
+	await p.store.setSidebarRows("compact");
+	assert.equal(p.store.sidebarRows, "compact");
+	assert.equal(p.prefs().sidebarRows, "compact");
+});
+
 test("toggleGroupBy combines levels in order, persists across reload, updates rowShowsAgent/agentLineShown, and unfolds nested sections on reveal", async (t) => {
 	let p = await openPage({ agents: { main: {}, dev: {} } });
 	t.after(() => p.close());

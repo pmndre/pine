@@ -11,7 +11,7 @@ import { oneAgent, StartWith } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, InFolder, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /**
@@ -50,7 +50,7 @@ export function AllBody() {
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
 	return (
-		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
+		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} data-sidebar-rows={s.sidebarRows} className="flex flex-col">
 			{empty ? (
 				<LensEmpty
 					icon={searching ? SearchIcon : MessageSquareIcon}
@@ -138,7 +138,9 @@ function Pinned() {
 	if (!entries.length) return null;
 	return (
 		<LensSection name="pinned" label="Pinned" standing={s.entriesStanding(entries)} {...drop} className={DROP_TARGET}>
-			<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} />
+			<InFolder value={false}>
+				<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} />
+			</InFolder>
 		</LensSection>
 	);
 }

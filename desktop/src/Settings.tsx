@@ -579,6 +579,24 @@ function General() {
 							/>
 						</Control>
 					</Field>
+					<Field orientation="responsive" data-find="sidebar-rows">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-sidebar-rows`}>Sidebar rows</FieldLabel>
+							<FieldDescription>Show each conversation on one compact line, or two lines with agent, git status, and timing underneath.</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Choose
+								id={`${field}-sidebar-rows`}
+								row
+								value={s.sidebarRows}
+								items={[
+									{ value: "compact", label: "Compact" },
+									{ value: "two", label: "Two lines" },
+								]}
+								onChange={(sidebarRows) => void setPref({ sidebarRows })}
+							/>
+						</Control>
+					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>

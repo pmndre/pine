@@ -123,7 +123,7 @@ function fileName(name: string): string {
 }
 
 /** The page's own preferences, as the bridge keeps them. */
-type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; questionCards: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; look?: Look; storage?: PageStorage };
+type PagePrefs = { notify: boolean; updates: boolean; keepRunning: boolean; questionCards: boolean; worktreeByDefault: boolean; sidebarLayout: "curved" | "tree" | "flush"; sidebarRows: "compact" | "two"; look?: Look; storage?: PageStorage };
 
 /**
  * What the page keeps in its Web Storage (the side panel's widths, what is folded), which its
@@ -144,7 +144,7 @@ function cleanStorage(value: unknown): PageStorage | undefined {
 }
 type Kept = { prefs: PagePrefs; hosts: string[]; use?: string; names: Record<string, string> };
 
-const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
+const DEFAULTS: PagePrefs = { notify: false, updates: false, keepRunning: false, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved", sidebarRows: "compact" };
 const MAX_HOSTS = 20;
 const KEY_COMMENT = "pine-web";
 
@@ -601,7 +601,8 @@ export function webBridge(deps: WebBridgeDeps) {
 			await load();
 			const flag = (k: "notify" | "updates" | "keepRunning" | "questionCards" | "worktreeByDefault") => (typeof change[k] === "boolean" ? (change[k] as boolean) : kept.prefs[k]);
 			const sidebarLayout = change.sidebarLayout === "curved" || change.sidebarLayout === "tree" || change.sidebarLayout === "flush" ? change.sidebarLayout : kept.prefs.sidebarLayout;
-			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), questionCards: flag("questionCards"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout };
+			const sidebarRows = change.sidebarRows === "compact" || change.sidebarRows === "two" ? change.sidebarRows : kept.prefs.sidebarRows;
+			const next: PagePrefs = { notify: flag("notify"), updates: flag("updates"), keepRunning: flag("keepRunning"), questionCards: flag("questionCards"), worktreeByDefault: flag("worktreeByDefault"), sidebarLayout, sidebarRows };
 			const look = "look" in change ? cleanLook(change.look) : kept.prefs.look;
 			if (look) next.look = look;
 			const storage = "storage" in change ? cleanStorage(change.storage) : kept.prefs.storage;

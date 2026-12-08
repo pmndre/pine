@@ -10,7 +10,7 @@ type Option<T extends string> = { value: T; label: string };
 /** The key held with a click or Return that adds or removes a group-by level instead of replacing it: ⌘ on a Mac, Ctrl elsewhere. */
 const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaKey : e.ctrlKey);
 
-type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string> = {
+type ViewMenuProps<G extends string, S extends string, F extends string, L extends string = string, R extends string = string> = {
 	/** The ways the list can be cut into sections, the default first. */
 	groups: Option<G>[];
 	/** Active group-by level(s), in nesting order. */
@@ -25,8 +25,13 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
 	/** How many rows each filter keeps, asked when its submenu opens. */
 	count: () => Partial<Record<F, number>>;
 	onToggle: (value: F) => void;
-	/** Sidebar presentation preference (e.g. flush vs tree rail), synced with Settings and independent of `atDefault` / `onReset`. */
-	layout?: { options: Option<L>[]; value: L; onChange: (value: L) => void };
+	/** Sidebar presentation preference (e.g. row density and flush vs tree rail), synced with Settings and independent of `atDefault` / `onReset`. */
+	layout?: {
+		options: Option<L>[];
+		value: L;
+		onChange: (value: L) => void;
+		rows?: { options: Option<R>[]; value: R; onChange: (value: R) => void };
+	};
 	/** Whether nothing was changed: the button is lit otherwise, and Reset to defaults has something to do. */
 	atDefault: boolean;
 	onReset: () => void;
@@ -38,12 +43,13 @@ type ViewMenuProps<G extends string, S extends string, F extends string, L exten
  * offered) Layout, each a line that says what it is at and opens its choices, then Reset to defaults. Its button in
  * the toolbar is lit while anything in the view is not at its default, and counts the filters that are on.
  */
-export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string>({ groups, group, onGroup, onToggleGroup, sort, filters, active, count, onToggle, layout, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L>) {
+export function ViewMenu<G extends string, S extends string, F extends string, L extends string = string, R extends string = string>({ groups, group, onGroup, onToggleGroup, sort, filters, active, count, onToggle, layout, atDefault, onReset, disabled = false }: ViewMenuProps<G, S, F, L, R>) {
 	const labelOf = <T extends string>(options: Option<T>[], value: T) => options.find((o) => o.value === value)?.label ?? value;
 	const activeGroups = (Array.isArray(group) ? group : [group]) as readonly G[];
 	const groupValue = activeGroups.map((g) => labelOf(groups, g)).join(" › ");
 	const combinable = Boolean(onToggleGroup) && groups.filter((o) => o.value !== "none").length > 1;
 	const shown = active.length ? active.map((f) => labelOf(filters, f)).join(", ") : "All";
+	const layoutRows = layout?.rows;
 	const label = `Grouped by ${activeGroups.map((g) => labelOf(groups, g).toLowerCase()).join(" then ")}${active.length ? `, ${active.length === 1 ? "1 filter" : `${active.length} filters`} on` : ""}. Group, sort and filter`;
 	return (
 		<DropdownMenu>
@@ -128,11 +134,31 @@ export function ViewMenu<G extends string, S extends string, F extends string, L
 					</DropdownMenuSub>
 					{layout ? (
 						<DropdownMenuSub>
-							<Line data-view="layout" label="Layout" value={labelOf(layout.options, layout.value)} />
+							<Line data-view="layout" label="Layout" value={layoutRows ? `${labelOf(layoutRows.options, layoutRows.value)} · ${labelOf(layout.options, layout.value)}` : labelOf(layout.options, layout.value)} />
 							<DropdownMenuSubContent sideOffset={4} alignOffset={-6} className="w-fit min-w-40">
-								<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
-									{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
-								</DropdownMenuRadioGroup>
+								{layoutRows ? (
+									<>
+										<DropdownMenuGroup>
+											<DropdownMenuLabel>Rows</DropdownMenuLabel>
+											<DropdownMenuRadioGroup value={layoutRows.value} onValueChange={(v) => layoutRows.onChange(v as R)}>
+												{layoutRows.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-rows={o.value}>{o.label}</DropdownMenuRadioItem>)}
+											</DropdownMenuRadioGroup>
+										</DropdownMenuGroup>
+										<DropdownMenuSeparator />
+										<DropdownMenuGroup>
+											<DropdownMenuLabel>Rails</DropdownMenuLabel>
+											<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
+												{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
+											</DropdownMenuRadioGroup>
+										</DropdownMenuGroup>
+									</>
+								) : (
+									<DropdownMenuGroup>
+										<DropdownMenuRadioGroup value={layout.value} onValueChange={(v) => layout.onChange(v as L)}>
+											{layout.options.map((o) => <DropdownMenuRadioItem key={o.value} value={o.value} data-sidebar-layout={o.value}>{o.label}</DropdownMenuRadioItem>)}
+										</DropdownMenuRadioGroup>
+									</DropdownMenuGroup>
+								)}
 							</DropdownMenuSubContent>
 						</DropdownMenuSub>
 					) : null}

@@ -80,7 +80,7 @@ const meta = {
 		store.gitWorktrees = new Map(WORKTREES);
 		store.busy = new Map();
 		store.busySince = new Map();
-		store.prefs = { ...prefs, sidebarLayout: "curved" };
+		store.prefs = { ...prefs, sidebarLayout: "curved", sidebarRows: "compact" };
 		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, folded, lensPins, sectionColors, gitFolders, gitWorktrees, busy, busySince, prefs });
 	},
 } satisfies Meta<typeof Projects>;
@@ -222,7 +222,7 @@ export const PrAndStackCompact: Story = {
 export const Flush: Story = {
 	args: { width: 320 },
 	beforeEach: () => {
-		store.prefs = { ...store.prefs, sidebarLayout: "flush" };
+		store.prefs = { ...store.prefs, sidebarLayout: "flush", sidebarRows: "compact" };
 	},
 	play: async ({ canvasElement }) => {
 		await waitFor(() => expect(canvasElement.querySelectorAll("[data-rail]")).toHaveLength(0));

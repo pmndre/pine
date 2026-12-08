@@ -92,7 +92,7 @@ export function ConversationGroup({ agent, name, rows, sectionKey, children }: {
 					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover data-group-action="new" onClick={() => void s.newConversationIn(agent, name)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent className={(wide ? agentRail : treeRail)(s.sidebarLayout, true)}>
+			<CollapsibleContent className={wide ? agentRail(s.sidebarLayout, true, false, s.sidebarRows) : treeRail(s.sidebarLayout, true, s.sidebarRows)}>
 				<WideSlot value={false}>
 					{children ?? (
 						<Listbox aria-label={`Conversations in ${name}`} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
@@ -233,7 +233,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(key)} render={<div data-slot="agent-section" data-section={key} data-agent={a.id} data-state={open ? "open" : "closed"} className="flex flex-col" />}>
 			{line}
-			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col gap-1", agentRail(s.sidebarLayout))}>
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col gap-1", agentRail(s.sidebarLayout, false, false, s.sidebarRows))}>
 				<WideSlot value={s.sidebarLayout === "flush"}>{children ?? <Conversations a={a} />}</WideSlot>
 			</CollapsibleContent>
 		</Collapsible>

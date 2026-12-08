@@ -16,7 +16,7 @@ import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
-import type { SidebarLayout } from "../bridge.ts";
+import type { SidebarLayout, SidebarRows } from "../bridge.ts";
 import { FILTER_LABEL, FILTERS, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
@@ -28,6 +28,11 @@ const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 	{ value: "curved", label: "Curved rail" },
 	{ value: "tree", label: "Straight rail" },
 	{ value: "flush", label: "Flush" },
+];
+
+const SIDEBAR_ROWS: Array<{ value: SidebarRows; label: string }> = [
+	{ value: "compact", label: "Compact" },
+	{ value: "two", label: "Two lines" },
 ];
 
 /** Until when the picker takes the keyboard back after an agent's name was edited (a rename draws it anew). */
@@ -173,7 +178,7 @@ function LensToolbar() {
 					active={view.filters}
 					count={counts}
 					onToggle={(f) => s.toggleLensFilter(f)}
-					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
+					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next), rows: { options: SIDEBAR_ROWS, value: s.sidebarRows, onChange: (next) => void s.setSidebarRows(next) } } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
 					disabled={empty && unfilteredEmpty && atDefault}

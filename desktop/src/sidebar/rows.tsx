@@ -11,7 +11,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
-import { bridge, type SidebarLayout } from "../bridge.ts";
+import { bridge, type SidebarLayout, type SidebarRows } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
@@ -34,6 +34,12 @@ let menuSeq = 0;
  * agent's name, while nested rails (`depth > 0`) shift by +4px to drop from that same center.
  */
 export const WideSlot = createContext(false);
+
+/**
+ * True inside a `ProjectLine`'s collapsible body so two-line rows show their worktree branch instead of repeating
+ * the surrounding folder/project name. Reset to `false` inside `Pinned`.
+ */
+export const InFolder = createContext(false);
 
 /** A row's leading 16px icon slot, so 8px status dots center on the same axis as 16px lucide icons. */
 export const ROW_SLOT = "grid size-4 flex-none place-items-center";
@@ -264,7 +270,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 				isActive={on}
 				data-subtask={sub.task}
 				onClick={() => setOpenMobile(false)}
-				className="relative pr-14"
+				className={cn("relative", elapsed?.includes("h") ? "pr-17" : "pr-14")}
 				render={<ListboxItem value={subtaskKey(sub.task)} label={title} title={tip} />}
 			>
 				<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}><StatusMark standing="working" /></span>
@@ -281,8 +287,13 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 
 /** A conversation's row in the side bar; with `skeleton`, a row of its shape while the conversations load. */
 export function ConversationRow(props: ConversationRowProps) {
+	const inFolder = useContext(InFolder);
+	const rows = store.sidebarRows;
 	if (props.skeleton) return <SidebarMenuItem role="none" className={nest(props.depth ?? 0, store.sidebarLayout, props.last ?? true)}><RowSkeleton width={(props.depth ?? 0) % 2 ? "60%" : "75%"} /></SidebarMenuItem>;
-	return <Row {...props} layout={store.sidebarLayout} />;
+	const repoOrFolder = props.c.worktree?.repo ?? props.c.folder;
+	const context = inFolder ? (props.c.worktree?.branch ?? "") : (repoOrFolder ? store.projectName(repoOrFolder) : "");
+	const contextMono = inFolder && Boolean(props.c.worktree?.branch);
+	return <Row {...props} layout={store.sidebarLayout} rows={rows} context={context} contextMono={contextMono} />;
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -291,7 +302,7 @@ function useElapsed(started: number | undefined): string | undefined {
 	return started === undefined ? undefined : shortElapsed(started, Date.now());
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout, rows, context, contextMono }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout; rows: SidebarRows; context: string; contextMono: boolean }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
@@ -327,22 +338,30 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
 	const pad = elapsed?.includes("h")
 		? showAgent
-			? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
-			: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
-		: time
+			? "pr-23 group-has-data-[sidebar=menu-action]/menu-item:pr-23"
+			: "pr-17 group-has-data-[sidebar=menu-action]/menu-item:pr-17"
+		: elapsed
 			? showAgent
-				? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
-				: "pr-10 group-has-data-[sidebar=menu-action]/menu-item:pr-10"
-			: showAgent
-				? "pr-8"
-				: undefined;
+				? "pr-19 group-has-data-[sidebar=menu-action]/menu-item:pr-19"
+				: "pr-13 group-has-data-[sidebar=menu-action]/menu-item:pr-13"
+			: time
+				? showAgent
+					? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
+					: "pr-10 group-has-data-[sidebar=menu-action]/menu-item:pr-10"
+				: showAgent
+					? "pr-8"
+					: undefined;
+	const two = rows === "two";
+	const leading = standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />;
+	const agentInfo = showAgent ? (s.agent(agent) ?? { id: agent }) : undefined;
 	const subs = s.subtasksOf(agent, c.session);
+	const itemTitle = `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`;
 	return (
 		<>
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
-				className={cn("@container/row", nest(depth, layout, last, false, wide))}
+				className={cn("@container/row", nest(depth, layout, last, false, wide, rows))}
 				data-agent={agent}
 				data-session={c.session}
 				data-branch-of={c.branch?.from}
@@ -362,20 +381,51 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), title) : undefined}
 				onDragEnd={endDrag}
 			>
-				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-					<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
-					<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
-					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
-					{showGit && git ? <GitCounts git={git} /> : null}
-				</SidebarMenuButton>
-				{/* The avatar stands last, aligned on the More button's own 20px slot (`right-1` + `pr-0.5` = 6px inset, the same center as a 16px icon inside `SidebarMenuAction`); with the pointer or the keyboard on the row, More takes the last place. */}
-				{time || showAgent ? (
-					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
-						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
-					</SidebarMenuBadge>
-				) : null}
+				{two ? (
+					<SidebarMenuButton
+						isActive={on}
+						data-rows="two"
+						data-agent={agent}
+						data-session={c.session}
+						data-pinned={c.pinned || undefined}
+						data-picked={picked || undefined}
+						onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))}
+						className="h-13 flex-col items-stretch justify-center gap-0.5 px-2 pt-1.5 pb-1 group-has-data-[sidebar=menu-action]/menu-item:pr-2 relative data-[picked]:bg-select"
+						render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={itemTitle} />}
+					>
+						<div data-slot="row-main" className="flex h-5 min-w-0 items-center gap-2">
+							<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{leading}</span>
+							<span data-slot="row-title" className="min-w-0 flex-1 truncate group-hover/menu-item:pr-6 group-focus-within/menu-item:pr-6 max-md:pr-6"><Title agent={agent} session={c.session} /></span>
+						</div>
+						<div data-slot="row-meta" className={cn("flex h-5 min-w-0 items-center justify-between gap-2 text-xs text-faint", wide && depth === 0 ? "pl-8" : "pl-6")}>
+							<div className="flex min-w-0 flex-1 items-center gap-1.5">
+								{context ? <span data-slot="row-context" className={cn("min-w-0 truncate", contextMono && "font-mono")}>{context}</span> : null}
+								{showGit && git ? <GitCounts git={git} expanded /> : null}
+							</div>
+							<div className="flex shrink-0 items-center gap-2">
+								{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground")}>{time}</span> : null}
+								{agentInfo ? <AgentAvatar agent={agentInfo} size="xs" aria-label={agent} /> : null}
+							</div>
+						</div>
+					</SidebarMenuButton>
+				) : (
+					<>
+						{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
+						<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={itemTitle} />}>
+							<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{leading}</span>
+							<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+							{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
+							{showGit && git ? <GitCounts git={git} /> : null}
+						</SidebarMenuButton>
+						{/* The avatar stands last, aligned on the More button's own 20px slot (`right-1` + `pr-0.5` = 6px inset, the same center as a 16px icon inside `SidebarMenuAction`); with the pointer or the keyboard on the row, More takes the last place. */}
+						{time || showAgent ? (
+							<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
+								{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+								{agentInfo ? <AgentAvatar agent={agentInfo} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
+							</SidebarMenuBadge>
+						) : null}
+					</>
+				)}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
 				<HoverTooltip>
 					<TooltipTrigger render={<SidebarMenuAction showOnHover data-action="more" aria-haspopup="menu" aria-label={`More for ${title}`} onKeyDown={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger>

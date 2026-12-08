@@ -4,7 +4,7 @@ import { SidebarProvider } from "@/components/ui/sidebar";
 import type { AgentInfo, Conversation } from "../api.ts";
 import { type Entry, freshLensViews } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
-import { EntryRows } from "./rows.tsx";
+import { EntryRows, InFolder } from "./rows.tsx";
 
 // Conversation rows as a lens lists them: what each calls for or is (status, star, branch, conversation), its title on
 // one line, and at the end how long ago it was used and its agent's avatar, flush with the right edge.
@@ -25,11 +25,12 @@ const ENTRIES: Entry[] = [
 	{ agent: "main", c: { session: "main", tasks: 0, last: 0, pinned: false, open: false } },
 ];
 
-function Rows({ width }: { width?: number }) {
+function Rows({ width, entries = ENTRIES, inFolder = false, showAgent }: { width?: number; entries?: Entry[]; inFolder?: boolean; showAgent?: boolean }) {
 	useModel(store);
+	const list = <EntryRows label="Conversations" entries={entries} showAgent={showAgent} />;
 	return (
 		<SidebarProvider className={width ? "min-h-0 flex-col p-2" : "min-h-0 w-64 flex-col p-2"} style={width ? { width } : undefined}>
-			<EntryRows label="Conversations" entries={ENTRIES} />
+			{inFolder ? <InFolder value={true}>{list}</InFolder> : list}
 		</SidebarProvider>
 	);
 }
@@ -39,7 +40,7 @@ const meta = {
 	component: Rows,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees } = store;
+		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, prefs } = store;
 		store.agents = AGENTS;
 		store.titled = true;
 		store.scope = [];
@@ -50,7 +51,8 @@ const meta = {
 		store.subtasks = new Map();
 		store.gitFolders = new Map();
 		store.gitWorktrees = new Map();
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees });
+		store.prefs = { ...prefs, sidebarRows: "compact" };
+		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, prefs });
 	},
 } satisfies Meta<typeof Rows>;
 export default meta;
@@ -107,25 +109,38 @@ export const OneAgent: Story = {
 	},
 };
 
-/** Worktree rows with inline ahead/behind and +added/−removed git status plus a live turn elapsed timer, aligned in one column regardless of timestamp width. */
+const GIT_STATUS_ENTRIES: Entry[] = ENTRIES.map((e) =>
+	e.c.session === "vat 2026"
+		? { ...e, c: { ...e.c, folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/vat-2026", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/vat-2026", repo: "/home/me/dev/zen-ext" } } }
+		: e,
+);
+
+/** Worktree rows with inline ahead/behind and +added/−removed git status plus a live turn elapsed timer: idle rows align in one column while running rows widen right padding cleanly with zero overlap. */
 export const WithGitStatus: Story = {
+	args: { entries: GIT_STATUS_ENTRIES },
 	beforeEach: () => {
 		store.scope = ["scout"];
 		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
 		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
 		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
 		store.gitWorktrees = new Map([
+			["books:vat 2026", { branch: "pine/vat-2026", base: "main", ahead: 1, behind: 0, dirty: 0, added: 42, removed: 9 }],
 			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true }],
 			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "main", ahead: 3, behind: 1, dirty: 45, added: 214, removed: 1820 }],
 		]);
 	},
 	play: async ({ canvasElement }) => {
-		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(2));
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(3));
 		const gitEls = [...canvasElement.querySelectorAll("[data-slot=row-git]")];
 		await expect(gitEls.some((el) => el.textContent?.includes("+214") && el.textContent?.includes("−1.8k"))).toBe(true);
-		// Every git indicator aligns its right edge to the exact same vertical column regardless of timestamp width ("46 min" vs "1:24").
-		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
-		await expect(new Set(gitRights).size).toBe(1);
+		// Idle worktree rows align their right edge to the exact same vertical column regardless of timestamp width ("7m" vs "46m").
+		const idleGitEls = gitEls.filter((el) => !el.closest("[data-slot=sidebar-menu-item]")?.querySelector("[data-slot=row-time][data-running]"));
+		const runningGitEls = gitEls.filter((el) => Boolean(el.closest("[data-slot=sidebar-menu-item]")?.querySelector("[data-slot=row-time][data-running]")));
+		await expect(idleGitEls).toHaveLength(2);
+		await expect(runningGitEls).toHaveLength(1);
+		const idleGitRights = idleGitEls.map((el) => Math.round(el.getBoundingClientRect().right));
+		await expect(new Set(idleGitRights).size).toBe(1);
+		// Running rows widen right padding so git status never overlaps the live elapsed timer.
 		for (const gitEl of gitEls) {
 			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
 			const titleRect = row.querySelector("[data-slot=row-title]")!.getBoundingClientRect();
@@ -164,8 +179,18 @@ export const WithPrAndStack: Story = {
 		await expect(activeEl.textContent).toContain("↓1");
 		await expect(getComputedStyle(activeEl.querySelector("[data-slot=git-diff]")!).display).toBe("none");
 		await expect(activeEl.querySelector("[data-slot=git-ci]")).not.toBeNull();
-		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
-		await expect(new Set(gitRights).size).toBe(1);
+		const idleGitRights = gitEls
+			.filter((el) => !el.closest("[data-slot=sidebar-menu-item]")?.querySelector("[data-slot=row-time][data-running]"))
+			.map((el) => Math.round(el.getBoundingClientRect().right));
+		await expect(new Set(idleGitRights).size).toBe(1);
+		for (const gitEl of gitEls) {
+			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
+			const titleRect = row.querySelector("[data-slot=row-title]")!.getBoundingClientRect();
+			const gitRect = gitEl.getBoundingClientRect();
+			const timeRect = row.querySelector("[data-slot=row-time]")!.getBoundingClientRect();
+			await expect(titleRect.right).toBeLessThanOrEqual(gitRect.left);
+			await expect(gitRect.right).toBeLessThanOrEqual(timeRect.left);
+		}
 	},
 };
 
@@ -212,5 +237,147 @@ export const WithSubtasks: Story = {
 		await expect(sub1.className).not.toContain("before:rounded-bl-");
 		await expect(sub2.className).toContain("before:rounded-bl-");
 		await expect(sub2.className).toContain("before:bottom-3.5");
+	},
+};
+
+const LONG_TIMER_ENTRIES: Entry[] = [
+	{ agent: "scout", c: said("compact timer alignment fix", 4 * MINUTE, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/timer-fix", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/timer-fix", repo: "/home/me/dev/zen-ext" } }) },
+	{ agent: "books", c: said("overnight migration sweep", 12 * 60 * MINUTE, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/overnight-sweep", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/overnight-sweep", repo: "/home/me/dev/zen-ext" } }) },
+];
+
+/** Compact 1-line rows with wide `MM:SS` (`40:57`) and `XXh YYm` (`12h 34m`) live timers beside dirty `+1.2k −85` git chips, both with and without agent avatars and zero overlap. */
+export const CompactLongTimers: Story = {
+	beforeEach: () => {
+		store.prefs = { ...store.prefs, sidebarRows: "compact" };
+		store.busy = new Map([
+			["scout:compact timer alignment fix", new Set([1])],
+			["books:overnight migration sweep", new Set([2])],
+		]);
+		store.busySince = new Map([
+			["scout:compact timer alignment fix", Date.now() - 2_457_000],
+			["books:overnight migration sweep", Date.now() - 45_240_000],
+		]);
+		store.gitWorktrees = new Map([
+			["scout:compact timer alignment fix", { branch: "pine/timer-fix", base: "main", ahead: 4, behind: 0, dirty: 5, added: 1200, removed: 85 }],
+			["books:overnight migration sweep", { branch: "pine/overnight-sweep", base: "main", ahead: 8, behind: 0, dirty: 3, added: 1200, removed: 85 }],
+		]);
+	},
+	render: () => {
+		useModel(store);
+		return (
+			<SidebarProvider className="min-h-0 flex-col gap-3 p-2" style={{ width: 320 }}>
+				<EntryRows label="Without agent avatar" entries={LONG_TIMER_ENTRIES} showAgent={false} />
+				<EntryRows label="With agent avatar" entries={LONG_TIMER_ENTRIES} showAgent={true} />
+			</SidebarProvider>
+		);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(4));
+		const gitEls = [...canvasElement.querySelectorAll("[data-slot=row-git]")];
+		for (const gitEl of gitEls) {
+			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
+			await expect(gitEl.textContent).toContain("+1.2k");
+			await expect(gitEl.textContent).toContain("−85");
+			await expect(gitEl.querySelector("[data-slot=git-dirty]")).not.toBeNull();
+			const titleRect = row.querySelector("[data-slot=row-title]")!.getBoundingClientRect();
+			const gitRect = gitEl.getBoundingClientRect();
+			const timeEl = row.querySelector("[data-slot=row-time][data-running]")!;
+			const timeRect = timeEl.getBoundingClientRect();
+			await expect(titleRect.right).toBeLessThanOrEqual(gitRect.left);
+			await expect(gitRect.right).toBeLessThan(timeRect.left);
+			const avatarEl = row.querySelector("[data-slot=sidebar-menu-badge] [data-agent]");
+			if (avatarEl) {
+				await expect(timeRect.right).toBeLessThanOrEqual(avatarEl.getBoundingClientRect().left);
+			}
+		}
+		const times = [...canvasElement.querySelectorAll("[data-slot=row-time][data-running]")].map((el) => el.textContent ?? "");
+		await expect(times.some((t) => /^40:5\d$|^41:0\d$/.test(t))).toBe(true);
+		await expect(times.some((t) => t === "12h 34m")).toBe(true);
+	},
+};
+
+/** Two-line sidebar rows: full title on line 1, folder context + expanded git/PR+diff + `40:57` live timer + agent avatar on line 2, with 1-line subtasks underneath. */
+export const TwoLines: Story = {
+	args: { width: 280 },
+	beforeEach: () => {
+		store.prefs = { ...store.prefs, sidebarRows: "two" };
+		store.scope = [];
+		store.lensViews = { ...freshLensViews(), all: { group: ["time"], filters: [] } };
+		store.busy = new Map([
+			["books:vat 2026", new Set([1])],
+			["scout:manifest v3 perms", new Set([7])],
+		]);
+		store.busySince = new Map([
+			["books:vat 2026", Date.now() - 42_000],
+			["scout:manifest v3 perms", Date.now() - 2_457_000],
+		]);
+		store.subtasks = new Map([
+			[10, { task: 10, agent: "books", kind: "subagent", label: "reconcile Q1 receipts", started: Date.now() - 18_000, origin: { agent: "books", session: "vat 2026" } }],
+			[11, { task: 11, agent: "scout", kind: "delegate", label: "check VAT filing deadline", started: Date.now() - 9_000, origin: { agent: "books", session: "vat 2026" } }],
+		]);
+		store.gitWorktrees = new Map([
+			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true, pr: { number: 19, state: "merged", url: "https://github.com/org/zen-ext/pull/19", ci: "pass" } }],
+			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "main", ahead: 3, behind: 1, dirty: 0, added: 214, removed: 1820, pr: { number: 24, state: "open", url: "https://github.com/org/zen-ext/pull/24", ci: "pass" } }],
+		]);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll('[data-rows="two"]')).toHaveLength(ENTRIES.length));
+		// Folder name (non-mono) shows as context when not inside a folder section.
+		const mv3Row = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		const context = mv3Row.querySelector<HTMLElement>("[data-slot=row-context]")!;
+		await expect(context).toHaveTextContent("zen-ext");
+		await expect(context.className).not.toContain("font-mono");
+		// Expanded git chip shows both diff and PR together at 280px alongside the 40:57 timer and agent avatar.
+		const gitEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-git]")!;
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-diff]")!).display).not.toBe("none");
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-pr]")!).display).not.toBe("none");
+		const timeEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-time][data-running]")!;
+		await expect(timeEl.textContent ?? "").toMatch(/^40:5\d$|^41:0\d$/);
+		await expect(gitEl.getBoundingClientRect().right).toBeLessThanOrEqual(timeEl.getBoundingClientRect().left);
+		await expect(mv3Row.querySelector("[data-slot=row-meta] [data-agent]")).not.toBeNull();
+		// Subtasks stay 1-line beneath their 2-line parent conversation.
+		const subtasks = [...canvasElement.querySelectorAll<HTMLElement>("[data-subtask][data-slot=sidebar-menu-item]")];
+		await expect(subtasks).toHaveLength(2);
+		for (const sub of subtasks) {
+			await expect(sub.querySelector('[data-rows="two"]')).toBeNull();
+		}
+	},
+};
+
+const IN_FOLDER_ENTRIES: Entry[] = [
+	{ agent: "scout", c: said("manifest v3 perms", 3 * DAY, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/mv3-perms", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/mv3-perms", repo: "/home/me/dev/zen-ext" } }) },
+	{ agent: "scout", c: said("a conversation whose title is far too long to fit on one line", 46 * MINUTE, { pinned: true, folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/long-title", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/long-title", repo: "/home/me/dev/zen-ext" } }) },
+	{ agent: "scout", c: said("release checklist", 2 * DAY, { folder: "/home/me/dev/zen-ext" }) },
+];
+
+/** Two-line rows inside a folder section (`InFolder`): context switches to the worktree branch in mono rather than repeating the folder name, and expanded git chips show diff + PR together at 280px. */
+export const TwoLinesInFolder: Story = {
+	args: { width: 280, inFolder: true, entries: IN_FOLDER_ENTRIES },
+	beforeEach: () => {
+		store.prefs = { ...store.prefs, sidebarRows: "two" };
+		store.scope = ["scout"];
+		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
+		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
+		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 2_457_000]]);
+		store.gitWorktrees = new Map([
+			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "main", ahead: 3, behind: 1, dirty: 0, added: 214, removed: 1820, pr: { number: 24, state: "open", url: "https://github.com/org/zen-ext/pull/24", ci: "pass" } }],
+			["scout:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true, pr: { number: 19, state: "merged", url: "https://github.com/org/zen-ext/pull/19", ci: "pass" } }],
+		]);
+	},
+	play: async ({ canvasElement }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll('[data-rows="two"]')).toHaveLength(IN_FOLDER_ENTRIES.length));
+		const mv3Row = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="manifest v3 perms"]')!;
+		const context = mv3Row.querySelector<HTMLElement>("[data-slot=row-context]")!;
+		await expect(context).toHaveTextContent("pine/mv3-perms");
+		await expect(context.textContent).not.toContain("zen-ext");
+		await expect(context.className).toContain("font-mono");
+		const gitEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-git]")!;
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-diff]")!).display).not.toBe("none");
+		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-pr]")!).display).not.toBe("none");
+		const timeEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-time][data-running]")!;
+		await expect(gitEl.getBoundingClientRect().right).toBeLessThanOrEqual(timeEl.getBoundingClientRect().left);
+		// Non-worktree rows inside a folder omit row-context instead of repeating the folder name.
+		const plainRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="release checklist"]')!;
+		await expect(plainRow.querySelector("[data-slot=row-context]")).toBeNull();
 	},
 };

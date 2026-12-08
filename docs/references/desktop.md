@@ -126,9 +126,7 @@ filters persist per window separately for All agents and each single agent):
   `⌘`-click (`Ctrl`-click on Linux/Windows; `⌘↩`/`Ctrl+↩` via keyboard) to combine multiple levels
   in numbered nesting order (`1`, `2`, …). **Sort by** orders by `Last used` or `Name`
   (Descending/Ascending).
-- **Compact sidebar layouts**: **Layout** in the view menu (synced with **Settings > General >
-  Sidebar layout**) switches between `Curved rail`, `Straight rail`, and `Flush` (flush-left for
-  wider titles).
+- **Sidebar layout & rows**: **Layout** in the view menu switches **Rows** between `Compact` (1 line, default) and `Two lines` (full-width title on line 1; deduplicated folder or worktree branch, git/PR badges, time, and agent avatar on line 2; synced with **Settings > General > Sidebar rows**) and **Rails** between `Curved rail`, `Straight rail`, and `Flush` (synced with **Settings > General > Sidebar layout**).
 - **Agent picker**: Selects All agents, a single agent, or a subset (`⌘`-click / checkbox / `⌘↩`
   toggles without closing), with inline search and **New agent…**.
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
@@ -350,7 +348,7 @@ skills, sources, schedules, routes, and machines.
 
 | Group | Page | What you configure |
 |---|---|---|
-| Core | `General` | **Appearance & conversations**: theme, window blur/backdrop & background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, default worktree for repos, `ui.toolCalls`. **App & pine**: updates, daemon status/restart, Keep pine running, `pine` CLI link, home folder, Worth a look (`pine check`). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. |
+| Core | `General` | **Appearance & conversations**: theme, window blur/backdrop & background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Sidebar rows** (`Compact`/`Two lines`), notifications, question cards, default worktree for repos, `ui.toolCalls`. **App & pine**: updates, daemon status/restart, Keep pine running, `pine` CLI link, home folder, Worth a look (`pine check`). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. |
 | Core | `Models` | **Providers**: missing-model alerts, `defaults.model`, browser OAuth subscriptions, API keys, local model servers (incl. Pinecone) with per-model concurrency (`limits.models`). **ACP**: install/sign-in/refresh/remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
 | Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |

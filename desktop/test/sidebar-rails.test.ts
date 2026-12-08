@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AGENT_RAIL, AGENT_RAIL_CURVED, AGENT_RAIL_CURVED_SM, agentRail, isLastAtDepth, nest, TREE_RAIL, TREE_RAIL_CURVED, treeRail } from "../src/sidebar/rails.ts";
+import { AGENT_RAIL, AGENT_RAIL_CURVED, AGENT_RAIL_CURVED_SM, AGENT_RAIL_CURVED_TWO, agentRail, isLastAtDepth, nest, TREE_RAIL, TREE_RAIL_CURVED, TREE_RAIL_CURVED_TWO, treeRail } from "../src/sidebar/rails.ts";
 
 test("treeRail and agentRail pick curved, straight, or omitted rails across layouts", () => {
 	assert.equal(treeRail("curved"), TREE_RAIL_CURVED);
@@ -19,6 +19,24 @@ test("treeRail and agentRail pick curved, straight, or omitted rails across layo
 	assert.equal(agentRail("tree", true, true), AGENT_RAIL);
 	assert.ok(AGENT_RAIL_CURVED.includes("before:bottom-4"));
 	assert.ok(AGENT_RAIL_CURVED_SM.includes("before:bottom-3.5"));
+
+	// Two-line rows (h-13) align the curved tail to Line 1 (before:bottom-9), while sm subtasks stay at bottom-3.5 and compact rows stay at bottom-4.
+	assert.equal(treeRail("curved", false, "two"), TREE_RAIL_CURVED_TWO);
+	assert.equal(treeRail("flush", true, "two"), TREE_RAIL_CURVED_TWO);
+	assert.equal(treeRail("flush", false, "two"), undefined);
+	assert.equal(treeRail("tree", false, "two"), TREE_RAIL);
+	assert.equal(treeRail("curved", false, "compact"), TREE_RAIL_CURVED);
+	assert.ok(TREE_RAIL_CURVED.includes("before:bottom-4"));
+	assert.ok(TREE_RAIL_CURVED_TWO.includes("before:bottom-9"));
+
+	assert.equal(agentRail("curved", false, false, "two"), AGENT_RAIL_CURVED_TWO);
+	assert.equal(agentRail("flush", true, false, "two"), AGENT_RAIL_CURVED_TWO);
+	assert.equal(agentRail("flush", false, false, "two"), undefined);
+	assert.equal(agentRail("tree", false, false, "two"), AGENT_RAIL);
+	assert.equal(agentRail("curved", false, true, "two"), AGENT_RAIL_CURVED_SM);
+	assert.equal(agentRail("flush", true, true, "two"), AGENT_RAIL_CURVED_SM);
+	assert.equal(agentRail("curved", false, false, "compact"), AGENT_RAIL_CURVED);
+	assert.ok(AGENT_RAIL_CURVED_TWO.includes("before:bottom-9"));
 });
 
 test("nest closes only the last sibling with a curved rail in curved and flush modes", () => {
@@ -60,6 +78,32 @@ test("nest closes only the last sibling with a curved rail in curved and flush m
 	assert.ok(nest(1, "flush", true, true, true).includes("before:bottom-3.5"));
 	assert.ok(nest(2, "flush", false, false, true).startsWith("ml-10 "));
 	assert.equal(nest(9, "flush", true, false, true), nest(4, "flush", true, false, true));
+
+	// Two-line rows align curved closing tails to Line 1 (before:bottom-9), preserving bottom-3.5 for sm subtasks and bottom-4 for compact rows.
+	for (const layout of ["curved", "flush"] as const) {
+		const lastTwo = nest(1, layout, true, false, false, "two");
+		assert.ok(lastTwo.startsWith("ml-[15.5px] "));
+		assert.ok(lastTwo.includes("before:rounded-bl-[6px]"));
+		assert.ok(lastTwo.includes("before:bottom-9"));
+
+		const lastTwoWide = nest(1, layout, true, false, true, "two");
+		assert.ok(lastTwoWide.startsWith("ml-[19.5px] "));
+		assert.ok(lastTwoWide.includes("before:bottom-9"));
+
+		const lastTwoSm = nest(1, layout, true, true, false, "two");
+		assert.ok(lastTwoSm.includes("before:bottom-3.5"));
+		assert.ok(!lastTwoSm.includes("before:bottom-9"));
+
+		const midTwo = nest(1, layout, false, false, false, "two");
+		assert.ok(midTwo.includes("border-l"));
+		assert.ok(!midTwo.includes("before:rounded-bl-"));
+
+		const lastCompact = nest(1, layout, true, false, false, "compact");
+		assert.ok(lastCompact.includes("before:bottom-4"));
+	}
+	const straightTwo = nest(1, "tree", true, false, false, "two");
+	assert.ok(straightTwo.includes("border-l"));
+	assert.ok(!straightTwo.includes("before:rounded-bl-"));
 });
 
 test("isLastAtDepth detects the closing sibling at each branch depth", () => {

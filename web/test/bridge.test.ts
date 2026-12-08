@@ -251,6 +251,10 @@ test("prefs: the page's own, checked; the machines change by their own methods o
 	assert.equal((await c.page.prefs({ sidebarLayout: "invalid" })).sidebarLayout, "flush", "only curved, tree or flush changes it");
 	assert.equal((await c.page.prefs({ sidebarLayout: "tree" })).sidebarLayout, "tree");
 	assert.equal((await c.page.prefs({ sidebarLayout: "curved" })).sidebarLayout, "curved");
+	assert.equal(p.sidebarRows, "compact", "sidebar rows defaults to compact");
+	assert.equal((await c.page.prefs({ sidebarRows: "two" })).sidebarRows, "two");
+	assert.equal((await c.page.prefs({ sidebarRows: "invalid" })).sidebarRows, "two", "only compact or two changes it");
+	assert.equal((await c.page.prefs({ sidebarRows: "compact" })).sidebarRows, "compact");
 	assert.equal("agentAccent" in p, false, "the agent's color in front is no preference any more");
 	assert.deepEqual(p.hosts, []);
 	assert.equal(p.use, undefined);

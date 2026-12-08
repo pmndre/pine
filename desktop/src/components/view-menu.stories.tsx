@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { useState } from "react";
-import { expect, fn, within } from "storybook/test";
+import { expect, fn, waitFor, within } from "storybook/test";
 import { SidebarMenu, SidebarMenuItem, SidebarProvider } from "@/components/ui/sidebar";
 import { ViewMenu as Menu } from "./view-menu.tsx";
 
@@ -28,6 +28,11 @@ const LAYOUTS = [
 	{ value: "flush", label: "Flush" },
 ];
 
+const ROWS = [
+	{ value: "compact", label: "Compact" },
+	{ value: "two", label: "Two lines" },
+];
+
 type Args = Parameters<typeof Menu<string, string, string>>[0];
 
 const meta = {
@@ -47,6 +52,7 @@ function Held(args: Args) {
 	const [by, setBy] = useState("last");
 	const [up, setUp] = useState(false);
 	const [layout, setLayout] = useState("curved");
+	const [rows, setRows] = useState("compact");
 	const toggleGroup = (g: string) => {
 		args.onToggleGroup?.(g);
 		if (g === "none") return setGroup(["none"]);
@@ -69,7 +75,7 @@ function Held(args: Args) {
 						sort={{ options: SORTS, by, up, onBy: setBy, onUp: setUp }}
 						active={active}
 						onToggle={(v) => (args.onToggle(v), setActive(active.includes(v) ? active.filter((x) => x !== v) : [...active, v]))}
-						layout={{ options: LAYOUTS, value: layout, onChange: setLayout }}
+						layout={{ options: LAYOUTS, value: layout, onChange: setLayout, rows: { options: ROWS, value: rows, onChange: setRows } }}
 						atDefault={group.length === 1 && group[0] === "agent" && by === "last" && !up && active.length === 0}
 						onReset={() => (args.onReset(), setGroup(["agent"]), setBy("last"), setUp(false), setActive([]))}
 					/>
@@ -88,8 +94,28 @@ export const ViewMenuOpen: Story = {
 		await userEvent.click(canvas.getByRole("button"));
 		const body = within(document.body);
 		await expect(await body.findByRole("menuitem", { name: /Group by/ })).toHaveTextContent("Agent");
-		await expect(body.getByRole("menuitem", { name: /Layout/ })).toHaveTextContent("Curved rail");
+		await expect(body.getByRole("menuitem", { name: /Layout/ })).toHaveTextContent("Compact · Curved rail");
 		await expect(body.getByRole("menuitem", { name: "Reset to defaults" })).toHaveAttribute("aria-disabled", "true");
+	},
+};
+
+/** Layout submenu open: offers Rows (Compact / Two lines) and Rails radios and updates the Layout summary live. */
+export const ViewMenuLayout: Story = {
+	play: async ({ canvas, userEvent }) => {
+		await userEvent.click(canvas.getByRole("button"));
+		const body = within(document.body);
+		const layoutItem = await body.findByRole("menuitem", { name: /Layout/ });
+		await expect(layoutItem).toHaveTextContent("Compact · Curved rail");
+		await userEvent.hover(layoutItem);
+		const two = await waitFor(() => {
+			const el = document.querySelector<HTMLElement>('[data-sidebar-rows="two"]');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		await expect(document.querySelector('[data-sidebar-rows="compact"]')).not.toBeNull();
+		await expect(document.querySelectorAll("[data-sidebar-layout]")).toHaveLength(LAYOUTS.length);
+		await userEvent.click(two);
+		await expect(layoutItem).toHaveTextContent("Two lines · Curved rail");
 	},
 };
 

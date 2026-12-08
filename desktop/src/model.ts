@@ -9,7 +9,7 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type SidebarRows, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
@@ -674,7 +674,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved", sidebarRows: "compact" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -6999,6 +6999,20 @@ export class Store extends Model {
 		this.prefs = { ...this.prefs, sidebarLayout };
 		this.touch();
 		this.prefs = await bridge.prefs({ sidebarLayout }).catch(() => this.prefs);
+		this.touch();
+	}
+
+	/** How many lines each conversation row shows in the sidebar (Settings > General and the sidebar view menu). */
+	get sidebarRows(): SidebarRows {
+		return this.prefs.sidebarRows === "two" ? "two" : "compact";
+	}
+
+	/** Switch sidebar conversation rows between compact single-line and two-line, keeping Settings and the view menu in sync. */
+	async setSidebarRows(sidebarRows: SidebarRows): Promise<void> {
+		if (this.sidebarRows === sidebarRows) return;
+		this.prefs = { ...this.prefs, sidebarRows };
+		this.touch();
+		this.prefs = await bridge.prefs({ sidebarRows }).catch(() => this.prefs);
 		this.touch();
 	}
 

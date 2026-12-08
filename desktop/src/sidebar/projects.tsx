@@ -16,7 +16,7 @@ import { sectionTintStyle } from "../section-colors.ts";
 import { baseName, plural, tilde } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { FolderGitChip, gitTitle } from "./git.tsx";
-import { agentRail, EntryRows, rowSlot, treeRail, WideSlot } from "./rows.tsx";
+import { agentRail, EntryRows, InFolder, rowSlot, treeRail, WideSlot } from "./rows.tsx";
 import { LensSection } from "./section.tsx";
 
 /**
@@ -134,8 +134,10 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 					</HoverTooltip>
 				</SidebarMenuItem>
 			</SidebarMenu>
-			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", (wide ? agentRail : treeRail)(s.sidebarLayout))}>
-				{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
+			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col", wide ? agentRail(s.sidebarLayout, false, false, s.sidebarRows) : treeRail(s.sidebarLayout, false, s.sidebarRows))}>
+				<InFolder value={true}>
+					{children ?? (project.entries.length ? <EntryRows label={`Conversations in ${name}`} entries={project.entries} /> : null)}
+				</InFolder>
 			</CollapsibleContent>
 		</Collapsible>
 	);
