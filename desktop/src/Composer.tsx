@@ -522,7 +522,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			    AGENTS.md rule 10), so the Send button sends by its click and Enter by `onKey`. */}
 			<div
 				data-slot="composer"
-				className="relative"
+				className="@container/bar relative"
 				onDragOver={(e) => {
 					if (![...e.dataTransfer.types].includes("Files")) return;
 					e.preventDefault();
@@ -724,27 +724,27 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							</ComboboxList>
 						</ComboboxContent>
 					</Combobox>
-					<InputGroupAddon align="block-end" className="@container/bar min-w-0 justify-between gap-x-2 gap-y-1.5 @max-xs/bar:flex-wrap @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
-						<div className="flex min-w-0 flex-1 items-center gap-1 @max-xs/bar:basis-full @max-xs/bar:flex-wrap @max-sm/bar:gap-0.5">
+					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
+						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
 								<TooltipContent>Attach files (or drop them here)</TooltipContent>
 							</HoverTooltip>
 							{tainted ? (
-								<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
+								<div className="flex min-w-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>
 										<TooltipTrigger
 											render={
 												<Badge
 													variant="secondary"
-													className={untrusted ? "@max-[46rem]/bar:px-1.5" : "px-1.5"}
+													className={untrusted ? "@max-sm/bar:px-1.5" : "px-1.5"}
 													tabIndex={0}
 													aria-label={`Outside content: ${tainted}`}
 												/>
 											}
 										>
 											<EyeIcon data-icon="inline-start" />
-											{untrusted ? <span className="@max-[46rem]/bar:hidden">outside content</span> : null}
+											{untrusted ? <span className="@max-sm/bar:hidden">outside content</span> : null}
 										</TooltipTrigger>
 										<TooltipContent>This conversation has read outside content ({tainted}), so the agent asks before sending anything out.</TooltipContent>
 									</HoverTooltip>
@@ -755,7 +755,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 													<InputGroupButton
 														size="xs"
 														variant="ghost"
-														className="@max-[46rem]/bar:size-6 @max-[46rem]/bar:px-0!"
+														className="@max-sm/bar:size-6 @max-sm/bar:px-0!"
 														data-action="untaint"
 														aria-label="Trust thread"
 														onClick={() => void store.untaint(tab.agent, tab.session)}
@@ -763,7 +763,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												}
 											>
 												<ShieldCheckIcon data-icon="inline-start" />
-												<span className="@max-[46rem]/bar:hidden">Trust thread</span>
+												<span className="@max-sm/bar:hidden">Trust thread</span>
 											</TooltipTrigger>
 											<TooltipContent>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
 										</HoverTooltip>
@@ -771,7 +771,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</div>
 							) : null}
 						</div>
-						<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
+						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent>

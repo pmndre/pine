@@ -55,38 +55,40 @@ export function DraftLoopStripView({
 				? "Splits the job across sub-agents on a board and verifies the result"
 				: `Posts the first task on ${agent}'s main board and opens it`;
 	return (
-		<Alert
-			data-slot="draft-loop-strip"
-			data-loop={loop}
-			className="has-[>svg]:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:pr-2.5"
-		>
-			<Icon />
-			<AlertTitle>{title}</AlertTitle>
-			<AlertDescription className="col-start-2">{about}</AlertDescription>
-			<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center">
-				<ToggleGroup
-					size="sm"
-					spacing={0}
-					variant="outline"
-					value={[loop]}
-					onValueChange={(next) => {
-						const picked = next[0];
-						if (picked === "goal" || picked === "swarm" || picked === "board-task") onLoop(picked);
-					}}
-					aria-label="Work mode"
-				>
-					<ToggleGroupItem value="goal">Goal</ToggleGroupItem>
-					<ToggleGroupItem value="swarm">Swarm</ToggleGroupItem>
-					<ToggleGroupItem value="board-task">Board task</ToggleGroupItem>
-				</ToggleGroup>
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={onDismiss} />}>
-						<XIcon />
-					</TooltipTrigger>
-					<TooltipContent>Revert to plain conversation</TooltipContent>
-				</HoverTooltip>
-			</AlertAction>
-		</Alert>
+		<div className="@container/loop">
+			<Alert
+				data-slot="draft-loop-strip"
+				data-loop={loop}
+				className="has-[>svg]:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:pr-2.5 @max-lg/loop:has-[>svg]:grid-cols-[auto_1fr]"
+			>
+				<Icon />
+				<AlertTitle>{title}</AlertTitle>
+				<AlertDescription className="col-start-2">{about}</AlertDescription>
+				<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center @max-lg/loop:col-span-full @max-lg/loop:col-start-1 @max-lg/loop:row-span-1 @max-lg/loop:row-start-3 @max-lg/loop:mt-1 @max-lg/loop:justify-between">
+					<ToggleGroup
+						size="sm"
+						spacing={0}
+						variant="outline"
+						value={[loop]}
+						onValueChange={(next) => {
+							const picked = next[0];
+							if (picked === "goal" || picked === "swarm" || picked === "board-task") onLoop(picked);
+						}}
+						aria-label="Work mode"
+					>
+						<ToggleGroupItem value="goal">Goal</ToggleGroupItem>
+						<ToggleGroupItem value="swarm">Swarm</ToggleGroupItem>
+						<ToggleGroupItem value="board-task">Board task</ToggleGroupItem>
+					</ToggleGroup>
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={onDismiss} />}>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent>Revert to plain conversation</TooltipContent>
+					</HoverTooltip>
+				</AlertAction>
+			</Alert>
+		</div>
 	);
 }
 
@@ -134,21 +136,28 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 		);
 	}
 
+	// Single-row `@container/footer` progressive disclosure so controls never wrap into staggered rows,
+	// overlap, or collapse labels into 1-letter slivers at any pane width:
+	//   >= @xl (576px): Folder + Checkout (kind · branch) + Model + Reasoning + Mode
+	//   @lg (512px):    Checkout hides branch suffix (keeps Worktree / Local)
+	//   @md (448px):    Checkout -> 24px icon-only
+	//   @sm (384px):    Mode -> 24px icon-only, Model hides Reasoning
+	//   < @sm (384px):  Folder -> 24px icon-only (Model name stays readable down to 240px)
+	//   < 240px:        Model -> 24px icon-only
 	return (
-		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-muted-foreground">
-			<div className="flex min-w-0 items-center gap-1">
+		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="@container/footer w-full min-w-0">
+			<div className="flex h-6 w-full min-w-0 items-center gap-1 px-1 text-muted-foreground">
 				<FolderMenu tab={tab} folder={folder} isDraft={isDraft} />
 				{isDraft ? (
 					draft.probing ? (
-						<Skeleton data-control="checkout-loading" className="h-6 w-28" />
+						<Skeleton data-control="checkout-loading" className="h-6 w-28 shrink-0 @max-xl/footer:w-20 @max-lg/footer:w-6" />
 					) : repo ? (
 						<DraftCheckoutPopover tab={tab} />
 					) : null
 				) : tab.worktree || (folder && repo) ? (
 					<ActiveRepoMenu tab={tab} branch={s.branchOf(tab)} />
 				) : null}
-			</div>
-			<div className="ml-auto flex min-w-0 items-center gap-1">
+				<div aria-hidden="true" className="min-w-0 flex-1" />
 				<ModelEffortPicker
 					agent={tab.agent}
 					model={s.modelOf(tab)}
@@ -170,13 +179,39 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 }
 
 /** Shared ghost xs trigger + HoverTooltip disabled while its menu/popover is open. */
-function FooterTrigger({ Trigger, open, icon: Icon, label, tip, variant = "ghost", className, ...props }: { Trigger: typeof DropdownMenuTrigger | typeof PopoverTrigger; open: boolean; icon: LucideIcon; label: ReactNode; tip: ReactNode; variant?: "ghost" | "destructive"; className?: string } & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
+function FooterTrigger({
+	Trigger,
+	open,
+	icon: Icon,
+	label,
+	detail,
+	detailClass,
+	collapseClass,
+	tip,
+	variant = "ghost",
+	className,
+	...props
+}: {
+	Trigger: typeof DropdownMenuTrigger | typeof PopoverTrigger;
+	open: boolean;
+	icon: LucideIcon;
+	label: ReactNode;
+	detail?: ReactNode;
+	detailClass?: string;
+	collapseClass?: string;
+	tip: ReactNode;
+	variant?: "ghost" | "destructive";
+	className?: string;
+} & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
 	return (
 		<HoverTooltip disabled={open}>
 			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn(variant === "ghost" && "text-muted-foreground hover:text-foreground", className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
-				<span className="truncate">{label}</span>
-				<ChevronDownIcon data-icon="inline-end" />
+				<span className={cn("min-w-0 truncate", collapseClass)}>
+					{label}
+					{detail ? <span className={detailClass}>{detail}</span> : null}
+				</span>
+				<ChevronDownIcon data-icon="inline-end" className={collapseClass} />
 			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
 		</HoverTooltip>
@@ -203,6 +238,8 @@ function ModePicker({ tab }: { tab: Tab }) {
 				variant={danger ? "destructive" : "ghost"}
 				data-control="mode"
 				data-value={mode}
+				className="shrink-0 @max-md/footer:size-6 @max-md/footer:px-0!"
+				collapseClass="@max-md/footer:hidden"
 				label={`${label}${paused ? " (paused)" : ""}`}
 				aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
 				tip={`Mode: ${label}${paused ? " (paused)" : ""}${tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking`}
@@ -278,7 +315,8 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 				open={open}
 				icon={FolderIcon}
 				data-control="folder"
-				className="max-w-48"
+				className="min-w-0 shrink max-w-44 @max-sm/footer:size-6 @max-sm/footer:shrink-0 @max-sm/footer:px-0!"
+				collapseClass="@max-sm/footer:hidden"
 				label={folder ? baseName(folder) : "Agent workspace"}
 				aria-label={folder ? `Folder: ${folder}` : "Folder: Agent workspace"}
 				tip={folder ? `Works in ${tilde(folder)}` : `${tab.agent}'s own workspace (optional — click to attach a folder)`}
@@ -328,7 +366,9 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
 	const baseLabel = draft.base ?? draft.head;
-	const label = `${draft.worktree ? "Worktree" : "Local"}${baseLabel ? ` · ${baseLabel}` : ""}`;
+	const kind = draft.worktree ? "Worktree" : "Local";
+	const detail = baseLabel ? ` · ${baseLabel}` : undefined;
+	const fullLabel = `${kind}${detail ?? ""}`;
 	const branchList = draft.branches.length ? draft.branches : baseLabel ? [baseLabel] : [];
 	const selectedBranch = draft.base ?? draft.head;
 
@@ -340,9 +380,12 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 				icon={draft.worktree ? GitForkIcon : GitBranchIcon}
 				data-control="checkout"
 				data-mode={draft.worktree ? "worktree" : "local"}
-				className="max-w-56"
-				label={label}
-				aria-label={`Checkout: ${label}`}
+				className="min-w-0 shrink max-w-56 @max-lg/footer:size-6 @max-lg/footer:shrink-0 @max-lg/footer:px-0!"
+				collapseClass="@max-lg/footer:hidden"
+				label={kind}
+				detail={detail}
+				detailClass="@max-xl/footer:hidden"
+				aria-label={`Checkout: ${fullLabel}`}
 				tip={draft.worktree ? `Creates a Git worktree branched from ${baseLabel ?? "HEAD"} when you send` : "Works directly in the repository checkout"}
 			/>
 			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="w-76 max-w-[calc(100vw-2rem)] gap-0 p-0">
@@ -417,7 +460,9 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 	const wt = tab.worktree;
 	const { info, loading, onOpenChange: syncWorktree } = useWorktreeInfo(wt, () => api.worktree(tab.agent, tab.session).then((r) => r.worktree));
 	const shownBranch = wt?.branch ?? branch;
-	const label = wt ? `Worktree · ${wt.branch}` : branch ? `Local · ${branch}` : "Local";
+	const kind = wt ? "Worktree" : "Local";
+	const detail = shownBranch ? ` · ${shownBranch}` : undefined;
+	const fullLabel = `${kind}${detail ?? ""}`;
 	const canMakeWorktree = !wt && Boolean(tab.folder && tab.repo) && !tab.session.endsWith("~u");
 
 	const handleOpenChange = (next: boolean) => {
@@ -439,9 +484,12 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 				icon={wt ? GitForkIcon : GitBranchIcon}
 				data-control="checkout"
 				data-mode={wt ? "worktree" : "local"}
-				className="max-w-56"
-				label={label}
-				aria-label={wt ? `Worktree: ${wt.branch}` : `Checkout: ${label}`}
+				className="min-w-0 shrink max-w-56 @max-lg/footer:size-6 @max-lg/footer:shrink-0 @max-lg/footer:px-0!"
+				collapseClass="@max-lg/footer:hidden"
+				label={kind}
+				detail={detail}
+				detailClass="@max-xl/footer:hidden"
+				aria-label={wt ? `Worktree: ${wt.branch}` : `Checkout: ${fullLabel}`}
 				tip={wt ? `Worktree ${wt.branch} (branched from ${wt.base})` : "Working directly in the repository checkout"}
 			/>
 			<DropdownMenuContent side="top" align="start" className="w-72">
