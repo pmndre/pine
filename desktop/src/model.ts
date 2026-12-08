@@ -403,6 +403,8 @@ export class Tab extends Model {
 	draftProbe?: Promise<void>;
 	/** Monotonic counter so stale async folder probes never overwrite a newer selection. */
 	draftProbeSeq = 0;
+	/** True while a draft tab is materializing its folder/worktree/overrides on first submit. */
+	starting = false;
 	programs: Program[] = [];
 	/** Whether `programs` has been read once, so an empty list is told apart from one not read yet. */
 	programsRead = false;
@@ -5178,7 +5180,7 @@ export class Store extends Model {
 		const loop = opts.loop;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
-				if (t.kind !== "chat" || !t.draftSetup || t.drafted || t.items.length > 0 || t.busy) return false;
+				if (t.kind !== "chat" || !t.draftSetup || t.starting || t.drafted || t.items.length > 0 || t.busy) return false;
 				if (t.agent !== id) return false;
 				if ((t.draftSetup.folder ?? undefined) !== folder) return false;
 				if ((t.draftSetup.group ?? undefined) !== group) return false;
@@ -5217,7 +5219,7 @@ export class Store extends Model {
 
 	/** Switch which agent owns an unsent draft (no-op once the first prompt has been sent). */
 	setDraftAgent(tab: Tab, agentId: string): void {
-		if (tab.kind !== "chat" || !tab.draftSetup) return;
+		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const info = this.agent(agentId);
 		if (!info || tab.agent === agentId) return;
 		const oldKey = tab.key;
@@ -5240,7 +5242,7 @@ export class Store extends Model {
 
 	/** Set or clear the candidate folder on an unsent draft and run a read-only Git branch probe. */
 	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string }): Promise<void> {
-		if (tab.kind !== "chat" || !tab.draftSetup) return;
+		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const seq = ++tab.draftProbeSeq;
 		const setup = tab.draftSetup;
 		if (!folder) {
@@ -5299,7 +5301,7 @@ export class Store extends Model {
 
 	/** Toggle Local vs. Worktree checkout mode on an unsent Git draft. */
 	setDraftWorktree(tab: Tab, worktree: boolean): void {
-		if (tab.kind !== "chat" || !tab.draftSetup?.repo) return;
+		if (tab.kind !== "chat" || !tab.draftSetup?.repo || tab.starting) return;
 		tab.draftSetup.worktree = worktree;
 		if (worktree && !tab.draftSetup.base) tab.draftSetup.base = tab.draftSetup.head ?? tab.draftSetup.branches[0];
 		tab.touch();
@@ -5308,7 +5310,7 @@ export class Store extends Model {
 
 	/** Pick the base branch/ref for an unsent Git worktree draft. */
 	setDraftBase(tab: Tab, base: string): void {
-		if (tab.kind !== "chat" || !tab.draftSetup?.repo) return;
+		if (tab.kind !== "chat" || !tab.draftSetup?.repo || tab.starting) return;
 		tab.draftSetup.base = base;
 		tab.touch();
 		this.touch();
@@ -5316,7 +5318,7 @@ export class Store extends Model {
 
 	/** Switch or clear the Goal / Swarm / Board task mode on an unsent draft. */
 	setDraftLoop(tab: Tab, loop: DraftLoop | undefined): void {
-		if (tab.kind !== "chat" || !tab.draftSetup) return;
+		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		tab.draftSetup.loop = loop;
 		tab.touch();
 		this.touch();
@@ -6177,7 +6179,10 @@ export class Store extends Model {
 			tab.folder = setup.folder;
 			tab.repo = setup.repo;
 			tab.draftSetup = setup;
-			if (!alone && !tab.draft) tab.draft = raw;
+			if (!alone && !tab.draft) {
+				tab.draft = raw;
+				tab.touchDraft();
+			}
 			tab.touch();
 			this.touch();
 		};
@@ -6256,6 +6261,7 @@ export class Store extends Model {
 	}
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
+		if (tab.starting) return;
 		const typed0 = raw.trim();
 		const pins = alone ? [] : tab.design.pins;
 		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
@@ -6264,52 +6270,71 @@ export class Store extends Model {
 		// Board task draft: posts the first task directly to the agent's main board and opens it without creating a conversation.
 		if (tab.draftSetup?.loop === "board-task") {
 			if (!typed) return;
-			const agent = tab.agent;
-			const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, typed));
-			if (!posted) {
-				if (!alone && !tab.draft) tab.draft = raw;
-				tab.touch();
-				this.touch();
-				return;
+			tab.starting = true;
+			if (!alone) {
+				tab.draft = "";
+				tab.touchDraft();
 			}
-			if (pins.length) void this.clearDesignPins(tab);
-			if (!alone) tab.draft = "";
-			WORK.touch();
-			await this.openBoard({ id: posted.board, scope: "local", agent, session: "main", name: "", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } });
-			// Keep `draftSetup` intact through `closeTab` so `shut()` discards the draft cleanly without saving envDrafts.
-			this.closeTab(tab);
+			tab.touch();
+			try {
+				const agent = tab.agent;
+				const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, typed));
+				if (!posted) {
+					if (!alone && !tab.draft) {
+						tab.draft = raw;
+						tab.touchDraft();
+					}
+					tab.touch();
+					this.touch();
+					return;
+				}
+				if (pins.length) void this.clearDesignPins(tab);
+				WORK.touch();
+				await this.openBoard({ id: posted.board, scope: "local", agent, session: "main", name: "", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } });
+				// Keep `draftSetup` intact through `closeTab` so `shut()` discards the draft cleanly without saving envDrafts.
+				this.closeTab(tab);
+			} finally {
+				tab.starting = false;
+				tab.touch();
+			}
 			return;
 		}
 		// Lazy draft materialization: persist folder -> worktree(base) -> group -> overrides before firing the first prompt.
-		let startLoop: "goal" | "swarm" | undefined;
-		let rollbackDraft: (() => Promise<void>) | undefined;
+		let draftCleared = false;
 		if (tab.draftSetup) {
-			const mat = await this.materializeDraft(tab, raw, alone);
-			if (!mat.ok) return;
-			startLoop = mat.loop;
-			rollbackDraft = mat.rollback;
-			if (!startLoop) {
+			tab.starting = true;
+			if (!alone) {
+				tab.draft = "";
+				tab.touchDraft();
+				draftCleared = true;
+			}
+			tab.touch();
+			try {
+				const mat = await this.materializeDraft(tab, raw, alone);
+				if (!mat.ok) return;
+				if (mat.loop) {
+					if (pins.length) void this.clearDesignPins(tab);
+					if (typed) tab.inputs.push(typed);
+					const titleKey = `${tab.agent}:${tab.session}`;
+					const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+					if (typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(typed), 48));
+					const started = mat.loop === "goal" ? await this.setGoal(tab, typed) : await this.setSwarm(tab, typed);
+					if (!started) {
+						await mat.rollback();
+						return;
+					}
+					tab.draftSetup = undefined;
+					tab.draftProbe = undefined;
+					void this.refreshConversations(tab.agent);
+					this.touch();
+					return;
+				}
 				tab.draftSetup = undefined;
 				tab.draftProbe = undefined;
+			} finally {
+				tab.starting = false;
+				tab.touch();
 			}
-		}
-		if (startLoop) {
-			if (pins.length) void this.clearDesignPins(tab);
-			if (typed) tab.inputs.push(typed);
-			if (!alone) tab.draft = "";
-			const titleKey = `${tab.agent}:${tab.session}`;
-			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-			if (typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(typed), 48));
-			const started = startLoop === "goal" ? await this.setGoal(tab, typed) : await this.setSwarm(tab, typed);
-			if (!started) {
-				if (rollbackDraft) await rollbackDraft();
-				return;
-			}
-			tab.draftSetup = undefined;
-			tab.draftProbe = undefined;
-			void this.refreshConversations(tab.agent);
-			this.touch();
-			return;
 		}
 		if (pins.length) void this.clearDesignPins(tab);
 		if (typed) tab.inputs.push(typed);
@@ -6318,7 +6343,10 @@ export class Store extends Model {
 		const sent = quotes.length ? quotes.map((q): SentQuote => ({ text: q.text, source: q.source, ...(q.reply?.trim() ? { reply: q.reply.trim() } : {}) })) : undefined;
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
-		if (!alone) tab.draft = "";
+		if (!alone && !draftCleared) {
+			tab.draft = "";
+			tab.touchDraft();
+		}
 		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
@@ -6372,7 +6400,10 @@ export class Store extends Model {
 			tab.attachments.unshift(...files);
 			tab.quotes.unshift(...quotes);
 			tab.remove(mine);
-			if (!alone) tab.draft = typed;
+			if (!alone) {
+				tab.draft = typed;
+				tab.touchDraft();
+			}
 			tab.note(`Not sent: ${errText(e)}`, "bad");
 			tab.touch();
 		}
@@ -6574,6 +6605,7 @@ export class Store extends Model {
 		const info = this.agent(tab.agent);
 		if (!info) return false;
 		if (tab.draftSetup) {
+			if (tab.starting) return false;
 			tab.model = model && model !== info.model ? model : undefined;
 			tab.modelProblem = undefined;
 			tab.touch();
@@ -6631,6 +6663,7 @@ export class Store extends Model {
 		const next = level === "default" ? null : level;
 		if (next === null ? !tab.reasoning : next === this.thinkingOf(tab)) return;
 		if (tab.draftSetup) {
+			if (tab.starting) return;
 			tab.reasoning = next && next !== info.thinking ? next : undefined;
 			tab.touch();
 			this.touch();
@@ -6667,6 +6700,7 @@ export class Store extends Model {
 		const nextMode = mode === "default" ? null : mode;
 		if (nextMode === null && !t.mode) return;
 		if (t.draftSetup) {
+			if (t.starting) return;
 			const valid = nextMode && MODES.some((m) => m.value === nextMode) ? (nextMode as Tab["mode"]) : undefined;
 			t.mode = valid && valid !== info.mode ? valid : undefined;
 			t.pauseNoted = false;

@@ -255,3 +255,34 @@ test("unified Board task draft posts directly to the chosen agent's board, opens
 	await p.store.refreshConversations("ops");
 	assert.equal((p.store.conversations.get("ops") ?? []).some((c) => c.session === draftSession), false);
 });
+
+test("concurrent double-submit on a worktree draft does not re-materialize, restore composer text, or resurrect draftSetup", sandboxed, async (t) => {
+	const { dir } = multiBranchRepo(t);
+	const p = await openPage({ agents: { main: {}, dev: {} } });
+	t.after(() => p.close());
+
+	await p.store.openDraft({ agent: "dev", folder: dir, worktree: true, base: "main" });
+	const tab = p.tab();
+	const msg = mockMsg([{ text: "single reply" }], "send once ");
+	tab.draft = msg;
+
+	// Fire two submits back-to-back while setFolder + makeWorktree are in flight.
+	const first = p.store.submit(tab, msg);
+	assert.equal(tab.starting, true, "tab marks starting synchronously before materialization awaits");
+	assert.equal(tab.draft, "", "composer clears immediately on submit");
+	const second = p.store.submit(tab, msg);
+	await Promise.all([first, second]);
+	await p.until(() => p.answers(tab).length === 1 && !tab.busy, "first reply finishes");
+
+	assert.equal(tab.starting, false, "starting clears once materialized");
+	assert.equal(tab.isDraft, false, "draftSetup stays cleared after submit");
+	assert.equal(tab.draft, "", "composer text is not put back");
+	assert.ok(tab.worktree, "worktree materialized once");
+	assert.equal(tab.items.filter((i) => i.t === "user").length, 1, "only one user message sent");
+	assert.equal(
+		tab.items.some((i) => i.t === "note" && i.tone === "bad"),
+		false,
+		"no 'Not sent' error note from a racing second materialization",
+	);
+});
+
