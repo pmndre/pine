@@ -248,12 +248,12 @@ export function ModePicker({ tab }: { tab: Tab }) {
 						/>
 					}
 				>
-					<ShieldIcon className="hidden @max-[26rem]/bar:block" />
+					<ShieldIcon data-icon="inline-start" className={cn(!danger && "text-muted-foreground")} />
 					<span className="truncate @max-[26rem]/bar:hidden">
 						{label}
 						{paused ? " (paused)" : ""}
 					</span>
-					<ChevronDownIcon className="@max-[26rem]/bar:hidden" />
+					<ChevronDownIcon data-icon="inline-end" className={cn(!danger && "text-muted-foreground", "@max-[26rem]/bar:hidden")} />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>

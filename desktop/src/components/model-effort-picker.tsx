@@ -121,10 +121,10 @@ export function ModelEffortPicker({
 						/>
 					}
 				>
-					<CpuIcon className="hidden @max-[19rem]/bar:block" />
+					<CpuIcon data-icon="inline-start" className="text-muted-foreground" />
 					<span className="truncate @max-[19rem]/bar:hidden">{shortModel}</span>
 					<span className="shrink-0 text-muted-foreground @max-[30rem]/bar:hidden">{thinking}</span>
-					<ChevronDownIcon className="@max-[30rem]/bar:hidden" />
+					<ChevronDownIcon data-icon="inline-end" className="text-muted-foreground @max-[30rem]/bar:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>
