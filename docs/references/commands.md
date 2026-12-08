@@ -1,84 +1,122 @@
 # Commands
 
-Every `pine` command, and which ones need a running daemon. Installing and starting pine: see
-[operations.md](operations.md). Every command takes `--home <dir>` (default `$PINE_HOME` or
-`~/.pine`).
+CLI reference for `pine`. Install and run: [operations.md](operations.md). Control API: [api.md](api.md).
+
+Every command accepts `--home <dir>` (default `$PINE_HOME` or `~/.pine`), except `pine --ssh`, which rejects `--home` because the remote host uses its own home.
+
+Bare defaults: `pine` opens the terminal UI on a TTY (prints help otherwise); `pine agent`, `pine mcp`, `pine model`, and `pine acp` default to `list`; `pine chrome` shows connection status; `pine storage` shows disk usage and cleanup rules; `pine manual` lists manual parts.
+
+## Terminal UI and remote
 
 | Command | What it does |
 |---|---|
-| `pine`, `pine tui` | The terminal UI; starts a daemon inside it if none runs |
-| `pine .`, `pine <folder>` | The terminal UI with a main-agent conversation in that folder, the one from last time if any. See [coding.md](coding.md). A word that is a command stays a command |
-| `pine --ssh <host> [folder]` | The terminal UI on another machine's pine, over SSH. See [tui.md](tui.md#the-pine-of-another-machine) |
-| `pine <folder> --worktree [name]` | A new conversation in a worktree of the folder's repository, on branch `pine/<name>`. See [coding.md](coding.md#a-worktree-for-a-conversation) |
-| `pine init [dir] [--yes]` | Sets up a home, the browser and, on Linux, the sandbox. Safe to run again |
-| `pine login <provider>`, `pine logout <provider>` | Signs in to a model provider (`--api-key` or `--oauth`), or out. `pine login typesafe` is for decision models. `pine login brave` and `pine login keenable` give the agents' web search a key ([mcp.md](mcp.md), "A key for Brave or Keenable"). See [configuration.md](configuration.md), "Decision models" |
-| `pine acp available`, `pine acp add <id> [--local <path>]`, `pine acp login <id>`, `pine acp list`, `pine acp models <id>`, `pine acp remove <id>` | Another vendor's agent program as a model, over the Agent Client Protocol: install it from the ACP Registry (checked against its checksum) or copy a local binary (`--local <path> [-- args...]`), sign in its own way, list, ask for its models again, remove. See [acp.md](acp.md) |
-| `pine model add <name> <address>`, `pine model list`, `pine model remove <name>` | Your own model servers. `--context <tokens>`, `--images`, `--no-images`, `--reasoning`, `--no-reasoning`. See [operations.md](operations.md), "With a model server of your own" |
-| `pine update [--check] [--next \| --release]` | Updates pine. `--check` only looks; `--next` and `--release` pick what it follows. See [operations.md](operations.md), "Updating" |
-| `pine version`, `pine --version` | The version and how pine is installed. A checkout says the release tag it stands on (`0.80.1-next.2`), with the commits past it after a `+` (`0.80.1-next.2+3.gabc1234`) |
-| `pine help`, `pine --help` | The list of commands |
-| `pine browser-install` | Fetches the browser again |
-| `pine chrome [install \| remove]` | Your own browser (Chrome, Brave, Edge) as the agents' browser: whether pine's extension is connected; `install` connects pine to the browsers here, `remove` takes it back. See [mcp.md](mcp.md), "Your own browser" |
-| `pine check` | Validates the configuration and shows each agent's workspace, model, tools, MCP servers, mode and reach, model and security notes, and a missing browser. With a daemon running, also worktrees, including those no conversation holds |
-| `pine start` | Runs the daemon in the foreground until Ctrl-C or SIGTERM |
-| `pine service [--keep]` | Finds or starts this home's daemon for a UI program ("A UI of its own") |
-| `pine list [--json] [--home dir]` | Shows which pine daemons are running on this computer, of every home: process number, how it started (`pine start`, `pine service`, a terminal UI), home, control API address, uptime. Not those in WSL or on another machine |
-| `pine killall [--home dir]` | Stops every daemon `pine list` shows (SIGTERM, killed after 12 seconds; at once on Windows) |
-| `pine kill <pid>` | Stops one of them by its process number. Refuses a number that is not a pine daemon |
-| `pine dev-model [--port 7464] [--model haiku]` | A model server backed by `claude -p`, for working on pine. See [docs/dev/operations.md](../dev/operations.md) |
-| `pine status` | Running tasks, live sessions (and whether tainted by outside content), model slots |
-| `pine agents` | The agents as the daemon has them (JSON) |
-| `pine agent list` | The agents, readable: purpose, model, reasoning, mode, reach, what each has. Needs no daemon |
-| `pine agent add <id> [--description "..."] [--instructions "..." \| --instructions-file <file>] [--model provider/model] [--tools read,bash,...]` | Creates an agent like `create_agent`. `--description` becomes the first paragraph of its instructions |
-| `pine agent update <id> [--color #rrggbb\|none] [--initials AB\|none] [--scroll top\|follow\|default] [--instructions ... \| --instructions-file <file>] [--soul ... \| --soul-file <file>] [--tooling ... \| --tooling-file <file>] [--model ...\|default] [--thinking ...] [--mode auto\|safe\|manual\|bypass\|plan\|default] [--tools read,bash,...] [--delegates id,id\|*] [--network \| --no-network] [--read /p,/p] [--write /p] [--forget /p] [--listen topic,topic\|none] [--subagent-wait agent\|always\|never\|default] [--cleanup '{"conversationDays": 3}']` | Updates an agent's settings from the command line, like `update_agent`; give only what changes. Without a daemon it edits the files; the model needs the daemon |
-| `pine agent rename <id> <new-id>` | Gives an agent another id; everything that names it follows. Not while it works. See [setup.md](setup.md), "Renaming an agent" |
-| `pine agent remove <id> [--keep-files] [--yes]` | Removes an agent and everything it has, after listing it and asking (`--yes` skips that). `--keep-files` moves its folder to `removed/`. See [setup.md](setup.md), "Changing and removing an agent" |
-| `pine send <agent> <text...>` | Gives an agent a task as you and prints the answer. `--session <key>`, `--no-wait` |
-| `pine emit <topic> [json]` | Publishes an event as you |
-| `pine events` | The event log. `--topic <pattern>`, `--limit <n>` (30), `-f` to follow |
-| `pine tasks` | Recent tasks. `--agent <id>`, `--status pending\|running\|done\|failed\|cancelled`, `--limit <n>` (20) |
-| `pine task <id>` | One task in full: prompt, result, error, trust, statistics |
-| `pine cancel <id>` | Stops a task |
-| `pine state [pattern]` | Shared state |
-| `pine sources` | Event sources: running or idle, subscribers, last event, last look of a polling source |
-| `pine subscribe <agent> <source> [--session name \| --fresh] [--note text] [--throttle 5m \| --debounce 5s] [--when json] [--separate]`, `pine unsubscribe <agent> <source> [--session name]` | Wakes an agent on a source's events, or stops. `--session`: one conversation; `--fresh`: a new one per event; `--throttle`: the first event, then a pause; `--debounce`: the last event, once the source is quiet. See [sources.md](sources.md) |
-| `pine subscribe --global <source> ...`, `pine unsubscribe --global <source>` | The same for every agent that can use the source |
-| `pine approvals`, `pine approve <id> [--always]`, `pine deny <id>` | Answers approval requests; `--always` stops the question for that conversation |
-| `pine reset <agent> [session]` | Starts a conversation over and clears its taint |
-| `pine storage [tidy \| review \| clear <agent> caches\|temp\|trash \| fold <folder> \| discard <folder>]` | What pine's home holds and what goes by itself; removes it now, has the workspaces gone through, empties one place, or settles a worktree nobody works in ([cleanup.md](cleanup.md)) |
-| `pine mode <agent> [auto\|safe\|manual\|bypass\|plan]` | Shows or sets an agent's mode. `bypass` and `plan` last until pine restarts; the others are saved |
-| `pine mcp list [--offline]` | MCP servers, whom each is for, whether it connects |
-| `pine mcp add <name> <url>`, `pine mcp add <name> -- <command...>` | Adds a remote or local server. `--agent <id>`, `--taints`, `--approve always\|tainted`, `--timeout <seconds>`, `--description <text>`, `--exposure <how>`. See [mcp.md](mcp.md) |
-| `pine mcp remove <name> [--agent <id>]` | Removes a server |
-| `pine mcp login <name>`, `pine mcp logout <name>` | Signs in to a remote server in the browser, or forgets its tokens |
-| `pine skills` | Every skill, whom it is for, where it lies; then the `SKILL.md` files that are not loaded, and why |
-| `pine extensions` | Every installed extension, whom it is for, where it came from |
-| `pine schedules` | Everything scheduled: for whom, when, the task |
-| `pine manual <words>`, `pine manual --read <id>` | Searches this manual as agents do, or reads parts by id (commas). Alone, lists the parts |
+| `pine`, `pine tui [folder]` | Opens the terminal UI; attaches to a running daemon or embeds one. With `[folder]` (or `pine .`, `pine <folder>`), opens a main-agent tab in that folder, resuming its last conversation ([coding.md](coding.md)). A folder matching a command name stays a command. |
+| `pine <folder> --worktree [name]`, `pine tui <folder> --worktree [name]` | New conversation in a git worktree of `<folder>` on branch `pine/<name>` ([coding.md](coding.md#a-worktree-for-a-conversation)). Requires a folder. CLI takes `--worktree` only (`-w` is for TUI `/new` and `/branch`). |
+| `pine --ssh <host> [folder] [--worktree [name]]` | Terminal UI on another machine's pine over SSH (`<host>` as passed to `ssh`, key auth or Tailscale SSH; also accepts `tui` after `<host>`). Rejects `--home` and non-TUI commands (run those via `ssh <host> pine <cmd>`). See [tui.md](tui.md#the-pine-of-another-machine). |
+
+## Setup, models, ACP and updates
+
+| Command | What it does |
+|---|---|
+| `pine init [dir] [--yes]` | Copies the example home to `[dir]` (default `--home`) without overwriting, downloads Chromium (~600 MB, once), and on Linux installs bubblewrap, the AppArmor rule (Ubuntu 24.04+), and apt browser libs (`--yes` skips the `sudo` prompt). Safe to re-run. |
+| `pine login <provider> [--api-key \| --oauth]` | Signs in to a model provider (`<home>/auth.json`, mode 600; OAuth default for `anthropic`, `openai-codex`, `github-copilot`, API key otherwise). Also accepts `typesafe` (decision models, [configuration.md](configuration.md)), `brave`, and `keenable` (web search keys, [mcp.md](mcp.md)). Unknown name lists all providers. |
+| `pine logout <provider>` | Removes stored credentials for a provider, `typesafe`, `brave`, or `keenable`. |
+| `pine model [list]` | Lists custom model servers in `models.json` and their models. |
+| `pine model add <name> <address>` | Probes an OpenAI-compatible server, prompts for an API key if needed (saved in `.env`), and writes `models.json`. Flags: `--context <tokens>`, `--images \| --no-images`, `--reasoning \| --no-reasoning` ([operations.md](operations.md#with-a-model-server-of-your-own)). |
+| `pine model remove <name>` | Removes a model server and its `.env` key unless an agent uses it. |
+| `pine acp [list]` | Lists installed ACP programs, models (`acp-<id>/<model>`), and live usage limits when a daemon runs ([acp.md](acp.md)). |
+| `pine acp available [--any]` | Lists offered ACP Registry programs (`--any`: all registry programs). |
+| `pine acp add <id> [--any] [--scripts] [--local <path> [-- args...]]` | Installs from the ACP Registry (SHA-256 verified for binaries; npm scripts off unless `--scripts`) or copies a local binary outside pine's home and workspaces (`--local`; extra args after `--` override defaults and require `--local`). `--any` allows unoffered ids. |
+| `pine acp login <id> [--method <id>]` | Signs in to an ACP program inside its sandbox (`--method` selects an auth method id). |
+| `pine acp models <id>` | Re-probes an ACP program for its models. |
+| `pine acp remove <id>` | Removes an ACP program and its sign-in. |
+| `pine update [--check] [--next \| --release]` | Updates pine and fetches the matching browser. `--check` only checks; `--next` follows previews, `--release` follows releases ([operations.md](operations.md#updating)). |
+| `pine version`, `pine --version` | Prints version, install kind, and preview status. Checkouts print `<tag>` or `<tag>+<commits>.g<sha>`. |
+| `pine browser-install` | Downloads Playwright's Chromium build for this pine version. |
+| `pine chrome [install \| remove]` | Shows Chrome/Brave/Edge extension status, or installs/removes pine's native messaging host ([mcp.md](mcp.md)). |
+| `pine check` | Validates config and prints home, HTTP, MCP, ACP, browser readiness, per-agent reach/mode/tools/skills, model/skill/security notes, and (when a daemon runs) active/orphan worktrees. |
+| `pine help`, `pine --help` | Prints CLI help. |
+
+## Daemon and processes
+
+| Command | What it does |
+|---|---|
+| `pine start` | Runs the daemon in the foreground until Ctrl-C or SIGTERM. |
+| `pine service [--keep \| --detach-stdin]` | Attaches to or embeds this home's daemon and prints one JSON line for external UIs. `--keep` and `--detach-stdin` ignore stdin closing. See [A UI of its own](#a-ui-of-its-own). |
+| `pine list [--json] [--home <dir>]` | Lists running pine daemons on this host (PID, command, home, control API address, uptime; excludes WSL and remote hosts). `--home` filters to one home. |
+| `pine killall [--home <dir>]` | Stops every daemon `pine list` finds (SIGTERM, SIGKILL after 12 s; immediate on Windows). `--home` filters to one home. |
+| `pine kill <pid> [--home <dir>]` | Stops one pine daemon by PID; refuses non-pine PIDs and, with `--home`, other homes' PIDs. |
+| `pine dev-model [--port 7464] [--model haiku]` | Development-only OpenAI-compatible server backed by `claude -p` ([docs/dev/operations.md](../dev/operations.md)). |
+
+## Agents
+
+| Command | What it does |
+|---|---|
+| `pine agent [list]` | Prints each agent's purpose, model, reasoning, mode, reach, and holdings. |
+| `pine agent add <id>` | Creates an agent (`create_agent`). Flags: `--description "..."` (first paragraph of `AGENTS.md`), `--instructions "..." \| --instructions-file <file>`, `--model <provider/model>`, `--tools read,bash,...`. |
+| `pine agent update <id>` | Updates changed fields (`update_agent`). Flags: `--color <#rrggbb\|none>`, `--initials <AB\|none>`, `--scroll <top\|follow\|default>`, `--instructions ... \| --instructions-file <file>`, `--soul ... \| --soul-file <file>`, `--tooling ... \| --tooling-file <file>`, `--model <provider/model\|default>`, `--thinking <off\|minimal\|low\|medium\|high\|xhigh\|max>`, `--mode <auto\|safe\|manual\|bypass\|plan\|default>`, `--tools <list>`, `--delegates <id,id\|*>`, `--network \| --no-network`, `--read <paths>`, `--write <paths>`, `--forget <paths>`, `--listen <topics\|none>`, `--subagent-wait <agent\|always\|never\|default>`, `--cleanup '<json>'`. Offline edits work for all flags including `--model default`; setting a specific `provider/model` needs a daemon. |
+| `pine agent rename <id> <new-id>` | Renames an agent and updates its folder, conversations, routes, secrets, and references. Refused while busy ([setup.md](setup.md)). |
+| `pine agent remove <id> [--keep-files] [--yes]` | Removes a non-main agent and all its holdings. `--keep-files` moves its folder to `removed/`; `--yes` skips confirmation. |
+
+## MCP, skills, extensions, schedules and manual
+
+| Command | What it does |
+|---|---|
+| `pine mcp [list] [--offline]` | Lists MCP servers, scope, targets, taint/approval marks, and live state (`--offline` skips probing). |
+| `pine mcp add <name> <https-url>`, `pine mcp add <name> -- <command> [args...]` | Adds a remote or local MCP server. Flags: `--agent <id>`, `--description <text>`, `--taints`, `--approve <never\|tainted\|always>`, `--exposure <direct\|codemode\|deferred\|hidden>`, `--timeout <seconds>` ([mcp.md](mcp.md)). |
+| `pine mcp remove <name> [--agent <id>]` | Removes an MCP server. |
+| `pine mcp login <name> [--agent <id>]`, `pine mcp logout <name> [--agent <id>]` | Browser OAuth sign-in for a remote MCP server, or token removal. |
+| `pine skills` | Lists loaded skills by scope and path, plus unread `SKILL.md` files and reasons. |
+| `pine extensions` | Lists installed extensions, scope, source, and load problems. |
+| `pine schedules` | Lists global and per-agent schedules with target, timing, and task. |
+| `pine manual [words]`, `pine manual --read <id[,id...]>` | Searches pine's manual, reads parts by id, or lists all parts when bare. |
+
+## Running daemon
+
+Talks to the control API (default `http://127.0.0.1:7463`, [api.md](api.md)).
+
+| Command | What it does |
+|---|---|
+| `pine status` | Running tasks, live sessions (including taint), and model slots (JSON). |
+| `pine agents` | Configured agents held by the daemon (JSON). |
+| `pine send <agent> <text...>` | Sends an owner task and prints the answer. Flags: `--session <key>`, `--no-wait`. |
+| `pine emit <topic> [json]` | Publishes an owner event (payload defaults to `null`). |
+| `pine events` | Event log. Flags: `--topic <pattern>`, `--limit <n>` (default `30`), `-f \| --follow`. |
+| `pine tasks` | Recent tasks. Flags: `--agent <id>`, `--status <pending\|running\|done\|failed\|cancelled>`, `--limit <n>` (default `20`). |
+| `pine task <id>` | One task in full: prompt, result, error, trust, and stats. |
+| `pine cancel <id>` | Cancels a pending or running task. |
+| `pine state [pattern]` | Shared state entries matching an optional key pattern. |
+| `pine sources` | Event sources, state (running/idle/error), subscribers, and last event. |
+| `pine subscribe <agent> <source>`, `pine subscribe --global <source>` | Wakes an agent (or all eligible agents with `--global`) on source events. Flags: `--session <name> \| --fresh`, `--note <text>`, `--throttle <dur> \| --debounce <dur>`, `--when <json>`, `--separate` ([sources.md](sources.md)). |
+| `pine unsubscribe <agent> <source> [--session <name>]`, `pine unsubscribe --global <source>` | Stops a subscription. |
+| `pine approvals` | Open approval requests with id, agent, summary, reason, and expiry. |
+| `pine approve <id> [--always]`, `pine deny <id>` | Answers an approval (`--always` remembers for that tool in that conversation). |
+| `pine reset <agent> [session]` | Resets a conversation and clears its taint. |
+| `pine mode <agent> [auto\|safe\|manual\|bypass\|plan]` | Shows or sets an agent's mode (`bypass` and `plan` last until restart; others persist). |
+| `pine storage [tidy \| review \| clear <agent> caches\|temp\|scratch\|trash\|designs \| fold <folder> \| discard <folder>]` | Disk usage and cleanup rules; sweeps expired data (`tidy`), runs workspace review (`review`), empties one folder (`clear`; `temp` aliases `scratch`), or settles an orphan worktree (`fold`/`discard`, [cleanup.md](cleanup.md)). |
 
 ## Which commands need a daemon
 
-| Commands | Work on |
-|---|---|
-| From `pine status` to `pine mode` | The running daemon, through the control API on `127.0.0.1:7463` ([api.md](api.md)) |
-| `pine agent` | The daemon if one runs, else the files |
-| `pine mcp`, `pine model` | The files; a running daemon is told |
-| `pine check`, `pine skills`, `pine schedules`, `pine manual` | The files |
+| Category | Commands | Behaviour |
+|---|---|---|
+| Requires daemon | `status`, `agents`, `send`, `emit`, `events`, `tasks`, `task`, `cancel`, `state`, `sources`, `subscribe`, `unsubscribe`, `approvals`, `approve`, `deny`, `reset`, `storage`, `mode` | Calls the control API (`127.0.0.1:7463` by default); fails if no daemon answers. |
+| Uses daemon if running, else files | `agent add\|update\|rename\|remove`, `mcp add\|remove`, `mcp login`, `model add\|remove`, `login`, `logout`, `acp add\|login\|models\|remove\|list`, `check` | Applies live or queries live state (worktrees for `check`, usage limits for `acp list`) when this home's daemon answers; else works on files. Only `agent update --model <provider/model>` requires a daemon (`--model default` works offline). |
+| Files only | `agent list`, `mcp list`, `mcp logout`, `model list`, `acp available`, `skills`, `extensions`, `schedules`, `chrome` | Reads or edits files directly; never calls the daemon. |
+| Starts or attaches | `pine`, `pine tui`, `pine start`, `pine service` | Starts a daemon or attaches to an existing one for this home. |
+| Standalone (no home/daemon) | `help`, `version`, `manual`, `init`, `update`, `browser-install`, `dev-model`, `list`, `killall`, `kill`, `pine --ssh` | No daemon needed (`update` saves channel in `<home>/data/update-channel` if a home exists; `list`/`killall`/`kill` inspect OS processes; `--ssh` runs `pine service` remotely). |
 
 ## A UI of its own
 
-A UI program (a desktop app, an editor plug-in) gets a daemon from `pine service`, as the Pine app
-does, and then uses the control API. It prints one line:
+External UIs run `pine service` to locate or start a daemon and get one JSON line on stdout:
 
 ```json
-{"base":"http://127.0.0.1:7463","token":"...","mode":"embedded daemon","started":true,"home":"/Users/you/.pine","version":"0.22.2"}
+{"base":"http://127.0.0.1:7463","token":"...","mode":"embedded daemon","started":true,"home":"/Users/you/.pine","version":"0.80.0"}
 ```
 
-| Finds | What it does |
+| Finds | Behaviour |
 |---|---|
-| This home's daemon running | Says `"mode": "attached"`, `"started": false`, and ends |
-| Nothing running | Starts the daemon inside itself (and the `claude -p` server for a `dev/` model), logs to `data/pine.log`, and stays while it runs |
-| Another home on the port, no home, or a broken configuration | `{"error": "..."}` with what to do, exit code 1 |
+| This home's daemon running | Prints `"mode": "attached"`, `"started": false`, exits `0`. |
+| Port free | Embeds a daemon (plus `claude -p` for `dev/` models: `"mode": "embedded daemon + claude -p"`), logs to `data/pine.log`, stays running. |
+| Another home on port, no home, or bad config | Prints `{"error": "..."}`, exits `1`. |
 
-A daemon it started stops on SIGTERM, SIGINT, or when its input closes, so start it with a pipe as
-input and it never outlives your program. `--keep` ignores the input.
+An embedded daemon stops on `SIGINT`, `SIGTERM`, or non-TTY stdin EOF (spawn with a piped stdin so it exits with the caller). Pass `--keep` or `--detach-stdin` to ignore stdin closing.

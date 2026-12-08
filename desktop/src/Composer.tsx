@@ -523,7 +523,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			    AGENTS.md rule 10), so the Send button sends by its click and Enter by `onKey`. */}
 			<div
 				data-slot="composer"
-				className="relative"
+				className="@container/bar relative"
 				onDragOver={(e) => {
 					if (![...e.dataTransfer.types].includes("Files")) return;
 					e.preventDefault();
@@ -725,7 +725,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							</ComboboxList>
 						</ComboboxContent>
 					</Combobox>
-					<InputGroupAddon align="block-end" className="@container/bar min-w-0 flex-nowrap justify-between gap-x-2 @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
+					<InputGroupAddon align="block-end" className="min-w-0 flex-nowrap justify-between gap-x-2 @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
 						<div className="flex min-w-0 flex-1 items-center gap-1.5 @max-sm/bar:gap-1">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
@@ -751,7 +751,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								</>
 							) : null}
 						</div>
-						<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
+						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent>

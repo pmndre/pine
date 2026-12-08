@@ -1,68 +1,22 @@
 # Schedules and routes
 
-Schedules make things happen at set times. Routes are your own rules on events: they set state,
-publish events, make one model call or run a script. An agent that should react to a folder, a
-device or a web request needs no route: it subscribes to a [source](sources.md).
+Schedules trigger work at set times or on startup. Routes are declarative rules on the event bus that update shared state, publish events, make one toolless model call, ask a decision model typed questions, run a sandboxed script, or wake an agent. To wake an agent whenever a source reports something, subscribe to the [source](sources.md) instead of writing a route.
 
 ## Schedules
 
-A schedule makes something happen at a set time, repeatedly or once. It has the same three
-scopes as sources, MCP servers and skills ([setup.md](setup.md), "Three scopes").
+A schedule runs repeatedly, once, or on each pine startup. It uses the same three scopes as sources, MCP servers, and skills ([setup.md](setup.md)):
 
-### Ask the agent
+| Scope | Configured in | Woken when due | Lifecycle |
+|---|---|---|---|
+| Side conversation | `agent.json` (`session`) | That conversation | Removed when the conversation is removed; follows renames |
+| Agent (main conversation or "as an agent") | `agent.json` | Agent's `main` conversation | Stays until removed |
+| All agents (main agent only) | `pine.json` | Every agent's `main` conversation (when `task` is set) | Stays until removed |
 
-> Every weekday at seven, check my mail and tell me on Telegram what matters.
+Scheduled tasks count as the owner's own instructions: the agent runs with its normal tools and no outside-content taint.
 
-> Remind me at five to call the dentist.
+### Tools, API, CLI, and config keys
 
-> In twenty minutes, check whether the build is done.
-
-> Every time pine starts, check that last night's backup is there.
-
-The agent calls `add_schedule` with a name, the task in its own words, and one of:
-
-| Option | When |
-|---|---|
-| `cron` | Set times, five fields in local time: "every weekday at six in the evening" is `"0 18 * * 1-5"` |
-| `every` | An interval, at least a minute (`15m`, `2h`) |
-| `at` | Once, at a local time (`2026-12-24 17:00`), not in the past |
-| `in` | Once, after this long (`10s`, `20m`) |
-| `start` | `true`: each time pine has started, once its agents, sources and routes are up ("When pine starts") |
-
-When it's time, pine wakes the agent with the task, even when you're away. The task counts as
-your instruction: the agent gets its usual tools, and nothing is marked as outside content.
-
-| Said | Who is woken |
-|---|---|
-| in a side conversation | That conversation. The schedule goes when the conversation is removed |
-| in the agent's main conversation, or "as an agent" | The agent's main conversation |
-| "all agents" (main agent only) | Every agent, each in its main conversation |
-
-pine asks you to confirm as described in [setup.md](setup.md) ("What you are asked"), and always
-asks after outside content, showing the task. `schedules` lists schedules and when each is next
-due, `remove_schedule` ends one, and `pine schedules` lists all of them.
-
-Schedule names are unique, and a task can be up to 4000 characters. A one-off removes itself after
-it fires. If pine wasn't running when a one-off or a `cron` schedule with a task came due, pine
-runs it once at the next start and tells the agent it's late (`cron` catches up to seven days
-back). An `every` schedule simply starts counting again.
-
-### When pine starts
-
-A schedule with `"start": true` runs its task each time pine starts: after a reboot, an update, or
-a restart. It's how an agent handles startup work, like checking that a backup exists, opening what
-it needs, or letting you know it's back. Any agent can add one for itself, and it runs with the
-agent's usual tools as your own instruction. It doesn't run when you add it; the first run is the
-next start. Because it isn't tied to a clock, `schedules` lists it with no next run, and there's
-nothing to catch up. If pine restarts often (on a laptop after every wake, or during development),
-it runs each time.
-
-A route can also listen to `pine/started` for work that doesn't need an agent, such as a script or
-a value in shared state ("Topics"). An agent woken by that route only gets the limited tools of an
-untrusted run, since pine starting isn't a direct instruction from you. Use a `start` schedule
-instead when you want to wake an agent at startup.
-
-### In the files
+Manage schedules with agent tools (`schedules`, `add_schedule`, `remove_schedule`), control API (`GET /schedules`, `POST /schedules` with optional `replace`, `POST /schedules/remove`), CLI (`pine schedules`), or `schedules` arrays in `pine.json` / `agent.json`. Confirmation follows [setup.md](setup.md); `add_schedule` and `remove_schedule` always ask in `manual` mode or after outside content (except in `bypass`).
 
 ```json
 "schedules": [
@@ -73,133 +27,146 @@ instead when you want to wake an agent at startup.
 ]
 ```
 
-In an `agent.json` this is that agent's schedule, for its main conversation or the one `session`
-names. In `pine.json` a schedule with a task wakes every agent, and one without a task only
-publishes an event.
+Every schedule needs `name` and **exactly one** of `cron`, `every`, `at`, `in`, or `start: true`:
 
-| Key | Meaning |
-|---|---|
-| `name` | Required. A lowercase letter, then lowercase letters, digits, `-` and `_`. 40 characters at most. |
-| `cron`, `every`, `at`, `start` | As above, exactly one. In `cron`, day of week 0 or 7 is Sunday, and lists, ranges and steps work: `*/15 8-18 * * 1-5`. `start` is `true`. |
-| `task` | What the agent is to do. Required in an `agent.json`. |
-| `topic` | The event's topic instead of `timer/<name>` (`timer/<name>@<agent>` for an agent's own). |
-| `session` | In an `agent.json`: the conversation that is woken. Default: the main one. |
-| `payload` | Fields added to the event's payload, which always has `name` and `scheduled`, and `late` and `task` when they apply. |
-| `catchUp` | For `cron`: at startup, fire once for a time missed in the last seven days, marked late. Default: `true` with a task. `at` always catches up, `every` never. |
+| Key / option | Scope | Behavior |
+|---|---|---|
+| `name` | All | Required. `/^[a-z][a-z0-9_-]{0,39}$/` (1–40 chars). Unique across all schedules via tool/API. |
+| `cron` | All | Five local-time fields: `minute hour day-of-month month day-of-week` (0 or 7 = Sunday; lists, ranges, steps e.g. `*/15 8-18 * * 1-5`). When both day fields are restricted, either matches. Checked every 15 s. |
+| `every` | All | Interval (`"15m"`, `"2h"`, or ms in config). Tool/API require `>= 1m`. Never catches up; restarts counting after restart or sleep. |
+| `at` | All | One-off local/ISO time (`"2026-12-24 17:00"`, `"2026-12-24T17:00"`, or epoch ms). Tool/API reject times > 60 s in the past. Self-deletes after firing; marked `late` if > 60 s overdue. |
+| `in` | Tool / API | One-off relative delay (`"10s"`, `"20m"`), converted to `at`. Seconds allowed (only `every` has the `1m` floor). |
+| `start` | All | `true`: fires once each time pine finishes starting (see "When pine starts"). |
+| `task` | All | Prompt sent to the agent (≤ 4,000 chars via tool/API). Required in `agent.json`, tools, and API; optional in `pine.json` (omitting publishes only the timer event). |
+| `session` | `agent.json` / API | Conversation to wake (`agent.json` default `main`). In `add_schedule`, controlled by `scope`. |
+| `topic` | Files only | Event topic override. Default `timer/<name>` (global) or `timer/<name>@<agent>` (agent). |
+| `payload` | Files only | Extra fields merged into event payload (non-objects wrapped as `{ "value": ... }`). Payloads always carry `name`, `scheduled` (ISO), plus `late: true` when late and `task`/`note` when `task` is set. |
+| `catchUp` | Files only (`cron`) | Default `true` with `task`, `false` without. On startup, fires once for the earliest missed time in the last 7 days (marked `late`), **only if the schedule has fired before**. `at` always fires when overdue; `every` and `start` never catch up. |
 
-### Schedules and routes
+Every schedule also publishes an `owner`-trusted event on its `topic`, so a global schedule without `task` can drive a route (`{ "on": "timer/printer-check", "call": { "prompt": "..." } }`).
 
-Every schedule also publishes an event, trusted as yours, which a route can act on. A schedule
-without a task does only that:
+### When pine starts
 
-```json
-{ "on": "timer/printer-check", "call": { "prompt": "..." } }
-```
+A `"start": true` schedule runs after agents, sources, and routes are up (after reboot, update, or restart). It does not fire when added; its first run is the next start, with no `next` timestamp and nothing to catch up.
 
-To have the agent do something, give the schedule a task instead.
+Routing on `pine/started` wakes an agent only as an untrusted run (reduced tools) and is blocked for an agent's own routes. Use a `start: true` schedule to wake an agent at startup, and a `pine/started` route only for non-agent actions (`run`, `set`, `publish`).
 
 ## Topics
 
-Every event has a topic, a name with levels separated by slashes. In a pattern, `+` matches
-exactly one level (`cam/+/motion` matches `cam/front/motion`), and `#` matches the rest
-(`source/#` matches `source` and everything below it, `#` alone matches everything).
+Topics are slash-separated levels. In patterns, `+` matches one level (`cam/+/motion`) and `#` matches zero or more remaining levels at the end (`source/#`, or `#` for everything).
 
 | Topic | Published when | Trust |
 |---|---|---|
-| `source/<name>/<event>` (`source/<name>@<agent>/<event>` for an agent's own) | A source reported ([sources.md](sources.md)) | untrusted, or owner with `"trust": "owner"` (a Telegram account you paired) |
-| `hook/<name>` (or the hook's `topic`) | A hook in `http.hooks` was called ("Webhooks") | untrusted |
-| whatever you name | `pine emit`, `POST /events` | owner, or untrusted if the request says so |
-| `timer/<name>` (`timer/<name>@<agent>` for an agent's own) | A schedule fired | owner |
-| topics in the agent's `publish` list | An agent called `publish_event` | owner, or untrusted if the run was restricted |
-| `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | A named board changed ([boards.md](boards.md), "Events of a board") | owner if posted by your own conversation before outside content, else untrusted |
-| `state/<key>` | Shared state changed (payload `value`, `previous`) | as the writer: owner from the control API, an owner's unrestricted run or an owner-trusted route, else untrusted |
-| `agent/<id>/started`, `agent/<id>/done`, `agent/<id>/failed` | A task started or ended | untrusted |
-| `agent/<id>/tool` | A tool call started or ended (live only, not stored). A `question` call's start carries `asked`: the question's fields and `at` | untrusted |
-| `agent/<id>/goal`, `agent/<id>/swarm` | A goal or swarm changed ([agents.md](agents.md), "Goal mode"; [boards.md](boards.md), "A swarm") | untrusted |
-| `approval/requested`, `approval/decided` | pine asked you something, or you answered | untrusted |
-| `question/asked` | An agent asked you with `question` (`id` as in `GET /questions`, `agent`, `session`, `task`, `at` its place in the turn, `question`, `header`, `options`, `multiSelect`, `outside`: the turn began with an event, not in a UI). Your answer is your next message | untrusted |
-| `question/answered`, `question/cancelled` | A question was settled (`id`, `agent`, `session`, `task`, `at`, `by`; answered: `message` the task of your answer, `choice` the option's number or `text` your words, `tainted` when it came through a source not yours). Never what the agent wrote | untrusted |
-| `pine/started` | pine has started (payload `agents`: their ids). For an agent's task at the start, a schedule with `start` is the way ("When pine starts") | untrusted |
-| `pine/route-failed` | A route failed (payload `route`, `topic`, `error`) | untrusted |
-| `out/source/<name>` | An answer going out. A running source that can send sends it | as published |
+| `source/<name>/<event>` (`source/<name>@<agent>/<event>`) | A source reports ([sources.md](sources.md)) | `untrusted`, or `owner` with `"trust": "owner"` (e.g. paired Telegram) |
+| `hook/<name>` (or hook's `topic`) | `POST /hook/<name>` called ("Webhooks") | `untrusted` |
+| `<custom>` | `pine emit`, `POST /events` | `owner`, or `untrusted` if requested |
+| `timer/<name>` (`timer/<name>@<agent>`) | A schedule fires | `owner` |
+| Topics in agent's `publish` list | Agent calls `publish_event` | `owner`, or `untrusted` if run is restricted |
+| `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | A named `global` or `agent` board changes ([boards.md](boards.md)) | `owner` if posted from an untainted owner conversation, else `untrusted` |
+| `state/<key>` | Shared state value changes (`{ value, previous }`) | Writer's trust (`owner` from control API, owner's unrestricted `state_set`, or owner-trusted route; else `untrusted`) |
+| `agent/<id>/started`, `/done`, `/failed`, `/goal`, `/swarm`, `/undone`, `/redone` | Task, goal, swarm, or undo state changes | `untrusted` |
+| `agent/<id>/tool` | Tool call starts or ends (live only, not stored). `question` start carries `asked` | `untrusted` |
+| `approval/requested`, `approval/decided` | Approval requested or decided | `untrusted` |
+| `question/asked` | Agent calls `question` (`id`, `agent`, `session`, `task`, `at`, `question`, `header`, `options`, `multiSelect`, `outside`) | `untrusted` |
+| `question/answered`, `question/cancelled` | Question settled (`id`, `agent`, `session`, `task`, `at`, `by`; answered adds `message`, `choice` or `text`, `tainted` when from a non-owner source; never agent text) | `untrusted` |
+| `pine/started` | Daemon finished starting (`{ agents }`) | `untrusted` |
+| `pine/route-failed` | A route threw (`{ route, topic, event, error }`, where `event` is the triggering event id) | `untrusted` |
+| `out/source/<name>` (`out/source/<name>@<agent>`) | Outgoing reply; sent if that source is running and can send | as published |
 
-Agents can't publish on `agent/`, `approval/`, `board/`, `pine/`, `question/`, `state/` or
-`timer/`, and `add_route` refuses any route that tries. Watch events live with `pine events -f`,
-or filter them with `pine events --topic "source/#" --limit 50`.
+Other live-only (unstored) topics exist for UI sync (`agent/<id>/steered`, `/withdrawn`, `/read`, `/todos`, `pine/automations`, `pine/models`, `pine/git-remote`, `pine/conversation`, `pine/settings`, `pine/skills`, `pine/board`, `pine/design`).
+
+Reserved prefixes (`approval/#`, `agent/#`, `pine/#`, `state/#`, `timer/#`, `board/#`, `question/#`) are daemon-only: `publish_event`, `POST /events`, `add_route` (`publish_topic`), and `reply.topic` reject them.
+
+### Publishing from agents (`publish_event`)
+
+An agent receives the `publish_event` tool only when its `agent.json` has a non-empty `publish` list of topic patterns.
+
+| Parameter | Meaning |
+|---|---|
+| `topic` | Exact topic (no `+`/`#`, not reserved, must match `publish`). |
+| `text` | Optional message string added as `payload.text`. |
+| `data` | Optional JSON object merged into payload (non-objects become `payload.data`). |
+
+pine adds `agent: "<id>"` to the payload, links `cause` to the triggering event, increments hops, and sets trust to `owner` (or `untrusted` if the run is restricted/tainted).
+
+### Querying and streaming events
+
+| Interface | Usage |
+|---|---|
+| `pine emit` | `pine emit <topic> [json]` — publish an `owner`-trusted event (`POST /events`). |
+| `pine events` | `pine events [--topic <pattern>] [--limit n] [-f]` — list recent events (default 30) or follow live. |
+| `POST /events` | `{ "topic": "...", "payload": ..., "trust"?: "owner" \| "untrusted" }` — returns `202 { id }`. |
+| `GET /events` | Query params: `topic`, `after` (event id), `limit` (cap 1000; default 100, or 1000 with `trace`), `trace` (positive event id). `trace=<id>` returns that event and all causal descendants via `cause`, oldest first. |
+| `GET /events/stream` | SSE stream. Query params: `topic` (default `#`), `ids=1` (adds `id:` on stored events), `persisted=1` (omit live-only events), `after=<id>` or `Last-Event-ID` header (`after` wins; replays missed stored events then streams live with no duplicates, adding `id:` and sending `: gap` first if older events were pruned). |
 
 ## Routes
 
-A route is an entry in `routes` in `pine.json`. It handles small jobs without waking an agent, or
-decides first whether to wake one. Most setups don't need routes: subscribe the agent to a source,
-and use a schedule for set times. See "The cheapest handler that is enough" below for examples.
+Routes live in `routes` in `pine.json` and run without waking an agent unless `agent` is set. Any agent can manage its own routes (`routes`, `add_route`, `remove_route`); pine-wide routes belong to the main agent, the Pine app (Settings > Events > Routes), or the control API (`GET /routes`, `POST /routes` with optional `replace`, `POST /routes/remove`). Changes take effect live without restart.
 
-Write a route yourself, or ask an agent (`routes`, `add_route`, `remove_route`). The tools check
-the route, and it takes effect without a restart ([setup.md](setup.md), "Routes"). Any agent can
-add routes for events it's already allowed to see ("An agent's own routes"), while other routes
-belong to the main agent. In the Pine app, Settings > Events > Routes gives you a form with When
-(topic, `when`, throttle or debounce) and Then (Wake an agent, Set shared state, Publish an event,
-Ask a model, Make a decision).
+### Route keys (`pine.json`, API, and `add_route`)
 
-| Key | Meaning |
-|---|---|
-| `name` | For logs and errors. Default `route<n>`. |
-| `on` | A topic pattern or a list of them. |
-| `when` | A filter. Every entry must hold ("Filters"). |
-| `debounceMs` | Handle a burst once, when matching events stop for this long, with all of its events. |
-| `throttleMs` | Handle at most once in this long: the first event at once, what comes in that time together when it is over. |
-| `key` | What counts as "the same" for debounce and throttle. Default `{{topic}}`. |
-| `set` | Write shared state. `null`, or exactly one `{{path}}` that finds nothing, deletes the key. |
-| `publish` | Publish another event: `{ "topic": "...", "payload": {...} }` (default payload below). |
-| `call` | One model call without tools, with the event's images if the model reads them: `{ "prompt": "...", "system": "...", "model": "provider/id" }`. Answer in `{{result}}`. |
-| `ask` | Typed questions to a decision model, answers in `{{answers.<name>}}` ("Typed questions"). |
-| `run` | A command, no model: `{ "command": "python3 ui/answer.py", "agent": "main", "timeout": "30s" }`. Output in `{{output}}` ("Running a script"). |
-| `agent` | Give an agent a task. |
-| `prompt` | The task text. Default: the payload's `text`, or the payload as JSON. |
-| `label` | A short line (template) for the task in `pine tasks` and the UIs. |
-| `session` | Conversation template. Default `main`, `new` for one-off work. |
-| `whenBusy` | `steer` (default): join the conversation's current work at its next step, or wait if the answer goes elsewhere (Telegram). `queue`: wait until it is free ([agents.md](agents.md), "A message while the agent works"). |
-| `priority` | Higher runs first when model slots are scarce. Default 10 for owner events, 0 otherwise. |
-| `reply` | Where the answer goes: `{ "topic": "...", "payload": {...} }`. Default: the event's reply target. `false`: nowhere. |
-| `trust` | Override the event's trust. `"owner"` gives full tools: only for sources nobody else can write to. `pine check` lists these. |
+`pine.json` supports every key below. `POST /routes` (and the Pine app) accepts flattened `RouteInput` fields (shown in the third column), plus `replace` and `of`. The `add_route` tool accepts the same fields as `POST /routes` **except** `whenBusy` and `reply`. Four keys (`key`, `label`, `priority`, `run.timeout`) are `pine.json` only.
 
-Without `payload`, `publish` sends the original payload, or after `call`
-`{ "text": <answer>, "of": <original> }`, after `ask` `{ "answers": ..., "of": ... }`, after `run`
-`{ "output": ..., "answers"?: ..., "of": ... }`.
+| `pine.json` key | Meaning | `add_route` / `POST /routes` |
+|---|---|---|
+| `name` | Identifier (`pine.json` default `route<n>`; tool/API requires `/^[a-z][a-z0-9_-]{0,39}$/`). | `name` |
+| `on` | Topic pattern or array of patterns. Naming `source/<name>/...` keeps that source running (`source/#` does not). | `on` (comma-separated) |
+| `when` | Filter object; all entries must match ("Filters"). | `when` (JSON string) |
+| `debounceMs` | Wait until matching events stop for this duration, then handle the batch together (duration string or ms). | `debounce` (e.g. `"4s"`) |
+| `throttleMs` | Handle the first event immediately, collect events arriving during the pause, and handle them together when it ends (nothing dropped). | `throttle` (e.g. `"5m"`) |
+| `key` | Bucket template for `debounceMs`/`throttleMs`. Default `{{topic}}`. | `pine.json` only |
+| `set` | Write shared state (`{ "<key>": <value> }`). `null` or a single `{{path}}` resolving to missing deletes the key. | `set` (JSON string) |
+| `call` | One toolless model call with event images (up to 8, from declared media roots): `{ prompt, system?, model? }`. Answer in `{{result}}`. | `call_prompt`, `call_system`, `call_model` |
+| `ask` | Typed questions for a decision model: `{ model, questions, data? }`. Answers in `{{answers.<name>}}` ("Typed questions"). | `ask_questions`, `ask_model`, `ask_data` |
+| `run` | Sandboxed script, no model: `{ command, agent?, timeout? }` (`timeoutMs` also accepted; default `30s`). Output in `{{output}}` ("Running a script"). | `run_command`, `run_agent` (`timeout` is `pine.json` only) |
+| `publish` | Publish `{ topic, payload? }`. Default payload depends on prior steps (below). | `publish_topic`, `publish_payload` |
+| `agent` | Agent id to wake. | `agent` |
+| `prompt` | Task template for `agent`. Default: `payload.text` (if string) or JSON payload. | `prompt` |
+| `session` | Conversation template for `agent`. Default `main`; `"new"` starts a fresh conversation each time. | `session` |
+| `whenBusy` | `"steer"` (default: join active turn, or queue if reply goes elsewhere) or `"queue"` (wait until free). | `POST /routes` + `pine.json` only |
+| `reply` | `{ topic, payload? }` for the agent's final answer, or `false` (nowhere). Default: event's reply target. | `POST /routes` + `pine.json` only |
+| `label` | Short task label template for `pine tasks` and UIs. | `pine.json` only |
+| `priority` | Queue priority under model concurrency limits. Default `10` for `owner` trust, `0` otherwise. | `pine.json` only |
+| `trust` | Override event trust (`"owner"` or `"untrusted"`). `"owner"` grants full tools; use only for owner-only sources (`pine check` flags these; refused from tainted conversations). | `trust` |
+| `of` | Ties an agent's own route to that agent (follows renames/deletes). | `POST /routes` + `pine.json` (automatic in `add_route`) |
 
-A route needs at least one of `set`, `publish`, `call`, `ask`, `run` and `agent`. They run in the
-order `set`, `call`, `ask`, `run`, `publish`, `agent`, except that `set` comes after `ask` or `run`
-to store their result. `call` and `ask` don't go with `agent` or with each other: publish the
-result and let a second route wake the agent.
+### Execution order and constraints
 
-A route on `source/<name>/...` keeps that source running, while `source/#` starts nothing. A
-source only sends what's published on `out/source/<name>` (`<name>@<agent>` for an agent's own)
-while it's running, so set `"start": "always"` on any source that nothing subscribes or routes to.
+A route needs at least one of `set`, `call`, `ask`, `run`, `publish`, or `agent`:
 
-Text from an untrusted event is truncated at `limits.maxEventChars` and prefixed with a line naming
-its source and marking it as data. Those runs get fewer tools ([security.md](security.md)).
+1. `set` runs first — **unless** the route has `ask` or `run`, in which case `set` runs after them so it can store `{{answers.*}}` or `{{output}}`.
+2. `call`, `ask`, and `run` execute in that order (`call` and `ask` cannot be combined).
+3. `publish` runs next. When `publish.payload` is omitted, the default payload is:
+   - with `run`: `{ output, answers?, of }` (includes `answers` if `ask` ran, plus original payload as `of`)
+   - with `call` (no `run`): `{ text: <result>, of }`
+   - with `ask` (no `run`): `{ answers, of }`
+   - otherwise: original event payload
+4. `agent` submits a task last. Neither `call` nor `ask` may be combined with `agent` (publish the result and match it with a second route).
+5. `ask` **requires** at least one of `run`, `publish`, or `set` on the same route.
+
+Loop protection: a route ignores events with `source === "route:<name>"` and drops events exceeding `limits.maxEventHops` (default `8`).
+
+Batching (`debounceMs` / `throttleMs`) keeps up to 20 most recent events (`events`, oldest first) plus total `count`; if any event in a batch is `untrusted`, the batch is `untrusted`. For `agent`, `prompt` renders per event and joins them within `limits.maxEventChars` (default `20000`). Untrusted event text for `call` and `agent` is truncated at `limits.maxEventChars` and framed as untrusted data.
+
+A source only sends `out/source/<name>` while running; set `"start": "always"` on send-only sources with no subscriber or route on `source/<name>/...`.
 
 ### Templates
 
-`{{path}}` works in `prompt`, `label`, `session`, `key`, `set`, `publish`, `reply`, `call` and the
-`data` of `ask`, never in the questions of `ask` or in `run`'s command.
+`{{path}}` interpolates in `prompt`, `label`, `session`, `key`, `set` (keys and values), `publish` (`topic` and `payload`), `reply` (`topic` and `payload`), `call.system`, `call.prompt`, and `ask.data`. It is **not** interpolated in `call.model`, and `{{` is rejected in `ask.questions` and `run.command`.
+
+A value equal to one `{{path}}` preserves its JSON type. Inside larger strings, objects serialize as JSON and missing values become `""`.
 
 | Path | Value |
 |---|---|
-| `payload`, `payload.a.b` | The event's payload or a field of it |
-| `topic`, `source`, `id`, `ts`, `time` | Event fields. `time` is local, `YYYY-MM-DD HH:MM:SS` |
-| `state.<key>` | Shared state, for example `{{state.house/mode}}` |
-| `result`, `answers.<name>`, `output` | The route's `call` answer, the answer to its question of that name, and what its `run` printed |
-| `count`, `events` | How many events this handling stands for (1, or more with `throttleMs` or `debounceMs`), and the last of them (at most 20), oldest first. The other paths are the last event's |
-
-An agent's `prompt` is rendered for each event of several, and the agent gets them together,
-with how many there were.
-
-A value that is exactly one `{{path}}` keeps its type. Inside longer text, objects become JSON and
-missing values become empty.
+| `payload`, `payload.a.b` | Event payload or nested field |
+| `topic`, `source`, `id`, `ts`, `time` | Event fields (`time` is local `YYYY-MM-DD HH:MM:SS`) |
+| `state.<key>` | Shared state value, e.g. `{{state.house/mode}}` |
+| `result`, `answers.<name>`, `output` | Output of `call`, `ask`, and `run` |
+| `count`, `events` | Batch size (1 without batching) and up to 20 events, oldest first (other paths refer to the last event) |
 
 ### Filters
 
-`when` maps a path to a value (equality) or to conditions:
+`when` maps dotted context paths to a plain value (JSON equality) or an operator object. Every key must match.
 
 ```json
 {
@@ -211,13 +178,9 @@ missing values become empty.
 }
 ```
 
-Conditions: `eq`, `ne`, `in`, `gt`, `gte`, `lt`, `lte`, `exists`, `contains`, `regex` (with
-optional `flags`).
+Operators: `eq`, `ne`, `in`, `gt`, `gte`, `lt`, `lte`, `exists`, `contains` (string or array), `regex` (optional `flags`).
 
-### The cheapest handler that is enough
-
-A full agent turn costs seconds of model time, and most events don't need one. Here `house` is an
-`mqtt` source and `telegram` a `telegram` source in `pine.json`:
+### Example: cheapest handler first
 
 ```json
 [
@@ -225,7 +188,7 @@ A full agent turn costs seconds of model time, and most events don't need one. H
 
   { "on": "source/cam/added",
     "debounceMs": "4s",
-    "call": { "system": "You look at one camera image. Answer in one line: PERSON, VEHICLE, ANIMAL or NOTHING, then a short description.",
+    "call": { "system": "Look at one camera image. Answer in one line: PERSON, VEHICLE, ANIMAL or NOTHING, then a short description.",
               "prompt": "Camera file {{payload.file}}" },
     "publish": { "topic": "cam/classified", "payload": { "file": "{{payload.file}}", "verdict": "{{result}}" } } },
 
@@ -237,37 +200,23 @@ A full agent turn costs seconds of model time, and most events don't need one. H
 ]
 ```
 
-The first route never calls a model. The second makes one call per burst of images. Only a person
-or a vehicle seen while nobody is home reaches an agent.
-
 ### Running a script
 
-`run` reacts at once with a script the agent wrote, without a model or an agent turn: it switches
-a light, writes a file, or updates a page after a click.
+`run` executes a fixed shell command (no `{{...}}`) without a model or agent turn:
 
 ```json
 { "name": "desk", "on": "source/ui@main/message", "run": { "command": "python3 ui/answer.py" } }
 ```
 
-The script receives one line of JSON on stdin: `topic`, `payload`, `trust`, `ts`, `elapsedMs`
-(since the event arrived), `count` and `events` (each with `topic`, `payload`, `ts`) when it stands
-for several, plus `answers` after `ask` or `result` after `call`. What it prints becomes
-`{{output}}`, parsed automatically if it's JSON.
-
-The command is fixed text; nothing from the event goes into it. It runs inside the sandbox and
-workspace of `run.agent` (the main agent by default), and won't run at all without a sandbox. It
-times out after 30 seconds unless `timeout` says otherwise, and any error fails the route
-(`pine/route-failed`, with the end of stderr).
-
-A subscription to the same source still wakes the agent for every event. To wake it only
-sometimes, don't subscribe it: add a second route with a `when` on the answers or the output.
+- Runs in the restricted sandbox and workspace of `run.agent` (default: main agent). Refuses to run on platforms without a sandbox.
+- Receives one JSON line on stdin: `{ topic, payload, trust, ts, elapsedMs, count?, events?, result?, answers? }`.
+- Stdout (capped at 64 KB) is trimmed, parsed as JSON if valid, and exposed as `{{output}}`.
+- Default timeout is `30s` (override in `pine.json` with `run.timeout` or `run.timeoutMs`). Non-zero exit or timeout fails the route (`pine/route-failed` with the last 300 characters of stderr).
+- Unsubscribe the agent from the source if the script handles events on its own; add a second route with `when` to wake the agent selectively.
 
 ### Typed questions
 
-`ask` puts named questions about the event to a decision model ([configuration.md](configuration.md),
-"Decision models"), such as Pinecone on your computer or TypeSafe's Jev. In a fraction of a second
-it returns values, such as a probability, that a filter or script reads directly. (`call` returns
-text, which a route can match only with a pattern.)
+`ask` sends named questions about an event to a decision model (`decisions` in `pine.json`, managed by the main agent with `add_decision_model` / `remove_decision_model`, `POST /decisions`, or Settings > Models; see [configuration.md](configuration.md)). Decision models return structured values directly instead of free text.
 
 ```json
 [
@@ -288,102 +237,65 @@ text, which a route can match only with a pattern.)
 ]
 ```
 
-| Question `type` | Takes | Answered as |
+| Question `type` | Fields | Answer shape |
 |---|---|---|
-| `yesno` | `question` | `{ "yes": 0.87 }`: the probability of yes, 0 to 1 |
-| `choice` | `question`, `options`: two or more names, each with when it applies | `{ "choice": "invoice" }` |
-| `score` | `question`, `levels`: two to ten, lowest first | `{ "level": "annoyed", "score": 1 }`: the level and its place (0 is the lowest) |
+| `yesno` | `question` | `{ "yes": 0.87 }` (probability 0–1) |
+| `choice` | `question`, `options` (≥2 entries; option keys ≤80 chars, no control chars; values describe when each applies) | `{ "choice": "invoice", "confidence"?: 0.9 }` |
+| `score` | `question`, `levels` (2–10 unique non-empty strings, lowest first) | `{ "level": "annoyed", "score": 1, "confidence"?: 0.85 }` (0 is lowest; fractional scores round to nearest `level`) |
 
-- At most 16 questions, named with letters, digits, `-` and `_`, starting with a letter. A filter
-  reads an answer as `payload.answers.<name>`.
-- Questions are fixed text (a `{{...}}` in them is refused). The event goes into `data` (default:
-  the whole payload), cut at `limits.maxEventChars`.
-- `model` must be a decision model, not a chat model.
-- All questions go in one request. An answer that is missing, not a number from 0 to 1, or not
-  one of your names or levels fails the route (`pine/route-failed`), and nothing is published.
-- A `choice` or `score` may carry `confidence` (0 to 1). A score may fall between levels (`1.7`,
-  `level` the nearest).
-
-No text of the event reaches the answers, which keep the event's trust. An event can still sway the
-answer (say, an email claiming to be urgent), which affects which route fires, never what that
-route can do. When you confirm the route, pine tells you where the decision model runs so you know
-where `data` goes.
+Rules and limits:
+- Up to 16 questions per route. Question names must match `/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/` (1–64 chars, starting with a letter or `_`). Read answers as `payload.answers.<name>` or `{{answers.<name>}}`.
+- `ask` must pair with `run`, `publish`, or `set` (never `agent` or `call`).
+- `model` must name a configured decision model (not a chat model). Router timeout is 3 minutes (per-model default is 20 s for TypeSafe, 120 s otherwise).
+- Question text, option names/descriptions, and levels must be fixed text (no `{{`). Put event content in `ask.data` (default: entire payload, truncated at `limits.maxEventChars`).
+- All questions go in one request. Any missing or out-of-type answer fails the route (`pine/route-failed`) and publishes nothing. Valid answers contain no event text and preserve the event's trust.
 
 ### An agent's own routes
 
-Any agent can call `add_route`, not just the main one. An agent's own route only listens to events
-that agent can already see elsewhere, never to another agent's work or pine's questions to you:
+Non-main agents can add and remove their own routes (`of: "<agent>"`), scoped to what they can already see and bounded to their own sandbox and resources. Permission is rechecked on every event, so revoking a source, `state.read`, or `listen` entry silences matching routes immediately.
 
-| It listens to | Topic | For example |
-|---|---|---|
-| Its sources: its own, and those for all agents it may use | `source/<name>@<agent>/...`, `source/<name>/...` | Answer a chat with a decision model, with no turn of the agent's |
-| Shared state it may read (`state.read`; its own is `state/agent/<agent>/...`) | `state/<key>` | Run a script when `house/mode` changes |
-| Its own tasks: started, ended, failed, and its goal and swarm | `agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm` | After every turn, run a script that publishes its notes; when a turn failed, send you a message |
-| Its own schedules | `timer/<name>@<agent>` | Run a script beside the task, with no model |
-| pine's start | `pine/started` | Run a script when pine is up |
-| Boards for all agents, and its own | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` | Be woken when somebody posts a task on the board `bugs` |
-| What you listed for it (`listen` in its `agent.json`) | your own topics, a webhook's (`hook/<name>`) | React to `house/door`, which a script of yours publishes with `pine emit` |
+| Allowed `on` topics | Pattern |
+|---|---|
+| Own sources and permitted global sources | `source/<name>@<agent>/...`, `source/<name>/...` |
+| Own and readable shared state (`state.read`) | `state/agent/<agent>/...`, `state/<key>` |
+| Own task, goal, and swarm events | `agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm` |
+| Own schedules | `timer/<name>@<agent>` |
+| Daemon startup | `pine/started` |
+| Global boards and own `agent` boards (never another agent's board of the same name) | `board/<name>/task`, `/note`, `/done`, `/failed`, `/blocked` |
+| Owner-listed topics (`listen` in `agent.json`) | custom topics, `hook/<name>` |
 
-It can only act within its own boundaries: query a decision model (added by the main agent), run a
-script in its sandbox, reply through its own source (`out/source/<name>@<agent>`), write its own
-state (`agent/<agent>/...`), or wake itself. It can't override `trust`, so an event keeps whatever
-trust it arrived with, and anything that isn't your direct word wakes the agent with the limited
-tools of an untrusted run.
+Allowed actions for an own route:
+- `call` (one toolless model call)
+- `ask` (any configured decision model)
+- `run` (own sandbox and workspace only)
+- `set` (keys under `agent/<agent>/` only)
+- `publish` (`out/source/<name>@<agent>` only)
+- `agent` (self only; in `pine.json`/`POST /routes`, `reply` may be `false` or `out/source/<name>@<agent>`)
+- `trust` override is forbidden; events keep their incoming trust.
 
-You confirm each route. `of` ties the route to the agent, so it follows along when the agent is
-renamed or removed.
-
-Two of these won't wake the agent, and the tool says so:
-
-- A route on its own tasks (`agent/<agent>/done`) acts without a turn (`run_command`, `set`,
-  `publish_topic`). Woken by the end of a turn, the agent would end another one, and so on.
-  The payload has `depth`, 0 for the conversation's own turn and more for a sub-agent's:
-  `"when": { "payload.depth": 0 }` leaves the sub-agents out.
-- A route on `pine/started` works the same way. To be woken at startup, the agent adds a schedule
-  with `start` ("When pine starts").
-
-pine rechecks permission on every event. If you remove a source from an agent, narrow its
-`state.read`, or shorten its `listen` list, its routes on those go quiet without needing to be
-deleted. For boards sharing a name, a route hears the shared board and its own agent's, never
-another agent's. Everything else stays with the main agent: another agent's activity
-(`agent/<other>/...`), pine's questions to you (`approval/...`, `question/...`), outgoing source
-messages (`out/source/...`), and any topic you didn't list for the agent.
-
-A chat that answers on its own:
+Self-wake and startup blocks: an own route on **any** of the five own-task events (`agent/<agent>/started`, `/done`, `/failed`, `/goal`, `/swarm`) or on `pine/started` cannot set `agent` (it must use `run`, `set`, `publish`, `call`, or `ask`). On `agent/<agent>/*`, `"when": { "payload.depth": 0 }` excludes sub-agent turns. For startup agent turns, use a `start: true` schedule.
 
 ```json
 { "name": "eightball", "on": "source/telegram@eightball/message", "of": "eightball",
   "ask": { "model": "decider", "data": "{{payload.text}}",
-           "questions": { "reply": { "type": "choice", "question": "Which answer of a Magic 8 Ball fits the question?",
-             "options": { "It is certain": "a clear yes", "Reply hazy, try again": "cannot tell", "My reply is no": "a clear no" } } } },
+           "questions": { "reply": { "type": "choice", "question": "Which Magic 8 Ball answer fits?",
+             "options": { "It is certain": "clear yes", "Reply hazy, try again": "uncertain", "My reply is no": "clear no" } } } },
   "publish": { "topic": "out/source/telegram@eightball", "payload": { "text": "{{answers.reply.choice}}" } } }
 ```
 
-The answer is the option exactly as written. Subscribe the agent only to the messages it should
-answer itself, if any.
-
 ### The `listen` list
 
-Your own topics (`pine emit house/door`, `POST /events`) and a webhook's (`hook/<name>`) belong
-to no agent. `listen` in an `agent.json` names the ones an agent's own routes may hear, as
-patterns:
+`listen` in `agent.json` grants an agent's own routes access to non-pine topics (such as `pine emit` topics or `hook/<name>`):
 
 ```json
 { "listen": ["house/#", "hook/door"] }
 ```
 
-You can edit the file directly, set it on the agent's page in the Pine app (Settings > Agents,
-**Events its routes can react to**), pass `--listen house/#,hook/door` to `pine agent update`
-(`none` clears it), or ask the main agent to set it with `update_agent` after you confirm. It
-won't accept pine's built-in topics (`agent/`, `approval/`, `question/`, `pine/`, `state/`,
-`timer/`, `board/`, `source/`, `out/`): the table above governs what an agent hears there, and
-`listen` can't bypass it.
+Edit `agent.json`, use Settings > Agents (**Events its routes can react to**), run `pine agent update <id> --listen house/#,hook/door` (`none` clears), or ask the main agent to call `update_agent`. Patterns cannot be `#` or `+` alone, contain spaces, or start with built-in prefixes (`approval`, `agent`, `pine`, `state`, `timer`, `board`, `question`, `source`, `out`).
 
 ### Trying a route
 
-Instead of waiting for a real event, write shared state. Every write is an event on
-`state/<key>`, and an agent may write keys under `agent/<its id>/`. This route fires when the main
-agent sets `agent/main/try` with `state_set`, and stores its answer:
+Test a route without waiting for an external event by routing on `state/agent/<id>/...` and calling `state_set` / `state_get`:
 
 ```json
 { "name": "try-decider", "on": "state/agent/main/try",
@@ -392,42 +304,28 @@ agent sets `agent/main/try` with `state_set`, and stores its answer:
   "set": { "agent/main/try-answer": "{{answers}}" } }
 ```
 
-Set `agent/main/try` to a sample text, and a few seconds later read `agent/main/try-answer` with
-`state_get`: `{"overdue": {"yes": 0.999}}`. Nothing there means the route failed. Remove the route
-afterwards.
+Write sample text to `agent/main/try`, then read `agent/main/try-answer` (empty means check `pine/route-failed`). Remove the route afterward.
 
 ## Webhooks
 
-A hook in `http.hooks` is an address that other services call. It only publishes an event, and a
-route decides what happens. To wake a subscribed agent, use a source of type `webhook` instead
-([source-types.md](source-types.md)). It also answers under `/hook/`, but a hook in `http.hooks`
-with the same name comes first.
+Entries under `http.hooks` in `pine.json` accept HTTP POSTs and publish bus events for routes. For waking a subscribed agent directly, use a `webhook` source instead ([source-types.md](source-types.md)); if both share a name, `http.hooks` wins.
 
 ```json
 "http": { "hooks": { "doorbell": { "secret": "${DOORBELL_SECRET}" } } }
 ```
 
-`POST http://127.0.0.1:7463/hook/doorbell` then publishes `hook/doorbell` with the request body
-as payload (parsed JSON, or `{ "text": ... }`). The caller proves itself with
-`Authorization: Bearer <secret>`, or with an HMAC-SHA256 of the body with the secret, hex, in
-`X-Hub-Signature-256: sha256=<hex>` (GitHub's way) or `X-Signature`.
-
-A hook needs a secret, or `"open": true` to accept anyone who can reach the port (`pine check`
-reports it). Unknown names return 404. Each hook takes at most 120 requests a minute and 1 MB
-bodies.
-
-Events stay untrusted even with a valid signature: a signature proves who sent it, not that the
-content is safe to obey. From outside your network, use a tunnel or reverse proxy that forwards
-only `/hook/`.
+- Endpoint: `POST http://127.0.0.1:7463/hook/<name>` → returns `202 { id }` and publishes `hook/<name>` (or custom `topic`) with `trust: "untrusted"`. JSON bodies are parsed; non-JSON becomes `{ "text": "..." }`.
+- Auth: `secret` (checked against `Authorization: Bearer <secret>` or hex HMAC-SHA256 of the raw body in `X-Hub-Signature-256: sha256=<hex>` / `X-Signature`), or `"open": true` (`pine check` flags open hooks). Browser cross-origin requests are blocked.
+- Limits: 120 requests/minute per hook name (`429`), 1 MB max body, `404` for unknown hooks.
+- Signatures authenticate the sender, not the content; events remain `untrusted`. Expose externally only through a tunnel or reverse proxy forwarding `/hook/`.
 
 ## When nothing happens
 
-1. `pine events --topic "<pattern>"`: did the event arrive, and on which topic?
-2. `pine tasks`: was a task created? `pine task <id>` shows its prompt, result and error.
-3. `pine events --topic "pine/#"`: `pine/route-failed` says why a route couldn't act.
-4. The daemon log: `dropped ... after N hops` means pine cut a loop.
-5. A filter that never matches usually has a wrong path. Compare it with the real payload from
-   step 1.
+1. `pine events --topic "<pattern>"` — check whether the event arrived and its exact topic and payload shape.
+2. `GET /events?trace=<id>` — inspect all downstream events caused by event `<id>`.
+3. `pine tasks` and `pine task <id>` — check if a task was queued, completed, or failed.
+4. `pine events --topic "pine/route-failed"` — read `error` and triggering `event` id.
+5. Check the daemon log for `dropped ... after N hops` (`limits.maxEventHops` loop cut).
+6. Compare `when` paths against the real event payload from step 1.
 
-Sources that report nothing: [sources.md](sources.md), "When nothing happens". Everything else:
-[operations.md](operations.md), "Problems".
+Source issues: [sources.md](sources.md). Daemon issues: [operations.md](operations.md).

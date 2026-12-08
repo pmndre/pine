@@ -1,39 +1,41 @@
 # Technology
 
-What pine runs on, which system programs it uses, and what is not verified yet. How pine is built on
-pi, for contributors: [docs/dev/stack.md](../dev/stack.md).
+Runtime, external system programs, OS helpers, and current test coverage. For contributor internals on how pine embeds pi, see [docs/dev/stack.md](../dev/stack.md).
 
-## What pine is made of
+## Core stack
 
-pine is a daemon on Node 24 or later, built on the pi coding agent
-(`@earendil-works/pi-coding-agent`), which runs each conversation: model calls, tools, compaction,
-retries, MCP. pine keeps its own data (events, tasks, shared state, outside-content marks, goals,
-what `/undo` can take back) in one SQLite file, `data/pine.db`.
+- **Node 24+** (`engines.node >= 24`): runs TypeScript directly via type stripping in a checkout; the npm package ships compiled JS.
+- **`@earendil-works/pi-coding-agent`** (pi SDK): runs each agent session — model streaming, tool calls, compaction, retries, skills, extensions, and MCP (`@earendil-works/pi-mcp`).
+- **SQLite (`node:sqlite`, WAL mode)**: `data/pine.db` stores events, tasks, shared state, and internal KV (outside-content marks, goals, boards, `/undo` history, source private state).
+- **ACP harnesses (`src/acp.ts`)**: runs external vendor agent CLIs inside pine's sandbox with no native FS/terminal access, exposing pine's own tools over a loopback MCP bridge (`mcp/acp-bridge.ts`).
 
 ## System programs
 
-| Program | What for | Without it |
-|---|---|---|
-| `sandbox-exec` (macOS), `bwrap` (Linux) | The sandbox of `safe` and `manual` mode and of runs started from outside ([security.md](security.md), "3. The sandbox") | No `safe` mode. `pine init` installs bubblewrap on Linux |
-| `git` | The code pane's changes, worktrees, `/undo` ([coding.md](coding.md)) | Those features are missing |
-| Chromium, through `@playwright/mcp` | The bundled browser and the `http` source's `render` | `pine init` downloads it. Web search and page reading work without |
-| `swiftc` | pine's helpers on macOS (app control, dictation, the `system` source), compiled on first use ([computer.md](computer.md)) | Install the command line developer tools (`xcode-select --install`). The Pine app carries the helpers built |
-| `sips`, `ffmpeg` | Pictures and video in the terminal UI: `sips` on macOS, `ffmpeg` for video and on Linux | Only png pictures, no video frames |
-| `ffmpeg`, `afconvert` | The bars beside a sound in the terminal UI. Wav is read as it is; mp3, m4a, ogg and flac are decoded by `ffmpeg`, or on macOS `afconvert` | Only wav files have bars (on Linux without `ffmpeg`). The Pine app decodes sound itself |
-| `osascript` (macOS); `ffplay`, `mpv`, `pw-play`, `paplay`, `aplay` (Linux, the first one installed) | Playing a sound in the terminal UI | No sound there |
-| `claude -p` | Optional development model: `pine dev-model`, and a home whose model is `dev/...` | Not needed otherwise |
+| Program | Platform | Purpose | Without it |
+|---|---|---|---|
+| `sandbox-exec` | macOS | OS sandbox for `safe`/`manual` modes, outside runs, helpers, and ACP harnesses ([security.md](security.md)) | No sandbox (`safe` mode unavailable) |
+| `bwrap` (bubblewrap) | Linux | OS sandbox for `safe`/`manual` modes, outside runs, helpers, and ACP harnesses | No sandbox. `pine init` installs `bwrap` and Ubuntu 24.04's AppArmor rule |
+| `wsl.exe` (WSL) | Windows | Pine desktop app runs pine inside WSL to get Linux's `bwrap` sandbox | Native Windows has no OS sandbox: unconfigured agents default to `auto`, explicit `safe` agents get no shell, and outside runs / `command` sources do not run |
+| `git` | All | Code pane diffs, conversation and sub-task worktrees, `/undo` snapshots ([coding.md](coding.md)) | Those features are unavailable |
+| Chromium (`@playwright/mcp`) | All | Bundled `browser` MCP, `http` source `render`, Design PDF/PNG export | Downloaded by `pine init` / `pine browser-install`; web search and plain page fetch work without it |
+| `swiftc` | macOS | Compiles native Swift helpers on first use: app control (`computer.swift`), dictation (`voice.swift`), `system` source (`system.swift`) | Run `xcode-select --install`. The Pine desktop app ships these prebuilt |
+| `csc.exe` (.NET Framework 4) | Windows | Compiles C# 5 helpers on first use (`src/csharp.ts`): app control (`computer.cs`), dictation (`voice.cs`), `system` source (`system.cs`) | Built into Windows 10/11 (enable .NET Framework 4.8 Advanced Services if missing). The Pine desktop app ships these prebuilt |
+| `python3`, `xdotool`, `import` (ImageMagick) + AT-SPI | Linux (X11) | App control helper (`computer-linux.py`) ([computer.md](computer.md)) | No app control. Not supported under Wayland |
+| `gdbus` | Linux | `system` source helper (`system-linux.ts`) over D-Bus (`systemd-logind`, `UPower`, `NetworkManager`/`systemd-networkd`) | `system` source reports the missing service; Linux has no `display-off`/`display-on` or `apps` events |
+| `whisper-cli` (or `whisper-cpp`) + `parecord` or `arecord` | Linux | On-device voice dictation (`voice-whisper.ts`) using an owner-supplied whisper.cpp model | No voice input in TUI or desktop app on Linux (pine downloads no model) |
+| `sips`, `ffmpeg` | macOS (`sips`), All (`ffmpeg`) | Inline image scaling/conversion and video frames in the terminal UI | Only raw PNG renders on Kitty-protocol terminals; no video frames |
+| `ffmpeg`, `afconvert`, `ffprobe`, `afinfo` | All (`ffmpeg`/`ffprobe`), macOS (`afconvert`/`afinfo`) | Audio waveform bars and duration in the terminal UI (WAV is read directly) | Only WAV gets waveform bars without `ffmpeg` on Linux/Windows; the Pine desktop app decodes audio itself |
+| `osascript` / `afplay`; `ffplay`, `mpv`, `pw-play`, `paplay`, `aplay` | macOS; Linux/other (first found) | Audio playback in the terminal UI | No sound playback in the terminal UI |
+| `claude -p` | Optional | Dev-only OpenAI-compatible server (`pine dev-model`, `dev/...` models) | Not needed for normal use |
 
-## Not verified yet
+## Verified and unverified
 
-- A real llama-server: whether it accepts `store` and `max_completion_tokens` (`pine model add`
-  turns both off with `compat`), two user messages in a row after an aborted run, how its chat
-  template renders tool calls.
-- How reliably a 2 to 3 bit quantised local model calls tools, delegates and resists text that tells
-  it what to do.
-- Hosted providers: no automatic test reaches them. Their sign-in flows (`pine login`) are tried by
-  hand.
-- Throughput: `limits.maxConcurrentRuns` against a llama-server's slots, and sub-agents when slots
-  are scarce.
-- Weeks of uptime: database and session file growth, MCP servers that die and reconnect.
-- Linux beyond Ubuntu 24.04 (x64 and arm64, with the sandbox `pine init` sets up): `pine init` with
-  dnf, yum, pacman, zypper or apk, Podman, and the terminal UI in a real Linux terminal.
+**Tested automatically**:
+- CI (`.github/workflows/test.yml`) runs `npm run check`, `npm test`, and `npm run desktop:test` on Ubuntu 24.04 (`x64` and `arm64`, with `pine init` setting up `bwrap` + AppArmor), macOS 15 (`sandbox-exec`), and Windows (native `auto` mode; sandbox tests skip with an explicit reason).
+- `npm run test:live` exercises a real model (`claude -p`), Chromium, web/render, macOS helpers (app control, voice, `system`), and — when `PINE_LIVE_URL` is set — `llama-server` KV-prefix slot reuse across turns, sub-agents, and restarts.
+
+**Not verified automatically**:
+- Hosted provider OAuth flows (`pine login`) and third-party API compatibility (tested manually; no CI credentials).
+- Tool-calling reliability and prompt-injection resistance of heavily quantized (2–3 bit) local models.
+- Long-running uptime (weeks): SQLite/session growth and recovery of external MCP servers that drop connections.
+- Linux distributions beyond Ubuntu 24.04 (`dnf`, `yum`, `pacman`, `zypper`, `apk` in `pine init`), Podman containers, and real Linux terminal emulators for the TUI.

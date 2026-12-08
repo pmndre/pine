@@ -1,4 +1,4 @@
-import { MessageSquareIcon, MessageSquarePlusIcon, PlusIcon } from "lucide-react";
+import { MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { Button } from "@/components/ui/button";
@@ -44,6 +44,8 @@ export function AllBody() {
 	const groups = s.groupBys("all");
 	const sole = s.soleAgent();
 	const filtered = s.lensView("all").filters.length > 0;
+	const q = s.searchQuery.trim();
+	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
@@ -51,10 +53,16 @@ export function AllBody() {
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
 			{empty ? (
 				<LensEmpty
-					icon={MessageSquareIcon}
-					title="No conversations"
+					icon={searching ? SearchIcon : MessageSquareIcon}
+					title={searching ? "No matches" : "No conversations"}
 					actions={
-						filtered ? (
+						searching ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.setSearchQuery("")}>Clear search</Button>
+								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button> : null}
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : filtered ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("all")}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
@@ -68,7 +76,7 @@ export function AllBody() {
 						)
 					}
 				>
-					{filtered ? "None matches the filters." : sole ? `What you say to ${sole.id} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
+					{searching ? `No conversations match “${q}”.` : filtered ? "None matches the filters." : sole ? `What you say to ${sole.id} shows here, the newest first.` : "What you say to an agent shows here, the newest first."}
 				</LensEmpty>
 			) : (
 				<>
@@ -152,6 +160,7 @@ function LooseGroupRows({ agent, entries }: { agent: string; entries: Conversati
 function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth: number }) {
 	const s = store;
 	const filtered = s.lensView("all").filters.length > 0;
+	const searching = s.isSearching();
 	const nested = depth > 0;
 	const hasProjects = nodes.some((n) => n.kind === "folder" && Boolean(n.project));
 	const hasNamedGroups = nodes.some((n) => n.kind === "group" && Boolean(n.group));
@@ -171,7 +180,7 @@ function ConversationNodes({ nodes, depth }: { nodes: ConversationNode[]; depth:
 					const a = s.agent(node.agent);
 					if (!a) return null;
 					return (
-						<AgentSection key={node.key} a={a} sessions={filtered ? node.entries.map((e) => e.c.session) : undefined}>
+						<AgentSection key={node.key} a={a} sessions={filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>
 							{childNodes(node)}
 						</AgentSection>
 					);

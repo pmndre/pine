@@ -31,8 +31,13 @@ export function ConversationGroup({ agent, name, rows, sectionKey, children }: {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const colorKey = groupSectionKey(agent, name);
-	const folded = sectionKey ? !s.sectionOpen(sectionKey) : s.folded.has(colorKey);
-	const toggle = () => (sectionKey ? s.toggleSection(sectionKey) : s.toggleGroupFold(agent, name));
+	const searching = s.isSearching();
+	const folded = !searching && (sectionKey ? !s.sectionOpen(sectionKey) : s.folded.has(colorKey));
+	const toggle = () => {
+		if (searching) return;
+		if (sectionKey) s.toggleSection(sectionKey);
+		else s.toggleGroupFold(agent, name);
+	};
 	const color = s.sectionColor(colorKey);
 	const [coloring, setColoring] = useState(false);
 	const drop = useDrop(agent, name);
@@ -151,8 +156,9 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 	const s = store;
 	const { setOpenMobile } = useSidebar();
 	const key = agentSectionKey(a.id);
+	const searching = s.isSearching();
 	const only = children ? undefined : s.soleConversation(a.id);
-	const open = s.sectionOpen(key);
+	const open = searching || s.sectionOpen(key);
 	const standing = s.standing(a.id, sessions);
 	const mark = only ? standing : sectionStanding(standing, open);
 	const editing = s.editingAgent?.id === a.id ? s.editingAgent.what : undefined;
@@ -225,7 +231,7 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 		);
 	}
 	return (
-		<Collapsible open={open} onOpenChange={() => s.toggleSection(key)} render={<div data-slot="agent-section" data-section={key} data-agent={a.id} data-state={open ? "open" : "closed"} className="flex flex-col" />}>
+		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(key)} render={<div data-slot="agent-section" data-section={key} data-agent={a.id} data-state={open ? "open" : "closed"} className="flex flex-col" />}>
 			{line}
 			<CollapsibleContent data-rail={s.sidebarLayout !== "flush" || undefined} className={cn("flex flex-col gap-1", agentRail(s.sidebarLayout))}>
 				<WideSlot value={s.sidebarLayout === "flush"}>{children ?? <Conversations a={a} />}</WideSlot>

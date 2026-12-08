@@ -160,7 +160,7 @@ test("here is my Brave key: the main agent takes it with pine's dialog, every ag
 	// What the main agent's model is told: a key for search goes in with sign_in, never as a second server.
 	const told = JSON.stringify(h.mock.state.requests.at(-1).body.tools);
 	assert.match(told, /Not for web search with a key \(Brave, Keenable\): that is sign_in/);
-	assert.match(told, /give web search a Brave or Keenable key \(brave, keenable\)/);
+	assert.match(told, /web search \(brave, keenable\)/);
 
 	// A wrong key: tried, refused, and nothing kept.
 	answer = (req) => ({ allow: true, values: req.inputs ? { key: "not-the-key-9999" } : undefined });

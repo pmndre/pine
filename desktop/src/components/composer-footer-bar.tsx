@@ -56,38 +56,40 @@ export function DraftLoopStripView({
 				? "Splits the job across sub-agents on a board and verifies the result"
 				: `Posts the first task on ${agent}'s main board and opens it`;
 	return (
-		<Alert
-			data-slot="draft-loop-strip"
-			data-loop={loop}
-			className="has-[>svg]:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:pr-2.5"
-		>
-			<Icon />
-			<AlertTitle>{title}</AlertTitle>
-			<AlertDescription className="col-start-2">{about}</AlertDescription>
-			<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center">
-				<ToggleGroup
-					size="sm"
-					spacing={0}
-					variant="outline"
-					value={[loop]}
-					onValueChange={(next) => {
-						const picked = next[0];
-						if (picked === "goal" || picked === "swarm" || picked === "board-task") onLoop(picked);
-					}}
-					aria-label="Work mode"
-				>
-					<ToggleGroupItem value="goal">Goal</ToggleGroupItem>
-					<ToggleGroupItem value="swarm">Swarm</ToggleGroupItem>
-					<ToggleGroupItem value="board-task">Board task</ToggleGroupItem>
-				</ToggleGroup>
-				<HoverTooltip>
-					<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={onDismiss} />}>
-						<XIcon />
-					</TooltipTrigger>
-					<TooltipContent>Revert to plain conversation</TooltipContent>
-				</HoverTooltip>
-			</AlertAction>
-		</Alert>
+		<div className="@container/loop">
+			<Alert
+				data-slot="draft-loop-strip"
+				data-loop={loop}
+				className="has-[>svg]:grid-cols-[auto_1fr_auto] has-data-[slot=alert-action]:pr-2.5 @max-lg/loop:has-[>svg]:grid-cols-[auto_1fr]"
+			>
+				<Icon />
+				<AlertTitle>{title}</AlertTitle>
+				<AlertDescription className="col-start-2">{about}</AlertDescription>
+				<AlertAction className="static col-start-3 row-span-2 row-start-1 flex items-center gap-1 self-center @max-lg/loop:col-span-full @max-lg/loop:col-start-1 @max-lg/loop:row-span-1 @max-lg/loop:row-start-3 @max-lg/loop:mt-1 @max-lg/loop:justify-between">
+					<ToggleGroup
+						size="sm"
+						spacing={0}
+						variant="outline"
+						value={[loop]}
+						onValueChange={(next) => {
+							const picked = next[0];
+							if (picked === "goal" || picked === "swarm" || picked === "board-task") onLoop(picked);
+						}}
+						aria-label="Work mode"
+					>
+						<ToggleGroupItem value="goal">Goal</ToggleGroupItem>
+						<ToggleGroupItem value="swarm">Swarm</ToggleGroupItem>
+						<ToggleGroupItem value="board-task">Board task</ToggleGroupItem>
+					</ToggleGroup>
+					<HoverTooltip>
+						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="dismiss-loop" aria-label="Revert to plain conversation" onClick={onDismiss} />}>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent>Revert to plain conversation</TooltipContent>
+					</HoverTooltip>
+				</AlertAction>
+			</Alert>
+		</div>
 	);
 }
 

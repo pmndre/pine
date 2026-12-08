@@ -1,85 +1,76 @@
 # How pine works
 
-pine on one page. Each section links to the chapter with the details.
+pine on one page. Each section links to the reference chapter with full details.
 
 ## The picture
 
-pine is a daemon that runs agents. You talk to them in the terminal UI ([tui.md](tui.md)), the Pine
-app ([desktop.md](desktop.md), [mobile.md](mobile.md), [web.md](web.md)) or on Telegram. Two things
-wake an agent, and two help it work:
+pine is a single daemon that runs multiple agents. You talk to them in the Pine desktop app ([desktop.md](desktop.md)), terminal UI ([tui.md](tui.md)), phone app ([mobile.md](mobile.md)), web client ([web.md](web.md)), or paired Telegram. Events and schedules wake agents; MCP servers, skills, and extensions extend what they can do:
 
 ```
-          you:  terminal UI · Pine app · Telegram
+          you:  Pine app · terminal UI · phone · browser · Telegram
                                │
                                ▼
  wake it                 ┌───────────┐            it uses
  events ───────────────► │           │ ◄───────── MCP servers
-   Telegram · MQTT · FTP │           │ ◄───────── skills
-   webhooks · folders    │   agent   │
-   web addresses         │           │
-   commands · etc        │           │
+   folders · mail · chat │           │ ◄───────── skills
+   web pages · webhooks  │   agent   │ ◄───────── extensions
+   MQTT · cameras · etc  │           │
  schedules ────────────► │           │
    repeating · once      └─────┬─────┘
-                               │  delegate ──► other agents
-                               │  subagent ──► copies of itself, in parallel
+   on startup                  │  delegate ──► other agents
+                               │  subagent ──► clean copies, in parallel
+                               │  boards   ──► shared tasks and notes
                                ▼
                  answers · messages · actions
 ```
 
-| Given | Tools | More |
+| Capability | Tools | Chapter |
 |---|---|---|
-| Events: a file arrives, a device reports, a page changes | `add_source`, `subscribe`, `send` | [sources.md](sources.md) |
-| Schedules: a task at a set time | `add_schedule` | [events.md](events.md) |
-| MCP servers: tools from outside | `add_mcp_server` | [mcp.md](mcp.md) |
-| Skills: how something is done, written down | `add_skill` | [agents.md](agents.md) |
+| Event sources: files, devices, pages, mail, chat | `add_source`, `subscribe`, `send`, `read_source` | [sources.md](sources.md) |
+| Schedules: cron, interval, one-off, or on startup | `add_schedule`, `remove_schedule` | [events.md](events.md) |
+| Routes and decision models: event rules without waking an agent | `add_route`, `add_decision_model` | [events.md](events.md) |
+| MCP servers: external and bundled tools | `add_mcp_server`, `sign_in_mcp_server` | [mcp.md](mcp.md) |
+| Skills: saved procedures and workspace skill folders | `add_skill`, `remove_skill` | [agents.md](agents.md) |
+| Extensions: pi extensions and packages | `add_extension`, `update_extension` | [extensions.md](extensions.md) |
 
-Each is set up for the conversation where you asked, for the agent, or (main agent only) for all
-agents ([setup.md](setup.md)). Only the main agent creates agents and administers pine. Agents look
-up how pine works with their `manual` tool.
+Each resource can be scoped to one conversation, one agent, or (main agent only) all agents ([setup.md](setup.md)). Only the main agent creates or administers agents and global pine settings. Agents query pine's docs on demand with the `manual` tool.
 
 ## Events
 
-Every event goes into one log, `data/pine.db`, kept for `cleanup.eventDays` ([cleanup.md](cleanup.md)). An event has a
-`topic` (`agent/gonzo/done`), a `payload`, the `source` that published it, and a `trust` (`owner`
-or `untrusted`) set by how it entered ([events.md](events.md), "Topics").
+Every event is written to one SQLite log, `data/pine.db`, retained for `cleanup.eventDays` (default `30`; [cleanup.md](cleanup.md)). Each event carries a `topic` (e.g. `agent/gonzo/done`), a `payload`, the emitting `source`, and a `trust` level (`owner` or `untrusted`) determined by entry point ([events.md](events.md)).
 
 ## From event to work
 
-- A subscription: the subscribed conversation gets each event of a source as a message. A source
-  nobody subscribes to does not run ([sources.md](sources.md)).
-- A schedule wakes its agent with its task.
-- A route, a rule in `pine.json`, sets state, publishes an event, makes one model call without tools, runs a
-  script or wakes an agent ([events.md](events.md), "Routes").
+- **Subscription**: routes a source's events into a subscribed conversation as messages. An enabled source runs while at least one conversation or global subscription listens, a route names it (`source/<key>/...`), or `"start": "always"` is set; otherwise it stays stopped ([sources.md](sources.md)).
+- **Schedule**: wakes its agent with a task on `cron`, `every`, `at`, `in`, or `start: true` (each pine startup) ([events.md](events.md)).
+- **Route**: a rule in `pine.json` that reacts to matching topics: sets shared state (`set`), makes one toolless model call (`call`), asks a decision model typed questions (`ask`), runs a sandboxed command (`run`), publishes another event (`publish`), or wakes an agent (`agent`) ([events.md](events.md)).
 
-A task is a prompt for one agent in one conversation. A conversation's tasks run one after
-another; a message you send while it works goes into that work. Conversations run side by side up
-to `limits.maxConcurrentRuns`, and per model up to `limits.models`; a run waiting for a sub-agent or another agent gives up its place.
-Conversations survive restarts. Queued tasks then run, and a task that was running is marked
-failed, since its tool calls may have had effects.
-
-The answer goes back where the task came from. An answer of exactly `NO_REPLY` sends nothing
-([agents.md](agents.md)).
+A task is one prompt for one agent in one conversation:
+- Within a conversation, tasks run sequentially; a message sent while the agent is busy steers the active run.
+- Across conversations, runs execute in parallel up to `limits.maxConcurrentRuns` (default `8`) and per-model caps in `limits.models`. A run waiting on `subagent` or `delegate` yields its slot.
+- Conversations survive restarts. Queued tasks resume on start; tasks that were running when pine stopped are marked failed (`interrupted by a daemon restart`) because their tool calls may already have had side effects.
+- Replies return to their originating channel. An exact reply of `NO_REPLY` sends nothing ([agents.md](agents.md)).
 
 ## Agents working together
 
-| Way | What it does |
+| Mechanism | Behavior |
 |---|---|
-| `delegate` | Hands work to another agent, held to the stricter of the two modes; files go along and come back as copies (`files`, `give_files`) ([agents.md](agents.md)) |
-| `subagent` | Runs copies of the agent in parallel, each with an empty context; with `wait: false` the agent goes on and their answers come later as one message ([agents.md](agents.md)) |
-| Boards, `/swarm` | Shared work and notes; a swarm is a job an agent leads until it is done and checked ([boards.md](boards.md)) |
-| `/goal` | An agent keeps working until a judge says the goal is met ([agents.md](agents.md)) |
-| `state_get`, `state_set` | Small shared facts ([agents.md](agents.md)) |
-| `publish_event`, `send` | An event on an allowed topic; a message through a source that sends ([sources.md](sources.md)) |
+| `delegate` | Hands a task to another agent under the stricter of the two modes; files cross only as pine-made copies (`files`, `give_files`) ([agents.md](agents.md)) |
+| `subagent` | Runs parallel clean-context copies of the agent; with `wait: false` the caller continues and receives all results later in one message ([agents.md](agents.md)) |
+| `conversations`, `read_conversation`, `ask_conversation` | Inspect or message existing conversations of yours or of agents you can delegate to ([agents.md](agents.md)) |
+| Boards, `/swarm` | Shared tasks and notes; `/swarm` lets a lead agent drive sub-agents on a board until checked ([boards.md](boards.md)) |
+| `/goal` | Loops an agent on a task until a judge model confirms the goal is met ([agents.md](agents.md)) |
+| `state_get`, `state_set` | Small shared key-value facts ([agents.md](agents.md)) |
+| `publish_event`, `send` | Publishes on allowed topics, or sends through a send-capable source ([sources.md](sources.md)) |
 
-A delegation chain cannot revisit an agent or go deeper than `limits.maxDelegationDepth`. An event
-more than `limits.maxEventHops` steps from an outside trigger is not routed.
+Delegation chains cannot cycle or exceed `limits.maxDelegationDepth` (default `3`). Events beyond `limits.maxEventHops` (default `8`) from an outside trigger stop routing.
 
 ## Trust
 
-How content entered decides what it can do ([security.md](security.md)).
+Origin decides capability, never message content ([security.md](security.md)):
 
-| Content | Runs with |
+| Entry point | Execution |
 |---|---|
-| Your message (any UI, your paired Telegram account, `pine send`), a schedule | `owner`: the agent's full tools |
-| An event a route hands to an agent | `untrusted`: the agent's `untrusted` profile (read-only by default), in a separate session (`~u`) |
-| An event of a subscribed source, a web page, a result of an MCP server marked `taints` | The conversation's tools, but it is marked as having read outside content and sending anything out asks you. A source marked as yours does not mark it; `"separate": true` on a subscription runs events as in the row above |
+| Owner message (any UI, paired Telegram, `pine send`), or schedule | `owner`: full agent tools under the agent's mode |
+| Route waking an agent | `untrusted`: agent's `untrusted` profile (read-only by default) in a separate `~u` session |
+| Subscribed source event, fetched web page, `read_source`, `computer` app control, or MCP server with `taints: true` | Keeps conversation tools, marks the session tainted so outbound sends ask the owner. A source with `trust: "owner"` does not taint; `"separate": true` on a subscription isolates events in `~u` like a route |

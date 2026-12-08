@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Conversation } from "../src/api.ts";
-import { automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, parseGroupBy, projectKey, revealSectionKeys, toggleGroupByIn, workSections } from "../src/lenses.ts";
+import { automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, matchesAutomation, matchesWorkItem, parseGroupBy, projectKey, revealSectionKeys, toggleGroupByIn, workSections } from "../src/lenses.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -177,4 +177,41 @@ test("conversationTree handles single-level groupings and revealSectionKeys matc
 	assert.deepEqual(revealSectionKeys(["agent", "folder", "time"], "dev", c, false, now), ["agent:dev", `agent:dev/${projectKey("/repo/pine")}`, `agent:dev/${projectKey("/repo/pine")}/today`]);
 	assert.deepEqual(revealSectionKeys(["folder", "agent"], "dev", c, true, now), [projectKey("/repo/pine"), `${projectKey("/repo/pine")}/group:Core`]);
 	assert.deepEqual(revealSectionKeys(["none"], "dev", c, false, now), []);
+});
+
+test("workSections and automationSections apply match after scope and filters, dropping empty sections", () => {
+	const workLists = {
+		boards: [{ id: 1, scope: "local" as const, agent: "dev", session: "s1", name: "release checklist", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } }],
+		todos: [{ agent: "dev", session: "s2", items: [{ text: "rotate API keys", status: "in_progress" as const }] }],
+		goals: [
+			{ agent: "dev", session: "g1", objective: "cut latency", status: "met" as const, round: 2, until: 5, note: "done" },
+			{ agent: "scout", session: "g2", objective: "cut latency for search", status: "active" as const, round: 1, until: 5, note: "benchmarking" },
+		],
+		swarms: [{ agent: "dev", session: "sw1", objective: "audit deps", status: "active" as const, round: 1, until: 3, note: "checking lockfile" }],
+	};
+	const titleOf = (_a: string, s: string) => s;
+
+	// Matches step list contents ("rotate api") and swarm note ("lockfile"), keeping only non-empty kind sections.
+	const byContent = workSections(["kind"], workLists, { scope: ["dev"], order: ["dev"], filters: ["active"], match: (w) => matchesWorkItem(w, "rotate api", titleOf) });
+	assert.deepEqual(byContent.map((s) => s.key), ["todos"]);
+	const byNote = workSections(["kind"], workLists, { scope: ["dev"], order: ["dev"], filters: ["active"], match: (w) => matchesWorkItem(w, "lockfile", titleOf) });
+	assert.deepEqual(byNote.map((s) => s.key), ["swarm"]);
+	// Scope ("dev") + filter ("active") exclude met dev goal and scout's active goal even though both match "latency".
+	const filteredOut = workSections(["kind"], workLists, { scope: ["dev"], order: ["dev"], filters: ["active"], match: (w) => matchesWorkItem(w, "latency", titleOf) });
+	assert.deepEqual(filteredOut, []);
+
+	const autoLists = {
+		sources: [
+			{ name: "inbox", type: "mail", scope: "dev", trust: "untrusted", topic: "mail/inbox", events: 0, description: "customer invoices", subscribers: ["dev"], running: true, error: "auth failed" },
+			{ name: "scans", type: "folder", scope: "scout", trust: "owner", topic: "folder/scans", events: 0, description: "scanned invoices", subscribers: ["scout"], running: true },
+		],
+		schedules: [{ name: "morning", scope: "dev", when: "every 1d", task: "summarize overnight invoices", every: "1d", topic: "timer/morning" }],
+		routes: [{ name: "triage", on: ["mail/inbox"], agent: "dev", prompt: "classify urgent billing" }],
+	};
+	// Searching contents ("invoices") with scope ["dev"] and filter ["errors"] keeps only the failing dev source.
+	const errInvoices = automationSections(["kind"], autoLists, { scope: ["dev"], order: ["dev"], filters: ["errors"], main: "main", match: (a) => matchesAutomation(a, "invoices") });
+	assert.deepEqual(errInvoices.map((s) => [s.key, s.items.length]), [["source", 1]]);
+	// Searching route prompt ("billing") matches the route under dev.
+	const billing = automationSections(["kind"], autoLists, { scope: ["dev"], order: ["dev"], filters: [], main: "main", match: (a) => matchesAutomation(a, "billing") });
+	assert.deepEqual(billing.map((s) => s.key), ["route"]);
 });

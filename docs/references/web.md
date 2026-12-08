@@ -1,116 +1,105 @@
 # The web client
 
-The web client is the Pine app's page ([desktop.md](desktop.md)) in any web browser, with nothing
-to install: on a work laptop, a borrowed computer, a tablet. It reaches your pine in two ways:
+Runs the Pine app interface ([desktop.md](desktop.md)) directly in a browser with nothing to install. It reaches your pine either:
 
-- Over SSH: a machine you reach with `ssh` from the internet, or a tailnet machine published by
-  Tailscale Funnel ("A machine on a tailnet").
-- Paired by QR code with a computer that runs the Pine app, directly, with no SSH to set up
-  ([below](#a-computer-paired-by-qr-code-a-browser-with-no-ssh-to-set-up)). The mobile app pairs
-  the same way ([mobile.md](mobile.md#pairing-with-a-computer-that-runs-the-pine-app)).
+- **Over SSH** through the relay (any internet-reachable SSH host, or a tailnet host exposed via Tailscale Funnel).
+- **Paired by QR code** with a computer running the Pine desktop app over a direct peer-to-peer WebRTC tunnel (no SSH setup; same flow as the phone app, [mobile.md](mobile.md#pairing-with-a-computer-that-runs-the-pine-app)).
 
-The official service, `https://pine-main.drcmda.workers.dev`, serves the web client, the SSH relay
-and the meeting service, and is the Pine app's default ("Deploying it" for your own).
+The official service at `https://pine-main.drcmda.workers.dev` hosts the web client, SSH relay, and meeting service, and is the Pine app's default ("Deploying it" for self-hosting).
 
 ## Using it
 
-| What | How |
+| Topic | Detail |
 |---|---|
-| Open it | Chrome 137, Firefox 130 or Safari 17 or later. Other browsers are told which work |
-| The first screen | How to pair a computer, and the link "Or connect to a server over SSH" to the SSH view: your machines, this device's key, the field for `user@host`, and the relay used. A browser with a `user@host` machine starts there. A deployment without the meeting service or the relay shows only the other |
-| This device's key | The browser makes its own SSH key (Ed25519), kept in its storage for this site. Add the public half (Copy, Share) to `~/.ssh/authorized_keys` of the user you sign in as. Neither you nor a script can read or export the private half, so a web page an answer shows cannot steal it. No other key works |
-| Add a machine | Type `user@host` or `user@host:port`. The relay refuses private, loopback and link-local addresses: reach a home server from the desktop app, or through Tailscale Funnel |
-| The host key | Before anything of yours is sent, the client shows the host key fingerprint (`SHA256:...`). Compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server and trust it. A changed key is refused, showing both, until you forget and add the machine again |
-| Disconnect | Lets go of the machine but keeps it and its host key. Forget removes both. Both are on the machine's line in Settings > Environments, Disconnect also in the list of machines at the side bar's foot |
-| What is remembered | Kept in this browser only: its key, machines, host keys, the one in use, and the page's preferences. Clearing the site's data forgets all of it: add the new key to the server again |
-| A pine with no model | **Onboarding** opens ([desktop.md](desktop.md#onboarding-getting-started)), looking on pine's machine |
-| Links in answers | Open in a new tab, their address shown. The page never navigates away. Pictures, video and sound play as in the desktop app |
-| A dropped connection | Reconnects by itself, waiting a little longer each time, and at once when the network or the tab comes back |
-| What it cannot do | What needs a pine on the computer in front of you: this computer's pine, the terminal, voice input, picking a local folder, starting or updating pine |
+| Supported browsers | Chrome 137+, Firefox 130+, or Safari 17+ (WebCrypto Ed25519 required; unsupported browsers are told so) |
+| First screen | Shows QR pairing and an **Or connect to a server over SSH** link (starts on SSH if a `user@host` machine is already saved). Deployments with only one service enabled show only that option |
+| Browser SSH key | Generates a non-extractable Ed25519 key in WebCrypto stored in IndexedDB for this origin. Copy/share the public key into `~/.ssh/authorized_keys` on SSH servers. Neither you nor page scripts can export the private key; no other key works |
+| Adding an SSH machine | `user@host` or `user@host:port` (up to **20 machines** total, paired + SSH combined). The relay blocks private, loopback, link-local, Tailscale (`100.64.0.0/10`), and Cloudflare IP ranges |
+| Host key pinning | Shows the server's `SHA256:…` fingerprint before sending auth; verify with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`. Changed keys are refused until you forget and re-add the machine |
+| Disconnect / Forget | **Disconnect** closes the connection but keeps the machine and host key; **Forget** removes both (in **Settings > Environments**; Disconnect also in the sidebar footer) |
+| Local storage | Key, machines, host keys, active machine, and UI preferences stay in this browser's site data only; clearing site data creates a new key |
+| Wake & reconnect | Listens to `online`, `focus`, `visibilitychange`, and `pageshow` (bfcache). Pauses retry loops while hidden so sleeping tabs park instead of burning backoff. On wake, restarts stale dials (≥ 5 s hidden), probes live connections with `/health` for half-open sockets, and reconnects with backoff (**1 s** doubling to **30 s**), keeping conversations visible across the first **3 quiet attempts** before showing the gate. Reconnecting reloads conversations and catches up open tabs |
+| Touch input | On touch screens, `Enter` inserts a new line; tap **Send** (or press `Cmd/Ctrl+Enter`) to send |
+| Links & media | Links open in a new tab with `noopener,noreferrer` and full URL shown; images, video (with fullscreen), and audio play as in the desktop app |
+| Not available | Local daemon, integrated terminal, voice dictation, local folder picker, and starting/updating pine |
 
-When a machine is not reached, the start screen says why:
+If a connected pine has no model, **Onboarding** opens against that machine ([desktop.md](desktop.md#onboarding-getting-started)).
 
-| It says | What to check |
+SSH connection errors on the start screen:
+
+| Message | Check |
 |---|---|
-| The relay did not open a connection | The address is public. The relay allows a few connections a minute: wait a minute |
-| could not be reached on port ... | The machine is on, SSH listens there, and its firewall lets the internet in |
-| answers ..., but not with SSH | The port |
-| did not answer through Tailscale Funnel | Funnel is on for that port, and the machine is on |
-| did not accept this browser's key | This device's key is in that user's `~/.ssh/authorized_keys` |
-| pine is not installed ... / too old | `pine update` there. pine must be on the login shell's PATH |
-| pine ... is not answering | `pine status` there, or restart it |
+| `The relay did not open a connection` | Target address is public; relay rate limit (**20 connections/minute** per IP) |
+| `could not be reached on port …` | Host is online, `sshd` listens on that port, firewall allows it |
+| `answers …, but not with SSH` | Wrong port |
+| `did not answer through Tailscale Funnel` | Machine is online and Funnel is enabled for that port |
+| `did not accept this browser's key` | Browser's public key is in that user's `~/.ssh/authorized_keys` |
+| `pine is not installed … / too old` | Run `pine update` on the server; `pine` must be on the login shell's `PATH` |
+| `pine … is not answering` | Check `pine status` or restart the daemon there |
 
 ## A machine on a tailnet
 
-A machine only on your Tailscale network has no address the relay may reach: it refuses
-Tailscale's addresses (`100.64.0.0/10`) like any private one. Tailscale Funnel
-publishes the machine's `sshd` on the internet behind Tailscale's TLS, at
-`<machine>.<tailnet>.ts.net`. The relay checks that name's certificate and carries SSH, end to
-end, inside the TLS.
+The relay blocks Tailscale CGNAT addresses (`100.64.0.0/10`) like all non-public ranges. Publish `sshd` through **Tailscale Funnel** at `<machine>.<tailnet>.ts.net` — the relay verifies the TLS certificate for that hostname and tunnels SSH end to end inside TLS.
 
-| What | How |
+| Step | Command / detail |
 |---|---|
-| Turn it on | `tailscale funnel --bg --tls-terminated-tcp=10000 tcp://localhost:22` on the machine. Tailscale asks to allow Funnel the first time |
-| The machine to add | `user@<machine>.<tailnet>.ts.net:10000` (the name is in `tailscale funnel status`) |
-| `tailscale funnel` ports | 443, 8443 and 10000 only. The relay refuses a `.ts.net` name on other ports |
-| Turn it off | `tailscale funnel --tls-terminated-tcp=10000 off`, or `tailscale funnel reset` |
-| What it opens | `sshd` on the internet, for anyone. Have it take keys only (`PasswordAuthentication no` in `sshd_config`) |
+| Enable | `tailscale funnel --bg --tls-terminated-tcp=10000 tcp://localhost:22` |
+| Machine address | `user@<machine>.<tailnet>.ts.net:10000` (check name with `tailscale funnel status`) |
+| Allowed Funnel ports | `443`, `8443`, and `10000` only; other ports on `.ts.net` are refused |
+| Disable | `tailscale funnel --tls-terminated-tcp=10000 off` or `tailscale funnel reset` |
+| SSH hardening | Funnel exposes `sshd` publicly — enforce key-only auth (`PasswordAuthentication no` in `sshd_config`) |
 
 ## A computer paired by QR code: a browser with no SSH to set up
 
-With the Pine app on your computer, a browser needs no SSH, key or address. Turn on Settings >
-Browser access in the app, then Add a device
-([desktop.md](desktop.md#browser-access-a-browser-with-no-ssh-to-set-up)). The two then talk
-peer to peer from anywhere. The service only introduces them.
+Enable **Settings > Browser access** in the Pine desktop app and click **Add a device** ([desktop.md](desktop.md#browser-access-a-browser-with-no-ssh-to-set-up)). Browser and computer then talk peer to peer; the meeting service only relays setup signaling.
 
-| What | How |
+| Feature | Detail |
 |---|---|
-| `https://pine-main.drcmda.workers.dev` | The official service. Its start screen says how to pair, offers "Get the Pine app" (and "Open Pine on this computer" on a computer), with SSH behind a link. Over its limits, it says so |
-| Pair | Scan the QR code with the phone's camera, or open the link from Copy link on the device. Press Allow only if both show the same four digits. The link works once, for two minutes, and leaves the address bar at once, so no history or bookmark keeps it |
-| `Open Pine on this computer` | In a browser on a computer, pairs it with the Pine app there, if Browser access is on: Pine sends a pairing link to your default browser. On a preview (a pull request's, `next`'s or one on localhost) the screen says to turn on `Test services` in Pine first ([desktop.md](desktop.md#for-contributors)), or Pine pairs through its usual service. Only the mobile app looks for computers on the network ([mobile.md](mobile.md#a-computer-on-this-network)) |
-| `Open in the Pine app`, `Continue in this browser` | On an iPhone or iPad, where a scanned link opens the browser, the page asks first. "Open in the Pine app" opens its `pine:` address and uses nothing here. The choice stays on screen. The code works once: whichever pairs first uses it, and the other is told it expired |
-| The computer's identity | The link carries the computer's host key fingerprint, trusted for that computer alone without asking you. Another key is refused, and a link never replaces a fingerprint already kept |
-| Its name | The name the computer gave ("your computer" until then). Rename and Forget are in Settings > Environments. Only Remove in the Pine app shuts the device out |
-| Coming back | Automatic, whenever the web client opens or the phone or network comes back |
-| `Add to Home screen` | Suggested once after the first pairing, on Android only, where the installed app keeps the key. Not on iOS, where it would have to pair again |
-| `user@host` and paired computers | Side by side in Settings > Environments, "Through the relay at" or "Found through" the deployment |
+| Official service | `https://pine-main.drcmda.workers.dev` (shows QR pairing, **Get the Pine app**, **Open Pine on this computer** on desktop browsers, and an SSH link) |
+| Pairing code | Scan the QR code or open the copied link. Confirm the matching **4 digits** before clicking **Allow**. Single-use, expires in **2 minutes**, and stripped from the address bar immediately so history/bookmarks never keep it |
+| `Open Pine on this computer` | On a desktop browser, asks the local Pine app (when Browser access is on) to open a pairing link in your default browser. Against a preview (`pine-next`, `pine-pr-*`, or `localhost`), enable `Test services` in Pine first ([desktop.md](desktop.md#for-contributors)). LAN mDNS discovery is mobile-only ([mobile.md](mobile.md#a-computer-on-this-network)) |
+| iOS Safari prompt | Scanning opens Safari, which asks **Open in the Pine app** (`pine:` URL) or **Continue in this browser**; whichever pairs first consumes the single-use code |
+| Identity & name | Host key fingerprint rides in the pairing link and is pinned for that computer alone (a link never overwrites an existing fingerprint). Rename/Forget live in **Settings > Environments**; only **Remove** in the Pine desktop app revokes access |
+| `Add to Home screen` | Suggested once after first pairing on Android (installed PWA keeps its key); skipped on iOS (standalone web apps get separate storage and would require re-pairing) |
 
 ### When a paired computer does not answer
 
-The start screen (the phone app's first screen) says why, with the computer's name for "Studio
-Mac" ("your computer" while pairing). It keeps trying.
-
-| It says | What to do |
+| Message | Action |
 |---|---|
-| Studio Mac does not answer: it is off, asleep, or Pine is closed | Wake it or open Pine, with Browser access on |
-| Studio Mac is there, but no direct connection could be made from this network | The network, often mobile data, blocks direct connections. Try another network, or set a relay server in the Pine app ([desktop.md](desktop.md#a-relay-server-of-your-own-for-a-phone-that-cannot-connect-from-mobile-data)) |
-| The meeting service is over its limits for now | Wait |
-| The meeting service could not be reached | Check the network, or the service may be down |
-| This browser (or phone) is no longer known to Studio Mac | It was removed in the Pine app, or its key was lost. Add it again at the computer |
-| This pairing link has expired or was used already | New code on the computer, and scan again |
-| Your computer refused this browser (or phone) | Refused, or the digits did not match. Add it again |
-| The computer that answered is not the one this pairing link names | Nothing was trusted. Add it again at the computer |
+| `<name> does not answer: it is off, asleep, or Pine is closed` | Wake the computer and open Pine with Browser access enabled |
+| `<name> is there, but no direct connection could be made from this network` | Network (often mobile data) blocks direct WebRTC peers; switch networks or set a TURN relay in the Pine desktop app ([desktop.md](desktop.md#a-relay-server-of-your-own-for-a-phone-that-cannot-connect-from-mobile-data)) |
+| `The meeting service is over its limits for now` | Wait a minute (20 requests/min per IP) |
+| `The meeting service could not be reached` | Check network connectivity or service status |
+| `This browser (or phone) is no longer known to <name>` | Device was removed in Pine or lost its site data/key; pair again |
+| `This pairing link has expired or was used already` | Generate a new QR code on the computer |
+| `Your computer refused this browser (or phone)` | Denied on the computer or digits mismatched; pair again |
+| `The computer that answered is not the one this pairing link names` | Host key mismatch; nothing was trusted; pair again |
 
-## How it works
+## Architecture and privacy
 
-One deployment serves three parts from one address. None of them can read your conversations.
+One Cloudflare Worker serves all three parts from one origin with `observability: false` (no logs) and zero conversation visibility:
 
-| Part | What it sees |
+| Component | Isolation & limits |
 |---|---|
-| The web client | A sandboxed frame that cannot reach the browser's key or the daemon's token, and loads nothing from the web |
-| The relay | For `user@host`, it carries SSH bytes to public addresses and Tailscale Funnel names only. SSH runs in the browser, so the relay sees neither key nor token. 20 connections a minute per client address. It keeps and logs nothing |
-| The meeting service | For paired computers, which wait there under their key's fingerprint after proving they hold it. Only the messages that set up the direct connection cross it, never the conversation. It keeps no storage and logs nothing |
+| Web bridge & sandboxed frame | The top-level bridge holds the WebCrypto key, SSH/WebRTC transport, and daemon token. The UI runs inside `<iframe sandbox="allow-scripts" allow="fullscreen">` under an opaque origin, talking only via a strict message protocol. If the iframe ever navigates/reloads, the outer bridge reloads the page so nothing goes to a replaced document |
+| SSH relay (`/ssh`) | Proxies raw SSH bytes (verifies `SSH-2.0-` / `SSH-` handshake) to checked public IPs and Tailscale Funnel `.ts.net` hosts only. SSH runs inside the browser, so the relay sees neither keys nor tokens. Rate limit: **20 connections/minute** per IP (shared with `/meet/*`). No state or logs |
+| Meeting service (`/meet/*`) | One Durable Object per machine ID (verified by host-key challenge signature). Relays at most **64 messages** of **16 KiB** within **30 seconds** per handshake; no storage, no logs. Serves STUN URLs only (`ICE`, default `stun:stun.cloudflare.com:3478`); TURN relays live only in the Pine desktop app |
 
-To a paired computer, SSH runs end to end inside a WebRTC data channel, and the Pine app's side
-answers only pine's own command, for that computer's pine. The service names no relay (TURN). One
-the computer's owner names is used by the computer alone. Either way the control API stays closed
-to the network: the browser reaches the daemon through SSH, on the machine's loopback.
+For paired computers, SSH runs end to end inside a WebRTC data channel; the Pine desktop app accepts only paired keys, runs only `pine service`, and forwards only to its own daemon's loopback port. Pine's control API stays closed to the network.
 
 ## Deploying it
 
-Run `npm install` in `web/` and `web/relay/`, `npm run build` in `web/`, then
-`npx wrangler deploy --name <yours>` in `web/relay/` with your Cloudflare account. It serves all
-three parts at `https://<yours>.<account>.workers.dev`. Put that address in the Pine app's
-Settings > Browser access (`Service address`), so your computer waits there and its QR codes point
-there. A browser's key and paired computers belong to one address: after a move, pair again.
-Variables and the project's deployments: [docs/dev/web.md](../dev/web.md).
+1. Run `npm install` in `web/` and `web/relay/`.
+2. Build the client: `npm run build` in `web/` (outputs `web/dist`).
+3. Deploy the Worker: `npx wrangler deploy --name <yours>` in `web/relay/`.
+
+Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Browser access** (`Service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.
+
+| Worker variable | Meaning |
+|---|---|
+| `RELAY` | `"on"` enables `/ssh` (default in `wrangler.jsonc`); any other value disables it |
+| `ICE` | STUN server list returned by `GET /meet/config` (default `stun:stun.cloudflare.com:3478`; only `urls` is forwarded) |
+| `ANDROID_CERT_SHA256` | Comma-separated Android signing cert SHA-256 fingerprints (up to 4) served at `/.well-known/assetlinks.json` for App Links |
+| `RELAY_ALLOW_LOOPBACK` | Set `RELAY_ALLOW_LOOPBACK=1` only on local/private dev runs (`wrangler dev`) to let `/ssh` reach loopback addresses; ignored unless the relay itself is served on `localhost`, a private/tailnet IP, or `.ts.net` (public deployments always refuse loopback) |
+
+Contributor details and CI preview deployments: [docs/dev/web.md](../dev/web.md).

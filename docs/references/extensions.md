@@ -1,93 +1,73 @@
 # Extensions
 
-An extension is a program that runs inside pine and gives agents more: new tools, changed
-instructions, a hook on what a model is sent or what a tool does. pine is built on the pi
-coding agent, and an extension is a pi extension. People also say plugin, add-on or package.
-A pi package is how extensions are shared: one npm package or git repository that carries
-extensions, and often skills that go with them.
+An extension is a pi extension or pi package (plugin/add-on) that runs inside the pine daemon to register tools, alter prompts, or hook model/tool events.
 
-An extension is not contained. It runs with your rights, outside the sandbox, in every
-conversation of the agents it is for, and it can read what pine reads. Install only what you
-trust. Most things an agent needs are a skill, an MCP server or an event source instead, and
-those are contained ([setup.md](setup.md)).
+**Security warning:** extensions are not sandboxed. They run in-process with the owner's rights in every session of the agents they target and can read everything pine reads. Prefer a skill, MCP server, or event source when sandboxed isolation suffices ([setup.md](setup.md)).
 
-## Installing one
+## Sources and installation
 
-| Way | How |
-|---|---|
-| In the Pine app | Settings > Extensions > **Install extension** |
-| By asking | Tell the main agent: "install the extension npm:name" |
+Install through **Settings > Extensions** in the Pine app, the control API, or by asking the main agent. Pine resolves and pins the source first, shows the exact version and description, and installs only after confirmation.
 
-A source says where an extension comes from:
-
-| Source | Example | What is installed |
+| Source | Format / example | Pinning and limits |
 |---|---|---|
-| npm | `npm:pi-tools`, `npm:pi-tools@1.2.3` | That package, at the version npm gives now or the one named |
-| git | `git:github.com/owner/repo`, with `@tag` or `@commit` | That repository, at the commit it is at now or the one named |
-| A file or folder | `/Users/me/ext/hello.ts`, a package folder | A copy of it as it is now |
+| `npm` | `npm:pi-tools`, `npm:pi-tools@1.2.3` | Resolved via `npm view` and pinned to exact `npm:name@version`. Runs with `--ignore-scripts` by default; pass `scripts: true` to allow install scripts. |
+| `git` | `git:github.com/owner/repo[@ref]` or `https://...` | Without `@ref`, pinned via `git ls-remote HEAD` to the 40-char commit SHA. Accepts `@branch`, `@tag`, or `@commit`. |
+| `local` | `/path/to/ext.ts` (`.ts`, `.js`, `.mjs`) or folder | Copied into `local/` as-is (max 5000 files, 50 MB; `.git/` skipped; symlinks refused). Via `add_extension`, the path must stay inside the main agent's workspace; Settings/API accept any local path. |
 
-pine looks the source up first and shows what it found: the name, the exact version and what
-the package says about itself. What you confirm is what is installed, pinned to that version.
-An extension never updates by itself; **Check for an update** in Settings, or
-`update_extension`, moves it to the newest version after you confirm.
+Installs serialize one at a time. Each extension targets all agents (`scope: "global"`) or one agent (`agent: "<id>"`) and takes effect on each conversation's next message.
 
-An extension is for all agents or for one agent. It is loaded by each conversation from its
-next message on.
+### What packages load
 
-npm does not run a package's install scripts unless you turn that on for the installation
-(the switch in the dialog, `scripts: true` on `add_extension`). A package that builds
-something while it is installed needs it; most do not.
+- **Extensions and skills**: loaded from `package.json`'s `"pi"` manifest (or default pi package layout). If `package.json` has no `"pi"` key, pine reads `.claude-plugin/plugin.json`'s `skills` field (string or array of folders or `.md` files). Every resolved skill path and symlink target must remain inside the package and store directories.
+- **Extension skills**: read-only for target agents; listed in Settings > Skills, `pine skills`, and the `skills` tool. They cannot be deleted with `remove_skill` (remove the extension instead).
+- **Unused assets**: pi prompt templates and terminal themes are ignored and reported as unused.
+- **Metadata**: read from `package.json`, then `.claude-plugin/plugin.json`, or the leading comment of a single file.
 
-Of what a package carries, pine loads its extensions and its skills. When a package has no `pi`
-manifest in `package.json`, pine also reads `.claude-plugin/plugin.json` for its `skills` list
-(paths outside the package folder are ignored). Extension skills are read-only for the agents they
-are installed for and appear in Settings > Skills, `pine skills` and the agent's `skills` tool.
-pi's prompt templates and terminal themes are not used, and Settings says so on the extension.
+## Tools and security rules
 
-## The tools
+Only the **main agent** has extension tools (`pine_extensions` family for mutations; `extensions` in `pine_list`). Mutation tools (`add_extension`, `update_extension`, `remove_extension`) are omitted for sub-agents and untrusted runs, have action class `setup`, require owner confirmation in **every** mode (including `auto`/`bypass`), and are **refused in any tainted conversation** (clear taint with `/untaint` / "Trust thread", use a fresh conversation, or use Settings > Extensions).
 
-Only the main agent has them. Each change is put to you in every mode, and none is possible in
-a conversation that has read outside content.
+| Tool | Parameters | Behaviour |
+|---|---|---|
+| `extensions` | — | Lists all extensions (managed and manual), their scope, source, version, loaded files/skills, unused items, and any missing-file problems. |
+| `add_extension` | `source`, `agent?`, `scripts?` | Resolves, pins, confirms, and installs an npm, git, or workspace-local extension for all agents or `agent`. `scripts: true` enables npm install scripts. |
+| `update_extension` | `source`, `agent?` | Updates an npm package to latest or a commit-pinned git repo to `HEAD` after confirming old -> new version. Refuses local copies (remove and re-add) and tag/branch-pinned git sources. Never runs npm install scripts. |
+| `remove_extension` | `source`, `agent?` | Uninstalls a managed extension after confirmation and refreshes sessions. Refuses manually placed extensions. |
 
-| Tool | What it does |
-|---|---|
-| `extensions` | Lists the installed extensions: for whom, from where, which version, what each brings |
-| `add_extension` `source` [`agent`] [`scripts`] | Installs one from npm, git, or a file or folder in the agent's workspace; for all agents, or for `agent` |
-| `update_extension` `source` [`agent`] | Brings one to its newest version; says so when it is that already |
-| `remove_extension` `source` [`agent`] | Removes one, with what it gave agents |
+## CLI and Control API
 
-`pine extensions` lists them in a shell, and `pine check` names each one.
+| Command / endpoint | Parameters / body | Behaviour |
+|---|---|---|
+| `pine extensions` | — | Lists all installed and manual extensions in the terminal. |
+| `pine check` | — | Reports managed extension sources and verifies configured `extensions` paths exist. |
+| `GET /extensions` | — | Lists all extensions (managed and manual). |
+| `GET /extensions/pi` | — | Lists extensions found in `~/.pi/agent` (packages and `extensions/`) not yet in pine. |
+| `POST /extensions/propose` | `{ source }` | Resolves and pins a source without installing. |
+| `POST /extensions` | `{ source, agent?, scripts? }` | Installs an extension and refreshes target sessions. |
+| `POST /extensions/update` | `{ source, agent?, check?, scripts? }` | Checks (`check: true`) or installs an update (supports optional `scripts: true`). |
+| `POST /extensions/remove` | `{ source, agent? }` | Removes a managed extension and refreshes target sessions. |
 
-## Where they are kept
+## Storage and manual extensions
 
-| Place | For whom |
-|---|---|
-| `<home>/packages/` | All agents |
-| `<home>/agents/<id>/packages/` | That agent |
+Agents cannot write to pine's package stores. Removing an agent removes its `packages/` directory.
 
-Each holds what was installed (`npm/`, `git/`, `local/`) and a `settings.json` that lists it.
-No agent can write there. An agent that is removed takes its extensions along.
+| Location | Scope | Managed by pine |
+|---|---|---|
+| `<home>/packages/` | All agents (`settings.json`, `npm/`, `git/`, `local/`) | Yes |
+| `<home>/agents/<id>/packages/` | One agent | Yes |
+| `<home>/agents/<id>/extensions/` | One agent (loose files/folders) | No (listed, left untouched) |
+| `extensions` in `pine.json` / `agent.json` | Global or one agent ([configuration.md](configuration.md)) | No (listed, left untouched) |
 
-Extensions you place yourself are loaded too, and pine lists them without changing them: a
-file in `agents/<id>/extensions/`, and paths under `extensions` in `pine.json` or an
-`agent.json` ([configuration.md](configuration.md)).
+Pine never auto-loads from pi's own folder (`~/.pi/agent`). **Settings > Extensions > In pi** (backed by `GET /extensions/pi`) lets you copy packages or files from `~/.pi/agent` into pine at their installed versions.
 
-## Extensions pi has
+## Writing an extension
 
-pine never loads from pi's own folder (`~/.pi`). Other programs write there, and what lies
-there is for every pi session, not for one agent. Settings > Extensions lists what pi has that
-pine does not, under **In pi**, and **Install** copies one into pine at the version pi has.
-
-## Writing one
-
-A file with a default export that is given pi's API:
+Export a default function accepting pi's extension API (reference: `node_modules/@earendil-works/pi-coding-agent/docs/extensions.md`). TUI-only pi hooks (commands, shortcuts, renderers) do nothing in pine. Any tool an extension registers passes pine's normal approval gate.
 
 ```ts
 export default function (pi) {
-	pi.on("before_agent_start", async (event) => ({ systemPrompt: `${event.systemPrompt}\n\nCite the paragraph for every legal claim.` }));
+	pi.on("before_agent_start", async (event) => ({
+		systemPrompt: `${event.systemPrompt}\n\nCite the paragraph for every legal claim.`,
+	}));
 }
 ```
-
-pi's guide is `node_modules/@earendil-works/pi-coding-agent/docs/extensions.md`. What it says
-about pi's terminal UI (commands, shortcuts, renderers) does nothing in pine. A tool an
-extension registers passes pine's approval gate like any other tool.

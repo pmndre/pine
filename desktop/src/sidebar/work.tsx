@@ -1,4 +1,4 @@
-import { ClipboardListIcon, ListChecksIcon, type LucideIcon, TargetIcon, UsersIcon } from "lucide-react";
+import { ClipboardListIcon, ListChecksIcon, type LucideIcon, SearchIcon, TargetIcon, UsersIcon } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -33,7 +33,7 @@ export function workEmpty() {
 	const view = store.lensView("work");
 	const order = store.scopedAgents().map((a) => a.id);
 	const empty = store.workSections(lists).length === 0;
-	const unfilteredEmpty = view.filters.length === 0 ? empty : workSections("none", lists, { scope: store.scope, order, filters: [] }).length === 0;
+	const unfilteredEmpty = view.filters.length === 0 && !store.isSearching() ? empty : workSections("none", lists, { scope: store.scope, order, filters: [] }).length === 0;
 	return { empty, unfilteredEmpty };
 }
 
@@ -273,6 +273,8 @@ function WorkBodyLoaded() {
 	const nothing = !lists.boards.length && !lists.todos.some((t) => t.items.length > 0) && !lists.goals.length && !lists.swarms.length;
 	const view = s.lensView("work");
 	const filtered = view.filters.length > 0;
+	const q = s.searchQuery.trim();
+	const searching = q.length > 0;
 	const scoped = s.scope.length > 0;
 	const renderSection = (section: WorkSection, depth = 0) => (
 		<LensSection key={section.key} nested={depth > 0} name={section.key} label={section.kind ? WORK_KIND_LABEL[section.kind] : section.agent ? <AgentLabel id={section.agent} /> : undefined} standing={mostStanding(section.items.map(workStanding))}>
@@ -288,10 +290,16 @@ function WorkBodyLoaded() {
 				</LensEmpty>
 			) : sections.length ? null : (
 				<LensEmpty
-					icon={ClipboardListIcon}
-					title="No work"
+					icon={searching ? SearchIcon : ClipboardListIcon}
+					title={searching ? "No matches" : "No work"}
 					actions={
-						filtered ? (
+						searching ? (
+							<>
+								<Button variant="outline" size="sm" data-empty-action="clear-search" onClick={() => s.setSearchQuery("")}>Clear search</Button>
+								{filtered ? <Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("work")}>Clear filters</Button> : null}
+								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
+							</>
+						) : filtered ? (
 							<>
 								<Button variant="outline" size="sm" data-empty-action="clear-filters" onClick={() => s.clearLensFilters("work")}>Clear filters</Button>
 								{scoped ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
@@ -304,7 +312,7 @@ function WorkBodyLoaded() {
 						)
 					}
 				>
-					{filtered ? (view.filters.includes("needs") ? "Nothing needs your attention right now." : "No active work right now.") : sole ? `${sole.id} has no boards, step lists, goals or swarms yet.` : "None of the picked agents has boards, step lists, goals or swarms yet."}
+					{searching ? `No work matches “${q}”.` : filtered ? (view.filters.includes("needs") ? "Nothing needs your attention right now." : "No active work right now.") : sole ? `${sole.id} has no boards, step lists, goals or swarms yet.` : "None of the picked agents has boards, step lists, goals or swarms yet."}
 				</LensEmpty>
 			)}
 			{sections.map((section) => renderSection(section))}

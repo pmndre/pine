@@ -1,223 +1,256 @@
 # Control API
 
-The daemon's HTTP API, used by the Pine app, the terminal UI, `pine` and your own programs. It
-answers on `127.0.0.1:7463` (`http.host`, `http.port`). A program that needs a daemon runs
-`pine service` ([commands.md](commands.md), "A UI of its own").
+HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured via `http.host` / `http.port`). Start or discover a daemon with `pine service` ([commands.md](commands.md)).
 
-Every request needs `Authorization: Bearer <token>` (from `data/http-token`). Bodies are JSON;
-errors are `{ "error": "..." }`. `session` names a conversation and defaults to `main`.
+- **Auth:** `Authorization: Bearer <token>` from `data/http-token` (required on all routes except `GET /health`, `POST /hook/<name>`, and internal `POST /open/<token>`).
+- **Encoding & limits:** JSON request/response bodies require `Content-Type: application/json` (`415` otherwise); errors return `{ "error": "..." }`. Default max body is **1 MB** (**64 MB** on `/agents/<id>/prompt`, `/agents/<id>/view/write`, `/home/write`, `/agents/<id>/design/import-file`, and `/agents/<id>/design/frame/write`). `session` defaults to `"main"`.
+- **Browser guards:** Authenticated routes reject requests with `Origin` or `Sec-Fetch-Site` headers (`403`) and require a loopback or configured `Host` header (`403`).
 
-## The daemon
+## Daemon, notices, chrome, and manual
 
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /health` | Liveness (no token) |
-| `GET /status`, `/agents`, `/approvals` | As the CLI commands; an approval has `critical` and `tainted` where its `why` warns of either; on `/agents`, `modelProblem` says why an agent's model cannot answer, `ownModel` marks a per-agent override in `agent.json`, and `onboarded` is `true` on the main agent once any agent has answered an owner prompt. `/status` has `queued` (tasks waiting for a model slot, with `position`, `waiting`, `active`, `max`, `model?`, `since`), `approvals` (open approvals) and `questions` (open questions of agents, as `GET /questions` lists them) |
-| `GET /models` | Models with credentials, as `provider/id` |
-| `POST /models/refresh` | Reads `models.json` and `.env` again |
-| `GET /acp` | The ACP programs installed: id, name, version, models, whether it runs, which agents use it, and for a local binary `sha256` and `local` (`from`, macOS `signature`) ([acp.md](acp.md)); while one is installed or asked, `progress` by its id: `step` (`download`, `unpack`, `npm`, `copy`, `ask`) and of a download the bytes `done` of `total`; while one signs in, `signIn` (`POST /acp/login`); `limit`, its usage limit as it reported it last |
-| `GET /acp/available` | What the ACP Registry offers that pine runs (`?any=1`: everything it lists). Reads the registry |
-| `POST /acp/add` | `{id, local?, args?}`: installs a program from the registry (checked against its checksum) or copies a local standalone binary (`local`: absolute path outside pine's home and agent workspaces, optional `args`), and asks it for its models. Answers with them (plus `sha256` and `local` for a local binary), or with `signIn` where it wants a sign-in first. A second one for the same program while the first runs is refused (409) |
-| `POST /acp/refresh` | `{id}`: asks an installed program again for its models and sign-in methods |
-| `POST /acp/remove` | `{id}`: removes a program with its sign-in; refused while an agent runs on it, and ends a sign-in that runs |
-| `POST /acp/login` | `{id, method?}`: starts the program's own sign-in, in its sandbox. `GET /acp` then has `signIn` by its id: `step` (`starting`, `waiting`, `done`, `failed`), the method's name, the sign-in page's `url`, `asks` when it waits for a code, `error`. Asks the program for its models again when it is done. A second one ends the first |
-| `POST /acp/login/code` | `{id, code}`: the code the sign-in page showed, one line. 409 when no sign-in waits for one |
-| `POST /acp/login/cancel` | `{id}`: ends a sign-in that runs |
-| `GET /manual` | The manual's chapters in index order, with their part (`group`) and sections, for the Manual tab |
-| `GET /manual/chapter?id=<id>` | One chapter: each section's id, title, heading level and Markdown |
-| `GET /manual/search?q=<words>` | A search like the agents' `manual` tool: chapter, section and matching line per hit |
+| `GET /health` | Liveness `{ ok: true }` (no auth) |
+| `GET /status` | Limiter, running tasks, `queued` (tasks waiting for a model slot: `position`, `waiting`, `active`, `max`, `model?`, `since`), live sessions, `agents`, `approvals`, `questions` (open questions, matching `GET /questions`), `bypassWhenTainted`, `version` |
+| `GET /notices` | Open startup notices `{ notices }` (`browser`, `own-browser`, `views`, `worktrees`) |
+| `POST /notices/<id>` | `{ answer: "later" \| "seen" }`: dismiss or acknowledge a notice; returns updated `{ notices }` |
+| `GET /chrome` | Browser extension state (`browsers`, `connected`, `store`, etc.) |
+| `POST /chrome` | `{ connect: true \| false }`: register or unregister native messaging host for Chrome/Brave/Edge |
+| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `modelProblem?` |
+| `GET /approvals` | Pending approvals (including `critical`, `tainted`, `holds`, `remember`, `inputs`) |
+| `GET /work` | Active and queued work summary across agents |
+| `GET /git/status` | Git/PR/CI status for active conversation folders (`?fresh=1` bypasses cache) |
+| `GET /models` | Available models with credentials as `provider/id` |
+| `POST /models/refresh` | `{ provider? }`: reload `models.json` and `.env`; returns `{ ok, chosen? }` |
+| `GET /acp` | Installed ACP programs (`id`, `name`, `version`, `models`, `auth`, `running`, `users`, `login`, `sha256?`, `local?`, `signIn?`, `limit?`), `offered`, `progress?`, `signIn` map, `cannot?` |
+| `GET /acp/available` | Registry programs pine supports (`?any=1` lists all) |
+| `POST /acp/add` | `{ id, any?, scripts?, local?, args? }`: install registry program or copy local standalone binary (`409` if already installing) |
+| `POST /acp/refresh` | `{ id }`: re-probe installed program for models and auth methods |
+| `POST /acp/remove` | `{ id }`: uninstall program and sign-in (refused while used) |
+| `POST /acp/login` | `{ id, method? }`: start sandboxed program sign-in (poll `GET /acp` `signIn`) |
+| `POST /acp/login/code` | `{ id, code }`: submit one-line sign-in code (`409` if none waiting) |
+| `POST /acp/login/cancel` | `{ id }`: cancel active program sign-in |
+| `GET /manual` | Manual chapter index in `SKILL.md` order |
+| `GET /manual/chapter?id=<id>` | One chapter's sections (`id`, `title`, `level`, Markdown); rejects path traversal (`404`) |
+| `GET /manual/search?q=<words>` | Search manual (same engine as agent `manual` tool) |
 | `GET /mcp` | Configured MCP servers |
-| `POST /mcp` `{ name, server, agent? }` or `{ name, remove: true, agent? }` | Adds or removes a server while the daemon runs |
-| `POST /mcp/refresh` | Closes idle sessions so they restart with the current servers |
+| `POST /mcp` | `{ name, server, agent? }` to add, or `{ name, remove: true, agent? }` to remove (refuses `${NAME}` env refs live); refreshes idle sessions |
+| `POST /mcp/refresh` | Close idle sessions so they restart with current MCP servers |
+| `POST /open/<token>` | Internal `sandbox-bin/open` link forwarder (plain-text body ≤ 8 KB, no bearer token, rejects `Origin`) |
 
 ## Agents
 
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `POST /agents` `{ id, instructions, description?, color?, model?, tools? }`, `POST /agents/<id>/update` `{ color?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, context?, subagentWait? }`, `POST /agents/<id>/id` `{ agent, to }`, `POST /agents/<id>/erase` `{ agent, keepFiles? }` | Create, change, rename (409 while it works) or remove an agent with everything it has, as `pine agent add`, `update`, `rename`, `remove`. `id` and `erase` repeat the id in `agent` |
-| `GET /agents/<id>/model?session=` | The conversation's effective model (`model`), its per-conversation override (`override`, if set), and `modelProblem` if it cannot answer |
-| `POST /agents/<id>/model` `{ model, session? }` | With `session`: sets that conversation's model (`null` goes back to the agent's default), leaving other conversations unchanged. Without `session`: sets and saves the agent's default model |
-| `GET /agents/<id>/thinking?session=` | The conversation's effective reasoning level (`thinking`) and its per-conversation override (`override`, if set) |
-| `POST /agents/<id>/thinking` `{ level, session? }` | With `session`: sets that conversation's reasoning level (`null` goes back to the agent's default), leaving other conversations unchanged. Without `session`: sets and saves the agent's default reasoning level |
-| `GET /agents/<id>/mode?session=` | The conversation's effective mode (`mode`), its per-conversation override (`override`, if set), and underlying security level (`level`) |
-| `POST /agents/<id>/mode` `{ mode, session?, anyway? }` | With `session`: sets that conversation's mode (`null` goes back to the agent's default; `auto`/`safe`/`manual` persist across restarts, `bypass`/`plan` hold until restart; `anyway: true` keeps bypass there after outside content), leaving other conversations unchanged. Without `session`: sets the agent's default mode |
-| `GET /agents/<id>/todos?session=` | The agent's list of steps in that conversation |
-| `GET /agents/<id>/quota?session=` | How much of the usage windows of that conversation's provider is used (`{ quota: { provider, plan?, windows: [{ label, used, resetsAt? }], binding, at } }`), for a Claude or ChatGPT sign-in; `{}` for any other provider. Asks the provider at most once a minute |
+| `POST /agents` | `{ id, instructions, description?, color?, model?, tools? }`: create agent (`pine agent add`) |
+| `GET /agents/<id>/detail` | Full config, `context` (extra instruction files from `agent.json`, as full paths), `designsDir`, `subagents`, `subagentWait?`, `defaultSubagentWait`, `cleanup`, `defaultCleanup`, `holdings` (`?brief=1` skips workspace file listing), and `files` (`instructions`, `soul`, `tooling`, `memory`, `rules`) |
+| `POST /agents/<id>/update` | `{ color?, initials?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, context?, subagentWait?, cleanup? }` (`context`: full new list of existing file paths; `[]` clears and refreshes cached instruction prefixes) |
+| `POST /agents/<id>/id` | `{ agent, to }`: rename agent (`agent` must match `<id>`; `409` while busy) |
+| `POST /agents/<id>/erase` | `{ agent, keepFiles? }`: delete agent (`agent` must match `<id>`) |
+| `GET /agents/<id>/model?session=` | Effective `model`, per-conversation `override?`, `modelProblem?` |
+| `POST /agents/<id>/model` | `{ model, session? }`: set conversation override (`null`/`""` resets to agent default) or, without `session`, agent default |
+| `GET /agents/<id>/thinking?session=` | Effective `thinking` level and per-conversation `override?` |
+| `POST /agents/<id>/thinking` | `{ level, session? }`: set conversation override (`null`/`""` resets) or agent default |
+| `GET /agents/<id>/mode?session=` | Effective `mode`, per-conversation `override?`, and security `level` |
+| `POST /agents/<id>/mode` | `{ mode, session?, anyway? }`: set conversation override (`auto`/`safe`/`manual` persist across restarts, `bypass`/`plan` until restart, `null`/`""` resets, `anyway: true` forces tainted bypass) or agent default |
+| `GET /agents/<id>/todos?session=` | Agent's todo list for that conversation |
+| `GET /agents/<id>/quota?session=` | Provider quota windows (`{ quota: { provider, plan?, windows, binding, at } }`) for Claude/ChatGPT OAuth (cached 1 min); `{}` for others |
 
 ## Conversations
 
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /agents/<id>/sessions` | Each conversation's key (`session`) and, when it differs, its `name` as given; messages, last use, pin, tab, folder, `model` / `thinking` / `mode` (if overridden for that conversation), removal date, `branch` (`from`, `at`), `worktree`, `group` |
-| `POST /agents/<id>/pin` `{ session, pinned? }` | Pins (keeps) a conversation; `pinned: false` unpins |
-| `POST /agents/<id>/rename` `{ session, to }` | Renames a conversation to any text, also while it works. Answers its key (`session`) and `name` |
-| `POST /agents/<id>/remove` `{ session }` | Removes one for good; not `main`, not while it works. A pin, a rename and a removal are told to every UI that is running, so that their tabs follow |
-| `POST /agents/<id>/close` `{ session }` | A UI closed its tab; ends the subscriptions it alone had |
-| `GET /agents/<id>/groups` | Groups (`name`, `conversations`) and `order` (`recent` or `name`) ([agents.md](agents.md#groups-of-conversations)) |
-| `POST /agents/<id>/group` `{ session, group }` | Moves a conversation and its branches into a group; `null` takes it out; 409 for a branch alone |
-| `POST /agents/<id>/groups` `{ action, name?, to? }` | `add`, `rename` (`to`), `remove` (with its conversations but `main`; 409 while one works), `order` (`to`: `recent` or `name`) |
-| `POST /agents/<id>/move` `{ session, to }` | Hands the conversation to the agent `to`: a copy for that agent, and the original removed. Answers `agent`, `session` (its name there), `outside`, and what was removed with the original (`unsubscribed`, `sources`, `servers`). Not an agent's own conversation, not while it works or in a worktree ([agents.md](agents.md#moving-a-conversation-to-another-agent)) |
-| `POST /agents/<id>/branch` `{ session, at?, to?, worktree? }` | Branches after your message `at` (a task number; default all) into `to`. Answers `session`, `tasks`, `outside`, `worktree`. Not while it works ([agents.md](agents.md#branching-a-conversation)) |
-| `POST /agents/<id>/compact` `{ session? }` | Summarises the earlier part; queued like a message, answers the task id |
-| `POST /agents/<id>/reset` `{ session? }` | Starts over; the conversation's own subscriptions end |
-| `POST /agents/<id>/untaint` `{ session? }` | Clears the conversation's outside-content mark without resetting history (`{ untainted }`); 400 for `~u` runs started by outside content |
-| `POST /agents/<id>/undo` `{ session?, to? }`, `POST /agents/<id>/redo` `{ session? }` | Takes back your last message with its file changes (with `to`, that message of yours and every later one), or brings one back ([coding.md](coding.md)) |
-| `GET /agents/<id>/goal?session=`, `POST /agents/<id>/goal` `{ session, objective }` or `{ session, action }` | Goal mode: `{ goal }` with `objective`, `status` (`active`, `paused`, `met`, `blocked`, `limit`), round, note, the judge's reason. `objective` starts one; `action`: `pause`, `resume`, `clear`. Events on `agent/<id>/goal` ([agents.md](agents.md), "Goal mode") |
-| `GET /agents/<id>/swarm?session=`, `POST /agents/<id>/swarm` `{ session, objective }` or `{ session, action }` | A swarm: `{ swarm }` with `objective`, `status` (`active`, `waiting`, `done`, `paused`, `limit`), round, `checking`, note. `objective` starts one; `action` as for goals. Events on `agent/<id>/swarm` ([boards.md](boards.md), "A swarm") |
-| `GET /agents/<id>/bookmarks?session=`, `POST /agents/<id>/bookmarks` `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` | The Pine app's bookmarks: at most 200, `text` at most 10,000 characters |
-| `GET /ui/tabs`, `POST /ui/tabs` `{ tabs, active, code?, notify? }` | The terminal UI's tabs (at most 50), code pane and bell, kept for next time. A conversation open in a tab is kept |
+| `GET /agents/<id>/sessions` | Conversation list: `session`, `name?`, task count, last use, `pinned`, `tab`, `folder`, `model`/`thinking`/`mode` overrides, removal date, `branch`, `worktree`, `group` |
+| `GET /agents/<id>/open?session=` | Combined snapshot for opening a conversation in a UI (history, state, overrides, folder, worktree, bookmarks, design, etc.) |
+| `GET /agents/<id>/live?session=` | In-flight live events for an active turn in that conversation |
+| `POST /agents/<id>/pin` | `{ session, pinned? }`: pin (`pinned !== false`) or unpin |
+| `POST /agents/<id>/rename` | `{ session, to }`: rename conversation (works while busy); returns `{ session, name }` |
+| `POST /agents/<id>/remove` | `{ session }`: permanently delete (refuses `main` or busy, `409`) |
+| `POST /agents/<id>/close` | `{ session }`: UI closed tab; ends conversation-only subscriptions |
+| `GET /agents/<id>/groups` | `{ groups: [{ name, conversations }], order: "recent" \| "name" }` |
+| `POST /agents/<id>/group` | `{ session, group }`: assign conversation and its branches to a group (`null` removes; `409` on a branch alone) |
+| `POST /agents/<id>/groups` | `{ action: "add" \| "rename" \| "remove" \| "order", name?, to? }` (`409` while removing a group with busy conversations) |
+| `POST /agents/<id>/move` | `{ session, to }`: copy conversation to agent `to` and remove original (not `main`, busy, or worktree) |
+| `POST /agents/<id>/branch` | `{ session?, at?, to?, worktree? }`: branch after owner task `at` (default all) into `to` (`409` while busy) |
+| `POST /agents/<id>/compact` | `{ session? }`: queue compaction (`202 { task }`) |
+| `POST /agents/<id>/reset` | `{ session? }`: reset history and end conversation-only subscriptions |
+| `POST /agents/<id>/untaint` | `{ session? }`: clear outside-content mark without resetting history (`{ untainted }`; `400` on `~u` untrusted runs) |
+| `POST /agents/<id>/undo` | `{ session?, to? }`: undo last owner message + file changes (or back through task `to`; `409` if unavailable) |
+| `POST /agents/<id>/redo` | `{ session? }`: redo last undone turn |
+| `GET /agents/<id>/goal?session=` | `{ goal }` (`objective`, `status`: `active\|paused\|met\|blocked\|limit`, round, note, judge reason) |
+| `POST /agents/<id>/goal` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
+| `GET /agents/<id>/swarm?session=` | `{ swarm }` (`objective`, `status`: `active\|waiting\|done\|paused\|limit`, round, `checking`, note) |
+| `POST /agents/<id>/swarm` | `{ session?, objective }` to start, or `{ session?, action: "pause" \| "resume" \| "clear" }` |
+| `GET /agents/<id>/bookmarks?session=` | Conversation bookmarks (≤ 200 items, `text` ≤ 10,000 chars) |
+| `POST /agents/<id>/bookmarks` | `{ session, action: "add", text, source, start, end }` or `{ session, action: "remove", id }` |
+| `GET /ui/tabs`, `POST /ui/tabs` | Get or save terminal UI tabs (`{ tabs, active, code?, notify? }`, ≤ 50 tabs) |
 
-## Tasks
+## Tasks and approvals
 
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `POST /agents/<id>/prompt` `{ prompt, session?, wait?, attachments?, whenBusy?, mentions?, quotes?, via?, cancelOnDisconnect? }` | Gives a task and waits for the result unless `wait: false` |
-| `POST /tasks/<id>/now` | Stops the step under way so the work reads your steered message now; answers `{ sent }` |
-| `POST /tasks/<id>/withdraw` | Withdraws an unread steered message or a pending queued message of yours before the agent sees it; answers `{ withdrawn, task?, prompt?, quotes?, body?, steered? }` |
-| `POST /tasks/<id>/cancel` | Cancels a task |
-| `GET /tasks?agent=&session=&status=&limit=`, `GET /tasks/<id>` | Tasks. Kind `notify` is pine's note to the agent, never your message (`meta.label`, `meta.body`). `meta.asked`: the questions that turn asked you, in call order (`question`, `header?`, `options?` `{ label, description? }`, `multiSelect?`) |
-| `GET /tasks/<id>/transcript` | A task's steps with the start of each tool result; `?full=1` for whole results (up to 200,000 characters) |
-| `POST /agents/<id>/terminal` `{ session, command, state, code?, seconds?, output? }` | The Pine app reports a command run with ▶ as `running` or `ended`; the conversation gets the output's end. Not for a conversation outside content started |
-
-### Giving a task
-
-| Field | Meaning |
-|---|---|
-| `whenBusy: "steer"` | Goes into running work instead of waiting; the answer carries `steered` |
-| `mentions` | Files of the folder the message points at with `@` (`"src/a.ts#20-45"`); the agent is told to read them |
-| `quotes` | Up to 20 `{ text, source, reply? }` of 10,000 characters, put before `prompt` as Markdown quotes, each followed by its `reply` (`prompt` may then be empty). `source` is `{ task, part }` (`part`: `"prompt"`, `"answer"`), `"letter"` or `"welcome"`, and is left out for text quoted from anywhere else. Kept in `meta.quotes` and `meta.body` |
-| `attachments` | `{ name, data }` in base64, at most 10 files of up to 20 MB each, saved to `inbox/` in the workspace |
-| `via: "app"` | The answer is read in the Pine app, where `bash` blocks get a Run button |
-| `cancelOnDisconnect: true` | Cancels the task if the caller hangs up |
-
-## Approvals
-
-| Request | Purpose |
-|---|---|
-| `POST /approvals/<id>` `{ allow, always?, values? }` | Answers an approval |
-
-`always: true` stops the same question for the conversation. A request with `inputs` (a token, a
-password) needs `values: { <name>: "..." }`. An agent's `question` is no approval: it is answered by
-your next message in its conversation, or one by one below.
+| `POST /agents/<id>/prompt` | `{ prompt, session?, wait?, attachments?, whenBusy?, mentions?, quotes?, via?, cancelOnDisconnect? }`: submit owner task (`200` result, or `202 { task, steered? }` when `wait: false`) |
+| `POST /tasks/<id>/now` | Interrupt active step so running work reads steered message immediately (`{ sent }`) |
+| `POST /tasks/<id>/withdraw` | Withdraw unread steered or pending queued owner message (`{ withdrawn, task?, prompt?, quotes?, body?, steered? }`) |
+| `POST /tasks/<id>/cancel` | Cancel task (`{ cancelled }`) |
+| `GET /tasks?agent=&session=&status=&limit=` | List tasks (default `limit` 50, max 1000). `kind: "notify"` marks pine notices (`meta.label`, `meta.body`); `meta.asked` holds open/past `question` tool calls |
+| `GET /tasks/<id>` | Fetch one task record |
+| `GET /tasks/<id>/transcript` | Task steps with truncated tool results (`?full=1` up to 200,000 chars) |
+| `POST /agents/<id>/terminal` | `{ session, command, state: "running" \| "ended", code?, seconds?, output? }`: report desktop Run (▶) output (`202 { task }`, command ≤ 4000 chars, output tail ≤ 16,000 chars) |
+| `POST /approvals/<id>` | `{ allow, always?, values? }`: answer approval (`values` supplies required secret/input fields; `question` tool calls are answered by your next message in the conversation or via `POST /questions/<id>/answer`) |
 
 ## Questions
 
-An agent's `question` stays open until you answer it: your next message in its conversation
-answers all that are open there, and a turn a schedule or an event starts in between does not.
+An agent's `question` stays open until you answer or cancel it: your next message in its conversation answers all open questions there, while turns started by a schedule, event, or another conversation leave them open.
 
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /questions?status=&agent=&session=&limit=` | Questions, newest first: `id`, `agent`, `session`, `task`, `at`, `question`, `header?`, `options?`, `multiSelect?`, `state` (`open`, `answered`, `cancelled`), `answer?`, `by?` (`message`, `api`, `source:<name>`), `created`, `decided?`. `status`: `open` (default), `answered`, `cancelled`, `all` |
-| `POST /questions/<id>/answer` `{ answer }` | Answers that question alone, as your message in its conversation (a bare number picks that option); the turn's other questions stay open. `{ decided: true, task }`, or once it was settled `{ decided: false, already: true, state, answer?, by? }` |
-| `POST /questions/<id>/cancel` | Closes it without an answer; nobody is woken. Answers as above |
+| `GET /questions?status=&agent=&session=&limit=` | List questions newest first (`status`: `open` default, `answered`, `cancelled`, `all`): `id`, `agent`, `session`, `task`, `at`, `question`, `header?`, `options?`, `multiSelect?`, `state`, `answer?`, `by?` (`message` \| `api` \| `source:<name>`), `created`, `decided?` |
+| `POST /questions/<id>/answer` | `{ answer }`: answer one question as your message in its conversation (a bare number picks that option; other questions in the turn stay open). Returns `{ decided: true, task }` or `{ decided: false, already: true, state, answer?, by? }` |
+| `POST /questions/<id>/cancel` | Close a question without answering or waking anyone (same response shape as `/answer`) |
 
-## Folders, worktrees and files
+`POST /agents/<id>/prompt` options:
 
-| Request | Purpose |
+| Field | Detail |
 |---|---|
-| `GET /agents/<id>/folder?session=`, `GET /agents/<id>/folders`, `POST /agents/<id>/folder` `{ session, folder }` | A conversation's folder, all of the agent's (with `?in=<folder>` only the conversations that work in that folder, however its path is written), and opening one (`null` closes). Refused for pine's home and code, other agents' workspaces, and while it works |
-| `GET /agents/<id>/worktree?session=` | The worktree or `null`: `branch`, `base`, `path`, `repo`, `ahead`, `behind`, `dirty`, `merged`, `mergeable` ([coding.md](coding.md#a-worktree-for-a-conversation)) |
-| `POST /agents/<id>/worktree` `{ session, name? }` | Moves the conversation into a new worktree; needs a folder, not while it works |
-| `POST /agents/<id>/worktree/merge` `{ session, how?, message? }` | Merges into the base (`how`: `merge`, `squash`); a conflict answers 409 with `conflicts` and changes nothing |
-| `POST /agents/<id>/worktree/update` `{ session }` | Brings in the base's new commits, or answers `conflicts` and changes nothing |
-| `POST /agents/<id>/worktree/remove` `{ session, keepBranch? }` | Discards the worktree and, unless `keepBranch`, its branch |
-| `GET /worktrees` | All of pine's worktrees (`kind`: `"conversation"` or `"task"` for owned ones); `orphan` marks one no conversation holds, with `left` (when its conversation was removed) |
-| `POST /worktrees/remove` | A worktree no conversation holds: `{ "path", "how": "fold" \| "discard" }`. Fold commits what is open on its branch and removes the folder; discard removes folder and branch |
-| `GET /storage` | What pine's home holds: `total`, `pine` (database, log, media, snapshots, sources), `agents` (conversations, runs, workspace, trash, scratch, caches, home, and the `cleanup` that holds for each), `orphans` ([cleanup.md](cleanup.md)) |
-| `GET /storage/trash` | Every file and folder waiting in pine's trash (`~/.pine/trash/<agent>/...`), newest first: `{ items, total, root }` ([cleanup.md](cleanup.md)) |
-| `POST /storage/trash/restore` | `{ "agent", "path" }`: puts one trashed item back at its original workspace path and marks it `keep`; 409 if the destination exists or the agent is working |
-| `POST /storage/trash/delete` | `{ "agent", "path" }`: permanently deletes one item from pine's trash; returns `{ freed }` bytes |
-| `POST /storage/trash/empty` | `{ "agent"? }`: permanently empties pine's trash (all agents, or one agent if given); returns `{ freed, removed }` |
-| `POST /storage/tidy` | Removes now what the cleanup settings say goes; returns how much of each |
-| `POST /storage/review` | Has the main agent go through the agents' workspaces with them now; `{ started, task }`, or `started: false` when no workspace holds a file old enough |
-| `POST /storage/clear` | `{ "agent", "what": "caches" \| "scratch" \| "trash" }`: empties that place of the agent's; returns `freed` bytes |
-| `GET /agents/<id>/view/changes?session=`, `/view/diff?session=&path=`, `/view/tree?session=&path=`, `/view/file?session=&path=`, `/view/find?session=&q=`, `/view/grep?session=&q=` | Read-only views of the folder (or workspace): git changes, a diff, a folder, a file (256 KB; `&max=` up to 2 MB), file names, contents |
-| `GET /home/tree?path=`, `/home/file?path=` | pine's home, read-only, for the app's Files tab: a folder (folders first; `secret: true` on what holds a secret), a file (256 KB; `&max=` up to 2 MB). A file that holds a secret comes with `secret: true` and without its text |
-| `POST /home/write` `{path, text}` | The Files tab's Save. 409 where `/home/file` says `locked` |
-| `GET /home/media?path=` | A picture, a video or a sound in pine's home, as its bytes (by what the file is, not its name; parts with `Range`). 404 for anything else, and for what holds a secret |
-| `POST /agents/<id>/view/files` `{ session?, op, … }` | `op`: `folder`, `file`, `rename`, `copy`, `move`, `delete` in that folder ([coding.md](coding.md)) |
-| `POST /agents/<id>/view/write` `{ session?, path, text }` | Saves one text file of the folder (or workspace), at most 2 MB, into an existing folder, never outside ([coding.md](coding.md), "From a script") |
-| `GET /agents/<id>/view/turn?session=`, `/view/turndiff?session=&path=` | What your last message changed (what `/undo` takes back): `{ task, prompt, root, files, more, note? }`, at most 300 files; one file's diff |
-| `GET /agents/<id>/programs?session=`, `POST /agents/<id>/programs/stop` `{ session, id }` | Programs the conversation's commands left running (`background`, `output`), and stopping one |
+| `whenBusy` | `"steer"` injects into running work instead of queueing; response carries `steered` |
+| `mentions` | `@`-referenced file paths (e.g. `"src/a.ts#20-45"`) |
+| `quotes` | Up to 20 `{ text, source?, reply? }` (≤ 10,000 chars each); `source` is `{ task, part: "prompt" \| "answer" }`, `"letter"`, or `"welcome"`. Allows empty `prompt` |
+| `attachments` | Up to 10 `{ name, data }` base64 files (≤ 20 MB each), saved under workspace `inbox/` |
+| `via` | `"app"` marks Pine app formatting (adds Run buttons on bash blocks) |
+| `cancelOnDisconnect` | `true` cancels the task if the HTTP client disconnects before completion |
 
-## The browser
+## Folders, worktrees, storage, and files
 
-For a UI that shows and drives the bundled browser of one of your conversations ([mcp.md](mcp.md)).
-
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /agents/<id>/browser?session=` | `{ open, tabs: [{ title, url }], current, window, visited? }` (`visited`: the agent's last 12 addresses). Starts nothing; your own conversations only |
-| `GET /agents/<id>/browser/frame?session=` | The page as a JPEG; 404 while there is none |
-| `POST /agents/<id>/browser/input` `{ session, ops }` | Your input in order, each `{ do: "...", ... }`: `click` (`x`, `y`, `button?`, `count?`), `move`, `drag` (`x2`, `y2`), `wheel` (`dx`, `dy`), `text`, `key` (`Shift+Tab`), `back`, `forward`, `reload`, `tab`/`closetab` (`index`), `newtab`, `size` (`w`, `h`). What does not fit is left out |
-| `POST /agents/<id>/browser/open` `{ session, url }` | Opens an address through the browser's guard, starting the browser without a turn. Allows a local address for the conversation, never pine's control port |
-| `POST /browser/embedded` `{ host? }` | A UI draws the browser itself, so for 90 seconds `browser_show` opens no window. On this computer the Pine app also names its own browser (`host`), which then holds the browsers of your conversations |
+| `GET /agents/<id>/folder?session=` | `{ folder, repo?, workspace }` |
+| `GET /agents/<id>/folders?in=` | Agent's open folders (optional `?in=<folder>` filters to conversations in that folder) |
+| `POST /agents/<id>/folder` | `{ session?, folder }`: open folder (`null` closes; refuses pine home/code, other workspaces, or busy, `409`) |
+| `GET /agents/<id>/worktree?session=` | `{ worktree }` (`branch`, `base`, `path`, `repo`, `ahead`, `behind`, `dirty`, `merged`, `mergeable`) or `null` |
+| `POST /agents/<id>/worktree` | `{ session, name? }`: create worktree from open folder (`409` while busy) |
+| `POST /agents/<id>/worktree/merge` | `{ session, how?: "merge" \| "squash", message? }`: merge into base (`409 { error, conflicts }` on conflict) |
+| `POST /agents/<id>/worktree/update` | `{ session }`: bring in base commits (`409 { error, conflicts }` on conflict) |
+| `POST /agents/<id>/worktree/remove` | `{ session, keepBranch? }`: discard worktree (and branch unless `keepBranch: true`) |
+| `GET /worktrees` | All pine worktrees (`kind`: `"conversation" \| "task"`, `orphan?`, `left?`) |
+| `POST /worktrees/remove` | `{ path, how: "fold" \| "discard" }`: resolve an orphaned worktree |
+| `GET /storage` | Disk usage breakdown (`total`, `pine`, `agents`, `orphans`) ([cleanup.md](cleanup.md)) |
+| `GET /storage/trash` | Trashed workspace items `{ items, total, root }`, newest first |
+| `POST /storage/trash/restore` | `{ agent, path }`: restore item to workspace and mark `keep` (`409` if destination exists or busy) |
+| `POST /storage/trash/delete` | `{ agent, path }`: permanently delete one trashed item (`{ freed }`) |
+| `POST /storage/trash/empty` | `{ agent? }`: permanently empty trash for one agent or all (`{ freed, removed }`) |
+| `POST /storage/tidy` | Run cleanup sweep now |
+| `POST /storage/review` | Start attended workspace cleanup review with main agent (`{ started, task? }`) |
+| `POST /storage/clear` | `{ agent, what: "caches" \| "scratch" \| "trash" \| "designs" }`: clear agent area (`{ freed }`) |
+| `GET /agents/<id>/view/changes?session=` | Git status + worktree summary for folder/workspace |
+| `GET /agents/<id>/view/diff?session=&path=` | Git diff for one file |
+| `GET /agents/<id>/view/tree?session=&path=` | Directory listing |
+| `GET /agents/<id>/view/file?session=&path=&max=` | Read text file (default **256 KB**; `&max=` up to **32 MB**) |
+| `GET /agents/<id>/view/find?session=&q=` | Fuzzy file name search (`q` ≤ 200 chars) |
+| `GET /agents/<id>/view/grep?session=&q=` | Content search (`q` ≤ 200 chars) |
+| `GET /agents/<id>/view/turn?session=`, `/view/turndiff?session=&path=` | Last-turn changed files (≤ 300) and single-file diff |
+| `POST /agents/<id>/view/files` | `{ session?, op: "folder" \| "file" \| "rename" \| "copy" \| "move" \| "delete", … }` |
+| `POST /agents/<id>/view/write` | `{ session?, path, text }`: write text file up to **32 MB** inside the open folder/workspace (never pine home/code) |
+| `POST /agents/<id>/view/download` | `{ session?, paths }`: download one file or a ZIP archive |
+| `GET /home/tree?path=`, `/home/file?path=&max=` | Read pine's home (folders first; default **256 KB**, `&max=` up to **32 MB**; secret files return `secret: true` without text) |
+| `GET /home/media?path=` | Serve image/video/audio from pine's home (supports `Range`; `404` for secrets or non-media) |
+| `POST /home/write` | `{ path, text }`: save editable file in pine's home (up to **32 MB**; `409` if locked) |
+| `POST /home/download` | `{ path }`: download file or ZIP from pine's home |
+| `GET /agents/<id>/programs?session=` | Left-running and background commands for a conversation |
+| `POST /agents/<id>/programs/stop` | `{ session?, id }`: stop a tracked program |
 
-## Events, state and boards
+## Design canvas
 
-| Request | Purpose |
+Manages design pane state and workspaces under `agents/<id>/designs/` ([design.md](design.md)).
+
+| Endpoint | Purpose |
 |---|---|
-| `GET /events?topic=&after=&trace=&limit=` | The event log; `after=<id>` pages forward. `trace=<id>` returns that event and every stored event it caused, oldest first (up to 1000; anything but a positive whole number is a 400); combines with `topic`, `after` and `limit` |
-| `GET /events/stream?topic=&after=&ids=&persisted=` | Every event as server-sent events, including streamed text and tool calls ([events.md](events.md), "Topics"). Without `after`, a `Last-Event-ID` header or `ids` each frame is only `data:`, as always. `after=<id>` or a `Last-Event-ID` header (`after` wins; anything but a whole number in `after` is a 400) first sends the stored events after that id, then the live ones, none twice, and gives each stored event an `id:`; `ids=1` gives the ids without a replay. An id past the newest stored event resumes from the newest; when events after the id were already pruned, a `: gap` comment comes first. A client that falls far behind during the replay is let go and resumes from its last id. `persisted=1` leaves out what is not stored (streamed text, tool progress). `ids` and `persisted` take `1` or `true` |
-| `POST /events` `{ topic, payload, trust? }` | Publishes as owner; `"trust": "untrusted"` lowers it. A topic pine itself speaks on (`agent/`, `approval/`, `question/`, `pine/`, `state/`, `timer/`, `board/`) is refused |
-| `GET /state?key=`, `POST /state` `{ key, value }` | Shared state; `null` deletes |
-| `GET /boards`, `GET /boards/<id>`, `GET /agents/<id>/boards?session=`, `POST /agents/<id>/boards/post`, `POST /boards/<id>/post`, `POST /boards/items/<n>`, `POST /boards/<id>/remove` | Boards ([boards.md](boards.md), "From the control API") |
-| `POST /hook/<name>` | A webhook of `http.hooks` or a `webhook` source. No token, but its own secret unless `"open": true`; refused from a web page (`Origin`, `Sec-Fetch-Site`) |
+| `GET /agents/<id>/design?session=` | Current design pane state (open workspace, selection, pins) |
+| `POST /agents/<id>/design` | `{ session?, … }`: sync design pane state from owner UI |
+| `GET /agents/<id>/design/workspaces` | List workspaces `{ root, workspaces }` |
+| `GET /agents/<id>/design/workspace?name=` | Read one workspace `{ workspace }` |
+| `GET /agents/<id>/design/bundle?workspace=&file=` | Bundled HTML for live frame rendering |
+| `GET /agents/<id>/design/export?workspace=&file=` | Standalone exported HTML bundle |
+| `GET /agents/<id>/design/asset?workspace=&file=` | Serve workspace image/media asset bytes |
+| `POST /agents/<id>/design/workspace` | `{ name?, slug?, preset?, blank? }`: create workspace |
+| `POST /agents/<id>/design/workspace/rename` | `{ workspace, name }`: rename workspace |
+| `POST /agents/<id>/design/workspace/delete` | `{ workspace }`: delete workspace |
+| `POST /agents/<id>/design/workspace/layout` | `{ workspace, frames }`: save frame positions/sizes |
+| `POST /agents/<id>/design/frame/create` | `{ workspace, title?, preset?, file? }`: add artboard frame |
+| `POST /agents/<id>/design/frame/write` | `{ workspace, file, text }`: write frame HTML/CSS (body up to 64 MB) |
+| `POST /agents/<id>/design/frame/duplicate` | `{ workspace, file }`: duplicate frame |
+| `POST /agents/<id>/design/frame/rename` | `{ workspace, file, to }`: rename frame |
+| `POST /agents/<id>/design/frame/delete` | `{ workspace, file }`: delete frame |
+| `POST /agents/<id>/design/import-file` | `{ name, data, workspace?, encoding?: "base64" \| "utf8", width?, height? }`: import HTML or image file |
+| `POST /agents/<id>/design/import-folder` | `{ sourceDir, name? }`: import folder as a design workspace |
+| `POST /agents/<id>/design/export` | `{ workspace, file, format: "pdf" \| "png", width?, height?, scale? }`: render offline and stream attachment download |
 
-## Sources and subscriptions
+## Embedded browser
 
-| Request | Purpose |
+Controls the bundled browser of an owner conversation ([mcp.md](mcp.md)).
+
+| Endpoint | Purpose |
 |---|---|
-| `GET /sources`, `GET /agents/<id>/sources[?session=]` | Sources and their state; those the agent can subscribe to, and how (`agent`, `global`, `local`) |
-| `POST /agents/<id>/subscribe` `{ source, session?, note?, when?, throttle?, debounce?, separate? }`, `POST /agents/<id>/unsubscribe` `{ source, session? }` | An agent's subscriptions; `session` makes it one conversation's |
-| `POST /subscribe` `{ source, ... }`, `POST /unsubscribe` `{ source }` | All agents' subscription |
+| `GET /agents/<id>/browser?session=` | `{ open, tabs: [{ title, url }], current, window, visited? }` (last 12 visited URLs; starts nothing) |
+| `GET /agents/<id>/browser/frame?session=` | Current page JPEG (`404` when closed/empty) |
+| `POST /agents/<id>/browser/input` | `{ session?, ops }`: ordered input ops (`click`, `move`, `drag`, `wheel`, `text`, `key`, `back`, `forward`, `reload`, `tab`, `closetab`, `newtab`, `size`) |
+| `POST /agents/<id>/browser/open` | `{ session?, url }`: open URL through browser guard (allows local targets for this conversation, never pine's control port) |
+| `POST /agents/<id>/browser/inspect` | `{ session?, x, y }`: inspect DOM element at coordinates `{ element }` |
+| `POST /browser/embedded` | `{ host? }`: declare embedded browser UI (suppresses `browser_show` window for 90 s; optional local Pine app `host`) |
 
-## Pictures, video and sound
+## Events, state, boards, and webhooks
 
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /media/tool/<id>` | A picture a tool returned (ids in `images` of `agent/<id>/tool` events and transcripts) |
-| `GET /tasks/<id>/images/<n>` | The n-th picture of a task |
-| `GET /agents/<id>/image?path=&session=` | A picture, video or sound file of the workspace or folder; anything else is "not found" |
-| `POST /images/fetch` `{ url }` | Fetches a picture (20 MB), video or sound (100 MB) from a public https address |
+| `GET /events?topic=&after=&trace=&limit=` | Query stored events (default `limit` 100, max 1000; `after=<id>` pages forward). `trace=<id>` returns that event and every stored event it caused oldest-first (default/max 1000; non-positive/non-integer returns `400`) |
+| `GET /events/stream?topic=&after=&ids=&persisted=` | SSE stream (`: connected`, `: ping` every 20 s). Without `after`, `Last-Event-ID`, or `ids=1`, emits `data:` only. With `after=<id>` or `Last-Event-ID` (`after` wins; invalid `after` returns `400`), replays missed stored events then streams live events with `id:` and no duplicates (clamps past newest id; emits `: gap` if pruned; disconnects if > **2000** live events queue during replay). `ids=1\|true` adds `id:` without replay; `persisted=1\|true` omits unstored events (streamed text/progress) |
+| `POST /events` | `{ topic, payload?, trust?: "owner" \| "untrusted" }`: publish event (`202 { id }`). Refuses wildcards (`+`, `#`) and reserved topics (`agent/`, `approval/`, `question/`, `pine/`, `state/`, `timer/`, `board/`) |
+| `GET /state?key=`, `POST /state` | List state matching pattern (default `#`), or set `{ key, value }` (`null` deletes) |
+| `GET /boards`, `GET /boards/<id>`, `GET /agents/<id>/boards?session=` | List all boards, read one board, or list boards for a conversation ([boards.md](boards.md)) |
+| `POST /agents/<id>/boards/post`, `POST /boards/<id>/post`, `POST /boards/items/<n>`, `POST /boards/<id>/remove` | Post task/note, act on a board item (`action`, `text`), or delete a board |
+| `POST /hook/<name>` | Webhook endpoint for `http.hooks` or a `webhook` source (`202 { id }`, no bearer token, rejects `Origin`/`Sec-Fetch-Site`, **120 req/min** per hook). Validates `Authorization: Bearer <secret>` or HMAC-SHA256 `X-Hub-Signature-256` / `X-Signature` (`sha256=…`) when `secret` is set; always published `trust: "untrusted"` |
 
-## Setting pine up through the control API
+## Sources, subscriptions, and media
 
-What the main agent sets up by tool, a program does here, with the same checks and no question to
-you: whoever has the token is you. Each POST matches the tool or command named.
-
-| Request | Purpose |
+| Endpoint | Purpose |
 |---|---|
-| `GET /overview` | `{ version, home, main, platform, sandbox, browser, warnings, modelNotes, log }`: browser present, `pine check`'s security notes, model key problems, log file |
-| `GET /settings` | Live settings as `{ key, title, about, kind, now, live, saved? }`; `kind` is `"model"`, `"theme"`, `"view"`, `"boolean"`, `"duration"`, `{ one: [...] }` or `{ from, to }`; `live` holds at once, `saved` from the next start (`settings`) |
-| `POST /settings` `{ key, value }` | Changes one (`set_setting`); `"default"` removes it. Answers `{ key, now, live }` |
-| `GET /themes` | Themes of the `themes` folder with colors, the one in force (`theme`), `chosen` |
-| `GET /views`, `GET /views/<name>` | Views (`views`, `view`, `chosen`), and one view's code without types ([views.md](views.md)) |
-| `GET /agents/<id>/detail` | `{ id, main, description, color?, scroll, workspace, dir, model?, defaultModel, thinking, mode, tools, allTools, delegates, listen, publish, context, network, read, write, holdings, files }`; `files` has `instructions`, `soul`, `tooling`, `memory`, `rules`; `context` is the further instruction files of `agent.json`, as full paths. Change with `POST /agents/<id>/update`, where `context` is the whole new list (each file must exist; `[]` takes them away) |
-| `GET /shared`, `POST /shared` `{ name, text }` | The files for all agents (`AGENTS.md`, `TOOLS.md`, `USER.md`) as `{ name, about, text }`, and replacing one |
-| `GET /skills` | Every skill with its `instructions` |
-| `GET /skills/unread` | The `SKILL.md` files that are not loaded: `{ file, why, scope, managed, agent?, session? }` |
-| `GET /skills/folders`, `POST /skills/folder` `{ agent, folder }`, `POST /skills/folder/remove` `{ agent, folder }` | The skill folders agents keep themselves; makes a folder of an agent's workspace one (as `add_skill` with `folder` does), or takes it away again, the files staying |
-| `POST /skills` `{ name, description, instructions, agent? }`, `POST /skills/remove` `{ name, agent?, session? }` | Writes (`add_skill`) or removes a skill; one from a folder named in a configuration file is refused |
-| `GET /schedules` | `{ name, scope, session?, when, task?, next?, topic }` and its time as one of `cron`, `every`, `at`, `start`; `scope` is `global` or an agent |
-| `POST /schedules` `{ name, task, cron? \| every? \| at? \| in? \| start?, agent?, session?, replace? }`, `POST /schedules/remove` `{ name, agent? }` | Adds (`add_schedule`) with exactly one of `cron`, `every` (at least `1m`), `at` (`"2026-12-24 17:00"`), `in` (`"20m"`), `start: true` (each time pine starts), or removes. With `replace`, the schedule of that name and agent is changed in place; if the change fails, it stays as it was |
-| `GET /routes` | The routes of `pine.json`; `of` names the agent a route belongs to |
-| `POST /routes` `{ name, on, ... }`, `POST /routes/remove` `{ name }` | Adds a route at once (`add_route`: `when`, `throttle`, `debounce`, `agent`, `prompt`, `session`, `set`, `publish_topic`, `publish_payload`, `call_prompt`, `call_system`, `call_model`, `ask_questions`, `ask_model`, `ask_data`, `run_command`, `run_agent`, `trust`, JSON values as text), answering `{ name, lines, wider? }`; or removes. Only here, not in the `add_route` tool, a route that wakes an agent also takes `whenBusy` (`"steer"` or `"queue"`) and `reply` (`false`, or `{ topic, payload? }` as an object or as JSON text). `of` makes it an agent's own route (not the main agent's): it listens to that agent's sources and state, acts only within it, and goes when the agent goes. `replace` changes the route of that name in place, checked as if it were gone; an agent's route stays that agent's |
-| `GET /decisions` | Decision models (`name`, `model`, `server`, `host`, `where`, `routes`) and the TypeSafe sign-in |
-| `POST /decisions` `{ name, server? \| url?, model?, key?, local? }`, `POST /decisions/remove` `{ name }` | Adds (`add_decision_model`) or removes one; 409 while a route asks it ([configuration.md](configuration.md), "Decision models") |
-| `POST /decisions/typesafe` `{ key }`, `POST /decisions/typesafe/remove` | Signs in to TypeSafe or out (`pine login typesafe`) |
-| `GET /sources/types` | `{ name, summary, options, own }`: `options` is the schema (`secret: true` marks secrets), `own` registered here |
-| `POST /sources/propose` `{ name, type, options, agent?, ask? }` | What a source would mean, writing nothing: `{ does, opens, needs, owner?, tell? }`; `needs` lists the secrets for `values` |
-| `POST /sources` `{ name, type, description, options, agent?, own?, values?, ask? }`, `POST /sources/remove` `{ name, agent? }` | Sets up a source (`add_source`) with nobody subscribed; `values` go into `.env`, `own: true` takes its reports as your words. Removing takes subscriptions and secrets along |
-| `GET /models/servers` | Your model servers (`pine model list`), each model with `limit`, each server with `runs` |
-| `POST /models/servers` `{ name, url, key?, context?, reasoning? }`, `POST /models/servers/remove` `{ name }` | Adds a server (`pine model add`); 409 with `locked: true` until the right `key`. Removing answers 409 with `users` while a model is used |
-| `POST /models/servers/limit` `{ name, model, limit }` | Runs at a time for a model (`limits.models`): 1 to 64, or `null` |
-| `POST /models/model` `{ model, context?, like? }` | Adds a model of your server as `server/id`, or a newer model of a provider pine is signed in to as `provider/id` with `context` (`add_model`) |
-| `POST /models/model/set` `{ model, context?, maxTokens?, images?, reasoning?, runs? }` | Changes only what is given (`configure_model`); `runs` for any model (`0`: pine's limit). Answers `{ model, changed }`, 400 if nothing changes |
-| `POST /models/model/remove` `{ model }` | Removes a model (`remove_model`); 409 while used, 400 for a server's last model |
-| `GET /models/local` | Servers on this computer's usual ports (llama.cpp 8080, Ollama 11434, LM Studio 1234; Pinecone 8080 with MCP on 8090): `{ found }` of `{ id, title, url, locked, models, mcp? }` ([setup.md](setup.md), "A model server on this computer") |
-| `GET /models/providers` | Model providers: `{ id, name, signedIn, via, models, oauth }`; `via` is `oauth` or `api_key`, `oauth` means a browser sign-in exists |
-| `POST /models/login` `{ provider, type? }` | Starts a sign-in to a model provider (`pine login`; `type`: `api_key`, `oauth`); answers `{ id }` |
-| `GET /models/login/<id>`, `POST /models/login/<id>` `{ answer }` or `{ cancel: true }` | The sign-in's state `{ lines, url?, code?, question?, done, error?, models? }`. Open `url`, enter `code`, answer `question` (`{ message, secret, options? }`); answers are kept nowhere |
-| `POST /models/logout` `{ provider }` | Forgets a provider's credential |
-| `GET /mcp/states` | Whether each MCP server connects (`pine mcp list`) |
-| `POST /mcp/login` `{ name, agent? }` | Signs in to a remote MCP server (`pine mcp login`); answers `{ code, out }` when done |
+| `GET /sources`, `GET /agents/<id>/sources?session=` | All sources with state, or sources available to `<id>` with subscription scope (`agent`, `global`, `local`) |
+| `POST /agents/<id>/subscribe`, `POST /agents/<id>/unsubscribe` | `{ source, session?, note?, when?, throttle?, debounce?, separate? }` / `{ source, session? }` |
+| `POST /subscribe`, `POST /unsubscribe` | `{ source, … }` / `{ source }`: subscribe or unsubscribe all agents |
+| `GET /media/path?target=` | Resolve a media target URL to its local file path `{ path }` (`404` if not found) |
+| `GET /media/tool/<id>` | Image returned by a tool (`images` ids in tool events/transcripts) |
+| `GET /tasks/<id>/images/<n>` | `n`-th image attached to task `<id>` |
+| `GET /agents/<id>/image?path=&session=` | Image, video, or audio file from workspace or open folder (supports `Range`) |
+| `POST /images/fetch` | `{ url }`: fetch image (≤ 20 MB), video, or audio (≤ 100 MB) from a public `https` URL |
+
+## Setup through the control API
+
+Owner-only administration routes (`src/owner.ts`) reuse the same validators as main-agent setup tools without interactive approval prompts.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /overview` | `{ version, home, main, platform, sandbox, browser, warnings, modelNotes, log }` |
+| `GET /settings`, `POST /settings` | List settings (`{ key, title, about, kind, labels?, now, live, saved? }`), or set `{ key, value }` (`"default"` resets) |
+| `GET /themes` | `{ theme, chosen, themes }` from `<home>/themes` |
+| `GET /views`, `GET /views/<name>` | `{ view, chosen, views }`, and stripped JS code for one view ([views.md](views.md)) |
+| `GET /shared`, `POST /shared` | Read or replace shared files (`AGENTS.md`, `TOOLS.md`, `USER.md`; `{ name, text }`, ≤ 200,000 chars) |
+| `GET /skills`, `GET /skills/unread` | Loaded skills (with `instructions`) and skipped/invalid `SKILL.md` files |
+| `GET /skills/folders`, `POST /skills/folder`, `POST /skills/folder/remove` | Workspace skill folders (`{ agent, folder }`) |
+| `POST /skills`, `POST /skills/remove` | Create/replace `{ name, description, instructions, agent? }` or remove managed skill `{ name, agent?, session? }` |
+| `GET /extensions`, `GET /extensions/pi` | Installed pi extensions, and extensions present in `~/.pi` to import |
+| `POST /extensions/propose`, `POST /extensions`, `POST /extensions/remove`, `POST /extensions/update` | Inspect `{ source }`, install `{ source, agent?, scripts? }`, remove `{ source, agent? }`, or check/update `{ source, agent?, check?, scripts? }` |
+| `GET /schedules`, `POST /schedules`, `POST /schedules/remove` | List schedules, add/replace `{ name, task, cron \| every \| at \| in \| start, agent?, session?, replace? }` (`every` ≥ `1m`), or remove `{ name, agent? }` |
+| `GET /routes`, `POST /routes`, `POST /routes/remove` | List routes, add/replace `{ name, on, when?, throttle?, debounce?, agent?, prompt?, session?, whenBusy?, reply?, set?, publish_topic?, publish_payload?, call_*, ask_*, run_*, trust?, of?, replace? }` (`whenBusy`: `"steer" \| "queue"` and `reply`: `false \| { topic, payload? }` are API-only, not on `add_route`), or remove `{ name }` |
+| `GET /decisions`, `POST /decisions`, `POST /decisions/remove` | Decision models (`{ name, server? \| url?, model?, key?, local? }`, `409` while used by a route) |
+| `POST /decisions/typesafe`, `POST /decisions/typesafe/remove` | Save `{ key }` or sign out of TypeSafe |
+| `GET /search`, `POST /search/key`, `POST /search/key/remove` | Web search engine state; save `{ engine, key }` or remove `{ engine }` |
+| `GET /git/github`, `POST /git/github/key`, `POST /git/github/key/remove` | GitHub PAT state for PR/CI status; save `{ key \| token }` or remove |
+| `GET /sources/types`, `POST /sources/propose` | Registered source types (schemas) and dry-run proposal `{ name, type, options, agent?, ask? }` |
+| `POST /sources`, `POST /sources/remove` | Add source `{ name, type, description, options, agent?, own?, values?, ask? }` (`values` written to `.env`) or remove `{ name, agent? }` |
+| `GET /models/servers`, `POST /models/servers`, `POST /models/servers/remove` | Local/custom model servers (`{ name, url, key?, context?, reasoning? }`, `409 { locked: true }` if key needed; `409 { users }` on remove while used) |
+| `POST /models/servers/limit` | `{ name, model, limit }`: per-model concurrency limit (`1`–`64` or `null`) |
+| `POST /models/model`, `/models/model/set`, `/models/model/remove` | Add `{ model, context?, like? }`, configure `{ model, context?, maxTokens?, images?, reasoning?, runs? }`, or remove `{ model }` |
+| `GET /models/local` | Probe local servers (llama.cpp 8080, Ollama 11434, LM Studio 1234, Pinecone 8080/8090) |
+| `GET /models/providers` | Providers with `signedIn`, `via` (`oauth\|api_key`), `models` count, `oauth` boolean |
+| `POST /models/login`, `GET /models/login/<id>`, `POST /models/login/<id>`, `POST /models/logout` | Interactive provider sign-in (`{ provider, type?: "api_key" \| "oauth" }` → `{ id }`; poll state; post `{ answer }` or `{ cancel: true }`; up to 4 concurrent sign-ins) and logout `{ provider }` |
+| `GET /mcp/states`, `POST /mcp/login` | Live MCP connection states; run remote MCP OAuth sign-in `{ name, agent? }` (`{ code, out }`) |

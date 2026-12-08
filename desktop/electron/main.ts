@@ -1,7 +1,7 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, protocol, safeStorage, screen, session, shell, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,6 +25,7 @@ import { localHomeLabel, localHomeOf } from "../src/machines.ts";
 import { fromWsl, install as installIntoWsl, toWsl } from "./wsl.ts";
 import { wslDistros } from "../../src/remote.ts";
 import { shellKeeps, Terminals } from "./terminal.ts";
+import { DEFAULT_BADGE_COLOR, renderTrayIconPng, staysOpenWithoutWindows, TrayController, trayIconSizes } from "./tray.ts";
 import { makeUpdater } from "./updater.ts";
 import { ahead, DOWNLOADS, LATEST, lookForUpdate, type Update } from "./updates.ts";
 import { cleanLook, type Look } from "../src/theme.ts";
@@ -655,7 +656,10 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 		lost: (times) => {
 			if (times !== 5 || !(s.started || s.host) || quitting) return false;
 			if (held.get(envKey) === s) held.delete(envKey);
-			if (streams.get(envKey) === entry) streams.delete(envKey);
+			if (streams.get(envKey) === entry) {
+				streams.delete(envKey);
+				refreshBadges();
+			}
 			void letGo(s);
 			for (const w of windowsForHost(s.host)) if (w.service === s) void startService(w, { quiet: true });
 			return true;
@@ -664,10 +668,13 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 	return entry;
 }
 
-/** Aborts and removes any SSE stream that no open window is currently viewing. */
+/** Aborts and removes any SSE stream that no open window is currently viewing (keeping the primary local stream while the app stays open without windows). */
 function pruneStreams(): void {
+	const keepLocal = staysOpenWithoutWindows(process.platform, tray.active) && windows.size === 0;
 	for (const [envKey, entry] of [...streams]) {
-		const active = [...windows.values()].some((w) => !w.win.isDestroyed() && (w.host ?? "") === envKey && w.service === entry.service);
+		const active =
+			(keepLocal && envKey === "" && held.get("") === entry.service) ||
+			[...windows.values()].some((w) => !w.win.isDestroyed() && (w.host ?? "") === envKey && w.service === entry.service);
 		if (!active) {
 			entry.abort.abort();
 			streams.delete(envKey);
@@ -706,16 +713,18 @@ async function syncDaemonTabs(host: string | undefined, preferred: ManagedWindow
 	} catch {}
 }
 
-/** Recomputes OS Dock/taskbar badges from what waits for the owner (approvals, open questions) across all connected environments. */
+/** Recomputes OS Dock/taskbar/tray badges from what waits for the owner (approvals, open questions) across all connected environments. */
 function refreshBadges(): void {
 	const envCounts = new Map<string, number>();
+	for (const [envKey, entry] of streams) {
+		if (entry.approvals.size > 0) envCounts.set(envKey, entry.approvals.size);
+	}
 	for (const w of windows.values()) {
 		if (w.win.isDestroyed()) continue;
 		const envKey = w.host ?? "";
-		const streamCount = streams.get(envKey)?.approvals.size ?? 0;
 		const prev = envCounts.get(envKey) ?? 0;
-		// A window counts its conversations that wait (approvals and open questions); the stream, the approvals of windows not told yet.
-		envCounts.set(envKey, Math.max(prev, streamCount, w.badgeCount));
+		// A window counts its conversations that wait (approvals and open questions); the stream, the approvals of windows not told yet or while no window is open.
+		envCounts.set(envKey, Math.max(prev, w.badgeCount));
 	}
 	let total = 0;
 	for (const n of envCounts.values()) total += n;
@@ -727,6 +736,7 @@ function refreshBadges(): void {
 			w.win.setOverlayIcon(wn > 0 ? waiting() : null, wn > 0 ? `${wn} waiting for you` : "");
 		}
 	} else app.setBadgeCount(total);
+	tray.setBadge(total, badgeColor());
 }
 
 /** A picture, video or sound of the daemon's, routed per window via `pine-media://window-<windowId>/...`. */
@@ -1537,14 +1547,7 @@ function buildMenu(): void {
 		app.dock?.setMenu(
 			Menu.buildFromTemplate([
 				{ label: "New Window", click: () => (windows.size < MAX_WINDOWS ? openNewWindow(undefined, focusedWindow()) : undefined) },
-				{
-					label: "Add a Device…",
-					click: () => {
-						const target = ensureLocalWindow();
-						if (target.ready) sendTo(target, "pine:menu", "add-device");
-						else target.pendingCommands.push("add-device");
-					},
-				},
+				{ label: "Add a Device…", click: openAddDevice },
 			]),
 		);
 }
@@ -1558,6 +1561,39 @@ function handle<T extends unknown[]>(channel: string, fn: (w: ManagedWindow, ...
 		return fn(w, ...(args as T));
 	});
 }
+
+const badgeColor = () => prefs.look?.colors.bad ?? DEFAULT_BADGE_COLOR;
+
+function buildTrayImage(hasBadge: boolean, color: string): Electron.NativeImage {
+	const img = nativeImage.createEmpty();
+	for (const { scaleFactor, size } of trayIconSizes(process.platform)) {
+		img.addRepresentation({ scaleFactor, buffer: renderTrayIconPng({ size, badge: hasBadge, badgeColor: color }) });
+	}
+	return img;
+}
+
+function openAddDevice(): void {
+	const target = ensureLocalWindow();
+	if (target.ready) sendTo(target, "pine:menu", "add-device");
+	else target.pendingCommands.push("add-device");
+}
+
+/** System tray icon on Linux and Windows while "Keep pine running after the app quits" is enabled. */
+const tray = new TrayController<Electron.NativeImage, Electron.Menu>({
+	platform: process.platform,
+	headless: HEADLESS,
+	createTray: (image) => new Tray(image),
+	createImage: buildTrayImage,
+	buildMenu: (template) => Menu.buildFromTemplate(template),
+	actions: {
+		open: () => void show(),
+		newWindow: () => {
+			if (windows.size < MAX_WINDOWS) openNewWindow(undefined, focusedWindow());
+		},
+		addDevice: openAddDevice,
+		quit: () => app.quit(),
+	},
+});
 
 /** Live desktop notifications: tracks instances, suppresses when Pine is focused, routes approval actions, and auto-dismisses. */
 const notifications = new NotificationCenter<Notification>({
@@ -1780,6 +1816,8 @@ function wire(): void {
 		}
 		if (typeof change.keepRunning === "boolean") {
 			prefs.keepRunning = change.keepRunning;
+			tray.sync(prefs.keepRunning);
+			pruneStreams();
 			globalChanged = true;
 		}
 		if ("home" in change) {
@@ -1810,6 +1848,7 @@ function wire(): void {
 			if (w.win.isFocused() || focusedWindow() === w) {
 				prefs.look = look;
 				nativeTheme.themeSource = look?.kind ?? "dark";
+				refreshBadges();
 				globalChanged = true;
 			}
 		}
@@ -2163,6 +2202,7 @@ else {
 			}
 		}
 		buildMenu();
+		tray.sync(prefs.keepRunning);
 		// Restore every saved window from the previous quit or last close; otherwise open one window seeded from /ui/tabs.
 		reopenSavedWindows();
 		appStarted = true;
@@ -2177,8 +2217,8 @@ else {
 		});
 	});
 	app.on("window-all-closed", () => {
-		// On a Mac the app, and the daemon it started, stay when all windows are closed.
-		if (!isMac) app.quit();
+		// On a Mac, and on Linux/Windows while kept in the system tray, the app and the daemon it started stay when all windows are closed.
+		if (!staysOpenWithoutWindows(process.platform, tray.active)) app.quit();
 	});
 	app.on("before-quit", (e) => {
 		if (quitting) return;
@@ -2188,6 +2228,7 @@ else {
 		clearBoundsSaveTimer();
 		if (windows.size > 0) persistOpenWindows();
 		quitting = true;
+		tray.destroy();
 		updater?.quitting();
 		notifications.dismissAll();
 		terminals.closeAll();

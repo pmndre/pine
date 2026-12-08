@@ -31,7 +31,8 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 	const wide = useContext(WideSlot);
 	const pinKey = projectKey(project.folder);
 	const key = sectionKey ?? pinKey;
-	const open = s.sectionOpen(key);
+	const searching = s.isSearching();
+	const open = searching || s.sectionOpen(key);
 	const own = baseName(project.folder);
 	const name = s.projectName(project.folder);
 	const pinned = s.lensPins.has(pinKey);
@@ -85,7 +86,7 @@ export function ProjectLine({ project, sectionKey, children }: { project: Projec
 	return (
 		<Collapsible
 			open={open}
-			onOpenChange={() => s.toggleSection(key)}
+			onOpenChange={() => !searching && s.toggleSection(key)}
 			render={
 				<div
 					data-slot="project"
