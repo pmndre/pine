@@ -125,8 +125,8 @@ export function Palette() {
 					))}
 					{loading ? (
 						shown.length ? null : (
-							<div aria-busy="true" aria-label="Loading conversations" className="flex flex-col gap-1 p-1">
-								{["w-1/2", "w-2/3", "w-2/5"].map((w) => <div key={w} className="flex h-8 items-center px-2"><Skeleton className={cn("h-4", w)} /></div>)}
+							<div aria-busy="true" aria-label="Loading conversations" className="flex flex-col gap-1">
+								{["w-1/2", "w-2/3", "w-2/5"].map((w) => <div key={w} className="flex h-8 items-center px-2.5"><Skeleton className={cn("h-4", w)} /></div>)}
 							</div>
 						)
 					) : (

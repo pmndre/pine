@@ -72,7 +72,7 @@ export function WorktreeMenuItems({
 }) {
 	if (loading) {
 		return (
-			<div className="flex flex-col gap-1 px-1.5 py-1" aria-busy>
+			<div className="flex flex-col gap-1 px-2.5 py-1.5" aria-busy>
 				<Skeleton className="h-6 w-2/3" />
 				<Skeleton className="h-6 w-1/2" />
 			</div>

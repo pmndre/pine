@@ -36,13 +36,13 @@ export function PickDialog({ p }: { p: Picker }) {
 				<CommandGroup heading={p.title}>
 					{p.loading
 						? ["w-1/2", "w-2/3", "w-2/5"].map((w) => (
-								<div key={w} className="flex h-8 items-center px-2">
+								<div key={w} className="flex h-8 items-center px-2.5">
 									<Skeleton className={cn("h-4", w)} />
 								</div>
 							))
 						: shown.map((i) => (
-								<CommandItem key={i.value} value={i.value} data-checked={i.value === p.current} onSelect={() => p.done(i.value)}>
-									<span className={cn(i.about ? "max-w-3/5 flex-none truncate" : "min-w-0 wrap-break-word", i.tone === "bad" && "text-destructive")}>{i.label}</span>
+								<CommandItem key={i.value} value={i.value} data-checked={i.value === p.current} data-variant={i.tone === "bad" ? "destructive" : undefined} onSelect={() => p.done(i.value)}>
+									<span className={cn(i.about ? "max-w-3/5 flex-none truncate" : "min-w-0 wrap-break-word")}>{i.label}</span>
 									{i.about ? <span className="min-w-0 truncate text-xs text-muted-foreground">{i.about}</span> : null}
 								</CommandItem>
 							))}

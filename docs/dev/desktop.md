@@ -259,9 +259,9 @@ desktop/
   machine of its own: the page hides This Mac, Use this Mac and the local parts of
   Settings), `mediaBase`, `deviceKey` and `trustHostKey`; only the web client `disconnect`,
   `renameHost` and `openApp`; only the mobile app `pair`, `stopPairing`, `onPairLink`, `nearby` and
-  `pairNearby`; only the desktop app browser access, its own update and its browser. `contextMenu`
-  (the system's menu) comes from the desktop and mobile apps; elsewhere the page draws it
-  (`src/components/page-menu.tsx`). A change of the page is checked in all three: `npm run check`
+  `pairNearby`; only the desktop app browser access, its own update and its browser. Context menus
+  are always drawn by the page (`src/components/page-menu.tsx`) so every menu shares the same
+  spacing and colors across platforms. A change of the page is checked in all three: `npm run check`
   in `desktop/`, `mobile/` and `web/`.
 - What the daemon can do is added to the control API (`src/http.ts`, `src/owner.ts`) with a test,
   then to `api.ts`. The app never does the daemon's work itself.

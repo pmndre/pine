@@ -2032,23 +2032,7 @@ function wire(): void {
 		const zoom = w.win.webContents.getZoomFactor();
 		Menu.getApplicationMenu()?.popup({ window: w.win, x: Math.round((Number(x) || 0) * zoom), y: Math.round((Number(y) || 0) * zoom) });
 	});
-	// An item with `checked` is one of a set of choices (the side bar's "Sort by"), drawn with the system's mark.
-	type Entry = { id: string; label: string; enabled?: boolean; separator?: boolean; danger?: boolean; checked?: boolean; keys?: string; items?: Entry[] };
-	handle("pine:context-menu", (w, items: Entry[]) => {
-		return new Promise<string | undefined>((resolve) => {
-			let picked: string | undefined;
-			// An entry with `items` opens a submenu of them, one level deep; what is picked there is the answer.
-			const entry = (i: Entry, nested: boolean): Electron.MenuItemConstructorOptions =>
-				i.separator
-					? { type: "separator" as const }
-					: !nested && Array.isArray(i.items)
-						? { label: String(i.label).slice(0, 80), enabled: i.enabled !== false, submenu: i.items.slice(0, 100).map((x) => entry(x, true)) }
-						: { label: String(i.label).slice(0, 80), enabled: i.enabled !== false, ...accelerator(i.keys), ...(typeof i.checked === "boolean" ? { type: "radio" as const, checked: i.checked } : {}), click: () => (picked = String(i.id)) };
-			const menu = Menu.buildFromTemplate(items.slice(0, 30).map((i) => entry(i, false)));
-			menu.popup({ window: w.win, callback: () => resolve(picked) });
-		});
-	});
-	// Copies a PNG picture to the system clipboard for the image context menu (avoids renderer focus races after a native menu closes).
+	// Copies a PNG picture to the system clipboard for the image context menu.
 	const MAX_CLIPBOARD_IMAGE = 25 * 1024 * 1024;
 	handle("pine:copy-image", async (_w, png: unknown) => {
 		const bytes = png instanceof Uint8Array ? png : png instanceof ArrayBuffer ? new Uint8Array(png) : undefined;
@@ -2070,18 +2054,6 @@ function wire(): void {
 		for (const [type, bytes] of Object.entries(entries)) item[type] = new Blob([bytes]);
 		await clipboard.write([new ClipboardItem(item)]);
 	});
-}
-
-/**
- * A context menu entry's shortcut as the system's menu shows it, from the page's way of writing one
- * ("⌥⌘C", "F2", "⌦"). Shown only: the page handles the keys itself, so the menu does not take them.
- */
-function accelerator(keys: unknown): { accelerator: string; registerAccelerator: false } | object {
-	const m = typeof keys === "string" ? /^([⌃⌥⇧⌘]{0,4})([A-Z0-9]|F[0-9]{1,2}|↩|⌫|⌦)$/.exec(keys) : null;
-	if (!m) return {};
-	const held = { "⌃": "Ctrl", "⌥": "Alt", "⇧": "Shift", "⌘": "CmdOrCtrl" } as Record<string, string>;
-	const key = ({ "↩": "Enter", "⌫": "Backspace", "⌦": "Delete" } as Record<string, string>)[m[2]] ?? m[2];
-	return { accelerator: [...[...m[1]].map((c) => held[c]), key].join("+"), registerAccelerator: false };
 }
 
 /** A dot for the taskbar button on Windows, drawn here: 16 pixels, in the theme's color for what is wrong or waits. */
