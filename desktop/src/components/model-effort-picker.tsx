@@ -110,7 +110,7 @@ export function ModelEffortPicker({
 								<Button
 									variant="ghost"
 									size="xs"
-									className="max-w-56 text-muted-foreground hover:text-foreground"
+									className="min-w-0 max-w-56 shrink text-muted-foreground hover:text-foreground @max-[20rem]/bar:size-6 @max-[20rem]/bar:shrink-0 @max-[20rem]/bar:px-0!"
 									data-control="model"
 									data-value={displayModel}
 									data-reasoning={thinking}
@@ -121,9 +121,9 @@ export function ModelEffortPicker({
 					}
 				>
 					<CpuIcon data-icon="inline-start" />
-					<span className="truncate font-medium text-foreground">{shortModel}</span>
-					<span className="shrink-0 text-muted-foreground">{thinking}</span>
-					<ChevronDownIcon data-icon="inline-end" />
+					<span className="truncate font-medium text-foreground @max-[20rem]/bar:hidden">{shortModel}</span>
+					<span className="shrink-0 text-muted-foreground @max-[26rem]/bar:hidden">{thinking}</span>
+					<ChevronDownIcon data-icon="inline-end" className="@max-[26rem]/bar:hidden" />
 				</TooltipTrigger>
 				<TooltipContent>{tip}</TooltipContent>
 			</HoverTooltip>

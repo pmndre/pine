@@ -1,17 +1,17 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MicIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, useComboboxAnchor } from "@/components/ui/combobox";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
-import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
+import { ComposerFooterBar, DraftLoopStrip, ModePicker } from "@/components/composer-footer-bar";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { ModelEffortPicker } from "@/components/model-effort-picker";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { StashChip } from "@/components/stash-chip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -473,8 +473,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const goal = tab.goal && tab.goal.status !== "met" ? tab.goal : undefined;
 	const swarm = tab.swarm && (tab.swarm.status === "paused" || tab.swarm.status === "limit") ? tab.swarm : undefined;
 
-	// shadcn's Prompt Input pattern: an Input Group with attachments above and actions below;
-	// folder, checkout, model/effort, and security mode live in the permanent ComposerFooterBar underneath.
+	// shadcn's Prompt Input pattern: an Input Group with attachments above and per-turn controls
+	// (attach, model/effort, security mode, send) below; conversation invariants (folder, checkout,
+	// outside-content mark) live in the permanent ComposerFooterBar underneath.
 	return (
 		<>
 			{goal && goal.status !== "active" ? (
@@ -724,51 +725,30 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							</ComboboxList>
 						</ComboboxContent>
 					</Combobox>
-					<InputGroupAddon align="block-end" className="@container/bar min-w-0 justify-between gap-x-2 gap-y-1.5 @max-xs/bar:flex-wrap @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
-						<div className="flex min-w-0 flex-1 items-center gap-1 @max-xs/bar:basis-full @max-xs/bar:flex-wrap @max-sm/bar:gap-0.5">
+					<InputGroupAddon align="block-end" className="@container/bar min-w-0 flex-nowrap justify-between gap-x-2 @max-sm/bar:gap-x-1.5 @max-sm/bar:px-2">
+						<div className="flex min-w-0 flex-1 items-center gap-1 @max-sm/bar:gap-0.5">
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="outline" className="rounded-full @max-sm/bar:size-7" onClick={() => picker.current?.click()} aria-label="Attach files (or drop them here)" />}><PlusIcon /></TooltipTrigger>
 								<TooltipContent>Attach files (or drop them here)</TooltipContent>
 							</HoverTooltip>
-							{tainted ? (
-								<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<Badge
-													variant="secondary"
-													className={untrusted ? "@max-[46rem]/bar:px-1.5" : "px-1.5"}
-													tabIndex={0}
-													aria-label={`Outside content: ${tainted}`}
-												/>
-											}
-										>
-											<EyeIcon data-icon="inline-start" />
-											{untrusted ? <span className="@max-[46rem]/bar:hidden">outside content</span> : null}
-										</TooltipTrigger>
-										<TooltipContent>This conversation has read outside content ({tainted}), so the agent asks before sending anything out.</TooltipContent>
-									</HoverTooltip>
-									{!untrusted ? (
-										<HoverTooltip>
-											<TooltipTrigger
-												render={
-													<InputGroupButton
-														size="xs"
-														variant="ghost"
-														className="@max-[46rem]/bar:size-6 @max-[46rem]/bar:px-0!"
-														data-action="untaint"
-														aria-label="Trust thread"
-														onClick={() => void store.untaint(tab.agent, tab.session)}
-													/>
-												}
-											>
-												<ShieldCheckIcon data-icon="inline-start" />
-												<span className="@max-[46rem]/bar:hidden">Trust thread</span>
-											</TooltipTrigger>
-											<TooltipContent>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
-										</HoverTooltip>
-									) : null}
-								</div>
+							{tab.draftSetup?.loop !== "board-task" ? (
+								<>
+									<ModelEffortPicker
+										agent={tab.agent}
+										model={store.modelOf(tab)}
+										defaultModel={info?.model}
+										modelOverride={Boolean(tab.model)}
+										thinking={store.thinkingOf(tab)}
+										defaultThinking={info?.thinking}
+										thinkingOverride={Boolean(tab.reasoning)}
+										loadModels={() => store.attempt(() => api.models())}
+										onPickModel={(next) => void store.setSessionModel(tab, next, { quiet: true })}
+										onPickThinking={(level) => void store.setReasoning(tab, level, { quiet: true })}
+										onConnectModel={() => void store.connectModel()}
+										align="start"
+									/>
+									<ModePicker tab={tab} />
+								</>
 							) : null}
 						</div>
 						<div className="ml-auto flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">

@@ -1,8 +1,9 @@
-import { ChevronDownIcon, ClipboardListIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ClipboardListIcon, EyeIcon, FolderIcon, FolderOpenIcon, GitBranchIcon, GitBranchPlusIcon, GitForkIcon, HomeIcon, type LucideIcon, RotateCcwIcon, ShieldCheckIcon, ShieldIcon, TargetIcon, UsersIcon, XIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "cn";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -15,7 +16,6 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { CopyMenuItem, useWorktreeInfo, WorktreeMenuItems } from "@/components/location-menu";
-import { ModelEffortPicker } from "@/components/model-effort-picker";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { api } from "../api.ts";
 import { bridge } from "../bridge.ts";
@@ -106,20 +106,21 @@ export function DraftLoopStrip({ tab }: { tab: Tab }) {
 }
 
 /**
- * Permanent borderless footer bar below the composer. Stays in the exact same position from draft
- * through active conversation so nothing jumps after the first prompt:
- * - Left: Folder (`Agent workspace` default, known Pine folders, `Browse…`) and Git checkout mode
- *   (`Local` / `Worktree · <base>` popover in draft, or active repo/worktree menu).
- * - Right: Model + Reasoning popover and Security Mode menu.
+ * Permanent borderless footer bar below the composer for conversation-level invariants and thread status:
+ * - Left: Folder (`Agent workspace` default, parent repo in a worktree, known Pine folders, `Browse…`)
+ *   and Git checkout mode (`Local` / `Worktree` popover in draft, or active repo/worktree menu).
+ * - Right: `outside content` / `Trust thread` status mark when the thread has read outside content.
+ * Per-turn controls (Model/Effort and Security Mode) live inside the composer's own bottom bar.
  */
 export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	const s = useModel(store);
 	useModel(tab);
 	const draft = tab.draftSetup;
 	const isDraft = draft !== undefined;
-	const info = s.agent(tab.agent);
 	const folder = isDraft ? draft.folder : tab.folder;
 	const repo = isDraft ? draft.repo : tab.repo;
+	const tainted = s.taints.get(`${tab.agent}:${tab.session}`);
+	const untrusted = tab.session.endsWith("~u");
 
 	if (isDraft && draft.loop === "board-task") {
 		return (
@@ -135,8 +136,8 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	}
 
 	return (
-		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="flex min-h-6 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-muted-foreground">
-			<div className="flex min-w-0 items-center gap-1">
+		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="@container/footer flex min-h-6 flex-nowrap items-center justify-between gap-2 px-1 text-muted-foreground">
+			<div className="flex min-w-0 shrink items-center gap-1">
 				<FolderMenu tab={tab} folder={folder} isDraft={isDraft} />
 				{isDraft ? (
 					draft.probing ? (
@@ -148,42 +149,91 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 					<ActiveRepoMenu tab={tab} branch={s.branchOf(tab)} />
 				) : null}
 			</div>
-			<div className="ml-auto flex min-w-0 items-center gap-1">
-				<ModelEffortPicker
-					agent={tab.agent}
-					model={s.modelOf(tab)}
-					defaultModel={info?.model}
-					modelOverride={Boolean(tab.model)}
-					thinking={s.thinkingOf(tab)}
-					defaultThinking={info?.thinking}
-					thinkingOverride={Boolean(tab.reasoning)}
-					loadModels={() => s.attempt(() => api.models())}
-					onPickModel={(next) => void s.setSessionModel(tab, next, { quiet: true })}
-					onPickThinking={(level) => void s.setReasoning(tab, level, { quiet: true })}
-					onConnectModel={() => void s.connectModel()}
-					align="end"
-				/>
-				<ModePicker tab={tab} />
-			</div>
+			{tainted ? (
+				<div className="flex shrink-0 items-center gap-1" data-mark="tainted">
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<Badge
+									variant="secondary"
+									className={untrusted ? "@max-[28rem]/footer:px-1.5" : "px-1.5"}
+									tabIndex={0}
+									aria-label={`Outside content: ${tainted}`}
+								/>
+							}
+						>
+							<EyeIcon data-icon="inline-start" />
+							{untrusted ? <span className="@max-[28rem]/footer:hidden">outside content</span> : null}
+						</TooltipTrigger>
+						<TooltipContent>This conversation has read outside content ({tainted}), so the agent asks before sending anything out.</TooltipContent>
+					</HoverTooltip>
+					{!untrusted ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button
+										size="xs"
+										variant="ghost"
+										className="text-muted-foreground hover:text-foreground @max-[26rem]/footer:size-6 @max-[26rem]/footer:shrink-0 @max-[26rem]/footer:px-0!"
+										data-action="untaint"
+										aria-label="Trust thread"
+										onClick={() => void s.untaint(tab.agent, tab.session)}
+									/>
+								}
+							>
+								<ShieldCheckIcon data-icon="inline-start" />
+								<span className="@max-[26rem]/footer:hidden">Trust thread</span>
+							</TooltipTrigger>
+							<TooltipContent>Clear the outside-content mark for this conversation (/untaint)</TooltipContent>
+						</HoverTooltip>
+					) : null}
+				</div>
+			) : null}
 		</div>
 	);
 }
 
 /** Shared ghost xs trigger + HoverTooltip disabled while its menu/popover is open. */
-function FooterTrigger({ Trigger, open, icon: Icon, label, tip, variant = "ghost", className, ...props }: { Trigger: typeof DropdownMenuTrigger | typeof PopoverTrigger; open: boolean; icon: LucideIcon; label: ReactNode; tip: ReactNode; variant?: "ghost" | "destructive"; className?: string } & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
+function FooterTrigger({
+	Trigger,
+	open,
+	icon: Icon,
+	label,
+	tip,
+	variant = "ghost",
+	container = "footer",
+	className,
+	...props
+}: {
+	Trigger: typeof DropdownMenuTrigger | typeof PopoverTrigger;
+	open: boolean;
+	icon: LucideIcon;
+	label: ReactNode;
+	tip: ReactNode;
+	variant?: "ghost" | "destructive";
+	/** Named container query scope (`footer` for ComposerFooterBar, `bar` for inside the composer). */
+	container?: "footer" | "bar";
+	className?: string;
+} & Omit<ComponentProps<typeof Button>, "variant" | "size" | "children">) {
+	const iconOnlyClass =
+		container === "bar"
+			? "@max-[24rem]/bar:size-6 @max-[24rem]/bar:shrink-0 @max-[24rem]/bar:px-0!"
+			: "@max-[20rem]/footer:size-6 @max-[20rem]/footer:shrink-0 @max-[20rem]/footer:px-0!";
+	const hideLabelClass = container === "bar" ? "@max-[24rem]/bar:hidden" : "@max-[20rem]/footer:hidden";
+	const hideChevronClass = container === "bar" ? "@max-[26rem]/bar:hidden" : "@max-[26rem]/footer:hidden";
 	return (
 		<HoverTooltip disabled={open}>
-			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn(variant === "ghost" && "text-muted-foreground hover:text-foreground", className)} {...props} />} />}>
+			<TooltipTrigger render={<Trigger render={<Button variant={variant} size="xs" className={cn("min-w-0 shrink", variant === "ghost" && "text-muted-foreground hover:text-foreground", iconOnlyClass, className)} {...props} />} />}>
 				<Icon data-icon="inline-start" />
-				<span className="truncate">{label}</span>
-				<ChevronDownIcon data-icon="inline-end" />
+				<span className={cn("truncate", hideLabelClass)}>{label}</span>
+				<ChevronDownIcon data-icon="inline-end" className={hideChevronClass} />
 			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
 		</HoverTooltip>
 	);
 }
 
-function ModePicker({ tab }: { tab: Tab }) {
+export function ModePicker({ tab }: { tab: Tab }) {
 	const s = store;
 	const [open, setOpen] = useState(false);
 	const mode = s.modeOf(tab);
@@ -201,13 +251,14 @@ function ModePicker({ tab }: { tab: Tab }) {
 				open={open}
 				icon={ShieldIcon}
 				variant={danger ? "destructive" : "ghost"}
+				container="bar"
 				data-control="mode"
 				data-value={mode}
 				label={`${label}${paused ? " (paused)" : ""}`}
 				aria-label={`Mode: ${mode}${paused ? " (paused)" : ""}, how much this agent does without asking`}
 				tip={`Mode: ${label}${paused ? " (paused)" : ""}${tab.mode ? ` (for this conversation; ${tab.agent}'s default is ${defaultMode})` : ""}, how much this agent does without asking`}
 			/>
-			<DropdownMenuContent side="top" align="end" className="w-76">
+			<DropdownMenuContent side="top" align="start" className="w-76">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>Security mode</DropdownMenuLabel>
 					<DropdownMenuRadioGroup value={mode} onValueChange={(next: string) => void s.setMode(tab, next)}>
@@ -264,6 +315,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 	const known = s.knownFolders();
 	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
+	const displayFolder = !isDraft && tab.worktree ? tab.worktree.repo : folder;
 	const browse = async () => {
 		const picked = s.remote
 			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
@@ -279,14 +331,20 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 				icon={FolderIcon}
 				data-control="folder"
 				className="max-w-48"
-				label={folder ? baseName(folder) : "Agent workspace"}
-				aria-label={folder ? `Folder: ${folder}` : "Folder: Agent workspace"}
-				tip={folder ? `Works in ${tilde(folder)}` : `${tab.agent}'s own workspace (optional — click to attach a folder)`}
+				label={displayFolder ? baseName(displayFolder) : "Agent workspace"}
+				aria-label={displayFolder ? `Folder: ${displayFolder}` : "Folder: Agent workspace"}
+				tip={
+					!isDraft && tab.worktree
+						? `Works in worktree of ${tilde(tab.worktree.repo)} (${tilde(tab.worktree.path)})`
+						: folder
+							? `Works in ${tilde(folder)}`
+							: `${tab.agent}'s own workspace (optional — click to attach a folder)`
+				}
 			/>
 			<DropdownMenuContent side="top" align="start" className="w-72">
 				<DropdownMenuGroup>
 					<DropdownMenuLabel>Folder</DropdownMenuLabel>
-					<DropdownMenuRadioGroup value={folder ?? "__workspace__"} onValueChange={(next: string) => void s.setFolder(tab, next === "__workspace__" ? null : next)}>
+					<DropdownMenuRadioGroup value={displayFolder ?? "__workspace__"} onValueChange={(next: string) => void s.setFolder(tab, next === "__workspace__" ? null : next)}>
 						<DropdownMenuRadioItem value="__workspace__" data-folder-option="workspace" disabled={locked} closeOnClick>
 							<HomeIcon />
 							<span className="min-w-0 flex-1 truncate">Agent workspace</span>
@@ -328,7 +386,16 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
 	const baseLabel = draft.base ?? draft.head;
-	const label = `${draft.worktree ? "Worktree" : "Local"}${baseLabel ? ` · ${baseLabel}` : ""}`;
+	const modeWord = draft.worktree ? "Worktree" : "Local";
+	const ariaLabel = `${modeWord}${baseLabel ? ` · ${baseLabel}` : ""}`;
+	const label = baseLabel ? (
+		<>
+			<span className="@max-[30rem]/footer:hidden">{modeWord} · </span>
+			{baseLabel}
+		</>
+	) : (
+		modeWord
+	);
 	const branchList = draft.branches.length ? draft.branches : baseLabel ? [baseLabel] : [];
 	const selectedBranch = draft.base ?? draft.head;
 
@@ -342,7 +409,7 @@ function DraftCheckoutPopover({ tab }: { tab: Tab }) {
 				data-mode={draft.worktree ? "worktree" : "local"}
 				className="max-w-56"
 				label={label}
-				aria-label={`Checkout: ${label}`}
+				aria-label={`Checkout: ${ariaLabel}`}
 				tip={draft.worktree ? `Creates a Git worktree branched from ${baseLabel ?? "HEAD"} when you send` : "Works directly in the repository checkout"}
 			/>
 			<PopoverContent ref={popup} side="top" align="start" initialFocus={touch ? popup : find} className="w-76 max-w-[calc(100vw-2rem)] gap-0 p-0">
@@ -417,7 +484,7 @@ function ActiveRepoMenu({ tab, branch }: { tab: Tab; branch?: string }) {
 	const wt = tab.worktree;
 	const { info, loading, onOpenChange: syncWorktree } = useWorktreeInfo(wt, () => api.worktree(tab.agent, tab.session).then((r) => r.worktree));
 	const shownBranch = wt?.branch ?? branch;
-	const label = wt ? `Worktree · ${wt.branch}` : branch ? `Local · ${branch}` : "Local";
+	const label = wt ? wt.branch : (branch ?? "Local");
 	const canMakeWorktree = !wt && Boolean(tab.folder && tab.repo) && !tab.session.endsWith("~u");
 
 	const handleOpenChange = (next: boolean) => {
