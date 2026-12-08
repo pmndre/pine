@@ -59,8 +59,7 @@ const exec = (client: ssh2.Client, command: string) =>
 
 export async function startStandIn(options: AccessHostOptions & { waitMs?: number }): Promise<Host> {
 	const origin = new URL(options.service).origin;
-	const vault = options.vault ?? fileVault(path.join(options.folder!, options.cipher ? ACCESS_FILE.sealed : ACCESS_FILE.plain), options.cipher);
-	const store = await AccessStore.open(vault);
+	const store = options.store ?? (await AccessStore.open(options.vault ?? fileVault(path.join(options.folder!, options.cipher ? ACCESS_FILE.sealed : ACCESS_FILE.plain), options.cipher)));
 	const machineId = store.machineId();
 	const admit = options.admit ? options.admit({ store, service: origin, cut: (id) => server.cut(id) }) : pairedKeys(store);
 	const server = createAccessServer({
@@ -75,6 +74,7 @@ export async function startStandIn(options: AccessHostOptions & { waitMs?: numbe
 	let status: HostStatus = "connecting";
 	let stopped = false;
 	const clients = new Set<ssh2.Client>();
+	const timers = new Set<ReturnType<typeof setTimeout>>();
 	setImmediate(() => {
 		if (stopped) return;
 		status = "waiting";
@@ -132,10 +132,16 @@ export async function startStandIn(options: AccessHostOptions & { waitMs?: numbe
 		},
 		opened(link) {
 			const wait = options.waitMs ?? 300;
-			setTimeout(() => void play(link).catch(() => {}), wait);
+			const timer = setTimeout(() => {
+				timers.delete(timer);
+				if (!stopped) void play(link).catch(() => {});
+			}, wait);
+			timers.add(timer);
 		},
 		async stop() {
 			stopped = true;
+			for (const timer of timers) clearTimeout(timer);
+			timers.clear();
 			for (const client of clients) client.end();
 			server.close();
 		},

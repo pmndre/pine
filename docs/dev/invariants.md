@@ -619,11 +619,14 @@ connections at a time and 20 seconds to authenticate; do not widen it without a 
 shows why it is still safe. A key is paired only by the owner's Allow at the computer, after a
 one-time code from the QR code (compared in constant time, consumed on first use) and four
 digits shown on both sides; refused or expired, nothing is stored, and a removed device's
-sessions are cut at once. The host waits at the owner's service only: `pine://pair?service=` moves it for
-one pairing to a preview of the web client alone, with Test services on (off by default, the owner's
-switch) and the origin exactly one of `testServiceOf`'s; Allow there takes the device's four digits
-typed (compared in constant time), and the host goes back
-when that pairing ends, the owner's service unchanged (`desktop/test/access-control.test.ts`). The host key is kept encrypted with the keychain (Electron's safe
+sessions are cut at once. The primary host waits at the owner's service only: `pine://pair?service=` opens a secondary host
+(sharing the store, never announcing on Bonjour or accepting nearby requests) at a preview of the
+web client alone, with Test services on (off by default, the owner's switch) and the origin exactly
+one of `testServiceOf`'s; Allow there takes the device's four digits typed (compared in constant
+time). An unused test pairing closes the secondary host when it ends; once paired, the secondary
+host stays up beside the owner's service (which never changes) until Test services is turned off,
+the service changes, or Pine stops, and removing a device cuts its sessions on both hosts
+(`desktop/test/access-control.test.ts`). The host key is kept encrypted with the keychain (Electron's safe
 storage), and a device's name is plain text of 60 characters at most. A relay (TURN) server the
 owner names in the app is the computer's alone, beside the service's STUN servers (a TURN entry
 from the service is dropped): its password is kept like the host key, in that encrypted file and

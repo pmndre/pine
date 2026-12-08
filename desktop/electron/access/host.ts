@@ -76,6 +76,8 @@ export interface AccessHostOptions {
 	cipher?: Cipher;
 	/** Where they are kept instead of a file in `folder`. */
 	vault?: Vault;
+	/** An already-opened store to share with another host (a secondary test-service host shares the primary's). */
+	store?: AccessStore;
 	/** This computer's daemon: `pine service`'s one line of JSON. */
 	daemon: () => Promise<string>;
 	/**
@@ -134,9 +136,14 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 	const service = new URL(options.service);
 	if (service.protocol !== "https:" && service.protocol !== "http:") throw new Error(`The address of the meeting service has to start with https:// (it is ${options.service.slice(0, 80)}).`);
 	const origin = service.origin;
-	const vault = options.vault ?? (options.folder ? fileVault(path.join(options.folder, options.cipher ? ACCESS_FILE.sealed : ACCESS_FILE.plain), options.cipher) : undefined);
-	if (!vault) throw new Error("Browser access needs a folder to keep this computer's key in.");
-	const store = await AccessStore.open(vault);
+	let store: AccessStore;
+	if (options.store) {
+		store = options.store;
+	} else {
+		const vault = options.vault ?? (options.folder ? fileVault(path.join(options.folder, options.cipher ? ACCESS_FILE.sealed : ACCESS_FILE.plain), options.cipher) : undefined);
+		if (!vault) throw new Error("Browser access needs a folder to keep this computer's key in.");
+		store = await AccessStore.open(vault);
+	}
 	const machineId = store.machineId();
 	const parsed = ssh2.utils.parseKey(store.hostKey());
 	if (parsed instanceof Error) throw parsed;

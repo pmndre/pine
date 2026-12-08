@@ -7,7 +7,7 @@
 import path from "node:path";
 import { computerWord, OFFICIAL_SERVICE, testServiceOf } from "../../src/machines.ts";
 import { ACCESS_FILE, type AccessHost, type AccessHostOptions, type Cipher, fileVault, type HostStatus, startAccessHost } from "./host.ts";
-import { createPairing, type Pairing, type PairingRequest } from "./pairing.ts";
+import { createPairing, type Pairing, PAIRING_ID, type PairingRequest } from "./pairing.ts";
 import { createHash, timingSafeEqual } from "node:crypto";
 import net from "node:net";
 import { type PeerPath, type RelayServer, type RelayTry, tryRelay } from "./peer.ts";
@@ -138,8 +138,8 @@ export interface AccessState {
 	/** "Test services" is on. Left out: off. */
 	testServices?: boolean;
 	/**
-	 * The test service the host waits at for one pairing (`testPairing`), instead of `service`, which
-	 * stays the owner's. While it is there, Allow takes the four digits typed (`answer`).
+	 * The test service of the pairing or question currently shown (`testPairing`), while it lasts
+	 * (not `service`, which stays the owner's). While it is there, Allow takes the four digits typed (`answer`).
 	 */
 	testService?: string;
 }
@@ -218,7 +218,7 @@ export interface AccessControlOptions {
 	nonceMs?: number;
 	/** The owner is asked about a device (the app's notification while it is in the background). */
 	asked?: (request: PairingRequest) => void;
-	/** How long after a test pairing ended the host goes back to the owner's service (`TEST_RETURN_MS`; a test's own). */
+	/** How long after an unused test pairing ended the test host closes (`TEST_RETURN_MS`; a test's own). */
 	testReturnMs?: number;
 }
 
@@ -229,7 +229,7 @@ function sameDigits(typed: unknown, code: string): boolean {
 	return timingSafeEqual(digest(typed.trim()), digest(code));
 }
 
-/** The wait before the host leaves a test service after its pairing ended: time for a paired device to be told so. */
+/** The wait before an unused test host closes after its pairing ended without pairing: time for the browser to hear the refusal. */
 export const TEST_RETURN_MS = 2000;
 
 export interface AccessControl {
@@ -240,10 +240,13 @@ export interface AccessControl {
 	cancelPairing(): Promise<void>;
 	/**
 	 * `pine://pair` named a web client's address (`service`). When it is a test service, "Test
-	 * services" is on and it is not the owner's own service, the host waits there for one pairing,
-	 * which is opened: its link and when it stops working. When that pairing is over, the host goes
-	 * back to the owner's service, which never changed. Otherwise none: the address is not used, and
-	 * the pairing goes as for `pine://pair` alone.
+	 * services" is on and it is not the owner's own service, a secondary host waits there beside the
+	 * owner's host and opens a pairing: its link and when it stops working. Once paired (or used by a
+	 * paired device), the secondary host stays up so the preview browser keeps working and can
+	 * reconnect, while the owner's service never changed; turning Test services off (or stopping
+	 * browser access) closes it. If the pairing ends without pairing and no device used it, the
+	 * secondary host closes. Otherwise none: the address is not used, and the pairing goes as for
+	 * `pine://pair` alone.
 	 */
 	testPairing(service: string): Promise<{ link: string; expires: string } | undefined>;
 	/**
@@ -288,6 +291,9 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 
 	let host: Host | undefined;
 	let pairing: Pairing | undefined;
+	/** Secondary host at a preview test service: runs beside `host`, shares `host.store`, never announces on the network. */
+	let testHost: Host | undefined;
+	let testPairingObj: Pairing | undefined;
 	let asking: { request: PairingRequest; resolve: (yes: boolean) => void; atTest: boolean } | undefined;
 	let failure: AccessProblem | undefined;
 	/** What the last try of the relay found, and how many were started (the last one's result is the one shown). */
@@ -300,9 +306,13 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	let rotation: ReturnType<typeof setInterval> | undefined;
 	/** What is announced now, as a key: announced again only when it changes. */
 	let announced = "";
-	/** The test service the host waits at for one pairing instead of the owner's, while it lasts. */
+	/** The test service `testHost` waits at. */
 	let testAt: string | undefined;
-	/** The host's way back to the owner's service, after the test pairing ended. */
+	/** A test pairing is currently open or waiting for the owner's answer on `testHost`. */
+	let testPairingOpen = false;
+	/** At least one device was paired or connected on `testHost`, so it stays up until Test services is turned off. */
+	let testActive = false;
+	/** Closes an unused `testHost` shortly after a failed/refused/cancelled pairing. */
 	let testReturn: ReturnType<typeof setTimeout> | undefined;
 	/** Starting and stopping the host, one after the other. */
 	let queue: Promise<unknown> = Promise.resolve();
@@ -335,7 +345,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	function announce(): void {
 		const prefs = options.prefs.read();
 		let what: Announcement | undefined;
-		if (host && !testAt && prefs.enabled && visibleOf(prefs) && host.status() === "waiting" && !pairing?.suspendedUntil()) what = { id: host.store.machineId(), service: serviceOf(prefs), nonce: pairing!.nearbyNonce() };
+		if (host && prefs.enabled && visibleOf(prefs) && host.status() === "waiting" && !pairing?.suspendedUntil()) what = { id: host.store.machineId(), service: serviceOf(prefs), nonce: pairing!.nearbyNonce() };
 		const key = what ? `${what.id} ${what.service} ${what.nonce}` : "";
 		if (key === announced) return;
 		announced = key;
@@ -378,11 +388,15 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			// a file that cannot be read shows no devices; starting the host says why
 		}
 		const relay: AccessRelay | undefined = prefs.relay && { address: prefs.relay.address, username: prefs.relay.username, password, ...(check ? { check: { ...check } } : {}) };
-		const live = new Map((host?.connected() ?? []).map((c) => [c.id, c.path]));
+		const live = new Map<string, PeerPath | undefined>();
+		for (const c of host?.connected() ?? []) live.set(c.id, c.path);
+		for (const c of testHost?.connected() ?? []) live.set(c.id, c.path);
 		const status = host?.status();
 		const problem = blocked(prefs) ?? (status === "replaced" ? { kind: "replaced" as const, message: REPLACED } : failure);
-		const opened = pairing?.current();
+		const testOpened = testPairingObj?.current();
+		const opened = testOpened ?? pairing?.current();
 		const paused = pairing?.suspendedUntil();
+		const atTest = Boolean(testOpened || testPairingOpen || asking?.atTest);
 		return {
 			enabled: prefs.enabled,
 			visible: visibleOf(prefs),
@@ -396,7 +410,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			...(problem ? { problem } : {}),
 			...(relay ? { relay } : {}),
 			...(prefs.testServices ? { testServices: true } : {}),
-			...(testAt ? { testService: testAt } : {}),
+			...(atTest && testAt ? { testService: testAt } : {}),
 		};
 	}
 
@@ -435,10 +449,11 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 	}
 
 	/** The owner is asked about a device: the question stands until answered or withdrawn. */
-	const ask = (request: PairingRequest, signal: AbortSignal) =>
+	const makeAsk = (atTest: boolean) => (request: PairingRequest, signal: AbortSignal) =>
 		new Promise<boolean>((resolve) => {
-			// Asked while the host waits at a test service: Allow needs the digits typed.
-			const mine = { request: { id: request.id, name: request.name, code: request.code, ...(request.kind ? { kind: request.kind } : {}) }, resolve, atTest: Boolean(testAt) };
+			if (asking) return resolve(false);
+			// Asked from a test service: Allow needs the digits typed.
+			const mine = { request: { id: request.id, name: request.name, code: request.code, ...(request.kind ? { kind: request.kind } : {}) }, resolve, atTest };
 			asking = mine;
 			options.asked?.({ ...mine.request });
 			signal.addEventListener(
@@ -458,8 +473,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 		failure = undefined;
 		try {
 			host = await startHost({
-				// A test service the owner confirmed, for its one pairing; the owner's otherwise.
-				service: testAt ?? serviceOf(prefs),
+				service: serviceOf(prefs),
 				vault: fileVault(file, options.cipher()!),
 				relay: relayOf(prefs),
 				daemon: options.daemon,
@@ -468,7 +482,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 						store,
 						service,
 						cut,
-						ask,
+						ask: makeAsk(false),
 						computerName: options.computerName,
 						// Read at each request: turning visibility off shuts the door at once, whatever was announced.
 						nearby: () => {
@@ -485,12 +499,6 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 							options.paired(device);
 							emit();
 						},
-						// The test pairing is over, however it ended: back to the owner's service.
-						ended: () => {
-							if (!testAt) return;
-							clearTimeout(testReturn);
-							testReturn = setTimeout(() => void backHome(), options.testReturnMs ?? TEST_RETURN_MS);
-						},
 					})).admit,
 				onStatus: (_status: HostStatus) => emit(),
 				report: () => emit(),
@@ -506,14 +514,85 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 		emit();
 	}
 
-	/** The host leaves the test service and waits at the owner's again. Nothing of the owner's preferences changed. */
-	const backHome = () =>
+	/** Starts a secondary host at a preview test service, sharing `host.store`. */
+	async function upTest(address: string, prefs: AccessPrefs): Promise<void> {
+		if (!host) return;
+		let created: Host;
+		try {
+			created = await startHost({
+				service: address,
+				store: host.store,
+				relay: relayOf(prefs),
+				daemon: options.daemon,
+				admit: ({ store, service, cut }) =>
+					(testPairingObj = createPairing({
+						store,
+						service,
+						cut,
+						ask: makeAsk(true),
+						computerName: options.computerName,
+						// Never accept codeless nearby requests on a test service.
+						nearby: () => false,
+						paired: (device) => {
+							testActive = true;
+							options.paired(device);
+							emit();
+						},
+						// If the test pairing succeeded, keep the test host running so the preview browser
+						// stays connected and can reconnect. Otherwise, if no device used it, close it.
+						ended: (why) => {
+							testPairingOpen = false;
+							if (why === "paired") {
+								testActive = true;
+								clearTimeout(testReturn);
+								testReturn = undefined;
+							} else if (!testActive && testHost) {
+								clearTimeout(testReturn);
+								testReturn = setTimeout(() => void stopTest(), options.testReturnMs ?? TEST_RETURN_MS);
+							}
+							emit();
+						},
+					})).admit,
+				onStatus: () => emit(),
+				report: (event) => {
+					// A paired device connected on the test service: keep the test host alive.
+					if (event.kind === "connected" && !event.id.startsWith(PAIRING_ID)) testActive = true;
+					emit();
+				},
+			});
+		} catch (e) {
+			testPairingObj = undefined;
+			throw e;
+		}
+		testHost = created;
+		testAt = address;
+		emit();
+	}
+
+	/** Closes the secondary test host without touching the owner's primary host. */
+	async function downTest(): Promise<void> {
+		clearTimeout(testReturn);
+		testReturn = undefined;
+		testPairingOpen = false;
+		testActive = false;
+		const wasPairing = testPairingObj;
+		testPairingObj = undefined;
+		const was = testHost;
+		testHost = undefined;
+		testAt = undefined;
+		wasPairing?.cancel();
+		if (asking?.atTest) asking = undefined;
+		await was?.stop();
+		emit();
+	}
+
+	/** Closes an unused test host once its pairing ended without pairing. */
+	const stopTest = () =>
 		serial(async () => {
 			clearTimeout(testReturn);
-			if (!testAt) return;
-			testAt = undefined;
-			if (host) await down();
-			await up(options.prefs.read());
+			testReturn = undefined;
+			if (!testHost || testActive || testPairingOpen) return;
+			await downTest();
 		});
 
 	async function down(): Promise<void> {
@@ -522,21 +601,21 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 		clearTimeout(pauseEnd);
 		pairing?.cancel();
 		pairing = undefined;
-		asking = undefined;
+		if (asking && !asking.atTest) asking = undefined;
 		const was = host;
 		host = undefined;
 		await was?.stop();
 		emit();
 	}
 
-	/** Opens a pairing at the service the host waits at now. */
-	async function open(): Promise<{ link: string; expires: string }> {
-		if (!host || !pairing) throw new Error("Turn browser access on first.");
-		const opened = pairing.open();
+	/** Opens a pairing on `target` (`host` or `testHost`). */
+	async function openOn(target: Host | undefined, targetPairing: Pairing | undefined): Promise<{ link: string; expires: string }> {
+		if (!target || !targetPairing) throw new Error("Turn browser access on first.");
+		const opened = targetPairing.open();
 		clearTimeout(expiry);
 		// The page is told when the code stops working.
 		expiry = setTimeout(emit, Math.max(0, opened.expires.getTime() - Date.now()) + 50);
-		host.opened?.(opened.link);
+		target.opened?.(opened.link);
 		emit();
 		return { link: opened.link, expires: opened.expires.toISOString() };
 	}
@@ -586,14 +665,19 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				prefs.openAtLogin = change.openAtLogin;
 			}
 			await serial(async () => {
+				// Off, another service or no more test services: any secondary test host is stopped.
+				const leaveTest = !prefs.enabled || moved || !prefs.testServices;
+				const keepTest = !leaveTest && testActive ? testAt : undefined;
 				// A new relay means a new host, with the new servers; the devices stay as they are.
 				if (change.relay !== undefined) {
+					if (testHost) await downTest();
 					if (host) await down();
 					try {
 						if ("set" in password) await keepPassword(password.set);
 					} catch (e) {
 						// Nothing was changed: the host comes back as it was.
 						await up(options.prefs.read());
+						if (keepTest && host) await upTest(keepTest, options.prefs.read()).then(() => { testActive = true; }, () => {});
 						throw new Error(`Could not save the relay's password, so nothing was changed: ${e instanceof Error && e.message === NO_KEYCHAIN ? NO_KEYCHAIN : "the password file could not be written. Try again."}`);
 					}
 				}
@@ -603,15 +687,12 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 					pairing?.resume();
 					clearTimeout(pauseEnd);
 				}
-				// Off, another service or no more test services: a test pairing asked or under way is dropped.
-				const leaveTest = !prefs.enabled || moved || !prefs.testServices;
-				const wasAtTest = Boolean(testAt);
-				if (leaveTest) {
-					clearTimeout(testReturn);
-					testAt = undefined;
-				}
-				if (host && (!prefs.enabled || moved || (leaveTest && wasAtTest))) await down();
+				if (leaveTest && testHost) await downTest();
+				if (host && (!prefs.enabled || moved)) await down();
 				await up(prefs);
+				if (change.relay !== undefined && keepTest && host) {
+					await upTest(keepTest, prefs).then(() => { testActive = true; }, () => {});
+				}
 			});
 			// Not waited for: a relay that is down for a moment is kept all the same, and the try says so.
 			if (change.relay !== undefined) void tryKept(prefs);
@@ -619,31 +700,41 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			return state();
 		},
 		async openPairing() {
-			// Add a device is the owner's own service's: a test pairing gives way to it.
-			if (testAt) await backHome();
-			return open();
+			// Add a device is the owner's own service's: an open test pairing gives way to it (an already-active test host stays up).
+			return serial(async () => {
+				if (testPairingObj) {
+					testPairingObj.cancel();
+					testPairingOpen = false;
+					if (!testActive) await downTest();
+				}
+				return openOn(host, pairing);
+			});
 		},
 		async testPairing(service) {
 			const address = testServiceOf(service);
-			const moved = await serial(async () => {
+			return serial(async () => {
 				const prefs = options.prefs.read();
-				if (!prefs.testServices || !address || address === serviceOf(prefs) || !host || testAt) return false;
-				testAt = address;
-				await down();
-				await up(options.prefs.read());
-				return true;
+				if (!prefs.testServices || !address || address === serviceOf(prefs) || !host || testPairingOpen || asking) return undefined;
+				pairing?.cancel();
+				clearTimeout(testReturn);
+				testReturn = undefined;
+				if (testHost && testAt !== address) await downTest();
+				if (!testHost) await upTest(address, prefs);
+				if (!testHost || !testPairingObj) return undefined;
+				testPairingOpen = true;
+				try {
+					return await openOn(testHost, testPairingObj);
+				} catch (e) {
+					testPairingOpen = false;
+					if (!testActive) await downTest();
+					throw e;
+				}
 			});
-			if (!moved) return undefined;
-			try {
-				return await open();
-			} catch (e) {
-				await backHome();
-				throw e;
-			}
 		},
 		async cancelPairing() {
 			clearTimeout(expiry);
 			pairing?.cancel();
+			testPairingObj?.cancel();
 			emit();
 		},
 		async answer(yes, id, digits) {
@@ -661,14 +752,14 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 			let removed: boolean;
 			if (host) removed = await host.remove(id);
 			else removed = (await (await kept())?.remove(id)) ?? false;
+			testHost?.server.cut(id);
 			emit();
 			return removed;
 		},
 		start: () => serial(() => up(options.prefs.read())),
 		stop: () =>
 			serial(async () => {
-				clearTimeout(testReturn);
-				testAt = undefined;
+				await downTest();
 				await down();
 			}),
 	};
