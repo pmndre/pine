@@ -6,6 +6,7 @@ import { ahead, bumpOf, nextVersion, previewOf } from "../scripts/version.mjs";
 import { changesOf } from "../scripts/changes.mjs";
 import {
 	extractMedia,
+	fetchPrsMedia,
 	formatChangelogEntry,
 	formatGallery,
 	formatReleaseNotesPrefix,
@@ -185,4 +186,28 @@ test("changelog: formats a full CHANGELOG.md entry and upserts versions idempote
 	assert.equal(updated.match(/^## v0\.79\.0/gm)?.length, 1);
 	assert.match(updated, /- Replaced/);
 	assert.match(updated, /## v0\.78\.0/);
+});
+
+test("changelog: fetchPrsMedia retries transient failures and skips permanently failing PRs", () => {
+	const tries = new Map<number, number>();
+	const prs = fetchPrsMedia("pmndre/pine", [300, 999], {
+		attempts: 3,
+		fetchOne: (num) => {
+			const count = (tries.get(num) ?? 0) + 1;
+			tries.set(num, count);
+			if (num === 300 && count < 2) throw new Error("connection reset by peer");
+			if (num === 999) throw new Error("404");
+			return JSON.stringify({
+				number: num,
+				title: "feat: worktree nudge",
+				html_url: `https://github.com/pmndre/pine/pull/${num}`,
+				body: "![Preview](https://example.com/preview.gif)",
+			});
+		},
+	});
+	assert.equal(tries.get(300), 2);
+	assert.equal(tries.get(999), 3);
+	assert.equal(prs.length, 1);
+	assert.equal(prs[0].number, 300);
+	assert.equal(prs[0].media?.[0]?.url, "https://example.com/preview.gif");
 });

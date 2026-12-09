@@ -532,8 +532,8 @@ test("GET /git/status attaches cached PRs, computes offline/online stacks, emits
 	// Create two stacked worktrees: main -> pine/wt1 -> pine/wt2.
 	await h.pine.agents.setFolder("main", "wt1", dir);
 	const wt1 = await h.pine.agents.makeWorktree("main", "wt1");
-	await h.pine.agents.setFolder("main", "wt2", wt1.path);
-	await h.pine.agents.makeWorktree("main", "wt2");
+	await h.pine.agents.setFolder("main", "wt2", dir);
+	await h.pine.agents.makeWorktree("main", "wt2", { base: wt1.branch });
 
 	// Offline (no token): stacks are computed from local worktree bases and no GitHub calls are made.
 	const offline = await api("/git/status?fresh=1");

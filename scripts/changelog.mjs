@@ -286,33 +286,44 @@ export function upsertChangelog(existing, version, section) {
 
 /**
  * Fetches PR metadata and extracted media for a list of PR numbers using `gh api`.
- * Never throws: individual PR failures are skipped so release publishing cannot be blocked.
+ * Retries transient API failures up to `attempts` times and never throws so release publishing
+ * cannot be blocked.
  * @param {string | undefined} repo
  * @param {number[]} prNumbers
- * @param {{ cwd?: string; maxPrs?: number }} [opts]
+ * @param {{ cwd?: string; maxPrs?: number; attempts?: number; fetchOne?: (num: number) => string }} [opts]
  * @returns {PrEntry[]}
  */
-export function fetchPrsMedia(repo, prNumbers, { cwd = process.cwd(), maxPrs = 60 } = {}) {
+export function fetchPrsMedia(repo, prNumbers, { cwd = process.cwd(), maxPrs = 60, attempts = 3, fetchOne } = {}) {
 	if (!repo || prNumbers.length === 0) return [];
-	const out = [];
-	for (const num of prNumbers.slice(0, maxPrs)) {
-		try {
-			const raw = execFileSync("gh", ["api", `repos/${repo}/pulls/${num}`], {
+	const readPr =
+		fetchOne ??
+		((num) =>
+			execFileSync("gh", ["api", `repos/${repo}/pulls/${num}`], {
 				cwd,
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "pipe"],
-			});
-			const data = JSON.parse(raw);
-			const pr = {
-				number: Number(data.number ?? num),
-				title: String(data.title ?? ""),
-				url: String(data.html_url ?? `https://github.com/${repo}/pull/${num}`),
-				author: String(data.user?.login ?? ""),
-				mergedAt: String(data.merged_at ?? ""),
-			};
-			out.push({ ...pr, media: extractMedia(data.body ?? "", pr) });
-		} catch {
-			// Skip unreachable/non-PR numbers without failing the release.
+			}));
+	const maxTries = Math.max(1, attempts);
+	const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+	const out = [];
+	for (const num of prNumbers.slice(0, maxPrs)) {
+		for (let i = 0; i < maxTries; i++) {
+			try {
+				const raw = readPr(num);
+				const data = JSON.parse(raw);
+				const pr = {
+					number: Number(data.number ?? num),
+					title: String(data.title ?? ""),
+					url: String(data.html_url ?? `https://github.com/${repo}/pull/${num}`),
+					author: String(data.user?.login ?? ""),
+					mergedAt: String(data.merged_at ?? ""),
+				};
+				out.push({ ...pr, media: extractMedia(data.body ?? "", pr) });
+				break;
+			} catch {
+				// Retry transient network resets with a brief backoff; skip unreachable/non-PR numbers without failing the release.
+				if (!fetchOne && i + 1 < maxTries) sleep(400 * (i + 1));
+			}
 		}
 	}
 	return out;
