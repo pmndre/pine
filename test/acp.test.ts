@@ -659,6 +659,20 @@ test("acp: pickEffort and promptUsageOf map reasoning levels and official ACP to
 		promptUsageOf({ inputTokens: 1000, cachedReadTokens: 800, outputTokens: 120, thoughtTokens: 300, totalTokens: 1420 }),
 		{ input: 200, output: 420, cacheRead: 800, cacheWrite: 0, reasoning: 300, totalTokens: 1420 },
 	);
+	// Same convention when thoughtTokens >= cachedReadTokens (must still subtract cachedReadTokens from inputTokens).
+	assert.deepEqual(
+		promptUsageOf({ inputTokens: 100_000, cachedReadTokens: 20_000, outputTokens: 5_000, thoughtTokens: 30_000, totalTokens: 135_000 }),
+		{ input: 80_000, output: 35_000, cacheRead: 20_000, cacheWrite: 0, reasoning: 30_000, totalTokens: 135_000 },
+	);
+	assert.deepEqual(
+		promptUsageOf({ inputTokens: 100_000, cachedReadTokens: 20_000, outputTokens: 5_000, thoughtTokens: 20_000, totalTokens: 125_000 }),
+		{ input: 80_000, output: 25_000, cacheRead: 20_000, cacheWrite: 0, reasoning: 20_000, totalTokens: 125_000 },
+	);
+	// inputTokens including both cachedReadTokens and cachedWriteTokens while outputTokens excludes thoughtTokens.
+	assert.deepEqual(
+		promptUsageOf({ inputTokens: 1000, cachedReadTokens: 700, cachedWriteTokens: 100, outputTokens: 200, thoughtTokens: 150, totalTokens: 1350 }),
+		{ input: 200, output: 350, cacheRead: 700, cacheWrite: 100, reasoning: 150, totalTokens: 1350 },
+	);
 	// ACP RFD style where inputTokens excludes cachedReadTokens and outputTokens already includes thoughtTokens.
 	assert.deepEqual(
 		promptUsageOf({ inputTokens: 200, cachedReadTokens: 800, cachedWriteTokens: 50, outputTokens: 420, thoughtTokens: 300, totalTokens: 1470 }),
@@ -741,12 +755,61 @@ test("acp: reasoning level reaches thought_level, and usage_update size/cost plu
 	});
 	assert.equal(r3.status, "done", r3.error ?? "");
 	const stats3 = h.pine.tasks.get(r3.id)!.meta.stats!;
+	assert.deepEqual(stats3.context, { tokens: 90_000, window: 200_000, percent: 45 });
+	assert.equal(stats3.input, 0, "usage_update.used must not be counted as uncached input");
 	assert.ok(Math.abs((stats3.cost?.turn ?? 0) - 0.05) < 1e-6, `resumed turn cost delta should be 0.05, got ${stats3.cost?.turn}`);
 	assert.ok(Math.abs((stats3.cost?.total ?? 0) - 0.25) < 1e-6, `resumed session total should be 0.25, got ${stats3.cost?.total}`);
 	assert.deepEqual(
 		record(h).filter((e) => e.kind === "option" && e.configId === "reasoning_effort").map((e) => e.value),
 		["high", "none"],
 	);
+	await h.close();
+});
+
+test("acp: multi-tool usage_update occupancy does not inflate uncached input, drop cache share, or skew speed", { skip }, async () => {
+	const h = await harness({
+		files: acpFiles(),
+		agents: { main: { agent: { model: "acp-standin/default", mode: "auto" } } },
+	});
+	const liveMsgs: any[] = [];
+	const unsub = h.pine.bus.subscribe("agent/main/message", (ev) => {
+		liveMsgs.push(ev.payload);
+	});
+	const r = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: acp([
+			{ usage: { used: 100_000, size: 200_000 } },
+			{ call: "bash", args: { command: "echo 1" } },
+			{ usage: { used: 105_000, size: 200_000 } },
+			{ call: "bash", args: { command: "echo 2" } },
+			{ usage: { used: 110_000, size: 200_000 } },
+			{ call: "bash", args: { command: "echo 3" } },
+			{ usage: { used: 115_000, size: 200_000 } },
+			{ promptUsage: { inputTokens: 550_000, cachedReadTokens: 525_000, outputTokens: 2_000, thoughtTokens: 3_000, totalTokens: 555_000 } },
+			{ say: "DONE" },
+		]),
+	});
+	unsub();
+	assert.equal(r.status, "done", r.error ?? "");
+	assert.equal(liveMsgs.length, 4);
+	// Intermediate tool-call steps update context from usage_update without inflating input or emitting bogus speed.
+	for (const [i, used] of [100_000, 105_000, 110_000].entries()) {
+		assert.equal(liveMsgs[i].input, 0);
+		assert.equal(liveMsgs[i].cached, 0);
+		assert.deepEqual(liveMsgs[i].context, { tokens: used, window: 200_000, percent: Math.round((100 * used) / 200_000) });
+		assert.deepEqual(liveMsgs[i].speed, {});
+	}
+	const stats = h.pine.tasks.get(r.id)!.meta.stats!;
+	assert.equal(stats.input, 25_000);
+	assert.equal(stats.cached, 525_000);
+	assert.equal(stats.output, 5_000);
+	assert.equal(stats.reasoning, 3_000);
+	assert.equal(Math.round((100 * (stats.cached ?? 0)) / (stats.input + (stats.cached ?? 0))), 95);
+	assert.deepEqual(stats.context, { tokens: 115_000, window: 200_000, percent: 58 });
+	assert.deepEqual(stats.timing, { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
+	assert.deepEqual(liveMsgs.at(-1).speed, {});
 	await h.close();
 });
 

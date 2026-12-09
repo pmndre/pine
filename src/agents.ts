@@ -5892,7 +5892,11 @@ export class AgentManager {
 						stats.cost = { turn: turnCost, total: Math.max(totalCost, turnCost), currency };
 					}
 					// How fast this call went, and with it the task as a whole.
-					const took = callTiming(e.message.usage?.input ?? 0, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
+					// On multi-step ACP turns, PromptResponse.usage holds whole-turn totals while callAt/firstAt only
+					// span the final step after the last tool result, so skip per-step speed rather than skewing it.
+					const took = this.isAcp(live!) && (stats.tools.length > 0 || stats.turns > 0)
+						? { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 }
+						: callTiming(e.message.usage?.input ?? 0, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
 					callAt = 0;
 					const sum = (stats.timing ??= { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];

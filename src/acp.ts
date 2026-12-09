@@ -356,10 +356,38 @@ export function promptUsageOf(raw: unknown): AcpPromptUsage | undefined {
 	if (rawIn === undefined && rawOut === undefined && rawTotal === undefined) return undefined;
 	const inVal = rawIn ?? 0;
 	const outVal = rawOut ?? 0;
-	// Some providers (Gemini) include cachedReadTokens inside inputTokens; others (Anthropic/ACP RFD) report them separately.
-	const input = rawTotal !== undefined && cacheRead > 0 && cacheRead <= inVal && inVal + outVal + cacheRead + cacheWrite > rawTotal ? inVal - cacheRead : inVal;
-	// pi's Usage.output includes reasoning tokens; add thoughtTokens when outputTokens excluded them.
-	const output = thought !== undefined && (thought > outVal || (rawTotal !== undefined && input + cacheRead + cacheWrite + outVal + thought === rawTotal)) ? outVal + thought : outVal;
+	const t = thought ?? 0;
+	// Reconcile provider conventions against totalTokens jointly: some (Gemini) include cachedReadTokens (or
+	// cachedWriteTokens) inside inputTokens and exclude thoughtTokens from outputTokens, while others (Anthropic /
+	// ACP RFD) report them separately and include thoughtTokens inside outputTokens.
+	const outCanIncludeThought = thought === undefined || thought <= outVal;
+	const canSubRead = cacheRead > 0 && cacheRead <= inVal;
+	const canSubBoth = cacheWrite > 0 && cacheRead + cacheWrite <= inVal;
+	let input = inVal;
+	let output = thought !== undefined && thought > outVal ? outVal + t : outVal;
+	if (rawTotal !== undefined) {
+		if (outCanIncludeThought && inVal + cacheRead + cacheWrite + outVal === rawTotal) {
+			input = inVal;
+			output = outVal;
+		} else if (thought !== undefined && inVal + cacheRead + cacheWrite + outVal + t === rawTotal) {
+			input = inVal;
+			output = outVal + t;
+		} else if (outCanIncludeThought && canSubRead && inVal + cacheWrite + outVal === rawTotal) {
+			input = inVal - cacheRead;
+			output = outVal;
+		} else if (canSubRead && thought !== undefined && inVal + cacheWrite + outVal + t === rawTotal) {
+			input = inVal - cacheRead;
+			output = outVal + t;
+		} else if (outCanIncludeThought && canSubBoth && inVal + outVal === rawTotal) {
+			input = inVal - cacheRead - cacheWrite;
+			output = outVal;
+		} else if (canSubBoth && thought !== undefined && inVal + outVal + t === rawTotal) {
+			input = inVal - cacheRead - cacheWrite;
+			output = outVal + t;
+		} else if (canSubRead && inVal + output + cacheRead + cacheWrite > rawTotal) {
+			input = inVal - cacheRead;
+		}
+	}
 	const totalTokens = rawTotal ?? input + output + cacheRead + cacheWrite;
 	return { input, output, cacheRead, cacheWrite, ...(thought !== undefined ? { reasoning: thought } : {}), totalTokens };
 }
@@ -1180,9 +1208,10 @@ export class AcpHost {
 					const m = this.modelOf(sess);
 					if (m !== DEFAULT_MODEL) this.windows.set(`${sess.harness}:${m}`, ev.size);
 				}
+				// usage_update.used is context-window occupancy (no cache breakdown or output), not uncached turn
+				// consumption: feed sess.context only so multi-step turns do not count occupancy as uncached input.
 				if (ev.used !== undefined && ev.size !== undefined) sess.context = { tokens: ev.used, window: ev.size };
 				else if (ev.used !== undefined && sess.context?.window) sess.context = { tokens: ev.used, window: sess.context.window };
-				if (ev.used !== undefined && !gotPromptUsage) msg.usage = { ...msg.usage, input: ev.used, totalTokens: ev.used };
 				if (ev.cost === null) sess.cost = undefined;
 				else if (ev.cost) {
 					const prev = sess.cost;
