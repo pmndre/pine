@@ -86,11 +86,11 @@ blender --background --python .agents/skills/pr-reel/templates/build_shots.py --
 **2D mode (explicit option or Blender-free fallback):**
 
 ```bash
-node .agents/skills/pr-reel/scripts/render-2d.mjs --film-dir <film> --out <film>/<slug>.mp4
+cd <film> && ../../.agents/skills/device-reel/bin/reel-assemble --stage edit --out <slug>.mp4
 cd <film> && ../../.agents/skills/device-reel/bin/reel-contact-sheet --stage edit --out sheet.jpg
 ```
 
-Inspect `sheet.jpg` and confirm the MP4 plays cleanly (`ffprobe`).
+Pass `--size <WxH>`, `--pad <px>`, or `--bg <color>` to override the default `1280x720` canvas (`32px` pad, `#0e1118` backdrop). Inspect `sheet.jpg` and confirm the MP4 plays cleanly (`ffprobe`).
 
 ### 5. Attach to the PR & close out
 
