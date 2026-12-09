@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { FolderGit2Icon, GitBranchIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { Item, ItemActions, ItemContent, ItemMedia } from "@/components/ui/item";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { WorktreeNudgeCandidate } from "../api.ts";
@@ -49,12 +49,12 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 		const wt = worktrees[0];
 		const isPending = pendingPath === wt.path;
 		return (
-			<Item variant="outline" size="xs" data-worktree-nudge="worktree" className="flex-nowrap bg-muted/40">
-				<ItemMedia variant="icon" className="text-muted-foreground">
+			<Item variant="outline" size="xs" data-worktree-nudge="worktree" className="flex-nowrap bg-card">
+				<ItemMedia variant="icon">
 					<GitBranchIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<p className="truncate text-xs text-muted-foreground">
+					<ItemDescription className="line-clamp-1">
 						<span>Still in Agent workspace — link </span>
 						<code className="font-mono text-foreground">{wt.branch || wt.label}</code>
 						{wt.pr ? (
@@ -64,9 +64,9 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 							</>
 						) : null}
 						<span> for git &amp; PR tracking?</span>
-					</p>
+					</ItemDescription>
 				</ItemContent>
-				<ItemActions className="shrink-0 gap-1">
+				<ItemActions className="shrink-0">
 					<Button variant="outline" size="xs" disabled={Boolean(pendingPath)} onClick={() => onAttach(wt.path)}>
 						{isPending ? (
 							<>
@@ -90,29 +90,29 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 		const items = worktrees.map((w) => ({ value: w.path, label: candidateLabel(w) }));
 		const isPending = Boolean(pendingPath);
 		return (
-			<Item variant="outline" size="xs" data-worktree-nudge="multi" className="flex-nowrap bg-muted/40">
-				<ItemMedia variant="icon" className="text-muted-foreground">
+			<Item variant="outline" size="xs" data-worktree-nudge="multi" className="flex-nowrap bg-card">
+				<ItemMedia variant="icon">
 					<GitBranchIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<p className="truncate text-xs text-muted-foreground">Still in Agent workspace — link worktree:</p>
+					<ItemDescription className="line-clamp-1">Still in Agent workspace — link worktree:</ItemDescription>
 				</ItemContent>
-				<ItemActions className="shrink-0 gap-1.5">
+				<ItemActions className="shrink-0">
 					<Select items={items} value={activePath} onValueChange={(v) => v && setSelected(v)}>
-						<SelectTrigger size="sm" aria-label="Choose worktree" className="h-6 max-w-52 text-xs">
+						<SelectTrigger size="sm" aria-label="Choose worktree" className="max-w-52">
 							<SelectValue />
 						</SelectTrigger>
-						<SelectContent alignItemWithTrigger={false} align="end">
+						<SelectContent alignItemWithTrigger={false} align="end" className="w-auto min-w-(--anchor-width) max-w-(--available-width)">
 							<SelectGroup>
 								{items.map((item) => (
 									<SelectItem key={item.value} value={item.value}>
-										{item.label}
+										<span className="font-mono">{item.label}</span>
 									</SelectItem>
 								))}
 							</SelectGroup>
 						</SelectContent>
 					</Select>
-					<Button variant="outline" size="xs" disabled={isPending || !activePath} onClick={() => onAttach(activePath)}>
+					<Button variant="outline" size="sm" disabled={isPending || !activePath} onClick={() => onAttach(activePath)}>
 						{isPending ? (
 							<>
 								<Spinner data-icon="inline-start" />
@@ -122,7 +122,7 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 							"Attach"
 						)}
 					</Button>
-					<Button variant="ghost" size="icon-xs" aria-label="Dismiss worktree suggestion" onClick={() => onDismiss(allPaths)}>
+					<Button variant="ghost" size="icon-sm" aria-label="Dismiss worktree suggestion" onClick={() => onDismiss(allPaths)}>
 						<XIcon />
 					</Button>
 				</ItemActions>
@@ -132,16 +132,16 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 
 	const repo = repos[0];
 	return (
-		<Item variant="outline" size="xs" data-worktree-nudge="repo" className="flex-nowrap bg-muted/40">
-			<ItemMedia variant="icon" className="text-muted-foreground">
+		<Item variant="outline" size="xs" data-worktree-nudge="repo" className="flex-nowrap bg-card">
+			<ItemMedia variant="icon">
 				<FolderGit2Icon />
 			</ItemMedia>
 			<ItemContent className="min-w-0">
-				<p className="truncate text-xs text-muted-foreground">
+				<ItemDescription className="line-clamp-1">
 					<span>Still in Agent workspace — pick </span>
 					<span className="font-medium text-foreground">{repo.label}</span>
 					<span> below for git &amp; PR tracking.</span>
-				</p>
+				</ItemDescription>
 			</ItemContent>
 			<ItemActions className="shrink-0">
 				<Button variant="ghost" size="icon-xs" aria-label="Dismiss repository suggestion" onClick={() => onDismiss(allPaths)}>
