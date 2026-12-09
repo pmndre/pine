@@ -212,9 +212,10 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 
 ### Question cards and approvals
 
-- **Question cards**: Open `question` calls render as an interactive card inline in the
-  conversation (so earlier messages stay freely scrollable; digits, arrows, Space, `↩` pick when
-  input is empty; multi-question paging with Next/Previous/Skip; switch to plain read-only text in
+- **Question cards**: Open `question` calls render in a collapsible card above the input (capped in
+  height so the conversation stays visible on short windows; digits, arrows, Space, `↩` pick when
+  input is empty; multi-question paging with Next/Previous/Skip; fold with the corner chevron into
+  a compact summary bar showing the question, count/topic, and choices, or turn cards off in
   Settings > General). Typing in the input answers in your own words.
 - **Grouped approvals**: Concurrent approvals in one conversation combine into one dialog (**N
   approvals needed**) with `critical`, `after outside content`, and `for this conversation` badges,

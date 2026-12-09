@@ -364,6 +364,8 @@ export class Tab extends Model {
 	children = new Map<number, { agent: string; kind: string; label: string; running: boolean; part?: Extract<Part, { p: "child" }>; calls: Set<string> }>();
 	approvals = new Map<string, Of<"approval">>();
 	steps?: Of<"steps">;
+	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
+	folded?: number;
 
 	unread = false;
 	startedAt = 0;
@@ -565,7 +567,7 @@ export class Tab extends Model {
 		this.items = [];
 		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
-		this.work = this.said = this.lastThought = this.steps = undefined;
+		this.work = this.said = this.lastThought = this.steps = this.folded = undefined;
 		this.thinking = false;
 	}
 }
@@ -7090,7 +7092,7 @@ export class Store extends Model {
 		return open.length === definedCount ? item : { ...item, asked: open };
 	}
 
-	/** Whether an agent's open questions show as an interactive card inline in the conversation (Settings > General); off, the thread shows them as plain text. */
+	/** Whether an agent's open questions get their card above the composer (Settings > General); off, the thread shows them in full. */
 	get questionCards(): boolean {
 		return this.prefs.questionCards !== false;
 	}
@@ -7115,10 +7117,20 @@ export class Store extends Model {
 		this.touch();
 	}
 
-	/** The open questions shown as an interactive card inline in the conversation, while the card is on (`questionCards`). */
+	/** The open questions whose card stands above the composer: those the owner did not fold away, while the card is on at all. */
 	shownQuestions(tab: Tab): Of<"questions"> | undefined {
 		if (!this.questionCards) return undefined;
-		return this.openQuestions(tab);
+		const open = this.openQuestions(tab);
+		return open && tab.folded !== open.task ? open : undefined;
+	}
+
+	/** Fold the open questions' card away, or bring it back (`FoldButton` in the card's corner, `FoldedCard` in its place). */
+	foldQuestions(tab: Tab, fold: boolean): void {
+		const open = this.openQuestions(tab);
+		if (!open) return;
+		tab.folded = fold ? open.task : undefined;
+		tab.touch();
+		this.touch();
 	}
 
 	/** Whether a tab waits for the owner: an approval, or questions that are open (its "!", the app's icon). */
@@ -7162,12 +7174,13 @@ export class Store extends Model {
 
 	/**
 	 * Which card stands above a conversation's composer: a sign-in's choice first (its flow waits for
-	 * it), else pine's own step in "Onboarding". Agent questions render inline in the conversation
-	 * thread instead of above the composer.
+	 * it), else the agent's open questions, else pine's own step in "Onboarding". The one place that
+	 * decides it.
 	 */
-	cardAbove(tab: Tab): "choice" | "setup" | undefined {
+	cardAbove(tab: Tab): "choice" | "questions" | "setup" | undefined {
 		if (tab.kind !== "chat") return undefined;
 		if (this.openChoice(tab)) return "choice";
+		if (this.shownQuestions(tab)) return "questions";
 		return this.isSetup(tab) ? "setup" : undefined;
 	}
 
