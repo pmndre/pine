@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { FolderGit2Icon, GitBranchIcon, XIcon } from "lucide-react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia } from "@/components/ui/item";
+import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import type { WorktreeNudgeCandidate } from "../api.ts";
@@ -56,17 +56,18 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss,
 					<GitBranchIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<ItemDescription className="line-clamp-1">
-						<span>Edited worktree </span>
-						<code className="font-mono text-foreground" title={wt.path}>{wt.branch || wt.label}</code>
-						{wt.pr ? (
-							<>
-								<span> </span>
-								<span className={cn("font-mono tabular-nums", prTone(wt.pr.state))}>#{wt.pr.number}</span>
-							</>
-						) : null}
-						<span> while in Agent workspace — link for git &amp; PR tracking?</span>
-					</ItemDescription>
+					<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
+						<span className="truncate">
+							Edited worktree <code className="font-mono text-foreground" title={wt.path}>{wt.branch || wt.label}</code>
+							{wt.pr ? (
+								<>
+									{" "}
+									<span className={cn("font-mono tabular-nums", prTone(wt.pr.state))}>#{wt.pr.number}</span>
+								</>
+							) : null}{" "}
+							while in Agent workspace — link for git &amp; PR tracking?
+						</span>
+					</ItemTitle>
 				</ItemContent>
 				<ItemActions className="shrink-0">
 					<Button variant="outline" size="xs" disabled={Boolean(pendingPath)} onClick={() => onAttach(wt.path)}>
@@ -97,7 +98,9 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss,
 					<GitBranchIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<ItemDescription className="line-clamp-1">Edited worktrees while in Agent workspace — link:</ItemDescription>
+					<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
+						<span className="truncate">Edited worktrees while in Agent workspace — link:</span>
+					</ItemTitle>
 				</ItemContent>
 				<ItemActions className="shrink-0">
 					<Select items={items} value={activePath} onValueChange={(v) => v && setSelected(v)}>
@@ -139,11 +142,11 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss,
 				<FolderGit2Icon />
 			</ItemMedia>
 			<ItemContent className="min-w-0">
-				<ItemDescription className="line-clamp-1">
-					<span>Edited </span>
-					<code className="font-mono text-foreground" title={repo.path}>{repo.label}</code>
-					<span> while in Agent workspace — link a folder for git &amp; PR tracking.</span>
-				</ItemDescription>
+				<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
+					<span className="truncate">
+						Edited <code className="font-mono text-foreground" title={repo.path}>{repo.label}</code> while in Agent workspace — link a folder for git &amp; PR tracking.
+					</span>
+				</ItemTitle>
 			</ItemContent>
 			<ItemActions className="shrink-0">
 				{onOpenFolderMenu ? (
