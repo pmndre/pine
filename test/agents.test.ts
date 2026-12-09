@@ -1179,3 +1179,62 @@ test("model stream watchdog aborts SSE keepalive-only stalls before and after fi
 	assert.equal(r3.status, "done", r3.error ?? "expected done");
 	assert.equal(r3.text, "HEALTHY-DONE");
 });
+
+test("a task handed on without waiting that pine's stop cuts off is answered for once after the start", async () => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {}, gonzo: {} } });
+	let released = false;
+	h.mock.state.scripts.slow = [{ until: () => released, text: "NEVER" }];
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "delegate", args: { agent: "gonzo", task: "@@REF:slow@@", wait: false } }] }]), ...owner });
+	const handed = h.pine.tasks.list({ agent: "gonzo", limit: 100 }).find((t) => t.meta.notify)!;
+	await until(() => h.pine.tasks.get(handed.id)?.status === "running", 5000, "the handed task at work");
+
+	await h.restart();
+	released = true;
+	const notes = () => h.pine.tasks.list({ agent: "main", limit: 100 }).filter((t) => t.kind === "notify");
+	await until(() => notes().some((t) => t.status === "done"), 5000, "the answer after the start");
+	assert.equal(h.pine.tasks.get(handed.id)?.status, "failed");
+	assert.match(notes()[0].prompt, /interrupted by a daemon restart/, "what stopped it is said");
+	await h.restart();
+	assert.equal(notes().length, 1, "a second start says nothing again");
+	await h.close();
+});
+
+test("the answer told after the start carries the outside-content mark the cut-off task read", async () => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {}, gonzo: {} } });
+	await h.pine.agents.run({ agent: "gonzo", session: "web", prompt: "a page", tainted: "a web page", ...owner } as any);
+	let released = false;
+	h.mock.state.scripts.reads = [{ tools: [{ name: "read_conversation", args: { name: "web" } }] }, { until: () => released, text: "NEVER" }];
+	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [{ name: "delegate", args: { agent: "gonzo", task: "@@REF:reads@@", wait: false } }] }]), ...owner });
+	const handed = h.pine.tasks.list({ agent: "gonzo", limit: 100 }).find((t) => t.meta.notify)!;
+	await until(() => h.toolResults().some((r) => r.includes("web")) && h.pine.tasks.get(handed.id)?.status === "running", 5000, "the handed task has read outside content");
+
+	await h.restart();
+	released = true;
+	const note = () => h.pine.tasks.list({ agent: "main", limit: 100 }).find((t) => t.kind === "notify");
+	await until(() => note()?.status === "done", 5000, "the answer after the start");
+	assert.ok(note()!.meta.tainted, "the mark survives the restart");
+	await h.close();
+});
+
+test("stopping a tainted owner prompt does not persist meta.tainted or reopen an answered question", async () => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	await h.pine.agents.run({ agent: "main", session: "web", prompt: "a page", tainted: "a web page", ...owner } as any);
+	await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		prompt: mockMsg([{ tools: [{ name: "question", args: { question: "Which one?", choices: ["A", "B"] } }] }, { text: "Asked." }]),
+		...owner,
+	});
+	assert.equal(h.pine.agents.openQuestions("main", "s").length, 1, "question starts open");
+
+	let released = false;
+	h.mock.state.scripts.ans = [{ tools: [{ name: "read_conversation", args: { name: "web" } }] }, { until: () => released, text: "NEVER" }];
+	const reply = h.pine.agents.submit({ agent: "main", session: "s", prompt: "@@REF:ans@@", ...owner });
+	await until(() => h.toolResults().some((r) => r.includes("web")) && h.pine.tasks.get(reply.id)?.status === "running", 5000, "owner prompt read outside content");
+
+	await h.restart();
+	released = true;
+	assert.equal(h.pine.tasks.get(reply.id)?.meta.tainted, undefined, "top-level owner prompt keeps clean input meta");
+	assert.equal(h.pine.agents.openQuestions("main", "s").length, 0, "answered question stays closed across restart");
+	await h.close();
+});

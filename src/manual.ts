@@ -80,6 +80,8 @@ const SYNONYMS: string[][] = [
 	["theme", "colour", "color", "colorscheme", "appearance", "skin", "dark", "light"],
 	// An agent's `scroll`: what somebody says who saw the conversation move when they sent a message.
 	["scroll", "scrolls", "scrolling", "scrolled", "jump", "jumps", "jumping", "glide", "glides"],
+	// Notifications: global or per-agent (`notify: false`, `set_notifications`).
+	["notify", "notification", "notifications", "alert", "alerts", "banner", "bell", "mute", "muted", "silence", "quiet", "unfocused", "autonomous", "set_notifications"],
 	["branch", "fork", "split", "offshoot", "copy", "duplicate", "clone", "sidetrack", "tangent"],
 	["worktree", "worktrees", "checkout", "isolated", "collide", "clash", "interfere", "overwrite", "simultaneously", "reenter", "re-enter", "worktreeinclude", "node_modules", "remove_worktree"],
 	// Boards: what somebody who has not heard the word calls agents that share tasks and findings.

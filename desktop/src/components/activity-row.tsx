@@ -92,6 +92,7 @@ export function ActivityRow({
 	onOpen,
 	onClearUnread,
 	availableWidth,
+	align = "end",
 	className,
 	noDrag,
 }: {
@@ -99,6 +100,7 @@ export function ActivityRow({
 	onOpen: (id: string) => void;
 	onClearUnread?: () => void;
 	availableWidth?: number;
+	align?: "start" | "end";
 	className?: string;
 	noDrag?: boolean;
 }) {
@@ -257,7 +259,7 @@ export function ActivityRow({
 				</TooltipTrigger>
 				<TooltipContent side="bottom">{summary}</TooltipContent>
 			</HoverTooltip>
-			<PopoverContent align="start" side="bottom" className="w-72 p-2" data-slot="activity-popover">
+			<PopoverContent align={align} side="bottom" className="w-72 p-2" data-slot="activity-popover">
 				<div className="flex min-h-6 items-center justify-between gap-2 px-1.5 pb-1.5">
 					<div className="flex items-center gap-1.5">
 						<span className="text-xs font-medium text-muted-foreground">Activity</span>

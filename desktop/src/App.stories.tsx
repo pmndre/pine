@@ -441,13 +441,10 @@ export const LensAllByFolder: Story = {
 		await expect(document.querySelector("[data-slot=lens-section][data-section=pinned]")).not.toBeNull();
 		await expect(document.querySelectorAll('[data-slot=project][data-folder="/home/me/dev/pine"] [data-worktree]')).toHaveLength(2);
 		await expect(document.querySelector("[data-slot=lens-section][data-section=no-folder]")).not.toBeNull();
-		// Opening + on a git repo offers "As worktree" checked by default and keeps the menu open when toggled.
+		// With several agents shown, opening + on a folder asks which agent to start with.
 		const repoNew = document.querySelector('[data-slot=project][data-folder="/home/me/dev/pine"] [data-project-action=new]')!;
 		await userEvent.click(repoNew);
-		const check = await waitFor(() => document.querySelector("[role=menu] [data-project-option=worktree]")!);
-		await expect(check).toHaveAttribute("aria-checked", "true");
-		await userEvent.click(check);
-		await waitFor(() => expect(document.querySelector("[role=menu] [data-project-option=worktree]")).toHaveAttribute("aria-checked", "false"));
+		await waitFor(() => expect(document.querySelectorAll("[role=menu] [data-agent]")).toHaveLength(3));
 		await userEvent.keyboard("{Escape}");
 	},
 };

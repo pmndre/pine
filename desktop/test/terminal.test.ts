@@ -402,6 +402,53 @@ for (const shell of process.platform === "win32" ? ["powershell.exe"] : pwsh ? [
 	});
 }
 
+test("terminal (zsh): first run waits for zle (no pre-prompt echo), recovers from stray ESC before bracketed paste, and excludes next-prompt noise from output", { skip: !fs.existsSync("/bin/zsh") && "no zsh" }, async () => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-terminal-")));
+	fs.writeFileSync(path.join(dir, ".zshrc"), "PS1='PROMPT> '\n__osc7() { printf '\\033]7;file://host/dir\\033\\\\'; }\nprecmd_functions+=(__osc7)\n");
+	let out = "";
+	const runs: RunReport[] = [];
+	const terms = new Terminals(
+		{ data: (_id, data) => (out += data), exit: () => {}, run: (_id, r) => runs.push(r) },
+		{ env: async () => ({ ...process.env, SHELL: "/bin/zsh", HOME: dir, ZDOTDIR: dir, WEZTERM_SHELL_SKIP_ALL: "1" }), hooks: path.join(dir, ".hooks"), stillRunningMs: 5000 },
+	);
+	const until = async (what: () => boolean, ms = 5000) => {
+		const end = Date.now() + ms * Math.max(1, Number(process.env.PINE_TEST_PATIENCE) || 1);
+		while (!what()) {
+			if (Date.now() > end) throw new Error(`waited in vain; output: ${JSON.stringify(out)}`);
+			await new Promise((r) => setTimeout(r, 20));
+		}
+	};
+	try {
+		await terms.open("main:zle", dir, 60, 24);
+		await terms.run("main:zle", "true");
+		await until(() => runs.length === 1);
+		assert.equal(runs[0].code, 0);
+		// The command must not be echoed by the kernel PTY before the prompt is drawn.
+		const promptAt = out.indexOf("PROMPT> ");
+		const cmdAt = out.indexOf("true");
+		assert.ok(promptAt >= 0 && cmdAt > promptAt, `expected PROMPT> before command echo: ${JSON.stringify(out)}`);
+		// Silent command output must not include zsh's PROMPT_SP (%) or the next prompt's OSC 7 / PS1.
+		assert.equal(runs[0].output, "", `expected clean empty output, got: ${JSON.stringify(runs[0].output)}`);
+
+		// A stray ESC at the idle prompt must not break the next bracketed-pasted run into literal [200~...~.
+		terms.write("main:zle", "\x1b");
+		await terms.run("main:zle", "echo after-esc-ok");
+		await until(() => runs.length === 2);
+		assert.equal(runs[1].code, 0);
+		assert.match(runs[1].output, /after-esc-ok/);
+		assert.doesNotMatch(out, /\[200~echo|bad pattern/);
+
+		// Output without a trailing newline is kept intact without zsh's PROMPT_SP marker.
+		await terms.run("main:zle", "printf no-nl");
+		await until(() => runs.length === 3);
+		assert.equal(runs[2].code, 0);
+		assert.equal(runs[2].output, "no-nl");
+	} finally {
+		terms.closeAll();
+		fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+	}
+});
+
 test("terminal: run() enforces runnable() in the main process against escape and control sequences", { skip: posix }, async () => {
 	const w = world();
 	try {

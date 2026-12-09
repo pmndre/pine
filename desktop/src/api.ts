@@ -187,6 +187,8 @@ export interface AgentInfo {
 	initials?: string;
 	/** Where its conversations go when the owner sends a message (`Scroll`). A pine older than it says nothing: top, as it did then. */
 	scroll?: Scroll;
+	/** Whether UIs send notifications when this agent finishes, stops, or needs input while unfocused. Omitted on older daemons (default true). */
+	notify?: boolean;
 	workspace: string;
 	model: string;
 	/** True when this agent has its own per-agent model override in agent.json rather than inheriting defaults.model. */
@@ -501,6 +503,7 @@ export interface AgentDetail {
 	color?: string;
 	initials?: string;
 	scroll?: Scroll;
+	notify?: boolean;
 	workspace: string;
 	designsDir?: string;
 	dir: string;
@@ -518,6 +521,8 @@ export interface AgentDetail {
 	subagents?: boolean;
 	subagentWait?: SubagentWait;
 	defaultSubagentWait?: SubagentWait;
+	standardSkills?: boolean;
+	defaultStandardSkills?: boolean;
 	network: boolean;
 	read: string[];
 	write: string[];
@@ -605,6 +610,12 @@ export interface Skill {
 	managed: boolean;
 	/** In a skill folder of the agent's: a file in the agent's workspace, which the agent edits itself. */
 	own?: boolean;
+	/** Loaded from ~/.agents/skills. */
+	standard?: boolean;
+	/** Loaded from .agents/skills or .claude/skills in an opened project folder. */
+	project?: boolean;
+	/** When set on a global skill, only these agents currently load it. */
+	agents?: string[];
 	folder?: string;
 	/** The installed extension that brought this skill. */
 	fromExtension?: string;

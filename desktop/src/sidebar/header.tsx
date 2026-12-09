@@ -1,4 +1,4 @@
-import { FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -17,7 +17,7 @@ import { contextMenu } from "@/components/page-menu";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
-import { FILTER_LABEL, FILTERS, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
+import { FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, SORT_BY, SORT_LABEL } from "../lenses.ts";
 import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
@@ -54,7 +54,7 @@ export function SidebarActivity({
 	const { width } = useResizeObserver({ ref: box as RefObject<HTMLDivElement> });
 	const waiting = s.waitingForDaemon;
 	return (
-		<div ref={box} className={cn("flex min-w-0 flex-1 items-center", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
+		<div ref={box} className={cn("flex min-w-0 flex-1 items-center justify-end", waiting && "pointer-events-none opacity-50")} inert={waiting || undefined}>
 			<ActivityRow calling={calling} onOpen={onOpenCalling} onClearUnread={onClearUnread} availableWidth={width} noDrag={noDrag} />
 		</div>
 	);
@@ -164,11 +164,22 @@ function LensToolbar() {
 				<New />
 				<ViewMenu
 					groups={groupByOptions(lens, s.scope)}
-					group={s.groupBys(lens)}
-					onGroup={(g) => s.setGroupBy(g)}
+					group={s.groupBys(lens).filter((g): g is Exclude<GroupBy, "none"> => g !== "none")}
 					onToggleGroup={(g) => s.toggleGroupBy(g)}
+					onReorderGroup={(next) => s.setGroupBy(next)}
 					// One order for the conversations, in every grouping; the automations have their own.
-					sort={lens === "all" ? { options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })), by: sort.by, up: sort.up, onBy: (by) => s.setSort({ by }), onUp: (up) => s.setSort({ up }) } : undefined}
+					sort={
+						lens === "all"
+							? {
+									options: SORT_BY.map((by) => ({ value: by, label: SORT_LABEL[by] })),
+									by: sort.by,
+									up: sort.up,
+									onToggleBy: (by) => s.toggleSortBy(by),
+									onReorderBy: (by) => s.setSort({ by }),
+									onUp: (up) => s.setSort({ up }),
+								}
+							: undefined
+					}
 					filters={FILTERS[lens].map((f) => ({ value: f, label: FILTER_LABEL[f] }))}
 					active={view.filters}
 					count={counts}
@@ -191,6 +202,10 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 			<CommandItem forceMount value="new group" data-agent-action="group" onSelect={() => (close(), void s.newGroup(a.id))}><FolderPlusIcon />New group…</CommandItem>
 			<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => onEdit("rename")}><PencilLineIcon />Rename…</CommandItem>
 			<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => onEdit("color")}><PaletteIcon />Avatar…</CommandItem>
+			<CommandItem forceMount value={a.notify === false ? "turn on notifications unmute" : "mute notifications"} data-agent-action="notify" onSelect={() => (close(), void s.notifyAgent(a.id, a.notify === false))}>
+				{a.notify === false ? <BellIcon /> : <BellOffIcon />}
+				{a.notify === false ? "Turn on notifications" : "Mute notifications"}
+			</CommandItem>
 			<CommandItem forceMount value="agent settings" data-agent-action="settings" onSelect={() => (close(), s.openSettings("agents", a.id))}><SettingsIcon />Agent settings…</CommandItem>
 			{a.main ? null : <CommandItem forceMount value="remove" data-agent-action="remove" data-variant="destructive" onSelect={() => (close(), void s.removeAgent(a.id))}><Trash2Icon />Remove {a.id}…</CommandItem>}
 		</CommandGroup>

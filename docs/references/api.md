@@ -16,7 +16,7 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 | `POST /notices/<id>` | `{ answer: "later" \| "seen" }`: dismiss or acknowledge a notice; returns updated `{ notices }` |
 | `GET /chrome` | Browser extension state (`browsers`, `connected`, `store`, etc.) |
 | `POST /chrome` | `{ connect: true \| false }`: register or unregister native messaging host for Chrome/Brave/Edge |
-| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `modelProblem?` |
+| `GET /agents` | Agent list: `id`, `main`, `description`, `color?`, `initials?`, `scroll`, `notify`, `workspace`, `model`, `ownModel?`, `onboarded?` (on main), `thinking`, `mode`, `delegates`, `modelProblem?` |
 | `GET /approvals` | Pending approvals (including `critical`, `tainted`, `holds`, `remember`, `inputs`) |
 | `GET /work` | Active and queued work summary across agents |
 | `GET /git/status` | Git/PR/CI status for active conversation folders (`?fresh=1` bypasses cache) |
@@ -42,9 +42,9 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /agents` | `{ id, instructions, description?, color?, model?, tools? }`: create agent (`pine agent add`) |
-| `GET /agents/<id>/detail` | Full config, `context` (extra instruction files from `agent.json`, as full paths), `designsDir`, `subagents`, `subagentWait?`, `defaultSubagentWait`, `cleanup`, `defaultCleanup`, `holdings` (`?brief=1` skips workspace file listing), and `files` (`instructions`, `soul`, `tooling`, `memory`, `rules`) |
-| `POST /agents/<id>/update` | `{ color?, initials?, scroll?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, context?, subagentWait?, cleanup? }` (`context`: full new list of existing file paths; `[]` clears and refreshes cached instruction prefixes) |
+| `POST /agents` | `{ id, instructions, description?, color?, notify?, model?, tools? }`: create agent (`pine agent add`) |
+| `GET /agents/<id>/detail` | Full config, `context` (extra instruction files from `agent.json`, as full paths), `designsDir`, `subagents`, `subagentWait?`, `defaultSubagentWait`, `standardSkills?`, `defaultStandardSkills`, `cleanup`, `defaultCleanup`, `holdings` (`?brief=1` skips workspace file listing), and `files` (`instructions`, `soul`, `tooling`, `memory`, `rules`) |
+| `POST /agents/<id>/update` | `{ color?, initials?, scroll?, notify?, instructions?, soul?, tooling?, model?, thinking?, mode?, tools?, delegates?, network?, read?, write?, forget?, listen?, publish?, context?, standardSkills?, subagentWait?, cleanup? }` (`context`: full new list of existing file paths; `[]` clears and refreshes cached instruction prefixes) |
 | `POST /agents/<id>/id` | `{ agent, to }`: rename agent (`agent` must match `<id>`; `409` while busy) |
 | `POST /agents/<id>/erase` | `{ agent, keepFiles? }`: delete agent (`agent` must match `<id>`) |
 | `GET /agents/<id>/model?session=` | Effective `model`, per-conversation `override?`, `modelProblem?` |

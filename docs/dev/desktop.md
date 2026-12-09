@@ -97,9 +97,12 @@ The app's resources (`Pine.app/Contents/Resources` on a Mac, `resources/` elsewh
 | `wsl/` | On Windows: Node for Linux, for the pine the app brings into a WSL distribution (`electron/wsl.ts`) |
 
 The macOS minimum is the older of Electron's and the carried Node's (`oldestMacOsForApp`). On Linux
-the program is `pine-desktop`, not `pine` (a .deb puts it into `/usr/bin`). Nothing is signed on
-Linux and Windows here; a release signs the Windows programs between `--dir` and `--prepackaged`
-(SignPath, `desktop/signpath/`).
+the program is `pine-desktop`, not `pine` (a .deb puts it into `/usr/bin`). The window carries the
+name `pine-desktop` too (`desktopName` in `desktop/package.json`: the Wayland app_id and X11
+WM_CLASS), and the packer names the .desktop file after it (`syncDesktopName`), so a dock links the
+window to its launcher and can pin it; `test/desktop-entry.test.ts` keeps it equal to the metainfo's
+`<launchable>`. Nothing is signed on Linux and Windows here; a release signs the Windows programs
+between `--dir` and `--prepackaged` (SignPath, `desktop/signpath/`).
 
 The Mac app is always signed with the hardened runtime. Whom for is set in the environment:
 
@@ -216,7 +219,7 @@ desktop/
     api.ts         the control API, typed
     App.tsx        the window: side bar, tab groups, dialogs for keys, updates and the browser
     dock.ts        a window's arrangement of tabs: a tree of splits and groups (no DOM)
-    ApprovalDialog.tsx, components/question-card.tsx  an approval; question cards (an agent's questions inline in the chat; pine's own steps and a sign-in's choice above the input)
+    ApprovalDialog.tsx, components/question-card.tsx  an approval; collapsible question cards above the input (agent questions, pine's own steps, sign-in choices) and their collapsed summary bar
     Palette.tsx, PickDialog.tsx  everything by name; a choice from a list
     Conversation.tsx, Composer.tsx, markdown.tsx  a conversation, the input, an answer drawn
     CodePanel.tsx  the side panel; Board.tsx its Board tab; Browser.tsx its browser

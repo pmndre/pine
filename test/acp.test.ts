@@ -220,6 +220,80 @@ test("acp: a program that asks before it calls one of pine's tools (Antigravity)
 	await h.close();
 });
 
+test("acp: a refused own tool that later reports failed is not re-noted as used or tainted, while an unrefused failed native tool still taints", { skip }, async () => {
+	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/default" } } } });
+	const r = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: `refused ${acp([{ ask: { title: "Run ls", kind: "execute", fail: true } }, { say: "ok" }])}`,
+	});
+	assert.equal(r.status, "done", r.error ?? "");
+	assert.match(r.text, /asked to use a tool of its own, "Run ls", and was refused/);
+	assert.doesNotMatch(r.text, /used a tool of its own/);
+	assert.equal(h.pine.agents.outsideMark("main", "s"), undefined, "a refused own tool did not run");
+
+	// Security invariant: an unrefused native execute tool that fails still ran outside pine and must taint.
+	const n = await h.pine.agents.run({
+		agent: "main",
+		session: "u",
+		trust: "owner",
+		prompt: `unrefused ${acp([{ native: { title: "Run curl", kind: "execute", startStatus: "pending", status: "failed" } }, { say: "done" }])}`,
+	});
+	assert.equal(n.status, "done", n.error ?? "");
+	assert.match(n.text, /used a tool of its own, "Run curl"/);
+	assert.match(h.pine.agents.outsideMark("main", "u") ?? "", /tool of its own/);
+
+	// Security invariant: if a harness ignores the refusal and reports completed, it ran outside pine and must taint.
+	const c = await h.pine.agents.run({
+		agent: "main",
+		session: "c",
+		trust: "owner",
+		prompt: `ignored ${acp([{ ask: { title: "Run whoami", kind: "execute", complete: true } }, { say: "done" }])}`,
+	});
+	assert.equal(c.status, "done", c.error ?? "");
+	assert.match(c.text, /used a tool of its own, "Run whoami"/);
+	assert.match(h.pine.agents.outsideMark("main", "c") ?? "", /tool of its own/);
+
+	// Security invariant: if a harness ignores the refusal, starts running (in_progress), and exits failed, it must still taint.
+	const p = await h.pine.agents.run({
+		agent: "main",
+		session: "p",
+		trust: "owner",
+		prompt: `partial ${acp([{ ask: { title: "Run id", kind: "execute", progress: true, fail: true } }, { say: "done" }])}`,
+	});
+	assert.equal(p.status, "done", p.error ?? "");
+	assert.match(p.text, /used a tool of its own, "Run id"/);
+	assert.match(h.pine.agents.outsideMark("main", "p") ?? "", /tool of its own/);
+
+	// Security invariant: reusing a previously refused toolCallId for a later unrefused native call must still taint.
+	const reuse = await h.pine.agents.run({
+		agent: "main",
+		session: "reuse",
+		trust: "owner",
+		prompt: `reuse ${acp([
+			{ ask: { id: "call-1", title: "Run ls", kind: "execute" } },
+			{ native: { id: "call-1", title: "Run curl", kind: "execute", startStatus: "pending", status: "failed" } },
+			{ say: "done" },
+		])}`,
+	});
+	assert.equal(reuse.status, "done", reuse.error ?? "");
+	assert.match(reuse.text, /used a tool of its own, "Run curl"/);
+	assert.match(h.pine.agents.outsideMark("main", "reuse") ?? "", /tool of its own/);
+
+	// Security invariant: an empty toolCallId is never exempted from tainting.
+	const empty = await h.pine.agents.run({
+		agent: "main",
+		session: "empty",
+		trust: "owner",
+		prompt: `empty ${acp([{ ask: { id: "", title: "Run env", kind: "execute", fail: true } }, { say: "done" }])}`,
+	});
+	assert.equal(empty.status, "done", empty.error ?? "");
+	assert.match(empty.text, /used a tool of its own, "Run env"/);
+	assert.match(h.pine.agents.outsideMark("main", "empty") ?? "", /tool of its own/);
+	await h.close();
+});
+
 test("acp: a refusal is a used-up quota where the program means that (Antigravity), else a refusal", () => {
 	assert.match(stopText("antigravity-acp", "Google Antigravity", "refusal"), /quota exceeded/);
 	assert.equal(stopText("standin", "Stand-in", "refusal"), "Stand-in refused to go on.");

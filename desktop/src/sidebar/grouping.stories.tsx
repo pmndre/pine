@@ -122,6 +122,19 @@ export const FolderThenAgent: Story = {
 
 export const AgentThenFolderThenTime: Story = {
 	args: { lens: "all", group: ["agent", "folder", "time"] },
+	play: async ({ canvasElement, userEvent }) => {
+		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=agent-section]")).toHaveLength(3));
+		const calls: unknown[] = [];
+		const orig = store.openDraft.bind(store);
+		store.openDraft = (async (opts) => (calls.push(opts), undefined)) as typeof store.openDraft;
+		try {
+			const devPineNew = canvasElement.querySelector('[data-slot=agent-section][data-agent=dev] [data-slot=project][data-folder="/home/me/code/pine"] [data-project-action=new]')!;
+			await userEvent.click(devPineNew);
+			await expect(calls).toEqual([{ agent: "dev", folder: PINE }]);
+		} finally {
+			store.openDraft = orig;
+		}
+	},
 };
 
 /** Flush mode with All agents grouped by Agent: conversation icons center beneath each 24px avatar and titles share the agent name's left edge. */

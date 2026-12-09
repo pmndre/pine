@@ -426,6 +426,9 @@ const made = await packApp({
 			category: "Development",
 			// Not `pine`: a .deb puts the program into /usr/bin under this name, where the pine command may be.
 			executableName: "pine-desktop",
+			// The .desktop file is named after package.json's desktopName, the name Electron gives the window
+			// (Wayland app_id, X11 WM_CLASS): so the dock links the window to it and can pin it.
+			syncDesktopName: true,
 			synopsis: "The desktop app for pine",
 			maintainer: "pine contributors",
 			artifactName: "Pine-${version}-${arch}.${ext}",

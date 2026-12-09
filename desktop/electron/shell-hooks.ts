@@ -28,6 +28,7 @@ const ZSH: Record<string, string> = {
 	".zshrc": `if [ "$HISTFILE" = "$ZDOTDIR/.zsh_history" ]; then HISTFILE="$PINE_USER_ZDOTDIR/.zsh_history"; fi
 ${zshSource(".zshrc")}
 __pine_ran=
+__pine_zle_hook=
 __pine_preexec() { __pine_ran=1; printf '\\033]133;C\\007'; }
 __pine_precmd_first() {
 	local c=$?
@@ -36,8 +37,15 @@ __pine_precmd_first() {
 }
 __pine_precmd_last() {
 	printf '\\033]133;A\\007'
+	if [ -z "$__pine_zle_hook" ] || ! [[ -o zle ]]; then printf '\\033]133;B\\007'; fi
 }
+__pine_zle_init() { printf '\\033]133;B\\007'; }
+if autoload -Uz add-zle-hook-widget 2>/dev/null && add-zle-hook-widget line-init __pine_zle_init 2>/dev/null; then
+	__pine_zle_hook=1
+fi
 # First for the command's exit code, and last so user precmd hooks (Starship, p10k, etc.) finish any terminal queries before 133;A.
+# 133;B fires from zle-line-init once ZLE has switched the PTY out of cooked echo mode and drawn the prompt.
+typeset -ga precmd_functions preexec_functions
 precmd_functions=(__pine_precmd_first $precmd_functions __pine_precmd_last)
 preexec_functions+=(__pine_preexec)
 `,
@@ -119,12 +127,15 @@ if (Get-Module -Name PSReadLine) {
 /** A shell's name without its folder and, on Windows, its extension: "bash" for Git Bash's bash.exe. */
 const shellName = (file: string) => path.basename(file.replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/, "");
 
+export type ShellKind = "zsh" | "bash" | "powershell" | "other";
+
 export interface Launch {
 	file: string;
 	args: string[];
 	env: Record<string, string>;
 	/** Whether the shell reports when a command has ended. */
 	marks: boolean;
+	shell: ShellKind;
 }
 
 /**
@@ -140,7 +151,7 @@ export function withHooks(file: string, args: string[], env: Record<string, stri
 			fs.mkdirSync(zdot, { recursive: true });
 			for (const [f, text] of Object.entries(ZSH)) fs.writeFileSync(path.join(zdot, f), text);
 			const was = env.ZDOTDIR;
-			return { file, args, env: { ...env, ...extra, PINE_USER_ZDOTDIR: was || env.HOME || "", ...(was ? { PINE_ZDOTDIR_WAS: "1" } : {}), ZDOTDIR: zdot }, marks: true };
+			return { file, args, env: { ...env, ...extra, PINE_USER_ZDOTDIR: was || env.HOME || "", ...(was ? { PINE_ZDOTDIR_WAS: "1" } : {}), ZDOTDIR: zdot }, marks: true, shell: "zsh" };
 		}
 		if (name === "bash") {
 			fs.mkdirSync(dir, { recursive: true });
@@ -148,18 +159,18 @@ export function withHooks(file: string, args: string[], env: Record<string, stri
 			fs.writeFileSync(rc, BASH);
 			// --rcfile is read by an interactive shell that is not a login shell; the file does what a login would.
 			// (Git Bash reads a Windows path with forward slashes.)
-			return { file, args: [...args.filter((a) => a !== "-l" && a !== "--login"), "--rcfile", process.platform === "win32" ? rc.replaceAll("\\", "/") : rc, "-i"], env: { ...env, ...extra }, marks: true };
+			return { file, args: [...args.filter((a) => a !== "-l" && a !== "--login"), "--rcfile", process.platform === "win32" ? rc.replaceAll("\\", "/") : rc, "-i"], env: { ...env, ...extra }, marks: true, shell: "bash" };
 		}
 		if (name === "pwsh" || name === "powershell") {
 			// The hooks go as the command itself, encoded as PowerShell wants it (UTF-16, base64): no file is run, so
 			// no execution policy refuses them, and nothing in them has to be quoted for a command line.
 			const encoded = Buffer.from(POWERSHELL, "utf16le").toString("base64");
-			return { file, args: [...args, "-NoLogo", ...(plain ? ["-NoProfile"] : []), "-NoExit", "-EncodedCommand", encoded], env, marks: true };
+			return { file, args: [...args, "-NoLogo", ...(plain ? ["-NoProfile"] : []), "-NoExit", "-EncodedCommand", encoded], env, marks: true, shell: "powershell" };
 		}
 	} catch {
 		// a folder that cannot be written: the shell runs without marks
 	}
-	return { file, args, env, marks: false };
+	return { file, args, env, marks: false, shell: "other" };
 }
 
 /** A mark in what a shell printed. */

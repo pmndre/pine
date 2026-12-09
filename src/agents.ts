@@ -17,9 +17,9 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, renameConversationSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
+import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
@@ -555,6 +555,7 @@ interface Steering {
 	/** What the work is given: the owner's message with pine's word that it is to be answered. */
 	said: string;
 	kind: Task["kind"];
+	label?: string;
 	images?: ImageRef[];
 	tainted?: string;
 	reply?: Task["reply"];
@@ -1097,6 +1098,7 @@ export class AgentManager {
 		for (const t of this.tasks.byStatus("running")) this.finish(t, "failed", "", INTERRUPTED, undefined);
 		for (const t of this.tasks.byStatus("pending")) this.enqueue(t);
 		this.batchesLeft();
+		this.notifiesLeft();
 		// A task of a board that a run of the last start still held is open again: no run survived.
 		this.boards.releaseStale(() => false);
 		this.goals.restore();
@@ -1265,9 +1267,9 @@ export class AgentManager {
 	async sessionModelInfo(agentId: string, session: string): Promise<{ model?: string; override?: string; modelProblem?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const available = new Set(await this.availableModels());
 		const override = this.sessionModel(agentId, session);
 		const model = override ?? agent.model ?? this.cfg.defaults.model;
-		const available = new Set(await this.availableModels());
 		const problem = this.modelProblem(model, available);
 		return { ...(model ? { model } : {}), ...(override ? { override } : {}), ...(problem ? { modelProblem: problem } : {}) };
 	}
@@ -1610,7 +1612,8 @@ export class AgentManager {
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, references, body, tainted: o.tainted, answers: o.answers } });
+				const label = o.label ?? `steered into #${into.id}`;
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, references, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1622,10 +1625,10 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -1646,7 +1649,7 @@ export class AgentManager {
 			reply: o.reply,
 			meta: {
 				images,
-				notify: o.notify,
+				notify: o.notify ? { ...o.notify, untold: true } : undefined,
 				chain: o.parent ? [...(o.parent.meta.chain ?? []), o.parent.agent] : [],
 				leaf: o.leaf || o.parent?.meta.leaf || undefined,
 				tools: o.tools,
@@ -3667,6 +3670,11 @@ export class AgentManager {
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
 	}
 
+	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */
+	agentsChanged(agentId?: string): void {
+		this.bus.publish("pine/agents", agentId ? { id: agentId } : {}, { persist: false, source: "pine" });
+	}
+
 	/**
 	 * Open a tab on a conversation, or close the tab, for the main agent's set_conversation: the
 	 * list of tabs a UI opens with is changed, and a UI that is running follows. Closing does what
@@ -3778,6 +3786,7 @@ export class AgentManager {
 		const made = createAgent(this.cfg, spec);
 		this.sources?.agentsChanged();
 		this.schedules?.agentsChanged();
+		this.agentsChanged(made.id);
 		await this.refreshSessions();
 		this.log.info(`created the agent ${made.id}`);
 		return made;
@@ -3803,6 +3812,8 @@ export class AgentManager {
 			}
 		}
 		await this.refreshSessions(change.delegates ? undefined : [agentId]);
+		if (change.standardSkills !== undefined) this.lookAtSkills();
+		this.agentsChanged(agentId);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
 		return { lines: checked.lines, warnings: checked.warnings };
 	}
@@ -5578,7 +5589,7 @@ export class AgentManager {
 				} else {
 					// Direct owner `/skill:<name>` or `/skill:<pack>:<name>` prompts expand daemon-side (never on untrusted, event or leaf runs).
 					const conversation = this.permSession(task).replace(/~u$/, "");
-					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt)) ?? task.prompt) : task.prompt;
+					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt, live.folder)) ?? task.prompt) : task.prompt;
 					// Nobody but the daemon writes a note; an incoming text (or skill file) that carries the tag loses it.
 					let prompt = expanded.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
 					this.lookAtSkills();
@@ -5653,6 +5664,7 @@ export class AgentManager {
 							prompt: s.text,
 							trust: live.trust,
 							kind: s.kind,
+							label: s.label,
 							images: s.images,
 							tainted: s.tainted,
 							reply: s.reply,
@@ -5693,7 +5705,7 @@ export class AgentManager {
 	 * Whether the skill files pine cannot read are others than last time. Said in the log and on
 	 * pine/skills, which holds a count and no word of a file: a UI asks the control API which they are.
 	 */
-	private lookAtSkills(): void {
+	lookAtSkills(): void {
 		try {
 			const list = allUnreadSkills(this.cfg);
 			const now = list.map((s) => `${s.agent ?? ""} ${s.file} ${s.why}`).join("\n");
@@ -5885,11 +5897,56 @@ export class AgentManager {
 		}
 	}
 
+	/** Tasks handed on without waiting that ended while pine stopped: their asker is told now (`TaskMeta.notify`). */
+	private notifiesLeft(): void {
+		for (const t of this.tasks.untoldNotifies()) {
+			if (!t.meta.notify?.untold) continue;
+			const { untold: _, ...notify } = t.meta.notify;
+			const meta = { ...t.meta, notify };
+			this.tasks.update(t.id, { meta });
+			this.tellAsker({ ...t, meta });
+		}
+	}
+
+	/** The answer of a task handed on without waiting goes to the conversation that handed it on (`TaskMeta.notify`). */
+	private tellAsker(task: Task): void {
+		const n = task.meta.notify;
+		if (!n || task.status === "cancelled" || !this.cfg.agents[n.agent]) return;
+		const { status, error } = task;
+		const text = task.result ?? "";
+		const threadName = task.kind === "thread" ? (this.nameOf(task.agent, task.session) ?? task.session) : undefined;
+		const head = task.kind === "thread" ? `[answer from conversation "${threadName}" (${task.agent}:${task.session})]` : `[answer to task #${task.id} that you handed to agent ${task.agent}]`;
+		const noteLabel = task.kind === "thread" ? (status === "done" ? `${task.agent} (${threadName}) answered` : `${task.agent} (${threadName}) could not finish`) : status === "done" ? `${task.agent} answered task #${task.id}` : `${task.agent} could not finish task #${task.id}`;
+		try {
+			const parsed = n.session.startsWith("_t") ? { session: "main", level: undefined } : parseSessionKey(n.session);
+			this.submit({
+				agent: n.agent,
+				session: parsed.session,
+				level: parsed.level,
+				kind: "notify",
+				// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
+				prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
+				shown: status === "done" ? text : `It failed: ${error ?? status}`,
+				label: noteLabel,
+				trust: task.meta.trust,
+				tainted: this.resultOf(task).tainted ?? (task.kind === "thread" ? this.outsideMark(task.agent, task.session) : undefined),
+				event: { id: task.event ?? 0, hops: task.hops + 1, trust: task.meta.trust ?? "untrusted" } as PineEvent,
+			});
+		} catch (e) {
+			this.log.warn(`could not deliver result of task #${task.id} to ${n.agent}`, errText(e));
+		}
+	}
+
 	private finish(task: Task, status: TaskStatus, text: string, error: string | undefined, stats: Task["meta"]["stats"]): void {
-		// A sub-agent nobody waits for that pine's stop ends was not taken back by anybody: after the start its
-		// conversation is told it was cut off (`batchesLeft`), where a cancelled one would be passed over in silence.
-		if (this.stopping && status === "cancelled" && task.meta.batch) [status, error] = ["failed", INTERRUPTED];
-		const meta = { ...task.meta, stats };
+		// A sub-agent or a handed-on task nobody waits for that pine's stop ends was not taken back by anybody: after the
+		// start its asker is told it was cut off (`batchesLeft`, `notifiesLeft`), where a cancelled one would be passed over in silence.
+		if (this.stopping && status === "cancelled" && (task.meta.batch || task.meta.notify)) [status, error] = ["failed", INTERRUPTED];
+		// Its asker is told after the start, when the outside-content mark of this run is no longer held in memory: keep it on
+		// batch/notify tasks only (writing `meta.tainted` onto top-level owner prompts would affect `ANSWERED_BY_MESSAGE`).
+		const tainted = this.stopping && (task.meta.batch || task.meta.notify) ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
+		// Told now, unless pine stops: then `notifiesLeft` tells it after the start.
+		const notify = !this.stopping && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
+		const meta = { ...task.meta, stats, notify, ...(tainted ? { tainted } : {}) };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
 		const done: Task = { ...task, status, result: text, error, meta };
 		const source = `agent:${task.agent}`;
@@ -5908,30 +5965,7 @@ export class AgentManager {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
 			this.bus.publish(task.reply.topic, { ...(task.reply.payload ?? {}), text: body, agent: task.agent, task: task.id, ...(status !== "done" ? { failed: true } : {}) }, { source, cause, hop: true });
 		}
-		if (task.meta.notify && status !== "cancelled" && this.cfg.agents[task.meta.notify.agent] && !this.stopping) {
-			const n = task.meta.notify;
-			const threadName = task.kind === "thread" ? (this.nameOf(task.agent, task.session) ?? task.session) : undefined;
-			const head = task.kind === "thread" ? `[answer from conversation "${threadName}" (${task.agent}:${task.session})]` : `[answer to task #${task.id} that you handed to agent ${task.agent}]`;
-			const noteLabel = task.kind === "thread" ? (status === "done" ? `${task.agent} (${threadName}) answered` : `${task.agent} (${threadName}) could not finish`) : status === "done" ? `${task.agent} answered task #${task.id}` : `${task.agent} could not finish task #${task.id}`;
-			try {
-				const parsed = n.session.startsWith("_t") ? { session: "main", level: undefined } : parseSessionKey(n.session);
-				this.submit({
-					agent: n.agent,
-					session: parsed.session,
-					level: parsed.level,
-					kind: "notify",
-					// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
-					prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
-					shown: status === "done" ? text : `It failed: ${error ?? status}`,
-					label: noteLabel,
-					trust: task.meta.trust,
-					tainted: this.resultOf(done).tainted ?? (task.kind === "thread" ? this.outsideMark(task.agent, task.session) : undefined),
-					event: { id: task.event ?? 0, hops: task.hops + 1, trust: task.meta.trust ?? "untrusted" } as PineEvent,
-				});
-			} catch (e) {
-				this.log.warn(`could not deliver result of task #${task.id} to ${n.agent}`, errText(e));
-			}
-		}
+		if (!this.stopping) this.tellAsker(done);
 		try {
 			this.batchAfter(done);
 		} catch (e) {
@@ -6307,6 +6341,12 @@ export class AgentManager {
 			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
 			if (!roots.read.includes(dir)) roots.read.push(dir);
 		}
+		// Standard cross-tool skills (~/.agents/skills and opened folder .agents/skills, .claude/skills), read-only in the sandbox.
+		const standard = standardSkillPaths(cfg, agent, folder);
+		for (const dir of standard.sandboxReadRoots) {
+			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
+			if (!roots.read.includes(dir)) roots.read.push(dir);
+		}
 		if (folder) {
 			roots.cwd = roots.folder = folder;
 			roots.read.push(folder);
@@ -6413,9 +6453,27 @@ export class AgentManager {
 		const conversation = ephemeral && this.permSession(task) === task.session ? "main" : this.permSession(task).replace(/~u$/, "");
 		// Skills set up by tool call: those for all agents and those of this conversation. The agent's own are found in its folder.
 		const moreSkills = skillDirs(cfg, agent, conversation);
+		const localDir = conversation === "main" ? [] : [localSkillsDir(agent, conversation)].filter((d) => fs.existsSync(d));
+		const ownSkillsDir = fs.existsSync(agentSkillsDir(agent)) ? [agentSkillsDir(agent)] : [];
+		const globalDir = fs.existsSync(globalSkillsDir(cfg)) ? [globalSkillsDir(cfg)] : [];
+		const trustedWorkspaceSkills = agent.trustWorkspace
+			? [path.join(roots.workspace, ".pi", "skills"), path.join(roots.workspace, ".agents", "skills")].filter((d) => fs.existsSync(d))
+			: [];
+		// Precedence order (nearest wins): conversation -> project -> agent -> global -> installed extensions -> ~/.agents/skills -> trusted workspace.
+		const orderedSkillPaths = [
+			...localDir,
+			...standard.projectDirs,
+			...ownSkillsDir,
+			...agent.skills,
+			...globalDir,
+			...cfg.skills,
+			...installed.skills,
+			...(standard.userDir ? [standard.userDir] : []),
+			...trustedWorkspaceSkills,
+		];
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
+		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...standard.ownedRoots, ...(agent.trustWorkspace ? [roots.workspace] : [])];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {
 			const settingsManager = SettingsManager.create(o.cwd, agent.dir, { projectTrusted: agent.trustWorkspace });
@@ -6441,9 +6499,11 @@ export class AgentManager {
 					systemPromptOverride: (base: string | undefined) => base ?? basePrompt(this.cfg, agent, trust),
 					extensionFactories,
 					additionalExtensionPaths: [...cfg.extensions, ...agent.extensions, ...installed.extensions],
-					additionalSkillPaths: [...cfg.skills, ...agent.skills, ...moreSkills, ...installed.skills],
-					// pi also discovers skills and instruction files in the user's home and in the folders
-					// above the workspace. An agent gets only what its own configuration names.
+					// Disable pi's ambient skill walking (parent dirs, ~/.pi, unconditional ~/.agents/skills)
+					// and supply pine's exact ordered, validated skill paths instead.
+					noSkills: true,
+					additionalSkillPaths: orderedSkillPaths,
+					// Defense in depth: every loaded skill file must resolve inside an owned root.
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
@@ -7820,7 +7880,7 @@ export class AgentManager {
 			if (ownTypes.length) lines.push(`Kinds of event source this pine has besides the built-in ones: ${ownTypes.map((t) => `${t.name} (${t.summary}. Options: ${describeOptions(t.options)})`).join("; ")}`);
 		}
 		// A skill file pine cannot read is a skill the agent does not know it should have.
-		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm)) : [];
+		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm), live.folder) : [];
 		if (unread.length) lines.push(unreadText(unread, agent.workspace));
 		// What its commands left running, so that it knows without looking and can stop it.
 		const running = live.trust === "owner" ? this.programs.list(live.perm) : [];
