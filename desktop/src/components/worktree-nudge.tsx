@@ -14,6 +14,8 @@ export interface WorktreeNudgeBarProps {
 	pendingPath?: string;
 	onAttach: (path: string) => void;
 	onDismiss: (paths: string[]) => void;
+	/** Opens the Folder menu below the composer when editing a main repository without a worktree. */
+	onOpenFolderMenu?: () => void;
 }
 
 function candidateLabel(c: WorktreeNudgeCandidate): string {
@@ -29,7 +31,7 @@ function candidateLabel(c: WorktreeNudgeCandidate): string {
  * - Plain repo candidate(s) only: info-only reminder pointing to the Agent workspace
  *   folder menu below (zero buttons, never creates a worktree on dirty state).
  */
-export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss }: WorktreeNudgeBarProps) {
+export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss, onOpenFolderMenu }: WorktreeNudgeBarProps) {
 	const worktrees = candidates.filter((c) => c.kind === "worktree");
 	const repos = candidates.filter((c) => c.kind === "repo");
 	const firstWorktreePath = worktrees[0]?.path ?? "";
@@ -55,15 +57,15 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 				</ItemMedia>
 				<ItemContent className="min-w-0">
 					<ItemDescription className="line-clamp-1">
-						<span>Still in Agent workspace — link </span>
-						<code className="font-mono text-foreground">{wt.branch || wt.label}</code>
+						<span>Edited worktree </span>
+						<code className="font-mono text-foreground" title={wt.path}>{wt.branch || wt.label}</code>
 						{wt.pr ? (
 							<>
 								<span> </span>
 								<span className={cn("font-mono tabular-nums", prTone(wt.pr.state))}>#{wt.pr.number}</span>
 							</>
 						) : null}
-						<span> for git &amp; PR tracking?</span>
+						<span> while in Agent workspace — link for git &amp; PR tracking?</span>
 					</ItemDescription>
 				</ItemContent>
 				<ItemActions className="shrink-0">
@@ -95,7 +97,7 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 					<GitBranchIcon />
 				</ItemMedia>
 				<ItemContent className="min-w-0">
-					<ItemDescription className="line-clamp-1">Still in Agent workspace — link worktree:</ItemDescription>
+					<ItemDescription className="line-clamp-1">Edited worktrees while in Agent workspace — link:</ItemDescription>
 				</ItemContent>
 				<ItemActions className="shrink-0">
 					<Select items={items} value={activePath} onValueChange={(v) => v && setSelected(v)}>
@@ -138,12 +140,17 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss 
 			</ItemMedia>
 			<ItemContent className="min-w-0">
 				<ItemDescription className="line-clamp-1">
-					<span>Still in Agent workspace — pick </span>
-					<span className="font-medium text-foreground">{repo.label}</span>
-					<span> below for git &amp; PR tracking.</span>
+					<span>Edited </span>
+					<code className="font-mono text-foreground" title={repo.path}>{repo.label}</code>
+					<span> while in Agent workspace — link a folder for git &amp; PR tracking.</span>
 				</ItemDescription>
 			</ItemContent>
 			<ItemActions className="shrink-0">
+				{onOpenFolderMenu ? (
+					<Button variant="link" size="xs" onClick={onOpenFolderMenu}>
+						Choose folder
+					</Button>
+				) : null}
 				<Button variant="ghost" size="icon-xs" aria-label="Dismiss repository suggestion" onClick={() => onDismiss(allPaths)}>
 					<XIcon />
 				</Button>

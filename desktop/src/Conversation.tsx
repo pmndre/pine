@@ -1803,6 +1803,7 @@ function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
 			pendingPath={tab.pendingAdopt}
 			onAttach={(path) => void store.adoptWorktree(tab, path)}
 			onDismiss={(paths) => void store.dismissNudge(tab, paths)}
+			onOpenFolderMenu={() => store.ask_("open-folder-menu")}
 		/>
 	);
 }

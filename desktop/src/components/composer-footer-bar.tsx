@@ -19,7 +19,7 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { api, type WorktreeInfo } from "../api.ts";
 import { bridge } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { type DraftLoop, store, type Tab, useModel } from "../model.ts";
+import { type DraftLoop, store, type Tab, useModel, useSignal } from "../model.ts";
 import { baseName, MODES, tilde } from "../text.ts";
 import { type WorktreeAction, worktreeActions, worktreeSafeToDiscard, worktreeSummary } from "../worktree-actions.ts";
 
@@ -298,8 +298,15 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 	const s = store;
 	const [open, setOpen] = useState(false);
 	const known = s.knownFolders();
+	const suggested = (tab.nudge?.candidates ?? [])
+		.map((c) => c.repo)
+		.filter((dir, i, arr) => Boolean(dir) && arr.indexOf(dir) === i && !known.includes(dir));
+	const folders = [...suggested, ...known];
 	const showIn = SHOW_IN[s.platform] ?? SHOW_IN.darwin;
 	const locked = !isDraft && (Boolean(tab.worktree) || tab.busy);
+	useSignal("open-folder-menu", () => {
+		if (s.active === tab && !locked) setOpen(true);
+	});
 	const browse = async () => {
 		const picked = s.remote
 			? await s.pick({ title: `Folder on ${s.remote}`, items: [], free: true, placeholder: folder || `/path/on/${s.remote}` })
@@ -329,7 +336,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 							<span className="min-w-0 flex-1 truncate">Agent workspace</span>
 							<span className="shrink-0 text-xs text-muted-foreground">default</span>
 						</DropdownMenuRadioItem>
-						{known.map((dir) => (
+						{folders.map((dir) => (
 							<DropdownMenuRadioItem key={dir} value={dir} disabled={locked} closeOnClick title={tilde(dir)}>
 								<FolderIcon />
 								<span className="min-w-0 flex-1 truncate">{baseName(dir)}</span>

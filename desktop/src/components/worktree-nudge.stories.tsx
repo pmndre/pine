@@ -7,6 +7,7 @@ const meta = {
 	args: {
 		onAttach: () => {},
 		onDismiss: () => {},
+		onOpenFolderMenu: () => {},
 	},
 } satisfies Meta<typeof WorktreeNudgeBar>;
 export default meta;
