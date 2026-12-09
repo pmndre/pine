@@ -284,10 +284,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				attached.push({ value, label: a.name, about: "attached", group: "file" });
 			}
 			clearTimeout(findTimer.current);
-			const immediate = [...convs, ...attached];
+			const immediate = [...attached, ...convs].slice(0, 14);
 			if (immediate.length) {
 				setKind("file");
-				setItems(immediate.slice(0, 14));
+				setItems(immediate);
 			}
 			findTimer.current = setTimeout(async () => {
 				const found = await api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] }));
@@ -295,7 +295,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
 				for (const f of found.files) tab.files.add(f);
 				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
-				const next = [...convs, ...attached, ...files].slice(0, 14);
+				const fileList = [...attached, ...files];
+				const keepConvs = Math.min(convs.length, 6);
+				const takeFiles = Math.min(fileList.length, 14 - keepConvs);
+				const next = [...fileList.slice(0, takeFiles), ...convs.slice(0, 14 - takeFiles)];
 				if (next.length) {
 					setKind("file");
 					setItems(next);
@@ -590,13 +593,20 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			<div
 				data-slot="composer"
 				data-drop={over || undefined}
-				className="@container/bar relative"
+				className={cn("@container/bar relative", draggedReferences().length > 0 && "z-30")}
 				onDragOver={(e) => {
 					if (draggedReferences().length) {
 						e.preventDefault();
 						e.stopPropagation();
 						e.dataTransfer.dropEffect = "copy";
 						setOver("reference");
+						return;
+					}
+					if (heldDrag()?.length || store.dragging) {
+						e.preventDefault();
+						e.stopPropagation();
+						e.dataTransfer.dropEffect = "none";
+						setOver(false);
 						return;
 					}
 					if (![...e.dataTransfer.types].includes("Files")) return;
@@ -822,11 +832,23 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							<ComboboxList>
 								{kind === "file" ? (
 									(() => {
-										const convItems = items.filter((s) => s.group === "conversation");
 										const fileItems = items.filter((s) => s.group !== "conversation");
+										const convItems = items.filter((s) => s.group === "conversation");
 										let idx = 0;
 										return (
 											<>
+												{fileItems.length ? (
+													<ComboboxGroup data-group="files">
+														<ComboboxLabel>Files</ComboboxLabel>
+														{fileItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++}>
+																<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
+																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{fileItems.length && convItems.length ? <ComboboxSeparator /> : null}
 												{convItems.length ? (
 													<ComboboxGroup data-group="conversations">
 														<ComboboxLabel>Conversations</ComboboxLabel>
@@ -834,18 +856,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 															<ComboboxItem key={s.value} value={s} index={idx++} disabled={s.disabled}>
 																<MessageSquareIcon className={cn("size-3.5 shrink-0", s.disabled ? "text-muted-foreground" : "text-info")} />
 																<span data-part="label" className="min-w-0 shrink truncate font-medium">{s.label}</span>
-																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
-															</ComboboxItem>
-														))}
-													</ComboboxGroup>
-												) : null}
-												{convItems.length && fileItems.length ? <ComboboxSeparator /> : null}
-												{fileItems.length ? (
-													<ComboboxGroup data-group="files">
-														<ComboboxLabel>Files</ComboboxLabel>
-														{fileItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++}>
-																<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
 																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
 															</ComboboxItem>
 														))}

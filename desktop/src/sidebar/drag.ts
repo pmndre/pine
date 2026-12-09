@@ -36,7 +36,7 @@ export function startDrag(e: ReactDragEvent, held: Held[], title: string, of?: s
 	if (!held.length) return e.preventDefault();
 	dragging = held;
 	const said = of ? `${of} · ${plural(held.length, "conversation")}` : held.length > 1 ? plural(held.length, "conversation") : title;
-	e.dataTransfer.effectAllowed = "move";
+	e.dataTransfer.effectAllowed = "copyMove";
 	e.dataTransfer.setData("text/plain", said);
 	if (held.length < 2 && !of) return;
 	const ghost = document.createElement("div");

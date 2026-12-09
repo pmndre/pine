@@ -196,8 +196,8 @@ filters persist per window separately for All agents and each single agent):
 - **Conversation references**: Attach up to 10 other conversations as chips above the composer via
   sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select **Reference N
   Here**), dragging a sidebar conversation or open chat tab onto the composer, pasting
-  `pine://conversation/<agent>/<session>` URL(s), or typing `@` (with **Conversations** listed
-  above **Files**). Hover a chip for a last-message preview; click to open it. Only the reference
+  `pine://conversation/<agent>/<session>` URL(s), or typing `@` (with **Files** above
+  **Conversations**). Hover a chip for a last-message preview; click to open it. Only the reference
   is sent (not the transcript), granting scoped read-only `read_conversation` access from the
   referencing conversation; `~u` (incognito) threads cannot be referenced.
 
