@@ -44,6 +44,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["delegate subagent", /^agents($|#)/],
 		["talk to another thread", /^agents#talking-to-another-conversation$/],
 		["ask another conversation", /^agents#talking-to-another-conversation$/],
+		["reference another conversation chip", /^(agents|desktop|api)($|#)/],
 		["re-enter subagent worktree", /^coding($|#)/],
 		["node_modules worktreeinclude", /^coding($|#)/],
 		["remove_worktree", /^(coding|setup)($|#)/],

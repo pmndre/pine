@@ -498,6 +498,12 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	// A worktree of one of its conversations stays in the owner's repository, which is not pine's to
 	// empty; `pine worktrees` (GET /worktrees) lists it as no conversation's.
 	for (const prefix of [...BY_CONVERSATION, "chrome"]) store.kv.forget(`${prefix}:${id}:`);
+	for (const key of store.kv.keys("refgrant:")) {
+		const list = store.kv.get<Array<{ agent: string; session: string }>>(key);
+		if (!Array.isArray(list) || !list.some((r) => r.agent === id)) continue;
+		const kept = list.filter((r) => r.agent !== id);
+		store.kv.set(key, kept.length ? kept : null);
+	}
 	for (const key of store.kv.keys("task-worktree:")) {
 		const tree = store.kv.get<{ path?: string; owner?: { agent: string; session: string } }>(key);
 		if (tree?.owner?.agent !== id) continue;
@@ -572,7 +578,7 @@ export function checkAgentId(cfg: PineConfig, id: string): void {
 }
 
 /** The prefixes of what pine stores per conversation as "<prefix>:<agent>:<conversation>". */
-const BY_CONVERSATION = ["taint", "keep", "folder", "group", "worktree", "todos", "design", "turns", "undone", "prefix", "note", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome"];
+const BY_CONVERSATION = ["taint", "keep", "folder", "group", "worktree", "todos", "design", "turns", "undone", "prefix", "note", "branch", "visited", "goal", "swarm", "bookmarks", "name", "model", "thinking", "mode", "chrome", "refgrant"];
 
 /**
  * Give an agent another id, and with it everything that carries its name, so that nothing is
@@ -676,6 +682,11 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 			if ((prefix === "goal" || prefix === "swarm") && value && typeof value === "object") value.agent = to;
 			rekey(key, `${prefix}:${to}:${key.slice(prefix.length + from.length + 2)}`, value);
 		}
+	}
+	for (const key of kv.keys("refgrant:")) {
+		const list = kv.get<Array<{ agent: string; session: string }>>(key);
+		if (!Array.isArray(list) || !list.some((r) => r.agent === from)) continue;
+		kv.set(key, list.map((r) => (r.agent === from ? { ...r, agent: to } : r)));
 	}
 	for (const key of kv.keys("task-worktree:")) {
 		const tree = kv.get<{ owner?: { agent: string; session: string } }>(key);

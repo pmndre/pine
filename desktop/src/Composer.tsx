@@ -1,16 +1,17 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, useComboboxAnchor } from "@/components/ui/combobox";
+import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxSeparator, useComboboxAnchor } from "@/components/ui/combobox";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
+import { ConversationChip } from "@/components/conversation-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
@@ -19,11 +20,14 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
+import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
-import { type Attachment, attachmentMention, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
+import { isUntrustedSession } from "../../src/references.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
 
 const MAX_FILE = 20 * 1024 * 1024;
@@ -68,6 +72,12 @@ interface Suggestion {
 	about?: string;
 	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
 	submenu?: boolean;
+	/** `@` completion group: `"conversation"` shown above `"file"`. */
+	group?: "conversation" | "file";
+	/** Target reference when `group === "conversation"`. */
+	ref?: SentReference;
+	/** Disabled suggestion (e.g. incognito `~u` conversation). */
+	disabled?: boolean;
 }
 
 /** A key event that went through Base UI: `preventBaseUIHandler` keeps the combobox's own handling out of it. */
@@ -83,7 +93,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const anchor = useComboboxAnchor();
 	const picker = useRef<HTMLInputElement>(null);
 	const replyArea = useRef<HTMLTextAreaElement>(null);
-	const [over, setOver] = useState(false);
+	const [over, setOver] = useState<false | "file" | "reference">(false);
 	const [items, setItems] = useState<Suggestion[]>([]);
 	const highlighted = useRef<Suggestion | undefined>(undefined);
 	const [activeItem, setActiveItem] = useState<Suggestion | undefined>(undefined);
@@ -268,6 +278,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (mention) {
 			const query = mention[1].split("#")[0];
 			const q = query.toLowerCase();
+			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
+				value: `conv:${c.agent}:${c.session}`,
+				label: c.title,
+				about: c.untrusted ? "incognito · can't be shared" : c.group ? `${c.agent} · ${c.group}` : c.agent,
+				group: "conversation",
+				disabled: c.untrusted,
+				ref: c.untrusted ? undefined : { agent: c.agent, session: c.session, title: c.title, ...(c.group ? { group: c.group } : {}), last: c.last },
+			}));
 			const seen = new Set<string>();
 			const attached: Suggestion[] = [];
 			for (const a of tab.attachments) {
@@ -275,21 +293,30 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				const value = attachmentMention(a.name).slice(1);
 				seen.add(a.name);
 				seen.add(value);
-				attached.push({ value, label: a.name, about: "attached" });
+				attached.push({ value, label: a.name, about: "attached", group: "file" });
 			}
 			clearTimeout(findTimer.current);
-			if (attached.length) {
+			const immediate = [...attached, ...convs].slice(0, 14);
+			if (immediate.length) {
 				setKind("file");
-				setItems(attached.slice(0, 12));
+				setItems(immediate);
 			}
 			findTimer.current = setTimeout(async () => {
 				const found = await api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] }));
 				// What was typed meanwhile decides whether the answer is still wanted.
 				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
 				for (const f of found.files) tab.files.add(f);
-				const files = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f }));
-				setKind("file");
-				setItems([...attached, ...files].slice(0, 12));
+				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
+				const fileList = [...attached, ...files];
+				const keepConvs = Math.min(convs.length, 6);
+				const takeFiles = Math.min(fileList.length, 14 - keepConvs);
+				const next = [...fileList.slice(0, takeFiles), ...convs.slice(0, 14 - takeFiles)];
+				if (next.length) {
+					setKind("file");
+					setItems(next);
+				} else {
+					close();
+				}
 			}, 120);
 			return;
 		}
@@ -325,10 +352,20 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	};
 
 	const take = (s: Suggestion, forcedKind?: "slash" | "file") => {
+		if (s.disabled) return;
 		const el = area.current!;
 		const cursor = el.selectionStart;
 		const before = text.slice(0, cursor);
 		const activeKind = forcedKind ?? kind;
+		if (s.group === "conversation" && s.ref) {
+			store.addReference(tab, s.ref);
+			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const whole = lead + text.slice(cursor);
+			set(whole);
+			close();
+			focusAt(el, whole, lead.length);
+			return;
+		}
 		if (activeKind === "slash" && s.submenu) {
 			const whole = `/${s.value}`;
 			set(whole);
@@ -397,7 +434,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
-		if (!value && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length) return;
+		if (!value && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) return;
 		recall.current = -1;
 		close();
 		const above = host?.card;
@@ -439,12 +476,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		// While suggestions show, the arrows, Enter and Escape are the combobox's: they move the
 		// highlight, pick it (`take`) and close the list. Everything else is the composer's.
 		// The list highlights its first line by itself, a moment after it shows: a Tab in that moment takes that line too.
-		const s = highlighted.current ?? (e.key === "Tab" ? items[0] : undefined);
+		const s = highlighted.current ?? (e.key === "Tab" ? items.find((x) => !x.disabled) : undefined);
 		if (items.length && s && !e.altKey) {
 			if (e.key === "Tab" && !e.shiftKey) {
 				e.preventBaseUIHandler();
 				e.preventDefault();
-				return take(s);
+				if (!s.disabled) return take(s);
+				return;
 			}
 			// A command typed out whole is run, not picked again (namespace sub-menus always drill down).
 			const whole = e.key === "Enter" && !e.shiftKey && kind === "slash" && !s.submenu && s.value === text.slice(1).trim();
@@ -513,9 +551,41 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		}
 	};
 
+	/** Shareable, non-self conversations currently held in a sidebar or tab drag. */
+	const draggedReferences = (): Array<{ agent: string; session: string }> => {
+		const held = heldDrag();
+		if (held?.length) {
+			return held.filter((h) => !isUntrustedSession(h.session) && !(h.agent === tab.agent && h.session === tab.session));
+		}
+		if (store.dragging) {
+			const draggedTab = store.tabs.find((t) => t.kind === "chat" && t.item === store.dragging);
+			if (draggedTab && !isUntrustedSession(draggedTab.session) && !(draggedTab.agent === tab.agent && draggedTab.session === tab.session)) {
+				return [{ agent: draggedTab.agent, session: draggedTab.session }];
+			}
+		}
+		return [];
+	};
+
 	const onDrop = async (e: React.DragEvent) => {
 		e.preventDefault();
 		setOver(false);
+		const held = takeDrag();
+		if (held?.length) {
+			e.stopPropagation();
+			store.addReferences(tab, held);
+			area.current?.focus();
+			return;
+		}
+		if (store.dragging) {
+			const draggedTab = store.tabs.find((t) => t.kind === "chat" && t.item === store.dragging);
+			if (draggedTab) {
+				e.stopPropagation();
+				store.markDrop();
+				store.addReference(tab, { agent: draggedTab.agent, session: draggedTab.session });
+				area.current?.focus();
+				return;
+			}
+		}
 		const list = [...e.dataTransfer.items].filter((i) => i.kind === "file");
 		const files: File[] = [];
 		for (const entry of list) {
@@ -590,13 +660,30 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			    AGENTS.md rule 10), so the Send button sends by its click and Enter by `onKey`. */}
 			<div
 				data-slot="composer"
-				className="@container/bar relative"
+				data-drop={over || undefined}
+				className={cn("@container/bar relative", draggedReferences().length > 0 && "z-30")}
 				onDragOver={(e) => {
+					if (draggedReferences().length) {
+						e.preventDefault();
+						e.stopPropagation();
+						e.dataTransfer.dropEffect = "copy";
+						setOver("reference");
+						return;
+					}
+					if (heldDrag()?.length || store.dragging) {
+						e.preventDefault();
+						e.stopPropagation();
+						e.dataTransfer.dropEffect = "none";
+						setOver(false);
+						return;
+					}
 					if (![...e.dataTransfer.types].includes("Files")) return;
 					e.preventDefault();
-					setOver(true);
+					setOver("file");
 				}}
-				onDragLeave={() => setOver(false)}
+				onDragLeave={(e) => {
+					if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+				}}
 				onDrop={(e) => void onDrop(e)}
 			>
 				{tab.stashes.length ? (
@@ -606,8 +693,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						))}
 					</div>
 				) : null}
-				<InputGroup ref={anchor} className="overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read">
-					{tab.attachments.length || tab.quotes.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
+				<InputGroup ref={anchor} className={cn("overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
+					{tab.attachments.length || tab.quotes.length || tab.references.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className="flex-col items-stretch">
 							{/* The quotes, design pins/selection and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup className="empty:hidden">
@@ -687,6 +774,22 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									}}
 								/>
 							))}
+							{tab.references.map((ref) => {
+								const liveConv = store.conversations.get(ref.agent)?.find((c) => c.session === ref.session);
+								return (
+									<ConversationChip
+										key={`ref:${ref.agent}:${ref.session}`}
+										reference={ref}
+										title={liveConv ? store.titleOf(ref.agent, ref.session) : ref.title}
+										group={liveConv?.group ?? ref.group}
+										last={liveConv?.last ?? ref.last}
+										preview={store.referencePreview(ref.agent, ref.session)}
+										onPreview={() => void store.loadReferencePreview(ref.agent, ref.session)}
+										onOpen={() => void store.openTab(ref.agent, ref.session)}
+										onRemove={() => tab.removeReference(ref.agent, ref.session)}
+									/>
+								);
+							})}
 							{tab.attachments.map((f, i) => {
 								const token = attachmentMention(f.name);
 								const Kind = fileIconOf(f.name);
@@ -710,8 +813,16 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									</Chip>
 								);
 							})}
-							{/* While files are dragged over the input: where they go, as an attachment still to come. */}
-							{over ? (
+							{/* While conversations or files are dragged over the input: show where they land. */}
+							{over === "reference" ? (
+								<Chip size="sm" state="idle" data-slot="drop-reference">
+									<AttachmentMedia className="bg-info/15 text-info"><MessageSquareIcon /></AttachmentMedia>
+									<AttachmentContent>
+										<AttachmentTitle>Drop to reference</AttachmentTitle>
+										<AttachmentDescription>grant read-only access to this conversation</AttachmentDescription>
+									</AttachmentContent>
+								</Chip>
+							) : over === "file" ? (
 								<Chip size="sm" state="idle">
 									<AttachmentMedia><PlusIcon /></AttachmentMedia>
 									<AttachmentContent>
@@ -778,7 +889,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 													? `First task for ${tab.agent}'s board…`
 													: tab.busy
 													? `Say something to ${tab.agent} while it works…`
-													: `Message ${tab.agent} · / for commands · @ for files`
+													: `Message ${tab.agent} · / for commands · @ for files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
@@ -796,22 +907,64 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								onKeyDown={(e) => onKey(e as unknown as ListKeyEvent)}
 								onPaste={(e) => {
 									const files = [...e.clipboardData.files];
-									if (!files.length) return;
-									e.preventDefault();
-									void attach(tab, files);
+									if (files.length) {
+										e.preventDefault();
+										void attach(tab, files);
+										return;
+									}
+									const pasted = e.clipboardData.getData("text/plain");
+									if (pasted && store.pasteReferences(tab, pasted)) {
+										e.preventDefault();
+									}
 								}}
 							/>
 						</div>
 						<ComboboxContent side="top" anchor={anchor}>
 							<ComboboxList>
-								<ComboboxGroup>
-									{items.map((s, i) => (
-										<ComboboxItem key={s.value} value={s} index={i}>
-											<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
-											{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
-										</ComboboxItem>
-									))}
-								</ComboboxGroup>
+								{kind === "file" ? (
+									(() => {
+										const fileItems = items.filter((s) => s.group !== "conversation");
+										const convItems = items.filter((s) => s.group === "conversation");
+										let idx = 0;
+										return (
+											<>
+												{fileItems.length ? (
+													<ComboboxGroup data-group="files">
+														<ComboboxLabel>Files</ComboboxLabel>
+														{fileItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++}>
+																<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
+																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{fileItems.length && convItems.length ? <ComboboxSeparator /> : null}
+												{convItems.length ? (
+													<ComboboxGroup data-group="conversations">
+														<ComboboxLabel>Conversations</ComboboxLabel>
+														{convItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++} disabled={s.disabled}>
+																<MessageSquareIcon className={cn("size-3.5 shrink-0", s.disabled ? "text-muted-foreground" : "text-info")} />
+																<span data-part="label" className="min-w-0 shrink truncate font-medium">{s.label}</span>
+																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+											</>
+										);
+									})()
+								) : (
+									<ComboboxGroup>
+										{items.map((s, i) => (
+											<ComboboxItem key={s.value} value={s} index={i}>
+												<span data-part="label" className="shrink-0 font-mono">{s.label}</span>
+												{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+											</ComboboxItem>
+										))}
+									</ComboboxGroup>
+								)}
 							</ComboboxList>
 						</ComboboxContent>
 					</Combobox>
@@ -899,7 +1052,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
 												onClick={() => void send("steer")}
 												data-action="send"
-												aria-disabled={tab.starting || (!text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length) || undefined}
+												aria-disabled={tab.starting || (!text.trim() && !tab.quotes.length && !tab.references.length && !tab.attachments.length && !tab.design.pins.length) || undefined}
 												aria-label={tab.starting ? "Starting conversation…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
 											/>
 										}

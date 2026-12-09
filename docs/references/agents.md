@@ -268,6 +268,7 @@ Owner conversations (not sub-agents or untrusted runs) can inspect or message ex
   - **Deadlocks & depth:** wait cycles (`A` -> `B` -> `A`) are rejected immediately (reply directly or use `wait: false`). Chains stop at `limits.maxDelegationDepth` (`3`). Self-messaging is rejected.
   - **Mode boundaries:** a stricter-mode caller (`manual` or `safe`) cannot message a wider-mode conversation (`auto` or `bypass`); use `read_conversation` or `delegate` instead.
   - **Taint & restricted sessions:** taint flows both ways (a tainted caller asks approval and taints the target; a tainted target taints the caller on reply). `~u` sessions and stricter-mode (`~`) threads cannot be messaged.
+- **Conversation references:** when you attach a conversation reference to a message (desktop composer or `references` in `POST /agents/<id>/prompt`), pine sends only the pointer (not the transcript) and grants that specific conversation read-only `read_conversation` access to that specific target conversation — even across agents not in `delegates`. The grant does not widen `ask_conversation`, does not carry to other conversations, persists across restarts, and is revoked when either conversation is removed. Taint still carries over when reading a tainted target; `~u` (incognito) and self-references are rejected.
 
 ## Sub-agents
 

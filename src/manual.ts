@@ -71,6 +71,8 @@ const SYNONYMS: string[][] = [
 	["approve", "approval", "permission", "confirm", "consent", "ask", "allow", "deny", "dialog", "prompt", "question"],
 	["sandbox", "isolation", "confine", "restrict", "jail", "permission", "access", "bubblewrap", "bwrap", "seccomp", "apparmor"],
 	["conversation", "session", "tab", "chat", "thread", "sibling"],
+	// Referencing another conversation in a message without pasting its transcript.
+	["references", "reference", "referencing", "mention", "link", "pointer", "chip"],
 	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation".
 	["ask_conversation", "communicate", "collaborate", "coordinate", "sync"],
 	["quote", "quotes", "quoting", "quoted", "cite", "excerpt", "passage", "sentence", "selection", "select", "selected", "highlight"],
