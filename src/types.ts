@@ -98,6 +98,10 @@ export interface TaskMeta {
 	/** Who sent a thread-to-thread message (`kind: "thread"`), so the target tab shows where it came from. */
 	from?: { agent: string; session: string; label?: string };
 	label?: string;
+	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
+	sourceKey?: string;
+	/** Queued background events from the same source folded into this pending task before it started. */
+	coalesced?: { items: string[]; dropped: number };
 	/** A run pine started by itself, with nobody there to answer (the weekly tidying): nothing in it asks the owner. */
 	unattended?: boolean;
 	/**

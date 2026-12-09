@@ -263,7 +263,7 @@ test("a run started by an outside event gets a reduced tool set and its own sess
 
 test("trust is inherited: work handed on by an untrusted run stays untrusted", { skip: process.platform === "win32" && "describes an agent in safe mode, which needs a sandbox Windows does not have (docs/adr/0004-three-systems.md)" }, async () => {
 	const h = await harness({
-		pine: { main: "main", routes: [{ on: "hook/in", agent: "main" }] },
+		pine: { main: "main", security: { unattendedApproval: "ask" }, routes: [{ on: "hook/in", agent: "main" }] },
 		agents: { main: { agent: { untrusted: { tools: ["read"], delegates: ["gonzo"] } } }, gonzo: {} },
 	});
 	h.mock.state.scripts.tryshell = [{ tools: [{ name: "bash", args: { command: "touch pwned" } }] }];

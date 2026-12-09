@@ -50,6 +50,8 @@ import { inRepo } from "./worktrees.ts";
 const MAX_BODY = 1024 * 1024;
 /** Live events held for one event stream while it replays what its client missed. */
 const MAX_HELD = 2000;
+/** Buffered bytes allowed on a live SSE socket before disconnecting a stalled client. */
+const MAX_SSE_BUFFER = 4 * 1024 * 1024;
 
 class HttpError extends Error {
 	status: number;
@@ -578,10 +580,11 @@ export class HttpServer {
 				if (body.remove === true) {
 					if (!removeServer(this.cfg, body.name, agent)) throw new HttpError(404, "no such server");
 				} else if (body.update === true) {
-					const patch: { approve?: "never" | "tainted" | "always"; taints?: boolean } = {};
+					const patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[] } = {};
 					if (typeof body.approve === "string") patch.approve = body.approve as "never" | "tainted" | "always";
 					if (typeof body.taints === "boolean") patch.taints = body.taints;
-					if (patch.approve === undefined && patch.taints === undefined) throw new HttpError(400, "send approve or taints to update");
+					if (Array.isArray(body.allowTools)) patch.allowTools = body.allowTools.map(String);
+					if (patch.approve === undefined && patch.taints === undefined && patch.allowTools === undefined) throw new HttpError(400, "send approve, taints, or allowTools to update");
 					try {
 						if (!updateServer(this.cfg, body.name, patch, agent)) throw new HttpError(404, "no such server");
 					} catch (e) {
@@ -1108,7 +1111,7 @@ export class HttpServer {
 		return parsed;
 	}
 
-	private hitLimit(key: string, max: number): void {
+	private hitLimit(key: string, max: number): number {
 		const now = Date.now();
 		if (this.hits.size > 400) {
 			for (const [k, times] of this.hits) {
@@ -1121,6 +1124,14 @@ export class HttpServer {
 		if (recent.length >= max) throw new HttpError(429, "too many requests");
 		recent.push(now);
 		this.hits.set(key, recent);
+		return now;
+	}
+
+	private undoHit(key: string, at: number): void {
+		const recent = this.hits.get(key);
+		if (!recent) return;
+		const i = recent.lastIndexOf(at);
+		if (i >= 0) recent.splice(i, 1);
 	}
 
 	/** A webhook: outside content by definition, so the event is untrusted whatever it says. */
@@ -1141,13 +1152,18 @@ export class HttpServer {
 
 		const body = await this.raw(req);
 		if (sourceHook) {
+			let hitAt: number | undefined;
 			try {
-				this.hitLimit(name, 120);
+				hitAt = this.hitLimit(name, 120);
 				await sourceHook({ headers: req.headers, body });
 			} catch (e) {
 				if (e instanceof HttpError) throw e;
 				const status = typeof (e as any)?.status === "number" ? (e as any).status : 500;
-				if (status === 401 || status === 403) this.hitLimit(failKey, 60);
+				if (status === 401 || status === 403) {
+					// Failed auth probes must not exhaust the authenticated delivery quota of a signed webhook.
+					if (hitAt !== undefined) this.undoHit(name, hitAt);
+					this.hitLimit(failKey, 60);
+				}
 				throw new HttpError(status, typeof (e as any)?.status === "number" ? errText(e) : "internal error");
 			}
 			return { id: 0 };
@@ -1236,7 +1252,10 @@ export class HttpServer {
 		const held: PineEvent[] = [];
 		const off = this.bus.subscribe("#", (e) => {
 			if (closed || !topicMatches(pattern, e.topic)) return;
-			if (!replaying) return void send(e);
+			if (!replaying) {
+				if (!send(e) && res.writableLength > MAX_SSE_BUFFER) end();
+				return;
+			}
 			// A client that cannot keep up with the replay is let go, and comes back from the last id it has.
 			if (held.length >= MAX_HELD) return end();
 			held.push(e);

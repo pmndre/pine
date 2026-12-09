@@ -883,6 +883,8 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const models = useLoad(() => api.models(), [LISTS.v]);
 	// What is typed into the list of topics, as it is typed: a comma that was just typed is not a topic yet.
 	const [listening, setListening] = useState<string>();
+	// What is typed into the autonomous tainted-run allowlist, as it is typed.
+	const [allowingTainted, setAllowingTainted] = useState<string>();
 	// What is typed into the cleanup fields, as it is typed: a number half written is no change yet.
 	const [cleaning, setCleaning] = useState<Record<string, string>>({});
 	const [busy, setBusy] = useState(false);
@@ -890,7 +892,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const field = useId();
 	const [tab, setTab] = useSettingsTab(`agent:${id}`, "overview", ["overview", "instructions", "permissions", "capabilities", "cleanup"], s.settingsFind?.tab);
 	const d = detail.data;
-	useEffect(() => (setChange({}), setTexts({}), setListening(undefined), setCleaning({})), [id, d]);
+	useEffect(() => (setChange({}), setTexts({}), setListening(undefined), setAllowingTainted(undefined), setCleaning({})), [id, d]);
 	if (!d)
 		return (
 			<Page title={id} back={{ label: "Agents", onClick: back }}>
@@ -964,6 +966,23 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		const { listen: omit, ...rest } = change;
 		setChange(sameList(topics, d.listen) ? rest : { ...rest, listen: topics });
 	};
+	const allowTainted = (text: string) => {
+		setAllowingTainted(text);
+		const patterns = commaList(text);
+		const { allowWhenTainted: omit, ...rest } = change;
+		setChange(sameList(patterns, d.allowWhenTainted ?? []) ? rest : { ...rest, allowWhenTainted: patterns });
+	};
+	const defaultUnattended = d.defaultUnattendedApproval ?? "deny";
+	const ownUnattended = change.unattendedApproval === "default" ? "" : ((change.unattendedApproval as string | undefined) ?? d.unattendedApproval ?? "");
+	const unattendedItems = [
+		{ value: "", label: `Use the global setting (${defaultUnattended === "deny" ? "Fail fast" : "Ask me"})` },
+		{ value: "deny", label: "Fail fast (emit approval/blocked)" },
+		{ value: "ask", label: "Ask me (wait for approval)" },
+	];
+	const setUnattended = (v: string) => {
+		const { unattendedApproval: omit, ...rest } = change;
+		setChange((v || undefined) === d.unattendedApproval ? rest : { ...rest, unattendedApproval: v || "default" });
+	};
 	// A cleanup field as it is typed: what it means goes into the change, and what means nothing new comes out of it.
 	const ownCleanup = d.cleanup ?? { folders: {} };
 	const clean = (key: CleanupKey | "folders" | "protect", text: string) => {
@@ -1003,7 +1022,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	);
 	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "notify" in change || "subagentWait" in change || "standardSkills" in change;
 	const instructionsDirty = dirtyFiles.length > 0;
-	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "read" in change || "write" in change || "forget" in change;
+	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "allowWhenTainted" in change || "unattendedApproval" in change || "read" in change || "write" in change || "forget" in change;
 	const cleanupDirty = "cleanup" in change;
 	return (
 		<Page
@@ -1250,6 +1269,31 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 						) : (
 							<NoneYet icon={FolderIcon} title="No other folders">Right now, this agent can only use its own workspace folder.</NoneYet>
 						)}
+					</Section>
+					<Section
+						title="Autonomous background runs"
+						data-find="agent-autonomous"
+						about="Control what this agent can do on its own during background event runs without blocking on an approval prompt."
+					>
+						<SettingsRows>
+							<Field orientation="responsive" data-find="agent-unattended-approval">
+								<FieldContent className="min-w-0">
+									<FieldLabel htmlFor={`${field}-unattended`}>When a background run needs approval</FieldLabel>
+									<FieldDescription>Fail fast blocks the action immediately and records an approval/blocked event so background alerts never stall the conversation.</FieldDescription>
+								</FieldContent>
+								{select(`${field}-unattended`, unattendedItems, ownUnattended, setUnattended)}
+							</Field>
+							<Field data-find="agent-allow-when-tainted">
+								<FieldLabel htmlFor={`${field}-allow-tainted`}>Allowed after outside content</FieldLabel>
+								<Input
+									id={`${field}-allow-tainted`}
+									placeholder="send:telegram, publish_event:alerts/*, mcp__github__*"
+									value={allowingTainted ?? (d.allowWhenTainted ?? []).join(", ")}
+									onChange={(e) => allowTainted(e.target.value)}
+								/>
+								<FieldDescription>Comma-separated patterns for send, publish_event, or MCP tools that may run after reading untrusted events or pages. Critical commands, own instruction files, and always-ask rules still require approval.</FieldDescription>
+							</Field>
+						</SettingsRows>
 					</Section>
 					{/* The main agent's routes listen to anything: a list would say nothing. */}
 					{d.main ? null : (
@@ -2632,6 +2676,7 @@ function McpList({ agent }: { agent?: string }) {
 											{state === undefined ? <Skeleton className="h-5 w-16 rounded-full" /> : <Badge variant={tone === "good" ? "default" : tone === "warn" ? "destructive" : "secondary"}>{state}</Badge>}
 											<OnlyIn session={x.session} />
 											{x.taints ? <Badge variant="secondary">brings in outside content</Badge> : null}
+											{x.allowTools?.length ? <Badge variant="secondary">allow: {x.allowTools.join(", ")}</Badge> : null}
 										</>}
 									description={<span className="font-mono">{x.target}</span>}
 									actions={<>
@@ -3495,7 +3540,19 @@ function Sources({ agent }: { agent?: string }) {
 										{x.description ? <>{x.description}<br /></> : null}
 										{x.error ? `not running: ${x.error}` : x.running ? (x.status ?? "running") : "idle, nobody is listening"} · {x.last ? `last event ${ago(x.last.ts)}, ${x.events} since pine started` : "no events since pine started"}
 									</>}
-								actions={agent && x.scope === "global" ? undefined : <RemoveButton what={`the source ${x.name}`} onRemove={() => store.attempt(() => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Removed the source ${x.name}.`), changed()))} />}
+								actions={agent && x.scope === "global" ? undefined : <>
+									<Choose
+										row
+										id={`source-trust-${x.scope}-${x.name}`}
+										items={[
+											{ value: "untrusted", label: "Outside content" },
+											{ value: "owner", label: "Trusted as you" },
+										]}
+										value={x.trust === "owner" ? "owner" : "untrusted"}
+										onChange={(trust) => void store.attempt(() => api.setSourceTrust(x.name, trust as "owner" | "untrusted", x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
+									/>
+									<RemoveButton what={`the source ${x.name}`} onRemove={() => store.attempt(() => api.removeSource(x.name, x.scope === "global" ? undefined : x.scope)).then((r) => r && (store.flash(`Removed the source ${x.name}.`), changed()))} />
+								</>}
 							>
 								<div className="flex flex-wrap items-center gap-1">
 									{agent && all ? <Badge variant="secondary">all agents listen</Badge> : null}

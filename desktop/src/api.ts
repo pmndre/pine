@@ -482,6 +482,7 @@ export interface McpServer {
 	remote: boolean;
 	taints: boolean;
 	approve: string;
+	allowTools?: string[];
 	enabled: boolean;
 }
 
@@ -518,6 +519,12 @@ export interface AgentDetail {
 	listen: string[];
 	/** Topic patterns the agent's `publish_event` tool may publish on. */
 	publish: string[];
+	/** Persistent tainted-run allowlist for autonomous send / publish_event / MCP tools. */
+	allowWhenTainted?: string[];
+	/** Override for unattended background approval handling ("deny" or "ask"). */
+	unattendedApproval?: "deny" | "ask";
+	/** Global default for unattended background approval handling ("deny" or "ask"). */
+	defaultUnattendedApproval?: "deny" | "ask";
 	subagents?: boolean;
 	subagentWait?: SubagentWait;
 	defaultSubagentWait?: SubagentWait;
@@ -1184,6 +1191,7 @@ export const api = {
 	proposeSource: (body: { name: string; type: string; options: Record<string, unknown>; agent?: string }) => post<{ does: string[]; opens: boolean; needs: Array<{ name: string; label: string }>; owner?: boolean; tell?: string }>("/sources/propose", body),
 	addSource: (body: { name: string; type: string; description: string; options: Record<string, unknown>; agent?: string; own?: boolean; values?: Record<string, string> }) => post<{ name: string; type: string; tell?: string }>("/sources", body),
 	removeSource: (name: string, agent?: string) => post<{ removed: boolean; unsubscribed: string[] }>("/sources/remove", { name, agent }),
+	setSourceTrust: (name: string, trust: "owner" | "untrusted", agent?: string) => post<{ name: string; scope: string; trust: string }>("/sources/trust", { name, trust, agent }),
 	subscribe: (agent: string, source: string, details: Record<string, unknown> = {}) => post<any>(`${a(agent)}/subscribe`, { source, ...details }),
 	unsubscribe: (agent: string, source: string, session?: string) => post<{ unsubscribed: boolean; sessions: string[] }>(`${a(agent)}/unsubscribe`, { source, session }),
 	subscribeAll: (source: string, details: Record<string, unknown> = {}) => post<any>("/subscribe", { source, ...details }),
@@ -1246,7 +1254,7 @@ export const api = {
 	mcp: () => get<McpServer[]>("/mcp"),
 	mcpStates: () => get<Record<string, string>>("/mcp/states"),
 	addMcp: (name: string, server: Record<string, unknown>, agent?: string) => post<{ ok: boolean }>("/mcp", { name, server, agent }),
-	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
+	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[] }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
 	removeMcp: (name: string, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, remove: true }),
 	mcpLogin: (name: string, agent?: string) => post<{ code: number; out: string }>("/mcp/login", { name, agent }),
 	modelServers: () => get<ModelServer[]>("/models/servers"),

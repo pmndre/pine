@@ -76,9 +76,14 @@ export function addServer(cfg: PineConfig, name: string, server: McpServerConfig
 
 const APPROVE_MODES = new Set(["never", "tainted", "always"]);
 
-/** Update approval / taint flags on an existing MCP server in place, preserving all other fields and ${SECRET} refs. */
-export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean }, agentId?: string): boolean {
+/** Update approval / taint / allowTools flags on an existing MCP server in place, preserving all other fields and ${SECRET} refs. */
+export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean; allowTools?: string[] }, agentId?: string): boolean {
 	if (patch.approve !== undefined && !APPROVE_MODES.has(patch.approve)) throw new Error('"approve" must be "never", "tainted" or "always"');
+	let allowTools: string[] | undefined;
+	if (patch.allowTools !== undefined) {
+		if (!Array.isArray(patch.allowTools)) throw new Error('"allowTools" must be a list of tool names');
+		allowTools = [...new Set(patch.allowTools.map((x) => String(x).trim()).filter(Boolean))];
+	}
 	const target = agentId ? cfg.agents[agentId]?.mcp : cfg.mcp;
 	if (!target || !(name in target)) return false;
 	editJson(fileFor(cfg, agentId), (json) => {
@@ -92,6 +97,10 @@ export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "
 			if (patch.taints) entry.taints = true;
 			else delete entry.taints;
 		}
+		if (allowTools !== undefined) {
+			if (allowTools.length) entry.allowTools = allowTools;
+			else delete entry.allowTools;
+		}
 	});
 	if (patch.approve !== undefined) {
 		if (patch.approve === "never") delete target[name].approve;
@@ -100,6 +109,10 @@ export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "
 	if (patch.taints !== undefined) {
 		if (patch.taints) target[name].taints = true;
 		else delete target[name].taints;
+	}
+	if (allowTools !== undefined) {
+		if (allowTools.length) target[name].allowTools = allowTools;
+		else delete target[name].allowTools;
 	}
 	return true;
 }
@@ -140,6 +153,7 @@ export interface ServerInfo {
 	remote: boolean;
 	taints: boolean;
 	approve: string;
+	allowTools?: string[];
 	enabled: boolean;
 }
 
@@ -152,9 +166,9 @@ export function listServers(cfg: PineConfig): ServerInfo[] {
 			const scope = s.agents ?? ["*"];
 			return a.globalMcp === true ? scope.includes("*") || scope.includes(a.id) : Array.isArray(a.globalMcp) && a.globalMcp.includes(name);
 		});
-		out.push({ name, scope: "global", agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", enabled: s.enabled !== false });
+		out.push({ name, scope: "global", agents: agents.map((a) => a.id), target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
 	}
-	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", enabled: s.enabled !== false });
+	for (const a of Object.values(cfg.agents)) for (const [name, s] of Object.entries(a.mcp)) out.push({ name, scope: a.id, ...(s.session ? { session: s.session } : {}), agents: [a.id], target: describe(s), remote: Boolean(s.url), taints: mcpTaints(s), approve: s.approve ?? "never", ...(s.allowTools?.length ? { allowTools: s.allowTools } : {}), enabled: s.enabled !== false });
 	return out;
 }
 

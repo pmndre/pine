@@ -5,6 +5,7 @@ import { isInside, realish } from "../security.ts";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText, parseDuration, resolvePath } from "../util.ts";
+import { capped } from "../watching.ts";
 
 /**
  * A folder: reports every new or changed file once it has stopped growing. For things that drop
@@ -23,7 +24,7 @@ import { errText, parseDuration, resolvePath } from "../util.ts";
  * event "added": { path, file, size, images? }   images is set for jpg, png, webp and gif under 10 MB
  */
 /** How soon a watcher that failed is tried again, and how far apart the tries grow. Tests move it. */
-export const timing = { retryMs: 1000, retryMaxMs: 60_000 };
+export const timing = { retryMs: 1000, retryMaxMs: 60_000, perMinute: 60, maxPending: 2000 };
 
 const TYPES: Record<string, string> = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif" };
 
@@ -99,6 +100,7 @@ export default function folder(source: SourceApi): void {
 	const settleMs = parseDuration(o.settle ?? "1.5s");
 	const pending = new Map<string, NodeJS.Timeout>();
 	const seen = new Map<string, number>();
+	const cap = capped(timing.perMinute);
 	// How many more looks a file that is there but empty gets before it is reported as it is: written
 	// in one go a file is empty for an instant, while one made to be empty (a `touch`ed marker, a
 	// lock) stays so, and waiting on it for ever kept a timer for it as long as pine ran and never
@@ -121,8 +123,10 @@ export default function folder(source: SourceApi): void {
 		if (seen.get(file) === stat.mtimeMs) return;
 		seen.set(file, stat.mtimeMs);
 		if (seen.size > 5000) for (const k of [...seen.keys()].slice(0, 2500)) seen.delete(k);
+		if (!cap.ok()) return;
+		const dropped = cap.dropped();
 		const mimeType = TYPES[path.extname(file).toLowerCase()];
-		source.emit("added", { path: file, file: path.relative(dir, file), size: stat.size, images: mimeType && stat.size < 10 * 1024 * 1024 ? [{ path: file, mimeType }] : undefined });
+		source.emit("added", { path: file, file: path.relative(dir, file), size: stat.size, ...(dropped ? { dropped } : {}), images: mimeType && stat.size < 10 * 1024 * 1024 ? [{ path: file, mimeType }] : undefined });
 	};
 
 	// A watcher gives up for reasons that are none of the folder's doing: an inotify limit reached, its
@@ -156,7 +160,7 @@ export default function folder(source: SourceApi): void {
 				if (!name) return;
 				const rel = String(name).replace(/\\/g, "/");
 				const file = path.join(dir, String(name));
-				if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(rel) || pending.has(file)) return;
+				if ((pattern && !pattern.test(file)) || (mask && !mask.test(path.basename(file))) || ignore.test(rel) || pending.has(file) || pending.size >= timing.maxPending) return;
 				pending.set(file, setTimeout(() => check(file, -1), 200));
 			});
 		} catch (e) {

@@ -90,6 +90,8 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | Key | Default | Meaning |
 |---|---|---|
 | `limits.maxConcurrentRuns` | `8` | Max active model runs across all agents (range 1–64). Waiting runs release their slot. Match `-np` on local servers or use `limits.models`. |
+| `limits.maxBackgroundPerAgent` | `2` | Max concurrent unattended background event runs per agent (daemon-wide cap is `max(1, floor(maxConcurrentRuns / 2))`). |
+| `limits.backgroundTimeoutSec` | `600` | Max seconds for unattended background event runs (further capped by `taskTimeoutSec`). |
 | `limits.models` | `{}` | Per-model concurrency `{ "provider/model-id": <1..64> }`, each with its own queue. Also edited via `configure_model` (`runs`) or Settings > Models; dropped when the model or server is removed. |
 | `limits.maxSubagents` | `4` | Default `subagents.maxParallel` per conversation (range 1–32). |
 | `limits.maxPoolTasks` | `100` | Max tasks in one pool `subagent` call (range 1–1000; [boards.md](boards.md)). |
@@ -138,6 +140,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `security.taint` | `session` | Outside-content tracking lifetime: `session` (until reset), `run` (until task ends), `off` ([security.md](security.md)). |
 | `security.taintTools` | `[]` | Tool-name globs whose results taint a session, besides MCP servers with `taints: true`. |
 | `security.bypassWhenTainted` | `false` | Keep `bypass` mode after outside content; `false` drops tainted `bypass` sessions back to `auto` checks. |
+| `security.unattendedApproval` | `"deny"` | Unattended background event approval handling: `"deny"` fails fast and emits `approval/blocked`; `"ask"` opens a normal approval prompt. |
 | `security.askAccess` | `true` | Auto-prompt when a sandboxed call hits a blocked path or network; `false` requires explicit `request_access` ([security.md](security.md)). |
 | `ui.theme` | `pmndre` | Pine app theme: filename in `themes/` without `.json` (max 2 MB; [desktop.md](desktop.md)). |
 | `ui.view` | `overview` | Pine app panel view: filename in `views/` without `.ts` or `.js` (`.ts` wins over `.js`, max 1 MB), or `"off"` to hide the panel. Falls back to first valid view if `overview` is absent ([views.md](views.md)). |
@@ -224,6 +227,8 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | `trustWorkspace` | `false` | `true` lets pi load `.pi/extensions`, `.pi/settings.json`, and workspace skills (runs code in the daemon with owner rights). |
 | `approve` | `[]` | Tool calls always requiring approval: `"tool"` or `"tool:argument-glob"` (e.g. `"bash:*git push*"`). |
 | `approveWhenTainted` | `["publish_event", "send"]` | Calls requiring approval after outside content. Owner-only `send` (e.g. Telegram) is exempt unless listed in `approve`. |
+| `allowWhenTainted` | `[]` | Persistent tainted-run allowlist for `send`, `publish_event`, and non-app MCP tools (survives restarts and `fresh` sessions). Never bypasses critical actions, own files, `approve`, `approve: "always"`, `manual` mode, `delegate`, `ask_conversation`, or `subscribe`. |
+| `unattendedApproval` | inherits `security.unattendedApproval` | Per-agent override (`"deny"` or `"ask"`) for unattended background event runs hitting an approval gate. |
 | `untrusted` | read-only profile | Profile for untrusted runs: `{ "tools": ["read","grep","find","ls"], "mcp": [], "delegates": [], "publish": [], "stateWrite": false, "subagents": false, "board": false }`, or `false` to refuse them ([security.md](security.md)). |
 
 ### Agent cleanup

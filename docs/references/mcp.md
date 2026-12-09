@@ -17,6 +17,7 @@ From the shell ([commands.md](commands.md)):
 |---|---|
 | `pine mcp list` | Lists configured servers, assigned agents, and connection state |
 | `pine mcp add <name> <https-url> [flags]` | Adds a remote server (`http://` allowed only on `localhost`, `127.0.0.1`, `[::1]`). Flags: `--agent id`, `--description text`, `--taints`, `--approve always\|tainted`, `--exposure direct\|codemode\|deferred\|hidden`, `--timeout seconds` |
+| `pine mcp approve <name> <never\|tainted\|always> [flags]` | Changes a server's approval rule live. Flags: `--allow-tools t1,t2\|none`, `--agent id` |
 | `pine mcp add <name> [--agent id] -- <cmd> [args...]` | Adds a local stdio server (runs unsandboxed unless `"sandboxed": true` is set) |
 | `pine mcp remove <name> [--agent id]` | Removes a server and its managed `.env` keys |
 | `pine mcp login <name>`, `pine mcp logout <name>` | Runs OAuth sign-in in your browser or clears stored tokens |
@@ -70,6 +71,7 @@ When a remote server returns unauthorized, sign in once via `pine mcp login <nam
 | `session` | Conversation key for conversation-scoped servers (removed with the conversation) |
 | `taints` | Marks results as outside content. Default `false`; `true` for bundled `web`, `browser`, `computer` |
 | `approve` | `"never"` (default), `"tainted"` (acting tools ask after outside content), or `"always"` (every call asks outside `bypass`) |
+| `allowTools` | Raw MCP tool names or globs allowed without prompting when `approve` is `"tainted"` (ignored when `approve` is `"always"`) |
 
 Tools with `readOnlyHint` do not prompt unless `"approve": "always"`, and are the only MCP tools allowed in `plan` mode ([security.md](security.md)).
 

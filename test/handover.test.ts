@@ -114,7 +114,7 @@ test("files between agents: only what the giver may read is given, only into the
 test("files between agents: give_files is for a task another agent handed on, in the owner's conversations; a late answer says where the files are", { skip: !sandboxAvailable() }, async () => {
 	const feed = { command: process.execPath, args: [MCP_STUB], env: { MCP_LABEL: "feed" }, taints: true };
 	const h = await harness({
-		pine: { routes: [{ on: "hook/mail", agent: "main" }] },
+		pine: { security: { unattendedApproval: "ask" }, routes: [{ on: "hook/mail", agent: "main" }] },
 		agents: {
 			main: { agent: { delegates: ["books"], mcp: { feed }, untrusted: { tools: ["read", "bash"], delegates: ["books"] } }, files: { "note.txt": "n\n" } },
 			books: { files: { "roof.png": "PNG-ROOF" } },

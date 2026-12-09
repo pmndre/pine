@@ -79,6 +79,8 @@ Talking to a running daemon
 
 Event sources
   pine sources                    configured sources, whether they run, who is subscribed, last event
+  pine source trust <name> <owner|untrusted> [--agent id]
+                                  change whether a source's events are trusted as yours or untrusted outside content
   pine subscribe <agent> <source> [--session name | --fresh] [--note text] [--throttle 5m | --debounce 5s] [--when json] [--separate]
                                   wake that agent whenever the source reports something: in the agent's main
                                   conversation, only the conversation named with --session, or with
@@ -102,6 +104,7 @@ Agents (the main agent does the same when you ask it: create_agent, update_agent
        [--model provider/model|default] [--thinking off|low|...|max]
        [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*]
        [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none]
+       [--allow-when-tainted pat,pat|none] [--unattended-approval deny|ask|default]
        [--standard-skills on|off|default] [--cleanup '{"conversationDays": 3, "folders": {"audio": 2}}']
                                   change an agent's settings; give only what changes, the rest stays
   pine agent rename <id> <new-id>  give an agent another id; everything that names it follows:
@@ -125,7 +128,7 @@ MCP servers
   pine mcp add <name> <https-url> [--agent id] [--description text] [--taints] [--approve always|tainted]
        [--exposure direct|codemode|deferred|hidden] [--timeout seconds]
   pine mcp add <name> [--agent id] -- <command> [args...]
-  pine mcp approve <name> <never|tainted|always> [--agent id]
+  pine mcp approve <name> <never|tainted|always> [--allow-tools t1,t2|none] [--agent id]
   pine mcp remove <name> [--agent id]
   pine mcp login <name>           sign in to a remote server through the browser (OAuth)
   pine mcp logout <name>
@@ -247,7 +250,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				}
 				throw new Error(`--cleanup takes JSON with what changes, for example --cleanup '{"conversationDays": 3, "folders": {"audio": 2}}'`);
 			};
-			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--notify | --no-notify] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--standard-skills on|off|default] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
+			const usage = 'usage: pine agent update <id> [--color #rrggbb|none] [--initials AB|none] [--scroll top|follow|default] [--notify | --no-notify] [--instructions "..." | --instructions-file <file>] [--soul "..." | --soul-file <file>] [--tooling "..." | --tooling-file <file>] [--model provider/model|default] [--thinking off|minimal|low|medium|high|xhigh|max] [--mode auto|safe|manual|bypass|plan|default] [--tools read,bash,...] [--delegates id,id|*] [--network | --no-network] [--read /path,/path] [--write /path] [--forget /path] [--listen topic,topic|none] [--allow-when-tainted pat,pat|none] [--unattended-approval deny|ask|default] [--standard-skills on|off|default] [--subagent-wait agent|always|never|default] [--cleanup \'{...}\']';
 			if (!id) throw new Error(usage);
 			const agent = cfg.agents[id];
 			if (!agent) throw new Error(`there is no agent "${id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
@@ -273,6 +276,8 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 				write: list(flags.write),
 				forget: list(flags.forget),
 				listen: flags.listen === "none" ? [] : list(flags.listen),
+				allowWhenTainted: flags["allow-when-tainted"] === "none" ? [] : list(flags["allow-when-tainted"]),
+				unattendedApproval: str(flags["unattended-approval"]),
 				standardSkills: flags["standard-skills"],
 				subagentWait: str(flags["subagent-wait"]),
 				cleanup: cleanupFlag(flags.cleanup),
@@ -372,7 +377,7 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 			const servers = listServers(cfg);
 			if (!servers.length) return out("no MCP servers configured");
 			const states = flags.offline ? {} : await serverStates(cfg);
-			for (const s of servers) out(`${s.name.padEnd(14)} ${(s.enabled ? (states[s.name] ?? (s.remote ? "?" : "local")) : "disabled").padEnd(16)} ${s.scope === "global" ? `all: ${s.agents.join(", ") || "nobody"}` : s.session ? `only the conversation ${s.session} of ${s.scope}` : `only ${s.scope}`}\n${" ".repeat(15)}${s.target}${s.taints ? "  [outside content]" : ""}${s.approve !== "never" ? `  [approval: ${s.approve}]` : ""}`);
+			for (const s of servers) out(`${s.name.padEnd(14)} ${(s.enabled ? (states[s.name] ?? (s.remote ? "?" : "local")) : "disabled").padEnd(16)} ${s.scope === "global" ? `all: ${s.agents.join(", ") || "nobody"}` : s.session ? `only the conversation ${s.session} of ${s.scope}` : `only ${s.scope}`}\n${" ".repeat(15)}${s.target}${s.taints ? "  [outside content]" : ""}${s.approve !== "never" ? `  [approval: ${s.approve}]` : ""}${s.allowTools?.length ? `  [allow: ${s.allowTools.join(", ")}]` : ""}`);
 			return;
 		}
 		case "add": {
@@ -394,9 +399,11 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 		}
 		case "approve": {
 			const [name, mode] = rest;
-			if (!name || !["never", "tainted", "always"].includes(mode ?? "")) throw new Error("usage: pine mcp approve <name> <never|tainted|always> [--agent id]");
-			if (!(await live({ name, agent, update: true, approve: mode })) && !updateServer(cfg, name, { approve: mode as "never" | "tainted" | "always" }, agent)) throw new Error(`no server "${name}"${agent ? ` on agent ${agent}` : " in pine.json"}`);
-			return out(`Updated "${name}" approval to ${mode}.`);
+			if (!name || !["never", "tainted", "always"].includes(mode ?? "")) throw new Error("usage: pine mcp approve <name> <never|tainted|always> [--allow-tools t1,t2|none] [--agent id]");
+			const allowTools = flags["allow-tools"] === undefined ? undefined : flags["allow-tools"] === "none" ? [] : String(flags["allow-tools"]).split(",").map((x) => x.trim()).filter(Boolean);
+			const body: Record<string, unknown> = { name, agent, update: true, approve: mode, ...(allowTools !== undefined ? { allowTools } : {}) };
+			if (!(await live(body)) && !updateServer(cfg, name, { approve: mode as "never" | "tainted" | "always", ...(allowTools !== undefined ? { allowTools } : {}) }, agent)) throw new Error(`no server "${name}"${agent ? ` on agent ${agent}` : " in pine.json"}`);
+			return out(`Updated "${name}" approval to ${mode}${allowTools !== undefined ? ` (allowTools: ${allowTools.join(", ") || "none"})` : ""}.`);
 		}
 		case "remove": {
 			if (!rest[0]) throw new Error("usage: pine mcp remove <name> [--agent id]");
@@ -437,7 +444,7 @@ async function installBrowser(): Promise<number> {
 	return spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" }).status ?? 1;
 }
 
-const COMMANDS = new Set(["acp", "agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "reset", "schedules", "send", "service", "skills", "sources", "start", "state", "status", "storage", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
+const COMMANDS = new Set(["acp", "agent", "agents", "approvals", "approve", "browser-install", "cancel", "check", "chrome", "deny", "dev-model", "emit", "events", "extensions", "help", "init", "kill", "killall", "list", "login", "logout", "manual", "mcp", "mode", "model", "reset", "schedules", "send", "service", "skills", "source", "sources", "start", "state", "status", "storage", "subscribe", "task", "tasks", "tui", "unsubscribe", "update", "version"]);
 
 /** Whether a first argument means a folder to open: something written as a path, or the name of a folder here that is not a command. */
 function folderArgument(word: string | undefined, cwd = process.cwd()): string | undefined {
@@ -973,6 +980,13 @@ async function main(): Promise<void> {
 		case "state":
 			for (const s of (await api.get(`/state${qs({ key: rest[0] })}`)) as any[]) out(`${s.key} = ${JSON.stringify(s.value)}   (${when(s.ts)}, ${s.source})`);
 			return;
+		case "source": {
+			const [sub, name, trust] = rest;
+			if (sub !== "trust" || !name || (trust !== "owner" && trust !== "untrusted")) throw new Error("usage: pine source trust <name> <owner|untrusted> [--agent id]");
+			const agent = typeof flags.agent === "string" ? flags.agent : undefined;
+			const r = (await api.post("/sources/trust", { name, trust, ...(agent ? { agent } : {}) })) as { name: string; scope: string; trust: string };
+			return out(`Updated source "${r.name}" (${r.scope}) trust to ${r.trust}.`);
+		}
 		case "sources": {
 			const list: any[] = await api.get("/sources");
 			if (!list.length) return out(`no event sources configured (add "sources" to pine.json or an agent.json; see docs/references/sources.md)`);

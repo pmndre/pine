@@ -7,6 +7,7 @@ import { Type } from "typebox";
 import type { SourceType } from "../source-types.ts";
 import type { SourceApi } from "../sources.ts";
 import { errText } from "../util.ts";
+import { capped } from "../watching.ts";
 
 /**
  * An FTP drop: a small FTP server that accepts uploads and nothing else. For cameras, doorbells,
@@ -86,6 +87,7 @@ export default async function ftp(source: SourceApi): Promise<void> {
 	const plain = (addr: string | undefined) => (addr ?? "").replace(/^::ffff:/, "");
 	const open = new Set<net.Socket>();
 	const activeData = new Set<net.Socket>();
+	const cap = capped(60);
 	let counter = 0;
 
 	const server = net.createServer((control) => {
@@ -230,9 +232,11 @@ export default async function ftp(source: SourceApi): Promise<void> {
 				return say(tooBig ? "552 File too large" : writeErr ? "451 Write failed" : "451 Nothing received");
 			}
 			say("226 Stored");
+			if (!cap.ok()) return;
+			const dropped = cap.dropped();
 			const mimeType = TYPES[path.extname(clean).toLowerCase()];
 			try {
-				source.emit("upload", { file: wanted, path: target, size, from: remote, images: mimeType && size < 10 * 1024 * 1024 ? [{ path: target, mimeType }] : undefined });
+				source.emit("upload", { file: wanted, path: target, size, from: remote, ...(dropped ? { dropped } : {}), images: mimeType && size < 10 * 1024 * 1024 ? [{ path: target, mimeType }] : undefined });
 			} catch (e) {
 				source.log.warn("could not report an upload", errText(e));
 			}

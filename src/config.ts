@@ -27,6 +27,8 @@ export interface McpServerConfig {
 	taints?: boolean;
 	/** When calls need the owner's approval. Default "never" ("tainted" for servers flagged sensitive by the docs). */
 	approve?: "never" | "tainted" | "always";
+	/** Tool names on this server that may run autonomously even when approve is "tainted" (never bypasses "always" or agent.approve). */
+	allowTools?: string[];
 	/**
 	 * A local server (`command`) that runs inside the sandbox of the agent that uses it, so that it
 	 * reaches what that agent's shell reaches and no more. Written by add_mcp_server: a program an
@@ -422,6 +424,9 @@ export const isProtected = (protect: string[], rel: string): string | undefined 
 /** One of `protect` that lies inside a path of a workspace, if any: a folder that holds something protected. */
 export const holdsProtected = (protect: string[], rel: string): string | undefined => protect.find((p) => p.startsWith(`${rel}/`));
 
+export type UnattendedApproval = "deny" | "ask";
+export const UNATTENDED_APPROVALS: UnattendedApproval[] = ["deny", "ask"];
+
 export interface AgentConfig {
 	id: string;
 	/** pi agent dir of this agent: AGENTS.md, skills/, extensions/, settings.json, sessions/. */
@@ -476,6 +481,15 @@ export interface AgentConfig {
 	approve: string[];
 	/** Tool calls that need approval once the session has seen outside content. */
 	approveWhenTainted: string[];
+	/**
+	 * Persistent agent-level autonomous allowlist for tainted turns (`send`, `send:<source>`,
+	 * `publish_event`, `publish_event:<topic>`, `mcp__<server>__*`). Survives restarts and `fresh: true`
+	 * runs. Never bypasses `critical`, `ownAsks`, `agent.approve`, `mcp.approve: "always"`, `delegate`,
+	 * `ask_conversation`, `subscribe`, or sandbox boundaries.
+	 */
+	allowWhenTainted: string[];
+	/** What happens when an unattended background event run hits an unapproved gate. Undefined inherits security.unattendedApproval. */
+	unattendedApproval?: UnattendedApproval;
 	/** Profile for runs triggered by untrusted events; false refuses such runs. */
 	untrusted: UntrustedProfile | false;
 	bashTimeoutSec: number;
@@ -518,6 +532,10 @@ export interface PineConfig {
 		modelHeadersTimeoutMs: number;
 		modelStreamIdleMs: number;
 		maxQueuedPerAgent: number;
+		/** Maximum concurrent background event runs (e.g. fresh/new-session subscriptions) per agent. */
+		maxBackgroundPerAgent: number;
+		/** Maximum seconds a background event turn may hold a model slot (capped by agent.taskTimeoutSec). */
+		backgroundTimeoutSec: number;
 		maxEventChars: number;
 		/**
 		 * Goal mode (src/goals.ts): how many rounds a goal gets before it stops and the owner has to
@@ -573,6 +591,12 @@ export interface PineConfig {
 		 * asks, with request_access.
 		 */
 		askAccess: boolean;
+		/**
+		 * What happens when an unattended background event run hits an unapproved gate.
+		 * "deny" (default): fail fast immediately so the lane never stalls waiting for a modal.
+		 * "ask": pause and request owner approval (e.g. for setups with Telegram approval buttons).
+		 */
+		unattendedApproval: UnattendedApproval;
 	};
 	/** How pine's UIs look: `theme` names a file in <home>/themes (src/themes.ts). Not set: pmndre. `view` names a
 	 *  view in <home>/views for the Pine app's panel (src/views.ts), or "off"; not set: the first view there is. */
@@ -747,6 +771,13 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		cleanup: agentCleanup(raw.cleanup, where, problems),
 		approve: strings(raw.approve, []),
 		approveWhenTainted: strings(raw.approveWhenTainted, ["publish_event", "send"]),
+		allowWhenTainted: strings(raw.allowWhenTainted, []),
+		unattendedApproval:
+			raw.unattendedApproval !== undefined
+				? UNATTENDED_APPROVALS.includes(raw.unattendedApproval)
+					? (raw.unattendedApproval as UnattendedApproval)
+					: (problems.push(`${where}: unattendedApproval must be one of ${UNATTENDED_APPROVALS.join(", ")}`), undefined)
+				: undefined,
 		untrusted:
 			raw.untrusted === false
 				? false
@@ -977,6 +1008,8 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			modelHeadersTimeoutMs: parseDuration(l.modelHeadersTimeoutMs ?? "10m"),
 			modelStreamIdleMs: parseDuration(l.modelStreamIdleMs ?? "5m"),
 			maxQueuedPerAgent: l.maxQueuedPerAgent ?? 50,
+			maxBackgroundPerAgent: Math.max(1, Math.floor(Number(l.maxBackgroundPerAgent ?? 2)) || 2),
+			backgroundTimeoutSec: l.backgroundTimeoutSec !== undefined ? Math.max(1, Math.floor(Number(l.backgroundTimeoutSec)) || 600) : 600,
 			maxEventChars: l.maxEventChars ?? 20_000,
 			goalRounds: Math.max(1, Math.floor(Number(l.goalRounds ?? 20)) || 20),
 			goalIdleRounds: Math.max(0, Math.floor(Number(l.goalIdleRounds ?? 3)) || 0),
@@ -998,6 +1031,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 			taintTools: strings(raw.security?.taintTools, []),
 			bypassWhenTainted: raw.security?.bypassWhenTainted === true,
 			askAccess: raw.security?.askAccess !== false,
+			unattendedApproval: UNATTENDED_APPROVALS.includes(raw.security?.unattendedApproval) ? (raw.security.unattendedApproval as UnattendedApproval) : "deny",
 		},
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },
 		secrets: Object.values(fileEnv).filter((v) => v.length >= 8),
@@ -1022,6 +1056,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 	if (raw.ui?.theme !== undefined && !(typeof raw.ui.theme === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.theme))) problems.push('pine.json: ui.theme names a theme by the file name in the themes folder, without .json, for example "pmndre"');
 	if (raw.ui?.view !== undefined && !(typeof raw.ui.view === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(raw.ui.view))) problems.push('pine.json: ui.view names a view by the file name in the views folder, without .ts, for example "house", or is "off"');
 	if (raw.ui?.toolCalls !== undefined && !TOOL_CALLS.includes(raw.ui.toolCalls)) problems.push(`pine.json: ui.toolCalls is one of ${TOOL_CALLS.join(", ")}`);
+	if (raw.security?.unattendedApproval !== undefined && !UNATTENDED_APPROVALS.includes(raw.security.unattendedApproval)) problems.push(`pine.json: security.unattendedApproval is one of ${UNATTENDED_APPROVALS.join(", ")}`);
 	if (d.subagentWait !== undefined && !SUBAGENT_WAITS.includes(d.subagentWait)) problems.push(`pine.json: defaults.subagentWait is one of ${SUBAGENT_WAITS.join(", ")}`);
 	if (d.standardSkills !== undefined && typeof d.standardSkills !== "boolean") problems.push("pine.json: defaults.standardSkills is true or false");
 	if (d.judge !== undefined && !/^[^/\s]+\/\S+$/.test(String(d.judge))) problems.push("pine.json: defaults.judge names a model as provider/model-id");

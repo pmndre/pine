@@ -16,7 +16,7 @@ import type { AgentManager } from "./agents.ts";
 import { automationsChanged, type Router } from "./router.ts";
 import { type Approvals, isInside, realish, type Redactor, bin, rootsFor, sandboxArgv, sandboxAvailable, sandboxGuard, sandboxKind, shellEnv } from "./security.ts";
 import type { Bus, Kv } from "./store.ts";
-import type { PineEvent } from "./types.ts";
+import type { PineEvent, Trust } from "./types.ts";
 import { errText, type Logger, parseDuration, resolvePath } from "./util.ts";
 
 /**
@@ -563,6 +563,9 @@ export class SourceHost {
 			throttleMs: (type?.talks || sub.debounceMs) && sub.throttleDefault ? undefined : sub.throttleMs || undefined,
 			// One bucket per subscription, whatever the event is called.
 			key: "subscription",
+			// Background subscriptions stay below interactive owner prompts (10) so event bursts cannot
+			// starve direct chat; interactive talk sources (Telegram, etc.) stay responsive at 8.
+			priority: type?.talks ? 8 : 0,
 			agent: agentId,
 			session: sub.session,
 			prompt: sub.prompt,
@@ -1062,6 +1065,51 @@ export class SourceHost {
 		if (this.shouldRun(key, parsed)) await this.ensure(key);
 		automationsChanged(this.bus);
 		return parsed;
+	}
+
+	/**
+	 * Change a source's trust level (`"owner"` or `"untrusted"`) at runtime and persist it.
+	 * Updates active subscription routes immediately so subsequent events reflect the new trust
+	 * without restarting the daemon or the source.
+	 */
+	setTrust(agentId: string | undefined, name: string, trust: Trust): { name: string; scope: string; trust: Trust } {
+		if (trust !== "owner" && trust !== "untrusted") throw new Error('trust must be "owner" or "untrusted"');
+		const agent = agentId ? this.cfg.agents[agentId] : undefined;
+		if (agentId && !agent) throw new Error(`unknown agent "${agentId}"`);
+		const source = agent ? agent.sources[name] : this.cfg.sources[name];
+		if (!source) throw new Error(`there is no event source "${name}" ${agent ? `of ${agent.id}` : "for all agents"}`);
+		const file = agent ? path.join(agent.dir, "agent.json") : path.join(this.cfg.home, "pine.json");
+		const before = fs.readFileSync(file, "utf8");
+		editJson(file, (json) => {
+			const entry = json.sources?.[name];
+			if (!entry || typeof entry !== "object") return;
+			if (trust === "owner") entry.trust = "owner";
+			else delete entry.trust;
+		});
+		try {
+			loadConfig(this.cfg.home);
+		} catch (e) {
+			fs.writeFileSync(file, before);
+			throw e;
+		}
+		source.trust = trust;
+		const key = agent ? `${name}@${agent.id}` : name;
+		if (agent) {
+			for (const sub of agent.subscribe) {
+				if (sub.source === name) this.router.add(this.route(agent.id, key, source, sub));
+			}
+		} else {
+			this.wireGlobal();
+			for (const a of Object.values(this.cfg.agents)) {
+				if (a.sources[name]) continue;
+				for (const sub of a.subscribe) {
+					if (sub.source === name) this.router.add(this.route(a.id, name, source, sub));
+				}
+			}
+		}
+		automationsChanged(this.bus);
+		this.log.info(`source ${key} trust changed to ${trust}`);
+		return { name, scope: agent ? agent.id : "global", trust };
 	}
 
 	/**

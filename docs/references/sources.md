@@ -31,7 +31,7 @@ Entries live under `sources` in `pine.json` (global) or `agents/<id>/agent.json`
 | `use` | | Path to a custom source module (relative to the config file). |
 | `description` | | One-line summary agents use to pick sources. |
 | `agents` | all (`"*"`) | Global only: agent ids allowed to subscribe, e.g. `["house"]`. |
-| `trust` | `"untrusted"` | `"owner"` treats events as your own messages (no taint). |
+| `trust` | `"untrusted"` | `"owner"` treats events as your own messages (no taint). Change live with `pine source trust <name> <owner\|untrusted>`, `POST /sources/trust`, or Settings. |
 | `start` | `"subscribed"` | `"always"` runs at boot without subscribers (for `out/source/<key>` sends or wildcard routes like `source/#`). |
 | `enabled` | `true` | `false` keeps config without running or allowing subscriptions. |
 | `session` | | Agent only (set by local `add_source`): binds source to one conversation; hidden from others and removed with it. |

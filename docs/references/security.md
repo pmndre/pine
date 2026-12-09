@@ -124,9 +124,12 @@ Configure under `"security"` in `pine.json` or in Desktop **Settings > Safety & 
 | `security.taint` | `session` | Taint lifetime: `session` (until `/untaint` or `/reset`), `run` (clears after task ends), `off` (never taints). |
 | `security.taintTools` | `[]` | Tool name globs whose results taint the session (in addition to MCP servers with `taints: true` and `read_source`). |
 | `security.bypassWhenTainted` | `false` | Keep `bypass` active after outside content instead of pausing to `auto`. |
+| `security.unattendedApproval` | `"deny"` | When an unattended background event run hits an unapproved gate, fail fast and emit `approval/blocked` instead of stalling the conversation (`"ask"` prompts normally). |
 | `security.askAccess` | `true` | Auto-prompt when sandboxed file/shell calls need paths or network outside the sandbox. |
 | `agent.approve` | `[]` | Tool/argument globs (`"bash:*git push*"`, `"send:telegram"`, `"mcp__cal__delete_*"`) that always prompt outside `bypass` (no "Always" option). |
 | `agent.approveWhenTainted` | `["publish_event", "send"]` | Tools treated as `send` (prompt after taint; owner-only `send` is `tell` and exempt). |
+| `agent.allowWhenTainted` | `[]` | Persistent tainted-run allowlist for `send`, `publish_event`, and non-app MCP tools (survives restarts and `fresh` sessions). Never bypasses critical commands, own files (`ownAsks`), `agent.approve`, MCP `approve: "always"`, `manual` mode, `delegate`, `ask_conversation`, `subscribe`, or sandbox boundaries. |
+| `agent.unattendedApproval` | inherits `security.unattendedApproval` | Per-agent override (`"deny"` or `"ask"`) for unattended background event approvals. |
 
 ## Layers of defence
 

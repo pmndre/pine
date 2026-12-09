@@ -422,7 +422,7 @@ export class TaskStore {
 		return { ...t, id: Number(r.lastInsertRowid) };
 	}
 
-	update(id: number, patch: Partial<Pick<Task, "status" | "started" | "finished" | "result" | "error" | "session" | "meta">>): void {
+	update(id: number, patch: Partial<Pick<Task, "status" | "started" | "finished" | "result" | "error" | "session" | "prompt" | "meta">>): void {
 		const cols = Object.keys(patch) as Array<keyof typeof patch>;
 		if (!cols.length) return;
 		const values = cols.map((c) => (c === "meta" ? JSON.stringify(patch.meta) : ((patch[c] as any) ?? null)));

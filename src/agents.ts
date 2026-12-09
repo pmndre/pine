@@ -24,7 +24,7 @@ import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
-import { type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolSubject } from "./security.ts";
+import { type ApprovalDecision, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolSubject } from "./security.ts";
 import { openInBrowser, webLink } from "./open-link.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
@@ -468,6 +468,8 @@ export interface SubmitOptions {
 	whenBusy?: "queue" | "steer";
 	/** See TaskMeta.requeued. */
 	requeued?: boolean;
+	/** See TaskMeta.coalesced. */
+	coalesced?: { items: string[]; dropped: number };
 	/** See TaskMeta.answers. */
 	answers?: number;
 	/** Files of the conversation's folder that the owner pointed at in the message ("src/a.ts", "src/a.ts#20-45"). */
@@ -524,6 +526,28 @@ export interface Profile {
 	leaf: boolean;
 }
 
+/**
+ * Circuit-breaker and steering bounds for background event runs. Exported so tests can tighten
+ * thresholds and backoff without sleeping.
+ */
+export const bgCircuitTiming = {
+	/** Consecutive failed background turns before opening the per-agent circuit breaker. */
+	threshold: 3,
+	/** Initial pause duration when the breaker opens (doubles up to maxMs). */
+	baseMs: 30_000,
+	/** Maximum backoff duration between background retries while a provider is failing. */
+	maxMs: 600_000,
+	/** Maximum background events steered into a single live turn before yielding the slot. */
+	maxBgSteers: 4,
+};
+
+const isBgEvent = (kind: TaskKind, reply?: ReplyTarget, answers?: number) => kind === "event" && !reply && answers === undefined;
+const bgSourceKey = (event?: Pick<PineEvent, "source">, label?: string) => event?.source || label || "";
+const formatCoalescedBg = (items: string[], dropped: number) => {
+	const note = dropped > 0 ? `[${dropped} earlier ${dropped === 1 ? "event" : "events"} from this source ${dropped === 1 ? "was" : "were"} skipped while the previous turn ran]\n\n` : "";
+	return `${note}${items.join("\n\n")}`;
+};
+
 export interface RunContext {
 	task: Task;
 	slot: Slot;
@@ -531,6 +555,8 @@ export interface RunContext {
 	timedOut?: boolean;
 	/** Set when an assistant turn ends with stopReason === "error" so background events stop steering into a failing run. */
 	errored?: boolean;
+	/** Number of background events steered into and read by this run (bounded so one run cannot hog a slot indefinitely). */
+	bgSteerReads?: number;
 	/** The owner stopped the step under way for a message steered into the work (`sendNow`): the work goes on with it. */
 	interrupted?: boolean;
 	/** What the owner said no to in this run (`wantKey`), so the same run does not ask again until the owner speaks again. */
@@ -569,6 +595,7 @@ interface Steering {
 	said: string;
 	kind: Task["kind"];
 	label?: string;
+	sourceKey?: string;
 	images?: ImageRef[];
 	tainted?: string;
 	reply?: Task["reply"];
@@ -690,6 +717,14 @@ export class AgentManager {
 	boards: Boards;
 	approvals: Approvals;
 	limiter: Limiter;
+	/** Daemon-wide cap on concurrent background event runs so bursts never starve interactive chats. */
+	private bgGlobalLimiter: Limiter;
+	/** Per-agent cap on concurrent background event runs (e.g. fresh/new-session subscriptions). */
+	private bgAgentLimiters = new Map<string, Limiter>();
+	/** Background tasks currently waiting on a background concurrency limiter, by task id. */
+	private bgWaiting = new Map<number, Limiter>();
+	/** Consecutive background failure tracking per agent for circuit-breaking broken providers. */
+	private bgFailures = new Map<string, { count: number; until: number; lastError: string; lastLogAt: number }>();
 	/** Which slot of a llama.cpp server each conversation's requests go to. */
 	private slots: SlotBook;
 	private askingSlots = new Set<string>();
@@ -865,19 +900,20 @@ export class AgentManager {
 				tell(`${who} wanted to open ${url} in your owner's browser. It was not opened: ${live.leaf ? SUBAGENT_CANNOT_ASK : "nothing of this conversation was running to ask about it"}`);
 				return { status: 403, text: `pine: not opened, your owner could not be asked. Give your owner this link: ${url}` };
 			}
-			const decision = await run.slot.suspend(() =>
-				this.approvals.request(
-					{
-						agent: live.agent.id,
-						task: run.task.id,
-						root: run.task.meta.root ?? run.task.id,
-						tool: "open_link",
-						summary: `open this page in your browser, for ${who}:\n${url}`,
-						why: `${who} runs in ${live.agent.id}'s sandbox, which cannot open your browser itself${live.tainted ? ". Careful: this conversation has read outside content, which may be where this comes from, and an address can carry what it read to the site" : ""}`,
-						tainted: Boolean(live.tainted),
-					},
-					signal,
-				),
+			const decision = await this.askApproval(
+				live.agent,
+				live,
+				run,
+				{
+					agent: live.agent.id,
+					task: run.task.id,
+					root: run.task.meta.root ?? run.task.id,
+					tool: "open_link",
+					summary: `open this page in your browser, for ${who}:\n${url}`,
+					why: `${who} runs in ${live.agent.id}'s sandbox, which cannot open your browser itself${live.tainted ? ". Careful: this conversation has read outside content, which may be where this comes from, and an address can carry what it read to the site" : ""}`,
+					tainted: Boolean(live.tainted),
+				},
+				signal,
 			);
 			if (!decision.allow) {
 				tell(`${who} wanted to open ${url} in your owner's browser. Your owner said no (${decision.by}). Do not open it another way`);
@@ -907,6 +943,7 @@ export class AgentManager {
 		this.acp = new AcpHost(deps.cfg, deps.log, (id) => this.acpConversation(id));
 		cleanStalePiMcp(deps.cfg.dataDir);
 		this.limiter = new Limiter(deps.cfg.limits.maxConcurrentRuns, () => this.syncQueue(this.limiter));
+		this.bgGlobalLimiter = new Limiter(Math.max(1, Math.floor(deps.cfg.limits.maxConcurrentRuns / 2)));
 		this.slots = new SlotBook(
 			this.kv.get<Record<string, Array<Occupant | undefined>>>("slots") ?? undefined,
 			(all) => this.kv.set("slots", all),
@@ -1380,10 +1417,45 @@ export class AgentManager {
 
 	/** Take a task out of its limiter queue immediately (cancelled, withdrawn, or shutting down). */
 	private dropQueued(id: number): void {
+		const bg = this.bgWaiting.get(id);
+		if (bg) {
+			this.bgWaiting.delete(id);
+			bg.drop(id);
+		}
 		const w = this.waiting.get(id);
 		if (!w) return;
 		this.waiting.delete(id);
 		w.limiter.drop(id);
+	}
+
+	private bgAgentLimiter(agentId: string): Limiter {
+		let l = this.bgAgentLimiters.get(agentId);
+		if (!l) {
+			l = new Limiter(this.cfg.limits.maxBackgroundPerAgent);
+			this.bgAgentLimiters.set(agentId, l);
+		}
+		return l;
+	}
+
+	private recordBgOutcome(agentId: string, ok: boolean, error?: string): void {
+		if (ok) {
+			this.bgFailures.delete(agentId);
+			return;
+		}
+		const prev = this.bgFailures.get(agentId);
+		const count = (prev?.count ?? 0) + 1;
+		const threshold = Math.max(1, bgCircuitTiming.threshold);
+		const now = Date.now();
+		let until = prev?.until ?? 0;
+		const lastError = error || "failed";
+		if (count >= threshold) {
+			const exp = Math.min(count - threshold, 6);
+			const backoff = Math.min(bgCircuitTiming.baseMs * 2 ** exp, bgCircuitTiming.maxMs);
+			until = now + backoff;
+			this.log.warn(`pausing background events for ${agentId} for ${Math.round(backoff / 1000)} s after ${count} consecutive failures: ${lastError}`);
+			this.bus.publish("pine/circuit-open", { agent: agentId, failures: count, until, backoffMs: backoff, error: truncate(lastError, 400) }, { persist: false, source: `agent:${agentId}` });
+		}
+		this.bgFailures.set(agentId, { count, until, lastError, lastLogAt: now });
 	}
 
 	/** The model a run of this task is on, as "provider/id": the one a sub-agent was given, its conversation's, its agent's, or the default. */
@@ -1519,7 +1591,6 @@ export class AgentManager {
 		const own: Trust = o.trust ?? o.event?.trust ?? (o.parent ? "owner" : "untrusted");
 		const trust: Trust = parentTrust === "untrusted" || own === "untrusted" ? "untrusted" : "owner";
 		if (trust === "untrusted" && agent.untrusted === false) throw new Error(`agent ${agent.id} does not accept tasks from untrusted sources`);
-		if (this.tasks.list({ agent: agent.id, status: "pending", limit: 1000 }).length >= this.cfg.limits.maxQueuedPerAgent) throw new Error(`agent ${agent.id} has too many queued tasks`);
 
 		const wanted = o.session ?? "main";
 		const ephemeral = wanted === "new";
@@ -1531,6 +1602,24 @@ export class AgentManager {
 		// at that agent's level ("~safe"; a name of the owner's or a model's never has a "~").
 		// A leading underscore is reserved for one-off sessions ("_t<task id>").
 		const session = ephemeral ? "pending" : `${sessionKey(wanted)}${level ? `~${level}` : ""}${trust === "untrusted" ? "~u" : ""}`;
+		const kind = o.kind ?? (o.event ? "event" : "prompt");
+		const isBg = isBgEvent(kind, o.reply, o.answers);
+		const sourceKey = bgSourceKey(o.event, o.label);
+		// An interactive message from the owner resets any background circuit breaker immediately.
+		if (trust === "owner" && kind === "prompt") this.bgFailures.delete(agent.id);
+		// While a broken provider/auth circuit breaker is open, drop incoming background events before
+		// they bloat SQLite or pile into lanes.
+		if (isBg && !o.requeued) {
+			const circuit = this.bgFailures.get(agent.id);
+			if (circuit && Date.now() < circuit.until) {
+				const now = Date.now();
+				if (now - circuit.lastLogAt >= 30_000) {
+					circuit.lastLogAt = now;
+					this.log.warn(`dropped background event for ${agent.id} while circuit breaker is open (${Math.ceil((circuit.until - now) / 1000)} s left)`);
+				}
+				return { id: 0, agent: agent.id, session: ephemeral ? "_t0" : session, kind, prompt: o.prompt, status: "cancelled", priority: 0, created: now, finished: now, error: "background circuit breaker open", event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, label: o.label, sourceKey } };
+			}
+		}
 		const limit = Math.max(this.cfg.limits.maxEventChars, 1000) * (trust === "owner" ? 10 : 1);
 		// What the owner quoted goes first, as markdown quotes. Quotes give way to what was typed: they are cut
 		// to the room it leaves (half the limit at least), never the typed text to make room for them.
@@ -1609,7 +1698,6 @@ export class AgentManager {
 			}
 		}
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
-		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
 		const told = (message: number) => {
 			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
@@ -1628,12 +1716,18 @@ export class AgentManager {
 			// An answer goes where the running work's answer goes, so a message whose answer goes somewhere else
 			// (a Telegram message during work started elsewhere) waits its turn and is answered where it came from.
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
-			const isBackgroundSteer = (o.kind ?? "event") === "event" && !o.reply && o.answers === undefined;
+			const isBackgroundSteer = isBg;
 			const activeCtx = live?.current ? this.running.get(live.current.task.id) : undefined;
-			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !(isBackgroundSteer && activeCtx?.errored)) {
+			// Do not let background events fall through into the pending queue when the active run is already erroring.
+			if (isBackgroundSteer && activeCtx?.errored) {
+				const now = Date.now();
+				return { id: 0, agent: agent.id, session, kind, prompt, status: "cancelled", priority: 0, created: now, finished: now, error: "dropped while active run is erroring", event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, label: o.label, sourceKey } };
+			}
+			const steerCapped = isBackgroundSteer && (activeCtx?.bgSteerReads ?? 0) >= bgCircuitTiming.maxBgSteers;
+			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !steerCapped && !(isBackgroundSteer && activeCtx?.errored)) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, references, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, ...(sourceKey ? { sourceKey } : {}), quotes, references, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1645,12 +1739,12 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
-				// Bound unread steered background events per source so a slow run cannot accumulate
-				// a multi-minute backlog of expired alerts inside pi's steering queue.
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, sourceKey, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				// Bound unread steered background events per source (not per topic/label) so a slow run
+				// cannot accumulate an unbounded backlog of expired alerts inside pi's steering queue.
 				let pruned = false;
 				if (isBackgroundSteer) {
-					const sameSourceUnread = live.steering.filter((x) => !x.read && x.kind === "event" && !x.reply && x.answers === undefined && x.label === entry.label);
+					const sameSourceUnread = live.steering.filter((x) => !x.read && isBgEvent(x.kind, x.reply, x.answers) && (x.sourceKey ?? x.label ?? "") === sourceKey);
 					if (sameSourceUnread.length >= 3) {
 						const droppedList = sameSourceUnread.slice(0, sameSourceUnread.length - 2);
 						const drop = new Set(droppedList);
@@ -1668,6 +1762,44 @@ export class AgentManager {
 				return steered;
 			}
 		}
+
+		// Coalesce pending background events from the same source on the same conversation lane in place
+		// so bursts never pile 50 redundant queued turns behind a busy conversation. When the lane is
+		// idle (not yet running), allow up to 2 pending turns before coalescing so rapid two-event
+		// pairs on `throttle: "0s"` still wake individually while storms stay bounded.
+		const pendingList = this.tasks.list({ agent: agent.id, status: "pending", limit: 1000 });
+		if (isBg && !ephemeral) {
+			const sameSourcePending = pendingList.filter(
+				(t) => t.session === session && isBgEvent(t.kind, t.reply, t.meta.answers) && (t.meta.sourceKey ?? t.meta.label ?? "") === sourceKey,
+			);
+			const laneBusy = Boolean(this.lives.get(`${agent.id}:${session}`)?.current);
+			const existing = laneBusy ? sameSourcePending[0] : sameSourcePending.length >= 2 ? sameSourcePending.at(-1) : undefined;
+			if (existing) {
+				const prev = existing.meta.coalesced ?? { items: [existing.prompt], dropped: 0 };
+				const items = [...prev.items, prompt];
+				let dropped = prev.dropped;
+				if (items.length > 3) {
+					dropped += items.length - 3;
+					items.splice(0, items.length - 3);
+				}
+				const mergedImages = [...(existing.meta.images ?? []), ...(images ?? [])];
+				const mergedMeta: Task["meta"] = {
+					...existing.meta,
+					coalesced: { items, dropped },
+					label: o.label ?? existing.meta.label,
+					...(sourceKey ? { sourceKey } : {}),
+					...(existing.meta.tainted || o.tainted ? { tainted: existing.meta.tainted ?? o.tainted } : {}),
+					...(mergedImages.length ? { images: mergedImages.slice(-4) } : {}),
+				};
+				this.tasks.update(existing.id, { prompt: formatCoalescedBg(items, dropped), meta: mergedMeta });
+				return this.tasks.get(existing.id) ?? existing;
+			}
+		}
+
+		// Background event storms must never lock out direct owner prompts.
+		const isOwnerPrompt = trust === "owner" && kind === "prompt";
+		const queueUsed = isOwnerPrompt ? pendingList.filter((t) => t.kind === "prompt" && t.meta.trust === "owner").length : pendingList.length;
+		if (queueUsed >= this.cfg.limits.maxQueuedPerAgent) throw new Error(`agent ${agent.id} has too many queued tasks`);
 
 		const task = this.tasks.insert({
 			agent: agent.id,
@@ -1693,11 +1825,13 @@ export class AgentManager {
 				thinking: o.leaf ? o.thinking : undefined,
 				...(o.from ? { from: o.from } : {}),
 				label: o.label,
+				...(sourceKey ? { sourceKey } : {}),
 				...(o.unattended ? { unattended: true } : {}),
 				// A conversation of the owner's own that there is, by its key as pine lists it: never what outside content
 				// started (`~u`) or a one-off.
 				...(ephemeral && trust === "owner" && o.copyOf && !o.copyOf.endsWith("~u") && this.tasks.sessions(agent.id).some((x) => x.session === o.copyOf) ? { copyOf: o.copyOf } : {}),
 				requeued: o.requeued,
+				...(o.coalesced ? { coalesced: o.coalesced } : {}),
 				answers: o.answers,
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
@@ -5504,7 +5638,7 @@ export class AgentManager {
 		this.programs.close();
 		this.denials.stop();
 		this.approvals.denyAll("shutdown");
-		for (const id of [...this.waiting.keys()]) this.dropQueued(id);
+		for (const id of new Set([...this.waiting.keys(), ...this.bgWaiting.keys()])) this.dropQueued(id);
 		for (const r of this.running.values()) {
 			r.cancelled = true;
 			void r.live?.session.abort().catch(() => {});
@@ -5535,6 +5669,36 @@ export class AgentManager {
 		if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return;
 		const agent = this.cfg.agents[task.agent];
 		if (!agent) return this.finish(task, "failed", "", `agent ${task.agent} no longer exists`, undefined);
+		const isBg = isBgEvent(task.kind, task.reply, task.meta.answers);
+		// Cap concurrent background runs per agent and daemon-wide so bursts of fresh/new-session
+		// subscriptions cannot exhaust all model slots and starve interactive chats.
+		let bgAgentSlot: Slot | undefined;
+		let bgGlobalSlot: Slot | undefined;
+		const releaseBg = () => {
+			bgGlobalSlot?.release();
+			bgGlobalSlot = undefined;
+			bgAgentSlot?.release();
+			bgAgentSlot = undefined;
+		};
+		if (isBg) {
+			const agentLim = this.bgAgentLimiter(agent.id);
+			this.bgWaiting.set(task.id, agentLim);
+			try {
+				bgAgentSlot = await agentLim.tryAcquire(task.priority, task.id);
+			} finally {
+				this.bgWaiting.delete(task.id);
+			}
+			if (!bgAgentSlot) return;
+			if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return releaseBg();
+			this.bgWaiting.set(task.id, this.bgGlobalLimiter);
+			try {
+				bgGlobalSlot = await this.bgGlobalLimiter.tryAcquire(task.priority, task.id);
+			} finally {
+				this.bgWaiting.delete(task.id);
+			}
+			if (!bgGlobalSlot) return releaseBg();
+			if (this.stopping || this.tasks.get(task.id)?.status !== "pending") return releaseBg();
+		}
 		// (In its model server's own queue, where that server has a limit of its own.)
 		const ref = this.modelRefOf(task, agent);
 		const limiter = this.limiterOf(ref);
@@ -5546,12 +5710,15 @@ export class AgentManager {
 		} finally {
 			this.waiting.delete(task.id);
 		}
-		if (!slot) return;
+		if (!slot) return releaseBg();
 		const stored = this.tasks.get(task.id);
-		if (this.stopping || stored?.status !== "pending") return slot.release();
+		if (this.stopping || stored?.status !== "pending") {
+			slot.release();
+			return releaseBg();
+		}
 		task.session = stored.session;
-		if (stored.meta.notify) task.meta.notify = stored.meta.notify;
-		if (stored.meta.board) task.meta.board = stored.meta.board;
+		task.prompt = stored.prompt;
+		task.meta = stored.meta;
 		const ctx: RunContext & { live?: Live } = { task, slot };
 		this.running.set(task.id, ctx);
 		const started = Date.now();
@@ -5568,6 +5735,7 @@ export class AgentManager {
 			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
+			releaseBg();
 			this.liveTurns.delete(task.id);
 			this.running.delete(task.id);
 			return this.finish(task, "failed", "", errText(e), undefined);
@@ -5689,20 +5857,21 @@ export class AgentManager {
 					// The work has read a message that was steered into it.
 					const read = (Array.isArray(e.message.content) ? e.message.content : [{ type: "text", text: e.message.content }]).filter((c: any) => c.type === "text").map((c: any) => String(c.text)).join("");
 					const waiting = live!.steering.find((x) => !x.read && x.said === read);
-					if (waiting) this.steerRead(waiting);
+					if (waiting) {
+						this.steerRead(waiting);
+						if (isBgEvent(waiting.kind, waiting.reply, waiting.answers)) ctx.bgSteerReads = (ctx.bgSteerReads ?? 0) + 1;
+					}
 				} else if (e.type === "message_end" && e.message?.role === "assistant") {
 					// A reply that came after a steered message was read has taken it into account.
 					if (e.message.stopReason !== "aborted" && e.message.stopReason !== "error") {
 						ctx.errored = false;
 						live!.steering = live!.steering.filter((x) => !x.read);
 					} else if (e.message.stopReason === "error") {
-						// Stop pi's _handlePostAgentRun from looping forever draining queued background
-						// events into a failing model/provider (e.g. expired OAuth 401). Clear them from
-						// pi's steering queue immediately so prompt() exits and surfaces the failure.
+						// Stop pi's _handlePostAgentRun from looping forever draining queued steered events
+						// (background or reply-bearing talk bursts) into a failing model/provider (e.g. expired OAuth 401).
 						ctx.errored = true;
-						const isBg = (x: Steering) => x.kind === "event" && !x.reply && x.answers === undefined;
-						if (live!.steering.some((x) => !x.read && isBg(x))) {
-							live!.steering = live!.steering.filter((x) => x.read || !isBg(x));
+						if (live!.steering.some((x) => !x.read && x.kind === "event")) {
+							live!.steering = live!.steering.filter((x) => x.read || x.kind !== "event");
 							this.resyncSteering(live!);
 						}
 					}
@@ -5768,10 +5937,11 @@ export class AgentManager {
 					this.publishLive(task, `agent/${agent.id}/tool`, { ...ids, call: e.toolCallId, phase: "end", tool: e.toolName, ok: !e.isError, ms: e.durationMs, preview: truncate(out, 400), ...(images.length ? { images } : {}) }, live_);
 				}
 			});
+			const timeoutSec = isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec;
 			const timer = setTimeout(() => {
 				ctx.timedOut = true;
 				void live!.session.abort().catch(() => {});
-			}, agent.taskTimeoutSec * 1000);
+			}, timeoutSec * 1000);
 			try {
 				if (task.meta.compact) {
 					// The owner asked for a shorter conversation. It waits its turn like a message, so nothing else works in the session meanwhile.
@@ -5843,7 +6013,7 @@ export class AgentManager {
 			}
 			const last = [...live.session.messages].reverse().find((m: any) => m.role === "assistant") as any;
 			if (ctx.cancelled) (status = "cancelled"), (error = "cancelled");
-			else if (ctx.timedOut) (status = "failed"), (error = `timed out after ${agent.taskTimeoutSec} s`);
+			else if (ctx.timedOut) (status = "failed"), (error = `timed out after ${timeoutSec} s`);
 			else if (streamStalled) (status = "failed"), (error = streamStalled);
 			else if (compacted) text = compacted;
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
@@ -5860,9 +6030,10 @@ export class AgentManager {
 			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
-			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));
+			error = ctx.cancelled ? "cancelled" : ctx.timedOut ? `timed out after ${isBg ? Math.min(agent.taskTimeoutSec, this.cfg.limits.backgroundTimeoutSec) : agent.taskTimeoutSec} s` : (streamStalled ?? errText(e));
 		} finally {
 			slot.release();
+			releaseBg();
 			stats.ms = Date.now() - started;
 			if (live) {
 				// A message that was steered in just as the work ended, or before it was stopped, was not
@@ -5873,15 +6044,15 @@ export class AgentManager {
 				if (!this.stopping) {
 					const parsed = parseSessionKey(task.session);
 					// Background events (no reply channel, not answering a question) that piled up while a turn
-					// ran or hung: drop them when the owner stopped the run, and coalesce bursts from the same
-					// source into a single lower-priority turn otherwise so they cannot starve owner messages.
-					const isBgEvent = (s: Steering) => s.kind === "event" && !s.reply && s.answers === undefined;
+					// ran or hung: drop them when the owner stopped or the turn errored, and coalesce bursts
+					// from the same source into a single lower-priority turn otherwise.
 					const pending: Steering[] = [];
 					const grouped = new Map<string, { at: number; items: Steering[] }>();
 					for (const s of live.steering.splice(0)) {
-						if (isBgEvent(s)) {
-							if (ctx.cancelled || ctx.errored) continue;
-							const key = s.label ?? "";
+						if (s.kind === "event" && (ctx.cancelled || ctx.errored)) continue;
+						if (isBgEvent(s.kind, s.reply, s.answers)) {
+							if (s.read && ctx.timedOut) continue;
+							const key = s.sourceKey ?? bgSourceKey(s.event, s.label);
 							let g = grouped.get(key);
 							if (!g) {
 								g = { at: pending.length, items: [] };
@@ -5894,37 +6065,44 @@ export class AgentManager {
 						}
 					}
 					for (const g of grouped.values()) {
-						if (g.items.length <= 1) continue;
+						const priorDropped = g.items.reduce((acc, x) => acc + (x.dropped ?? 0), 0);
+						if (g.items.length <= 1 && priorDropped === 0) continue;
 						const latest = g.items.at(-1)!;
 						const kept = g.items.slice(-3);
-						const skipped = g.items.length - kept.length + g.items.reduce((acc, x) => acc + (x.dropped ?? 0), 0);
-						const note = skipped > 0 ? `[${skipped} earlier ${skipped === 1 ? "event" : "events"} from this source ${skipped === 1 ? "was" : "were"} skipped while the previous turn ran]\n\n` : "";
+						const skipped = g.items.length - kept.length + priorDropped;
 						const imgs = g.items.flatMap((x) => x.images ?? []);
 						pending[g.at] = {
 							...latest,
-							text: `${note}${kept.map((x) => x.text).join("\n\n")}`,
+							text: formatCoalescedBg(kept.map((x) => x.text), skipped),
+							dropped: skipped,
 							images: imgs.length ? imgs.slice(-4) : undefined,
 							tainted: g.items.find((x) => x.tainted)?.tainted,
 						};
 					}
 					for (const s of pending) {
-						const requeued = this.submit({
-							agent: agent.id,
-							session: parsed.session,
-							level: s.level ?? parsed.level ?? task.meta.level,
-							prompt: s.text,
-							trust: live.trust,
-							kind: s.kind,
-							label: s.label,
-							images: s.images,
-							tainted: s.tainted,
-							reply: s.reply,
-							event: s.event,
-							priority: isBgEvent(s) ? 0 : 10,
-							requeued: true,
-							answers: s.answers,
-						});
-						if (s.answers !== undefined) this.tasks.repointQuestionAnswer(s.id, requeued.id);
+						try {
+							const requeued = this.submit({
+								agent: agent.id,
+								session: parsed.session,
+								level: s.level ?? parsed.level ?? task.meta.level,
+								prompt: s.text,
+								trust: live.trust,
+								kind: s.kind,
+								label: s.label,
+								images: s.images,
+								tainted: s.tainted,
+								reply: s.reply,
+								event: s.event,
+								priority: isBgEvent(s.kind, s.reply, s.answers) ? 0 : 10,
+								requeued: true,
+								...(s.dropped !== undefined ? { coalesced: { items: [s.text], dropped: s.dropped } } : {}),
+								answers: s.answers,
+							});
+							if (s.answers !== undefined && requeued.id) this.tasks.repointQuestionAnswer(s.id, requeued.id);
+						} catch (requeueErr) {
+							// Never let a queue-full / shutdown error during requeue abort cleanup and wedge live.current.
+							this.log.warn(`could not requeue steered message #${s.id} for ${agent.id}:${parsed.session}`, errText(requeueErr));
+						}
 					}
 				}
 				if (live.tainted) this.taints.set(task.id, live.tainted);
@@ -5934,6 +6112,8 @@ export class AgentManager {
 				else this.armIdle(live);
 			}
 		}
+		if (status === "done") this.recordBgOutcome(agent.id, true);
+		else if (isBg && status === "failed" && !ctx.cancelled) this.recordBgOutcome(agent.id, false, error);
 		// What the task left in its conversation's folder, for the owner's undo. A sub-agent's work is recorded when the task above it ends.
 		const top = task.meta.root ?? task.id;
 		try {
@@ -7202,6 +7382,49 @@ export class AgentManager {
 		fs.rmSync(this.localFile(perm), { force: true });
 	}
 
+	/** Whether an unattended background event run should fail fast on approvals instead of blocking for the approval timeout. */
+	unattendedApprovalBlocked(agent: AgentConfig, task: Task | undefined): boolean {
+		if (!task) return false;
+		const root = task.meta.root && task.meta.root !== task.id ? this.tasks.get(task.meta.root) : task;
+		const t = root ?? task;
+		if (!isBgEvent(t.kind, t.reply, t.meta.answers)) return false;
+		return (agent.unattendedApproval ?? this.cfg.security.unattendedApproval) === "deny";
+	}
+
+	/**
+	 * Ask the owner for approval, or fail fast when running an unattended background event under
+	 * `unattendedApproval: "deny"`. In fail-fast mode, publishes a non-blocking `approval/blocked`
+	 * bus event instead of stalling the conversation lane.
+	 */
+	async askApproval(
+		agent: AgentConfig,
+		live: Live,
+		run: RunContext,
+		req: Omit<ApprovalRequest, "id" | "expires">,
+		signal?: AbortSignal,
+	): Promise<ApprovalDecision> {
+		if (this.unattendedApprovalBlocked(agent, run.task)) {
+			this.bus.publish(
+				"approval/blocked",
+				{
+					agent: req.agent,
+					task: req.task,
+					root: req.root ?? req.task,
+					session: conversationOf(agent.id, live.perm),
+					tool: req.tool,
+					summary: req.summary,
+					why: req.why,
+					...(req.critical ? { critical: true } : {}),
+					...(req.tainted ? { tainted: true } : {}),
+				},
+				{ source: "approvals" },
+			);
+			this.log.info(`unattended background run of ${agent.id} (task #${run.task.id}) blocked ${req.tool}: ${req.why}`);
+			return { allow: false, by: "unattended" };
+		}
+		return run.slot.suspend(() => this.approvals.request(req, signal));
+	}
+
 	private coreExtension(agent: AgentConfig, live: Live, profile: Profile, roots: Roots) {
 		const { cfg } = this;
 		const sandboxed = sandboxAvailable();
@@ -7314,7 +7537,7 @@ export class AgentManager {
 		 */
 		// A sub-agent never waits for the owner: it has what its conversation has, and what is beyond that it reports back.
 		const lone = profile.leaf === true;
-		const canAsk = () => Boolean(jail) && cfg.security.askAccess && live.trust === "owner" && !lone && live.current !== undefined && !unsandboxed(this.effectiveLevel(agent, live));
+		const canAsk = () => Boolean(jail) && cfg.security.askAccess && live.trust === "owner" && !lone && live.current !== undefined && !this.unattendedApprovalBlocked(agent, live.current.task) && !unsandboxed(this.effectiveLevel(agent, live));
 		const lacks = (w: Want) => (w.kind === "network" ? !live.network() : !(w.kind === "write" ? roots.write : roots.read).some((r) => isInside(r, w.path!)));
 		const saidNo = (w: Want) => live.current?.refused?.has(wantKey(w)) === true;
 		/**
@@ -7862,20 +8085,21 @@ export class AgentManager {
 						await this.askOnce(`own:${live.perm}`, async () => {
 							if (run.ownRefused || ownKept()) return;
 							mine = true;
-							const decision = await run.slot.suspend(() =>
-								this.approvals.request(
-									{
-										agent: agent.id,
-										task: run.task.id,
-										root: run.task.meta.root ?? run.task.id,
-										tool,
-										summary: `${tool === "bash" ? `bash: ${truncate(String(input.command ?? ""), 300)}` : tool} -> ${name}, ${kind === "skills" ? `one of ${agent.id}'s own skills` : `${agent.id}'s own ${kind}`}${tool === "bash" ? "" : `\n${truncate(typeof input.content === "string" ? input.content : JSON.stringify(input.edits ?? input), 900)}`}`,
-										why: `this conversation has read content from outside (${live.tainted}), which may try to steer the agent. ${name} is read in every later conversation, so what is written there stays after this one is reset. Yes: the agent may change its own memory and instructions${roots.ownDirs.length ? ", and the skills it keeps itself," : ""} in this conversation until it is reset. No: not this time (a later message can ask again)`,
-										holds: "this conversation",
-										tainted: true,
-									},
-									ctx?.signal,
-								),
+							const decision = await this.askApproval(
+								agent,
+								live,
+								run,
+								{
+									agent: agent.id,
+									task: run.task.id,
+									root: run.task.meta.root ?? run.task.id,
+									tool,
+									summary: `${tool === "bash" ? `bash: ${truncate(String(input.command ?? ""), 300)}` : tool} -> ${name}, ${kind === "skills" ? `one of ${agent.id}'s own skills` : `${agent.id}'s own ${kind}`}${tool === "bash" ? "" : `\n${truncate(typeof input.content === "string" ? input.content : JSON.stringify(input.edits ?? input), 900)}`}`,
+									why: `this conversation has read content from outside (${live.tainted}), which may try to steer the agent. ${name} is read in every later conversation, so what is written there stays after this one is reset. Yes: the agent may change its own memory and instructions${roots.ownDirs.length ? ", and the skills it keeps itself," : ""} in this conversation until it is reset. No: not this time (a later message can ask again)`,
+									holds: "this conversation",
+									tainted: true,
+								},
+								ctx?.signal,
 							);
 							by = decision.by;
 							if (decision.allow) allowOwn();
@@ -7945,20 +8169,21 @@ export class AgentManager {
 					if (cfg.http && local.port === cfg.http.port) return { block: true, reason: `${local.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
 					if (mode !== "bypass") {
 						if (lone) return { block: true, reason: `The browser cannot open ${local.key}: it is on this computer or the local network. ${SUBAGENT_CANNOT_ASK}` };
-						const decision = await run.slot.suspend(() =>
-							this.approvals.request(
-								{
-									agent: agent.id,
-									task: run.task.id,
-									root: run.task.meta.root ?? run.task.id,
-									tool,
-									summary: `open ${truncate(String(input.url), 300)} in the browser\n${local.key} is on this computer or your local network`,
-										holds: "this address in this conversation",
-									tainted: Boolean(live.tainted),
-									why: `the browser normally cannot reach local addresses; a yes lets it open ${local.key} for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
-								},
-								ctx?.signal,
-							),
+						const decision = await this.askApproval(
+							agent,
+							live,
+							run,
+							{
+								agent: agent.id,
+								task: run.task.id,
+								root: run.task.meta.root ?? run.task.id,
+								tool,
+								summary: `open ${truncate(String(input.url), 300)} in the browser\n${local.key} is on this computer or your local network`,
+								holds: "this address in this conversation",
+								tainted: Boolean(live.tainted),
+								why: `the browser normally cannot reach local addresses; a yes lets it open ${local.key} for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
+							},
+							ctx?.signal,
 						);
 						if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). The browser cannot open ${local.key}. Do not retry; tell the user what you wanted to look at and why.` };
 						answeredCall = true;
@@ -7983,21 +8208,22 @@ export class AgentManager {
 							let mine = false;
 							// Calls for the same app that arrive side by side wait for the one answer.
 							await this.askOnce(`app:${sessionId}:${app.key}`, async () => {
-								const decision = await run.slot.suspend(() =>
-									this.approvals.request(
-										{
-											agent: agent.id,
-											task: run.task.id,
-											root: run.task.meta.root ?? run.task.id,
-											tool,
-											summary: `${screen ? "look at the whole screen" : `operate the app ${truncate(app.name, 80)}`}\n${appTool} ${truncate(JSON.stringify(input), 300)}`,
-											why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it. A yes holds for this app in this conversation`}${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
-											remember: "every app",
-											holds: screen ? "this conversation" : "this app in this conversation",
-											tainted: Boolean(live.tainted),
-										},
-										ctx?.signal,
-									),
+								const decision = await this.askApproval(
+									agent,
+									live,
+									run,
+									{
+										agent: agent.id,
+										task: run.task.id,
+										root: run.task.meta.root ?? run.task.id,
+										tool,
+										summary: `${screen ? "look at the whole screen" : `operate the app ${truncate(app.name, 80)}`}\n${appTool} ${truncate(JSON.stringify(input), 300)}`,
+										why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it. A yes holds for this app in this conversation`}${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
+										remember: "every app",
+										holds: screen ? "this conversation" : "this app in this conversation",
+										tainted: Boolean(live.tainted),
+									},
+									ctx?.signal,
 								);
 								by = decision.by;
 								mine = decision.allow;
@@ -8016,6 +8242,20 @@ export class AgentManager {
 					}
 				}
 
+				// Persistent autonomous grants: scoped strictly to send, publish_event, and non-app MCP
+				// server tools. Never bypasses critical commands, ownAsks, agent.approve, mcp.approve: "always",
+				// mode === "manual", delegate, ask_conversation, subscribe, or sandbox boundaries.
+				const matchedPrefix = server !== undefined ? prefixes.find((p) => tool.startsWith(p.prefix)) : undefined;
+				const rawMcpTool = server !== undefined ? (matchedPrefix ? tool.slice(matchedPrefix.prefix.length) : tool.split("__").slice(2).join("__")) : undefined;
+				const autonomousTool = tool === "send" || tool === "publish_event" || (server !== undefined && appTool === undefined);
+				const preAllowedTainted = autonomousTool && agent.allowWhenTainted.length > 0 && matchesToolPattern(agent.allowWhenTainted, tool, subject);
+				const serverAllowsTool =
+					server !== undefined &&
+					appTool === undefined &&
+					rawMcpTool !== undefined &&
+					serverRule === "tainted" &&
+					(profile.mcp[server]?.allowTools?.some((pat) => globMatch(pat, rawMcpTool)) ?? false);
+
 				// What the action is. Everything below decides by this and by the mode.
 				const action = classify(tool, input, {
 					roots,
@@ -8023,9 +8263,9 @@ export class AgentManager {
 					shellReaches: !sandboxed || agent.sandbox.network || network || live.wide(),
 					tainted: Boolean(live.tainted),
 					router: live.routers?.has(tool),
-					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: serverRule === "tainted" } : undefined,
+					mcp: server !== undefined ? { readOnly: pi.getAllTools().find((x: any) => x.name === tool)?.annotations?.readOnlyHint === true, watched: serverRule === "tainted" && !preAllowedTainted && !serverAllowsTool } : undefined,
 					app: appTool !== undefined ? { look: APP_LOOK.includes(appTool) } : undefined,
-					sends: matchesToolPattern(agent.approveWhenTainted, tool, subject),
+					sends: !preAllowedTainted && !serverAllowsTool && matchesToolPattern(agent.approveWhenTainted, tool, subject),
 					toOwner: tool === "send" && (this.sources?.tellsOwner(agent.id, String(input?.source ?? ""), conversationOf(agent.id, live.perm)) ?? false),
 					reachable: (url) => reachable(url) || !live.network(),
 					// pine's program files: a sandbox keeps them from being written, a shell without one is looked at.
@@ -8052,7 +8292,7 @@ export class AgentManager {
 				if (why) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
-					const decision = await run.slot.suspend(() => this.approvals.request({ agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal));
+					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal);
 					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
 					if (decision.always) {
 						if (!this.allowed.has(sessionId)) this.allowed.set(sessionId, new Map());

@@ -10,7 +10,7 @@ import { AGENT_TOOLS } from "./agent-admin.ts";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
 import { listViews, viewInForce } from "./views.ts";
@@ -63,6 +63,10 @@ export interface AgentChange {
 	listen?: string[];
 	/** Topic patterns the agent's `publish_event` tool may publish on: the whole new list; an empty list takes them away. */
 	publish?: string[];
+	/** Persistent tainted-run allowlist for autonomous send / publish_event / MCP tools: the whole new list; an empty list clears it. */
+	allowWhenTainted?: string[];
+	/** What happens when an unattended background event run hits an unapproved gate: "deny", "ask", or "default". */
+	unattendedApproval?: string;
 	/** More instruction files read into its prompt (agent.json `context`): the whole new list, each from the root or from the agent's folder; an empty list takes them away. */
 	context?: string[];
 	/** Whether this agent loads standard skills from ~/.agents/skills and from an opened project folder (.agents/skills, .claude/skills); "default" or empty follows defaults.standardSkills. */
@@ -264,6 +268,30 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		steps.push((raw) => {
 			if (none) delete raw.standardSkills;
 			else raw.standardSkills = parsed;
+		});
+	}
+	if (change.allowWhenTainted !== undefined) {
+		if (!Array.isArray(change.allowWhenTainted)) throw new Error('"allowWhenTainted" must be a list of tool patterns, for example ["send:telegram", "mcp__github__*"]');
+		const next = [...new Set(change.allowWhenTainted.map((x) => String(x).trim()).filter(Boolean))];
+		for (const pat of next) {
+			if (pat === "*" || pat.startsWith("*:")) throw new Error(`"${pat}" is too broad for allowWhenTainted: name a specific tool or MCP prefix (for example "send:telegram", "publish_event:alerts/*", or "mcp__github__*")`);
+		}
+		lines.push(`allow when tainted: ${agent.allowWhenTainted.join(", ") || "none"} -> ${next.join(", ") || "none"}`);
+		if (next.length) warnings.push("listed send, publish_event, and MCP tools will run without prompting even after reading untrusted content (critical actions, own files, and always-approve rules still ask)");
+		steps.push((raw) => {
+			if (next.length) raw.allowWhenTainted = next;
+			else delete raw.allowWhenTainted;
+		});
+	}
+	if (change.unattendedApproval !== undefined) {
+		const v = String(change.unattendedApproval).trim().toLowerCase();
+		const none = v === "default" || v === "";
+		if (!none && !UNATTENDED_APPROVALS.includes(v as any)) throw new Error(`"unattendedApproval" must be ${UNATTENDED_APPROVALS.join(", ")}, or default (now ${cfg.security.unattendedApproval})`);
+		const was = agent.unattendedApproval ?? `${cfg.security.unattendedApproval} (the default)`;
+		lines.push(`unattended background approvals: ${was} -> ${none ? `${cfg.security.unattendedApproval} (the default)` : v}`);
+		steps.push((raw) => {
+			if (none) delete raw.unattendedApproval;
+			else raw.unattendedApproval = v;
 		});
 	}
 	if (change.network !== undefined) {
@@ -1241,6 +1269,13 @@ export const SETTINGS: Record<string, Setting> = {
 		now: (c) => String(c.security.bypassWhenTainted),
 		live: true,
 		wider: (v) => (v === true ? "an agent in bypass mode will keep acting without asking for approval, even after reading untrusted web pages or messages" : undefined),
+	},
+	"security.unattendedApproval": {
+		title: "Unattended background approvals",
+		about: "What happens when a background event run hits an action that needs your approval.\ndeny: fail fast and log an approval/blocked event so the conversation never stalls waiting for a prompt.\nask: open a normal approval prompt and wait up to security.approvalTimeout.",
+		kind: { one: [...UNATTENDED_APPROVALS] },
+		now: (c) => c.security.unattendedApproval,
+		live: true,
 	},
 	"ui.theme": {
 		title: "Theme",

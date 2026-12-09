@@ -11,6 +11,7 @@ export interface CompleteOptions {
 }
 import { askDecision } from "./decisions.ts";
 import { type AskAnswers, type AskConfig, checkAnswers, dataText } from "./ask.ts";
+import { Limiter } from "./limiter.ts";
 import type { Bus, State } from "./store.ts";
 import type { ImageRef, PineEvent, Trust } from "./types.ts";
 import { isInside, realish } from "./security.ts";
@@ -43,6 +44,9 @@ export class Router {
 	/** What came while a throttle's pause ran, handed on together when it ends. */
 	private paused = new Map<string, Held>();
 	private lastFired = new Map<string, number>();
+	/** Bound concurrent sandboxed route scripts per agent and concurrent decision calls daemon-wide. */
+	private runLimiters = new Map<string, Limiter>();
+	private askLimiter = new Limiter(4);
 
 	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; manager: AgentManager; complete: (o: CompleteOptions) => Promise<string>; log: Logger; mediaRoots: () => string[] }) {
 		this.mediaRoots = deps.mediaRoots;
@@ -144,11 +148,20 @@ export class Router {
 		if (route.debounceMs) {
 			const held = this.quiet.get(key);
 			clearTimeout(held?.timer);
-			const now: Held = { ...(held ? join(held, batch) : batch), timer: undefined };
+			const firstAt = held?.firstAt ?? Date.now();
+			const combined: Batch = held ? join(held, batch) : batch;
+			const maxWait = Math.max(route.debounceMs * 5, 30_000);
+			const remaining = maxWait - (Date.now() - firstAt);
+			if (remaining <= 0) {
+				this.quiet.delete(key);
+				this.pace(route, key, combined);
+				return;
+			}
+			const now: Held = { ...combined, firstAt, timer: undefined };
 			now.timer = setTimeout(() => {
 				this.quiet.delete(key);
 				this.pace(route, key, now);
-			}, route.debounceMs);
+			}, Math.min(route.debounceMs, remaining));
 			this.quiet.set(key, now);
 			return;
 		}
@@ -258,7 +271,7 @@ export class Router {
 					label: route.label ? render(route.label, ctx) : undefined,
 					session: route.session ? render(route.session, ctx) : "main",
 					kind: "event",
-					priority: route.priority ?? (trust === "owner" ? 10 : 0),
+					priority: route.priority ?? (reply ? 8 : 0),
 					event: { ...e, trust },
 					reply,
 					images: this.imagesOf(batch),
@@ -281,7 +294,12 @@ export class Router {
 	 */
 	private async ask(route: RouteConfig, e: PineEvent, ctx: Record<string, unknown>): Promise<AskAnswers> {
 		const a = route.ask!;
-		return this.decide(a, a.data !== undefined ? renderDeep(a.data, ctx) : e.payload);
+		const slot = await this.askLimiter.acquire(0);
+		try {
+			return await this.decide(a, a.data !== undefined ? renderDeep(a.data, ctx) : e.payload);
+		} finally {
+			slot.release();
+		}
 	}
 
 	/** Typed questions about `data`, put to the route's decision model, the answers checked. */
@@ -301,14 +319,25 @@ export class Router {
 		const sources = this.manager.sources;
 		if (!sources) throw new Error("sources are not running");
 		const r = route.run!;
-		const e = batch.events.at(-1)!;
-		const events = batch.count > 1 ? { count: batch.count, events: batch.events.map((x) => ({ topic: x.topic, payload: x.payload, ts: x.ts })) } : {};
-		const input = JSON.stringify({ topic: e.topic, payload: e.payload, trust, ts: e.ts, elapsedMs: Date.now() - e.ts, ...events, ...pick(ctx, ["result", "answers"]) });
-		const printed = (await sources.runCommand(r.agent ?? mainAgentId(this.cfg), r.command, input, r.timeoutMs ?? RUN_TIMEOUT_MS)).trim();
+		const runAgent = r.agent ?? mainAgentId(this.cfg);
+		let limiter = this.runLimiters.get(runAgent);
+		if (!limiter) {
+			limiter = new Limiter(3);
+			this.runLimiters.set(runAgent, limiter);
+		}
+		const slot = await limiter.acquire(0);
 		try {
-			return JSON.parse(printed);
-		} catch {
-			return printed;
+			const e = batch.events.at(-1)!;
+			const events = batch.count > 1 ? { count: batch.count, events: batch.events.map((x) => ({ topic: x.topic, payload: x.payload, ts: x.ts })) } : {};
+			const input = JSON.stringify({ topic: e.topic, payload: e.payload, trust, ts: e.ts, elapsedMs: Date.now() - e.ts, ...events, ...pick(ctx, ["result", "answers"]) });
+			const printed = (await sources.runCommand(runAgent, r.command, input, r.timeoutMs ?? RUN_TIMEOUT_MS)).trim();
+			try {
+				return JSON.parse(printed);
+			} catch {
+				return printed;
+			}
+		} finally {
+			slot.release();
 		}
 	}
 
@@ -365,7 +394,7 @@ interface Batch {
 	since: number;
 	trust: Trust;
 }
-type Held = Batch & { timer?: NodeJS.Timeout };
+type Held = Batch & { timer?: NodeJS.Timeout; firstAt?: number };
 
 const one = (e: PineEvent): Batch => ({ events: [e], count: 1, since: e.ts, trust: e.trust });
 const join = (a: Batch, b: Batch): Batch => ({ events: [...a.events, ...b.events].slice(-HELD), count: a.count + b.count, since: a.since, trust: a.trust === "owner" && b.trust === "owner" ? "owner" : "untrusted" });

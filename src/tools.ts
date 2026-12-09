@@ -1422,7 +1422,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const what = p.network ? "network access from the shell" : `${p.write ? "read and write" : "read"} access to ${p.path}`;
 					if (live.mode() === "bypass" || live.wide()) return ok(live.mode() === "bypass" ? "You already have that access in bypass mode." : "You already have that access: your shell and file tools reach your owner's whole account and the network.");
 					if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-					const decision = await r.slot.suspend(() => manager.approvals.request({ agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "request_access", holds: "this conversation", tainted: Boolean(live.tainted), summary: `${what}\nreason: ${p.reason}`, why: `the agent asks for access beyond its sandbox, for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}` }, signal));
+					const decision = await manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "request_access", holds: "this conversation", tainted: Boolean(live.tainted), summary: `${what}\nreason: ${p.reason}`, why: `the agent asks for access beyond its sandbox, for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}` }, signal);
 					if (!decision.allow) throw new Error(`not granted (${decision.by}). Do not retry; work without it or tell your owner what is missing.`);
 					const refused = live.grant(kind, p.path);
 					if (refused) throw new Error(`cannot be granted: ${refused}`);
@@ -1461,7 +1461,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		const r = run();
 		// A sub-agent never waits for the owner (the gate in coreExtension says the same).
 		if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-		return r.slot.suspend(() => manager.approvals.request({ agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool, summary, why, tainted: Boolean(live.tainted), ...(inputs?.length ? { inputs } : {}) }, signal));
+		return manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool, summary, why, tainted: Boolean(live.tainted), ...(inputs?.length ? { inputs } : {}) }, signal);
 	};
 	/** Ask the owner when `ask` holds, throwing `refused(by)` if they decline. Returns whether they were asked. */
 	const confirmIf = async (ask: boolean, tool: string, summary: string, why: string, signal: AbortSignal | undefined, refused: (by: string) => string): Promise<boolean> => {
@@ -1484,7 +1484,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 		const ask = (summary: string, why: string, inputs: ApprovalRequest["inputs"], choices: string[] | undefined, on: AbortSignal) => {
 			const r = run();
 			if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-			return r.slot.suspend(() => manager.approvals.request({ agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "sign_in", summary, why, ...(inputs?.length ? { inputs } : {}), ...(choices?.length ? { choices } : {}) }, on));
+			return manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "sign_in", summary, why, ...(inputs?.length ? { inputs } : {}), ...(choices?.length ? { choices } : {}) }, on);
 		};
 		let page: { url: string; code?: string; shown?: AbortController } | undefined;
 		const pageText = () => (page ? `\n\nThe sign-in page: ${page.url}${page.code ? `\nThe code to enter there: ${page.code}` : ""}` : "");
@@ -1592,7 +1592,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				const summary = scope === "global" ? `subscribe ALL agents to the event source "${name}"` : `subscribe the agent ${agent.id} as such to the event source "${name}": the agent's main conversation is woken, not this one, and it stays when this conversation is closed`;
 				const why = scope === "global" ? "this changes what wakes every agent, not only this one" : "asked for in another conversation than the one that will be woken. Deny it if you meant this conversation only";
 				if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-				const decision = await r.slot.suspend(() => manager.approvals.request({ agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "subscribe", summary: `${summary}${details.note ? `\nNote: ${details.note}` : ""}`, why, tainted: Boolean(live.tainted) }, signal));
+				const decision = await manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "subscribe", summary: `${summary}${details.note ? `\nNote: ${details.note}` : ""}`, why, tainted: Boolean(live.tainted) }, signal);
 				if (!decision.allow) throw new Error(`not subscribed (${decision.by}). Do not retry with this scope. If your owner meant this conversation only, subscribe without a scope.`);
 			}
 			if (scope === "global") {
@@ -2839,13 +2839,15 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						listen: Type.Optional(Type.String({ description: 'Topics of events that are nobody\'s (your owner\'s own, such as house/door, or a webhook\'s, hook/<name>) which routes of the agent\'s own may listen to, all of them, separated by commas; + and # are wildcards. "none" takes them all away. What an agent\'s own routes hear of pine\'s topics (its sources, schedules, tasks, boards, shared state) is fixed and not set here' })),
 						standardSkills: Type.Optional(Type.String({ description: 'Whether the agent loads standard skills from ~/.agents/skills and from an opened project folder (.agents/skills, .claude/skills): on, off, or "default" to follow defaults.standardSkills' })),
 						subagentWait: Type.Optional(Type.String({ description: 'Whether the agent waits for the sub-agents it starts: agent (it decides for each call), always (it waits), never (it goes on at once and their answers come later as one message). "default" goes back to the setting defaults.subagentWait' })),
+						allowWhenTainted: Type.Optional(Type.String({ description: 'Persistent tainted-run allowlist for autonomous send, publish_event, and MCP tools, separated by commas (e.g. "send:telegram,mcp__github__*"); "none" clears it. Never bypasses critical actions, own files, or always-approve rules' })),
+						unattendedApproval: Type.Optional(Type.String({ description: 'What happens when an unattended background event run hits an unapproved gate: deny (fail fast and emit approval/blocked), ask (open an approval prompt), or "default" to follow security.unattendedApproval' })),
 					}),
 					execute: async (_id, p, signal) => {
 						run();
 						notHere("changing an agent");
 						const target = cfg.agents[p.id];
 						if (!target) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
-						const change: AgentChange = { color: p.color, initials: p.initials, scroll: p.scroll, notify: p.notify, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), standardSkills: p.standardSkills, subagentWait: p.subagentWait };
+						const change: AgentChange = { color: p.color, initials: p.initials, scroll: p.scroll, notify: p.notify, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), standardSkills: p.standardSkills, subagentWait: p.subagentWait, allowWhenTainted: p.allowWhenTainted === undefined ? undefined : p.allowWhenTainted.trim().toLowerCase() === "none" ? [] : listOf(p.allowWhenTainted), unattendedApproval: p.unattendedApproval };
 						const checked = checkAgentChange(cfg, target, change, p.model && p.model !== "default" ? await manager.availableModels() : []);
 						const asked = await confirmIf(live.mode() !== "bypass", "update_agent", `change the agent "${target.id}"\n${checked.lines.join("\n")}`, `this changes an agent in pine's configuration${checked.warnings.length ? `. Note: ${checked.warnings.join("; ")}` : ""}`, signal, (by) => `not changed (${by}). Do not retry; tell your owner what you proposed.`);
 						applyAgentChange(cfg, target, checked);
@@ -3793,7 +3795,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 					// Ending what wakes another agent is taking something away, and that tool asks nobody (except outside bypass).
 					if (tool.name === "unsubscribe" && live.mode() !== "bypass") {
 						if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-						const decision = await r.slot.suspend(() => manager.approvals.request({ agent: agent.id, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: tool.name, summary: `end a subscription of ${whose} to the event source "${String(rest.source ?? "")}"`, tainted: Boolean(live.tainted), why: `this changes what wakes ${targetId === agent.id ? "another conversation" : "another agent"}${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}` }, signal));
+						const decision = await manager.askApproval(agent, live, r, { agent: agent.id, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: tool.name, summary: `end a subscription of ${whose} to the event source "${String(rest.source ?? "")}"`, tainted: Boolean(live.tainted), why: `this changes what wakes ${targetId === agent.id ? "another conversation" : "another agent"}${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}` }, signal);
 						if (!decision.allow) throw new Error(`not done (${decision.by}). Do not retry; tell your owner.`);
 					}
 					// The other agent's conversation, standing in this run: the questions it leads to are
