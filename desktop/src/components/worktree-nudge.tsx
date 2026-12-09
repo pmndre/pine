@@ -40,8 +40,6 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 	const repo = repos[0];
 	const activePath = worktrees.some((w) => w.path === selected) ? selected : firstPath;
 	const items = worktrees.map((w) => ({ value: w.path, label: candidateLabel(w) }));
-	const controlSize = mode === "multi" ? "sm" : "xs";
-	const dismissSize = mode === "multi" ? "icon-sm" : "icon-xs";
 
 	return (
 		<Item variant="outline" size="xs" data-worktree-nudge={mode} className="flex-nowrap bg-card">
@@ -90,7 +88,7 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 				{mode !== "repo" ? (
 					<Button
 						variant="outline"
-						size={controlSize}
+						size="sm"
 						disabled={busy || !activePath}
 						title={busy ? "Wait for the current turn to finish" : undefined}
 						onClick={() => onAttach(activePath)}
@@ -98,13 +96,13 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 						Attach
 					</Button>
 				) : onOpenFolderMenu ? (
-					<Button variant="link" size="xs" onClick={onOpenFolderMenu}>
+					<Button variant="link" size="sm" onClick={onOpenFolderMenu}>
 						Choose folder
 					</Button>
 				) : null}
 				<Button
 					variant="ghost"
-					size={dismissSize}
+					size="icon-sm"
 					aria-label={mode === "repo" ? "Dismiss repository suggestion" : "Dismiss worktree suggestion"}
 					onClick={() => onDismiss(candidates.map((c) => c.path))}
 				>
