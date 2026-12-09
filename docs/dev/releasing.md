@@ -219,8 +219,9 @@ npm run changelog -- --version v0.79.0 --write \
   --reel-video https://.../v0.79.0-reel.mp4
 ```
 
-Optional PR demo reels: the repository ships `.agents/skills/pr-reel/` (invoke `/skill:pr-reel`,
-with `.agents/skills/device-reel/` pinned in `skills-lock.json`). All defaults are overridable from
+Optional PR demo reels: the repository ships `.agents/skills/pr-reel/` (invoke `/skill:pr-reel`;
+`device-reel` is pinned in `skills-lock.json` and restored on demand via `npx skills install` into
+gitignored `.agents/skills/device-reel/`). All defaults are overridable from
 the prompt: 3D capture in Blender EEVEE Next (`nocturne-desk`, fetching the default CC-BY-4.0 laptop
 GLB on demand into gitignored `.scratch/reel-assets/` with SHA-256 verification, or using
 `PINE_REEL_LAPTOP_GLB`), or 2D `ffmpeg` capture (`2d`, also used automatically when Blender is not

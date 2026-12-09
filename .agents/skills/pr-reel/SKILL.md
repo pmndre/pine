@@ -31,6 +31,12 @@ Keep working files under `<repo>/reel/<slug>/` (already gitignored by `/reel/` i
 
 ### 1. Choose 3D vs 2D and check tools
 
+- Restore the pinned `device-reel` skill from `skills-lock.json` if it is not installed locally yet (gitignored so it stays out of the repository):
+
+```bash
+[ -d .agents/skills/device-reel ] || npx --yes skills install --frozen-lockfile -a universal -a claude-code
+```
+
 - Check `blender --version` and `ffmpeg -version`.
 - Use **3D** unless the user asked for `2d` or Blender is unavailable (in which case use **2D** automatically and note it in one line).
 - For **3D**, resolve the laptop `.glb` (uses `PINE_REEL_LAPTOP_GLB` if set, otherwise downloads once into `.scratch/reel-assets/` with SHA-256 verification and prints the `credits` entry):
@@ -39,7 +45,7 @@ Keep working files under `<repo>/reel/<slug>/` (already gitignored by `/reel/` i
 node .agents/skills/pr-reel/scripts/ensure-model.mjs
 ```
 
-The pinned `device-reel` commands live in `.agents/skills/device-reel/bin/` (`reel-contact-sheet`, `reel-render-shot`, `reel-assemble`, `reel-brief-check`).
+The restored `device-reel` commands live in `.agents/skills/device-reel/bin/` (`reel-contact-sheet`, `reel-render-shot`, `reel-assemble`, `reel-brief-check`).
 
 ### 2. Capture real footage (`shots/<name>/edit/`)
 
