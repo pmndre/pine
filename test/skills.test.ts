@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { allSkills, allUnreadSkills, checkSkill, expandSkillPrompt, SKILL_LIMITS, writeSkill } from "../src/skills.ts";
-import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, suggestSkills } from "../src/skill-suggest.ts";
+import { activeSkillsFor, findSkillForInvocation, ghostSuggestion, isSkillInvocation, isSkillSubmenu, parseArgumentHint, searchSkillsForSlash, suggestSkills } from "../src/skill-suggest.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, refused } from "./support/harness.ts";
 import { sandboxAvailable } from "../src/security.ts";
 
@@ -583,4 +583,161 @@ test("/skill:<name> and /skill:<pack>:<name> expand daemon-side for direct owner
 	fs.mkdirSync(evilDir, { recursive: true });
 	fs.symlinkSync(secret, path.join(evilDir, "SKILL.md"));
 	assert.equal(await expandSkillPrompt(h.pine.cfg, h.pine.cfg.agents.main, "main", "/skill:evil"), undefined);
+});
+
+test("composer ghost suggestions: skill name suffix, multi-token CLI argument-hint options, free-text hints, and zsh-style history", () => {
+	const skills = [
+		{ name: "deploy", description: "Deploy a service", scope: "global" as const, argumentHint: "[--dry-run] [--env=staging|prod] [--base <branch>] <target>" },
+		{ name: "export", description: "Export data", scope: "global" as const, argumentHint: "[--format <json|yaml|text>] [--out=<file>] <id>" },
+		{ name: "teach", description: "Teach a topic", scope: "global" as const, fromExtension: "mattpocock-skills", argumentHint: "What would you like to learn about?" },
+	];
+	const commands = [
+		{ name: "mode", hint: "[auto|safe|manual|bypass|plan|default]" },
+		{ name: "subscribe", hint: "[local|agent|global] <source> [what to do]" },
+		{ name: "mcp", hint: "[login [name]]" },
+	];
+
+	// 1. Popup prefix completion while typing a command or /skill: path.
+	assert.deepEqual(
+		ghostSuggestion({ text: "/skill:ma", skills, activeSuggestion: { value: "skill:mattpocock-skills:", label: "/skill:mattpocock-skills:", submenu: true } }),
+		{ suffix: "ttpocock-skills:", accept: "/skill:mattpocock-skills:", source: "command" },
+	);
+	assert.deepEqual(
+		ghostSuggestion({ text: "/skill:dep", skills, activeSuggestion: { value: "skill:deploy", label: "/skill:deploy ..." } }),
+		{ suffix: "loy", accept: "/skill:deploy ", source: "command" },
+	);
+	// Mid-word popup match does not show a mismatched ghost suffix.
+	assert.equal(
+		ghostSuggestion({ text: "/teach", skills, activeSuggestion: { value: "skill:mattpocock-skills:teach", label: "/skill:mattpocock-skills:teach" } }),
+		undefined,
+	);
+
+	// 2. Structured CLI hint on a skill across one and multiple spaces.
+	assert.equal(parseArgumentHint(skills[0].argumentHint!).structured, true);
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy ", skills }), {
+		suffix: "[--dry-run] [--env=staging|prod] [--base <branch>] <target>",
+		source: "hint",
+	});
+	// Multiple consecutive spaces still show the remaining hint cleanly.
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy   ", skills }), {
+		suffix: "[--dry-run] [--env=staging|prod] [--base <branch>] <target>",
+		source: "hint",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --d", skills }), {
+		suffix: "ry-run",
+		accept: "/skill:deploy --dry-run ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run ", skills }), {
+		suffix: "[--env=staging|prod] [--base <branch>] <target>",
+		source: "hint",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run --env=p", skills }), {
+		suffix: "rod",
+		accept: "/skill:deploy --dry-run --env=prod ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run --env=prod ", skills }), {
+		suffix: "[--base <branch>] <target>",
+		source: "hint",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run --env=prod --b", skills }), {
+		suffix: "ase",
+		accept: "/skill:deploy --dry-run --env=prod --base ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run --env=prod --base ", skills }), {
+		suffix: "<branch> <target>",
+		source: "hint",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run --env=prod --base main ", skills }), {
+		suffix: "<target>",
+		source: "hint",
+	});
+	assert.equal(ghostSuggestion({ text: "/skill:deploy --dry-run --env=prod --base main eu-west ", skills }), undefined);
+
+	// Flag taking a choice value (`[--format <json|yaml|text>]`) and placeholder-value `=` flag (`[--out=<file>]`).
+	assert.deepEqual(ghostSuggestion({ text: "/skill:export --format y", skills }), {
+		suffix: "aml",
+		accept: "/skill:export --format yaml ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:export --o", skills }), {
+		suffix: "ut=",
+		accept: "/skill:export --out=",
+		source: "option",
+	});
+
+	// 3. Free-text argument-hint (including short pack prefix resolution): shows only right after the 1st space.
+	assert.equal(findSkillForInvocation(skills, "/skill:matt:teach")?.name, "teach");
+	assert.equal(parseArgumentHint(skills[2].argumentHint!).structured, false);
+	assert.deepEqual(ghostSuggestion({ text: "/skill:matt:teach ", skills }), {
+		suffix: "What would you like to learn about?",
+		source: "hint",
+	});
+	assert.equal(ghostSuggestion({ text: "/skill:matt:teach R", skills }), undefined);
+	assert.equal(ghostSuggestion({ text: "/skill:matt:teach Rust ", skills }), undefined);
+
+	// 4. Built-in slash commands: choices, optional choice skipping, and nested subcommands.
+	assert.deepEqual(ghostSuggestion({ text: "/mode ", skills, commands }), {
+		suffix: "[auto|safe|manual|bypass|plan|default]",
+		source: "hint",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/mode p", skills, commands }), {
+		suffix: "lan",
+		accept: "/mode plan ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/subscribe l", skills, commands }), {
+		suffix: "ocal",
+		accept: "/subscribe local ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/subscribe local ", skills, commands }), {
+		suffix: "<source> [what to do]",
+		source: "hint",
+	});
+	// Skipping the optional `[local|agent|global]` slot advances past `<source>` to `[what to do]`.
+	assert.deepEqual(ghostSuggestion({ text: "/subscribe github ", skills, commands }), {
+		suffix: "[what to do]",
+		source: "hint",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/mcp lo", skills, commands }), {
+		suffix: "gin",
+		accept: "/mcp login ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/mcp login ", skills, commands }), {
+		suffix: "[name]",
+		source: "hint",
+	});
+
+	// 5. History completion (zsh-autosuggestions): newest matching entry wins after 1+ spaces, falls back when diverging.
+	const history = ["/skill:deploy --dry-run old-target", "/skill:deploy --dry-run eu-west", "/skill:mattpocock-skills:teach Rust lifetimes"];
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy ", skills, history }), {
+		suffix: "--dry-run eu-west",
+		accept: "/skill:deploy --dry-run eu-west",
+		source: "history",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --dry-run e", skills, history }), {
+		suffix: "u-west",
+		accept: "/skill:deploy --dry-run eu-west",
+		source: "history",
+	});
+	// Diverging from history falls back smoothly to structured options.
+	assert.deepEqual(ghostSuggestion({ text: "/skill:deploy --e", skills, history }), {
+		suffix: "nv=staging",
+		accept: "/skill:deploy --env=staging ",
+		source: "option",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "/skill:mattpocock-skills:teach R", skills, history }), {
+		suffix: "ust lifetimes",
+		accept: "/skill:mattpocock-skills:teach Rust lifetimes",
+		source: "history",
+	});
+
+	// 6. Never fires on prose, escaped `//`, or multiline input.
+	assert.equal(ghostSuggestion({ text: "hello world", skills, history: ["hello world today"] }), undefined);
+	assert.equal(ghostSuggestion({ text: "//skill:deploy ", skills }), undefined);
+	assert.equal(ghostSuggestion({ text: "/skill:deploy \nmore", skills }), undefined);
 });

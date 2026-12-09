@@ -24,7 +24,7 @@ import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { type Attachment, attachmentMention, store, type Tab, useModel, useSignal } from "./model.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
-import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
+import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -79,13 +79,17 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	useModel(tab.draftModel);
 	useModel(store);
 	const area = useRef<HTMLTextAreaElement>(null);
+	const ghostRef = useRef<HTMLDivElement>(null);
 	const anchor = useComboboxAnchor();
 	const picker = useRef<HTMLInputElement>(null);
 	const replyArea = useRef<HTMLTextAreaElement>(null);
 	const [over, setOver] = useState(false);
 	const [items, setItems] = useState<Suggestion[]>([]);
 	const highlighted = useRef<Suggestion | undefined>(undefined);
+	const [activeItem, setActiveItem] = useState<Suggestion | undefined>(undefined);
 	const [kind, setKind] = useState<"slash" | "file" | undefined>();
+	const [atEnd, setAtEnd] = useState(true);
+	const [dismissedFor, setDismissedFor] = useState<string | undefined>(undefined);
 	const recall = useRef(-1);
 	// Dictating: what is heard is put after what was typed, and is text in the input and nothing
 	// more. It is never sent by itself.
@@ -106,8 +110,15 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 
 	const close = () => {
 		clearTimeout(findTimer.current);
+		highlighted.current = undefined;
+		setActiveItem((prev) => (prev !== undefined ? undefined : prev));
 		setItems((prev) => (prev.length ? [] : prev));
 		setKind((prev) => (prev !== undefined ? undefined : prev));
+	};
+
+	const syncCaret = (el: { value: string; selectionStart: number | null; selectionEnd: number | null }) => {
+		const end = (el.selectionStart ?? el.value.length) === el.value.length && (el.selectionEnd ?? el.value.length) === el.value.length;
+		setAtEnd((prev) => (prev === end ? prev : end));
 	};
 
 	// On a touch screen a focus nobody asked for raises the on-screen keyboard, which covers half the
@@ -282,6 +293,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			}, 120);
 			return;
 		}
+		// Ensure skills are loaded if a complete `/skill:<name> ` invocation was typed or pasted directly.
+		if (!store.skillsLoaded && /^\/skill:[^\s]+\s/i.test(before)) void store.refreshSkills();
 		close();
 	};
 
@@ -291,6 +304,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		el.value = whole;
 		el.focus();
 		el.setSelectionRange(pos, pos);
+		setAtEnd(pos === whole.length);
 		// A closing popup or click target may still move it: put back once more, unless something was typed meanwhile.
 		requestAnimationFrame(() => {
 			if (el.value !== whole) return;
@@ -319,6 +333,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			const whole = `/${s.value}`;
 			set(whole);
 			highlighted.current = undefined;
+			setActiveItem(undefined);
 			focusAt(el, whole, whole.length);
 			void suggest(whole, whole.length);
 			return;
@@ -327,6 +342,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			const whole = "/design ";
 			set(whole);
 			highlighted.current = undefined;
+			setActiveItem(undefined);
 			focusAt(el, whole, whole.length);
 			void suggest(whole, whole.length);
 			return;
@@ -342,6 +358,40 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	// The card above, as it says itself (`HostedCard`): drawn again only when what the composer shows of it changes.
 	useSyncExternalStore(host?.subscribe ?? noSubscribe, host?.looks ?? noLooks);
 	const card = host?.card;
+	const activeSkills = activeSkillsFor(store.skills, tab.agent, tab.session);
+	const slashHistory = [
+		...tab.items.flatMap((i) => (i.t === "user" && !i.from && i.text.startsWith("/") ? [i.text] : [])),
+		...tab.inputs,
+	];
+	const ghost =
+		atEnd && voice === "off" && !card?.secret && dismissedFor !== text && kind !== "file"
+			? ghostSuggestion({
+					text,
+					skills: activeSkills,
+					commands: COMMANDS,
+					activeSuggestion: kind === "slash" && items.length ? (activeItem ?? items[0]) : undefined,
+					history: slashHistory,
+				})
+			: undefined;
+
+	const acceptGhost = (): boolean => {
+		const el = area.current;
+		if (!el || !ghost?.accept) return false;
+		if (el.selectionStart !== text.length || el.selectionEnd !== text.length) return false;
+		if (kind === "slash" && items.length && ghost.source === "command") {
+			const s = highlighted.current ?? items[0];
+			if (!s) return false;
+			take(s);
+			return true;
+		}
+		const next = ghost.accept;
+		set(next);
+		setDismissedFor(undefined);
+		close();
+		focusAt(el, next, next.length);
+		void suggest(next, next.length);
+		return true;
+	};
 	const send = async (whenBusy: "steer" | "queue") => {
 		if (tab.starting) return;
 		const value = text.trim();
@@ -380,6 +430,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			if (e.key === "Enter") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(false));
 			if (e.key === "Escape") return (e.preventBaseUIHandler(), e.preventDefault(), endVoice(true), set(typed.current));
 		}
+		// ArrowRight at the end of the input accepts an inline ghost completion (zsh-autosuggestions style).
+		if (e.key === "ArrowRight" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && acceptGhost()) {
+			e.preventBaseUIHandler();
+			e.preventDefault();
+			return;
+		}
 		// While suggestions show, the arrows, Enter and Escape are the combobox's: they move the
 		// highlight, pick it (`take`) and close the list. Everything else is the composer's.
 		// The list highlights its first line by itself, a moment after it shows: a Tab in that moment takes that line too.
@@ -394,8 +450,13 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			const whole = e.key === "Enter" && !e.shiftKey && kind === "slash" && !s.submenu && s.value === text.slice(1).trim();
 			if (!whole && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Escape" || (e.key === "Enter" && !e.shiftKey && !newlineByDefault))) return;
 		}
-		// Tab when the popup was closed (e.g. after Escape or moving the cursor back) re-triggers completion for `/` or `@`.
+		// Tab when the popup is closed first accepts an inline ghost completion, otherwise re-triggers `/` or `@`.
 		if (!items.length && e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && area.current) {
+			if (acceptGhost()) {
+				e.preventBaseUIHandler();
+				e.preventDefault();
+				return;
+			}
 			const cursor = area.current.selectionStart ?? text.length;
 			const before = text.slice(0, cursor);
 			const slash = slashItemsFor(before);
@@ -427,6 +488,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (e.key === "Escape" && (tab.busy || tab.isQueued)) {
 			e.preventDefault();
 			return void store.stop(tab);
+		}
+		if (e.key === "Escape" && ghost) {
+			e.preventDefault();
+			return setDismissedFor(text);
 		}
 		// Next mode, as in the terminal UI: while the input is empty.
 		if (e.key === "Tab" && e.shiftKey && !text) {
@@ -541,7 +606,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						))}
 					</div>
 				) : null}
-				<InputGroup ref={anchor} className="overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read">
+				<InputGroup ref={anchor} className="overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read">
 					{tab.attachments.length || tab.quotes.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className="flex-col items-stretch">
 							{/* The quotes, design pins/selection and files, as a stock row of attachments; the reply being written under them. */}
@@ -679,41 +744,64 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 						inputValue={text}
 						value={null}
 						onValueChange={(s) => void (s && take(s))}
-						onItemHighlighted={(s) => void (highlighted.current = s)}
+						onItemHighlighted={(s) => {
+							highlighted.current = s;
+							setActiveItem(s);
+						}}
 						itemToStringLabel={(s) => s.label}
 					>
-						<ComboboxPrimitive.Input
-							ref={area as unknown as React.Ref<HTMLInputElement>}
-							render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="max-h-48 p-3 leading-snug placeholder:text-faint" />}
-							data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
-							placeholder={
-								card?.placeholder && (card.type || card.secret)
-									? card.placeholder
-									: tab.draftSetup?.loop === "goal"
-										? "What should the agent achieve? It works until a judge says the goal is met"
-										: tab.draftSetup?.loop === "swarm"
-											? "Describe the job for sub-agents to split, execute, and verify…"
-											: tab.draftSetup?.loop === "board-task"
-												? `First task for ${tab.agent}'s board…`
-												: tab.busy
-												? `Say something to ${tab.agent} while it works…`
-												: `Message ${tab.agent} · / for commands · @ for files`
-							}
-							onChange={(e) => {
-								// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
-								if (voice !== "off") endVoice(true);
-								recall.current = -1;
-								set(e.target.value);
-								void suggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
-							}}
-							onKeyDown={(e) => onKey(e as unknown as ListKeyEvent)}
-							onPaste={(e) => {
-								const files = [...e.clipboardData.files];
-								if (!files.length) return;
-								e.preventDefault();
-								void attach(tab, files);
-							}}
-						/>
+						<div className="relative w-full">
+							{ghost ? (
+								<div
+									ref={ghostRef}
+									data-slot="composer-ghost"
+									data-source={ghost.source}
+									aria-hidden="true"
+									className="pointer-events-none absolute inset-0 overflow-hidden p-3 text-base leading-snug whitespace-pre-wrap break-words select-none"
+								>
+									<span className="text-transparent">{text}</span>
+									<span className="text-faint">{ghost.suffix}</span>
+								</div>
+							) : null}
+							<ComboboxPrimitive.Input
+								ref={area as unknown as React.Ref<HTMLInputElement>}
+								render={<InputGroupTextarea rows={1} enterKeyHint={newlineByDefault ? "enter" : undefined} className="relative z-10 max-h-48 p-3 leading-snug placeholder:text-faint" />}
+								data-above={card?.secret ? "secret" : card?.type ? "typed" : undefined}
+								placeholder={
+									card?.placeholder && (card.type || card.secret)
+										? card.placeholder
+										: tab.draftSetup?.loop === "goal"
+											? "What should the agent achieve? It works until a judge says the goal is met"
+											: tab.draftSetup?.loop === "swarm"
+												? "Describe the job for sub-agents to split, execute, and verify…"
+												: tab.draftSetup?.loop === "board-task"
+													? `First task for ${tab.agent}'s board…`
+													: tab.busy
+													? `Say something to ${tab.agent} while it works…`
+													: `Message ${tab.agent} · / for commands · @ for files`
+								}
+								onChange={(e) => {
+									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
+									if (voice !== "off") endVoice(true);
+									recall.current = -1;
+									setDismissedFor(undefined);
+									set(e.target.value);
+									syncCaret(e.target);
+									void suggest(e.target.value, e.target.selectionStart ?? e.target.value.length);
+								}}
+								onSelect={(e) => syncCaret(e.currentTarget)}
+								onScroll={(e) => {
+									if (ghostRef.current) ghostRef.current.scrollTop = e.currentTarget.scrollTop;
+								}}
+								onKeyDown={(e) => onKey(e as unknown as ListKeyEvent)}
+								onPaste={(e) => {
+									const files = [...e.clipboardData.files];
+									if (!files.length) return;
+									e.preventDefault();
+									void attach(tab, files);
+								}}
+							/>
+						</div>
 						<ComboboxContent side="top" anchor={anchor}>
 							<ComboboxList>
 								<ComboboxGroup>
