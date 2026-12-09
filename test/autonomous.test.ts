@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { checkAgentChange } from "../src/admin.ts";
 import { loadConfig } from "../src/config.ts";
+import { sandboxAvailable } from "../src/security.ts";
 import { harness, mockMsg, until } from "./support/harness.ts";
 import { httpMcp } from "./support/http-mcp.ts";
 
@@ -165,7 +166,11 @@ test("allowWhenTainted never bypasses critical commands, own files, delegate, as
 	});
 	assert.equal(r.status, "done");
 	// Every single protected action had to ask for approval (none bypassed by allowWhenTainted).
-	for (const tool of ["bash", "write", "delegate", "ask_conversation", "publish_event"]) {
+	// Without a sandbox (Windows), explicit mode:"safe" registers no bash tool at all.
+	const expected = sandboxAvailable()
+		? ["bash", "write", "delegate", "ask_conversation", "publish_event"]
+		: ["write", "delegate", "ask_conversation", "publish_event"];
+	for (const tool of expected) {
 		assert.ok(asked.includes(tool), `${tool} must still require approval`);
 	}
 	const memoryPath = path.join(h.pine.cfg.agents.main.workspace, "MEMORY.md");

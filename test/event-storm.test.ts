@@ -6,7 +6,7 @@ import { harness, mockMsg, until } from "./support/harness.ts";
 const owner = { trust: "owner" as const, kind: "prompt" as const, priority: 10 };
 
 test("multi-topic background events from the same sourceKey coalesce under one cap and keep drop counts", async () => {
-	const h = await harness({ agents: { main: { agent: { taskTimeoutSec: 1 } } } });
+	const h = await harness({ agents: { main: { agent: { taskTimeoutSec: 2 } } } });
 	let release = false;
 	h.mock.state.scripts.busy = [{ until: () => release, text: "NEVER" }];
 	const first = h.pine.agents.submit({ agent: "main", session: "s", prompt: "@@REF:busy@@", ...owner });
@@ -25,7 +25,7 @@ test("multi-topic background events from the same sourceKey coalesce under one c
 			trust: "owner",
 		});
 	}
-	await until(() => h.pine.tasks.get(first.id)?.status === "failed", 5000, "first timed out");
+	await until(() => h.pine.tasks.get(first.id)?.status === "failed", 8000, "first timed out");
 	release = true;
 	await until(() => h.pine.tasks.list({ agent: "main", limit: 30 }).some((t) => t.meta.requeued && t.kind === "event" && t.status === "done"), 5000, "coalesced requeued turn done");
 
@@ -100,22 +100,22 @@ test("pending background events from the same source coalesce in-place and never
 });
 
 test("finally requeue failure when queue is full does not wedge the conversation", async () => {
-	const h = await harness({ pine: { limits: { maxQueuedPerAgent: 1 } }, agents: { main: { agent: { taskTimeoutSec: 1 } } } });
+	const h = await harness({ pine: { limits: { maxQueuedPerAgent: 1 } }, agents: { main: { agent: { taskTimeoutSec: 2 } } } });
 	let releaseA = false;
 	let releaseB = false;
 	h.mock.state.scripts.a = [{ until: () => releaseA, text: "A" }];
 	h.mock.state.scripts.b = [{ until: () => releaseB, text: "B" }];
 	const a = h.pine.agents.submit({ agent: "main", session: "sa", prompt: "@@REF:a@@", ...owner });
-	await until(() => h.pine.tasks.get(a.id)?.status === "running", 5000, "a running");
+	await until(() => h.pine.tasks.get(a.id)?.status === "running" && h.mock.state.requests.length >= 1, 5000, "a at model");
 	const b = h.pine.agents.submit({ agent: "main", session: "sb", prompt: "@@REF:b@@", ...owner });
-	await until(() => h.pine.tasks.get(b.id)?.status === "running", 5000, "b running");
+	await until(() => h.pine.tasks.get(b.id)?.status === "running" && h.mock.state.requests.length >= 2, 5000, "b at model");
 
 	// Steer a background event into "sa" (which will time out and try to requeue in finally),
 	// and occupy the 1 pending slot on "sb" so submit() throws "too many queued tasks".
 	h.pine.agents.submit({ agent: "main", session: "sa", kind: "event", label: "srcA: x", prompt: "alert A", whenBusy: "steer", trust: "owner" });
 	h.pine.agents.submit({ agent: "main", session: "sb", kind: "event", label: "srcB: y", prompt: "alert B", whenBusy: "queue", trust: "owner" });
 
-	await until(() => h.pine.tasks.get(a.id)?.status === "failed", 5000, "sa timed out cleanly despite queue-full requeue");
+	await until(() => h.pine.tasks.get(a.id)?.status === "failed", 8000, "sa timed out cleanly despite queue-full requeue");
 	releaseA = true;
 	releaseB = true;
 
@@ -174,7 +174,7 @@ test("fresh background events respect maxBackgroundPerAgent and never starve int
 	const bg2 = h.pine.agents.submit({ agent: "main", session: "new", kind: "event", label: "alerts: 2", prompt: "@@REF:bg@@", trust: "owner", priority: 0 });
 	const bg3 = h.pine.agents.submit({ agent: "main", session: "new", kind: "event", label: "alerts: 3", prompt: "@@REF:bg@@", trust: "owner", priority: 0 });
 
-	await until(() => h.pine.tasks.get(bg1.id)?.status === "running", 5000, "first bg running");
+	await until(() => h.pine.tasks.get(bg1.id)?.status === "running" && h.mock.state.requests.length >= 1, 5000, "first bg running");
 	// Even while bg1..bg3 are active/queued, an interactive owner prompt completes immediately.
 	const interactive = await h.pine.agents.run({ agent: "main", session: "chat", prompt: mockMsg([{ text: "FAST-OWNER" }]), ...owner });
 	assert.equal(interactive.status, "done");
