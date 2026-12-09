@@ -335,7 +335,7 @@ export class OwnerApi {
 			return {
 				id: a.id, main: a.id === mainAgentId(cfg), description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, designsDir: agentDesignsDir(a), dir: a.dir,
 				...(a.model ? { model: a.model } : {}), defaultModel: cfg.defaults.model, thinking: a.thinking, mode: a.mode,
-				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, publish: a.publish, context: a.context, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
+				tools: a.tools ?? AGENT_TOOLS, allTools: AGENT_TOOLS, delegates: a.delegates, listen: a.listen, publish: a.publish, context: a.context, subagents: a.subagents.enabled, ...(a.subagents.ownWait ? { subagentWait: a.subagents.ownWait } : {}), defaultSubagentWait: cfg.defaults.subagentWait, ...(a.ownStandardSkills !== undefined ? { standardSkills: a.ownStandardSkills } : {}), defaultStandardSkills: cfg.defaults.standardSkills, cleanup: a.cleanup, defaultCleanup: { ...Object.fromEntries(CLEANUP_KEYS.map((k) => [k, cfg.cleanup[k]])), tidy: cfg.cleanup.tidy }, network: a.sandbox.network === true, read: a.sandbox.read, write: a.sandbox.write,
 				holdings: { ...this.manager.holdings(a.id, { files: q.get("brief") !== "1" }), routes: cfg.routes.filter((r) => r.agent === a.id).map((r) => r.name) },
 				files: Object.fromEntries(Object.entries(files).filter(([, text]) => text !== undefined)),
 			};
@@ -439,6 +439,7 @@ export class OwnerApi {
 			applySetting(cfg, checked);
 			if (checked.key === "defaults.model") clearBrokenMainModel(cfg, manager, new Set(available));
 			if (checked.setting.live) await manager.refreshSessions();
+			if (checked.key === "defaults.standardSkills") manager.lookAtSkills();
 			manager.settingChanged(checked.key);
 			this.log.info(`setting ${checked.key} set to ${checked.text} through the control API`);
 			return { key: checked.key, now: checked.setting.live ? checked.setting.now(cfg) : checked.text, live: checked.setting.live };

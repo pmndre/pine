@@ -518,6 +518,8 @@ export interface AgentDetail {
 	subagents?: boolean;
 	subagentWait?: SubagentWait;
 	defaultSubagentWait?: SubagentWait;
+	standardSkills?: boolean;
+	defaultStandardSkills?: boolean;
 	network: boolean;
 	read: string[];
 	write: string[];
@@ -605,6 +607,12 @@ export interface Skill {
 	managed: boolean;
 	/** In a skill folder of the agent's: a file in the agent's workspace, which the agent edits itself. */
 	own?: boolean;
+	/** Loaded from ~/.agents/skills. */
+	standard?: boolean;
+	/** Loaded from .agents/skills or .claude/skills in an opened project folder. */
+	project?: boolean;
+	/** When set on a global skill, only these agents currently load it. */
+	agents?: string[];
 	folder?: string;
 	/** The installed extension that brought this skill. */
 	fromExtension?: string;

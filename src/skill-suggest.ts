@@ -14,6 +14,7 @@ export interface SkillEntry {
 	scope: "local" | "agent" | "global";
 	agent?: string;
 	session?: string;
+	agents?: string[];
 	fromExtension?: string;
 	argumentHint?: string;
 }
@@ -33,7 +34,7 @@ const SCOPE_ORDER: Record<SkillEntry["scope"], number> = { local: 0, agent: 1, g
 /** Skills active for one conversation, nearest scope first; distinct extensions keep their own entries under their namespace. */
 export function activeSkillsFor(all: SkillEntry[], agent: string, session: string): SkillEntry[] {
 	const relevant = all
-		.filter((s) => s.scope === "global" || (s.agent === agent && (s.scope === "agent" || s.session === session)))
+		.filter((s) => (s.scope === "global" && (!s.agents || s.agents.includes(agent))) || (s.agent === agent && (s.scope === "agent" || s.session === session)))
 		.sort((a, b) => SCOPE_ORDER[a.scope] - SCOPE_ORDER[b.scope] || Number(Boolean(a.fromExtension)) - Number(Boolean(b.fromExtension)) || a.name.localeCompare(b.name));
 	const seen = new Set<string>();
 	const out: SkillEntry[] = [];

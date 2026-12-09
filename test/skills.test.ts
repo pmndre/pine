@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { allSkills, allUnreadSkills, checkSkill, expandSkillPrompt, SKILL_LIMITS, writeSkill } from "../src/skills.ts";
 import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, suggestSkills } from "../src/skill-suggest.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, refused } from "./support/harness.ts";
-import { sandboxAvailable } from "../src/security.ts";
+import { isInstructionPath, rootsFor, sandboxAvailable, sandboxProfile } from "../src/security.ts";
 
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any) => ({ name, args });
@@ -583,4 +583,235 @@ test("/skill:<name> and /skill:<pack>:<name> expand daemon-side for direct owner
 	fs.mkdirSync(evilDir, { recursive: true });
 	fs.symlinkSync(secret, path.join(evilDir, "SKILL.md"));
 	assert.equal(await expandSkillPrompt(h.pine.cfg, h.pine.cfg.agents.main, "main", "/skill:evil"), undefined);
+});
+
+test("standard skills: ~/.agents/skills loads by default with symlinked dirs, sandbox read-only access, precedence, and escape rejection", async (t) => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-std-skills-"));
+	const prevStd = process.env.PINE_STANDARD_SKILLS_DIR;
+	const stdDir = path.join(tmp, "user-agents-skills");
+	const extDir = path.join(tmp, "external-harness");
+	fs.mkdirSync(stdDir, { recursive: true });
+	fs.mkdirSync(path.join(extDir, "shared-link"), { recursive: true });
+	fs.writeFileSync(path.join(extDir, "shared-link", "SKILL.md"), "---\nname: shared-link\ndescription: Symlinked standard skill.\n---\nRead notes.txt beside this skill.\n");
+	fs.writeFileSync(path.join(extDir, "shared-link", "notes.txt"), "HARNESS_NOTE_OK\n");
+	fs.symlinkSync(path.join(extDir, "shared-link"), path.join(stdDir, "shared-link"));
+
+	fs.mkdirSync(path.join(stdDir, "shared-plain"), { recursive: true });
+	fs.writeFileSync(path.join(stdDir, "shared-plain", "SKILL.md"), "---\nname: shared-plain\ndescription: Plain standard skill.\n---\nFollow plain steps.\n");
+
+	fs.mkdirSync(path.join(stdDir, "override-me"), { recursive: true });
+	fs.writeFileSync(path.join(stdDir, "override-me", "SKILL.md"), "---\nname: override-me\ndescription: From standard dir.\n---\nSTANDARD_BODY\n");
+
+	// Escaping SKILL.md symlink inside a standard skill directory must be rejected.
+	const secret = path.join(tmp, "outside.txt");
+	fs.writeFileSync(secret, "---\nname: bad-escape\ndescription: Escape.\n---\nSECRET_ESCAPE\n");
+	fs.mkdirSync(path.join(stdDir, "bad-escape"), { recursive: true });
+	fs.symlinkSync(secret, path.join(stdDir, "bad-escape", "SKILL.md"));
+
+	process.env.PINE_STANDARD_SKILLS_DIR = stdDir;
+	t.after(() => {
+		if (prevStd === undefined) delete process.env.PINE_STANDARD_SKILLS_DIR;
+		else process.env.PINE_STANDARD_SKILLS_DIR = prevStd;
+		fs.rmSync(tmp, { recursive: true, force: true });
+	});
+
+	const h = await harness({
+		pine: { main: "main" },
+		files: { "skills/override-me/SKILL.md": "---\nname: override-me\ndescription: From Pine global.\n---\nPINE_GLOBAL_BODY\n" },
+		agents: {
+			main: {},
+			worker: { agent: { mode: "safe", sandbox: { sharedTmp: false } } },
+			other: { files: { "trap/SKILL.md": "---\nname: trap\ndescription: From other workspace.\n---\nOTHER_WS\n" } },
+		},
+	});
+	t.after(() => h.close());
+
+	// Symlink targeting another agent's workspace or pine home must be rejected.
+	fs.symlinkSync(path.join(h.workspace("other"), "trap"), path.join(stdDir, "bad-other"));
+	fs.symlinkSync(path.join(h.home, "skills", "override-me"), path.join(stdDir, "bad-home"));
+
+	await h.pine.agents.run({ agent: "worker", prompt: "hello", ...owner });
+	const sys = h.system(h.mock.state.requests.at(-1));
+	assert.deepEqual(skillsIn(h, h.mock.state.requests.at(-1)), ["override-me", "shared-link", "shared-plain"]);
+	assert.match(sys, /<name>override-me<\/name>\s*<description>From Pine global\.<\/description>/);
+	assert.ok(!sys.includes("bad-escape") && !sys.includes("bad-other") && !sys.includes("bad-home"));
+
+	// Pine's own skill wins on `/skill:override-me` expansion too.
+	const expanded = await expandSkillPrompt(h.pine.cfg, h.pine.cfg.agents.worker, "main", "/skill:override-me");
+	assert.match(expanded ?? "", /PINE_GLOBAL_BODY/);
+	assert.ok(!(expanded ?? "").includes("STANDARD_BODY"));
+
+	// `skills` tool labels standard skills clearly, and `remove_skill` refuses to delete them.
+	await h.pine.agents.run({
+		agent: "worker",
+		prompt: mockMsg([{ tools: [call("skills", {}), call("remove_skill", { name: "shared-link" })] }]),
+		...owner,
+	});
+	const [listed, removed] = h.toolResults().slice(-2);
+	assert.match(listed, /shared-link[\s\S]*from ~\/\.agents\/skills, read-only/);
+	assert.match(removed, /from ~\/\.agents\/skills/);
+
+	// In safe mode, the agent can read symlinked skill files + companions, and cannot modify them.
+	const notePath = path.join(extDir, "shared-link", "notes.txt");
+	await h.pine.agents.run({
+		agent: "worker",
+		prompt: mockMsg([{ tools: [call("read", { path: notePath }), call("write", { path: notePath, content: "pwned" })] }]),
+		...owner,
+	});
+	const [readRes, writeRes] = h.toolResults().slice(-2);
+	assert.match(readRes, /HARNESS_NOTE_OK/);
+	assert.match(writeRes, /outside the paths this agent may write/);
+	assert.equal(fs.readFileSync(notePath, "utf8"), "HARNESS_NOTE_OK\n");
+	if (sandboxAvailable()) {
+		await h.pine.agents.run({
+			agent: "worker",
+			prompt: mockMsg([{ tools: [call("bash", { command: `echo pwned > ${JSON.stringify(notePath)}` })] }]),
+			...owner,
+		});
+		assert.match(h.toolResults().at(-1)!, refused);
+		assert.equal(fs.readFileSync(notePath, "utf8"), "HARNESS_NOTE_OK\n");
+	}
+});
+
+test("standard skills: opened project folder loads .agents/skills and .claude/skills, blocks escapes and .pi/skills, and protects .claude/skills after taint", async (t) => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-proj-skills-"));
+	const proj = path.join(tmp, "repo");
+	const outside = path.join(tmp, "outside");
+	fs.mkdirSync(path.join(proj, ".agents", "skills", "proj-a"), { recursive: true });
+	fs.mkdirSync(path.join(proj, ".claude", "skills", "proj-c"), { recursive: true });
+	fs.mkdirSync(path.join(proj, ".agents", "skills", "dup-proj"), { recursive: true });
+	fs.mkdirSync(path.join(proj, ".claude", "skills", "dup-proj"), { recursive: true });
+	fs.mkdirSync(path.join(proj, "shared-in-repo", "intra-link"), { recursive: true });
+	fs.mkdirSync(path.join(proj, ".pi", "skills", "pi-only"), { recursive: true });
+	fs.mkdirSync(path.join(outside, "escape-link"), { recursive: true });
+
+	fs.writeFileSync(path.join(proj, ".agents", "skills", "proj-a", "SKILL.md"), "---\nname: proj-a\ndescription: Project agents skill.\n---\nPROJ_A_STEPS\n");
+	fs.writeFileSync(path.join(proj, ".claude", "skills", "proj-c", "SKILL.md"), "---\nname: proj-c\ndescription: Project claude skill.\n---\nPROJ_C_STEPS\n");
+	fs.writeFileSync(path.join(proj, ".agents", "skills", "dup-proj", "SKILL.md"), "---\nname: dup-proj\ndescription: From .agents/skills.\n---\nAGENTS_WINS\n");
+	fs.writeFileSync(path.join(proj, ".claude", "skills", "dup-proj", "SKILL.md"), "---\nname: dup-proj\ndescription: From .claude/skills.\n---\nCLAUDE_LOSES\n");
+	fs.writeFileSync(path.join(proj, "shared-in-repo", "intra-link", "SKILL.md"), "---\nname: intra-link\ndescription: Intra-repo symlink.\n---\nINTRA_OK\n");
+	fs.symlinkSync(path.join(proj, "shared-in-repo", "intra-link"), path.join(proj, ".agents", "skills", "intra-link"));
+	fs.writeFileSync(path.join(outside, "escape-link", "SKILL.md"), "---\nname: escape-link\ndescription: Outside symlink.\n---\nESCAPE_NO\n");
+	fs.symlinkSync(path.join(outside, "escape-link"), path.join(proj, ".agents", "skills", "escape-link"));
+	fs.writeFileSync(path.join(proj, ".pi", "skills", "pi-only", "SKILL.md"), "---\nname: pi-only\ndescription: Pi dir skill.\n---\nPI_ONLY\n");
+
+	t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+	const h = await harness({ pine: { main: "main" }, agents: { main: {} } });
+	t.after(() => h.close());
+
+	await h.pine.agents.setFolder("main", "proj", proj);
+
+	// Opened-folder conversation sees .agents/skills and .claude/skills, not .pi/skills or escaping symlinks.
+	await h.pine.agents.run({ agent: "main", session: "proj", prompt: "hello", ...owner });
+	const sys = h.system(h.mock.state.requests.at(-1));
+	assert.deepEqual(skillsIn(h, h.mock.state.requests.at(-1)), ["dup-proj", "intra-link", "proj-a", "proj-c"]);
+	assert.match(sys, /<name>dup-proj<\/name>\s*<description>From \.agents\/skills\.<\/description>/);
+	assert.ok(!sys.includes("escape-link") && !sys.includes("pi-only"));
+
+	// Another conversation without the opened folder does NOT load the project skills.
+	await h.pine.agents.run({ agent: "main", session: "other", prompt: "hello", ...owner });
+	assert.deepEqual(skillsIn(h, h.mock.state.requests.at(-1)), []);
+
+	// Direct owner `/skill:proj-c` expands in the opened-folder conversation.
+	await h.pine.agents.run({ agent: "main", session: "proj", prompt: mockMsg([{ text: "ok" }], "/skill:proj-c arg1"), ...owner });
+	assert.match(JSON.stringify(h.mock.state.requests.at(-1).body.messages), /PROJ_C_STEPS/);
+
+	// `skills` lists project skills clearly and `remove_skill` refuses.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "proj",
+		prompt: mockMsg([{ tools: [call("skills", {}), call("remove_skill", { name: "proj-a" })] }]),
+		...owner,
+	});
+	const [listed, removed] = h.toolResults().slice(-2);
+	assert.match(listed, /proj-a[\s\S]*from this project folder/);
+	assert.match(removed, /opened project folder/);
+
+	// `.claude/skills` is protected as an instruction path after taint (macOS seatbelt & Linux parity).
+	assert.equal(isInstructionPath(proj, path.join(proj, ".claude", "skills", "proj-c", "SKILL.md")), true);
+	const roots = rootsFor(h.pine.cfg, h.pine.cfg.agents.main);
+	roots.write.push(proj);
+	const profile = sandboxProfile(h.pine.cfg, h.pine.cfg.agents.main, roots, "restricted");
+	assert.match(profile, /\.claude\/skills/);
+});
+
+test("standard skills: global defaults.standardSkills and per-agent standardSkills opt-out/opt-in work end-to-end", async (t) => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pine-std-optout-"));
+	const prevStd = process.env.PINE_STANDARD_SKILLS_DIR;
+	const stdDir = path.join(tmp, "std");
+	const proj = path.join(tmp, "proj");
+	fs.mkdirSync(path.join(stdDir, "shared-skill"), { recursive: true });
+	fs.writeFileSync(path.join(stdDir, "shared-skill", "SKILL.md"), "---\nname: shared-skill\ndescription: Shared standard skill.\n---\nSHARED_STEPS\n");
+	fs.mkdirSync(path.join(proj, ".agents", "skills", "proj-skill"), { recursive: true });
+	fs.writeFileSync(path.join(proj, ".agents", "skills", "proj-skill", "SKILL.md"), "---\nname: proj-skill\ndescription: Project standard skill.\n---\nPROJ_STEPS\n");
+
+	process.env.PINE_STANDARD_SKILLS_DIR = stdDir;
+	t.after(() => {
+		if (prevStd === undefined) delete process.env.PINE_STANDARD_SKILLS_DIR;
+		else process.env.PINE_STANDARD_SKILLS_DIR = prevStd;
+		fs.rmSync(tmp, { recursive: true, force: true });
+	});
+
+	const h = await harness({
+		pine: { main: "main", http: { port: 0 } },
+		agents: { main: {}, worker: {} },
+	});
+	t.after(() => h.close());
+
+	const base = `http://127.0.0.1:${h.pine.http!.port}`;
+	const hdr = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
+	const get = async (u: string) => (await fetch(base + u, { headers: hdr })).json() as Promise<any>;
+	const post = async (u: string, body: unknown) => {
+		const res = await fetch(base + u, { method: "POST", headers: hdr, body: JSON.stringify(body) });
+		assert.equal(res.status, 200, `POST ${u} failed: ${await res.clone().text()}`);
+		return res.json() as Promise<any>;
+	};
+	const look = async (agent: string, session?: string) => {
+		await h.pine.agents.run({ agent, prompt: "hi", ...(session ? { session } : {}), ...owner });
+		return skillsIn(h, h.mock.state.requests.at(-1));
+	};
+
+	await h.pine.agents.setFolder("main", "p", proj);
+	await h.pine.agents.setFolder("worker", "p", proj);
+
+	// Default on: both agents load standard user and project skills.
+	assert.deepEqual(await look("main", "p"), ["proj-skill", "shared-skill"]);
+	assert.deepEqual(await look("worker", "p"), ["proj-skill", "shared-skill"]);
+	const d0 = await get("/agents/worker/detail");
+	assert.equal(d0.defaultStandardSkills, true);
+	assert.equal(d0.standardSkills, undefined);
+
+	// Opt out worker only.
+	await post("/agents/worker/update", { standardSkills: false });
+	assert.deepEqual(await look("worker", "p"), []);
+	assert.deepEqual(await look("main", "p"), ["proj-skill", "shared-skill"]);
+	const d1 = await get("/agents/worker/detail");
+	assert.equal(d1.standardSkills, false);
+	const listed1 = allSkills(h.pine.cfg);
+	assert.deepEqual(listed1.find((s) => s.name === "shared-skill")?.agents, ["main"]);
+	assert.deepEqual(activeSkillsFor(listed1, "worker", "main").map((s) => s.name), []);
+	assert.deepEqual(activeSkillsFor(listed1, "main", "main").map((s) => s.name), ["shared-skill"]);
+
+	// Opt out globally.
+	await post("/settings", { key: "defaults.standardSkills", value: "false" });
+	assert.deepEqual(await look("main", "p"), []);
+	assert.deepEqual(await look("worker", "p"), []);
+	assert.equal((await get("/agents/main/detail")).defaultStandardSkills, false);
+	assert.equal(allSkills(h.pine.cfg).some((s) => s.name === "shared-skill"), false);
+
+	// Opt in worker explicitly while global is off.
+	await post("/agents/worker/update", { standardSkills: true });
+	assert.deepEqual(await look("worker", "p"), ["proj-skill", "shared-skill"]);
+	assert.deepEqual(await look("main", "p"), []);
+	const listed2 = allSkills(h.pine.cfg);
+	const wSkill = listed2.find((s) => s.name === "shared-skill");
+	assert.equal(wSkill?.scope, "agent");
+	assert.equal(wSkill?.agent, "worker");
+
+	// Reset worker back to global default ("default" removes agent.json override).
+	await post("/agents/worker/update", { standardSkills: "default" });
+	assert.deepEqual(await look("worker", "p"), []);
+	assert.equal((await get("/agents/worker/detail")).standardSkills, undefined);
+	assert.equal("standardSkills" in JSON.parse(fs.readFileSync(path.join(h.home, "agents", "worker", "agent.json"), "utf8")), false);
 });

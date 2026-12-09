@@ -17,9 +17,9 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { mcpNamespace } from "@earendil-works/pi-mcp";
-import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, renameConversationSkills, skillDirs, unreadSkills, unreadText } from "./skills.ts";
+import { allUnreadSkills, dropConversationSkills, expandSkillPrompt, localSkillsDir, renameConversationSkills, skillDirs, standardSkillPaths, unreadSkills, unreadText } from "./skills.ts";
 import { loadedFor } from "./extensions.ts";
-import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
+import { holdsProtected, isProtected, type AgentConfig, loadConfig, agentDesignsDir, agentSkillsDir, conversationsDir, delegateTargets, effectiveMcp, globalSkillsDir, type Level, mainAgentId, type McpServerConfig, mcpTaints, type Mode, MODES, ownText, PINE_ROOT, type PineConfig, purposeOf, sharedFiles, stricter, toPiMcp, unsandboxed, WORKSPACE_FILES, type Cleanup, cleanupOf, TRASH_DIR, trashDir, trashMetaFile } from "./config.ts";
 import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
@@ -3721,6 +3721,7 @@ export class AgentManager {
 			}
 		}
 		await this.refreshSessions(change.delegates ? undefined : [agentId]);
+		if (change.standardSkills !== undefined) this.lookAtSkills();
 		this.agentsChanged(agentId);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
 		return { lines: checked.lines, warnings: checked.warnings };
@@ -5492,7 +5493,7 @@ export class AgentManager {
 				} else {
 					// Direct owner `/skill:<name>` or `/skill:<pack>:<name>` prompts expand daemon-side (never on untrusted, event or leaf runs).
 					const conversation = this.permSession(task).replace(/~u$/, "");
-					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt)) ?? task.prompt) : task.prompt;
+					const expanded = task.kind === "prompt" && live.trust === "owner" && !live.leaf ? ((await expandSkillPrompt(this.cfg, agent, conversation, task.prompt, live.folder)) ?? task.prompt) : task.prompt;
 					// Nobody but the daemon writes a note; an incoming text (or skill file) that carries the tag loses it.
 					let prompt = expanded.replace(/<(\/?)pine-note>/gi, "<$1pine_note>");
 					this.lookAtSkills();
@@ -5607,7 +5608,7 @@ export class AgentManager {
 	 * Whether the skill files pine cannot read are others than last time. Said in the log and on
 	 * pine/skills, which holds a count and no word of a file: a UI asks the control API which they are.
 	 */
-	private lookAtSkills(): void {
+	lookAtSkills(): void {
 		try {
 			const list = allUnreadSkills(this.cfg);
 			const now = list.map((s) => `${s.agent ?? ""} ${s.file} ${s.why}`).join("\n");
@@ -6243,6 +6244,12 @@ export class AgentManager {
 			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
 			if (!roots.read.includes(dir)) roots.read.push(dir);
 		}
+		// Standard cross-tool skills (~/.agents/skills and opened folder .agents/skills, .claude/skills), read-only in the sandbox.
+		const standard = standardSkillPaths(cfg, agent, folder);
+		for (const dir of standard.sandboxReadRoots) {
+			if (!roots.ownedRead.includes(dir)) roots.ownedRead.push(dir);
+			if (!roots.read.includes(dir)) roots.read.push(dir);
+		}
 		if (folder) {
 			roots.cwd = roots.folder = folder;
 			roots.read.push(folder);
@@ -6349,9 +6356,27 @@ export class AgentManager {
 		const conversation = ephemeral && this.permSession(task) === task.session ? "main" : this.permSession(task).replace(/~u$/, "");
 		// Skills set up by tool call: those for all agents and those of this conversation. The agent's own are found in its folder.
 		const moreSkills = skillDirs(cfg, agent, conversation);
+		const localDir = conversation === "main" ? [] : [localSkillsDir(agent, conversation)].filter((d) => fs.existsSync(d));
+		const ownSkillsDir = fs.existsSync(agentSkillsDir(agent)) ? [agentSkillsDir(agent)] : [];
+		const globalDir = fs.existsSync(globalSkillsDir(cfg)) ? [globalSkillsDir(cfg)] : [];
+		const trustedWorkspaceSkills = agent.trustWorkspace
+			? [path.join(roots.workspace, ".pi", "skills"), path.join(roots.workspace, ".agents", "skills")].filter((d) => fs.existsSync(d))
+			: [];
+		// Precedence order (nearest wins): conversation -> project -> agent -> global -> installed extensions -> ~/.agents/skills -> trusted workspace.
+		const orderedSkillPaths = [
+			...localDir,
+			...standard.projectDirs,
+			...ownSkillsDir,
+			...agent.skills,
+			...globalDir,
+			...cfg.skills,
+			...installed.skills,
+			...(standard.userDir ? [standard.userDir] : []),
+			...trustedWorkspaceSkills,
+		];
 		// What another conversation of this agent set up for itself lies in the agent's folder too, and is not this one's.
 		const others = realish(conversationsDir(agent));
-		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...(agent.trustWorkspace ? [roots.workspace] : [])];
+		const owned = [realish(agent.dir), ...cfg.skills.map(realish), ...agent.skills.map(realish), ...moreSkills.map(realish), ...installed.skills.map(realish), ...standard.ownedRoots, ...(agent.trustWorkspace ? [roots.workspace] : [])];
 		const isOwned = (file: string) => owned.some((r) => isInside(r, file)) && (!isInside(others, file) || moreSkills.some((d) => isInside(realish(d), file)));
 		const createRuntime = async (o: any) => {
 			const settingsManager = SettingsManager.create(o.cwd, agent.dir, { projectTrusted: agent.trustWorkspace });
@@ -6377,9 +6402,11 @@ export class AgentManager {
 					systemPromptOverride: (base: string | undefined) => base ?? basePrompt(this.cfg, agent, trust),
 					extensionFactories,
 					additionalExtensionPaths: [...cfg.extensions, ...agent.extensions, ...installed.extensions],
-					additionalSkillPaths: [...cfg.skills, ...agent.skills, ...moreSkills, ...installed.skills],
-					// pi also discovers skills and instruction files in the user's home and in the folders
-					// above the workspace. An agent gets only what its own configuration names.
+					// Disable pi's ambient skill walking (parent dirs, ~/.pi, unconditional ~/.agents/skills)
+					// and supply pine's exact ordered, validated skill paths instead.
+					noSkills: true,
+					additionalSkillPaths: orderedSkillPaths,
+					// Defense in depth: every loaded skill file must resolve inside an owned root.
 					skillsOverride: (base: any) => ({ ...base, skills: base.skills.filter((sk: any) => isOwned(realish(sk.filePath))) }),
 					// Exactly the files pine names, read safely with symlink containment: pi's own search would also take what lies in
 					// the folders above.
@@ -7756,7 +7783,7 @@ export class AgentManager {
 			if (ownTypes.length) lines.push(`Kinds of event source this pine has besides the built-in ones: ${ownTypes.map((t) => `${t.name} (${t.summary}. Options: ${describeOptions(t.options)})`).join("; ")}`);
 		}
 		// A skill file pine cannot read is a skill the agent does not know it should have.
-		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm)) : [];
+		const unread = live.trust === "owner" && !live.leaf ? unreadSkills(this.cfg, agent, conversationOf(agent.id, live.perm), live.folder) : [];
 		if (unread.length) lines.push(unreadText(unread, agent.workspace));
 		// What its commands left running, so that it knows without looking and can stop it.
 		const running = live.trust === "owner" ? this.programs.list(live.perm) : [];
