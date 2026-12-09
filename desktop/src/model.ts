@@ -13,7 +13,7 @@ import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Pref
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, errText, eventBody, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
@@ -142,7 +142,7 @@ export type Item = Base &
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
-		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean }
+		| { t: "event"; label: string; body: string; /** A note of pine's to the agent (`notify`): what it reports, never the owner's words. */ pine?: boolean; /** Arrived while another turn was running and steered into it. */ steered?: boolean; /** When the event arrived (ms). */ at?: number }
 		/** A message was not answered because the agent has no model that answers (`ModelNotice`). */
 		| { t: "model"; agent: string }
 		| { t: "approval"; req: Approval; state: "open" | "allowed" | "denied" | "gone"; by?: string; always?: boolean; /** What the owner answered a question with here, for the line it folds into. */ answer?: string }
@@ -4730,14 +4730,14 @@ export class Store extends Model {
 			});
 		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
-		if (t.kind === "event" && t.meta?.label) {
-			tab.add({ t: "event", label: t.meta.label, body: eventBody(t.prompt), ...waits });
+		if (t.kind === "event") {
+			tab.add({ t: "event", label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else if (isGoalRound(t.kind, t.meta?.label)) {
 			tab.note(`↻ ${t.meta.label}`, "muted", waits);
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else if (t.kind === "notify") {
-			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), ...waits });
+			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else {
 			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
@@ -7962,6 +7962,15 @@ export class Store extends Model {
 				if (p.kind === "prompt") {
 					const waits = tab.running.has(steer.into) ? { waits: steer.task } : {};
 					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: "elsewhere", steer, ...waits });
+				} else if (p.kind === "event") {
+					this.endWork(tab);
+					const rawPrompt = String(p.prompt ?? "");
+					tab.add({ t: "event", label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), steered: true, at });
+					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
+				} else if (p.kind === "notify") {
+					this.endWork(tab);
+					if (!isGoalRound(p.kind, p.label)) tab.add({ ...pineNote(p.label, p.body), steered: true, at });
+					for (const img of images) tab.add({ t: "media", kind: "image", ...img });
 				} else {
 					this.endWork(tab);
 					tab.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind });
@@ -8009,12 +8018,13 @@ export class Store extends Model {
 				} else if (!own.roots.has(p.task)) {
 					// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved, or a message from another conversation.
 					const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(p.task, n) }));
-					if (p.kind === "event" && p.label) {
-						own.add({ t: "event", label: String(p.label), body: eventBody(String(p.prompt ?? "")) });
+					if (p.kind === "event") {
+						const rawPrompt = String(p.prompt ?? "");
+						own.add({ t: "event", label: eventLabel(p.label, rawPrompt), body: eventBody(rawPrompt), at: Number(e.ts) || Date.now() });
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else if (p.kind === "notify") {
 						// A round of a goal was announced by the goal's own line; its text is the same every round.
-						if (!isGoalRound(p.kind, p.label)) own.add(pineNote(p.label, p.body));
+						if (!isGoalRound(p.kind, p.label)) own.add({ ...pineNote(p.label, p.body), at: Number(e.ts) || Date.now() });
 						for (const img of images) own.add({ t: "media", kind: "image", ...img });
 					} else {
 						own.add({ t: "user", ...ownerText(p), ...(images.length ? { images } : {}), from: p.kind === "prompt" ? "elsewhere" : p.kind === "thread" ? threadFrom(p.from, p.agent) : p.kind });

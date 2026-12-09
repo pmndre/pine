@@ -551,6 +551,7 @@ interface Steering {
 	/** What the work is given: the owner's message with pine's word that it is to be answered. */
 	said: string;
 	kind: Task["kind"];
+	label?: string;
 	images?: ImageRef[];
 	tainted?: string;
 	reply?: Task["reply"];
@@ -1558,7 +1559,8 @@ export class AgentManager {
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted, answers: o.answers } });
+				const label = o.label ?? `steered into #${into.id}`;
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1570,10 +1572,10 @@ export class AgentManager {
 				// Read is not answered: a model deep in long work keeps going unless it is told to answer. Only the
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
-				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -5568,6 +5570,7 @@ export class AgentManager {
 							prompt: s.text,
 							trust: live.trust,
 							kind: s.kind,
+							label: s.label,
 							images: s.images,
 							tainted: s.tainted,
 							reply: s.reply,

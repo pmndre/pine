@@ -125,7 +125,7 @@ const KEEP_UNDONE = 20;
  * A message the owner typed into a conversation: the only thing undo takes back. Not one that
  * was steered into a running task: that is part of the task's turn and has no run of its own.
  */
-export const ownerMessage = (t: Task) => t.kind === "prompt" && t.meta.trust === "owner" && t.parent === undefined && !t.session.startsWith("_t") && !t.session.endsWith("~u") && !t.meta.label?.startsWith("steered into");
+export const ownerMessage = (t: Task) => t.kind === "prompt" && t.meta.trust === "owner" && t.parent === undefined && !t.session.startsWith("_t") && !t.session.endsWith("~u") && t.meta.steered === undefined && !t.meta.label?.startsWith("steered into");
 
 /** The message without what pine added to it at the time. */
 export const typed = (prompt: string) => prompt.replace(/\n\n\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
