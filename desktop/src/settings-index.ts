@@ -78,6 +78,7 @@ export function settingPlace(key: string): SettingPlacement | undefined {
 	if ((GENERAL_DEFAULT_KEYS as readonly string[]).includes(key)) return { section: "general", group: "Agent defaults" };
 	if (key === "defaults.search") return { section: "mcp", group: "Web search" };
 	if (key === "defaults.browser") return { section: "mcp", group: "Browser" };
+	if (key === "defaults.standardSkills") return { section: "skills", group: "Standard skills" };
 	if (key.startsWith("security.")) return { section: "safety", group: "Security & approvals" };
 	if (key.startsWith("limits.") || (TIMEOUT_KEYS as readonly string[]).includes(key)) return { section: "safety", group: "Limits & timeouts" };
 	if (key.startsWith("defaults.")) return { section: "safety", group: "More agent defaults" };
@@ -169,6 +170,7 @@ export const AGENT_PLACES: Array<{ id: string; tab: string; path: string; title:
 	{ id: "mode", tab: "overview", path: "Overview", title: "Mode", about: "Choose whether this agent works in a sandbox (locked workspace) and when it asks permission.", words: "safe manual auto bypass sandbox ask" },
 	{ id: "scroll", tab: "overview", path: "Overview", title: "When you send a message", about: "Control how the chat scrolls when you send a new message.", words: "scroll conversation" },
 	{ id: "subagent-wait", tab: "overview", path: "Overview", title: "Wait for sub-agents", about: "Decide if this agent waits for its helper sub-agents to finish or moves on.", words: "subagent background wait" },
+	{ id: "standard-skills", tab: "overview", path: "Overview", title: "Standard skills", about: "Load read-only skills from ~/.agents/skills and from .agents/skills and .claude/skills in an opened project folder.", words: "agents skills claude standard dotagents project" },
 	{ id: "notify", tab: "overview", path: "Overview", title: "Notifications", about: "Send a desktop notification when this agent finishes, stops, or needs your input while Pine is in the background.", words: "notify mute silence alert banner sound quiet autonomous" },
 	{ id: "conversations", tab: "overview", path: "Overview", title: "Conversations and workspace", about: "View this agent's chats and open its workspace folder.", words: "workspace folder files chats" },
 	{ id: "designs", tab: "overview", path: "Overview", title: "Designs", about: "View or clear this agent's saved design workspaces.", words: "designs artboard canvas clear folder" },

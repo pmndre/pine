@@ -78,6 +78,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
 | `defaults.search` | unset | Default search engine: `brave`, `keenable`, `duckduckgo`. Unset: `brave` if `BRAVE_API_KEY` set, else `keenable` if `KEENABLE_API_KEY` set, else `duckduckgo` ([mcp.md](mcp.md)). |
+| `defaults.standardSkills` | `true` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
 | `defaults.subagentWait` | `agent` | Sub-agent wait default: `agent` (per-call `wait`), `always`, `never` (plain `tasks` returns immediately and delivers answers later; pools, `worktree`, swarms, goals, and non-owner runs still wait). Overridden by `subagents.wait`. |
 | `defaults.bashTimeoutSec` | `900` | Max seconds per shell command (15 min; range 5–86400; restart required). Models cannot raise it; background commands are exempt ([coding.md](coding.md)). |
 | `defaults.taskTimeoutSec` | `7200` | Max seconds per task (2 h; range 30–604800; restart required). |
@@ -194,6 +195,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 | `schedules` | `[]` | Per-agent schedules (`name` and `task` required, plus one of `cron`, `every`, `at`, `start: true`; optional `session`, `topic`, `payload`, `catchUp`; [events.md](events.md)). |
 | `extensions` | `[]` | Extra pi extension paths (must exist). |
 | `skills` | `[]` | Extra skill folders (must exist). Own `skills/` needs no entry; folders inside `workspace` are agent-editable, outside are read-only. |
+| `standardSkills` | `defaults.standardSkills` (`true`) | Boolean; override whether this agent loads read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. |
 | `bashTimeoutSec` | from `defaults` | Longest shell command, in seconds. |
 | `bashDeny` | `[]` | Regexes rejecting matching shell commands (convenience guard, not a boundary). |
 

@@ -2176,12 +2176,12 @@ ${found.skills.length ? `${found.skills.length} skill${found.skills.length === 1
 				parameters: Type.Object({}),
 				execute: async () => {
 					const session = here();
-					const mine = await listAllSkills(cfg, agent, session);
-					const lines = mine.map((sk) => `- ${sk.name}: ${truncate(sk.description, 300)}\n    ${sk.scope === "local" ? "only this conversation has it" : sk.scope === "agent" ? "yours as an agent, in all your conversations" : "for all agents"}${sk.managed ? "; kept by pine, fixed" : sk.own ? `; in your skill folder, you edit it yourself: ${path.join(sk.dir, "SKILL.md")}` : sk.fromExtension ? `; from the extension ${sk.fromExtension}, read-only` : "; your owner put it there, so add_skill and remove_skill leave it alone"}`);
+					const mine = await listAllSkills(cfg, agent, session, live.folder);
+					const lines = mine.map((sk) => `- ${sk.name}: ${truncate(sk.description, 300)}\n    ${sk.project ? "from this project folder" : sk.scope === "local" ? "only this conversation has it" : sk.scope === "agent" ? "yours as an agent, in all your conversations" : "for all agents"}${sk.managed ? "; kept by pine, fixed" : sk.own ? `; in your skill folder, you edit it yourself: ${path.join(sk.dir, "SKILL.md")}` : sk.fromExtension ? `; from the extension ${sk.fromExtension}, read-only` : sk.project ? "; in the opened folder, read-only" : sk.standard ? "; from ~/.agents/skills, read-only" : "; your owner put it there, so add_skill and remove_skill leave it alone"}`);
 					const other = allSkills(cfg)
 						.filter((sk) => sk.agent === agent.id && sk.session !== undefined && sk.session !== safeName(session) && !mine.some((m) => m.name === sk.name))
 						.map((sk) => `- ${sk.name}: only your conversation "${sk.session}" has it. To have it in all your conversations, write it again with add_skill and scope "agent".`);
-					const unread = unreadSkills(cfg, agent, session);
+					const unread = unreadSkills(cfg, agent, session, live.folder);
 					const folders = skillFolders(cfg, agent);
 					return ok(`${lines.length ? `Your skills in this conversation (read one's instructions when a task calls for it):\n${lines.join("\n")}` : "This conversation has no skills."}${other.length ? `\n\nNOT in this conversation:\n${other.join("\n")}` : ""}${unread.length ? `\n\n${unreadText(unread, agent.workspace)}` : ""}\n\n${folders.length ? `Your skill folder${folders.length === 1 ? "" : "s"}: ${folders.join(", ")}. A new skill there is a new folder with a SKILL.md; it is in your list once this conversation's session starts again.\n\n` : ""}${SKILL_KINDS} ${SKILL_REMOVAL}`);
 				},
@@ -2249,15 +2249,17 @@ ${truncate(skill.instructions, 1200)}`;
 				}),
 				execute: async (_id, p, signal) => {
 					run();
-					const mine = await listAllSkills(cfg, agent, here());
+					const mine = await listAllSkills(cfg, agent, here(), live.folder);
 					const found = mine.find((x) => x.name === p.name);
 					// A skill folder, named as one, or given where the name goes: what is in the agent's own list of folders is what is meant.
 					const folder = p.folder?.trim() ? p.folder : !found && skillFolderNamed(cfg, agent, p.name) ? p.name : undefined;
 					if (folder) return dropSkillFolder(folder, signal);
 					if (!p.name?.trim()) throw new Error('give "name" (a skill that pine keeps) or "folder" (a skill folder of yours). The skills tool lists both.');
 					const folders = skillFolders(cfg, agent);
-					if (!found) throw new Error(`there is no skill called "${p.name}". Yours: ${mine.map((x) => `${x.name} (${x.scope === "global" ? "all agents" : x.scope})`).join(", ") || "none"}${folders.length ? `. Your skill folders: ${folders.join(", ")}` : ""}`);
+					if (!found) throw new Error(`there is no skill called "${p.name}". Yours: ${mine.map((x) => `${x.name} (${x.project ? "project" : x.scope === "global" ? "all agents" : x.scope})`).join(", ") || "none"}${folders.length ? `. Your skill folders: ${folders.join(", ")}` : ""}`);
 					if (found.fromExtension) throw new Error(`"${found.name}" comes from the extension "${found.fromExtension}": remove that extension instead.`);
+					if (found.project) throw new Error(`"${found.name}" comes from the opened project folder (${found.dir}) and is read-only here.`);
+					if (found.standard) throw new Error(`"${found.name}" comes from ~/.agents/skills (${found.dir}): your owner manages it there, or can disable standard skills in Settings > Skills.`);
 					if (found.own) throw new Error(`"${found.name}" is in your skill folder (${found.dir}): a folder of files that you keep yourself. To take this one skill away, delete or move its folder with your shell. To stop using the whole skill folder, call remove_skill with "folder": "${found.folder ?? path.dirname(found.dir)}".`);
 					if (!found.managed) throw new Error(`"${found.name}" was put there by your owner (${found.dir}) and is theirs to remove.`);
 					if (found.scope === "global") mainOnly("remove a skill");
@@ -2828,6 +2830,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						write: Type.Optional(Type.Array(Type.String(), { description: "Folders outside the agent's workspace that it may read and change from now on, each as a full path" })),
 						forget: Type.Optional(Type.Array(Type.String(), { description: "Folders to take away from it again, each as a full path" })),
 						listen: Type.Optional(Type.String({ description: 'Topics of events that are nobody\'s (your owner\'s own, such as house/door, or a webhook\'s, hook/<name>) which routes of the agent\'s own may listen to, all of them, separated by commas; + and # are wildcards. "none" takes them all away. What an agent\'s own routes hear of pine\'s topics (its sources, schedules, tasks, boards, shared state) is fixed and not set here' })),
+						standardSkills: Type.Optional(Type.String({ description: 'Whether the agent loads standard skills from ~/.agents/skills and from an opened project folder (.agents/skills, .claude/skills): on, off, or "default" to follow defaults.standardSkills' })),
 						subagentWait: Type.Optional(Type.String({ description: 'Whether the agent waits for the sub-agents it starts: agent (it decides for each call), always (it waits), never (it goes on at once and their answers come later as one message). "default" goes back to the setting defaults.subagentWait' })),
 					}),
 					execute: async (_id, p, signal) => {
@@ -2835,11 +2838,12 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						notHere("changing an agent");
 						const target = cfg.agents[p.id];
 						if (!target) throw new Error(`there is no agent "${p.id}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
-						const change: AgentChange = { color: p.color, initials: p.initials, scroll: p.scroll, notify: p.notify, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), subagentWait: p.subagentWait };
+						const change: AgentChange = { color: p.color, initials: p.initials, scroll: p.scroll, notify: p.notify, instructions: p.instructions, soul: p.soul, tooling: p.tooling, model: p.model, thinking: p.thinking, mode: p.mode, tools: listOf(p.tools), delegates: listOf(p.delegates), network: p.network, read: p.read, write: p.write, forget: p.forget, listen: p.listen === undefined ? undefined : p.listen.trim().toLowerCase() === "none" ? [] : listOf(p.listen), standardSkills: p.standardSkills, subagentWait: p.subagentWait };
 						const checked = checkAgentChange(cfg, target, change, p.model && p.model !== "default" ? await manager.availableModels() : []);
 						const asked = await confirmIf(live.mode() !== "bypass", "update_agent", `change the agent "${target.id}"\n${checked.lines.join("\n")}`, `this changes an agent in pine's configuration${checked.warnings.length ? `. Note: ${checked.warnings.join("; ")}` : ""}`, signal, (by) => `not changed (${by}). Do not retry; tell your owner what you proposed.`);
 						applyAgentChange(cfg, target, checked);
 						await manager.refreshSessions(change.delegates ? undefined : [target.id]);
+						if (change.standardSkills !== undefined) manager.lookAtSkills();
 						manager.agentsChanged(target.id);
 						return ok(`${asked ? "Your owner confirmed it. " : ""}Changed for ${target.id}:\n${checked.lines.join("\n")}\nThe change applies from ${target.id === agent.id ? "your" : "the agent's"} next message on.`);
 					},
@@ -3081,6 +3085,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						const asked = await confirmIf(live.mode() !== "bypass", "set_setting", `set ${checked.key} to ${checked.text} (now: ${now})\n${checked.setting.title}. ${checked.setting.about}`, `this changes pine's configuration, for all agents${checked.wider ? `. Note: ${checked.wider}` : ""}`, signal, (by) => `not changed (${by}). Do not retry; tell your owner what you proposed.`);
 						applySetting(cfg, checked);
 						if (checked.key === "defaults.model") clearBrokenMainModel(cfg, manager, new Set(available));
+						if (checked.key === "defaults.standardSkills") manager.lookAtSkills();
 						if (checked.setting.live) await manager.refreshSessions();
 						manager.settingChanged(checked.key);
 						return ok(`${asked ? "Your owner confirmed it. " : ""}${checked.key} is now ${checked.setting.live ? checked.setting.now(cfg) : checked.text}.${checked.setting.live ? "" : " It is saved, and holds from the next start of pine: tell your owner that pine has to be restarted for it."}`);
