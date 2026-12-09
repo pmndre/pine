@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "device-reel": {
+      "commit": "2d5a77298eaf04e22ef3992c89d03339262fb16a",
+      "computedHash": "56ac79d008ab8a78bd132d9406447da0a4c2ebfc3e88fc91ae5a021dda25b1be",
+      "skillPath": "shared/skills/device-reel/SKILL.md",
+      "source": "abernier/dotagents",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

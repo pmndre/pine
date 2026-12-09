@@ -37,6 +37,7 @@ Thumbs.db
 # ports (desktop/scripts/launch-json.mjs), so it is not kept either.
 **/.claude/*
 !.claude/settings.json
+!.claude/skills/
 !desktop/.claude/skills/
 
 # mattpocock-skills: each contributor's own specs and tickets (docs/agents/issue-tracker.md); no
