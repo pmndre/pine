@@ -15,14 +15,14 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 
 | Command | What it does |
 |---|---|
-| `npm test` | All daemon/TUI tests against the scripted model server (~10–30 s). Run after every change. |
+| `npm test` | All daemon tests against the scripted model server (~10–30 s). Run after every change. |
 | `npm run test:rules` | Tier 1 security & ground-rule tests (< 10 s). |
 | `npm run check` | Type check (`tsc --noEmit`). |
 | `npm run build` | Build the npm package into `build/` (compiled JS + docs + examples). |
 | `npm run test:live` | End-to-end via `claude -p`, real browser, and macOS app-control/`system` helpers. Run after changing prompts, tool descriptions, `src/dev/claude-model.ts`, `mcp/browser.ts`, `mcp/computer.ts`, `mcp/computer.swift`, `extension/`, or `mcp/chrome.ts`. |
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |
 | `node src/cli.ts <cmd>` | Run the CLI without installing. |
-| `npm run desktop` / `npm run desktop:test` | Build & open the Electron app / run `desktop/` pure-Node unit + page tests. See [desktop/AGENTS.md](desktop/AGENTS.md) for `dev`, `test:unit`, `dev:preview`, `storybook`, `desktop:pack`, and headless `smoke.mjs`. |
+| `npm run desktop` / `npm run desktop:test` | Build & open the Electron app / run `desktop/` pure-Node unit tests. See [desktop/AGENTS.md](desktop/AGENTS.md) for `dev`, `test:unit`, `dev:preview`, `storybook`, `desktop:pack`, and headless `smoke.mjs`. |
 | `mobile/` | Bridge, Kotlin/Swift core, APK/AAB/IPA, emulator/simulator smoke, Play & TestFlight. See [mobile/AGENTS.md](mobile/AGENTS.md). |
 | `web/` & `web/relay/` | Browser client, Cloudflare Worker relay/meeting service, and `wrangler` smoke/previews. See [web/AGENTS.md](web/AGENTS.md). |
 | `node scripts/release.mjs --dry-run` | Check next version and package without publishing. See [docs/dev/releasing.md](docs/dev/releasing.md). |
@@ -261,14 +261,14 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 ## Tests
 
-Read [TESTS.md](TESTS.md) before writing or reviewing any test, and
-[docs/dev/testing.md](docs/dev/testing.md) for all subsystem stand-ins and test-only env vars.
+**Read [TESTS.md](TESTS.md) before touching any test.** See [docs/dev/testing.md](docs/dev/testing.md)
+for existing harness stand-ins and test-only env vars.
 
-- Test at the lowest layer that holds the contract (pure function -> `harness()` -> desktop `openPage()`). **Never write browser, Electron window, Playwright, visual, layout, or exact-copy tests.**
-- Use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive).
-- Synchronize with `until()` / mock step `until` functions (or TUI `sees()`), never sleeps or `delayMs`.
-- Skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.
-- Every new security invariant needs a test that fails without the code providing it.
+- **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
+- **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions. **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination.**
+- **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
+- When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.
+- Every new security invariant needs a focused regression test that fails without the code providing it.
 
 ## Style
 
