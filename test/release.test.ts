@@ -113,6 +113,26 @@ test("changelog: extracts PR numbers, filters PR media safely, and formats mobil
 	const picked = pickGalleryMedia([{ ...pr, media }], { maxPerPr: 2 });
 	assert.deepEqual(picked.map((m: any) => m.role), ["after", "capture"]);
 
+	// Round-robin fairness: every visual PR gets one thumbnail before any gets a second, while keeping each PR's picks adjacent.
+	const manyPrs = [1, 2, 3].map((n) => ({
+		number: n,
+		title: `feat: pr ${n}`,
+		url: `https://github.com/pmndre/pine/pull/${n}`,
+		media: [1, 2].map((k) => ({
+			url: `https://example.com/${n}-${k}.png`,
+			alt: `PR ${n} shot ${k}`,
+			kind: "image" as const,
+			role: "capture" as const,
+			prNumber: n,
+			prUrl: `https://github.com/pmndre/pine/pull/${n}`,
+			prTitle: `feat: pr ${n}`,
+		})),
+	}));
+	assert.deepEqual(
+		pickGalleryMedia(manyPrs, { maxPerPr: 2, maxTotal: 4 }).map((m: any) => `${m.prNumber}:${m.alt}`),
+		["1:PR 1 shot 1", "1:PR 1 shot 2", "2:PR 2 shot 1", "3:PR 3 shot 1"],
+	);
+
 	const gallery = formatGallery([{ ...pr, media }]);
 	assert.match(gallery, /^<p>\n/);
 	assert.doesNotMatch(gallery, /<table/i);

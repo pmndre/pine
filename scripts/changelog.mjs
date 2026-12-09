@@ -119,24 +119,36 @@ export function extractMedia(body, pr) {
 
 /**
  * Selects gallery thumbnails across visual PRs: prefers "after" / regular captures over "before"
- * screenshots so the release strip shows the new UI rather than the old one.
+ * screenshots so the release strip shows the new UI rather than the old one. Picks round-robin
+ * across PRs (one per PR first, then a second up to `maxTotal`) so every visual PR is represented
+ * before any PR takes a second slot, then keeps each PR's thumbnails adjacent.
  * @param {PrEntry[]} prs
  * @param {{ maxPerPr?: number; maxTotal?: number }} [opts]
  * @returns {MediaItem[]}
  */
 export function pickGalleryMedia(prs, { maxPerPr = 2, maxTotal = 12 } = {}) {
-	const out = [];
+	if (maxPerPr <= 0 || maxTotal <= 0) return [];
+	const buckets = [];
 	for (const pr of prs) {
 		const media = (pr.media ?? []).filter((m) => m.kind === "image");
 		if (media.length === 0) continue;
 		const preferred = media.filter((m) => m.role !== "before");
-		const chosen = (preferred.length > 0 ? preferred : media).slice(0, maxPerPr);
-		for (const item of chosen) {
-			if (out.length >= maxTotal) return out;
-			out.push(item);
+		buckets.push({
+			candidates: (preferred.length > 0 ? preferred : media).slice(0, maxPerPr),
+			picked: /** @type {MediaItem[]} */ ([]),
+		});
+	}
+	let total = 0;
+	for (let round = 0; round < maxPerPr && total < maxTotal; round++) {
+		for (const bucket of buckets) {
+			if (total >= maxTotal) break;
+			if (round < bucket.candidates.length) {
+				bucket.picked.push(bucket.candidates[round]);
+				total++;
+			}
 		}
 	}
-	return out;
+	return buckets.flatMap((b) => b.picked);
 }
 
 /**
