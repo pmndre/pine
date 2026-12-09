@@ -275,9 +275,185 @@ class GlowForm : System.Windows.Forms.Form {
 	}
 }
 
+/** Centered floating pill ("Pine is using your computer") shown briefly when steering begins. */
+class PillForm : System.Windows.Forms.Form {
+	public bool ExcludedFromCapture;
+	private Bitmap layer;
+	private Rectangle lastBounds;
+	private string lastText;
+	private System.Windows.Forms.Timer anim;
+	private bool active;
+	private long startTick;
+	private double totalMs;
+	private double fadeInMs;
+	private double fadeOutMs;
+	private byte currentAlpha;
+	private bool masked;
+
+	public PillForm() {
+		FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+		ShowInTaskbar = false;
+		TopMost = true;
+		StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+		anim = new System.Windows.Forms.Timer();
+		anim.Interval = 30;
+		anim.Tick += OnTick;
+	}
+
+	protected override bool ShowWithoutActivation { get { return true; } }
+
+	protected override System.Windows.Forms.CreateParams CreateParams {
+		get {
+			System.Windows.Forms.CreateParams cp = base.CreateParams;
+			// WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+			cp.ExStyle |= 0x00080000 | 0x00000020 | 0x00000008 | 0x08000000 | 0x00000080;
+			return cp;
+		}
+	}
+
+	protected override void OnHandleCreated(EventArgs e) {
+		base.OnHandleCreated(e);
+		try {
+			ExcludedFromCapture = Native.SetWindowDisplayAffinity(Handle, 0x00000011u);
+		} catch (Exception) {
+			ExcludedFromCapture = false;
+		}
+	}
+
+	private static GraphicsPath PillPath(RectangleF r) {
+		GraphicsPath path = new GraphicsPath();
+		float d = r.Height;
+		path.AddArc(r.Left, r.Top, d, d, 90, 180);
+		path.AddArc(r.Right - d, r.Top, d, d, 270, 180);
+		path.CloseFigure();
+		return path;
+	}
+
+	private void EnsureBitmap(Rectangle screen, string text) {
+		float scale = Math.Max(1f, Math.Min(2.5f, Math.Min(screen.Width, screen.Height) / 1080f));
+		if (layer != null && lastText == text) {
+			lastBounds = new Rectangle(screen.Left + (screen.Width - layer.Width) / 2, screen.Top + (screen.Height - layer.Height) / 2, layer.Width, layer.Height);
+			return;
+		}
+		if (layer != null) { layer.Dispose(); layer = null; }
+		using (Font font = new Font("Segoe UI", 15f * scale, FontStyle.Bold, GraphicsUnit.Pixel)) {
+			SizeF ts;
+			using (Bitmap probe = new Bitmap(1, 1))
+			using (Graphics pg = Graphics.FromImage(probe)) {
+				pg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+				ts = pg.MeasureString(text, font);
+			}
+			float dot = 8f * scale;
+			float gap = 10f * scale;
+			float padX = 20f * scale;
+			float margin = 28f * scale;
+			float pillH = Math.Max(44f * scale, ts.Height + 20f * scale);
+			float pillW = padX + dot + gap + ts.Width + padX;
+			int bw = Math.Max(4, (int)Math.Ceiling(pillW + margin * 2f));
+			int bh = Math.Max(4, (int)Math.Ceiling(pillH + margin * 2f));
+			Bitmap bmp = new Bitmap(bw, bh, PixelFormat.Format32bppPArgb);
+			using (Graphics g = Graphics.FromImage(bmp)) {
+				g.Clear(Color.Transparent);
+				g.SmoothingMode = SmoothingMode.AntiAlias;
+				g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+				RectangleF pill = new RectangleF((bw - pillW) / 2f, (bh - pillH) / 2f, pillW, pillH);
+				for (int i = 5; i >= 1; i--) {
+					RectangleF sr = RectangleF.Inflate(pill, i * 2.5f * scale, i * 2.5f * scale);
+					sr.Offset(0, 4f * scale);
+					using (GraphicsPath sp = PillPath(sr))
+					using (SolidBrush sb = new SolidBrush(Color.FromArgb(10 + (5 - i) * 6, 0, 0, 0))) g.FillPath(sb, sp);
+				}
+				using (GraphicsPath pp = PillPath(pill)) {
+					using (SolidBrush bg = new SolidBrush(Color.FromArgb(245, 244, 251, 248))) g.FillPath(bg, pp);
+					using (Pen bd = new Pen(Color.FromArgb(82, 61, 204, 171), Math.Max(1f, scale))) g.DrawPath(bd, pp);
+				}
+				float dotX = pill.Left + padX;
+				float dotY = pill.Top + (pill.Height - dot) / 2f;
+				using (SolidBrush db = new SolidBrush(Color.FromArgb(242, 56, 199, 166))) g.FillEllipse(db, dotX, dotY, dot, dot);
+				using (SolidBrush tb = new SolidBrush(Color.FromArgb(255, 21, 107, 90))) g.DrawString(text, font, tb, dotX + dot + gap, pill.Top + (pill.Height - ts.Height) / 2f);
+			}
+			layer = bmp;
+			lastText = text;
+			lastBounds = new Rectangle(screen.Left + (screen.Width - bw) / 2, screen.Top + (screen.Height - bh) / 2, bw, bh);
+		}
+	}
+
+	private void PushLayer(byte alpha) {
+		currentAlpha = alpha;
+		if (layer == null || !IsHandleCreated) return;
+		IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+		IntPtr memDc = Native.CreateCompatibleDC(screenDc);
+		IntPtr hBmp = IntPtr.Zero;
+		IntPtr oldBmp = IntPtr.Zero;
+		try {
+			hBmp = layer.GetHbitmap(Color.FromArgb(0));
+			oldBmp = Native.SelectObject(memDc, hBmp);
+			Native.SIZE sz = new Native.SIZE { cx = lastBounds.Width, cy = lastBounds.Height };
+			Native.POINT src = new Native.POINT { X = 0, Y = 0 };
+			Native.POINT dst = new Native.POINT { X = lastBounds.X, Y = lastBounds.Y };
+			Native.BLENDFUNCTION bf = new Native.BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = masked ? (byte)0 : alpha, AlphaFormat = 1 };
+			Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref sz, memDc, ref src, 0, ref bf, 2u);
+		} finally {
+			if (oldBmp != IntPtr.Zero) Native.SelectObject(memDc, oldBmp);
+			if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
+			Native.DeleteDC(memDc);
+			Native.ReleaseDC(IntPtr.Zero, screenDc);
+		}
+	}
+
+	private static long NowMs() { return Stopwatch.GetTimestamp() * 1000L / Stopwatch.Frequency; }
+
+	public void ShowNotice(Rectangle screen, string text, int ms) {
+		EnsureBitmap(screen, text);
+		totalMs = Math.Max(800.0, Math.Min(10000.0, ms));
+		fadeInMs = Math.Min(220.0, totalMs * 0.2);
+		fadeOutMs = Math.Min(550.0, totalMs * 0.35);
+		startTick = NowMs();
+		active = true;
+		if (!Visible) Native.ShowWindow(Handle, 4); // SW_SHOWNOACTIVATE
+		PushLayer(0);
+		if (!anim.Enabled) anim.Start();
+	}
+
+	public void HideNow() {
+		anim.Stop();
+		active = false;
+		currentAlpha = 0;
+		if (Visible) {
+			PushLayer(0);
+			Hide();
+		}
+	}
+
+	public void SetMasked(bool on) {
+		masked = on;
+		if (active && Visible) PushLayer(currentAlpha);
+	}
+
+	private void OnTick(object sender, EventArgs e) {
+		if (!active) { HideNow(); return; }
+		double elapsed = Math.Max(0.0, NowMs() - startTick);
+		if (elapsed >= totalMs) { HideNow(); return; }
+		double a = 1.0;
+		if (elapsed < fadeInMs) a = elapsed / fadeInMs;
+		else if (elapsed > totalMs - fadeOutMs) a = (totalMs - elapsed) / fadeOutMs;
+		byte alpha = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(a * 255.0)));
+		PushLayer(alpha);
+	}
+
+	protected override void Dispose(bool disposing) {
+		if (disposing) {
+			if (anim != null) anim.Dispose();
+			if (layer != null) layer.Dispose();
+		}
+		base.Dispose(disposing);
+	}
+}
+
 static class ScreenGlow {
 	private static readonly object gate = new object();
 	private static GlowForm form;
+	private static PillForm pill;
 	private static ManualResetEvent ready;
 
 	private static GlowForm Ensure() {
@@ -286,8 +462,11 @@ static class ScreenGlow {
 			ready = new ManualResetEvent(false);
 			Thread t = new Thread(delegate() {
 				GlowForm f = new GlowForm();
-				IntPtr unused = f.Handle;
+				PillForm p = new PillForm();
+				IntPtr unused1 = f.Handle;
+				IntPtr unused2 = p.Handle;
 				form = f;
+				pill = p;
 				ready.Set();
 				System.Windows.Forms.Application.Run();
 			});
@@ -299,11 +478,15 @@ static class ScreenGlow {
 		}
 	}
 
-	public static void Show(Rectangle bounds, int ms) {
+	public static void Show(Rectangle bounds, int ms, string text, int noticeMs) {
 		try {
 			GlowForm f = Ensure();
 			if (f == null || f.IsDisposed) return;
-			f.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate() { f.ShowOn(bounds, ms); }));
+			f.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate() {
+				f.ShowOn(bounds, ms);
+				PillForm p = pill;
+				if (p != null && !p.IsDisposed && !string.IsNullOrEmpty(text) && noticeMs > 0) p.ShowNotice(bounds, text, noticeMs);
+			}));
 		} catch (Exception) { }
 	}
 
@@ -311,7 +494,11 @@ static class ScreenGlow {
 		try {
 			GlowForm f = form;
 			if (f == null || f.IsDisposed) return;
-			f.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate() { f.HideNow(); }));
+			f.BeginInvoke(new System.Windows.Forms.MethodInvoker(delegate() {
+				f.HideNow();
+				PillForm p = pill;
+				if (p != null && !p.IsDisposed) p.HideNow();
+			}));
 		} catch (Exception) { }
 	}
 
@@ -319,8 +506,15 @@ static class ScreenGlow {
 	public static bool Mask(bool on) {
 		try {
 			GlowForm f = form;
-			if (f == null || f.IsDisposed || f.ExcludedFromCapture) return false;
-			f.Invoke(new System.Windows.Forms.MethodInvoker(delegate() { f.SetMasked(on); }));
+			PillForm p = pill;
+			if (f == null || f.IsDisposed) return false;
+			bool needGlow = !f.ExcludedFromCapture;
+			bool needPill = p != null && !p.IsDisposed && !p.ExcludedFromCapture;
+			if (!needGlow && !needPill) return false;
+			f.Invoke(new System.Windows.Forms.MethodInvoker(delegate() {
+				if (needGlow) f.SetMasked(on);
+				if (needPill) p.SetMasked(on);
+			}));
 			return true;
 		} catch (Exception) {
 			return false;
@@ -1487,10 +1681,12 @@ static class Helper {
 		case "glow": {
 			int pid = Int(p, "pid", 0);
 			int ms = Int(p, "ms", 5500);
+			string text = (Str(p, "text") ?? "").Trim();
+			int noticeMs = Int(p, "noticeMs", 2800);
 			bool hasPt = p.ContainsKey("x") && p.ContainsKey("y") && p["x"] != null && p["y"] != null;
 			double x = hasPt ? Num(p, "x") : 0, y = hasPt ? Num(p, "y") : 0;
 			if (ms <= 0) ScreenGlow.Hide();
-			else ScreenGlow.Show(PickScreen(pid, hasPt, x, y), ms);
+			else ScreenGlow.Show(PickScreen(pid, hasPt, x, y), ms, text, noticeMs);
 			return r;
 		}
 

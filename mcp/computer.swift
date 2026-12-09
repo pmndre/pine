@@ -584,10 +584,66 @@ final class GlowView: NSView {
 	}
 }
 
+/** Centered floating pill ("Pine is using your computer") shown briefly when steering begins. */
+final class PillView: NSView {
+	static let shadowPad: CGFloat = 32
+	var text: String = ""
+	override var isOpaque: Bool { return false }
+
+	static func preferredSize(for text: String) -> NSSize {
+		let font = NSFont.systemFont(ofSize: 15.5, weight: .semibold)
+		let attr = NSAttributedString(string: text, attributes: [.font: font])
+		let textSize = attr.size()
+		let pillH = max(44.0, ceil(textSize.height) + 22.0)
+		let pillW = 20.0 + 8.0 + 10.0 + ceil(textSize.width) + 20.0 + 2.0
+		return NSSize(width: pillW + shadowPad * 2, height: pillH + shadowPad * 2)
+	}
+
+	override func draw(_ dirtyRect: NSRect) {
+		guard !text.isEmpty, let ctx = NSGraphicsContext.current?.cgContext else { return }
+		ctx.clear(bounds)
+
+		let font = NSFont.systemFont(ofSize: 15.5, weight: .semibold)
+		let textColor = NSColor(srgbRed: 0.082, green: 0.420, blue: 0.353, alpha: 1)
+		let attrText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: textColor])
+		let textSize = attrText.size()
+		let dotSize: CGFloat = 8
+		let dotGap: CGFloat = 10
+		let padX: CGFloat = 20
+		let pillRect = bounds.insetBy(dx: PillView.shadowPad, dy: PillView.shadowPad)
+		guard pillRect.width > 4, pillRect.height > 4 else { return }
+		let pillPath = CGPath(roundedRect: pillRect, cornerWidth: pillRect.height / 2, cornerHeight: pillRect.height / 2, transform: nil)
+
+		ctx.saveGState()
+		ctx.setShadow(offset: CGSize(width: 0, height: -8), blur: 22, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.28))
+		ctx.setFillColor(CGColor(srgbRed: 0.957, green: 0.986, blue: 0.976, alpha: 0.96))
+		ctx.addPath(pillPath)
+		ctx.fillPath()
+		ctx.restoreGState()
+
+		ctx.saveGState()
+		ctx.setStrokeColor(CGColor(srgbRed: 0.24, green: 0.80, blue: 0.67, alpha: 0.32))
+		ctx.setLineWidth(1)
+		ctx.addPath(CGPath(roundedRect: pillRect.insetBy(dx: 0.5, dy: 0.5), cornerWidth: (pillRect.height - 1) / 2, cornerHeight: (pillRect.height - 1) / 2, transform: nil))
+		ctx.strokePath()
+		ctx.restoreGState()
+
+		let dotRect = CGRect(x: pillRect.minX + padX, y: pillRect.midY - dotSize / 2, width: dotSize, height: dotSize)
+		ctx.setFillColor(CGColor(srgbRed: 0.22, green: 0.78, blue: 0.65, alpha: 0.95))
+		ctx.fillEllipse(in: dotRect)
+
+		let textPoint = CGPoint(x: dotRect.maxX + dotGap, y: pillRect.midY - textSize.height / 2 + 0.5)
+		attrText.draw(at: textPoint)
+	}
+}
+
 final class ScreenGlow {
 	private var window: NSPanel?
+	private var container: NSView?
 	private var view: GlowView?
+	private var pill: PillView?
 	private var timer: Timer?
+	private var pillWork: DispatchWorkItem?
 	private var generation = 0
 
 	func owns(windowNumber: Int) -> Bool {
@@ -612,7 +668,60 @@ final class ScreenGlow {
 		return NSScreen.main ?? screens[0]
 	}
 
-	func show(pid: pid_t?, x: Double?, y: Double?, ms: Int) {
+	private func layoutPill(in size: NSSize) {
+		guard let pv = pill, !pv.text.isEmpty else { return }
+		let sz = PillView.preferredSize(for: pv.text)
+		pv.frame = NSRect(x: round((size.width - sz.width) / 2), y: round((size.height - sz.height) / 2), width: sz.width, height: sz.height)
+	}
+
+	private func showPill(text: String, noticeMs: Int, in size: NSSize, scale: CGFloat) {
+		guard let pv = pill else { return }
+		pillWork?.cancel()
+		pillWork = nil
+		pv.text = text
+		layoutPill(in: size)
+		pv.isHidden = false
+		pv.needsDisplay = true
+		pv.displayIfNeeded()
+
+		let total = max(0.8, min(10.0, Double(noticeMs) / 1000.0))
+		let fadeIn = min(0.22, total * 0.2)
+		let fadeOut = min(0.55, total * 0.35)
+		let tIn = fadeIn / total
+		let tOut = max(tIn, (total - fadeOut) / total)
+		if let layer = pv.layer {
+			layer.contentsScale = scale
+			layer.removeAnimation(forKey: "pinePill")
+			layer.opacity = 0
+			let anim = CAKeyframeAnimation(keyPath: "opacity")
+			anim.values = [0.0, 1.0, 1.0, 0.0]
+			anim.keyTimes = [0.0, NSNumber(value: tIn), NSNumber(value: tOut), 1.0]
+			anim.timingFunctions = [
+				CAMediaTimingFunction(name: .easeOut),
+				CAMediaTimingFunction(name: .linear),
+				CAMediaTimingFunction(name: .easeInEaseOut),
+			]
+			anim.duration = total
+			anim.fillMode = .forwards
+			anim.isRemovedOnCompletion = false
+			layer.add(anim, forKey: "pinePill")
+			CATransaction.flush()
+		}
+		let work = DispatchWorkItem { [weak self] in
+			self?.clearPill()
+		}
+		pillWork = work
+		DispatchQueue.main.asyncAfter(deadline: .now() + total + 0.1, execute: work)
+	}
+
+	private func clearPill() {
+		pillWork?.cancel()
+		pillWork = nil
+		pill?.layer?.removeAnimation(forKey: "pinePill")
+		pill?.isHidden = true
+	}
+
+	func show(pid: pid_t?, x: Double?, y: Double?, ms: Int, text: String? = nil, noticeMs: Int = 2800) {
 		if ms <= 0 {
 			hide(immediate: true)
 			return
@@ -621,13 +730,15 @@ final class ScreenGlow {
 		let frame = screen.frame
 		let win: NSPanel
 		let v: GlowView
-		if let existing = window, let ev = view {
+		if let existing = window, let ev = view, let root = container {
 			win = existing
 			v = ev
 			if win.frame != frame {
 				win.setFrame(frame, display: true)
+				root.frame = NSRect(origin: .zero, size: frame.size)
 				v.frame = NSRect(origin: .zero, size: frame.size)
 				v.needsDisplay = true
+				layoutPill(in: frame.size)
 			}
 		} else {
 			win = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -640,13 +751,28 @@ final class ScreenGlow {
 			win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 			win.sharingType = .none
 			win.isReleasedWhenClosed = false
+			win.setAccessibilityElement(false)
 			win.alphaValue = 0
+
+			let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
+			root.wantsLayer = true
+			root.autoresizingMask = [.width, .height]
+
 			v = GlowView(frame: NSRect(origin: .zero, size: frame.size))
 			v.wantsLayer = true
 			v.autoresizingMask = [.width, .height]
-			win.contentView = v
+			root.addSubview(v)
+
+			let pv = PillView(frame: .zero)
+			pv.wantsLayer = true
+			pv.isHidden = true
+			root.addSubview(pv)
+
+			win.contentView = root
 			window = win
+			container = root
 			view = v
+			pill = pv
 		}
 		generation += 1
 		win.orderFrontRegardless()
@@ -659,6 +785,9 @@ final class ScreenGlow {
 			pulse.repeatCount = .infinity
 			pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 			v.layer?.add(pulse, forKey: "pinePulse")
+		}
+		if let msg = text?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty, noticeMs > 0 {
+			showPill(text: msg, noticeMs: noticeMs, in: frame.size, scale: screen.backingScaleFactor)
 		}
 		NSAnimationContext.runAnimationGroup { ctx in
 			ctx.duration = 0.18
@@ -679,6 +808,7 @@ final class ScreenGlow {
 		generation += 1
 		let gen = generation
 		if immediate {
+			clearPill()
 			view?.layer?.removeAnimation(forKey: "pinePulse")
 			win.alphaValue = 0
 			win.orderOut(nil)
@@ -689,6 +819,7 @@ final class ScreenGlow {
 			win.animator().alphaValue = 0.0
 		}, completionHandler: { [weak self] in
 			guard let self = self, self.generation == gen else { return }
+			self.clearPill()
 			self.view?.layer?.removeAnimation(forKey: "pinePulse")
 			win.orderOut(nil)
 		})
@@ -1125,7 +1256,9 @@ func handle(_ cmd: String, _ p: [String: Any]) throws -> [String: Any] {
 		let x = (p["x"] as? NSNumber)?.doubleValue
 		let y = (p["y"] as? NSNumber)?.doubleValue
 		let ms = (p["ms"] as? Int) ?? 5500
-		screenGlow.show(pid: pid, x: x, y: y, ms: ms)
+		let text = p["text"] as? String
+		let noticeMs = (p["noticeMs"] as? Int) ?? 2800
+		screenGlow.show(pid: pid, x: x, y: y, ms: ms, text: text, noticeMs: noticeMs)
 		return [:]
 
 	default:

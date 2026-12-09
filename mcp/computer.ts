@@ -341,6 +341,8 @@ export interface ComputerIo {
 	scratch: string;
 	/** How long a call waits for the helper to be built before it says "try again", in milliseconds. */
 	patience?: number;
+	/** Clock for timing the brief steering pill; defaults to Date.now. */
+	now?: () => number;
 }
 
 interface AppInfo {
@@ -408,6 +410,10 @@ export function modsFor(system: System, mods: string[]): string[] {
 
 /** How long the full-display steering glow lingers after the last takeover action, in milliseconds. */
 export const GLOW_MS = 5500;
+/** Brief centered pill text shown when a steering burst starts. */
+export const GLOW_NOTICE_TEXT = "Pine is using your computer";
+/** How long the centered pill stays visible before fading away, in milliseconds. */
+export const GLOW_NOTICE_MS = 2800;
 
 /**
  * The tools, on top of a helper that is started when the first one is used. Calls run one after
@@ -425,6 +431,8 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 	let picture: (Picture & { pid?: number; app?: string; ref?: string; dx: number; dy: number }) | undefined;
 	/** macOS shows its own request once for each grant; after that it is the agent who says it. */
 	const prompted = new Set<string>();
+	const now = io.now ?? Date.now;
+	let glowUntil = -Infinity;
 	let queue: Promise<unknown> = Promise.resolve();
 
 	const wire = (c: ChildProcess) => {
@@ -440,7 +448,10 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		});
 		c.stdin?.on("error", () => {});
 		c.on("exit", () => {
-			if (child === c) child = undefined;
+			if (child === c) {
+				child = undefined;
+				glowUntil = -Infinity;
+			}
 			const why = last.trim().split("\n").at(-1);
 			// Only what was asked of this helper: a new one may be at work already.
 			for (const w of [...waiting.values()]) if (w.to === c) w.answer({ ok: false, code: "ended", error: `pine's helper for app control stopped${why ? `: ${why.slice(0, 300)}` : ""}. Try once more.` });
@@ -469,6 +480,7 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 	const stop = () => {
 		const c = child;
 		child = undefined;
+		glowUntil = -Infinity;
 		c?.kill();
 	};
 	const ask = async (cmd: string, params: Record<string, unknown> = {}, ms = 20_000): Promise<any> => {
@@ -553,8 +565,14 @@ export function computer(o: ComputerOptions, io: ComputerIo): { call(name: strin
 		const r = await ask("activate", { pid: a.pid, ...(window ? { ref: window } : {}) });
 		if (!r.front) throw new Error(`${a.name} could not be brought to the front, so nothing was done in it. Another app may be holding the screen (a dialog, a full screen app). Tell your owner.`);
 	};
-	/** Lights up the full-display steering border on the display being operated. Best-effort: older or stand-in helpers without it are ignored. */
-	const glow = (target: { pid?: number; x?: number; y?: number; ms?: number }) => ask("glow", { ...target, ms: target.ms ?? GLOW_MS }).catch(() => {});
+	/** Lights up the full-display steering border on the display being operated, showing the brief centered pill when a new burst starts. Best-effort: older or stand-in helpers without it are ignored. */
+	const glow = (target: { pid?: number; x?: number; y?: number; ms?: number }) => {
+		const ms = target.ms ?? GLOW_MS;
+		const t = now();
+		const fresh = t >= glowUntil;
+		glowUntil = Math.max(glowUntil, t + ms);
+		return ask("glow", { ...target, ms, ...(fresh ? { text: GLOW_NOTICE_TEXT, noticeMs: GLOW_NOTICE_MS } : {}) }).catch(() => {});
+	};
 	/** That a point on the screen is in the app that was named, and what is there. */
 	const landsIn = async (a: AppInfo, at: { x: number; y: number }) => {
 		const there = await ask("at", at);

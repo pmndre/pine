@@ -18,7 +18,9 @@
 #
 # Started with --demo it opens a small GTK window of its own ("Pine Demo") and does nothing
 # else, for the tests.
+import atexit
 import json
+import math
 import os
 import re
 import subprocess
@@ -93,6 +95,123 @@ def demo():
 
 if "--demo" in sys.argv:
 	demo()
+	sys.exit(0)
+
+
+def notice_pill(x, y, w, h, ms, text):
+	try:
+		import cairo
+		import gi
+
+		gi.require_version("Gtk", "3.0")
+		gi.require_version("Gdk", "3.0")
+		from gi.repository import GLib, Gtk
+	except Exception:  # noqa: BLE001
+		return
+
+	win = Gtk.Window(type=Gtk.WindowType.POPUP)
+	screen = win.get_screen()
+	visual = screen.get_rgba_visual()
+	if visual is None or not screen.is_composited():
+		return
+
+	# Measure text once using a scratch surface so the popup fits just the pill + drop shadow.
+	probe = cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1)
+	pcr = cairo.Context(probe)
+	pcr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+	pcr.set_font_size(15.0)
+	ext = pcr.text_extents(text)
+	dot = 8.0
+	gap = 10.0
+	pad_x = 20.0
+	margin = 28.0
+	pill_h = max(44.0, ext.height + 24.0)
+	pill_w = pad_x + dot + gap + ext.x_advance + pad_x
+	bw = int(math.ceil(pill_w + margin * 2.0))
+	bh = int(math.ceil(pill_h + margin * 2.0))
+
+	def rounded_pill(cr, rx, ry, rw, rh):
+		r = rh / 2.0
+		cr.new_sub_path()
+		cr.arc(rx + r, ry + r, r, math.pi / 2.0, 3.0 * math.pi / 2.0)
+		cr.arc(rx + rw - r, ry + r, r, -math.pi / 2.0, math.pi / 2.0)
+		cr.close_path()
+
+	def on_draw(_widget, cr):
+		cr.set_operator(cairo.OPERATOR_SOURCE)
+		cr.set_source_rgba(0, 0, 0, 0)
+		cr.paint()
+		cr.set_operator(cairo.OPERATOR_OVER)
+
+		px = (bw - pill_w) / 2.0
+		py = (bh - pill_h) / 2.0
+		for i in range(5, 0, -1):
+			inflate = i * 2.5
+			rounded_pill(cr, px - inflate, py - inflate + 4.0, pill_w + inflate * 2.0, pill_h + inflate * 2.0)
+			cr.set_source_rgba(0, 0, 0, 0.03 + (5 - i) * 0.02)
+			cr.fill()
+
+		rounded_pill(cr, px, py, pill_w, pill_h)
+		cr.set_source_rgba(0.957, 0.986, 0.976, 0.96)
+		cr.fill_preserve()
+		cr.set_source_rgba(0.24, 0.80, 0.67, 0.32)
+		cr.set_line_width(1.0)
+		cr.stroke()
+
+		cr.arc(px + pad_x + dot / 2.0, py + pill_h / 2.0, dot / 2.0, 0, 2.0 * math.pi)
+		cr.set_source_rgba(0.22, 0.78, 0.65, 0.95)
+		cr.fill()
+
+		cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+		cr.set_font_size(15.0)
+		cr.set_source_rgba(0.082, 0.420, 0.353, 1.0)
+		cr.move_to(px + pad_x + dot + gap - ext.x_bearing, py + (pill_h - ext.height) / 2.0 - ext.y_bearing)
+		cr.show_text(text)
+		return False
+
+	win.set_visual(visual)
+	win.set_app_paintable(True)
+	win.set_decorated(False)
+	win.set_accept_focus(False)
+	win.set_skip_taskbar_hint(True)
+	win.set_skip_pager_hint(True)
+	win.set_keep_above(True)
+	win.set_default_size(bw, bh)
+	win.resize(bw, bh)
+	win.move(int(round(x + (w - bw) / 2.0)), int(round(y + (h - bh) / 2.0)))
+	win.connect("draw", on_draw)
+	win.set_opacity(0.0)
+	win.show_all()
+	win.input_shape_combine_region(cairo.Region())
+
+	total = max(0.8, min(10.0, float(ms) / 1000.0))
+	fade_in = min(0.22, total * 0.2)
+	fade_out = min(0.55, total * 0.35)
+	started = time.monotonic()
+
+	def tick():
+		elapsed = time.monotonic() - started
+		if elapsed >= total:
+			win.destroy()
+			Gtk.main_quit()
+			return False
+		if elapsed < fade_in:
+			alpha = elapsed / fade_in
+		elif elapsed > total - fade_out:
+			alpha = (total - elapsed) / fade_out
+		else:
+			alpha = 1.0
+		win.set_opacity(max(0.0, min(1.0, alpha)))
+		return True
+
+	GLib.timeout_add(16, tick)
+	Gtk.main()
+
+
+if "--notice" in sys.argv:
+	idx = sys.argv.index("--notice")
+	if idx + 6 < len(sys.argv):
+		notice_pill(int(sys.argv[idx + 1]), int(sys.argv[idx + 2]), int(sys.argv[idx + 3]), int(sys.argv[idx + 4]), int(sys.argv[idx + 5]), sys.argv[idx + 6].strip())
 	sys.exit(0)
 
 import gi  # noqa: E402
@@ -862,6 +981,7 @@ class ScreenGlow:
 		self._visible = False
 		self._masked = False
 		self._timer = None
+		self._pill = None
 
 	def _conn(self):
 		if self._dpy is None:
@@ -923,7 +1043,20 @@ class ScreenGlow:
 				self._wins.append(win)
 		self._rect = area
 
-	def show(self, area, ms):
+	def _stop_pill_locked(self):
+		proc = self._pill
+		self._pill = None
+		if proc is not None and proc.poll() is None:
+			try:
+				proc.terminate()
+				proc.wait(timeout=0.3)
+			except Exception:  # noqa: BLE001
+				try:
+					proc.kill()
+				except Exception:  # noqa: BLE001
+					pass
+
+	def show(self, area, ms, text=None, notice_ms=2800):
 		with self._lock:
 			if self._timer is not None:
 				self._timer.cancel()
@@ -939,6 +1072,17 @@ class ScreenGlow:
 					for w in self._wins:
 						w.map()
 					self._conn().sync()
+					if text and notice_ms > 0:
+						self._stop_pill_locked()
+						try:
+							self._pill = subprocess.Popen(
+								[sys.executable, "-I", os.path.abspath(__file__), "--notice", str(area[0]), str(area[1]), str(area[2]), str(area[3]), str(int(notice_ms)), text],
+								stdin=subprocess.DEVNULL,
+								stdout=subprocess.DEVNULL,
+								stderr=subprocess.DEVNULL,
+							)
+						except OSError:
+							pass
 			except Exception:  # noqa: BLE001
 				return
 			self._timer = threading.Timer(ms / 1000.0, self._expire)
@@ -952,6 +1096,7 @@ class ScreenGlow:
 
 	def _hide_locked(self):
 		self._visible = False
+		self._stop_pill_locked()
 		if not self._wins:
 			return
 		try:
@@ -965,6 +1110,8 @@ class ScreenGlow:
 	def mask(self, on):
 		with self._lock:
 			self._masked = on
+			if on:
+				self._stop_pill_locked()
 			if not self._visible or not self._wins:
 				return
 			try:
@@ -980,6 +1127,7 @@ class ScreenGlow:
 
 
 screen_glow = ScreenGlow()
+atexit.register(lambda: screen_glow.show((0, 0, 0, 0), 0))
 
 
 def pick_display(pid=None, x=None, y=None):
@@ -1369,8 +1517,10 @@ def handle(cmd, p):
 
 	if cmd == "glow":
 		ms = int(p.get("ms") if p.get("ms") is not None else 5500)
+		text = str(p.get("text") or "").strip() or None
+		notice_ms = int(p.get("noticeMs") if p.get("noticeMs") is not None else 2800)
 		area = pick_display(p.get("pid"), p.get("x"), p.get("y"))
-		screen_glow.show(area, ms)
+		screen_glow.show(area, ms, text=text, notice_ms=notice_ms)
 		return {}
 
 	raise Fail("failed", "unknown command %s" % cmd)

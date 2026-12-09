@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import zlib from "node:zlib";
-import { answersHere, available, BUILDING, buildHelper, computer, grantText, LINUX_PACKAGES, LINUX_SOURCE, LINUX_TOOLS, linuxHelper, modsFor, NO_COMPILER, type Node, outline, parseKeys, pickWindow, PICTURE_TOOLS, TOOLS, toolsFor, toolsOffered, toScreen, unavailable, WINDOWS_SOURCE, windowsReferences } from "../mcp/computer.ts";
+import { answersHere, available, BUILDING, buildHelper, computer, GLOW_MS, GLOW_NOTICE_MS, GLOW_NOTICE_TEXT, grantText, LINUX_PACKAGES, LINUX_SOURCE, LINUX_TOOLS, linuxHelper, modsFor, NO_COMPILER, type Node, outline, parseKeys, pickWindow, PICTURE_TOOLS, TOOLS, toolsFor, toolsOffered, toScreen, unavailable, WINDOWS_SOURCE, windowsReferences } from "../mcp/computer.ts";
 import { classify } from "../src/actions.ts";
 import { APP_LOOK, appTarget, computerSession, hasDesktop } from "../src/computer.ts";
 import { buildCsharp } from "../src/csharp.ts";
@@ -378,6 +378,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 			return ok();
 		case "glow":
 			if (flags.includes("log-glow")) note("glow pid=" + (m.pid ?? "") + (m.x !== undefined ? " " + m.x + "," + m.y : "") + " ms=" + m.ms);
+			if (flags.includes("log-notice") && m.text) note("notice " + JSON.stringify(m.text) + " ms=" + m.noticeMs);
 			return ok();
 		case "shot": {
 			if (!granted("screen")) return fail("screen");
@@ -687,6 +688,49 @@ test("computer: full-display steering glow fires on takeover and steering action
 	assert.equal(glows().at(-1), "glow pid=100 ms=5550");
 	await c.call("app_key", { app: "TextEdit", keys: "cmd+s" });
 	assert.equal(glows().at(-1), "glow pid=100 ms=5500");
+});
+
+test("computer: steering notice pill shows once at the start of a burst and again after the glow fades", async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-computer-notice-"));
+	const script = path.join(dir, "helper.mjs");
+	const log = path.join(dir, "log.txt");
+	const scratch = path.join(dir, "scratch");
+	fs.mkdirSync(scratch);
+	fs.writeFileSync(script, FAKE_HELPER);
+	fs.writeFileSync(log, "");
+	let clock = 10_000;
+	const server = computer(
+		{},
+		{
+			launch: async () => spawn(process.execPath, [script, log, "log-notice"], { stdio: ["pipe", "pipe", "pipe"] }),
+			scratch,
+			now: () => clock,
+		},
+	);
+	t.after(() => (server.close(), fs.rmSync(dir, { recursive: true, force: true })));
+	const notices = () => fs.readFileSync(log, "utf8").trim().split("\n").filter((l) => l.startsWith("notice "));
+
+	// Looks and refused calls do not flash the pill.
+	await server.call("apps", {});
+	await server.call("app_snapshot", { app: "TextEdit" });
+	await assert.rejects(() => server.call("app_type", { app: "Terminal", text: "no" }), /the app pine itself runs in/);
+	assert.deepEqual(notices(), []);
+
+	// First takeover call triggers the centered pill once.
+	await server.call("app_open", { app: "Calculator" });
+	assert.deepEqual(notices(), [`notice ${JSON.stringify(GLOW_NOTICE_TEXT)} ms=${GLOW_NOTICE_MS}`]);
+
+	// Continued steering within the active glow extends the border without re-flashing the pill.
+	clock += 2_000;
+	await server.call("app_type", { app: "TextEdit", text: "hi" });
+	clock += 2_000;
+	await server.call("app_key", { app: "TextEdit", keys: "cmd+s" });
+	assert.equal(notices().length, 1);
+
+	// Once the glow has faded out, starting again shows the pill once more.
+	clock += GLOW_MS;
+	await server.call("app_key", { app: "TextEdit", keys: "return" });
+	assert.equal(notices().length, 2);
 });
 
 test("computer: a helper that is still being built, cannot be started, or dies says so and the next call starts anew", async (t) => {
