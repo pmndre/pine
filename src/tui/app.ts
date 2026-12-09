@@ -38,6 +38,7 @@ import type { TranscriptEntry } from "../types.ts";
 import type { AskedQuestion, CostUse, PineEvent, Task } from "../types.ts";
 import { TOOL_CALLS, type ToolCalls } from "../config.ts";
 import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, type SkillEntry, suggestSkills } from "../skill-suggest.ts";
+import { hasSentDesign, type SentDesign } from "../design.ts";
 import { silent } from "../silent.ts";
 import { conversationTitle, errText, expandHome, formatCost, openInSystem, promptTopic, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
@@ -568,7 +569,8 @@ const STOP_GRACE = 3000;
  * What the owner wrote, as it is shown: the prompt (quotes included, as markdown), except where pine put
  * a frame of its own around the owner's words (the first message of a goal or a swarm), which `body` holds.
  */
-const ownerWords = (prompt: unknown, x?: { quotes?: unknown; body?: unknown }) => String((Array.isArray(x?.quotes) && x.quotes.length) || typeof x?.body !== "string" ? (prompt ?? "") : x.body);
+const ownerWords = (prompt: unknown, x?: { quotes?: unknown; design?: unknown; body?: unknown }) =>
+	String((Array.isArray(x?.quotes) && x.quotes.length) || hasSentDesign(x?.design && typeof x.design === "object" ? (x.design as SentDesign) : undefined) || typeof x?.body !== "string" ? (prompt ?? "") : x.body);
 const isGoalRound = (kind: unknown, label: unknown) => kind === "notify" && typeof label === "string" && (label.startsWith("goal: ") || label.startsWith("swarm: "));
 
 /** The microphone and the room around it, in cells. */

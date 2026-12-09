@@ -2241,7 +2241,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				source: "canvas",
 			});
 			if (sendNow) {
-				await store.submit(tab, "Apply the pinned design annotations.");
+				await store.submit(tab, "");
 			}
 		},
 		[pendingPin, tab],
@@ -2267,7 +2267,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				source: "canvas",
 			});
 			if (sendNow) {
-				await store.submit(tab, "Apply the design feedback on the pointed-out element.");
+				await store.submit(tab, "");
 			}
 		},
 		[tab],
@@ -2354,7 +2354,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 	const onFocusPin = useCallback((file: string, nodeId?: string) => store.focusDesignElement(tab, file, nodeId), [tab]);
 	const onRemovePin = useCallback((id: string) => void store.removeDesignPin(tab, id), [tab]);
 	const onClearPins = useCallback(() => void store.clearDesignPins(tab), [tab]);
-	const onSendAllPins = useCallback(() => void store.submit(tab, "Apply these design annotations."), [tab]);
+	const onSendAllPins = useCallback(() => void store.submit(tab, ""), [tab]);
 
 	const acceptAttr = `.html,.htm,text/html,${DESIGN_IMAGE_RE.source ? "image/*" : "image/*"}`;
 

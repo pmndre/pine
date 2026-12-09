@@ -16,7 +16,7 @@ import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef
 import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
-import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
+import { type DesignPin, type DesignSelection, type DesignState, designSummary, EMPTY_DESIGN, hasSentDesign, sameDesignTarget, sanitizeDesignState, type SentDesign, type SentDesignPin, type SentDesignSelection, toSentDesignPin, toSentDesignSelection, withDesign } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
@@ -137,7 +137,7 @@ export interface OwnerImage {
 
 export type Item = Base &
 	(
-		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
+		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; design?: SentDesign; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
@@ -192,7 +192,7 @@ export interface Quote extends SentQuote {
 	tab: string;
 }
 
-const said = (it: { text: string; quotes?: SentQuote[] }) => (it.quotes ? withQuotes(it.quotes, it.text) : it.text);
+const said = (it: { text: string; quotes?: SentQuote[]; design?: SentDesign }) => withDesign(it.design, it.quotes ? withQuotes(it.quotes, it.text) : it.text);
 
 let quoteIds = 0;
 
@@ -205,6 +205,7 @@ export interface Stash {
 	draft: string;
 	attachments: Attachment[];
 	quotes: Quote[];
+	design?: SentDesign;
 }
 
 let stashIds = 0;
@@ -213,7 +214,13 @@ let stashIds = 0;
  * What the owner wrote, as it is shown: quotes apart from what was typed after them, and where pine put a
  * frame of its own around the owner's words (the first message of a goal or a swarm), those words alone.
  */
-const ownerText = (p: { prompt?: unknown; quotes?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[] } => (Array.isArray(p.quotes) && p.quotes.length ? { text: String(p.body ?? ""), quotes: p.quotes as SentQuote[] } : { text: String(typeof p.body === "string" ? p.body : (p.prompt ?? "")) });
+const ownerText = (p: { prompt?: unknown; quotes?: unknown; design?: unknown; body?: unknown }): { text: string; quotes?: SentQuote[]; design?: SentDesign } => {
+	const quotes = Array.isArray(p.quotes) && p.quotes.length ? (p.quotes as SentQuote[]) : undefined;
+	const design = hasSentDesign(p.design as SentDesign | undefined) ? (p.design as SentDesign) : undefined;
+	return quotes || design
+		? { text: String(p.body ?? ""), ...(quotes ? { quotes } : {}), ...(design ? { design } : {}) }
+		: { text: String(typeof p.body === "string" ? p.body : (p.prompt ?? "")) };
+};
 
 /** The name of a picture attached to a task, stripped of pine's inbox timestamp prefix where it came from inbox/. */
 const imageName = (img: unknown, fallback: string): string => {
@@ -230,7 +237,7 @@ const imageName = (img: unknown, fallback: string): string => {
 const pineNote = (label: unknown, body: unknown): Omit<Of<"event">, "id" | "v"> & { t: "event" } => ({ t: "event", label: typeof label === "string" && label ? label : "pine", body: typeof body === "string" ? body : "", pine: true });
 
 /** The same as one text, quotes as markdown: for a title, a search, an export. */
-const ownerSaid = (t: Task) => (t.meta?.quotes?.length ? t.prompt : (t.meta?.body ?? t.prompt));
+const ownerSaid = (t: Task) => (t.meta?.quotes?.length || hasSentDesign(t.meta?.design) ? t.prompt : (t.meta?.body ?? t.prompt));
 
 export type CodeView = CodeViewName;
 
@@ -436,6 +443,12 @@ export class Tab extends Model {
 	designFocus?: { file: string; nodeId?: string; seq: number };
 	/** Incremented only when the agent itself updates design state (never on owner selection/pin clicks). */
 	designAgentTick = 0;
+	/** Monotonic counter so stale `api.setDesign` responses never overwrite newer local design updates. */
+	designSeq = 0;
+	/** Serializes in-flight `api.setDesign` HTTP writes per tab so patches land on the daemon in order. */
+	designChain: Promise<void> = Promise.resolve();
+	/** Count of in-flight owner `api.setDesign` writes so own SSE echoes never overwrite newer local state. */
+	designPending = 0;
 	stashes: Stash[] = [];
 	inputs: string[] = [];
 	files = new Set<string>();
@@ -516,6 +529,7 @@ export class Tab extends Model {
 		this.draft = taken.draft;
 		this.attachments = taken.attachments;
 		this.quotes = taken.quotes;
+		if (hasSentDesign(taken.design)) store.restoreSentDesign(this, taken.design);
 		this.touchDraft();
 	}
 
@@ -2203,7 +2217,10 @@ export class Store extends Model {
 		for (let i = this.said.length - 1; i >= 0; i--) {
 			const t = this.said[i];
 			const key = `${t.agent}:${t.session.replace(/~u$/, "")}`;
-			if (!titles.has(key) && t.kind === "prompt" && ownerSaid(t).trim()) titles.set(key, short(oneLine(ownerSaid(t)), 48));
+			if (!titles.has(key) && t.kind === "prompt") {
+				const said = t.meta?.body?.trim() || designSummary(t.meta?.design) || ownerSaid(t);
+				if (said.trim()) titles.set(key, short(oneLine(said), 48));
+			}
 		}
 		this.titles = titles;
 		this.titled = true;
@@ -4740,7 +4757,7 @@ export class Store extends Model {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else {
-			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, design: t.meta?.design, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
 		}
 		// It was read by work that was already running; the answer is that work's.
 		if (t.meta?.steered !== undefined) return;
@@ -6114,20 +6131,31 @@ export class Store extends Model {
 		},
 	): Promise<void> {
 		if (tab.kind !== "chat") return;
+		const seq = ++tab.designSeq;
 		const prev = tab.design;
 		const next = sanitizeDesignState(patch, prev);
 		tab.design = next;
 		tab.touch();
 		// Only wake store-level listeners when workspace/open visibility changed (not on every canvas click).
 		if (prev.open !== next.open || prev.workspace !== next.workspace) this.touch();
-		const saved = await api.setDesign(tab.agent, tab.session, patch).catch(() => undefined);
-		if (saved) {
-			const clean = sanitizeDesignState(saved, EMPTY_DESIGN);
-			if (!sameDesignContent(tab.design, clean)) {
-				tab.design = clean;
-				tab.touch();
+		tab.designPending++;
+		const run = async () => {
+			try {
+				const saved = await api.setDesign(tab.agent, tab.session, patch).catch(() => undefined);
+				if (saved && tab.designSeq === seq) {
+					const clean = sanitizeDesignState(saved, EMPTY_DESIGN);
+					if (!sameDesignContent(tab.design, clean)) {
+						tab.design = clean;
+						tab.touch();
+					}
+				}
+			} finally {
+				tab.designPending = Math.max(0, tab.designPending - 1);
 			}
-		}
+		};
+		const chained = tab.designChain.then(run, run);
+		tab.designChain = chained;
+		await chained;
 	}
 
 	async addDesignPin(tab: Tab, pin: Omit<DesignPin, "id" | "at">): Promise<void> {
@@ -6156,6 +6184,57 @@ export class Store extends Model {
 		this.setCodeView("design");
 		this.open("code");
 		tab.touch();
+	}
+
+	async openSentDesign(tab: Tab, target: SentDesignSelection | SentDesignPin, workspace?: string): Promise<void> {
+		if (tab.kind !== "chat") return;
+		if (tab !== this.active) this.activate(tab);
+		if (target.source === "browser") {
+			this.setCodeView("browser");
+			this.open("code");
+			return;
+		}
+		if (workspace && workspace !== tab.design.workspace) {
+			await this.openDesign(tab, workspace, target.file);
+		}
+		this.focusDesignElement(tab, target.file, target.nodeId);
+	}
+
+	restoreSentDesign(tab: Tab, design: SentDesign | undefined): void {
+		if (!hasSentDesign(design)) return;
+		const patch: Omit<Partial<DesignState>, "workspace" | "activeFile" | "preset" | "selection"> & {
+			workspace?: string | null;
+			activeFile?: string | null;
+			preset?: DesignState["preset"] | null;
+			selection?: DesignSelection | null;
+		} = {};
+		const canvasFiles = [
+			...new Set([
+				...(design!.selection && design!.selection.source !== "browser" ? [design!.selection.file] : []),
+				...(design!.pins?.filter((p) => p.source !== "browser").map((p) => p.file) ?? []),
+			]),
+		];
+		if (design!.workspace) {
+			patch.workspace = design!.workspace;
+			if (design!.workspace !== tab.design.workspace) {
+				patch.files = canvasFiles;
+				patch.activeFile = canvasFiles[0] ?? null;
+			}
+		}
+		if (canvasFiles.length) patch.open = true;
+		if (design!.selection) patch.selection = { ...design!.selection, classes: [] };
+		if (design!.pins?.length) {
+			const now = Date.now();
+			const restored: DesignPin[] = design!.pins.map((p, i) => ({
+				...p,
+				id: p.id || `p${now.toString(36)}${i}`,
+				x: 0,
+				y: 0,
+				at: now,
+			}));
+			patch.pins = [...restored, ...tab.design.pins.filter((p) => !restored.some((x) => x.id === p.id))];
+		}
+		void this.updateDesign(tab, patch);
 	}
 
 	/**
@@ -6277,14 +6356,22 @@ export class Store extends Model {
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
-		const typed0 = raw.trim();
-		const pins = alone ? [] : tab.design.pins;
-		const designBlock = !alone && pins.length ? formatDesignPinsForPrompt(pins) : "";
-		const typed = [designBlock, typed0].filter(Boolean).join("\n\n");
-		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length))) || tab.kind !== "chat") return;
+		const typed = raw.trim();
+		const pins = alone ? [] : [...tab.design.pins];
+		const rawSel = !alone && tab.design.selection && (tab.design.open || tab.design.selection.source === "browser") ? tab.design.selection : undefined;
+		const sel = rawSel && !pins.some((p) => sameDesignTarget(p, rawSel)) ? rawSel : undefined;
+		const sentDesign: SentDesign | undefined = pins.length || sel
+			? {
+					...(tab.design.workspace ? { workspace: tab.design.workspace } : {}),
+					...(sel ? { selection: toSentDesignSelection(sel) } : {}),
+					...(pins.length ? { pins: pins.map(toSentDesignPin) } : {}),
+				}
+			: undefined;
+		if ((!typed && (alone || (!tab.quotes.length && !tab.attachments.length && !pins.length))) || tab.kind !== "chat") return;
 		// Board task draft: posts the first task directly to the agent's main board and opens it without creating a conversation.
 		if (tab.draftSetup?.loop === "board-task") {
-			if (!typed) return;
+			const prompt = withDesign(sentDesign, typed);
+			if (!prompt) return;
 			tab.starting = true;
 			if (!alone) {
 				tab.draft = "";
@@ -6293,7 +6380,7 @@ export class Store extends Model {
 			tab.touch();
 			try {
 				const agent = tab.agent;
-				const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, typed));
+				const posted = await this.attempt(() => api.boardPost({ agent, session: "main" }, prompt));
 				if (!posted) {
 					if (!alone && !tab.draft) {
 						tab.draft = raw;
@@ -6303,7 +6390,7 @@ export class Store extends Model {
 					this.touch();
 					return;
 				}
-				if (pins.length) void this.clearDesignPins(tab);
+				if (pins.length || rawSel) void this.updateDesign(tab, { ...(pins.length ? { pins: [] } : {}), ...(rawSel ? { selection: null } : {}) });
 				WORK.touch();
 				await this.openBoard({ id: posted.board, scope: "local", agent, session: "main", name: "", counts: { open: 1, taken: 0, done: 0, failed: 0, blocked: 0, notes: 0 } });
 				// Keep `draftSetup` intact through `closeTab` so `shut()` discards the draft cleanly without saving envDrafts.
@@ -6328,13 +6415,16 @@ export class Store extends Model {
 				const mat = await this.materializeDraft(tab, raw, alone);
 				if (!mat.ok) return;
 				if (mat.loop) {
-					if (pins.length) void this.clearDesignPins(tab);
+					const prompt = withDesign(sentDesign, typed);
+					if (pins.length || rawSel) void this.updateDesign(tab, { ...(pins.length ? { pins: [] } : {}), ...(rawSel ? { selection: null } : {}) });
 					if (typed) tab.inputs.push(typed);
 					const titleKey = `${tab.agent}:${tab.session}`;
 					const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-					if (typed && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(typed), 48));
-					const started = mat.loop === "goal" ? await this.setGoal(tab, typed) : await this.setSwarm(tab, typed);
+					const firstLine = (typed || designSummary(sentDesign) || prompt).trim();
+					if (firstLine && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) this.titles.set(titleKey, short(oneLine(firstLine), 48));
+					const started = mat.loop === "goal" ? await this.setGoal(tab, prompt) : await this.setSwarm(tab, prompt);
 					if (!started) {
+						if (pins.length || rawSel) void this.updateDesign(tab, { ...(pins.length ? { pins } : {}), ...(rawSel ? { selection: rawSel } : {}) });
 						await mat.rollback();
 						return;
 					}
@@ -6351,12 +6441,12 @@ export class Store extends Model {
 				tab.touch();
 			}
 		}
-		if (pins.length) void this.clearDesignPins(tab);
+		if (pins.length || rawSel) void this.updateDesign(tab, { ...(pins.length ? { pins: [] } : {}), ...(rawSel ? { selection: null } : {}) });
 		if (typed) tab.inputs.push(typed);
 		const quotes = alone ? [] : tab.quotes.splice(0);
 		if (!alone) tab.replying = undefined;
 		const sent = quotes.length ? quotes.map((q): SentQuote => ({ text: q.text, source: q.source, ...(q.reply?.trim() ? { reply: q.reply.trim() } : {}) })) : undefined;
-		const text = withQuotes(sent ?? [], typed);
+		const text = withDesign(sentDesign, withQuotes(sent ?? [], typed));
 		const files = alone ? [] : tab.attachments.splice(0);
 		if (!alone && !draftCleared) {
 			tab.draft = "";
@@ -6366,12 +6456,12 @@ export class Store extends Model {
 		const waits = tab.busy || tab.isQueued ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
-		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, at: Date.now(), ...waits });
+		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), ...(sent ? { quotes: sent } : {}), ...(sentDesign ? { design: sentDesign } : {}), at: Date.now(), ...waits });
 		if (files.length) this.sentFiles.set(mine, files);
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
 		const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
-		const firstLine = (typed || text).trim();
+		const firstLine = (typed || designSummary(sentDesign) || text).trim();
 		let setTitle = false;
 		if (firstLine && !conv?.name && !conv?.topic && !this.titles.has(titleKey)) {
 			this.titles.set(titleKey, short(oneLine(firstLine), 48));
@@ -6385,7 +6475,7 @@ export class Store extends Model {
 			const busy = tab.busy;
 			const attached = new Set(files.map((f) => f.name));
 			const mentions = [...typed.matchAll(/(?:^|\s)@([^\s@]+)/g)].map((m) => m[1]).filter((m) => !attached.has(m) && tab.files.has(m.split("#")[0]));
-			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote);
+			const { task, steered } = await api.prompt(tab.agent, typed, tab.session, files.length ? files.map((f) => ({ name: f.name, data: f.data })) : undefined, whenBusy, mentions.length ? mentions : undefined, sent, !this.remote, sentDesign);
 			tab.roots.add(task);
 			// A sign-in's choice the owner folded away is set aside by what they wrote: it is closed without an answer, so that
 			// the agent goes on and reads the message, which was given to its work first (a message after it would wait for the choice).
@@ -6414,6 +6504,7 @@ export class Store extends Model {
 			tab.awaiting = tab.awaiting.filter((p) => p !== text);
 			tab.attachments.unshift(...files);
 			tab.quotes.unshift(...quotes);
+			if (pins.length || rawSel) void this.updateDesign(tab, { ...(pins.length ? { pins } : {}), ...(rawSel ? { selection: rawSel } : {}) });
 			tab.remove(mine);
 			if (!alone) {
 				tab.draft = typed;
@@ -6481,10 +6572,13 @@ export class Store extends Model {
 			if (edit) {
 				if (tab.drafted) tab.stash();
 				const quotes = r.quotes ?? before?.quotes ?? [];
-				tab.draft = quotes.length ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
+				const design = r.design ?? before?.design;
+				const hasHead = Boolean(quotes.length || hasSentDesign(design));
+				tab.draft = hasHead ? (r.body ?? before?.text ?? "") : (r.prompt ?? before?.text ?? "");
 				tab.quotes = quotes.map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 				tab.attachments = files ? [...files] : [];
 				tab.replying = undefined;
+				this.restoreSentDesign(tab, design);
 				this.ask_("focus-input");
 			}
 			tab.touch();
@@ -6509,18 +6603,46 @@ export class Store extends Model {
 		// (a warning). An undo says that it went back, with the way forward again beside it.
 		if (redo) for (const l of said.lines) tab.note(l.text, l.tone ?? "warn");
 		else tab.note(said.head, "muted", { lines: said.lines, more: said.more, kind: "undo", action: r.redo ? { label: "Redo", aria: `Redo ${said.what}`, run: () => void this.undo(tab, true) } : undefined });
+		const hasHead = Boolean(r.quotes?.length || hasSentDesign(r.design));
+		const expectedDraft = hasHead ? (r.body ?? "") : r.prompt;
 		if (!redo) {
-			tab.draft = r.quotes?.length ? (r.body ?? "") : r.prompt;
+			tab.draft = expectedDraft;
 			tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
 			tab.replying = undefined;
+			this.restoreSentDesign(tab, r.design);
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
-			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })) });
+			for (const w of r.withdrawn ?? []) {
+				const wHasHead = Boolean(w.quotes?.length || hasSentDesign(w.design));
+				tab.stashes.unshift({
+					id: ++stashIds,
+					at: Date.now(),
+					draft: wHasHead ? (w.body ?? "") : w.prompt,
+					attachments: [],
+					quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })),
+					...(hasSentDesign(w.design) ? { design: w.design } : {}),
+				});
+			}
 			// The text is back to be edited: the input takes the focus, as it does after a click on a message.
 			this.ask_("focus-input");
-		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
+		} else if (tab.draft === expectedDraft) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
 			tab.draft = "";
 			tab.quotes = [];
+			tab.replying = undefined;
+			if (hasSentDesign(r.design)) {
+				const clearSel = Boolean(r.design!.selection && tab.design.selection && sameDesignTarget(tab.design.selection, r.design!.selection));
+				const restoredPins = r.design!.pins ?? [];
+				const remainingPins = restoredPins.length
+					? tab.design.pins.filter((p) => !restoredPins.some((rp) => (rp.id && p.id === rp.id) || (sameDesignTarget(p, rp) && p.note === rp.note)))
+					: tab.design.pins;
+				const pinsChanged = remainingPins.length !== tab.design.pins.length;
+				if (clearSel || pinsChanged) {
+					void this.updateDesign(tab, {
+						...(clearSel ? { selection: null } : {}),
+						...(pinsChanged ? { pins: remainingPins } : {}),
+					});
+				}
+			}
 		}
 		tab.codeTick++;
 		tab.touch();
@@ -7721,6 +7843,7 @@ export class Store extends Model {
 		if (e.topic === "pine/design") {
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			if (tab && p.state) {
+				if (p.source === "owner" && tab.designPending > 0) return;
 				const clean = sanitizeDesignState(p.state, EMPTY_DESIGN);
 				const fromAgent = p.source === "agent";
 				const changed = fromAgent || !sameDesignContent(tab.design, clean);

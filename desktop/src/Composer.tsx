@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpIcon, ClockIcon, EyeIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +11,7 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } fro
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
+import { DesignPinChip, DesignSelectionChip } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
@@ -25,6 +26,7 @@ import { COMMANDS, runSlash } from "./commands.ts";
 import { type Attachment, attachmentMention, store, type Tab, useModel, useSignal } from "./model.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
+import { sameDesignTarget } from "../../src/design.ts";
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -540,6 +542,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const untrusted = tab.session.endsWith("~u");
 	const goal = tab.goal && tab.goal.status !== "met" ? tab.goal : undefined;
 	const swarm = tab.swarm && (tab.swarm.status === "paused" || tab.swarm.status === "limit") ? tab.swarm : undefined;
+	const activeSelection =
+		tab.design.selection &&
+		(tab.design.open || tab.design.selection.source === "browser") &&
+		!tab.design.pins.some((p) => sameDesignTarget(p, tab.design.selection!))
+			? tab.design.selection
+			: undefined;
 
 	// shadcn's Prompt Input pattern: an Input Group with attachments above and actions below;
 	// folder, checkout, model/effort, and security mode live in the permanent ComposerFooterBar underneath.
@@ -607,70 +615,27 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</div>
 				) : null}
 				<InputGroup ref={anchor} className="overflow-hidden has-[[data-slot=input-group-control]:focus-visible]:ring-0 md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read">
-					{tab.attachments.length || tab.quotes.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
+					{tab.attachments.length || tab.quotes.length || tab.design.pins.length || activeSelection || over ? (
 						<InputGroupAddon align="block-start" className="flex-col items-stretch">
 							{/* The quotes, design pins/selection and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup className="empty:hidden">
-							{tab.design.open && tab.design.selection ? (
-								<Chip size="sm" data-slot="design-selection-chip">
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<AttachmentTrigger
-													onMouseDown={(e) => e.preventDefault()}
-													onClick={() => {
-														const sel = tab.design.selection!;
-														if (sel.source !== "browser") store.focusDesignElement(tab, sel.file, sel.nodeId);
-														else (store.setCodeView("browser"), store.open("code"));
-													}}
-													aria-label="Jump to selected element"
-												/>
-											}
-										/>
-										<TooltipContent>Selected in Design ({tab.design.selection.selector}) — the agent sees this automatically</TooltipContent>
-									</HoverTooltip>
-									<AttachmentMedia><CrosshairIcon /></AttachmentMedia>
-									<AttachmentContent>
-										<AttachmentTitle>&lt;{tab.design.selection.tag}&gt;{tab.design.selection.id ? `#${tab.design.selection.id}` : ""}</AttachmentTitle>
-										<AttachmentDescription>{tab.design.selection.source === "browser" ? (tab.design.selection.file || "browser") : `${tab.design.selection.file}${tab.design.selection.lines ? `:${tab.design.selection.lines.start}` : ""}`}</AttachmentDescription>
-									</AttachmentContent>
-									<AttachmentActions>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentAction onClick={() => void store.updateDesign(tab, { selection: null })} aria-label="Clear selected element" />}><XIcon /></TooltipTrigger>
-											<TooltipContent>Clear selection</TooltipContent>
-										</HoverTooltip>
-									</AttachmentActions>
-								</Chip>
+							{activeSelection ? (
+								<DesignSelectionChip
+									selection={activeSelection}
+									tooltip={`Selected in ${activeSelection.source === "browser" ? "Browser" : "Design"} (${activeSelection.selector}) — attached to your next message`}
+									onOpen={() => void store.openSentDesign(tab, activeSelection)}
+									onRemove={() => void store.updateDesign(tab, { selection: null })}
+								/>
 							) : null}
 							{tab.design.pins.map((pin, idx) => (
-								<Chip size="sm" key={`pin:${pin.id}`} data-slot="design-pin-chip" data-pin={idx + 1}>
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<AttachmentTrigger
-													onMouseDown={(e) => e.preventDefault()}
-													onClick={() => {
-														if (pin.source !== "browser") store.focusDesignElement(tab, pin.file, pin.nodeId);
-														else (store.setCodeView("browser"), store.open("code"));
-													}}
-													aria-label={`Jump to annotation #${idx + 1}`}
-												/>
-											}
-										/>
-										<TooltipContent>#{idx + 1} {pin.selector}: {pin.note}</TooltipContent>
-									</HoverTooltip>
-									<AttachmentMedia><MapPinIcon /></AttachmentMedia>
-									<AttachmentContent>
-										<AttachmentTitle>#{idx + 1} &lt;{pin.tag}&gt; · {pin.note}</AttachmentTitle>
-										<AttachmentDescription>{pin.source === "browser" ? (pin.file || "browser") : `${pin.file}${pin.lines ? `:${pin.lines.start}` : ""}`}</AttachmentDescription>
-									</AttachmentContent>
-									<AttachmentActions>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentAction onClick={() => void store.removeDesignPin(tab, pin.id)} aria-label={`Remove annotation #${idx + 1}`} />}><XIcon /></TooltipTrigger>
-											<TooltipContent>Remove annotation #{idx + 1}</TooltipContent>
-										</HoverTooltip>
-									</AttachmentActions>
-								</Chip>
+								<DesignPinChip
+									key={`pin:${pin.id}`}
+									pin={pin}
+									index={idx + 1}
+									showNote
+									onOpen={() => void store.openSentDesign(tab, pin)}
+									onRemove={() => void store.removeDesignPin(tab, pin.id)}
+								/>
 							))}
 							{tab.quotes.map((q, i) => (
 								<QuoteChip
