@@ -399,9 +399,10 @@ export const StatusLineResponsive: Story = {
 				await expect(style.whiteSpace).toBe("nowrap");
 				await expect(style.textOverflow).toBe("ellipsis");
 				await expect(style.overflowX).toBe("hidden");
+				await expect(style.fontSize).toBe("12px");
 				await expect(content.title).toBe(content.textContent);
-				await expect(content.getBoundingClientRect().height).toBeLessThanOrEqual(24);
-				await expect(lbox.height).toBeLessThanOrEqual(36);
+				await expect(content.getBoundingClientRect().height).toBeLessThanOrEqual(18);
+				await expect(lbox.height).toBeLessThanOrEqual(26);
 				const action = line.querySelector<HTMLElement>("button");
 				if (action) {
 					const abox = action.getBoundingClientRect();
@@ -409,7 +410,9 @@ export const StatusLineResponsive: Story = {
 					await expect(content.getBoundingClientRect().right).toBeLessThanOrEqual(abox.left + 0.5);
 				}
 			}
-			if (w <= 360) {
+			// Working row (no action) and queued row (with size="xs" button) share the same single-row height.
+			await expect(Math.abs(lines[0].getBoundingClientRect().height - lines[1].getBoundingClientRect().height)).toBeLessThanOrEqual(1);
+			if (w <= 320) {
 				const workingContent = lines[0].querySelector<HTMLElement>('[data-slot="marker-content"]')!;
 				await expect(workingContent.scrollWidth).toBeGreaterThan(workingContent.clientWidth);
 			}
