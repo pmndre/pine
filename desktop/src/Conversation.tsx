@@ -2026,13 +2026,20 @@ export function Conversation({ tab }: { tab: Tab }) {
 						<FoldedCard tab={tab} />
 						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "questions" ? <ComposerQuestions tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
-					<StatusLine tab={tab} />
 					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
-						<Composer tab={tab} host={slot} />
+						<div className="flex flex-col gap-1">
+							<StatusLine tab={tab} />
+							<Composer tab={tab} host={slot} />
+						</div>
 					) : tab.busy || tab.isQueued ? (
-						<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="outline" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
-					) : null}
+						<div className="flex flex-col gap-1">
+							<StatusLine tab={tab} />
+							<div className="flex items-center gap-2"><span className="min-w-0 flex-1 text-muted-foreground">This tab shows the work of one task and is read-only.</span><Button variant="outline" size="xs" onClick={() => void store.stop(tab)}><SquareIcon data-icon="inline-start" />Stop this task</Button></div>
+						</div>
+					) : (
+						<StatusLine tab={tab} />
+					)}
 				</div>
 			</div>
 		</div>
