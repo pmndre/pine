@@ -16,14 +16,24 @@ const DAY = 86_400_000;
 const said = (session: string, ago: number, more: Partial<Conversation> = {}): Conversation => ({ session, tasks: 4, last: Date.now() - ago, pinned: false, open: false, ...more });
 
 const ENTRIES: Entry[] = [
-	{ agent: "scout", c: said("just asked", 20_000) },
-	{ agent: "books", c: said("vat 2026", 7 * MINUTE) },
+	{ agent: "scout", c: said("just asked", 20_000, { preview: "Checked the changelog and flagged two breaking API changes" }) },
+	{ agent: "books", c: said("vat 2026", 7 * MINUTE, { preview: "Reconciled Q1 receipts against the draft VAT return" }) },
 	{ agent: "main", c: said("a conversation whose title is far too long to fit on one line", 46 * MINUTE, { pinned: true, folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/long-title", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/long-title", repo: "/home/me/dev/zen-ext" } }) },
-	{ agent: "scout", c: said("manifest v3 perms", 3 * DAY, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/mv3-perms", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/mv3-perms", repo: "/home/me/dev/zen-ext" } }) },
-	{ agent: "books", c: said("the okapi invoice", 400 * DAY) },
+	{ agent: "scout", c: said("manifest v3 perms", 3 * DAY, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/mv3-perms", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/mv3-perms", repo: "/home/me/dev/zen-ext" }, preview: "Trimmed host_permissions down to activeTab and storage" }) },
+	{ agent: "books", c: said("the okapi invoice", 400 * DAY, { preview: "Sent the revised PDF invoice with the corrected VAT number" }) },
 	{ agent: "main", c: { session: "not said yet", tasks: 0, last: Date.now(), pinned: false, open: true } },
 	{ agent: "main", c: { session: "main", tasks: 0, last: 0, pinned: false, open: false } },
 ];
+
+function conversationsOf(entries: Entry[]): Map<string, Conversation[]> {
+	const map = new Map<string, Conversation[]>();
+	for (const { agent, c } of entries) {
+		const list = map.get(agent) ?? [];
+		list.push(c);
+		map.set(agent, list);
+	}
+	return map;
+}
 
 function Rows({ width, entries = ENTRIES, inFolder = false, showAgent }: { width?: number; entries?: Entry[]; inFolder?: boolean; showAgent?: boolean }) {
 	useModel(store);
@@ -40,8 +50,9 @@ const meta = {
 	component: Rows,
 	parameters: { layout: "centered" },
 	beforeEach: () => {
-		const { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, prefs } = store;
+		const { agents, conversations, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, previews, prefs } = store;
 		store.agents = AGENTS;
+		store.conversations = conversationsOf(ENTRIES);
 		store.titled = true;
 		store.scope = [];
 		store.lens = "all";
@@ -51,8 +62,9 @@ const meta = {
 		store.subtasks = new Map();
 		store.gitFolders = new Map();
 		store.gitWorktrees = new Map();
+		store.previews = new Map();
 		store.prefs = { ...prefs, sidebarRows: "compact" };
-		return () => void Object.assign(store, { agents, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, prefs });
+		return () => void Object.assign(store, { agents, conversations, titled, scope, lens, lensViews, busy, busySince, subtasks, gitFolders, gitWorktrees, previews, prefs });
 	},
 } satisfies Meta<typeof Rows>;
 export default meta;
@@ -331,10 +343,17 @@ export const TwoLines: Story = {
 		const gitEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-git]")!;
 		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-diff]")!).display).not.toBe("none");
 		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-pr]")!).display).not.toBe("none");
+		await expect(mv3Row.querySelector("[data-slot=row-preview]")).toBeNull();
 		const timeEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-time][data-running]")!;
 		await expect(timeEl.textContent ?? "").toMatch(/^40:5\d$|^41:0\d$/);
 		await expect(gitEl.getBoundingClientRect().right).toBeLessThanOrEqual(timeEl.getBoundingClientRect().left);
 		await expect(mv3Row.querySelector("[data-slot=row-meta] [data-agent]")).not.toBeNull();
+		// Non-folder/non-git rows show the latest message preview to the left of the time column.
+		const vatRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="vat 2026"]')!;
+		const vatPreview = vatRow.querySelector<HTMLElement>("[data-slot=row-preview]")!;
+		await expect(vatPreview).toHaveTextContent("Reconciled Q1 receipts against the draft VAT return");
+		const vatTime = vatRow.querySelector<HTMLElement>("[data-slot=row-time]")!;
+		await expect(vatPreview.getBoundingClientRect().right).toBeLessThanOrEqual(vatTime.getBoundingClientRect().left);
 		// Subtasks stay 1-line beneath their 2-line parent conversation.
 		const subtasks = [...canvasElement.querySelectorAll<HTMLElement>("[data-subtask][data-slot=sidebar-menu-item]")];
 		await expect(subtasks).toHaveLength(2);
@@ -345,15 +364,16 @@ export const TwoLines: Story = {
 };
 
 const IN_FOLDER_ENTRIES: Entry[] = [
-	{ agent: "scout", c: said("manifest v3 perms", 3 * DAY, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/mv3-perms", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/mv3-perms", repo: "/home/me/dev/zen-ext" } }) },
+	{ agent: "scout", c: said("manifest v3 perms", 3 * DAY, { folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/mv3-perms", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/mv3-perms", repo: "/home/me/dev/zen-ext" }, preview: "Trimmed host_permissions down to activeTab and storage" }) },
 	{ agent: "scout", c: said("a conversation whose title is far too long to fit on one line", 46 * MINUTE, { pinned: true, folder: "/home/me/dev/zen-ext", worktree: { branch: "pine/long-title", base: "main", path: "/home/me/dev/zen-ext/.pine/worktrees/long-title", repo: "/home/me/dev/zen-ext" } }) },
-	{ agent: "scout", c: said("release checklist", 2 * DAY, { folder: "/home/me/dev/zen-ext" }) },
+	{ agent: "scout", c: said("release checklist", 2 * DAY, { folder: "/home/me/dev/zen-ext", preview: "Signed notarized builds and verified update feed" }) },
 ];
 
-/** Two-line rows inside a folder section (`InFolder`): context switches to the worktree branch in mono rather than repeating the folder name, and expanded git chips show diff + PR together at 280px. */
+/** Two-line rows inside a folder section (`InFolder`): context switches to the worktree branch in mono rather than repeating the folder name, expanded git chips show diff + PR together at 280px, and non-worktree rows fall back to the latest message preview. */
 export const TwoLinesInFolder: Story = {
 	args: { width: 280, inFolder: true, entries: IN_FOLDER_ENTRIES },
 	beforeEach: () => {
+		store.conversations = conversationsOf(IN_FOLDER_ENTRIES);
 		store.prefs = { ...store.prefs, sidebarRows: "two" };
 		store.scope = ["scout"];
 		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
@@ -371,13 +391,16 @@ export const TwoLinesInFolder: Story = {
 		await expect(context).toHaveTextContent("pine/mv3-perms");
 		await expect(context.textContent).not.toContain("zen-ext");
 		await expect(context.className).toContain("font-mono");
+		await expect(mv3Row.querySelector("[data-slot=row-preview]")).toBeNull();
 		const gitEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-git]")!;
 		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-diff]")!).display).not.toBe("none");
 		await expect(getComputedStyle(gitEl.querySelector("[data-slot=git-pr]")!).display).not.toBe("none");
 		const timeEl = mv3Row.querySelector<HTMLElement>("[data-slot=row-time][data-running]")!;
 		await expect(gitEl.getBoundingClientRect().right).toBeLessThanOrEqual(timeEl.getBoundingClientRect().left);
-		// Non-worktree rows inside a folder omit row-context instead of repeating the folder name.
+		// Non-worktree rows inside a folder omit row-context instead of repeating the folder name and fall back to row-preview.
 		const plainRow = canvasElement.querySelector<HTMLElement>('[data-slot=sidebar-menu-item][data-session="release checklist"]')!;
 		await expect(plainRow.querySelector("[data-slot=row-context]")).toBeNull();
+		const plainPreview = plainRow.querySelector<HTMLElement>("[data-slot=row-preview]")!;
+		await expect(plainPreview).toHaveTextContent("Signed notarized builds and verified update feed");
 	},
 };

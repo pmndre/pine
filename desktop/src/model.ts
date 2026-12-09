@@ -18,6 +18,7 @@ import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { type DesignPin, type DesignSelection, type DesignState, EMPTY_DESIGN, formatDesignPinsForPrompt, sanitizeDesignState } from "../../src/design.ts";
 import { silent } from "../../src/silent.ts";
+import { previewText } from "../../src/preview.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, isLocalHome, isPaired, localHomeOf, machineName, machinesView, pairingEnded, readPairLink, type LocalDaemon, type MachinesViewName, type NearbyComputer, type PairLink } from "./machines.ts";
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
@@ -798,6 +799,7 @@ export class Store extends Model {
 	/** What was said lately, in every conversation: for finding one by its words, and for naming one that has no name of its own. */
 	said: Task[] = [];
 	titles = new Map<string, string>();
+	previews = new Map<string, string>();
 	/** Whether what was said has been loaded once, so that the titles drawn from it are known. */
 	titled = false;
 	private saidAt = 0;
@@ -1278,7 +1280,7 @@ export class Store extends Model {
 		if (!done) return false;
 		const moved = (key: string) => (key === from ? to : key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : /^section:[a-z]+:agent:/.test(key) && key.endsWith(`:agent:${from}`) ? `${key.slice(0, -from.length)}${to}` : key);
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === from) ((t.agent = to), t.touch());
-		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.ended, this.titles, this.codeFiles, this.envDrafts()] as Array<Map<string, unknown>>) {
+		for (const map of [this.conversations, this.groups, this.placed, this.taints, this.sessionModes, this.busy, this.ended, this.titles, this.previews, this.codeFiles, this.envDrafts()] as Array<Map<string, unknown>>) {
 			for (const [key, value] of [...map]) {
 				if (moved(key) === key) continue;
 				map.delete(key);
@@ -1694,6 +1696,7 @@ export class Store extends Model {
 		this.updateWhenDone = false;
 		this.said = [];
 		this.titles = new Map();
+		this.previews = new Map();
 		this.titled = false;
 		this.themesRead = false;
 		this.browserChecked = false;
@@ -2196,6 +2199,17 @@ export class Store extends Model {
 			if (!titles.has(key) && t.kind === "prompt" && ownerSaid(t).trim()) titles.set(key, short(oneLine(ownerSaid(t)), 48));
 		}
 		this.titles = titles;
+		// Latest non-silent message per conversation for two-line sidebar previews (old-daemon fallback).
+		const previews = new Map<string, string>();
+		for (const t of this.said) {
+			if (t.session.endsWith("~u") || t.meta?.steered) continue;
+			const key = `${t.agent}:${t.session}`;
+			if (previews.has(key)) continue;
+			if (t.status === "done" && t.result && silent(t.result)) continue;
+			const text = (t.status === "done" && t.result ? previewText(t.result) : undefined) ?? previewText(ownerSaid(t));
+			if (text) previews.set(key, text);
+		}
+		this.previews = previews;
 		this.titled = true;
 		this.touch();
 	}
@@ -2287,6 +2301,12 @@ export class Store extends Model {
 		const branch = /^(s[0-9a-z]{6,10})-branch(?:-(\d+))?$/.exec(session);
 		if (branch) return this.titleKnown(agent, branch[1]);
 		return !/^s[0-9a-z]{6,10}$/.test(session);
+	}
+
+	/** Plain-text snippet of the latest message in a conversation, for two-line sidebar rows (omitted for untrusted sessions). */
+	previewOf(agent: string, session: string): string | undefined {
+		if (session.endsWith("~u")) return undefined;
+		return this.convOf(agent, session)?.preview || this.previews.get(`${agent}:${session}`);
 	}
 
 	/** Conversations in which something was said that holds these words, the latest first, each with the place. */
@@ -3842,6 +3862,8 @@ export class Store extends Model {
 			// It is called what it was called, before what was said in it is read again.
 			const title = this.titles.get(`${agent}:${session}`);
 			if (title) this.titles.set(`${to}:${done.session}`, title);
+			const preview = this.previews.get(`${agent}:${session}`);
+			if (preview) this.previews.set(`${to}:${done.session}`, preview);
 			this.dropTabs(agent, session);
 			// The tab that showed it shows it again, under the agent it is with now.
 			if (shown) await this.openTab(to, done.session, shown === front, true, shown.folder ? { folder: shown.folder, repo: shown.repo } : undefined);
@@ -5795,8 +5817,10 @@ export class Store extends Model {
 						if (c.pinned) this.pins.add(`${id}:${c.session}`);
 						else this.pins.delete(`${id}:${c.session}`);
 					}
-					// Older daemons omitted `topic` on /sessions; fall back to `refreshSaid` only when needed.
-					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u"))) void this.refreshSaid();
+					// Older daemons omitted `topic` and `preview` on /sessions; fall back to `refreshSaid` only when needed.
+					const needsTopics = !this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u"));
+					const needsPreviews = this.sidebarRows === "two" && !this.saidAt && list.some((c) => c.tasks > 0 && !c.preview && !c.session.endsWith("~u"));
+					if (needsTopics || needsPreviews) void this.refreshSaid();
 				}
 				this.briefDetails.delete(id);
 			} finally {
@@ -6567,8 +6591,12 @@ export class Store extends Model {
 		const key = `${t.agent}:${t.session}`;
 		this.taints.delete(key);
 		this.titles.delete(key);
+		this.previews.delete(key);
 		const conv = this.conversations.get(t.agent)?.find((c) => c.session === t.session);
-		if (conv) conv.topic = undefined;
+		if (conv) {
+			conv.topic = undefined;
+			conv.preview = undefined;
+		}
 		t.note("Fresh conversation");
 		t.touch();
 		this.touch();
@@ -6912,6 +6940,7 @@ export class Store extends Model {
 		if (!newer) {
 			this.ended.delete(key);
 			this.titles.delete(key);
+			this.previews.delete(key);
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
@@ -7115,6 +7144,14 @@ export class Store extends Model {
 		if (this.sidebarRows === sidebarRows) return;
 		this.prefs = { ...this.prefs, sidebarRows };
 		this.touch();
+		if (sidebarRows === "two" && !this.saidAt) {
+			for (const list of this.conversations.values()) {
+				if (list.some((c) => c.tasks > 0 && !c.preview && !c.session.endsWith("~u"))) {
+					void this.refreshSaid();
+					break;
+				}
+			}
+		}
 		this.prefs = await bridge.prefs({ sidebarRows }).catch(() => this.prefs);
 		this.touch();
 	}
@@ -7833,6 +7870,10 @@ export class Store extends Model {
 				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 				const loopActive = tab?.goal?.status === "active" || tab?.swarm?.status === "active";
 				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
+				if (!p.session.endsWith("~u") && status === "done" && typeof p.text === "string" && !silent(p.text)) {
+					const prev = previewText(p.text);
+					if (prev) this.previews.set(key, prev);
+				}
 				if (!front && !stillBusy && !loopActive && !noReply && (status === "failed" || status === "done")) {
 					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
 				}
@@ -7840,6 +7881,7 @@ export class Store extends Model {
 				this.installWhenDone();
 				// What an agent just did may have been making, changing or removing an agent.
 				void this.refreshAgents();
+				void this.refreshConversations(p.agent);
 				if (this.palette || this.isSearching()) void this.refreshSaid();
 			}
 		}

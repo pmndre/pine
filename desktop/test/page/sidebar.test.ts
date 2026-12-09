@@ -618,3 +618,108 @@ test("working background conversation stays working in sidebar and active agents
 	assert.equal(p.store.standing("dev", ["main"]), undefined);
 	assert.equal(p.store.standing("dev"), undefined);
 });
+
+test("previewOf reads daemon /sessions preview, falls back to refreshSaid on older daemons, updates live on done, and skips NO_REPLY and ~u", async (t) => {
+	const p = await openPage({ agents: { main: {}, scout: {} } });
+	t.after(() => p.close());
+
+	const mainTab = p.tab();
+	await p.until(() => mainTab.loaded, "main tab loaded");
+
+	// 1. Daemon /agents/<id>/sessions preview flows into previewOf(), while ~u sessions stay undefined.
+	await p.store.submit(mainTab, say("PREVIEW_DAEMON", "**Ready** with `preview`"));
+	await p.until(() => !mainTab.busy && p.answers(mainTab).length === 1, "first reply finished");
+	await p.until(
+		() => p.store.conversations.get("main")?.find((c) => c.session === "main")?.preview === "Ready with preview",
+		"sessions refresh populates conv.preview",
+	);
+
+	const sessions = (await p.call("GET", "/agents/main/sessions")) as Array<{ session: string; preview?: string }>;
+	assert.equal(sessions.find((s) => s.session === "main")?.preview, "Ready with preview");
+
+	// Clear client-side previews map to prove previewOf() reads directly from the daemon's /sessions preview.
+	p.store.previews.clear();
+	assert.equal(p.store.previewOf("main", "main"), "Ready with preview");
+
+	// Untrusted (~u) sessions have no preview from the daemon and are always omitted by previewOf().
+	await p.h.pine.agents.run({
+		agent: "main",
+		session: "outside",
+		prompt: mockMsg([{ text: "Untrusted secret reply" }]),
+		trust: "untrusted",
+	});
+	await p.store.refreshConversations("main");
+	const outsideConv = p.store.conversations.get("main")?.find((c) => c.session === "outside~u");
+	assert.ok(outsideConv, "outside~u session listed");
+	assert.equal(outsideConv.preview, undefined);
+	assert.equal(p.store.previewOf("main", "outside~u"), undefined);
+	p.store.previews.set("main:outside~u", "should stay hidden");
+	assert.equal(p.store.previewOf("main", "outside~u"), undefined);
+	p.store.previews.delete("main:outside~u");
+
+	// 2. Old-daemon fallback: when conversations lack `preview` and saidAt === 0,
+	// switching to two-line rows triggers refreshSaid() and skips NO_REPLY and ~u.
+	await p.store.submit(mainTab, say("PREVIEW_SILENT", "NO_REPLY"));
+	await p.until(
+		() => !mainTab.busy && p.store.conversations.get("main")?.find((c) => c.session === "main")?.tasks === 2,
+		"NO_REPLY follow-up finished",
+	);
+	await p.store.refreshConversations("main");
+
+	const internal = p.store as unknown as { saidAt: number };
+	const stripped = (p.store.conversations.get("main") ?? []).map(({ preview: _preview, ...rest }) => rest);
+	p.store.conversations.set("main", stripped);
+	p.store.previews.clear();
+	internal.saidAt = 0;
+
+	assert.equal(p.store.sidebarRows, "compact");
+	assert.equal(p.store.previewOf("main", "main"), undefined);
+	assert.equal(p.store.previewOf("main", "outside~u"), undefined);
+
+	await p.store.setSidebarRows("two");
+	await p.until(() => p.store.previewOf("main", "main") === "Ready with preview", "old-daemon fallback populates preview via refreshSaid");
+	assert.ok(internal.saidAt > 0, "setSidebarRows('two') triggered refreshSaid");
+	assert.equal(p.store.previewOf("main", "outside~u"), undefined);
+	assert.equal(p.store.previews.has("main:outside~u"), false);
+
+	// 3. Live update: receiving a done event updates previewOf() and ignores NO_REPLY (and ~u).
+	await p.store.openTab("scout", "main");
+	const scoutTab = p.tab();
+	await p.until(() => scoutTab.loaded, "scout tab loaded");
+
+	await p.store.submit(scoutTab, say("LIVE_1", "First **live** answer"));
+	await p.until(() => !scoutTab.busy && p.store.previewOf("scout", "main") === "First live answer", "live done updates previewOf");
+	assert.equal(p.store.previews.get("scout:main"), "First live answer");
+
+	await p.store.submit(scoutTab, say("LIVE_SILENT", "NO_REPLY"));
+	await p.until(
+		() => !scoutTab.busy && p.store.conversations.get("scout")?.find((c) => c.session === "main")?.tasks === 2,
+		"silent live turn finished",
+	);
+	assert.equal(p.store.previewOf("scout", "main"), "First live answer");
+	assert.equal(p.store.previews.get("scout:main"), "First live answer");
+
+	await p.store.submit(scoutTab, say("LIVE_2", "Second live answer"));
+	await p.until(() => !scoutTab.busy && p.store.previewOf("scout", "main") === "Second live answer", "second live done updates previewOf");
+	assert.equal(p.store.previews.get("scout:main"), "Second live answer");
+
+	// Direct live done events also update previewOf() immediately without waiting for /sessions.
+	const doneEvent = (id: number, session: string, text: string) => ({
+		id,
+		ts: Date.now(),
+		topic: "agent/scout/done",
+		source: "agent",
+		trust: "owner" as const,
+		payload: { agent: "scout", session, task: id, root: id, depth: 0, status: "done", text },
+	});
+	p.store.onEvents([doneEvent(9001, "live-only", "Direct **done** preview")]);
+	assert.equal(p.store.previewOf("scout", "live-only"), "Direct done preview");
+	p.store.onEvents([doneEvent(9002, "live-only", "NO_REPLY")]);
+	assert.equal(p.store.previewOf("scout", "live-only"), "Direct done preview");
+	p.store.onEvents([doneEvent(9003, "live-only", "Replaced done preview")]);
+	assert.equal(p.store.previewOf("scout", "live-only"), "Replaced done preview");
+	p.store.onEvents([doneEvent(9004, "live-only~u", "Untrusted done preview")]);
+	assert.equal(p.store.previewOf("scout", "live-only~u"), undefined);
+	assert.equal(p.store.previews.has("scout:live-only~u"), false);
+	await p.store.refreshConversations("scout");
+});

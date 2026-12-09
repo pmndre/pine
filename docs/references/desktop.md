@@ -129,9 +129,11 @@ filters persist per window separately for All agents and each single agent):
   reorders them. **Sort by** also sets Descending/Ascending direction.
 - **Sidebar layout & rows**: **Layout** in the view menu switches **Rows** between `Compact` (1
   line, default) and `Two lines` (full-width title on line 1; deduplicated folder or worktree
-  branch, git/PR badges, time, and agent avatar on line 2; synced with **Settings > General >
-  Sidebar rows**) and **Rails** between `Curved rail`, `Straight rail`, and `Flush` (flush-left for
-  wider titles; synced with **Settings > General > Sidebar layout**).
+  branch, git/PR badges, time, and agent avatar on line 2 — or a single-line plain-text preview of
+  the latest message when a conversation has no folder, worktree branch, or git status, omitted for
+  untrusted `~u` sessions; synced with **Settings > General > Sidebar rows**) and **Rails** between
+  `Curved rail`, `Straight rail`, and `Flush` (flush-left for wider titles; synced with
+  **Settings > General > Sidebar layout**).
 - **Agent picker**: Selects All agents, a single agent, or a subset (`⌘`-click / checkbox / `⌘↩`
   toggles without closing), with inline search and **New agent…**.
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft

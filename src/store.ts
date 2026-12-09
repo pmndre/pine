@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { previewText } from "./preview.ts";
+import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
@@ -83,6 +85,20 @@ function topicFilter(topic?: string): { sql: string; arg: string } | undefined {
 }
 
 const parse = (s: unknown) => (typeof s === "string" && s.length ? JSON.parse(s) : undefined);
+
+function rawPrompt(prompt: string, rawMeta: string | null): string {
+	let meta: { body?: unknown; quotes?: unknown[] } | undefined;
+	try {
+		meta = rawMeta ? JSON.parse(rawMeta) : undefined;
+	} catch {}
+	return Array.isArray(meta?.quotes) && meta.quotes.length
+		? typeof meta.body === "string" && meta.body.trim()
+			? meta.body
+			: prompt
+		: typeof meta?.body === "string"
+			? meta.body
+			: prompt;
+}
 
 type Handler = (event: PineEvent) => void | Promise<void>;
 
@@ -515,8 +531,8 @@ export class TaskStore {
 		});
 	}
 
-	/** Named sessions of an agent that have had tasks, most recently used first, with each session's first owner prompt as `topic`. */
-	sessions(agent: string): Array<{ session: string; tasks: number; last: number; topic?: string }> {
+	/** Named sessions of an agent that have had tasks, most recently used first, with each session's first owner prompt as `topic` and latest turn as `preview`. */
+	sessions(agent: string): Array<{ session: string; tasks: number; last: number; topic?: string; preview?: string }> {
 		const topics = new Map<string, string>();
 		const firsts = this.db
 			.prepare(
@@ -524,23 +540,37 @@ export class TaskStore {
 			)
 			.all(agent) as Array<{ session: string; prompt: string; meta: string | null }>;
 		for (const r of firsts) {
-			let meta: { body?: unknown; quotes?: unknown[] } | undefined;
-			try {
-				meta = r.meta ? JSON.parse(r.meta) : undefined;
-			} catch {}
-			const raw = Array.isArray(meta?.quotes) && meta.quotes.length
-				? typeof meta.body === "string" && meta.body.trim()
-					? meta.body
-					: r.prompt
-				: typeof meta?.body === "string"
-					? meta.body
-					: r.prompt;
-			const topic = promptTopic(raw);
+			const topic = promptTopic(rawPrompt(r.prompt, r.meta));
 			if (topic) topics.set(r.session, topic);
+		}
+		const previews = new Map<string, string>();
+		const lasts = this.db
+			.prepare(
+				`SELECT t.session, t.kind, t.status, t.prompt, t.result, t.meta
+				FROM tasks t
+				JOIN (
+					SELECT session, MAX(id) AS last_id
+					FROM tasks
+					WHERE agent = ?
+						AND session NOT LIKE '\\_t%' ESCAPE '\\'
+						AND (depth = 0 OR kind = 'thread')
+						AND COALESCE(json_extract(meta, '$.compact'), 0) != 1
+						AND json_extract(meta, '$.steered') IS NULL
+						AND NOT (status = 'done' AND trim(COALESCE(result, ''), ' ' || char(9) || char(10) || char(13)) IN ('NO_REPLY', 'SILENT'))
+					GROUP BY session
+				) l ON t.id = l.last_id`,
+			)
+			.all(agent) as Array<{ session: string; kind: string; status: string; prompt: string; result: string | null; meta: string | null }>;
+		for (const r of lasts) {
+			const preview =
+				(r.status === "done" && r.result && !silent(r.result) ? previewText(r.result) : undefined)
+				?? previewText(rawPrompt(r.prompt, r.meta));
+			if (preview) previews.set(r.session, preview);
 		}
 		return (this.db.prepare("SELECT session, COUNT(*) AS tasks, MAX(created) AS last FROM tasks WHERE agent = ? AND session NOT LIKE '\\_t%' ESCAPE '\\' GROUP BY session ORDER BY last DESC").all(agent) as any[]).map((r) => {
 			const topic = topics.get(r.session);
-			return { session: r.session, tasks: r.tasks, last: r.last, ...(topic ? { topic } : {}) };
+			const preview = previews.get(r.session);
+			return { session: r.session, tasks: r.tasks, last: r.last, ...(topic ? { topic } : {}), ...(preview ? { preview } : {}) };
 		});
 	}
 

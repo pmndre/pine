@@ -692,3 +692,107 @@ test("conversations: a ~safe thread is read, closed and removed by its key; othe
 	await held("once more");
 	assert.equal(h.pine.agents.conversationKey(key, "helper"), "thread-okapi_safe");
 });
+
+test("conversations: preview prefers latest done reply, skips silent/compact/steered, falls back on running/failed, omits ~u", async (t) => {
+	const h = await harness({ pine: { main: "main" }, agents: { main: {} } } as any);
+	t.after(() => h.close());
+	const conv = (session: string) => h.pine.agents.conversations("main").find((c) => c.session === session);
+
+	// Prefers latest done reply (with markdown stripped) over the initial prompt.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "chat",
+		prompt: `${mockMsg([{ text: "## Done\n\nUpdated **src/app.ts** — see [the diff](https://example.com/diff)." }])} Initial prompt`,
+		...owner,
+	});
+	assert.equal(conv("chat")?.preview, "Done Updated src/app.ts — see the diff.");
+
+	await h.pine.agents.run({
+		agent: "main",
+		session: "chat",
+		prompt: `${mockMsg([{ text: "Second **reply** with `code`." }])} Follow-up prompt`,
+		...owner,
+	});
+	assert.equal(conv("chat")?.preview, "Second reply with code.");
+
+	// Skips NO_REPLY and SILENT done turns so the earlier real turn's preview is preserved.
+	await h.pine.agents.run({ agent: "main", session: "chat", prompt: mockMsg([{ text: "NO_REPLY" }]), ...owner });
+	assert.equal(conv("chat")?.preview, "Second reply with code.");
+	await h.pine.agents.run({ agent: "main", session: "chat", prompt: mockMsg([{ text: "  SILENT\n" }]), ...owner });
+	assert.equal(conv("chat")?.preview, "Second reply with code.");
+
+	// Skips meta.compact and meta.steered tasks.
+	const compact = h.pine.tasks.insert({
+		agent: "main",
+		session: "chat",
+		kind: "notify",
+		prompt: "shorten this conversation",
+		status: "done",
+		priority: 10,
+		created: Date.now(),
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner", compact: true },
+	});
+	h.pine.tasks.update(compact.id, { result: "Compacted summary should be ignored." });
+	assert.equal(conv("chat")?.preview, "Second reply with code.");
+
+	const steered = h.pine.tasks.insert({
+		agent: "main",
+		session: "chat",
+		kind: "prompt",
+		prompt: "Steered prompt should be ignored",
+		status: "done",
+		priority: 0,
+		created: Date.now(),
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner", steered: compact.id },
+	});
+	h.pine.tasks.update(steered.id, { result: "Steered reply should be ignored." });
+	assert.equal(conv("chat")?.preview, "Second reply with code.");
+
+	// Falls back to prompt text when the latest turn is running or failed.
+	await h.pine.agents.run({ agent: "main", session: "busy", prompt: mockMsg([{ text: "Earlier done reply" }]), ...owner });
+	assert.equal(conv("busy")?.preview, "Earlier done reply");
+	h.pine.tasks.insert({
+		agent: "main",
+		session: "busy",
+		kind: "prompt",
+		prompt: "**Deploying** the release",
+		status: "running",
+		priority: 0,
+		created: Date.now(),
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner" },
+	});
+	assert.equal(conv("busy")?.preview, "Deploying the release");
+
+	await h.pine.agents.run({ agent: "main", session: "broken", prompt: mockMsg([{ text: "Previous reply" }]), ...owner });
+	assert.equal(conv("broken")?.preview, "Previous reply");
+	const failed = h.pine.tasks.insert({
+		agent: "main",
+		session: "broken",
+		kind: "prompt",
+		prompt: "Check `prod` status",
+		status: "failed",
+		priority: 0,
+		created: Date.now(),
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner" },
+	});
+	h.pine.tasks.update(failed.id, { error: "model timeout" });
+	assert.equal(conv("broken")?.preview, "Check prod status");
+
+	// Omits preview for untrusted ~u sessions.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "outside",
+		prompt: mockMsg([{ text: "External reply text" }]),
+		trust: "untrusted",
+	});
+	assert.equal(h.pine.tasks.sessions("main").find((s) => s.session === "outside~u")?.preview, "External reply text");
+	assert.equal(conv("outside~u")?.preview, undefined);
+});

@@ -293,7 +293,8 @@ export function ConversationRow(props: ConversationRowProps) {
 	const repoOrFolder = props.c.worktree?.repo ?? props.c.folder;
 	const context = inFolder ? (props.c.worktree?.branch ?? "") : (repoOrFolder ? store.projectName(repoOrFolder) : "");
 	const contextMono = inFolder && Boolean(props.c.worktree?.branch);
-	return <Row {...props} layout={store.sidebarLayout} rows={rows} context={context} contextMono={contextMono} />;
+	const preview = rows === "two" && !context ? (store.previewOf(props.agent, props.c.session) ?? "") : "";
+	return <Row {...props} layout={store.sidebarLayout} rows={rows} context={context} contextMono={contextMono} preview={preview} />;
 }
 
 /** Live elapsed timer for a running turn: shares one app-wide 1s interval only while active. */
@@ -302,7 +303,7 @@ function useElapsed(started: number | undefined): string | undefined {
 	return started === undefined ? undefined : shortElapsed(started, Date.now());
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout, rows, context, contextMono }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout; rows: SidebarRows; context: string; contextMono: boolean }) {
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout, rows, context, contextMono, preview }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout; rows: SidebarRows; context: string; contextMono: boolean; preview: string }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
@@ -401,6 +402,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 							<div className="flex min-w-0 flex-1 items-center gap-1.5">
 								{context ? <span data-slot="row-context" className={cn("min-w-0 truncate", contextMono && "font-mono")}>{context}</span> : null}
 								{showGit && git ? <GitCounts git={git} expanded /> : null}
+								{!context && !showGit && preview && preview !== title ? <span data-slot="row-preview" className="min-w-0 truncate">{preview}</span> : null}
 							</div>
 							<div className="flex shrink-0 items-center gap-2">
 								{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground")}>{time}</span> : null}

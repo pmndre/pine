@@ -208,6 +208,7 @@ export interface Conversation {
 	session: string;
 	name?: string;
 	topic?: string;
+	preview?: string;
 	tasks: number;
 	last: number;
 	pinned: boolean;
