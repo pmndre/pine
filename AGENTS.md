@@ -26,6 +26,7 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 | `mobile/` | Bridge, Kotlin/Swift core, APK/AAB/IPA, emulator/simulator smoke, Play & TestFlight. See [mobile/AGENTS.md](mobile/AGENTS.md). |
 | `web/` & `web/relay/` | Browser client, Cloudflare Worker relay/meeting service, and `wrangler` smoke/previews. See [web/AGENTS.md](web/AGENTS.md). |
 | `node scripts/release.mjs --dry-run` | Check next version and package without publishing. See [docs/dev/releasing.md](docs/dev/releasing.md). |
+| `npm run changelog` | Preview (or `--write` to update `CHANGELOG.md`) visual release notes from merged PR screenshots. See [docs/dev/releasing.md](docs/dev/releasing.md). |
 
 ## Before editing a subsystem, read
 
@@ -254,6 +255,7 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 - `feat!:` or `BREAKING CHANGE` bumps major (minor below 1.0.0); `feat:` bumps minor; anything else bumps patch.
 - Write commit subjects as clear owner-facing sentences (`pine update` prints them from `changes.json`).
+- UI PRs include clean captures under `## Screenshots` (use `Before` / `After` in `alt` text when comparing; add `<!-- changelog-ignore -->` on a line to skip it). `scripts/release.mjs` prepends a mobile-safe inline gallery to GitHub Release notes, and `npm run changelog -- --write` updates `CHANGELOG.md`.
 - Include `[skip release]` on commits touching `.github/workflows/` (workflow token cannot tag them).
 - For macOS/Linux/Windows/Android/Play/iOS/TestFlight signing, secrets, rebuilds, and npm trusted publishing, see [docs/dev/releasing.md](docs/dev/releasing.md).
 
