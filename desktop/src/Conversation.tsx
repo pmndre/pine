@@ -1283,7 +1283,7 @@ function FindBar({ root, close, initial }: { root: () => HTMLElement | null; clo
 }
 
 /** The line above the input: what is going on right now, and the way to stop it. */
-function StatusLine({ tab }: { tab: Tab }) {
+export function StatusLine({ tab }: { tab: Tab }) {
 	useTick(1000, tab.busy || tab.isQueued);
 	// What this conversation was asked. A question of another conversation this tab holds (that one has no
 	// tab of its own) is said as waiting there, and never answered from here.
@@ -1300,7 +1300,7 @@ function StatusLine({ tab }: { tab: Tab }) {
 		<Marker data-line="status" data-state={state} className="min-h-7.5 py-1.5">
 			{/* A grid centers the dot of Pulse, which would otherwise sit on the text's baseline in the icon's box. */}
 			{icon ? <MarkerIcon className={cn("grid place-items-center", warn && "text-warn")}>{icon}</MarkerIcon> : null}
-			<MarkerContent className="min-w-0 flex-1">{text}</MarkerContent>
+			<MarkerContent className="min-w-0 flex-1 truncate" title={text}>{text}</MarkerContent>
 			{action}
 		</Marker>
 	);
