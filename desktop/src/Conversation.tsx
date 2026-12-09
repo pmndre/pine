@@ -1800,7 +1800,7 @@ function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
 	return (
 		<WorktreeNudgeBar
 			candidates={candidates}
-			pendingPath={tab.pendingAdopt}
+			busy={tab.busy}
 			onAttach={(path) => void store.adoptWorktree(tab, path)}
 			onDismiss={(paths) => void store.dismissNudge(tab, paths)}
 			onOpenFolderMenu={() => store.ask_("open-folder-menu")}

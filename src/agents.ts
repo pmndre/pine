@@ -2774,6 +2774,14 @@ export class AgentManager {
 		return { folder: now!, branch: adopted.branch, base: adopted.base, path: adopted.path, repo: adopted.repo };
 	}
 
+	/** Canonical paths of worktrees currently owned by any conversation or active sub-task. */
+	private boundWorktreePaths(): Set<string> {
+		return new Set([
+			...this.worktreeRecords().map((r) => realish(r.tree.path)),
+			...this.taskWorktreeRecords().filter((r) => Boolean(r.tree.owner)).map((r) => realish(r.tree.path)),
+		]);
+	}
+
 	/** Current passive worktree/repo nudge for an Agent workspace conversation, or null when nothing applies. */
 	worktreeNudgeOf(agentId: string, session: string): WorktreeNudge | null {
 		if (!this.cfg.agents[agentId] || session.endsWith("~u")) return null;
@@ -2782,10 +2790,7 @@ export class AgentManager {
 		const saved = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agentId}:${key}`);
 		if (!Array.isArray(saved) || !saved.length) return null;
 		const dismissed = new Set((this.kv.get<string[]>(`nudge-dismiss:${agentId}:${key}`) ?? []).map(realish));
-		const bound = new Set([
-			...this.worktreeRecords().map((r) => realish(r.tree.path)),
-			...this.taskWorktreeRecords().filter((r) => Boolean(r.tree.owner)).map((r) => realish(r.tree.path)),
-		]);
+		const bound = this.boundWorktreePaths();
 		const candidates: WorktreeNudgeCandidate[] = [];
 		for (const c of saved) {
 			const canon = realish(c.path);
@@ -2838,10 +2843,7 @@ export class AgentManager {
 		if (!paths.length) return;
 		const skipRoots = [agent.workspace, this.cfg.home];
 		const dismissed = new Set((this.kv.get<string[]>(`nudge-dismiss:${agent.id}:${key}`) ?? []).map(realish));
-		const bound = new Set([
-			...this.worktreeRecords().map((r) => realish(r.tree.path)),
-			...this.taskWorktreeRecords().filter((r) => Boolean(r.tree.owner)).map((r) => realish(r.tree.path)),
-		]);
+		const bound = this.boundWorktreePaths();
 		const existing = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agent.id}:${key}`) ?? [];
 		let next = existing;
 		let changed = false;

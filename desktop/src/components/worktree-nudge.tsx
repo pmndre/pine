@@ -4,105 +4,74 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Item, ItemActions, ItemContent, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
 import type { WorktreeNudgeCandidate } from "../api.ts";
 import { prTone } from "../sidebar/git.tsx";
 
 export interface WorktreeNudgeBarProps {
 	candidates: ReadonlyArray<WorktreeNudgeCandidate>;
-	/** Set while a worktree attachment is queued until the active turn finishes. */
-	pendingPath?: string;
+	/** Disables Attach while a turn is running. */
+	busy?: boolean;
 	onAttach: (path: string) => void;
 	onDismiss: (paths: string[]) => void;
 	/** Opens the Folder menu below the composer when editing a main repository without a worktree. */
 	onOpenFolderMenu?: () => void;
 }
 
-function candidateLabel(c: WorktreeNudgeCandidate): string {
-	const name = c.branch || c.label;
-	return c.pr ? `${name} (#${c.pr.number})` : name;
-}
+const candidateLabel = (c: WorktreeNudgeCandidate) => `${c.branch || c.label}${c.pr ? ` (#${c.pr.number})` : ""}`;
 
 /**
- * Quiet, 1-line non-blocking strip shown above the composer when an unattached
- * Agent workspace conversation edits a git repo or an orphan linked worktree.
- *
- * - Linked worktree candidate(s): offers 1-click Attach (with inline Select if 2+).
- * - Plain repo candidate(s) only: info-only reminder pointing to the Agent workspace
- *   folder menu below (zero buttons, never creates a worktree on dirty state).
+ * Quiet, 1-line non-blocking strip above the composer when an unattached Agent workspace
+ * conversation edits a git repo or an orphan linked worktree.
  */
-export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss, onOpenFolderMenu }: WorktreeNudgeBarProps) {
+export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpenFolderMenu }: WorktreeNudgeBarProps) {
 	const worktrees = candidates.filter((c) => c.kind === "worktree");
 	const repos = candidates.filter((c) => c.kind === "repo");
-	const firstWorktreePath = worktrees[0]?.path ?? "";
-	const [selected, setSelected] = useState(firstWorktreePath);
+	const firstPath = worktrees[0]?.path ?? "";
+	const [selected, setSelected] = useState(firstPath);
 
 	useEffect(() => {
-		if (!worktrees.some((w) => w.path === selected)) {
-			setSelected(firstWorktreePath);
-		}
-	}, [firstWorktreePath, selected, worktrees]);
+		if (!worktrees.some((w) => w.path === selected)) setSelected(firstPath);
+	}, [firstPath, selected, worktrees]);
 
 	if (!worktrees.length && !repos.length) return null;
 
-	const allPaths = candidates.map((c) => c.path);
+	const mode = worktrees.length > 1 ? "multi" : worktrees.length === 1 ? "worktree" : "repo";
+	const wt = worktrees[0];
+	const repo = repos[0];
+	const activePath = worktrees.some((w) => w.path === selected) ? selected : firstPath;
+	const items = worktrees.map((w) => ({ value: w.path, label: candidateLabel(w) }));
+	const controlSize = mode === "multi" ? "sm" : "xs";
+	const dismissSize = mode === "multi" ? "icon-sm" : "icon-xs";
 
-	if (worktrees.length === 1) {
-		const wt = worktrees[0];
-		const isPending = pendingPath === wt.path;
-		return (
-			<Item variant="outline" size="xs" data-worktree-nudge="worktree" className="flex-nowrap bg-card">
-				<ItemMedia variant="icon">
-					<GitBranchIcon />
-				</ItemMedia>
-				<ItemContent className="min-w-0">
-					<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
-						<span className="truncate">
-							Edited worktree <code className="font-mono text-foreground" title={wt.path}>{wt.branch || wt.label}</code>
-							{wt.pr ? (
-								<>
-									{" "}
-									<span className={cn("font-mono tabular-nums", prTone(wt.pr.state))}>#{wt.pr.number}</span>
-								</>
-							) : null}{" "}
-							while in Agent workspace — link for git &amp; PR tracking?
-						</span>
-					</ItemTitle>
-				</ItemContent>
-				<ItemActions className="shrink-0">
-					<Button variant="outline" size="xs" disabled={Boolean(pendingPath)} onClick={() => onAttach(wt.path)}>
-						{isPending ? (
+	return (
+		<Item variant="outline" size="xs" data-worktree-nudge={mode} className="flex-nowrap bg-card">
+			<ItemMedia variant="icon">{mode === "repo" ? <FolderGit2Icon /> : <GitBranchIcon />}</ItemMedia>
+			<ItemContent className="min-w-0">
+				<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
+					<span className="truncate">
+						{mode === "worktree" ? (
 							<>
-								<Spinner data-icon="inline-start" />
-								Attaching…
+								This chat edited <code className="font-mono text-foreground" title={wt.path}>{wt.branch || wt.label}</code>
+								{wt.pr ? (
+									<>
+										{" "}
+										<span className={cn("font-mono tabular-nums", prTone(wt.pr.state))}>#{wt.pr.number}</span>
+									</>
+								) : null}{" "}
+								— attach it for git &amp; PR tracking?
 							</>
+						) : mode === "multi" ? (
+							<>This chat edited {worktrees.length} worktrees — attach one?</>
 						) : (
-							"Attach"
+							<>
+								This chat edited <code className="font-mono text-foreground" title={repo.path}>{repo.label}</code> — attach a folder for git &amp; PR tracking.
+							</>
 						)}
-					</Button>
-					<Button variant="ghost" size="icon-xs" aria-label="Dismiss worktree suggestion" onClick={() => onDismiss(allPaths)}>
-						<XIcon />
-					</Button>
-				</ItemActions>
-			</Item>
-		);
-	}
-
-	if (worktrees.length > 1) {
-		const activePath = worktrees.some((w) => w.path === selected) ? selected : firstWorktreePath;
-		const items = worktrees.map((w) => ({ value: w.path, label: candidateLabel(w) }));
-		const isPending = Boolean(pendingPath);
-		return (
-			<Item variant="outline" size="xs" data-worktree-nudge="multi" className="flex-nowrap bg-card">
-				<ItemMedia variant="icon">
-					<GitBranchIcon />
-				</ItemMedia>
-				<ItemContent className="min-w-0">
-					<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
-						<span className="truncate">Edited worktrees while in Agent workspace — link:</span>
-					</ItemTitle>
-				</ItemContent>
-				<ItemActions className="shrink-0">
+					</span>
+				</ItemTitle>
+			</ItemContent>
+			<ItemActions className="shrink-0">
+				{mode === "multi" ? (
 					<Select items={items} value={activePath} onValueChange={(v) => v && setSelected(v)}>
 						<SelectTrigger size="sm" aria-label="Choose worktree" className="max-w-52">
 							<SelectValue />
@@ -117,44 +86,28 @@ export function WorktreeNudgeBar({ candidates, pendingPath, onAttach, onDismiss,
 							</SelectGroup>
 						</SelectContent>
 					</Select>
-					<Button variant="outline" size="sm" disabled={isPending || !activePath} onClick={() => onAttach(activePath)}>
-						{isPending ? (
-							<>
-								<Spinner data-icon="inline-start" />
-								Attaching…
-							</>
-						) : (
-							"Attach"
-						)}
+				) : null}
+				{mode !== "repo" ? (
+					<Button
+						variant="outline"
+						size={controlSize}
+						disabled={busy || !activePath}
+						title={busy ? "Wait for the current turn to finish" : undefined}
+						onClick={() => onAttach(activePath)}
+					>
+						Attach
 					</Button>
-					<Button variant="ghost" size="icon-sm" aria-label="Dismiss worktree suggestion" onClick={() => onDismiss(allPaths)}>
-						<XIcon />
-					</Button>
-				</ItemActions>
-			</Item>
-		);
-	}
-
-	const repo = repos[0];
-	return (
-		<Item variant="outline" size="xs" data-worktree-nudge="repo" className="flex-nowrap bg-card">
-			<ItemMedia variant="icon">
-				<FolderGit2Icon />
-			</ItemMedia>
-			<ItemContent className="min-w-0">
-				<ItemTitle className="w-full min-w-0 font-normal text-muted-foreground">
-					<span className="truncate">
-						Edited <code className="font-mono text-foreground" title={repo.path}>{repo.label}</code> while in Agent workspace — link a folder for git &amp; PR tracking.
-					</span>
-				</ItemTitle>
-			</ItemContent>
-			<ItemActions className="shrink-0">
-				{onOpenFolderMenu ? (
+				) : onOpenFolderMenu ? (
 					<Button variant="link" size="xs" onClick={onOpenFolderMenu}>
 						Choose folder
 					</Button>
 				) : null}
-				<Button variant="ghost" size="icon-xs" aria-label="Dismiss repository suggestion" onClick={() => onDismiss(allPaths)}>
+				<Button
+					variant="ghost"
+					size={dismissSize}
+					aria-label={mode === "repo" ? "Dismiss repository suggestion" : "Dismiss worktree suggestion"}
+					onClick={() => onDismiss(candidates.map((c) => c.path))}
+				>
 					<XIcon />
 				</Button>
 			</ItemActions>

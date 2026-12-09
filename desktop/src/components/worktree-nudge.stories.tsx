@@ -31,23 +31,6 @@ export const SingleWorktreeWithPr: Story = {
 	},
 };
 
-/** One orphan linked worktree queued to attach after the active turn completes. */
-export const AttachingAfterTurn: Story = {
-	args: {
-		candidates: [
-			{
-				kind: "worktree",
-				path: "/Users/dev/code/pine/.pine/worktrees/fix-pr-chip",
-				repo: "/Users/dev/code/pine",
-				label: "pine",
-				branch: "pine/fix-pr-chip",
-				at: 1,
-			},
-		],
-		pendingPath: "/Users/dev/code/pine/.pine/worktrees/fix-pr-chip",
-	},
-};
-
 /** Multiple orphan linked worktrees touched in the same conversation. */
 export const MultipleWorktrees: Story = {
 	args: {
@@ -73,7 +56,7 @@ export const MultipleWorktrees: Story = {
 	},
 };
 
-/** Main repository checkout edited directly without a linked worktree: info-only reminder. */
+/** Main repository checkout edited directly without a linked worktree. */
 export const MainRepoInfoOnly: Story = {
 	args: {
 		candidates: [

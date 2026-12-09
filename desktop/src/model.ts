@@ -401,8 +401,6 @@ export class Tab extends Model {
 	worktree?: { branch: string; base: string; path: string; repo: string };
 	/** Passive worktree/repo nudge detected while this conversation is still in the agent's workspace. */
 	nudge?: WorktreeNudge;
-	/** Linked worktree path queued to be attached as soon as the current turn finishes. */
-	pendingAdopt?: string;
 	/** Present while this chat tab is an unsent lazy draft (agent, folder, worktree, base branch, group, goal/swarm are editable in memory). */
 	draftSetup?: DraftSetup;
 	/** In-flight read-only Git branch probe for `draftSetup.folder`, awaited before first-prompt materialization. */
@@ -5573,10 +5571,7 @@ export class Store extends Model {
 					if (t.kind === "chat" && t.agent === agent && t.session === session) {
 						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
 						if (tree) t.worktree = worktree;
-						if (t.folder || t.worktree) {
-							t.nudge = undefined;
-							t.pendingAdopt = undefined;
-						}
+						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
 						t.touch();
 					}
@@ -5608,28 +5603,12 @@ export class Store extends Model {
 		}
 	}
 
-	/** Attach an existing linked git worktree to this conversation (or queue until the active turn ends). */
+	/** Attach an existing linked git worktree to this conversation. */
 	async adoptWorktree(tab: Tab, targetPath: string): Promise<void> {
-		if (tab.kind !== "chat") return;
-		const key = `${tab.agent}:${tab.session}`;
-		if (tab.busy || (this.busy.get(key)?.size ?? 0) > 0) {
-			tab.pendingAdopt = targetPath;
-			tab.touch();
-			this.touch();
-			return;
-		}
-		tab.pendingAdopt = undefined;
+		if (tab.kind !== "chat" || tab.busy) return;
 		const adopted = await this.attempt(() => api.adoptWorktree(tab.agent, tab.session, targetPath));
-		if (!adopted) {
-			tab.touch();
-			return;
-		}
-		for (const t of this.tabs) {
-			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
-				t.nudge = undefined;
-				t.pendingAdopt = undefined;
-			}
-		}
+		if (!adopted) return;
+		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) t.nudge = undefined;
 		await this.followWorktree(tab.agent, tab.session);
 		tab.note(`Attached worktree ${adopted.branch} (${tilde(adopted.path)}). Git diff, Code panel, and PR tracking are now linked to this conversation.`);
 	}
@@ -5640,7 +5619,6 @@ export class Store extends Model {
 		for (const t of this.tabs) {
 			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
 				t.nudge = undefined;
-				t.pendingAdopt = undefined;
 				t.touch();
 			}
 		}
@@ -6658,10 +6636,7 @@ export class Store extends Model {
 			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
 				t.folder = r.folder;
 				t.repo = r.repo;
-				if (r.folder) {
-					t.nudge = undefined;
-					t.pendingAdopt = undefined;
-				}
+				if (r.folder) t.nudge = undefined;
 				t.codeTick++;
 			}
 		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
@@ -7922,14 +7897,6 @@ export class Store extends Model {
 				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
 				if (!front && !stillBusy && !loopActive && !noReply && (status === "failed" || status === "done")) {
 					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
-				}
-				if (!stillBusy && tab?.pendingAdopt && !tab.folder && !tab.worktree) {
-					const pending = tab.pendingAdopt;
-					queueMicrotask(() => {
-						if (!tab.busy && !tab.folder && !tab.worktree && tab.pendingAdopt === pending) {
-							void this.adoptWorktree(tab, pending);
-						}
-					});
 				}
 				this.dirty.add(this);
 				this.installWhenDone();
