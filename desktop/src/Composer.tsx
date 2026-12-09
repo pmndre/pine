@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxList, useComboboxAnchor } from "@/components/ui/combobox";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
+import { Spinner } from "@/components/ui/spinner";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -342,6 +343,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	useSyncExternalStore(host?.subscribe ?? noSubscribe, host?.looks ?? noLooks);
 	const card = host?.card;
 	const send = async (whenBusy: "steer" | "queue") => {
+		if (tab.starting) return;
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
@@ -419,6 +421,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		}
 		if (submitsOnEnter(e, newlineByDefault)) {
 			e.preventDefault();
+			if (e.repeat) return;
 			return void send(e.altKey ? "queue" : "steer");
 		}
 		if (e.key === "Escape" && (tab.busy || tab.isQueued)) {
@@ -800,10 +803,30 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								<HoverTooltip>
 									{/* Said as disabled, not disabled: a disabled button inside an InputGroup dims the whole
 									    composer (`has-disabled:`). With nothing to send, `send` does nothing. */}
-									<TooltipTrigger render={<InputGroupButton size="icon-sm" variant="default" className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50" onClick={() => void send("steer")} data-action="send" aria-disabled={(!text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length) || undefined} aria-label={tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"} />}><ArrowUpIcon /></TooltipTrigger>
+									<TooltipTrigger
+										render={
+											<InputGroupButton
+												size="icon-sm"
+												variant="default"
+												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
+												onClick={() => void send("steer")}
+												data-action="send"
+												aria-disabled={tab.starting || (!text.trim() && !tab.quotes.length && !tab.attachments.length && !tab.design.pins.length) || undefined}
+												aria-label={tab.starting ? "Starting conversation…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+											/>
+										}
+									>
+										{tab.starting ? <Spinner /> : <ArrowUpIcon />}
+									</TooltipTrigger>
 									<TooltipContent>
-										{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
-										<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
+										{tab.starting ? (
+											"Starting conversation…"
+										) : (
+											<>
+												{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+												<Kbd>{shortcut(newlineByDefault ? "⌘↩" : "↩")}</Kbd>
+											</>
+										)}
 									</TooltipContent>
 								</HoverTooltip>
 							)}

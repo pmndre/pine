@@ -118,15 +118,20 @@ filters persist per window separately for All agents and each single agent):
 
 | Lens | Contents | Group by | Filters | Primary action |
 |---|---|---|---|---|
-| `Agents` | Agents and their conversations (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time`, `None` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
-| `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent`, `None` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
-| `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent`, `None` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
+| `Conversations` | Conversations by agent, folder, or time (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
+| `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
+| `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
 
-- **Multi-level Group by**: In the toolbar's view menu, click a grouping to replace it, or
-  `⌘`-click (`Ctrl`-click on Linux/Windows; `⌘↩`/`Ctrl+↩` via keyboard) to combine multiple levels
-  in numbered nesting order (`1`, `2`, …). **Sort by** orders by `Last used` or `Name`
-  (Descending/Ascending).
-- **Sidebar layout & rows**: **Layout** in the view menu switches **Rows** between `Compact` (1 line, default) and `Two lines` (full-width title on line 1; deduplicated folder or worktree branch, git/PR badges, time, and agent avatar on line 2; synced with **Settings > General > Sidebar rows**) and **Rails** between `Curved rail`, `Straight rail`, and `Flush` (synced with **Settings > General > Sidebar layout**).
+- **Multi-level Group by & Sort by**: In the toolbar's view menu, check any combination of grouping
+  levels or sort criteria (`Last used` default, `Name`, `Active` for conversations calling for
+  attention/working) — checked boxes show their priority (`1`, `2`, `3`, …) and move to the top,
+  unchecking all selects `None`, and dragging checked items (or `Alt+↑`/`Alt+↓` via keyboard)
+  reorders them. **Sort by** also sets Descending/Ascending direction.
+- **Sidebar layout & rows**: **Layout** in the view menu switches **Rows** between `Compact` (1
+  line, default) and `Two lines` (full-width title on line 1; deduplicated folder or worktree
+  branch, git/PR badges, time, and agent avatar on line 2; synced with **Settings > General >
+  Sidebar rows**) and **Rails** between `Curved rail`, `Straight rail`, and `Flush` (flush-left for
+  wider titles; synced with **Settings > General > Sidebar layout**).
 - **Agent picker**: Selects All agents, a single agent, or a subset (`⌘`-click / checkbox / `⌘↩`
   toggles without closing), with inline search and **New agent…**.
 - **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft

@@ -1,15 +1,14 @@
-import { ChevronDownIcon, ClipboardListIcon, type LucideIcon, ZapIcon } from "lucide-react";
+import { ChevronDownIcon, ClipboardListIcon, type LucideIcon, MessageSquareIcon, ZapIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { BotsIcon } from "@/components/bots-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { isLens, type Lens, LENS_ABOUT, LENS_LABEL, LENSES } from "../lenses.ts";
 
 const LENS_ICON: Record<Lens, LucideIcon> = {
-	all: BotsIcon,
+	all: MessageSquareIcon,
 	work: ClipboardListIcon,
 	automations: ZapIcon,
 };
@@ -32,7 +31,7 @@ export function LensBar({ lens, onChange, className }: { lens: Lens; onChange: (
 									data-slot="lens-bar"
 									data-lens={lens}
 									aria-label={`Sidebar view: ${LENS_LABEL[lens]}. Switch view`}
-									className={cn("h-8 shrink-0 justify-center gap-0.5 px-1.5", className)}
+									className={cn("h-8 shrink-0 justify-center gap-1 pl-2 pr-1.5", className)}
 								/>
 							}
 						/>

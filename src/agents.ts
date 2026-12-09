@@ -1261,9 +1261,9 @@ export class AgentManager {
 	async sessionModelInfo(agentId: string, session: string): Promise<{ model?: string; override?: string; modelProblem?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const available = new Set(await this.availableModels());
 		const override = this.sessionModel(agentId, session);
 		const model = override ?? agent.model ?? this.cfg.defaults.model;
-		const available = new Set(await this.availableModels());
 		const problem = this.modelProblem(model, available);
 		return { ...(model ? { model } : {}), ...(override ? { override } : {}), ...(problem ? { modelProblem: problem } : {}) };
 	}

@@ -113,7 +113,7 @@ test("switching environments preserves per-environment sidebar config and unsent
 	assert.deepEqual(p.store.scope, ["dev"]);
 	assert.equal(p.store.lens, "work");
 	assert.equal(p.store.groupBy("all"), "agent");
-	assert.deepEqual(p.store.sort(), { by: "name", up: true });
+	assert.deepEqual(p.store.sort(), { by: ["name"], up: true });
 	assert.deepEqual(p.store.lensView("all").filters, ["working"]);
 	assert.equal(p.store.folded.has("section:all:agent:main"), true);
 	assert.equal(p.store.folded.has("section:all:today"), false);

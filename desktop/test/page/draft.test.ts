@@ -8,6 +8,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { sandboxAvailable } from "../../../src/security.ts";
 import { mockMsg } from "../../../test/support/harness.ts";
+import { projectKey } from "../../src/lenses.ts";
 import { openPage } from "../support/page.ts";
 
 const sandboxed = { skip: !sandboxAvailable() && "no sandbox on this system" };
@@ -254,4 +255,63 @@ test("unified Board task draft posts directly to the chosen agent's board, opens
 	assert.equal(p.store.tabs.some((t) => t.kind === "chat" && t.session === draftSession), false);
 	await p.store.refreshConversations("ops");
 	assert.equal((p.store.conversations.get("ops") ?? []).some((c) => c.session === draftSession), false);
+});
+
+test("concurrent double-submit on a worktree draft does not re-materialize, restore composer text, or resurrect draftSetup", sandboxed, async (t) => {
+	const { dir } = multiBranchRepo(t);
+	const p = await openPage({ agents: { main: {}, dev: {} } });
+	t.after(() => p.close());
+
+	await p.store.openDraft({ agent: "dev", folder: dir, worktree: true, base: "main" });
+	const tab = p.tab();
+	const msg = mockMsg([{ text: "single reply" }], "send once ");
+	tab.draft = msg;
+
+	// Fire two submits back-to-back while setFolder + makeWorktree are in flight.
+	const first = p.store.submit(tab, msg);
+	assert.equal(tab.starting, true, "tab marks starting synchronously before materialization awaits");
+	assert.equal(tab.draft, "", "composer clears immediately on submit");
+	const second = p.store.submit(tab, msg);
+	await Promise.all([first, second]);
+	await p.until(() => p.answers(tab).length === 1 && !tab.busy, "first reply finishes");
+
+	assert.equal(tab.starting, false, "starting clears once materialized");
+	assert.equal(tab.isDraft, false, "draftSetup stays cleared after submit");
+	assert.equal(tab.draft, "", "composer text is not put back");
+	assert.ok(tab.worktree, "worktree materialized once");
+	assert.equal(tab.items.filter((i) => i.t === "user").length, 1, "only one user message sent");
+	assert.equal(
+		tab.items.some((i) => i.t === "note" && i.tone === "bad"),
+		false,
+		"no 'Not sent' error note from a racing second materialization",
+	);
+});
+
+test("opening a folder draft for a specific agent unfolds that agent's folder instead of the front agent's", async (t) => {
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-draft-shared-")));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+
+	const p = await openPage({ agents: { main: {}, dev: {}, snatch: {} } });
+	t.after(() => p.close());
+
+	p.store.setScope(["main", "dev", "snatch"]);
+	p.store.setGroupBy(["agent", "folder", "time"], "all");
+
+	// Active conversation is snatch in the shared folder, and dev's folder section is collapsed.
+	await p.store.openDraft({ agent: "snatch", folder: dir });
+	assert.equal(p.tab().agent, "snatch");
+	const devFolderKey = `agent:dev/${projectKey(dir)}`;
+	const devTodayKey = `${devFolderKey}/today`;
+	p.store.toggleSection(devFolderKey);
+	p.store.toggleSection(devTodayKey);
+	assert.equal(p.store.sectionOpen(devFolderKey), false);
+	assert.equal(p.store.sectionOpen(devTodayKey), false);
+
+	// Opening a draft for dev in the same folder opens under dev (never reusing snatch's draft) and reveals dev's folder.
+	const devDraft = await p.store.openDraft({ agent: "dev", folder: dir });
+	assert.equal(devDraft?.agent, "dev");
+	assert.equal(p.tab().agent, "dev");
+	assert.ok(samePlace(p.tab().folder, dir));
+	assert.equal(p.store.sectionOpen(devFolderKey), true);
+	assert.equal(p.store.sectionOpen(devTodayKey), true);
 });

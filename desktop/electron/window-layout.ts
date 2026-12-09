@@ -239,11 +239,11 @@ function isViewKey(key: string): boolean {
 	return isLens(key.slice(0, colon)) && agent.length > 0 && agent.length <= 60;
 }
 
-/** Sanitizes the owner's group-by, or order, of each lens (and each single agent's view of it): key to a short word ("folder", "folder,time", "name:up"). Whether the lens has it, the page decides. */
+/** Sanitizes the owner's group-by, or order, of each lens (and each single agent's view of it): key to a short word ("folder", "folder,time", "name:up", "active,last:down"). Whether the lens has it, the page decides. */
 function cleanGrouped(raw: unknown): Record<string, string> | undefined {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const out: Record<string, string> = {};
-	for (const [key, group] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) if (isViewKey(key) && typeof group === "string" && /^[a-z]{1,20}(:[a-z]{1,10}|(,[a-z]{1,20}){1,3})?$/.test(group)) out[key] = group;
+	for (const [key, group] of Object.entries(raw as Record<string, unknown>).slice(0, 200)) if (isViewKey(key) && typeof group === "string" && /^[a-z]{1,20}(,[a-z]{1,20}){0,3}(:[a-z]{1,10})?$/.test(group)) out[key] = group;
 	return Object.keys(out).length ? out : undefined;
 }
 

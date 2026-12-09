@@ -97,9 +97,12 @@ The app's resources (`Pine.app/Contents/Resources` on a Mac, `resources/` elsewh
 | `wsl/` | On Windows: Node for Linux, for the pine the app brings into a WSL distribution (`electron/wsl.ts`) |
 
 The macOS minimum is the older of Electron's and the carried Node's (`oldestMacOsForApp`). On Linux
-the program is `pine-desktop`, not `pine` (a .deb puts it into `/usr/bin`). Nothing is signed on
-Linux and Windows here; a release signs the Windows programs between `--dir` and `--prepackaged`
-(SignPath, `desktop/signpath/`).
+the program is `pine-desktop`, not `pine` (a .deb puts it into `/usr/bin`). The window carries the
+name `pine-desktop` too (`desktopName` in `desktop/package.json`: the Wayland app_id and X11
+WM_CLASS), and the packer names the .desktop file after it (`syncDesktopName`), so a dock links the
+window to its launcher and can pin it; `test/desktop-entry.test.ts` keeps it equal to the metainfo's
+`<launchable>`. Nothing is signed on Linux and Windows here; a release signs the Windows programs
+between `--dir` and `--prepackaged` (SignPath, `desktop/signpath/`).
 
 The Mac app is always signed with the hardened runtime. Whom for is set in the environment:
 

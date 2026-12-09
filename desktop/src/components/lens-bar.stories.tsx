@@ -22,7 +22,7 @@ export const LensBar: Story = { args: { start: "all" } };
 export const LensBarPicked: Story = {
 	args: { start: "all" },
 	play: async ({ canvas, canvasElement, userEvent }) => {
-		const trigger = canvas.getByRole("button", { name: /Sidebar view: Agents/ });
+		const trigger = canvas.getByRole("button", { name: /Sidebar view: Conversations/ });
 		await userEvent.click(trigger);
 		await userEvent.click(await waitFor(() => document.querySelector<HTMLElement>("[role=menuitemradio][data-lens=work]")!));
 		await expect(canvasElement.querySelector("[data-slot=lens-bar]")).toHaveAttribute("data-lens", "work");

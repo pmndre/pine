@@ -159,12 +159,12 @@ test("cleanWindowLayout keeps lens and per-agent grouped, sorted, and filtered v
 			search: "none",
 			automations: "a,b,c,d,e",
 		},
-		sorted: { all: "name:up", "all:dev": "last:down", "other:dev": "name:up" },
+		sorted: { all: "name:up", "all:dev": "active,last:down", "other:dev": "name:up" },
 		filtered: { all: ["unread"], "all:dev": ["working", "pinned"], "bad:x": ["unread"], "all:": ["unread"] },
 	});
 	assert.equal(cleaned?.lens, undefined);
 	assert.deepEqual(cleaned?.grouped, { all: "folder,time", "all:dev": "agent,folder,time", "automations:main": "none", work: "kind,agent" });
-	assert.deepEqual(cleaned?.sorted, { all: "name:up", "all:dev": "last:down" });
+	assert.deepEqual(cleaned?.sorted, { all: "name:up", "all:dev": "active,last:down" });
 	assert.deepEqual(cleaned?.filtered, { all: ["unread"], "all:dev": ["working", "pinned"] });
 });
 

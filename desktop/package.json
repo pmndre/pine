@@ -1,6 +1,7 @@
 {
   "name": "pine-desktop",
   "productName": "Pine",
+  "desktopName": "pine-desktop.desktop",
   "version": "0.1.0",
   "description": "The desktop app for pine: conversations, code and settings in one window",
   "private": true,

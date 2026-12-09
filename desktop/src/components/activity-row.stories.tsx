@@ -222,7 +222,7 @@ function TopBarPreview({ width, list, onOpen }: { width: number; scope: string[]
 				<span className="size-3 rounded-full bg-warn/75" />
 				<span className="size-3 rounded-full bg-primary/75" />
 			</div>
-			<div ref={box} className="flex min-w-0 flex-1 items-center">
+			<div ref={box} className="flex min-w-0 flex-1 items-center justify-end">
 				<Row calling={list} onOpen={onOpen} availableWidth={avail} />
 			</div>
 			<Button variant="ghost" size="icon" className="flex-none" aria-label="Hide the sidebar">

@@ -1,6 +1,8 @@
 // Lowest-layer regression tests for security and parser invariants fixed across Tracks 01–08.
 import assert from "node:assert/strict";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { reaches } from "../src/access.ts";
 import { criticalCommand, readOnlyCommand } from "../src/actions.ts";
@@ -37,8 +39,11 @@ test("readOnlyCommand rejects quoted/flag/arg bypasses and criticalCommand catch
 });
 
 test("reaches extracts command substitutions inside double quotes", () => {
-	const hits = reaches('echo "$(cat /etc/passwd)"', { cwd: "/tmp", shellHome: "/tmp", ownerHome: "/Users/owner" });
-	assert.ok(hits.some((h) => h.path === "/etc/passwd"), JSON.stringify(hits));
+	const base = path.resolve(os.tmpdir());
+	const target = path.join(base, "secret.txt");
+	const shellTarget = target.replace(/\\/g, "/");
+	const hits = reaches(`echo "$(cat '${shellTarget}')"`, { cwd: base, shellHome: base, ownerHome: base });
+	assert.ok(hits.some((h) => h.path === target), JSON.stringify(hits));
 });
 
 test("instrumentHtml stripScripts removes entity-encoded javascript: URLs, srcdoc, meta refresh, object and embed", () => {

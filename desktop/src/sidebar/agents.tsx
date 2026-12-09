@@ -27,7 +27,7 @@ import { agentRail, conversationItems, conversationPicked, ConversationRow, Conv
  * tree rail, each with its branches. Its right click and More are the group's menu. Folded, its line shows what its
  * conversations call for; open, only that one waits, since its rows show the rest.
  */
-export function ConversationGroup({ agent, name, rows, sectionKey, children }: { agent: string; name: string; rows: Threaded[]; sectionKey?: string; children?: ReactNode }) {
+export function ConversationGroup({ agent, name, folder, rows, sectionKey, children }: { agent: string; name: string; folder?: string; rows: Threaded[]; sectionKey?: string; children?: ReactNode }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const colorKey = groupSectionKey(agent, name);
@@ -56,7 +56,7 @@ export function ConversationGroup({ agent, name, rows, sectionKey, children }: {
 			],
 			where,
 		);
-		if (picked === "new") await s.newConversationIn(agent, name);
+		if (picked === "new") await s.newConversationIn(agent, name, folder);
 		if (picked === "rename") await s.renameGroup(agent, name);
 		if (picked === "color") setColoring(true);
 		if (picked === "remove") await s.removeGroup(agent, name);
@@ -89,7 +89,7 @@ export function ConversationGroup({ agent, name, rows, sectionKey, children }: {
 					</CollapsibleTrigger>
 					<SidebarMenuBadge className={UNDER_ACTIONS}>{count}</SidebarMenuBadge>
 					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className="right-7" data-group-action="more" aria-haspopup="menu" aria-label={`More for ${name}`} onClick={(e) => { const at = e.currentTarget.getBoundingClientRect(); void menu({ x: at.left, y: at.bottom }); }} />}><EllipsisIcon /></TooltipTrigger><TooltipContent>{`Rename, color or remove ${name}`}</TooltipContent></HoverTooltip>
-					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover data-group-action="new" onClick={() => void s.newConversationIn(agent, name)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
+					<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 				</SidebarMenuItem>
 			</SidebarMenu>
 			<CollapsibleContent className={wide ? agentRail(s.sidebarLayout, true, false, s.sidebarRows) : treeRail(s.sidebarLayout, true, s.sidebarRows)}>

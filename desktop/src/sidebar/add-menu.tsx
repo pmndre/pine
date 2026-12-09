@@ -7,11 +7,12 @@ import { SidebarMenuButton } from "@/components/ui/sidebar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import type { MenuEntry } from "@/components/page-menu";
 import { store } from "../model.ts";
 
 // With whom something is started, where the place does not say: one way in the whole side bar. With one agent shown
-// it is that agent, and nothing is asked. With several it is a menu of them at the button: never an agent picked
-// unseen.
+// it is that agent, and nothing is asked. With several it is a menu of them at the button or as a submenu of the item:
+// never an agent picked unseen.
 
 /** The one agent something started from the side bar is with, when only one is shown (or there is only one). */
 export const oneAgent = () => store.soleAgent() ?? (store.scopedAgents().length === 1 ? store.scopedAgents()[0] : undefined);
@@ -30,19 +31,23 @@ export function AgentItems({ onPick }: { onPick: (agent: string) => void }) {
 	);
 }
 
+/** The same agents as the entries of a submenu of a right click's menu (`MenuEntry.items`), their ids under `prefix`. */
+export const agentEntries = (prefix: string): MenuEntry[] => store.agentsActivityFirst().map((a) => ({ id: `${prefix}${a.id}`, label: a.id }));
+
 /**
- * A button that starts something with an agent (`render`: a side-bar button, `children` its content). With one agent
- * shown it starts it with that one; with several it opens a menu of them under `label`. `tooltip` says what it does,
- * for the agent it is for or for none, and `kbd` its shortcut.
+ * A button that starts something with an agent (`render`: a side-bar button or a line's action, `children` its
+ * content). When `agent` is given (the place already names one), or only one agent is shown, it starts with that one;
+ * with several it opens a menu of them under `label`. `tooltip` says what it does, for the agent it is for or for
+ * none, and `kbd` its shortcut.
  */
-export function StartWith({ render, label, tooltip, kbd, onPick, children }: { render: ReactElement<{ onClick?: () => void }>; label: string; tooltip: (agent?: string) => string; kbd?: string; onPick: (agent: string) => void; children: ReactNode }) {
-	const one = oneAgent();
-	if (one) {
+export function StartWith({ agent, render, label, tooltip, kbd, onPick, children }: { agent?: string; render: ReactElement<{ onClick?: () => void }>; label: string; tooltip: (agent?: string) => string; kbd?: string; onPick: (agent: string) => void; children: ReactNode }) {
+	const who = agent ?? oneAgent()?.id;
+	if (who) {
 		return (
 			<HoverTooltip>
-				<TooltipTrigger render={cloneElement(render, { onClick: () => onPick(one.id) })}>{children}</TooltipTrigger>
+				<TooltipTrigger render={cloneElement(render, { onClick: () => onPick(who) })}>{children}</TooltipTrigger>
 				<TooltipContent side="bottom">
-					{tooltip(one.id)}
+					{tooltip(who)}
 					{kbd ? <Kbd>{kbd}</Kbd> : null}
 				</TooltipContent>
 			</HoverTooltip>

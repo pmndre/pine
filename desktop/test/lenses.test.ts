@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Conversation } from "../src/api.ts";
-import { activity, activityLayout, automationSections, conversationTree, type Entry, formatGroupBy, groupBysOf, matchesAutomation, matchesWorkItem, mostStanding, parseGroupBy, projectKey, revealSectionKeys, toggleGroupByIn, workSections } from "../src/lenses.ts";
+import { activity, activityLayout, automationSections, compareBy, conversationTree, type Entry, formatGroupBy, formatSort, groupByOptions, groupBysOf, matchesAutomation, matchesWorkItem, mostStanding, parseGroupBy, parseSort, projectKey, reorderGroupByIn, revealSectionKeys, standingWeight, toggleGroupByIn, toggleSortByIn, workSections } from "../src/lenses.ts";
 import type { Standing } from "../src/standing.ts";
 
 const DAY_MS = 86_400_000;
@@ -22,6 +22,83 @@ test("toggleGroupByIn appends, removes, falls back to none, and keeps none exclu
 	assert.deepEqual(toggleGroupByIn(["none"], "time", allowed), ["time"]);
 	// Toggling "none" always resets exclusively to ["none"].
 	assert.deepEqual(toggleGroupByIn(["folder", "time"], "none", allowed), ["none"]);
+});
+
+test("groupByOptions omits none and reorderGroupByIn moves active levels before or after another", () => {
+	assert.deepEqual(
+		groupByOptions("all", []).map((o) => o.value),
+		["agent", "folder", "time"],
+	);
+	assert.deepEqual(
+		groupByOptions("all", ["dev"]).map((o) => [o.value, o.label]),
+		[
+			["folder", "Folder"],
+			["agent", "Groups"],
+			["time", "Time"],
+		],
+	);
+	assert.deepEqual(
+		groupByOptions("work", []).map((o) => o.value),
+		["kind", "agent"],
+	);
+	assert.deepEqual(
+		groupByOptions("work", ["dev"]).map((o) => o.value),
+		["kind"],
+	);
+	assert.deepEqual(
+		groupByOptions("automations", ["dev"]).map((o) => o.value),
+		["kind"],
+	);
+
+	assert.deepEqual(reorderGroupByIn(["agent", "folder", "time"], "time", "agent", "before"), ["time", "agent", "folder"]);
+	assert.deepEqual(reorderGroupByIn(["agent", "folder", "time"], "time", "agent", "after"), ["agent", "time", "folder"]);
+	assert.deepEqual(reorderGroupByIn(["agent", "folder", "time"], "agent", "time", "after"), ["folder", "time", "agent"]);
+	assert.deepEqual(reorderGroupByIn(["agent", "folder", "time"], "agent", "folder", "before"), ["agent", "folder", "time"]);
+	assert.deepEqual(reorderGroupByIn(["agent", "folder"], "folder", "agent", "before"), ["folder", "agent"]);
+	assert.deepEqual(reorderGroupByIn(["agent", "folder"], "agent", "agent", "before"), ["agent", "folder"]);
+	assert.deepEqual(reorderGroupByIn(["agent"], "time", "agent", "before"), ["agent"]);
+});
+
+test("multi-level Sort toggles, parses, formats, and compares by active, last used, and name in priority order", () => {
+	assert.deepEqual(toggleSortByIn(["last"], "active"), ["last", "active"]);
+	assert.deepEqual(toggleSortByIn(["last", "active"], "last"), ["active"]);
+	assert.deepEqual(toggleSortByIn(["active"], "active"), []);
+	assert.deepEqual(toggleSortByIn([], "name"), ["name"]);
+
+	assert.deepEqual(parseSort("name:up"), { by: ["name"], up: true });
+	assert.deepEqual(parseSort("active,last:down"), { by: ["active", "last"], up: false });
+	assert.deepEqual(parseSort("active,bogus,active,name:up"), { by: ["active", "name"], up: true });
+	assert.deepEqual(parseSort("none:down"), { by: [], up: false });
+	assert.equal(parseSort("bogus:down"), undefined);
+	assert.equal(parseSort("last:sideways"), undefined);
+	assert.equal(formatSort({ by: ["active", "last"], up: false }), "active,last:down");
+	assert.equal(formatSort({ by: [], up: true }), "none:up");
+
+	type Row = { name: string; last: number; standing?: Standing };
+	const rows: Row[] = [
+		{ name: "charlie", last: 300 },
+		{ name: "alpha", last: 100, standing: "working" },
+		{ name: "bravo", last: 200, standing: "waits" },
+		{ name: "delta", last: 150, standing: "working" },
+	];
+	// Active -> Last used descending: waits first, then newer working, then older working, then idle.
+	const byActiveThenLast = [...rows].sort(compareBy({ by: ["active", "last"], up: false }, (r) => r.last, (r) => r.name, (r) => standingWeight(r.standing)));
+	assert.deepEqual(
+		byActiveThenLast.map((r) => r.name),
+		["bravo", "delta", "alpha", "charlie"],
+	);
+	// Active -> Name ascending: idle first, then working alphabetically, then waits.
+	const byActiveThenNameUp = [...rows].sort(compareBy({ by: ["active", "name"], up: true }, (r) => r.last, (r) => r.name, (r) => standingWeight(r.standing)));
+	assert.deepEqual(
+		byActiveThenNameUp.map((r) => r.name),
+		["charlie", "alpha", "delta", "bravo"],
+	);
+	// Empty sort leaves original order untouched.
+	const unsorted = [...rows].sort(compareBy({ by: [], up: false }, (r) => r.last, (r) => r.name, (r) => standingWeight(r.standing)));
+	assert.deepEqual(
+		unsorted.map((r) => r.name),
+		["charlie", "alpha", "bravo", "delta"],
+	);
 });
 
 test("parseGroupBy, formatGroupBy, and groupBysOf normalize and adapt to scope", () => {
