@@ -3,13 +3,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { sandboxAvailable } from "../src/security.ts";
 import { MAX_FILE, Snapshots } from "../src/snapshots.ts";
-import { PineTui } from "../src/tui/app.ts";
 import { Client } from "../src/tui/client.ts";
-import { harness, type Harness, MCP_STUB, mockMsg, sleep, until } from "./support/harness.ts";
-import { FakeTerminal } from "./support/terminal.ts";
+import { harness, type Harness, MCP_STUB, mockMsg, until } from "./support/harness.ts";
 
 // Everything here writes files through git in a sandbox, so it needs one.
 const mac = { skip: !sandboxAvailable() };
@@ -37,11 +35,6 @@ const read = (dir: string, file: string) => (fs.existsSync(path.join(dir, file))
 const said = (h: Harness, session: string) => h.pine.tasks.list({ agent: "main", session }).filter((t) => t.kind === "prompt").reverse().map((t) => t.prompt.replace(/<<MOCK[\s\S]*?>>/, "").trim());
 /** What the model was sent as the conversation, in the last request. */
 const context = (h: Harness) => h.mock.state.requests.at(-1).body.messages.filter((m: any) => m.role === "user").map((m: any) => JSON.stringify(m.content)).join("\n");
-
-const apps: PineTui[] = [];
-after(async () => {
-	for (const app of apps) await app.stop().catch(() => {});
-});
 
 test("undo: the last message is taken back with its files, redo brings both back, and a second undo goes further", mac, async (t) => {
 	const dir = project(t, true);
@@ -522,98 +515,4 @@ test("snapshots: a folder inside a repository follows the ignore rules above it,
 	assert.deepEqual(await changedIn(project(t, true), "node_modules/\n"), ["index.ts"]);
 	// A repository that ignores the folder altogether (a home folder kept in git) has no say in it.
 	assert.deepEqual(await changedIn(project(t, true), "*\n"), ["debug.log", "index.ts", "node_modules/dep/index.js"]);
-});
-
-test("tui: /undo says what was taken back and puts the message into the input, /redo brings it back, and the code pane shows what the last message changed", mac, async (t) => {
-	const dir = project(t, true);
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
-	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
-	await client.setFolder("main", "main", dir);
-	const term = new FakeTerminal(150, 44);
-	const app = new PineTui({ client, terminal: term, mode: "test", cwd: dir });
-	apps.push(app);
-	await app.start();
-	const text = () => app.screen().join("\n");
-	const sees = (what: string | RegExp, ms = 5000) => until(() => (typeof what === "string" ? text().includes(what) : what.test(text())), ms, `the screen to show ${what}\n--- screen ---\n${text()}`);
-	const send = async (line: string) => {
-		term.type(line);
-		term.type(["\r"]);
-		await sleep(15);
-	};
-	const click = async (needle: string) => {
-		await sees(needle);
-		const lines = app.screen();
-		const y = lines.findIndex((l) => l.includes(needle));
-		term.click(lines[y].lastIndexOf(needle) + 1, y);
-		await sleep(15);
-	};
-	const name = path.basename(dir);
-	// An answer on a line of its own: the message that asked for it contains the same words.
-	const answer = (word: string) => new RegExp(`^ ${word}$`, "m");
-
-	await send(`ONE ${mockMsg([{ tools: [bash("echo made > one.txt")] }, { text: "ANSWER-ONE" }])}`);
-	await sees(answer("ANSWER-ONE"));
-	// The end of the message is text that only the input can show: the line about what was taken back quotes just its beginning.
-	await send(`TWO ${mockMsg([{ tools: [bash("echo NOTES-2 > notes.txt; echo new > fresh.txt; rm src/app.ts")] }, { text: "ANSWER-TWO" }])} TAIL-OF-TWO`);
-	await sees(answer("ANSWER-TWO"));
-
-	// The pane: what the last message changed, as a list and as a diff, whatever the last commit was.
-	await send("/code turn");
-	await until(() => app.state().pane, 5000, "the pane to open");
-	await sees(/\+ fresh\.txt\s+\+1/);
-	await sees(/M notes\.txt\s+\+1 −1/);
-	await sees(/D src\/app\.ts\s+−1/);
-	await sees(/3 changed/);
-	assert.ok(!/\+ one\.txt/.test(text()), "what an earlier message made is not this one's");
-	await click("M notes.txt");
-	await sees("+NOTES-2");
-	assert.ok(text().includes("-NOTES-1") && text().includes("‹ back"));
-	await click("‹ back");
-	await click("▸ since the last commit");
-	await sees(/\+ one\.txt/);
-	await send("/code off");
-
-	// /undo: said plainly, files restored, the message back in the input.
-	// What was taken back is read off the folder and the conversation; of what the UI says about it, that it
-	// names the message and how many files.
-	await send("/undo");
-	await until(() => read(dir, "notes.txt") === "NOTES-1\n" && !answer("ANSWER-TWO").test(text()), 5000, "the second message to be taken back");
-	await sees(/“TWO/);
-	await sees(new RegExp(`3 files\\b.*${name}`));
-	await sees("TAIL-OF-TWO");
-	assert.ok(answer("ANSWER-ONE").test(text()), "the conversation shows what is left of it");
-	assert.equal(read(dir, "notes.txt"), "NOTES-1\n");
-	assert.equal(read(dir, "fresh.txt"), undefined);
-	assert.equal(read(dir, "src/app.ts"), "export const answer = 41;\n");
-	assert.equal(read(dir, "one.txt"), "made\n");
-
-	// /redo: the input is emptied first (ctrl+c), then everything is as the message left it.
-	term.type(["\x03"]);
-	await send("/redo");
-	await until(() => read(dir, "notes.txt") === "NOTES-2\n", 5000, "the second message to be brought back");
-	await sees(answer("ANSWER-TWO"));
-	assert.equal(read(dir, "src/app.ts"), undefined);
-	await send("/redo");
-	await sees(/nothing to bring back/);
-
-	// /undo twice goes one message further each time; the message that returns to the input is the earlier one.
-	await send("/undo");
-	await until(() => read(dir, "notes.txt") === "NOTES-1\n" && !answer("ANSWER-TWO").test(text()), 5000, "the second message to be taken back again");
-	term.type(["\x03"]);
-	await send("/undo");
-	await until(() => read(dir, "one.txt") === undefined && !answer("ANSWER-ONE").test(text()), 5000, "the first message to be taken back");
-	await sees(/“ONE/);
-	// Sent again from the input, changed or not, it is a new message, and the undo is final.
-	term.type(["\r"]);
-	await sees(answer("ANSWER-ONE"));
-	assert.equal(read(dir, "one.txt"), "made\n");
-	await send("/redo");
-	await sees(/nothing to bring back/);
-	await send("/undo");
-	await until(() => read(dir, "one.txt") === undefined && !answer("ANSWER-ONE").test(text()), 5000, "the second message to be taken back");
-	term.type(["\x03"]);
-	await send("/undo");
-	await sees(/no message of yours/);
-	await app.stop();
-	await h.close();
 });

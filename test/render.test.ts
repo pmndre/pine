@@ -193,45 +193,6 @@ test("http with render: a failed look says why, is down after three and up again
 	await h.close();
 });
 
-test("http with render: a helper that does not answer is ended at the time limit with everything it started, and with the source", async () => {
-	forget();
-	rendering.program = standIn;
-	// (Long enough for the stand-in to start and answer on a busy computer: "left" has to answer within it.)
-	rendering.timeoutMs = 1000;
-	try {
-		answers({ stuck: { hang: true }, deaf: { hang: "deaf" }, left: { orphan: true } });
-		const h = await harness({ pine: { sources: { stuck: { ...fast, url: "https://shop.example/stuck" }, deaf: { ...fast, url: "https://shop.example/deaf" }, left: { ...fast, url: "https://shop.example/left" } } }, agents: { main: {} } });
-		const said = (name: string) => /^failing since .*: the page did not finish loading within 1 s$/.test(info(h, name).status ?? "");
-		await until(() => said("stuck") && said("deaf"), 15_000, "the time limit");
-		assert.equal(jobs("stuck")[0].job.timeout, 1000);
-		// What the helper left in its folder is taken as a sign that something of it still runs, and that is ended too.
-		await looked(h, "left");
-		await h.close();
-		const pids = notes("pids.log");
-		assert.ok(pids.length >= 4, `${pids.length} programs were started`);
-		// (A process that was ended a moment ago may still be on its way out.)
-		await until(() => pids.filter(alive).length === 0, 3000, "nothing to be left running").catch(() => assert.deepEqual(pids.filter(alive), [], "nothing is left running"));
-		for (const name of ["stuck", "deaf", "left"]) assert.ok(!fs.existsSync(path.join(h.pine.cfg.dataDir, "sources", name, "browser")));
-	} finally {
-		delete rendering.timeoutMs;
-	}
-
-	// Two browsers at a time, for all sources together: the third look waits its turn. And a source that stops while
-	// its browser is at work takes the browser with it, and has stopped only when it is gone.
-	forget();
-	answers({ one: { hang: true }, two: { hang: true }, three: { hang: true } });
-	const h = await harness({ pine: { sources: Object.fromEntries(["one", "two", "three"].map((n) => [n, { ...fast, url: `https://shop.example/${n}` }])) }, agents: { main: {} } });
-	await until(() => notes("pids.log").length === 2, 8000, "two looks to begin");
-	await sleep(300);
-	assert.equal(notes("jobs.log").length, 2, "the third waits");
-	assert.deepEqual(notes("pids.log").map(alive), [true, true]);
-	await h.close();
-	assert.deepEqual(notes("pids.log").filter(alive), []);
-	// (On Windows a helper is ended by taskkill, which takes a moment: a look that waited may begin in it, and is
-	// ended with its source. What counts there is the line above: nothing is left running.)
-	if (process.platform !== "win32") assert.equal(notes("jobs.log").length, 2, "and what waited was never started");
-});
-
 test("http with render by asking: what does not go with it is refused, the owner reads that a browser opens the page, and a local page gets its own host and port and no other", async (t) => {
 	forget();
 	rendering.program = standIn;

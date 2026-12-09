@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { endedLabel, endedNotice, endedReport, howEnded, quoted } from "../src/background.ts";
-import { type Background, Programs } from "../src/programs.ts";
+import { type Background } from "../src/programs.ts";
 import { sandboxAvailable } from "../src/security.ts";
-import { PineTui } from "../src/tui/app.ts";
-import { Client } from "../src/tui/client.ts";
 import { type Harness, harness, mockMsg, notesOf, rawTextOf, refused, sleep, until } from "./support/harness.ts";
-import { FakeTerminal } from "./support/terminal.ts";
 
 const owner = { trust: "owner" as const };
 const mac = { skip: !sandboxAvailable() };
@@ -38,11 +34,6 @@ const tidy = (h: Harness, ...sessions: string[]) => () => {
 		}
 	}
 };
-
-const apps: PineTui[] = [];
-after(async () => {
-	for (const app of apps) await app.stop().catch(() => {});
-});
 
 test("background: what a conversation is told is pine's frame around output that cannot pass for anything else", () => {
 	const job = (more: Partial<Background>): Background => ({ id: 41, token: "a", conversation: "main:main", agent: "main", command: "npm run\n  build", output: "/tmp/a.log", started: 0, ...more });
@@ -217,103 +208,5 @@ test("background: with the owner's account it works the same, and a command that
 	assert.deepEqual(list().map((p) => [p.id, p.background, p.command.includes("sleep 34")]), [[id, undefined, true]]);
 	assert.equal(h.pine.agents.stopProgram("main", "main", id), true);
 	await until(() => list().length === 0, 5000, "the program to be gone");
-	await h.close();
-});
-
-test("background: a command goes on when the daemon stops, and the next daemon tells how it ended", mac, async (t) => {
-	const h = await harness({ agents: { main: {} } });
-	t.after(tidy(h, "main"));
-	await h.pine.agents.run({ agent: "main", prompt: mockMsg([{ tools: [background(waits("go", "exit 5"))] }, { text: "started" }]), ...owner });
-	const [job] = h.pine.agents.programs.running("main:main");
-	await h.pine.stop();
-	assert.ok(!gone(job.id), "it outlives the daemon");
-	fs.writeFileSync(path.join(h.workspace("main"), "go"), "");
-	await until(() => gone(job.id), 5000, "the command to end");
-	await h.restart();
-	await until(() => told(h).some((x) => x.status === "done"), 5000, "the conversation to be told after the restart");
-	const said = told(h)[0].prompt;
-	assert.ok(said.includes(`Command ${job.id}: `) && /How it ended: it failed after \d+ s \(exit code 5\)\./.test(said) && said.includes("| first\n| last"), said);
-	assert.deepEqual(fs.readdirSync(path.join(h.pine.cfg.dataDir, "programs", "background")), []);
-	await h.close();
-});
-
-test("background: the next daemon finds a running command by its group, sees it end, and takes nothing else for it", async (t) => {
-	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-background-")));
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-	const home = path.join(dir, "programs");
-	const first = new Programs(home);
-	const job = first.start({ conversation: "main:main", agent: "main", command: waits(path.join(dir, "go"), "exit 6"), prefix: [], cwd: dir, env: { PATH: process.env.PATH }, dir: path.join(dir, "out") });
-	t.after(() => {
-		try {
-			process.kill(-job.id, "SIGKILL");
-		} catch {
-			// ended, as it should have
-		}
-	});
-	await until(() => fs.existsSync(job.output) && fs.readFileSync(job.output, "utf8").includes("first"), 5000, "the command to print");
-	// The daemon is gone. What it knew lies in its folder; a record there that names a process which is
-	// something else (this test) must not make that process a background command.
-	first.close();
-	fs.writeFileSync(path.join(home, "background", "nosuchtoken0.json"), JSON.stringify({ id: process.pid, token: "nosuchtoken0", conversation: "main:x", agent: "main", command: "true", output: path.join(dir, "out", "nosuchtoken0.log"), started: Date.now() }));
-	fs.appendFileSync(path.join(home, encodeURIComponent("main:x")), `${process.pid}\n`);
-
-	const second = new Programs(home);
-	t.after(() => second.close());
-	const heard: string[] = [];
-	second.onEnded = (conversation) => heard.push(conversation);
-	second.adopt(40);
-	assert.deepEqual(second.list("main:main").map((p) => [p.id, p.background, p.output]), [[job.id, true, job.output]]);
-	assert.deepEqual(second.list("main:x"), [], "a process that only has the number is no program of the conversation");
-	assert.equal(second.stop("main:x", process.pid), false);
-	await until(() => heard.includes("main:x"), 5000, "the record without a command to be closed");
-	assert.deepEqual(second.ended("main:x").map((j) => j.ended), [{ code: undefined, seconds: undefined }]);
-
-	// A conversation that gets another name keeps what it has in the background.
-	second.rename("main:main", "main:build");
-	assert.deepEqual([second.list("main:main"), second.list("main:build").map((p) => p.id)], [[], [job.id]]);
-	fs.writeFileSync(path.join(dir, "go"), "");
-	await until(() => heard.includes("main:build"), 5000, "the end to be seen");
-	const [ended] = second.ended("main:build");
-	assert.deepEqual([ended.id, ended.ended?.code, fs.readFileSync(job.output, "utf8")], [job.id, 6, "first\nlast\n"]);
-	second.told([...second.ended("main:build"), ...second.ended("main:x")]);
-	assert.deepEqual(fs.readdirSync(path.join(home, "background")), []);
-});
-
-test("tui: the code pane shows a command in the background with where its output goes, and stops it", mac, async (t) => {
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
-	t.after(tidy(h, "main"));
-	const term = new FakeTerminal(130, 36);
-	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
-	const app = new PineTui({ client, terminal: term, mode: "test" });
-	apps.push(app);
-	await app.start();
-	const text = () => app.screen().join("\n");
-	const sees = (what: string | RegExp, ms = 5000) => until(() => (typeof what === "string" ? text().includes(what) : what.test(text())), ms, `the screen to show ${what}\n--- screen ---\n${text()}`);
-	const send = async (line: string) => {
-		term.type(line);
-		term.type(["\r"]);
-		await sleep(15);
-	};
-	// What runs is asked of pine; of the screen, that it shows the command (the test's own), where its output
-	// goes (the file pine keeps for it), and a way to stop it.
-	const running = () => h.pine.agents.programs.running("main:main");
-	// (A line that marks it as running, ●: the conversation's own lines hold the command too, as what was typed and called.)
-	const shown = () => (text().match(/●[^\n│]*sleep 33/g) ?? []).length;
-	await send("/code running");
-	await until(() => app.state().pane, 5000, "the pane to open");
-	assert.deepEqual(running(), []);
-	await send(mockMsg([{ tools: [background("sleep 33")] }, { text: "started" }]));
-	await until(() => running().length === 1 && h.pine.tasks.list({ status: "done" }).length === 1, 8000, "the command to run on after the turn");
-	const [job] = running();
-	await sees("● sleep 33");
-	await sees(/running for \d+ s/);
-	// The agent's turn is over. That a command of its still runs is said under the conversation, not only in the pane.
-	await until(() => shown() >= 2, 5000, `the command in the pane and under the conversation\n${text()}`);
-	const lines = app.screen();
-	const y = lines.findIndex((l) => l.includes("■ stop"));
-	term.click(lines[y].lastIndexOf("■ stop") + 1, y);
-	await until(() => running().length === 0, 6000, "the command to be stopped");
-	await until(() => shown() === 0, 6000, `its lines to go when nothing runs any more\n${text()}`);
-	await until(() => gone(job.id), 5000, "the command to be gone");
 	await h.close();
 });

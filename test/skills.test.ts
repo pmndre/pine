@@ -910,7 +910,7 @@ test("standard skills: opened project folder loads .agents/skills and .claude/sk
 	const roots = rootsFor(h.pine.cfg, h.pine.cfg.agents.main);
 	roots.write.push(proj);
 	const profile = sandboxProfile(h.pine.cfg, h.pine.cfg.agents.main, roots, "restricted");
-	assert.match(profile, /\.claude\/skills/);
+	assert.match(profile, /\.claude[/\\]skills/);
 });
 
 test("standard skills: global defaults.standardSkills and per-agent standardSkills opt-out/opt-in work end-to-end", async (t) => {

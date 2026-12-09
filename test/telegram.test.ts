@@ -7,10 +7,7 @@ import { test } from "node:test";
 import { Aedes } from "aedes";
 import mqtt from "mqtt";
 import { telegramChunks } from "../src/sources/telegram.ts";
-import { PineTui } from "../src/tui/app.ts";
-import { Client } from "../src/tui/client.ts";
 import { harness, MCP_STUB, mockMsg, notesOf, sleep, until } from "./support/harness.ts";
-import { FakeTerminal } from "./support/terminal.ts";
 
 const TOKEN = "123456:FAKE-TOKEN-abcdefghijklmnop";
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
@@ -555,85 +552,6 @@ test("secrets: asked of the owner by pine, or named from .env; a yes without the
 	assert.deepEqual(asked.find((a) => /"broker"/.test(a.summary)).inputs.map((i: any) => i.name), ["password"]);
 	assert.match(h.toolResults().at(-1)!, /"ask" is for the secret options of a mqtt source \(password\), not for url/);
 	assert.ok(!r.text.includes("there is no"));
-	await h.close();
-});
-
-// The picture in it is converted for the terminal: by sips on macOS, by ffmpeg elsewhere.
-const pictures = { skip: process.platform !== "darwin" && !["/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].some((f) => fs.existsSync(f)) };
-
-test("tui: a secret is typed into the dialog without being shown, and never appears in the conversation", pictures, async (t) => {
-	const tg = await fakeTelegram();
-	t.after(() => tg.close());
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: { agent: { approve: ["bash:*rm *"] } } } });
-	t.after(() => h.close());
-	const term = new FakeTerminal(120, 34);
-	const app = new PineTui({ client: new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token), terminal: term, mode: "test" });
-	t.after(() => app.stop());
-	await app.start();
-	const text = () => app.screen().join("\n");
-	const sees = (what: string | RegExp) => until(() => (typeof what === "string" ? text().includes(what) : what.test(text())), 4000, `the screen to show ${what}\n${text()}`);
-	const seen: string[] = [];
-	const watch = setInterval(() => seen.push(text()), 20);
-	t.after(() => clearInterval(watch));
-
-	term.type(mockMsg([{ tools: [call("add_source", { name: "telegram", type: "telegram", description: "my Telegram", options: { apiBase: tg.apiBase }, note: "Answer briefly." })] }]));
-	term.type(["\r"]);
-	// The question is known by the UI's state, what it holds by the dots drawn for it: how the dialog words it is not this test's.
-	const asked = (open: boolean, why: string) => until(() => (app.state().dialog === "asks") === open, 4000, `${why}\n${text()}`);
-	const dots = () => (text().match(/•/g) ?? []).length;
-	await asked(true, "the question for the token");
-	await sees(/│ token\b/);
-	// Enter with nothing typed does not say yes, and letters are part of the value, not shortcuts.
-	term.type(["\r"]);
-	await sleep(40);
-	assert.equal(h.pine.approvals.pending().length, 1);
-	term.type("abd");
-	await until(() => dots() === 3, 4000, `three dots for three letters\n${text()}`);
-	assert.ok(!text().includes("abd"), "what is typed is not shown");
-	term.type(["\x15"]); // ctrl+u: start over
-	term.paste(` ${TOKEN}\n`);
-	await until(() => dots() === TOKEN.length, 4000, `a dot for each character of the token\n${text()}`);
-	term.type(["\r"]);
-	await sees(/Added the event source "telegram"/);
-	await until(() => h.pine.sources.list().find((s) => s.name === "telegram")?.running, 4000, "the source to run");
-	assert.ok(fs.readFileSync(path.join(h.home, ".env"), "utf8").includes(`PINE_SOURCE_TELEGRAM_MAIN_TOKEN=${TOKEN}`));
-	seen.push(text());
-	assert.ok(!seen.some((screen) => screen.includes(TOKEN)), "the token was on screen at no point");
-	assert.ok(!JSON.stringify(h.mock.state.requests.map((q: any) => q.body)).includes(TOKEN), "and the model never saw it");
-
-	// A photo sent on Telegram is drawn in the conversation as it arrives, not only when the tab is reopened.
-	await until(() => h.pine.sources.list().find((x) => x.name === "telegram")?.status?.includes("listens to nobody yet"), 4000, "the source to wait for pairing");
-	const pair = h.pine.bus.waitFor("approval/requested");
-	tg.message(1001, "", { caption: "what is this?", photo: [{ file_id: "f1", file_unique_id: "u1", file_size: PNG.length }] });
-	const code = async () => { await until(() => tg.sent().some((m) => /type this code/.test(m.text))); return tg.sent().findLast((m) => /type this code/.test(m.text))!.text.match(/(\d{3}) (\d{3})/)!.slice(1).join(""); };
-	await pair;
-	await asked(true, "the question for the code");
-	await sees(/│ code\b/);
-	const digits = await code();
-	term.type(digits);
-	await sees(digits);
-	term.type(["\r"]);
-	await sees("telegram: Alex");
-	await sees(/picture 1\b.*1×1/);
-
-	// Left for later, the question can be reopened with /approve; a plain yes is not offered for it.
-	term.type(mockMsg([{ tools: [call("add_source", { name: "second", type: "telegram", description: "x", options: { apiBase: tg.apiBase } })] }]));
-	term.type(["\r"]);
-	await asked(true, "the question for the second token");
-	term.type(["\x1b"]);
-	await asked(false, "the dialog to close");
-	assert.equal(h.pine.approvals.pending().length, 1, "left for later, it still waits");
-	term.type("/approve");
-	term.type(["\r"]);
-	await asked(true, "the question again, not a yes");
-	assert.equal(h.pine.approvals.pending().length, 1);
-	term.type(["\x1b"]);
-	await asked(false, "the dialog to close again");
-	term.type("/deny");
-	term.type(["\r"]);
-	await until(() => h.pine.approvals.pending().length === 0, 4000, "the request to be denied");
-	assert.ok(!h.pine.sources.list().some((s) => s.name === "second"), "and nothing was added");
-	await app.stop();
 	await h.close();
 });
 

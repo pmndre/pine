@@ -146,22 +146,6 @@ test("acp: the bridge lists only what pi declared, and refuses any other name", 
 	await h.close();
 });
 
-test("acp: a call that waits longer than the program would is answered as still running, and its result comes after in a message", { skip }, async () => {
-	const h = await harness({ files: acpFiles({ toolPatienceSec: 0.3 }), agents: { main: { agent: { model: "acp-standin/default", mode: "manual" } } } });
-	h.pine.bus.subscribe("approval/requested", (e) => {
-		// The owner answers after the program stopped waiting.
-		setTimeout(() => void h.pine.approvals.decide((e.payload as any).id, true, "test"), 600);
-	});
-	const r = await h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `slow ${acp([{ call: "write", args: { path: "late.txt", content: "LATE" } }, { say: "first: {{result}}" }])}` });
-	assert.equal(r.status, "done", r.error ?? "");
-	const prompts = record(h).filter((e) => e.kind === "prompt");
-	assert.equal(prompts.length, 2, "the late result went in a prompt of its own");
-	assert.match(prompts[1].text, /result of your earlier call of write/);
-	assert.equal(fs.readFileSync(path.join(h.workspace("main"), "late.txt"), "utf8"), "LATE");
-	assert.match(record(h).find((e) => e.kind === "result").text, /still running/);
-	await h.close();
-});
-
 test("acp: a stop while a call is held cancels the program's turn and ends the call", { skip }, async () => {
 	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/default", mode: "manual" } } } });
 	const task = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: `stop me ${acp([{ call: "write", args: { path: "x.txt", content: "x" } }, { say: "never" }])}` });

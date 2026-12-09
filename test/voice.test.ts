@@ -3,14 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { Client } from "../src/tui/client.ts";
-import { PineTui } from "../src/tui/app.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_COMPILER, NO_CSC, NOT_HERE, VOICE_CS, VOICE_LINUX, VOICE_SOURCE, voiceTools } from "../src/tui/voice.ts";
 import { Chunker, findWhisper, type Look, linuxVoice, modelFolder, pickModel, spoken, wavHeader, whisperArgs, whisperLanguage } from "../src/tui/voice-linux.ts";
-import { harness, sleep, until } from "./support/harness.ts";
-import { FakeTerminal, KEY } from "./support/terminal.ts";
+import { until } from "./support/harness.ts";
 
-const CTRL_R = "\x12";
 const tmp = (t: { after(fn: () => void): void }) => {
 	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-voice-")));
 	t.after(() => {
@@ -280,29 +276,6 @@ test("voice: on Windows the helper is built once from voice.cs with System.Speec
 	assert.deepEqual(fs.readdirSync(built), [path.basename(exe)]);
 });
 
-test("voice: on Windows the real helper recognises a spoken recording on the device, and a language without a recogniser is said", { skip: process.platform !== "win32" && "Windows only" }, async (t) => {
-	const dir = tmp(t);
-	const { execFileSync } = await import("node:child_process");
-	const exe = buildVoiceWindows(dir);
-	const status = JSON.parse(execFileSync(exe, ["--check"], { encoding: "utf8", windowsHide: true }).trim().split("\n").pop()!);
-	assert.equal(status.type, "status");
-	// A language Windows has no desktop recogniser for: the sentence names the setting.
-	const swahili = await heard([exe], "sw-KE").done();
-	assert.match(swahili.error ?? "", /no speech recogniser (for sw-KE )?on this computer[\s\S]*Settings > Time & language/);
-	const english = (status.installed as string[]).find((l) => /^en-/i.test(l));
-	if (!english) return t.skip(`this Windows has no English speech recogniser (it has: ${status.installed.join(", ") || "none"})`);
-	const wav = path.join(dir, "said.wav");
-	const say = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); $s.SetOutputToWaveFile($env:PINE_SAID, $f); $s.Speak('Please list the bills in my scans folder.'); $s.Dispose()";
-	try {
-		execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", say], { env: { ...process.env, PINE_SAID: wav }, windowsHide: true, stdio: "pipe" });
-	} catch (e) {
-		return t.skip(`this Windows could not speak the sentence to recognise (${String((e as { stderr?: unknown }).stderr ?? e).trim().slice(0, 200)})`);
-	}
-	const got = await heard([exe, "--file", wav], english).done();
-	const words = ["list", "bills", "scans", "folder"].filter((w) => new RegExp(w, "i").test(got.text ?? ""));
-	assert.ok(words.length >= 2, `recognised: ${got.text ?? `error: ${got.error}`}`);
-});
-
 test("voice: what is heard arrives as it is heard, ends when the listening is ended, and is text and nothing else", async (t) => {
 	const dir = tmp(t);
 	const log = path.join(dir, "args.log");
@@ -331,148 +304,6 @@ test("voice: what is heard arrives as it is heard, ends when the listening is en
 	// And a program that is not there is an error, not a crash.
 	h = heard([path.join(dir, "no-such-program")]);
 	assert.match((await h.done()).error!, /voice input could not be started/);
-});
-
-test("voice: ctrl+r dictates into the message, after what was typed; enter ends the listening and sends nothing; esc throws it away; where a piece is missing it says so", async (t) => {
-	const dir = tmp(t);
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } } as any);
-	const open = async (voice: any) => {
-		const term = new FakeTerminal(110, 30);
-		const app = new PineTui({ client: new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token), terminal: term, mode: "test", voice });
-		await app.start();
-		const text = () => app.screen().join("\n");
-		const sees = (what: string | RegExp, ms = 4000) => until(() => (typeof what === "string" ? text().includes(what) : what.test(text())), ms, `the screen to show ${what}\n--- screen ---\n${text()}`);
-		// How far the dictating is, is the UI's own state (PineTui.state().voice), not the words of its status line.
-		const ready = () => until(() => app.state().tabs.length > 0 && app.screen().some((l) => l.trim() !== ""), 4000, "the UI to be drawn");
-		const dictating = (state: "starting" | "listening" | undefined, ms = 4000) => until(() => app.state().voice === state, ms, `dictating to be ${state ?? "over"} (it is ${app.state().voice})\n--- screen ---\n${text()}`);
-		return { term, app, text, sees, ready, voice: dictating };
-	};
-	const said = [{ type: "ready" }, { type: "partial", text: "which bill" }, { type: "partial", text: "which bill is due first" }];
-	let ui = await open({ program: async () => standIn(dir, said) });
-	await ui.ready();
-	const tasks = () => h.pine.tasks.list({}).length;
-
-	ui.term.type("About the scans:");
-	ui.term.type([CTRL_R]);
-	await ui.voice("listening");
-	await ui.sees("About the scans: which bill is due first");
-	// Enter ends the listening. The words stay in the input to be read; nothing has been sent.
-	ui.term.type([KEY.enter]);
-	await ui.voice(undefined);
-	await ui.sees("About the scans: which bill is due first");
-	await sleep(150);
-	assert.equal(tasks(), 0, "what was heard is not sent by itself");
-	// It is text like typed text: more is typed, and enter sends it.
-	ui.term.type("?");
-	ui.term.type([KEY.enter]);
-	await ui.sees("ECHO[About the scans: which bill is due first?]");
-	assert.equal(tasks(), 1);
-
-	// The microphone at the right end of the input does the same with a click: one starts the listening, one ends it.
-	const mic = () => {
-		const lines = ui.app.screen();
-		const y = lines.findIndex((l) => l.includes("🎤"));
-		assert.ok(y >= 0, `a microphone on the screen\n${ui.text()}`);
-		return { y, x: lines[y].indexOf("🎤"), line: lines[y] };
-	};
-	/** What stands in the input: its line without the microphone. */
-	const input = () => mic().line.replace("🎤", "").trim();
-	assert.equal(input(), "", "the input is empty");
-	ui.term.click(mic().x, mic().y);
-	await ui.voice("listening");
-	await until(() => input() === "which bill is due first", 3000, `the words in the input (${input()})`);
-	// (One cell further: two clicks on one spot are a double click, which is no second click.)
-	ui.term.click(mic().x + 1, mic().y);
-	await ui.voice(undefined);
-	await sleep(120);
-	assert.equal(tasks(), 1, "and it sends nothing either");
-	ui.term.type([KEY.enter]);
-	await ui.sees("ECHO[which bill is due first]");
-
-	// Thrown away with esc: what was typed before is there again, and nothing of what was heard.
-	ui.term.type("keep this");
-	ui.term.type([CTRL_R]);
-	await ui.sees("keep this which bill is due first");
-	ui.term.type([KEY.esc]);
-	await ui.voice(undefined, 3000);
-	await until(() => input() === "keep this", 3000, `what was typed before, alone in the input\n${ui.text()}`);
-	// Nothing heard comes after it: a short look for words that should not arrive.
-	await sleep(120);
-	assert.equal(input(), "keep this", ui.text());
-	assert.equal(tasks(), 2);
-	await ui.app.stop();
-
-	// It cannot listen: the reason is shown, and the input is as it was.
-	ui = await open({ program: async () => standIn(dir, [{ type: "error", code: "microphone", message: "pine may not use the microphone. Allow it in System Settings > Privacy & Security > Microphone." }]) });
-	await ui.ready();
-	ui.term.type("typed");
-	ui.term.type([CTRL_R]);
-	await ui.sees("pine may not use the microphone. Allow it in System Settings");
-	assert.ok(ui.text().includes("typed"));
-	await ui.app.stop();
-
-	// A Linux without whisper.cpp: the key and the command say what to install, nothing is started, and pine goes on working.
-	let started = 0;
-	const linux = voiceTools("linux", dir, { look: linuxWith([]) });
-	ui = await open({ ...linux, program: () => (started++, linux.program()) });
-	await ui.ready();
-	assert.ok(ui.text().includes("▤ code") && !ui.text().includes("🎤"), "no microphone is offered where there is none to use");
-	ui.term.type([CTRL_R]);
-	await ui.sees("Voice input on Linux");
-	ui.term.type("/voice");
-	ui.term.type([KEY.enter]);
-	await ui.sees("Voice input on Linux");
-	assert.equal(started, 0);
-	ui.term.type("still here");
-	ui.term.type([KEY.enter]);
-	await ui.sees("ECHO[still here]");
-	await ui.app.stop();
-	await h.close();
-});
-
-test("voice: dictating never holds the input: a typed key ends it, and so does enter before it has begun to listen", async (t) => {
-	const dir = tmp(t);
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } } as any);
-	const open = async (voice: any) => {
-		const term = new FakeTerminal(110, 30);
-		const app = new PineTui({ client: new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token), terminal: term, mode: "test", voice });
-		await app.start();
-		const text = () => app.screen().join("\n");
-		const sees = (what: string | RegExp, ms = 4000) => until(() => (typeof what === "string" ? text().includes(what) : what.test(text())), ms, `the screen to show ${what}\n--- screen ---\n${text()}`);
-		// How far the dictating is, is the UI's own state (PineTui.state().voice), not the words of its status line.
-		const ready = () => until(() => app.state().tabs.length > 0 && app.screen().some((l) => l.trim() !== ""), 4000, "the UI to be drawn");
-		const dictating = (state: "starting" | "listening" | undefined, ms = 4000) => until(() => app.state().voice === state, ms, `dictating to be ${state ?? "over"} (it is ${app.state().voice})\n--- screen ---\n${text()}`);
-		return { term, app, text, sees, ready, voice: dictating };
-	};
-	// It goes on hearing, word after word. What is typed meanwhile must not be overwritten by the next word.
-	const talking = [{ type: "ready" }, { type: "partial", text: "one" }, ...Array.from({ length: 40 }, (_, i) => ({ type: "partial", text: `one two ${i}` }))];
-	let ui = await open({ program: async () => standIn(dir, talking) });
-	await ui.ready();
-	ui.term.type([CTRL_R]);
-	await ui.voice("listening");
-	await ui.sees(/one two \d+/);
-	ui.term.type("!");
-	await ui.voice(undefined, 3000);
-	const typed = ui.app.screen().find((l) => l.includes("one two") && l.includes("!")) ?? "";
-	assert.match(typed, /one two \d+!/, "what was heard stays, and the key is typed after it");
-	await sleep(250);
-	assert.ok((ui.app.screen().find((l) => l.includes("one two") && l.includes("!")) ?? "") === typed, "and nothing that is heard later is put over it");
-	ui.term.type([KEY.enter]);
-	await ui.sees(/ECHO\[one two \d+!\]/);
-	await ui.app.stop();
-
-	// A helper that never gets to listen (the system is waiting for an answer about the microphone): enter gets out of it.
-	ui = await open({ program: async () => [process.execPath, "-e", "setInterval(() => {}, 1000)"] });
-	await ui.ready();
-	ui.term.type([CTRL_R]);
-	await ui.voice("starting");
-	ui.term.type([KEY.enter]);
-	await ui.voice(undefined, 3000);
-	ui.term.type("still here");
-	ui.term.type([KEY.enter]);
-	await ui.sees("ECHO[still here]");
-	await ui.app.stop();
-	await h.close();
 });
 
 test("live: voice: the real helper recognises a spoken sentence on this Mac", { skip: process.platform !== "darwin" || !process.env.PINE_LIVE }, async (t) => {

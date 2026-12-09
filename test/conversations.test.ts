@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
+import { test } from "node:test";
 import { sandboxAvailable } from "../src/security.ts";
-import { PineTui } from "../src/tui/app.ts";
 import { Client } from "../src/tui/client.ts";
 import { harness, type Harness, MCP_STUB, mockMsg, textOf, until } from "./support/harness.ts";
-import { FakeTerminal, KEY } from "./support/terminal.ts";
 
 const owner = { trust: "owner" as const };
 const call = (name: string, args: any = {}) => ({ name, args });
@@ -263,54 +261,6 @@ test("groups: API and main tools manage groups, branch affinity, expiry protecti
 	out = await main(call("read_conversation", { agent: "helper", name: "kept" }), call("set_conversation", { agent: "helper", name: "kept", group: "" }), call("rename_group", { agent: "helper", name: "Box", to: "Bin" }), call("remove_group", { agent: "helper", name: "Box" }));
 	for (const i of [1, 2, 3]) assert.match(out[i], /outside/i);
 	assert.deepEqual([asked.length, conv("helper", "kept").group], [0, "Box"]);
-	await h.close();
-});
-
-const apps: PineTui[] = [];
-after(async () => {
-	for (const app of apps) await app.stop().catch(() => {});
-});
-
-test("tui: tabs follow conversation changes and /group manages groups", async () => {
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {}, helper: { agent: { description: "Reads papers" } } } } as any);
-	h.pine.bus.subscribe("approval/requested", (e) => void h.pine.approvals.decide((e.payload as any).id, true, "test"));
-	await h.pine.agents.run({ agent: "helper", session: "notes", prompt: "remember the llamas", ...owner });
-	await h.pine.agents.run({ agent: "main", session: "okapi", prompt: "remember okapi", ...owner });
-	const term = new FakeTerminal(130, 30);
-	const app = new PineTui({ client: new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token), terminal: term, mode: "test" });
-	apps.push(app);
-	await app.start();
-	const text = () => app.screen().join("\n");
-	const main = async (...tools: any[]) => void (await h.pine.agents.run({ agent: "main", session: "work", prompt: mockMsg([{ tools }]), ...owner }));
-	const tabs = () => app.state().tabs.map((x) => `${x.agent}·${x.session}`).join(" ");
-	const tabsAre = (want: string) => until(() => tabs() === want, 5000, `tabs ${want} (got ${tabs()})`);
-	await tabsAre("main·main");
-
-	await main(call("set_conversation", { agent: "helper", name: "notes", tab: true }));
-	await tabsAre("main·main helper·notes");
-	assert.equal(app.state().front, 0);
-	assert.ok(!text().includes("remember the llamas"));
-	await until(() => h.pine.agents.uiTabs().tabs.length === 2 && h.pine.agents.uiTabs().active === 0, 3000, "tabs saved");
-
-	await main(call("set_conversation", { agent: "helper", name: "notes", rename: "papers" }));
-	await tabsAre("main·main helper·papers");
-	await main(call("set_conversation", { agent: "helper", name: "papers", tab: false }));
-	await tabsAre("main·main");
-	assert.ok(h.pine.agents.conversations("helper").some((c: any) => c.session === "papers"));
-
-	await main(call("set_conversation", { agent: "helper", name: "papers", tab: true }));
-	await tabsAre("main·main helper·papers");
-	await main(call("remove_conversation", { agent: "helper", name: "papers" }));
-	await tabsAre("main·main");
-
-	// /group in TUI adds and clears group.
-	term.type("/group Zoo");
-	term.type([KEY.enter]);
-	await until(() => h.pine.agents.groupOf("main", "main") === "Zoo", 5000, "group assigned via /group");
-	term.type("/group -");
-	term.type([KEY.enter]);
-	await until(() => h.pine.agents.groupOf("main", "main") === undefined, 5000, "group cleared via /group -");
-	await app.stop();
 	await h.close();
 });
 

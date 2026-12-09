@@ -167,10 +167,17 @@ export async function startMock(opts = {}) {
 			})}\n\n`;
 		const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 		let aborted = false;
-		res.once("close", () => {
+		const sock = req.socket;
+		const markAborted = () => {
 			if (!res.writableEnded) aborted = true;
+		};
+		res.once("close", () => {
+			markAborted();
+			sock?.off("close", markAborted);
 		});
-		const gone = () => aborted || res.destroyed;
+		res.once("finish", () => sock?.off("close", markAborted));
+		sock?.once("close", markAborted);
+		const gone = () => aborted || res.destroyed || Boolean(sock?.destroyed);
 
 		if (step.delayMs) await sleep(step.delayMs);
 		if (typeof step.until === "function") for (const end = Date.now() + 10_000; !step.until() && Date.now() < end && !gone(); ) await sleep(10);

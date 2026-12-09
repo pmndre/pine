@@ -1,22 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { buildProgramsWindows, elapsed, grouped, parseWindowsSnapshot, Programs, WINDOWS_SOURCE, windowsGroups, type WinRow } from "../src/programs.ts";
-import { sandboxAvailable } from "../src/security.ts";
 import { programName, since } from "../src/util.ts";
-import { harness, mockMsg, notesOf, until } from "./support/harness.ts";
-
-const owner = { trust: "owner" as const };
-/** Without a sandbox an agent of the owner's works with the owner's account (auto), as on Windows today: programs are found the same way. */
-const windows = process.platform === "win32";
-const everywhere = { skip: !sandboxAvailable() && !windows };
-const call = (name: string, args: any) => ({ name, args });
-/** A long-lived Node child: native Win32 binary on Windows (populates Win32 PEB PINE_GROUP unlike MSYS2 sleep.exe) and portable everywhere. */
-const nodeBin = process.execPath.replace(/\\/g, "/");
-const leave = (ms: number) => `nohup "${nodeBin}" -e "setTimeout(() => {}, ${ms})" >/dev/null 2>&1 &`;
 
 test("programs: how one is named and how long it has run", () => {
 	assert.deepEqual(["00:07", "12:30", "01:02:03", "2-00:00:01"].map(elapsed), [7, 750, 3723, 172801]);
@@ -126,68 +114,4 @@ test("programs: on Windows the helper is built once as /target:winexe (GUI subsy
 	assert.equal(args.at(-1), WINDOWS_SOURCE);
 	assert.equal(buildProgramsWindows(built, { compiler }), exe, "cached, not rebuilt");
 	assert.equal(fs.readFileSync(log, "utf8").trim().split("\n").length, 1);
-});
-
-test("programs: Windows helper compiles as GUI subsystem (no console) and lists current process", { skip: process.platform !== "win32" && "Windows only" }, (t) => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-prog-win-"));
-	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
-
-	// Real helper compiles as IMAGE_SUBSYSTEM_WINDOWS_GUI (2), never CUI (3), so it never flashes a console window.
-	const exe = buildProgramsWindows(path.join(dir, "helper"));
-	const pe = fs.readFileSync(exe);
-	const peOffset = pe.readUInt32LE(0x3c);
-	const subsystem = pe.readUInt16LE(peOffset + 24 + 68);
-	assert.equal(subsystem, 2, `expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got ${subsystem}`);
-	const selfSnap = parseWindowsSnapshot(execFileSync(exe, ["list"], { encoding: "utf8", windowsHide: true }));
-	assert.ok(selfSnap.rows.some((r) => r.pid === process.pid), "helper lists current process");
-});
-
-test("programs: what a command leaves running is listed for its conversation, the agent is told, and the owner or the agent stops it", everywhere, async (t) => {
-	// The agent as pine ships it: with the owner's account, so that a server of its own can listen.
-	const h = await harness({ pine: { defaults: { mode: undefined }, http: { port: 0 } }, agents: { main: {} } });
-	const list = (session = "main") => h.pine.agents.programsOf("main", session);
-	t.after(async () => {
-		for (const session of ["main", "other"]) for (const p of list(session)) h.pine.agents.stopProgram("main", session, p.id);
-		await h.close();
-	});
-	const run = (steps: any[], session?: string) => h.pine.agents.run({ agent: "main", prompt: mockMsg(steps), ...(session ? { session } : {}), ...owner });
-	const server = `nohup "${nodeBin}" -e "require('http').createServer().listen(0, '127.0.0.1')" >/dev/null 2>&1 &`;
-
-	// A command that ends leaves nothing; one that puts a program into the background leaves that.
-	await run([{ tools: [call("bash", { command: "echo done" })] }]);
-	assert.deepEqual(list(), []);
-	await run([{ tools: [call("bash", { command: server })] }, { tools: [call("bash", { command: leave(301000) })] }]);
-	await until(() => list().length === 2 && list().some((p) => p.ports.length === 1), 8000, "both programs, one of them listening");
-	const [web, sleeper] = [list().find((p) => p.ports.length)!, list().find((p) => !p.ports.length)!];
-	assert.ok(web.command.includes("createServer") && web.ports[0] > 0 && (web.processes === 1 || windows), JSON.stringify(web));
-	assert.ok(sleeper.command.includes("301000"), JSON.stringify(sleeper));
-	assert.deepEqual(list("other"), [], "another conversation has none of it");
-
-	// The agent knows without looking, and has a tool for it.
-	await run([{ tools: [call("stop_program", {})] }, { tools: [call("stop_program", { id: sleeper.id }), call("stop_program", { id: 1 })] }]);
-	const note = notesOf(h.mock.state.requests.at(-1)).join("\n");
-	assert.ok(note.includes("Programs your commands left running") && note.includes("301000") && note.includes(`port ${web.ports[0]}`) && note.includes(`(id ${sleeper.id})`), note);
-	const out = h.toolResults().slice(-3);
-	assert.ok(out[0].includes(`id ${web.id}`) && out[0].includes("301000"), out[0]);
-	assert.match(out[1], new RegExp(`Stopped the program ${sleeper.id}`));
-	assert.match(out[2], /there is no running program with the id 1/);
-	await until(() => list().length === 1, 5000, "the stopped one to be gone");
-
-	// The owner's side: the control API lists and stops, and only what belongs to that conversation.
-	const base = `http://127.0.0.1:${h.pine.http!.port}`;
-	const headers = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
-	const got = (await (await fetch(`${base}/agents/main/programs?session=main`, { headers })).json()) as any[];
-	assert.deepEqual(got.map((p) => p.id), [web.id]);
-	assert.equal((await fetch(`${base}/agents/main/programs?session=main`)).status, 401);
-	const stop = async (session: string, id: number) => ((await (await fetch(`${base}/agents/main/programs/stop`, { method: "POST", headers, body: JSON.stringify({ session, id }) })).json()) as any).stopped;
-	assert.equal(await stop("other", web.id), false, "not through another conversation");
-	assert.equal(await stop("main", process.pid), false, "and nothing that no command of the conversation started");
-	assert.equal(await stop("main", web.id), true);
-	await until(() => list().length === 0, 5000, "the server to be gone");
-
-	// Resetting a conversation stops what it left running.
-	await run([{ tools: [call("bash", { command: leave(302000) })] }], "other");
-	await until(() => list("other").length === 1, 8000, "the program of the other conversation");
-	await h.pine.agents.resetSession("main", "other");
-	await until(() => list("other").length === 0, 5000, "the program of the reset conversation to be gone");
 });

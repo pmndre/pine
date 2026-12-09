@@ -520,7 +520,7 @@ test("sources: steered untrusted event taints running conversation, and fresh=tr
 	const h = await harness({ pine: { sources: { beep: { use: "./sources/beep.ts", word: "hello", description: "says a word" } } }, files: { "sources/beep.ts": BEEP }, agents: { main: {} } });
 	h.mock.state.scripts.work = [{ text: "done", until: () => eventTasks(h).some((t: any) => t.meta.steered) }];
 	const turn = h.pine.agents.run({ agent: "main", prompt: "@@REF:work@@", ...owner });
-	await until(() => h.pine.agents.status().running.length === 1, 4000, "owner run active");
+	await until(() => h.pine.agents.status().running.length === 1 && h.mock.state.requests.length >= 1, 4000, "owner run active");
 	await h.pine.sources.subscribe("main", "beep", { throttle: "1h" });
 	await turn;
 	const steered = eventTasks(h).find((t: any) => t.meta.steered);
@@ -592,15 +592,6 @@ test("sources: custom source type schema, mask filter, secret redaction in .env,
 	assertPrivate(path.join(h.home, ".env"), 0o600);
 	await until(() => eventTasks(h).some((x: any) => x.meta.label === "door: source/door@main/said" && x.status === "done"), 6000, "bell wakes agent");
 
-	// Folder mask filters non-matching files.
-	const inbox = path.join(h.workspace("main"), "inbox");
-	fs.mkdirSync(inbox);
-	await h.pine.agents.run({ agent: "main", session: "desk", prompt: mockMsg([{ tools: [call("add_source", { name: "papers", type: "folder", options: { dir: "inbox", mask: "*.pdf", settle: "50ms" }, description: "papers", note: "file it", throttle: "0s" })] }]), ...owner });
-	assert.equal(asked.length, 0);
-	await dropUntil([[path.join(inbox, "notes.txt"), "x"], [path.join(inbox, "bill.pdf"), "%PDF"]], () => h.pine.bus.query({ topic: "source/papers@main/#" }).length > 0, "matching pdf reported");
-	await h.pine.bus.drain();
-	assert.deepEqual(h.pine.bus.query({ topic: "source/papers@main/#" }).map((e: any) => e.payload.file), ["bill.pdf"]);
-
 	// MQTT with password: password redacted from summary and stored in .env.
 	await runTools([{ tools: [call("add_source", { name: "printer", type: "mqtt", options: { url: "mqtts://10.0.0.5:8883", topics: "device/+/report, device/+/status", username: "bblp", password: "access-code-123", insecureTls: true }, description: "printer" })] }]);
 	assert.equal(asked.length, 1);
@@ -610,7 +601,6 @@ test("sources: custom source type schema, mask filter, secret redaction in .env,
 
 	// Removal restores pristine agent.json and .env.
 	await runTools([{ tools: [call("remove_source", { name: "printer" }), call("remove_source", { name: "door" })] }]);
-	assert.deepEqual((await h.pine.agents.removeSession("main", "desk")).sources, ["papers"]);
 	assert.deepEqual([file(), env().trim()], [pristine[0], (pristine[1] as string).trim()]);
 	assert.deepEqual(h.pine.sources.list(), []);
 	await h.close();

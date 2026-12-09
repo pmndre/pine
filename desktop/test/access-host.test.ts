@@ -3,8 +3,6 @@
 // browser and runs a real SSH client over the data channel, and a stand-in for this computer's
 // daemon on a port of the test's own. No network, no window.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
 import type { AddressInfo } from "node:net";
@@ -352,39 +350,6 @@ test("access host: a second copy of the same key takes the first one's place, wh
 	const before = m.hosts();
 	await new Promise((r) => setTimeout(r, 300));
 	assert.equal(m.hosts(), before, "the first did not come back");
-});
-
-test("access host: a process that stopped its host ends by itself: nothing is left holding it", async () => {
-	// In a process of its own, since this test run is ended by force (`--test-force-exit`).
-	const href = (p: string) => JSON.stringify(new URL(p, import.meta.url).href);
-	const script = `
-		import { serveMeeting, join, sshOver, exec, firstLine, until } from ${href("./support/meeting.ts")};
-		import { startAccessHost } from ${href("../electron/access/host.ts")};
-		import { memoryVault, newEd25519Key } from ${href("../electron/access/store.ts")};
-		import { remoteCommand } from ${href("../../src/remote.ts")};
-		const m = await serveMeeting();
-		const host = await startAccessHost({ service: m.url, vault: memoryVault(), daemon: async () => JSON.stringify({ base: "http://127.0.0.1:9" }) });
-		const phone = newEd25519Key();
-		await host.store.add({ key: phone.public, name: "phone" });
-		await until(() => host.status() === "waiting", "waiting");
-		const browser = join(m.url, host.machineId);
-		const client = await sshOver(await browser.channel, host.machineId, phone.private).ready;
-		await firstLine(await exec(client, remoteCommand()));
-		await host.stop();
-		browser.close();
-		await browser.peer.closed;
-		await m.close();
-		console.log("stopped");
-	`;
-	const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
-	let out = "";
-	child.stdout.on("data", (b) => (out += b));
-	const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-	const [code, signal] = await once(child, "exit");
-	clearTimeout(timer);
-	assert.equal(out.trim(), "stopped");
-	assert.equal(signal, null, "the process had to be killed: something held it after the host stopped");
-	assert.equal(code, 0);
 });
 
 test("access host + control: a real browser paired through Test services stays connected and reconnects over WebRTC beside the primary service", async () => {

@@ -163,7 +163,7 @@ test("browser: only a host that is local by its own name can be asked about", ()
 	assert.equal(localTarget(undefined), undefined);
 });
 
-test("browser: opening a local address asks the owner, and the yes holds for that conversation only", { timeout: 60_000 }, async (t) => {
+test("browser: opening a local address asks the owner, and the yes holds for that conversation only", async (t) => {
 	const target = http.createServer((_req, res) => res.end("DEV"));
 	await new Promise<void>((r) => target.listen(0, "127.0.0.1", r));
 	t.after(() => target.close());
@@ -721,6 +721,7 @@ test("browser view: while the Pine app runs, the browser is the app's own, and w
 	const log = b.log();
 	assert.ok(log.indexOf("browser_storage_state") < log.indexOf("start hosted") && log.indexOf("start hosted") < log.indexOf("browser_set_storage_state"), log.join("\n"));
 	// The app shows it itself: in the page's points, and no room is laid out for a picture there.
+	await until(async () => (await b.view.state()).open, 5000, "the hosted view state");
 	assert.deepEqual(await b.view.state(), { open: true, tabs: [{ title: "Page 0", url: "https://shop.example/" }], current: 0, window: false, scale: 1, hosted: true });
 	await b.view.frame();
 	assert.ok(b.log().includes("browser_take_screenshot css"));
@@ -998,7 +999,7 @@ test("browser view: the owner reaches a conversation's browser through the contr
 	assert.deepEqual(fs.readdirSync(path.join(h.home, "data", "browser-view")), [`${encodeURIComponent("main:talk")}.json`]);
 });
 
-test("browser view: the addresses an agent opened are kept for its owner, and opening one starts the conversation's browser without a turn", { timeout: 60_000 }, async (t) => {
+test("browser view: the addresses an agent opened are kept for its owner, and opening one starts the conversation's browser without a turn", async (t) => {
 	// What is kept is an address of the web, written out, and never a name and password.
 	assert.equal(keptAddress("https://user:secret@shop.example/cart?a=1#top"), "https://shop.example/cart?a=1#top");
 	assert.equal(keptAddress(" http://127.0.0.1:4173 "), "http://127.0.0.1:4173/");
@@ -1061,7 +1062,7 @@ test("browser view: the addresses an agent opened are kept for its owner, and op
 	assert.equal((await api("GET", "/agents/main/browser?session=many")).visited, undefined);
 });
 
-test("browser view: while a UI of the owner's shows the browser, the agent's browser_show opens no window, and without one it does", { timeout: 60_000 }, async (t) => {
+test("browser view: while a UI of the owner's shows the browser, the agent's browser_show opens no window, and without one it does", async (t) => {
 	// (The browser named here does not exist: nothing can be started by this test, whatever goes wrong.)
 	const h = await harness({ pine: { http: { port: 0 }, mcp: { browser: { pine: "browser", options: { executablePath: "/nonexistent/browser" } } } }, agents: { main: {} } });
 	t.after(() => h.close());

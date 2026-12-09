@@ -78,9 +78,10 @@ test("resetting the conversation or taking back the message stops sub-agents it 
 	let released = false;
 	h.mock.state.scripts.slow = [{ until: () => released, text: "TOO-LATE" }];
 	const start = async (session: string) => {
+		const before = h.mock.state.requests.length;
 		await h.pine.agents.run({ agent: "main", session, prompt: `GO ${mockMsg([{ tools: [call("subagent", { tasks: ["@@REF:slow@@"], wait: false })] }, { text: "ok" }])}`, ...owner });
 		const child = h.pine.tasks.list({ agent: "main", limit: 100 }).find((t) => t.kind === "subagent" && t.status !== "cancelled")!;
-		await until(() => h.pine.tasks.get(child.id)?.status === "running", 5000, "the sub-agent at work");
+		await until(() => h.pine.tasks.get(child.id)?.status === "running" && h.mock.state.requests.length > before + 2, 5000, "the sub-agent at work");
 		return child.id;
 	};
 

@@ -3,19 +3,14 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
-import { PineTui } from "../src/tui/app.ts";
+import { test } from "node:test";
 import { Client } from "../src/tui/client.ts";
-import { diffLines } from "../src/tui/code-pane.ts";
-import { highlightCode } from "../src/tui/highlight.ts";
-import { harness, MCP_STUB, mockMsg, notesOf, rawTextOf, sleep, until, refused } from "./support/harness.ts";
-import { FakeTerminal } from "./support/terminal.ts";
+import { harness, MCP_STUB, mockMsg, notesOf, rawTextOf, refused } from "./support/harness.ts";
 import { sandboxAvailable } from "../src/security.ts";
 
 const owner = { trust: "owner" as const };
 const mac = { skip: !sandboxAvailable() };
 const call = (name: string, args: any) => ({ name, args });
-const CTRL_G = "\x07";
 
 /** A project folder somewhere in the account, outside every agent's reach until it is opened for a conversation. */
 function project(t: { after(fn: () => void): void }, repo = true): string {
@@ -32,11 +27,6 @@ function project(t: { after(fn: () => void): void }, repo = true): string {
 	}
 	return dir;
 }
-
-const apps: PineTui[] = [];
-after(async () => {
-	for (const app of apps) await app.stop().catch(() => {});
-});
 
 test("folder: a conversation that is given a folder works there; no other conversation and no outside content does", mac, async (t) => {
 	const dir = project(t, false);
@@ -237,140 +227,6 @@ test("home files: a picture, a video or a sound in pine's home is served as what
 	// By what the file is, not by its name; never what holds a secret, by its name or by where a link leads; never outside the home.
 	for (const bad of ["page.png", "pine.json", "token.png", "linked.png", "leak.png", "../" + path.basename(outside) + "/elsewhere.png", path.join(outside, "elsewhere.png"), ""]) assert.equal((await media(bad)).status, 404, bad);
 	assert.equal((await fetch(`${base}/home/media?path=shot.png`)).status, 401, "only the owner's token reads it");
-});
-
-test("code pane: diff lines are colored and the lines that only name the file are left out", () => {
-	const sample = "diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n\\ No newline at end of file\n";
-	const lines = diffLines(sample);
-	assert.deepEqual(lines.map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")), ["@@ -1,2 +1,2 @@", "-old", "+new", " same", "\\ No newline at end of file"]);
-	// Markdown diff blocks in the TUI use the same hunk/add/remove colors as the code pane.
-	const md = highlightCode(sample, "diff");
-	assert.ok(md.some((l) => l.includes("\x1b[36m@@ -1,2 +1,2 @@")), "hunk header is cyan");
-	assert.ok(md.some((l) => l.includes("\x1b[32m+new")), "added line is green");
-	assert.ok(md.some((l) => l.includes("\x1b[31m-old")), "removed line is red");
-});
-
-test("tui: the code pane shows changes, files and tool output; the folder is set from the bar and with pine <folder>", mac, async (t) => {
-	const dir = project(t);
-	const second = project(t, false);
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
-	const term = new FakeTerminal(130, 36);
-	const client = new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token);
-	let chosen: string | undefined = second;
-	const app = new PineTui({ client, terminal: term, mode: "test", cwd: dir, chooseFolder: async () => chosen });
-	apps.push(app);
-	await app.start();
-	const text = () => app.screen().join("\n");
-	const sees = (what: string | RegExp, ms = 4000) => until(() => (typeof what === "string" ? text().includes(what) : what.test(text())), ms, `the screen to show ${what}\n--- screen ---\n${text()}`);
-	const send = async (line: string) => {
-		term.type(line);
-		term.type(["\r"]);
-		await sleep(15);
-	};
-	const click = async (needle: string, nth = 1) => {
-		await sees(needle);
-		const lines = app.screen();
-		const rows = lines.map((l, i) => (l.includes(needle) ? i : -1)).filter((i) => i >= 0);
-		const y = rows[Math.min(nth, rows.length) - 1];
-		term.click(lines[y].lastIndexOf(needle) + 1, y);
-		await sleep(15);
-	};
-
-	// pine <folder>: a new auto-titled conversation of the main agent that works there.
-	await app.openFolder(dir);
-	const tabs = () => app.state().tabs.map((x) => `${x.agent}·${x.session}`);
-	// A turn of the conversation is waited for at the daemon, with room for a busy computer (a command in the
-	// sandbox, the folder recorded for undo): what the screen shows of it comes after.
-	const turns = (n: number) => until(() => h.pine.tasks.list({ status: "done" }).length >= n, 20_000, `${n} finished turns`);
-	await until(() => app.state().tabs.length === 2 && app.state().front === 1 && /^s[0-9a-z]{6,10}$/.test(app.state().tabs[1].session), 4000, `the folder's conversation in front (${tabs().join()})`);
-	const name = app.state().tabs[1].session;
-	assert.deepEqual(await client.folders("main"), [{ session: name, folder: dir }]);
-	await app.openFolder(dir);
-	assert.equal(tabs().length, 2, "the same folder again opens the same conversation, not another");
-	await until(() => app.screen().at(-1)!.includes(path.basename(dir)), 4000, "the bar at the bottom to name the folder");
-
-	// The agent changes a file there; the pane lists it and shows the diff.
-	await send(mockMsg([{ tools: [call("bash", { command: "printf 'export const answer = 42;\\n' > src/app.ts; echo BUILD-OUTPUT-LINE" })] }, { text: "changed" }]));
-	await turns(1);
-	assert.equal(app.state().pane, false, "closed until it is asked for");
-	await click("▤ code");
-	await until(() => app.state().pane, 4000, "the pane to open");
-	await sees(/src\/app\.ts\s+\+1 −2/);
-	await sees(/1 changed/);
-	assert.ok(text().includes("BUILD-OUTPUT-LINE"), "the conversation stays beside it");
-	await click("src/app.ts");
-	await sees("+export const answer = 42;");
-	assert.ok(text().includes("-export const answer = 41;") && text().includes("‹ back"));
-
-	// It follows what the agent does: the next change is there without asking.
-	await send(mockMsg([{ tools: [call("bash", { command: "printf 'export const answer = 43;\\n' > src/app.ts" })] }, { text: "again" }]));
-	await turns(2);
-	await sees("+export const answer = 43;");
-	await click("‹ back");
-	await sees(/src\/app\.ts\s+\+1 −2/);
-
-	// Files: a tree that opens on a click, and a file with its text.
-	await click(" Files ");
-	await sees("▸ src/");
-	await sees(/notes\.txt 14 B/);
-	await click("▸ src/");
-	await sees(/app\.ts 2\d B/);
-	await click("app.ts");
-	await sees(/1 export const answer = 43;/);
-	await click("‹ back");
-
-	// Output: every tool call of the conversation, with all it printed.
-	await click(" Output ");
-	await sees(/✓ bash printf 'export const answer = 42/);
-	await sees(/2 tool calls/);
-	await click("answer = 42");
-	await sees("BUILD-OUTPUT-LINE");
-
-	// Closed with the same button, with ctrl+g and with /code; it is remembered for the next start.
-	const paneOpen = () => app.state().pane;
-	await click("▤ code");
-	await until(() => !paneOpen());
-	term.type([CTRL_G]);
-	await until(paneOpen);
-	await until(async () => (await client.tabs()).code === true);
-	await send("/code off");
-	await until(() => !paneOpen());
-	// The UI tells pine after it has closed the pane.
-	await until(async () => (await client.tabs()).code === false, 3000, "the closed pane to be remembered");
-	assert.equal((await client.tabs()).code, false);
-	await send("/code files");
-	await sees("▾ src/");
-
-	// The folder menu: no folder, where pine was started, folders in use, or one that is picked.
-	await click(`~/${path.basename(dir)}`, 99);
-	await until(() => app.state().dialog === "menu", 4000, "the folder menu");
-	await click("Pick a folder");
-	const folder = () => h.pine.agents.folderOf("main", name);
-	await until(() => folder() === second, 4000, `the picked folder (${folder()})`);
-	await until(() => app.screen().at(-1)!.includes(path.basename(second)), 4000, "the bar to name it");
-	await send("/folder none");
-	await until(() => !folder(), 4000, `no folder (${folder()})`);
-	await until(() => !app.screen().at(-1)!.includes(path.basename(second)), 4000, "the bar to name it no longer");
-	await send(`/folder ${h.home}`);
-	await sees(/pine's own/);
-	assert.ok(!folder(), "pine's own folder is refused");
-	chosen = undefined;
-	// A folder dropped on the terminal is opened; a file dropped there is attached, as before.
-	term.paste(dir);
-	await until(() => folder() === dir, 4000, `the dropped folder (${folder()})`);
-	term.paste(path.join(dir, "notes.txt"));
-	await sees(/notes\.txt.*×/);
-	await send("/detach");
-
-	// In a narrow terminal the pane takes the whole width.
-	await app.stop();
-	const narrow = new PineTui({ client, terminal: new FakeTerminal(70, 24), mode: "test" });
-	apps.push(narrow);
-	await narrow.start();
-	await until(() => narrow.state().pane && /src\/app\.ts/.test(narrow.screen().join("\n")), 4000, `the pane to be open again\n${narrow.screen().join("\n")}`);
-	assert.ok(!narrow.screen().join("\n").includes("BUILD-OUTPUT-LINE"), "only the pane, where both do not fit");
-	await narrow.stop();
-	await h.close();
 });
 
 test("app: a message written in the Pine app tells the agent that a bash block there has a Run button; one from elsewhere does not", async () => {

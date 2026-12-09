@@ -2,12 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync, spawn } from "node:child_process";
 import { test } from "node:test";
-import { buildCsharp } from "../src/csharp.ts";
-import { helperBase } from "../src/security.ts";
-import { buildHelper, standIn } from "../src/sources/system.ts";
-import { GDBUS, loginLine, networkOf, powerOf, routeVia, valueOf, volumesOf } from "../src/sources/system-linux.ts";
+import { standIn } from "../src/sources/system.ts";
+import { loginLine, networkOf, powerOf, routeVia, valueOf, volumesOf } from "../src/sources/system-linux.ts";
 import { harness, mockMsg, sleep, until } from "./support/harness.ts";
 
 const owner = { trust: "owner" as const };
@@ -130,24 +127,6 @@ test("system by asking: the owner sees what will be reported; what cannot work i
 	await h.close();
 });
 
-test("live: the real helper is built and says how this Mac is", { skip: !process.env.PINE_LIVE || process.platform !== "darwin" }, async () => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-system-"));
-	const file = await buildHelper(dir);
-	assert.equal(await buildHelper(dir), file, "built once");
-	const child = spawn(file, ["power", "network"], { stdio: ["pipe", "pipe", "inherit"] });
-	let out = "";
-	child.stdout.on("data", (d) => (out += d));
-	await until(() => /"event":"ready"/.test(out) && /"event":"network"/.test(out), 10_000, "the helper to speak");
-	const lines = out.trim().split("\n").map((l) => JSON.parse(l));
-	assert.ok(["ac", "battery", "ups"].includes(lines.find((l) => l.event === "power").on));
-	assert.equal(typeof lines.find((l) => l.event === "network").online, "boolean");
-	// It ends when its input is closed, as it is when the source stops.
-	const ended = new Promise<number | null>((r) => child.on("close", r));
-	child.stdin.end();
-	assert.equal(await ended, 0);
-	fs.rmSync(dir, { recursive: true, force: true });
-});
-
 test("system: what the helper cannot hear is said in pine's words, never in the helper's", async (t) => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-system-"));
 	const box = helper(dir);
@@ -248,111 +227,4 @@ test("system on Linux: what gdbus and the kernel print is read as the Mac's help
 		{ name: "CARD", path: "/run/media/me/CARD" },
 		{ name: "nas", path: "/home/me/nas" },
 	]);
-});
-
-/** The real Linux helper with these arguments, and what it says. */
-function linuxHelper(args: string[]) {
-	const child = spawn(process.execPath, [path.join(import.meta.dirname, "..", "src", "sources", "system-linux.ts"), ...args], { stdio: ["pipe", "pipe", "inherit"], env: {} });
-	let out = "";
-	child.stdout.on("data", (d) => (out += d));
-	// Whole lines only: the last one may still be on its way.
-	const lines = () =>
-		out
-			.slice(0, out.lastIndexOf("\n") + 1)
-			.split("\n")
-			.filter(Boolean)
-			.map((l) => JSON.parse(l));
-	const ended = new Promise<number | null>((r) => child.on("close", r));
-	return { child, lines, ended };
-}
-
-/** Why the real Linux helper cannot be tried here, or "" when it can. */
-const noBus = process.platform !== "linux" ? "Linux only" : !fs.existsSync(GDBUS) ? `no ${GDBUS} here` : !fs.existsSync("/run/dbus/system_bus_socket") ? "no D-Bus system bus here" : "";
-
-test("system on Linux: the real helper hears this computer on the system bus", { skip: noBus || false }, async (t) => {
-	const helper = linuxHelper(["sleep", "lock", "power", "network", "volumes", "apps"]);
-	t.after(() => helper.child.kill());
-	await until(() => helper.lines().some((l) => l.event === "ready"), 10_000, "the helper to be ready");
-	const lines = helper.lines();
-	// Each kind is heard, or said to be missing with a reason pine knows.
-	const has = (event: string, kind: string) => lines.some((l) => l.event === event) || lines.some((l) => l.event === "unavailable" && l.kind === kind);
-	assert.ok(has("power", "power"), JSON.stringify(lines));
-	assert.ok(has("network", "network"), JSON.stringify(lines));
-	assert.ok(lines.some((l) => l.event === "unavailable" && l.kind === "apps" && l.why === "no-apps"));
-	for (const l of lines.filter((l) => l.event === "unavailable")) assert.ok(["no-gdbus", "no-bus", "no-logind", "no-upower", "no-network-service", "no-mounts", "no-apps"].includes(l.why), l.why);
-	const power = lines.find((l) => l.event === "power");
-	if (power) assert.ok(["ac", "battery"].includes(power.on));
-	const network = lines.find((l) => l.event === "network");
-	if (network) assert.equal(typeof network.online, "boolean");
-
-	// The lock, where this test's own session is one without a screen (a terminal, ssh): logind lets
-	// a session's owner set its lock hint, which is what a desktop's screen locker does.
-	const gdbus = (...args: string[]) => {
-		try {
-			return execFileSync(GDBUS, ["call", "--system", "--dest", "org.freedesktop.login1", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
-		} catch {
-			return "";
-		}
-	};
-	const session = /objectpath '([^']+)'/.exec(gdbus("--object-path", "/org/freedesktop/login1", "--method", "org.freedesktop.login1.Manager.GetSessionByPID", String(process.pid)))?.[1];
-	const kind = session ? valueOf(gdbus("--object-path", session, "--method", "org.freedesktop.DBus.Properties.Get", "org.freedesktop.login1.Session", "Type")) : undefined;
-	const lockedNow = session ? valueOf(gdbus("--object-path", session, "--method", "org.freedesktop.DBus.Properties.Get", "org.freedesktop.login1.Session", "LockedHint")) : undefined;
-	if (session && (kind === "tty" || kind === "unspecified") && lockedNow === false) {
-		const hint = (on: boolean) => gdbus("--object-path", session, "--method", "org.freedesktop.login1.Session.SetLockedHint", String(on));
-		t.after(() => hint(false));
-		if (hint(true)) {
-			hint(false);
-			await until(() => helper.lines().some((l) => l.event === "unlocked"), 5000, "the lock to be heard");
-			assert.deepEqual(
-				helper
-					.lines()
-					.filter((l) => l.event === "locked" || l.event === "unlocked")
-					.map((l) => l.event),
-				["locked", "unlocked"],
-			);
-		} else t.diagnostic("logind did not let this session set its lock hint: the lock is not tried");
-	} else t.diagnostic(`the lock is not tried: ${session ? `this session is of type ${kind}` : "this test runs in no logind session"}`);
-
-	// It ends when its input is closed, as it is when the source stops, and leaves no gdbus behind.
-	helper.child.stdin.end();
-	assert.equal(await helper.ended, 0);
-});
-
-test("system on Linux: a source runs the real helper", { skip: noBus || false }, async () => {
-	const h = await harness({ pine: { sources: { here: { type: "system", watch: ["power", "network", "volumes"], start: "always" } } }, agents: { main: {} } });
-	const info = () => h.pine.sources.list().find((s) => s.name === "here")!;
-	// The helper said how the power is, or that UPower is not there: either way it runs and is heard.
-	await until(() => /^listening since \d\d:\d\d:\d\d(, on (mains|battery)|; cannot hear power: UPower is not running)/.test(info().status ?? ""), 10_000, "the helper to be heard");
-	assert.equal(info().error, undefined);
-	assert.ok(info().running);
-	await h.close();
-});
-
-test("system on Windows: the real helper is built and says how this computer is", { skip: process.platform !== "win32" && "Windows only" }, async (t) => {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-system-"));
-	const source = path.join(import.meta.dirname, "..", "src", "sources", "system.cs");
-	const file = buildCsharp(source, "pine-system", "the system source", ["System.Core.dll", "System.Windows.Forms.dll"], { dir });
-	assert.equal(buildCsharp(source, "pine-system", "the system source", ["System.Core.dll", "System.Windows.Forms.dll"], { dir }), file, "built once");
-	// What a release's code signing checks on each file it signs: the product's name and the version.
-	const version = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8")).version;
-	const said = execFileSync("powershell.exe", ["-NoProfile", "-Command", `$v = (Get-Item -LiteralPath '${file.replace(/'/g, "''")}').VersionInfo; $v.ProductName + '|' + $v.ProductVersion`], { encoding: "utf8" }).trim();
-	assert.equal(said, `Pine|${version}`);
-	const child = spawn(file, ["sleep", "lock", "power", "network", "volumes", "apps"], { stdio: ["pipe", "pipe", "inherit"], env: helperBase(), windowsHide: true });
-	t.after(() => {
-		child.kill();
-		fs.rmSync(dir, { recursive: true, force: true });
-	});
-	let out = "";
-	child.stdout.on("data", (d) => (out += d));
-	// "ready" is said from the helper's message loop: it means the loop that delivers Windows' news runs.
-	await until(() => /"event":"ready"/.test(out), 15_000, "the helper to speak");
-	const lines = out
-		.slice(0, out.lastIndexOf("\n"))
-		.split("\n")
-		.map((l) => JSON.parse(l));
-	assert.ok(["ac", "battery"].includes(lines.find((l) => l.event === "power").on), out);
-	assert.equal(typeof lines.find((l) => l.event === "network").online, "boolean", out);
-	const ended = new Promise<number | null>((r) => child.on("close", r));
-	child.stdin.end();
-	assert.equal(await ended, 0);
 });

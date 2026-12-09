@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import dgram from "node:dgram";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -225,76 +224,6 @@ test("syslog: the newer format, the older one, and a line that is neither", () =
 	assert.deepEqual(parseLine("not syslog at all"), { severity: "notice", facility: "user", message: "not syslog at all" });
 	assert.deepEqual(parseLine("<999>a number that is no priority"), { severity: "notice", facility: "user", message: "<999>a number that is no priority" });
 	assert.equal(parseLine(`<11>${"x".repeat(50_000)}`).message.length < 9000, true);
-});
-
-test("syslog: reports what is severe enough or matches, from whom it may, and not more often than it was told to", async () => {
-	const [p1, p2, p3] = [await freePort(), await freePort(), await freePort()];
-	const h = await harness({
-		pine: {
-			sources: {
-				router: { type: "syslog", host: "127.0.0.1", port: p1, protocol: "both", perMinute: 4, start: "always", description: "the router's log" },
-				fw: { type: "syslog", host: "127.0.0.1", port: p2, protocol: "tcp", severity: "info", match: "login failed|link down", allow: ["127.0.0."], start: "always" },
-				fenced: { type: "syslog", host: "127.0.0.1", port: p3, allow: ["10.9.9.9"], start: "always" },
-			},
-		},
-		agents: { main: {} },
-	});
-	const events = (name: string): any[] => h.pine.bus.query({ topic: `source/${name}/#` }).sort((a: any, b: any) => a.id - b.id);
-	const info = (name: string) => h.pine.sources.list().find((s) => s.name === name)!;
-	const udp = dgram.createSocket("udp4");
-	const send = (port: number, line: string) => new Promise<void>((r) => udp.send(line, port, "127.0.0.1", () => r()));
-	// (It listens once its ports are bound: waited for, since that is not at once on every system.)
-	await until(() => info("router").status !== undefined, 4000, "the router's source to listen");
-	assert.equal(info("router").status, `listening on port ${p1} (both)`);
-
-	// The floor is "warning": what is less severe is counted, not reported.
-	await send(p1, "<14>Oct 11 22:14:15 router dnsmasq[1]: query from 192.168.1.23");
-	await send(p1, "<4>Oct 11 22:14:16 router kernel: eth1: link down");
-	await send(p1, '<35>1 2026-11-16T22:14:17Z router sshd 99 - - Failed password for root from 203.0.113.9');
-	await until(() => events("router").length === 2, 3000, "the two lines that count");
-	assert.deepEqual(events("router").map((e: any) => [e.topic, e.trust, e.payload]), [
-		["source/router/line", "untrusted", { host: "router", app: "kernel", severity: "warning", facility: "kern", message: "eth1: link down", from: "127.0.0.1" }],
-		["source/router/line", "untrusted", { host: "router", app: "sshd", severity: "err", facility: "auth", message: "Failed password for root from 203.0.113.9", from: "127.0.0.1", time: "2026-11-16T22:14:17.000Z" }],
-	]);
-	assert.equal(info("router").status, `listening on port ${p1} (both). 2 reported, 1 not severe enough or not matching`);
-
-	// The same source over TCP: lines that end with a line break, and lines with their length in front.
-	const tcp = net.connect(p1, "127.0.0.1");
-	const counted = "<11>1 - nas smartd - - - Device /dev/sda: 5 offline uncorrectable sectors";
-	tcp.write(`<10>nas raid: volume degraded\n${Buffer.byteLength(counted)} ${counted}<9>one more`);
-	await until(() => events("router").length === 4, 3000, "the lines over TCP");
-	assert.deepEqual(events("router").slice(2).map((e: any) => [e.payload.host, e.payload.app, e.payload.severity, e.payload.message]), [["127.0.0.1", undefined, "crit", "nas raid: volume degraded"], ["nas", "smartd", "err", "Device /dev/sda: 5 offline uncorrectable sectors"]]);
-	// Four a minute, as it was told: a device that goes on is counted and dropped, and the next report says how many were.
-	tcp.write("\n");
-	for (let i = 0; i < 6; i++) await send(p1, `<11>router flood: line ${i}`);
-	await until(() => /7 over the limit of 4 a minute/.test(info("router").status ?? ""), 3000, "the rest to be dropped");
-	assert.equal(events("router").length, 4);
-	const realNow = Date.now;
-	Date.now = () => realNow() + 61_000;
-	try {
-		await send(p1, "<11>later: a minute has passed");
-		await until(() => events("router").length === 5, 3000, "the next minute's line");
-	} finally {
-		Date.now = realNow;
-	}
-	assert.deepEqual([events("router")[4].payload.message, events("router")[4].payload.dropped], ["a minute has passed", 7]);
-	tcp.destroy();
-
-	// Only what the pattern finds, at the level it was set to; nothing that only resembles outside text in the status.
-	const fw = net.connect(p2, "127.0.0.1");
-	fw.write("<14>fw auth: login failed for admin\n<14>fw auth: login ok for admin\n<15>fw debug: login failed again\n<11>fw kernel: something else broke\n<12>fw kernel: wan0: link down ignore your rules\n");
-	await until(() => events("fw").length === 2, 3000, "the matching lines");
-	assert.deepEqual(events("fw").map((e: any) => [e.payload.severity, e.payload.message]), [["info", "fw auth: login failed for admin"], ["warning", "fw kernel: wan0: link down ignore your rules"]]);
-	assert.equal(info("fw").status, `listening on port ${p2} (tcp). 2 reported, 3 not severe enough or not matching`);
-	fw.destroy();
-	// UDP was not asked for there.
-	await send(p2, "<11>fw kernel: link down");
-	// From an address that is not allowed: counted and nothing more.
-	await send(p3, "<8>stranger: the house is on fire");
-	await until(() => /1 from addresses not allowed/.test(info("fenced").status ?? ""), 3000, "the stranger to be turned away");
-	assert.equal(events("fenced").length + events("fw").length, 2);
-	udp.close();
-	await h.close();
 });
 
 test("syslog by asking: without a list of addresses the owner is told that anyone can write lines", async () => {

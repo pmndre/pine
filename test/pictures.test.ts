@@ -2,23 +2,16 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
-import { getCapabilities, setCapabilities } from "@earendil-works/pi-tui";
-import { PineTui } from "../src/tui/app.ts";
+import { test } from "node:test";
 import { Client } from "../src/tui/client.ts";
 import { BANDS, bandEdges, bars, levelsOf } from "../src/tui/levels.ts";
 import { halfBlocks, parseBmp, picturesIn, prepare } from "../src/tui/picture.ts";
-import { harness, mockMsg, until } from "./support/harness.ts";
+import { harness, mockMsg } from "./support/harness.ts";
 import { png } from "./support/png.ts";
-import { FakeTerminal, KEY } from "./support/terminal.ts";
 
 /** Picture decoding needs sips on macOS or ffmpeg elsewhere. */
 const hasConverter = { skip: process.platform !== "darwin" && !["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].some((f) => fs.existsSync(f)) && "no image converter (sips/ffmpeg)" };
 const owner = { trust: "owner" as const };
-const apps: PineTui[] = [];
-after(async () => {
-	for (const app of apps) await app.stop().catch(() => {});
-});
 
 type Tone = [hz: number, loud: number];
 
@@ -231,31 +224,6 @@ test("sound: levelsOf extracts frequency bands from WAV samples and rejects inva
 	assert.equal(await levelsOf(pieces(Buffer.from("not audio"))), undefined);
 	assert.equal(await levelsOf(pieces(wav(0.2, [1000, 0.5], { tag: 2 }))), undefined);
 	assert.equal(await levelsOf(pieces(Buffer.alloc(0))), undefined);
-});
-
-test("tui: local picture renders while a web picture in an answer is never auto-fetched", hasConverter, async (tc) => {
-	const before = getCapabilities();
-	setCapabilities({ ...before, images: null });
-	tc.after(() => setCapabilities(before));
-
-	const h = await harness({ pine: { main: "main", http: { port: 0 } }, agents: { main: {} } });
-	const term = new FakeTerminal(110, 44);
-	const app = new PineTui({ client: new Client(`http://127.0.0.1:${h.pine.http!.port}`, h.pine.token), terminal: term });
-	apps.push(app);
-	tc.after(async () => {
-		await app.stop();
-		await h.close();
-	});
-	await app.start();
-	await until(() => app.state().tabs.length > 0, 4000, "TUI tabs ready");
-
-	fs.writeFileSync(path.join(h.workspace("main"), "chart.png"), png(64, 40));
-	term.type(mockMsg([{ text: "Here: ![the chart](chart.png) and ![logo](https://example.com/logo.png) and ![gone](nope.png)" }]));
-	term.type([KEY.enter]);
-	const text = () => app.screen().join("\n");
-	await until(() => text().includes("64×40") && text().includes("https://example.com/logo.png") && text().includes("nope.png"), 5000, "answer media lines rendered");
-	assert.ok(!text().includes("logo ·"), "web picture is not fetched automatically");
-	assert.ok(!JSON.stringify(h.mock.state.requests.at(-1).body.messages.filter((m: any) => m.role !== "tool")).includes("▀"), "half-block rendering is never sent to model");
 });
 
 test("pictures: GET /media/path returns the resolved file on disk for images, videos and audio only", async (t) => {

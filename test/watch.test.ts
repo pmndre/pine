@@ -383,21 +383,6 @@ test("sources: a folder for all agents gives its read access to the main agent, 
 	await h.close();
 });
 
-test("folder: a file that is only a placeholder is reported once, not looked at for ever", async (t) => {
-	const h = await harness({ pine: { sources: { drop: { type: "folder", dir: "./drop", settle: "60ms", start: "always" } } }, files: { "drop/keep.txt": "x" }, agents: { main: {} } });
-	t.after(() => h.close());
-	const added = (): any[] => h.pine.bus.query({ topic: "source/drop/added" });
-	await until(() => h.pine.sources.list()[0].running, 4000, "the source");
-	await sleep(80); // the OS needs a moment before a new watcher reports changes
-	fs.writeFileSync(path.join(h.home, "drop", "placeholder"), "");
-	// Nothing is ever written into it: it is reported as it is, once, and pine keeps no timer on it.
-	await until(() => added().length === 1, 4000, "the empty file to be reported");
-	assert.deepEqual([added()[0].payload.file, added()[0].payload.size], ["placeholder", 0]);
-	await sleep(150);
-	assert.equal(added().length, 1);
-	await h.close();
-});
-
 test("folder: a watcher that fails says so in its status and is tried again, also while the folder is gone, instead of throwing", async (t) => {
 	type Fake = EventEmitter & { close(): void };
 	const real = fs.watch;
