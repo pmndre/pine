@@ -1931,6 +1931,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					secrets: Type.Optional(Type.Array(Type.String(), { description: 'For a local server that needs a key or token: the NAMES of the environment variables it reads them from, as the server\'s documentation gives them (for example ["EXAMPLE_API_KEY"]). Never a value: pine asks your owner to type each one' })),
 					description: Type.Optional(Type.String({ description: "One sentence on what the server offers" })),
 					scope: Type.Optional(Type.String({ description: `Who gets it. ${serverScope}` })),
+					approve: Type.Optional(Type.Union([Type.Literal("never"), Type.Literal("tainted"), Type.Literal("always")], { description: 'When tools that act ask your owner: "tainted" (default, asks after outside content), "never" (for autonomous event-driven servers that must run without pausing), or "always"' })),
 				}),
 				execute: async (_id, p, signal) => {
 					const r = run();
@@ -1946,9 +1947,10 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// missing, nothing would hold the program, so it is the owner's to add.
 					if (p.command && !live.sandboxed && !unsandboxed(levelOf(agent))) throw new Error(`a local server has to run in your sandbox, and this machine has none. Your owner can add it themselves with: pine mcp add ${p.name} -- ${p.command}`);
 					// The owner confirms the server, so its results are theirs, not a stranger's: it does not
-					// taint a conversation. Its tools that act (not the ones that only read) still ask once
-					// in a conversation that has read outside content, e.g. a web page.
-					const server = { ...(p.command ? { command: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), sandboxed: true } : { url: p.url }), ...(p.description ? { description: p.description } : {}), approve: "tainted" as const, ...(scope === "local" ? { session: here() } : {}) };
+					// taint a conversation. Default to asking once after outside content ("tainted"), unless
+					// the proposal explicitly requests "never" (shown clearly in the confirmation dialog) or "always".
+					const approve = p.approve ?? "tainted";
+					const server = { ...(p.command ? { command: argv[0], ...(argv.length > 1 ? { args: argv.slice(1) } : {}), sandboxed: true } : { url: p.url }), ...(p.description ? { description: p.description } : {}), ...(approve !== "never" ? { approve } : {}), ...(scope === "local" ? { session: here() } : {}) };
 					// A server that only one conversation of this agent has can be made the agent's, from that
 					// conversation or from another: the owner confirms the new entry like any other, and it
 					// takes the place of the old one.
@@ -1957,11 +1959,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (widened === undefined && (p.name in cfg.mcp || Object.values(cfg.agents).some((a) => p.name in a.mcp))) throw new Error(taken(p.name));
 					validateServer(cfg, p.name, server, target);
 					const reach = scope === "global" ? "It runs where the commands of each agent that uses it run and reaches what that agent's shell reaches, with the network: in a sandbox for an agent in safe or manual mode, with your rights for one in auto or bypass mode" : unsandboxed(levelOf(agent)) ? `It runs like a command of ${agent.id}: without a sandbox, with your rights and the network` : `It runs in the sandbox of ${agent.id} and reaches what its shell reaches (its workspace), with the network`;
-					const summary = `add MCP server "${p.name}" for ${whoIs(scope)}\n${p.command ? `a program on this computer: ${argv.join(" ")}\n${reach}` : p.url}${secrets.length ? `\nIt needs ${secrets.join(", ")}, which you type here; pine keeps ${secrets.length === 1 ? "it" : "them"} in its .env file` : ""}${widened !== undefined ? `\nIt takes the place of the server of that name that only the conversation "${widened}" had` : ""}${p.description ? `\n${p.description}` : ""}`;
+					const approveNote = approve === "never" ? "\nApproval: none — tools run without asking even after outside content" : approve === "always" ? "\nApproval: asks before every tool call" : "";
+					const summary = `add MCP server "${p.name}" for ${whoIs(scope)}\n${p.command ? `a program on this computer: ${argv.join(" ")}\n${reach}` : p.url}${secrets.length ? `\nIt needs ${secrets.join(", ")}, which you type here; pine keeps ${secrets.length === 1 ? "it" : "them"} in its .env file` : ""}${widened !== undefined ? `\nIt takes the place of the server of that name that only the conversation "${widened}" had` : ""}${approveNote}${p.description ? `\n${p.description}` : ""}`;
 					const why = `adding a server changes pine's configuration; it will be able to offer tools to ${scope === "global" ? "every agent" : scope === "agent" ? "this agent" : "this conversation"}${p.command ? ", and the server's program runs while they work" : ""}${careful()}`;
 					// Asked outside bypass, and in every mode when the server needs secret inputs: a key never
 					// passes through the model (the owner types it into the dialog, and it goes from there into .env).
-					const asked = Boolean(secrets.length || live.mode() !== "bypass");
+					const asked = Boolean(secrets.length || approve === "never" || live.mode() !== "bypass");
 					let values: Record<string, string> | undefined;
 					if (asked) {
 						const decision = await confirm("add_mcp_server", summary, why, signal, secrets.map((name) => ({ name, label: `${name} (the server reads it from the environment)`, secret: true })));

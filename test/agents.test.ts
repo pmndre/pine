@@ -1238,3 +1238,93 @@ test("stopping a tainted owner prompt does not persist meta.tainted or reopen an
 	assert.equal(h.pine.agents.openQuestions("main", "s").length, 0, "answered question stays closed across restart");
 	await h.close();
 });
+
+test("cancelling a run drops unread steered background events while keeping owner prompts", async () => {
+	const h = await harness({ agents: { main: {} } });
+	let release = false;
+	h.mock.state.scripts.hung = [{ until: () => release, text: "NEVER" }];
+	const first = h.pine.agents.submit({ agent: "main", session: "s", prompt: "@@REF:hung@@", ...owner });
+	await until(() => h.pine.tasks.get(first.id)?.status === "running", 5000, "hung task running");
+
+	// Steer several background alerts plus one owner prompt into the hung run.
+	for (let i = 1; i <= 4; i++) {
+		h.pine.agents.submit({
+			agent: "main",
+			session: "s",
+			kind: "event",
+			label: "alerts: pending_batch",
+			prompt: `alert #${i}`,
+			whenBusy: "steer",
+			trust: "owner",
+			tainted: 'an event from the source "alerts"',
+		});
+	}
+	h.pine.agents.submit({ agent: "main", session: "s", kind: "prompt", prompt: mockMsg([{ text: "OWNER-AFTER-CANCEL" }]), whenBusy: "steer", ...owner });
+
+	assert.equal(h.pine.agents.cancel(first.id), true);
+	release = true;
+	await until(() => h.pine.tasks.get(first.id)?.status === "cancelled", 5000, "first cancelled");
+	await until(() => h.pine.tasks.list({ agent: "main", limit: 30 }).some((t) => t.meta.requeued && t.kind === "prompt" && t.status === "done"), 5000, "owner prompt ran");
+
+	const requeued = h.pine.tasks.list({ agent: "main", limit: 30 }).filter((t) => t.meta.requeued);
+	assert.equal(requeued.filter((t) => t.kind === "event").length, 0, "steered background events were dropped on cancel");
+	assert.equal(requeued.filter((t) => t.kind === "prompt").length, 1, "steered owner prompt was still requeued");
+	await h.close();
+});
+
+test("steered background events that remain unread when a run times out coalesce into one lower-priority turn", async () => {
+	const h = await harness({ agents: { main: { agent: { taskTimeoutSec: 0.3 } } } });
+	let release = false;
+	h.mock.state.scripts.busy = [{ until: () => release, text: "NEVER" }];
+	const first = h.pine.agents.submit({ agent: "main", session: "s", prompt: "@@REF:busy@@", ...owner });
+	await until(() => h.pine.tasks.get(first.id)?.status === "running" && h.mock.state.requests.length >= 1, 5000, "first task at model");
+	for (let i = 1; i <= 5; i++) {
+		h.pine.agents.submit({
+			agent: "main",
+			session: "s",
+			kind: "event",
+			label: "alerts: pending_batch",
+			prompt: `alert #${i}`,
+			whenBusy: "steer",
+			trust: "owner",
+		});
+	}
+	await until(() => h.pine.tasks.get(first.id)?.status === "failed", 5000, "first timed out");
+	release = true;
+	await until(() => h.pine.tasks.list({ agent: "main", limit: 30 }).some((t) => t.meta.requeued && t.kind === "event" && t.status === "done"), 5000, "coalesced event done");
+
+	const requeuedEvents = h.pine.tasks.list({ agent: "main", limit: 30 }).filter((t) => t.meta.requeued && t.kind === "event");
+	assert.equal(requeuedEvents.length, 1, "5 steered alerts coalesced into 1 requeued turn");
+	assert.equal(requeuedEvents[0].priority, 0, "requeued background event has priority 0");
+	assert.match(requeuedEvents[0].prompt, /2 earlier events from this source were skipped/, "older events summarized cleanly");
+	assert.match(requeuedEvents[0].prompt, /alert #3[\s\S]*alert #4[\s\S]*alert #5/, "latest 3 events kept in order");
+	await h.close();
+});
+
+test("an error turn clears steered background events so pi does not loop draining stale alerts", async () => {
+	const h = await harness({ agents: { main: {} } });
+	let release = false;
+	h.mock.state.scripts.auth = [
+		{ until: () => release, tools: [{ name: "todo", arguments: { items: [{ text: "check", status: "in_progress" }] } }] },
+	];
+	const first = h.pine.agents.submit({ agent: "main", session: "s", kind: "event", label: "alerts: pending_batch", prompt: "@@REF:auth@@", trust: "owner" });
+	await until(() => h.pine.tasks.get(first.id)?.status === "running" && h.mock.state.requests.length >= 1, 5000, "first at model");
+	for (let i = 1; i <= 3; i++) {
+		h.pine.agents.submit({
+			agent: "main",
+			session: "s",
+			kind: "event",
+			label: "alerts: pending_batch",
+			prompt: `stale alert #${i}`,
+			whenBusy: "steer",
+			trust: "owner",
+		});
+	}
+	h.mock.state.failNext.push({ status: 401, body: { error: { message: "OAuth access token has expired" } } });
+	h.mock.state.failNext.push({ status: 401, body: { error: { message: "OAuth access token has expired" } } });
+	h.mock.state.failNext.push({ status: 401, body: { error: { message: "OAuth access token has expired" } } });
+	release = true;
+	await until(() => h.pine.tasks.get(first.id)?.status === "failed", 5000, "first task failed cleanly instead of looping");
+	assert.equal(h.mock.state.requests.length, 2, "did not spin through steered alerts after 401 error");
+	await h.close();
+});

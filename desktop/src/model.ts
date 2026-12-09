@@ -6682,6 +6682,10 @@ export class Store extends Model {
 		if (!ids.length) return this.flash("Stopped. The agent is now answering your next message. Stop again in a moment to stop that too.");
 		tab.stopped = { at: Date.now(), waiting: tab.awaiting.length, spared: recent?.spared ?? new Set() };
 		for (const id of ids) await api.cancel(id).catch(() => {});
+		// Also clear queued background tasks (events/notifies) so a backlog does not immediately restart after Stop.
+		for (const id of [...tab.queued.keys()]) {
+			if (!tab.items.some((x) => x.t === "user" && x.task === id)) await api.cancel(id).catch(() => {});
+		}
 	}
 
 	/** Cancel a turn waiting in a limiter queue: withdraws an editable owner message cleanly, else cancels the task. */
@@ -8271,7 +8275,7 @@ export class Store extends Model {
 					// An unread steered message was requeued when its turn ended: it lands here as its own turn starts.
 					const mine = own.items.find((it): it is Of<"user"> => it.t === "user" && Boolean(it.waits) && Boolean(it.steer) && !it.steer?.read && ownMessage(p.prompt, said(it)));
 					if (mine) this.unwait(own, mine);
-					if (own.stopped && Date.now() - own.stopped.at < STOP_GRACE) own.stopped.spared.add(p.task);
+					if (p.kind === "prompt" && own.stopped && Date.now() - own.stopped.at < STOP_GRACE) own.stopped.spared.add(p.task);
 				} else if (!own.roots.has(p.task)) {
 					// What came with it and was not typed here: a photo sent on Telegram, a picture a camera saved, or a message from another conversation.
 					const images = Array.from({ length: Number(p.images ?? 0) }, (_, n) => ({ name: `picture ${n + 1}`, url: media.task(p.task, n) }));

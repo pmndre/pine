@@ -2632,10 +2632,22 @@ function McpList({ agent }: { agent?: string }) {
 											{state === undefined ? <Skeleton className="h-5 w-16 rounded-full" /> : <Badge variant={tone === "good" ? "default" : tone === "warn" ? "destructive" : "secondary"}>{state}</Badge>}
 											<OnlyIn session={x.session} />
 											{x.taints ? <Badge variant="secondary">brings in outside content</Badge> : null}
-											{x.approve !== "never" ? <Badge variant="secondary">asks first: {x.approve}</Badge> : null}
 										</>}
 									description={<span className="font-mono">{x.target}</span>}
 									actions={<>
+										{x.target.startsWith("bundled:") ? null : (
+											<Choose
+												row
+												id={`mcp-approve-${x.scope}-${x.name}`}
+												items={[
+													{ value: "never", label: "No approval" },
+													{ value: "tainted", label: "Ask after outside content" },
+													{ value: "always", label: "Always ask" },
+												]}
+												value={x.approve === "always" || x.approve === "tainted" ? x.approve : "never"}
+												onChange={(approve) => void store.attempt(() => api.updateMcp(x.name, { approve: approve as "never" | "tainted" | "always" }, of)).then((r) => r && (store.flash(`Updated ${x.name}.`), changed()))}
+											/>
+										)}
 										{x.remote ? <Button variant="outline" size="sm" data-action="sign-in" disabled={busy === x.name} onClick={() => void login(x.name, of)}>{busy === x.name ? <><Pulse label="Loading" data-icon="inline-start" />In your browser…</> : "Sign in"}</Button> : null}
 										{x.target.startsWith("bundled:") ? null : <RemoveButton what={`the MCP server ${x.name}`} onRemove={() => store.attempt(() => api.removeMcp(x.name, of)).then((r) => r && (store.flash(`Removed ${x.name}.`), changed()))} />}
 									</>}

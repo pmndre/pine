@@ -12,7 +12,7 @@ import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
 import { type Approvals, timingSafeEqual } from "./security.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
-import { addServer, listServers, removeServer } from "./mcp-config.ts";
+import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
 import { isDesignPreset, type DesignPreset } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
@@ -577,6 +577,17 @@ export class HttpServer {
 				const agent = typeof body.agent === "string" ? body.agent : undefined;
 				if (body.remove === true) {
 					if (!removeServer(this.cfg, body.name, agent)) throw new HttpError(404, "no such server");
+				} else if (body.update === true) {
+					const patch: { approve?: "never" | "tainted" | "always"; taints?: boolean } = {};
+					if (typeof body.approve === "string") patch.approve = body.approve as "never" | "tainted" | "always";
+					if (typeof body.taints === "boolean") patch.taints = body.taints;
+					if (patch.approve === undefined && patch.taints === undefined) throw new HttpError(400, "send approve or taints to update");
+					try {
+						if (!updateServer(this.cfg, body.name, patch, agent)) throw new HttpError(404, "no such server");
+					} catch (e) {
+						if (e instanceof HttpError) throw e;
+						throw new HttpError(400, errText(e));
+					}
 				} else {
 					if (!body.server || typeof body.server !== "object") throw new HttpError(400, "server required");
 					if (JSON.stringify(body.server).includes("${")) throw new HttpError(400, "a server that refers to ${NAME} values is read from the file at startup: add it with the daemon stopped, or restart afterwards");

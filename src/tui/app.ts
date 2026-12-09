@@ -3105,6 +3105,9 @@ export class PineTui {
 		if (!ids.length) return this.flash("stopped. This is your next message being answered; esc again in a moment stops it too", 4000);
 		tab.stopped = { at: Date.now(), waiting: tab.awaiting.length, spared: recent?.spared ?? new Set() };
 		for (const id of ids) await this.client.cancel(id).catch(() => {});
+		if (tab.queued.size && !tab.awaiting.length) {
+			for (const id of [...tab.queued.keys()]) await this.client.cancel(id).catch(() => {});
+		}
 		this.flash("stopping…", 1500);
 	}
 
@@ -3880,7 +3883,7 @@ export class PineTui {
 				} else if (p.requeued) {
 					// A message that was given to work which ended, or was stopped, before reading it. It is on
 					// screen already and is answered now; an esc pressed for the old work is not meant for it.
-					if (own.stopped && Date.now() - own.stopped.at < STOP_GRACE) own.stopped.spared.add(p.task);
+					if (p.kind === "prompt" && own.stopped && Date.now() - own.stopped.at < STOP_GRACE) own.stopped.spared.add(p.task);
 				} else if (!own.roots.has(p.task)) {
 					if (p.kind === "event" && p.label) this.eventLine(own, String(p.label), String(p.prompt ?? ""));
 					// A round of a goal was announced by the goal's own line; its text is the same every round.

@@ -125,6 +125,7 @@ MCP servers
   pine mcp add <name> <https-url> [--agent id] [--description text] [--taints] [--approve always|tainted]
        [--exposure direct|codemode|deferred|hidden] [--timeout seconds]
   pine mcp add <name> [--agent id] -- <command> [args...]
+  pine mcp approve <name> <never|tainted|always> [--agent id]
   pine mcp remove <name> [--agent id]
   pine mcp login <name>           sign in to a remote server through the browser (OAuth)
   pine mcp logout <name>
@@ -347,7 +348,7 @@ async function agentCommand(cfg: PineConfig, argv: string[], out: (v: unknown) =
 
 /** pine mcp list | add | remove | login | logout */
 async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => void): Promise<void> {
-	const { addServer, findServer, listServers, piMcp, removeServer, serverStates } = await import("./mcp-config.ts");
+	const { addServer, findServer, listServers, piMcp, removeServer, serverStates, updateServer } = await import("./mcp-config.ts");
 	// Everything after "--" is the command line of a local server.
 	const dashes = argv.indexOf("--");
 	const command = dashes >= 0 ? argv.slice(dashes + 1) : [];
@@ -390,6 +391,12 @@ async function mcpCommand(cfg: PineConfig, argv: string[], out: (v: unknown) => 
 			if (!(await live({ name, server, agent }))) addServer(cfg, name, server, agent);
 			out(`Added "${name}" ${agent ? `for agent ${agent}` : "for all agents"}.${url ? ` If it requires sign-in: pine mcp login ${name}` : ""}`);
 			return;
+		}
+		case "approve": {
+			const [name, mode] = rest;
+			if (!name || !["never", "tainted", "always"].includes(mode ?? "")) throw new Error("usage: pine mcp approve <name> <never|tainted|always> [--agent id]");
+			if (!(await live({ name, agent, update: true, approve: mode })) && !updateServer(cfg, name, { approve: mode as "never" | "tainted" | "always" }, agent)) throw new Error(`no server "${name}"${agent ? ` on agent ${agent}` : " in pine.json"}`);
+			return out(`Updated "${name}" approval to ${mode}.`);
 		}
 		case "remove": {
 			if (!rest[0]) throw new Error("usage: pine mcp remove <name> [--agent id]");

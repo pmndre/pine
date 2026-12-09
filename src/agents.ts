@@ -529,6 +529,8 @@ export interface RunContext {
 	slot: Slot;
 	cancelled?: boolean;
 	timedOut?: boolean;
+	/** Set when an assistant turn ends with stopReason === "error" so background events stop steering into a failing run. */
+	errored?: boolean;
 	/** The owner stopped the step under way for a message steered into the work (`sendNow`): the work goes on with it. */
 	interrupted?: boolean;
 	/** What the owner said no to in this run (`wantKey`), so the same run does not ask again until the owner speaks again. */
@@ -575,6 +577,8 @@ interface Steering {
 	read: boolean;
 	/** See TaskMeta.answers: kept when it is answered as work of its own. */
 	answers?: number;
+	/** Earlier unread background events from the same source dropped before this one. */
+	dropped?: number;
 }
 
 export interface Live {
@@ -1624,7 +1628,9 @@ export class AgentManager {
 			// An answer goes where the running work's answer goes, so a message whose answer goes somewhere else
 			// (a Telegram message during work started elsewhere) waits its turn and is answered where it came from.
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
-			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
+			const isBackgroundSteer = (o.kind ?? "event") === "event" && !o.reply && o.answers === undefined;
+			const activeCtx = live?.current ? this.running.get(live.current.task.id) : undefined;
+			if (live?.current && live.session.isStreaming && !this.stopping && sameReply && !(isBackgroundSteer && activeCtx?.errored)) {
 				const into = live.current.task;
 				const label = o.label ?? `steered into #${into.id}`;
 				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label, quotes, references, body, tainted: o.tainted, answers: o.answers } });
@@ -1640,8 +1646,23 @@ export class AgentManager {
 				// owner's own message is said to be theirs; anything else goes in as it came.
 				const said = trust === "owner" && steered.kind === "prompt" ? `<pine-note>\n${STEER_NOTE}\n</pine-note>\n\n${text}` : text;
 				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, label: o.label, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
+				// Bound unread steered background events per source so a slow run cannot accumulate
+				// a multi-minute backlog of expired alerts inside pi's steering queue.
+				let pruned = false;
+				if (isBackgroundSteer) {
+					const sameSourceUnread = live.steering.filter((x) => !x.read && x.kind === "event" && !x.reply && x.answers === undefined && x.label === entry.label);
+					if (sameSourceUnread.length >= 3) {
+						const droppedList = sameSourceUnread.slice(0, sameSourceUnread.length - 2);
+						const drop = new Set(droppedList);
+						const priorDropped = droppedList.reduce((acc, x) => acc + 1 + (x.dropped ?? 0), 0);
+						entry.dropped = (entry.dropped ?? 0) + priorDropped;
+						live.steering = live.steering.filter((x) => !drop.has(x));
+						pruned = true;
+					}
+				}
 				live.steering.push(entry);
-				this.queueSteer(live, entry);
+				if (pruned) this.resyncSteering(live);
+				else this.queueSteer(live, entry);
 				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, label: o.label, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
@@ -5671,7 +5692,20 @@ export class AgentManager {
 					if (waiting) this.steerRead(waiting);
 				} else if (e.type === "message_end" && e.message?.role === "assistant") {
 					// A reply that came after a steered message was read has taken it into account.
-					if (e.message.stopReason !== "aborted" && e.message.stopReason !== "error") live!.steering = live!.steering.filter((x) => !x.read);
+					if (e.message.stopReason !== "aborted" && e.message.stopReason !== "error") {
+						ctx.errored = false;
+						live!.steering = live!.steering.filter((x) => !x.read);
+					} else if (e.message.stopReason === "error") {
+						// Stop pi's _handlePostAgentRun from looping forever draining queued background
+						// events into a failing model/provider (e.g. expired OAuth 401). Clear them from
+						// pi's steering queue immediately so prompt() exits and surfaces the failure.
+						ctx.errored = true;
+						const isBg = (x: Steering) => x.kind === "event" && !x.reply && x.answers === undefined;
+						if (live!.steering.some((x) => !x.read && isBg(x))) {
+							live!.steering = live!.steering.filter((x) => x.read || !isBg(x));
+							this.resyncSteering(live!);
+						}
+					}
 					flush(true);
 					if (e.message.usage) {
 						stats.input += e.message.usage.input ?? 0;
@@ -5838,7 +5872,42 @@ export class AgentManager {
 				} catch {}
 				if (!this.stopping) {
 					const parsed = parseSessionKey(task.session);
+					// Background events (no reply channel, not answering a question) that piled up while a turn
+					// ran or hung: drop them when the owner stopped the run, and coalesce bursts from the same
+					// source into a single lower-priority turn otherwise so they cannot starve owner messages.
+					const isBgEvent = (s: Steering) => s.kind === "event" && !s.reply && s.answers === undefined;
+					const pending: Steering[] = [];
+					const grouped = new Map<string, { at: number; items: Steering[] }>();
 					for (const s of live.steering.splice(0)) {
+						if (isBgEvent(s)) {
+							if (ctx.cancelled || ctx.errored) continue;
+							const key = s.label ?? "";
+							let g = grouped.get(key);
+							if (!g) {
+								g = { at: pending.length, items: [] };
+								grouped.set(key, g);
+								pending.push(s);
+							}
+							g.items.push(s);
+						} else {
+							pending.push(s);
+						}
+					}
+					for (const g of grouped.values()) {
+						if (g.items.length <= 1) continue;
+						const latest = g.items.at(-1)!;
+						const kept = g.items.slice(-3);
+						const skipped = g.items.length - kept.length + g.items.reduce((acc, x) => acc + (x.dropped ?? 0), 0);
+						const note = skipped > 0 ? `[${skipped} earlier ${skipped === 1 ? "event" : "events"} from this source ${skipped === 1 ? "was" : "were"} skipped while the previous turn ran]\n\n` : "";
+						const imgs = g.items.flatMap((x) => x.images ?? []);
+						pending[g.at] = {
+							...latest,
+							text: `${note}${kept.map((x) => x.text).join("\n\n")}`,
+							images: imgs.length ? imgs.slice(-4) : undefined,
+							tainted: g.items.find((x) => x.tainted)?.tainted,
+						};
+					}
+					for (const s of pending) {
 						const requeued = this.submit({
 							agent: agent.id,
 							session: parsed.session,
@@ -5851,7 +5920,7 @@ export class AgentManager {
 							tainted: s.tainted,
 							reply: s.reply,
 							event: s.event,
-							priority: 10,
+							priority: isBgEvent(s) ? 0 : 10,
 							requeued: true,
 							answers: s.answers,
 						});

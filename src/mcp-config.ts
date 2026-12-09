@@ -74,6 +74,36 @@ export function addServer(cfg: PineConfig, name: string, server: McpServerConfig
 	(agentId ? cfg.agents[agentId].mcp : cfg.mcp)[name] = server;
 }
 
+const APPROVE_MODES = new Set(["never", "tainted", "always"]);
+
+/** Update approval / taint flags on an existing MCP server in place, preserving all other fields and ${SECRET} refs. */
+export function updateServer(cfg: PineConfig, name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean }, agentId?: string): boolean {
+	if (patch.approve !== undefined && !APPROVE_MODES.has(patch.approve)) throw new Error('"approve" must be "never", "tainted" or "always"');
+	const target = agentId ? cfg.agents[agentId]?.mcp : cfg.mcp;
+	if (!target || !(name in target)) return false;
+	editJson(fileFor(cfg, agentId), (json) => {
+		const entry = json.mcp?.[name];
+		if (!entry || typeof entry !== "object") return;
+		if (patch.approve !== undefined) {
+			if (patch.approve === "never") delete entry.approve;
+			else entry.approve = patch.approve;
+		}
+		if (patch.taints !== undefined) {
+			if (patch.taints) entry.taints = true;
+			else delete entry.taints;
+		}
+	});
+	if (patch.approve !== undefined) {
+		if (patch.approve === "never") delete target[name].approve;
+		else target[name].approve = patch.approve;
+	}
+	if (patch.taints !== undefined) {
+		if (patch.taints) target[name].taints = true;
+		else delete target[name].taints;
+	}
+	return true;
+}
+
 /** The name under which a key of a server's environment is kept in .env. */
 export function mcpEnvName(server: string, agentId: string | undefined, variable: string): string {
 	return secretName("MCP", server, agentId, variable);

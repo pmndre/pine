@@ -1246,6 +1246,7 @@ export const api = {
 	mcp: () => get<McpServer[]>("/mcp"),
 	mcpStates: () => get<Record<string, string>>("/mcp/states"),
 	addMcp: (name: string, server: Record<string, unknown>, agent?: string) => post<{ ok: boolean }>("/mcp", { name, server, agent }),
+	updateMcp: (name: string, patch: { approve?: "never" | "tainted" | "always"; taints?: boolean }, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, update: true, ...patch }),
 	removeMcp: (name: string, agent?: string) => post<{ ok: boolean }>("/mcp", { name, agent, remove: true }),
 	mcpLogin: (name: string, agent?: string) => post<{ code: number; out: string }>("/mcp/login", { name, agent }),
 	modelServers: () => get<ModelServer[]>("/models/servers"),

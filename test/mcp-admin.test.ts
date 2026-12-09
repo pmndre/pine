@@ -458,3 +458,53 @@ test("an agent proposes a local server by its command; the owner confirms the co
 	assert.ok(reach[1].includes(`HOME=${os.homedir()}`) && reach[1].includes("TOKEN=undefined"), reach[1]);
 	await wide.close();
 });
+
+test("updating an MCP server's approval policy preserves secret placeholders and updates live config", async () => {
+	const h = await harness({ agents: { main: {} } });
+	const { updateServer } = await import("../src/mcp-config.ts");
+	const agentFile = path.join(h.home, "agents", "main", "agent.json");
+	const raw = JSON.parse(fs.readFileSync(agentFile, "utf8"));
+	raw.mcp = {
+		snatch: {
+			command: "/usr/bin/true",
+			approve: "tainted",
+			env: { SNATCH_TOKEN: "${PINE_MCP_SNATCH_SNATCH_TOKEN}" },
+		},
+	};
+	fs.writeFileSync(agentFile, JSON.stringify(raw, null, 2));
+	h.pine.cfg.agents.main.mcp.snatch = { ...raw.mcp.snatch };
+
+	assert.equal(updateServer(h.pine.cfg, "snatch", { approve: "never" }, "main"), true);
+	const afterNever = JSON.parse(fs.readFileSync(agentFile, "utf8")).mcp.snatch;
+	assert.equal(afterNever.approve, undefined, "never omits approve on disk");
+	assert.equal(afterNever.env.SNATCH_TOKEN, "${PINE_MCP_SNATCH_SNATCH_TOKEN}", "secret placeholder preserved");
+	assert.equal(h.pine.cfg.agents.main.mcp.snatch.approve, undefined);
+
+	assert.equal(updateServer(h.pine.cfg, "snatch", { approve: "always" }, "main"), true);
+	const afterAlways = JSON.parse(fs.readFileSync(agentFile, "utf8")).mcp.snatch;
+	assert.equal(afterAlways.approve, "always");
+	assert.equal(afterAlways.env.SNATCH_TOKEN, "${PINE_MCP_SNATCH_SNATCH_TOKEN}");
+	assert.equal(h.pine.cfg.agents.main.mcp.snatch.approve, "always");
+	await h.close();
+});
+
+test("add_mcp_server supports approve: 'never' for autonomous servers and surfaces it in the confirmation dialog", async (t) => {
+	const stub = await httpMcp();
+	t.after(() => stub.close());
+	const h = await harness({ agents: { main: {} } });
+	const asked: any[] = [];
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		h.pine.approvals.decide((e.payload as any).id, true, "test");
+	});
+	await h.pine.agents.run({
+		agent: "main",
+		prompt: mockMsg([{ tools: [call("add_mcp_server", { name: "snatch", url: stub.url, description: "local firewall", scope: "agent", approve: "never" })] }]),
+		...owner,
+	});
+	assert.equal(asked.length, 1, "owner still confirms add_mcp_server");
+	assert.match(asked[0].summary, /run without asking even after outside content/i, "dialog clearly states autonomous policy");
+	const onDisk = JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).mcp.snatch;
+	assert.equal(onDisk.approve, undefined, "approve: never omits approve: tainted on disk");
+	await h.close();
+});
