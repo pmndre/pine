@@ -359,8 +359,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	useSyncExternalStore(host?.subscribe ?? noSubscribe, host?.looks ?? noLooks);
 	const card = host?.card;
 	const activeSkills = activeSkillsFor(store.skills, tab.agent, tab.session);
-	const slashHistory = [
-		...tab.items.flatMap((i) => (i.t === "user" && !i.from && i.text.startsWith("/") ? [i.text] : [])),
+	const promptHistory = [
+		...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])),
 		...tab.inputs,
 	];
 	const ghost =
@@ -370,7 +370,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					skills: activeSkills,
 					commands: COMMANDS,
 					activeSuggestion: kind === "slash" && items.length ? (activeItem ?? items[0]) : undefined,
-					history: slashHistory,
+					history: promptHistory,
 				})
 			: undefined;
 

@@ -356,14 +356,37 @@ export function findSkillForInvocation(skills: readonly SkillEntry[], token: str
 	return skills.find((s) => !s.fromExtension && s.name.toLowerCase() === nameQ) ?? skills.find((s) => s.name.toLowerCase() === nameQ);
 }
 
+/** Match the most recent single-line history entry starting with `text` (case-insensitive). */
+function matchHistory(text: string, history?: readonly string[]): GhostSuggestion | undefined {
+	if (!history?.length) return undefined;
+	const lower = text.toLowerCase();
+	for (let i = history.length - 1; i >= 0; i--) {
+		const h = history[i];
+		if (!h || h.includes("\n") || h.length <= text.length) continue;
+		if (!h.toLowerCase().startsWith(lower)) continue;
+		const suffix = h.slice(text.length);
+		if (!suffix.trim()) continue;
+		return { suffix, accept: text + suffix, source: "history" };
+	}
+	return undefined;
+}
+
 /**
- * Compute an inline shadow (ghost) suggestion for a `/` command or `/skill:` invocation:
- *   1. Prefix suffix of the active popup suggestion while typing the command / skill name.
- *   2. Most recent matching history entry after a space (zsh-autosuggestions style).
- *   3. Token-by-token option completion or remaining shadow hint parsed from `argument-hint`.
+ * Compute an inline shadow (ghost) suggestion for the composer:
+ *   - On `/` commands and `/skill:` invocations:
+ *     1. Prefix suffix of the active popup suggestion while typing the command / skill name.
+ *     2. Most recent matching history entry after a space (zsh-autosuggestions style).
+ *     3. Token-by-token option completion or remaining shadow hint parsed from `argument-hint`.
+ *   - On regular single-line prompts (2+ non-space chars):
+ *     Most recent matching prompt from session history (zsh-autosuggestions style).
  */
 export function ghostSuggestion({ text, skills, commands, activeSuggestion, history }: GhostInput): GhostSuggestion | undefined {
-	if (!text || !text.startsWith("/") || text.startsWith("//") || text.includes("\n")) return undefined;
+	if (!text || text.includes("\n") || text.startsWith("//")) return undefined;
+
+	if (!text.startsWith("/")) {
+		if (text.trim().length < 2) return undefined;
+		return matchHistory(text, history);
+	}
 
 	// While the slash menu is open, keep inline ghost aligned with the highlighted menu item.
 	if (activeSuggestion) {
@@ -382,17 +405,8 @@ export function ghostSuggestion({ text, skills, commands, activeSuggestion, hist
 	if (spaceIdx < 0) return undefined;
 
 	// History prefix match (newest first), matching zsh-autosuggestions on any `/` or `/skill:` line.
-	if (history?.length) {
-		const lower = text.toLowerCase();
-		for (let i = history.length - 1; i >= 0; i--) {
-			const h = history[i];
-			if (!h || h.includes("\n") || h.length <= text.length) continue;
-			if (!h.toLowerCase().startsWith(lower)) continue;
-			const suffix = h.slice(text.length);
-			if (!suffix.trim()) continue;
-			return { suffix, accept: text + suffix, source: "history" };
-		}
-	}
+	const fromHistory = matchHistory(text, history);
+	if (fromHistory) return fromHistory;
 
 	const firstToken = text.slice(0, spaceIdx);
 	const rest = text.slice(spaceIdx);

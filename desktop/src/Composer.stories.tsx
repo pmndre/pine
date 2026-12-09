@@ -71,3 +71,4 @@ export const SkillGhostOption: Story = { args: { draft: "/skill:deploy --dry-run
 
 /** History-based inline ghost completion (zsh-autosuggestions style) on a previous skill call. */
 export const SkillGhostHistory: Story = { args: { draft: "/skill:mattpocock-skills:teach R", skillHints: true, history: ["/skill:mattpocock-skills:teach Rust lifetimes"] } };
+export const PromptGhostHistory: Story = { args: { draft: "run the", history: ["Run the test suite and fix any failing specs"] } };

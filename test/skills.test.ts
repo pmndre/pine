@@ -736,8 +736,28 @@ test("composer ghost suggestions: skill name suffix, multi-token CLI argument-hi
 		source: "history",
 	});
 
-	// 6. Never fires on prose, escaped `//`, or multiline input.
-	assert.equal(ghostSuggestion({ text: "hello world", skills, history: ["hello world today"] }), undefined);
-	assert.equal(ghostSuggestion({ text: "//skill:deploy ", skills }), undefined);
+	// 6. Regular prompt history (zsh-autosuggestions on non-slash prompts, 2+ chars, newest first, preserving typed case).
+	const promptHistory = [
+		"Check staging TLS certs before Friday",
+		"Run the test suite and fix any failures",
+		"Check if main is green and open a draft PR",
+	];
+	assert.equal(ghostSuggestion({ text: "c", skills, history: promptHistory }), undefined);
+	assert.deepEqual(ghostSuggestion({ text: "ch", skills, history: promptHistory }), {
+		suffix: "eck if main is green and open a draft PR",
+		accept: "check if main is green and open a draft PR",
+		source: "history",
+	});
+	assert.deepEqual(ghostSuggestion({ text: "check st", skills, history: promptHistory }), {
+		suffix: "aging TLS certs before Friday",
+		accept: "check staging TLS certs before Friday",
+		source: "history",
+	});
+	assert.equal(ghostSuggestion({ text: "hello world", skills, history: promptHistory }), undefined);
+
+	// 7. Never fires on escaped `//`, whitespace-only, or multiline input.
+	assert.equal(ghostSuggestion({ text: "   ", skills, history: ["   padded"] }), undefined);
+	assert.equal(ghostSuggestion({ text: "//skill:deploy ", skills, history: ["//skill:deploy eu-west"] }), undefined);
 	assert.equal(ghostSuggestion({ text: "/skill:deploy \nmore", skills }), undefined);
+	assert.equal(ghostSuggestion({ text: "Check if\nmain", skills, history: promptHistory }), undefined);
 });
