@@ -362,6 +362,7 @@ export class HttpServer {
 						if (sub === "goal") return send(200, { goal: this.manager.goals.get(needAgent(), session) });
 						if (sub === "swarm") return send(200, { swarm: this.manager.swarms.get(needAgent(), session) });
 						if (sub === "worktree") return send(200, { worktree: (await this.manager.worktreeStatus(needAgent(), session)) ?? null });
+						if (sub === "nudge") return send(200, { nudge: this.manager.worktreeNudgeOf(needAgent(), session) });
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
@@ -943,13 +944,15 @@ export class HttpServer {
 					throw new HttpError(409, errText(e));
 				}
 			}
-			// A conversation's worktree (src/worktrees.ts): made, merged, brought up to date and discarded by the owner alone.
-			if (parts[0] === "agents" && parts[2] === "worktree" && (parts.length === 3 || (parts.length === 4 && ["merge", "update", "remove"].includes(parts[3])))) {
+			// A conversation's worktree (src/worktrees.ts): made, adopted, merged, brought up to date and discarded by the owner alone.
+			if (parts[0] === "agents" && parts[2] === "worktree" && (parts.length === 3 || (parts.length === 4 && ["adopt", "merge", "update", "remove"].includes(parts[3])))) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				if (parts[3] === "merge" && body.how !== undefined && body.how !== "merge" && body.how !== "squash") throw new HttpError(400, 'how: "merge" (the default) or "squash"');
+				if (parts[3] === "adopt" && (typeof body.path !== "string" || !body.path.trim())) throw new HttpError(400, "path: the worktree folder path");
 				try {
 					if (parts.length === 3) return send(200, await this.manager.makeWorktree(parts[1], body.session, { name: typeof body.name === "string" ? body.name : undefined, base: typeof body.base === "string" ? body.base : undefined }));
+					if (parts[3] === "adopt") return send(200, await this.manager.adoptWorktree(parts[1], body.session, body.path));
 					if (parts[3] === "merge") return send(200, await this.manager.mergeWorktree(parts[1], body.session, body.how === "squash" ? "squash" : "merge", typeof body.message === "string" ? body.message : undefined));
 					if (parts[3] === "update") return send(200, await this.manager.updateWorktree(parts[1], body.session));
 					return send(200, await this.manager.discardWorktree(parts[1], body.session, { keepBranch: body.keepBranch === true }));
@@ -958,6 +961,14 @@ export class HttpServer {
 					if (Array.isArray(files)) return send(409, { error: errText(e), conflicts: files });
 					throw new HttpError(409, errText(e));
 				}
+			}
+			// Dismiss a passive worktree/repo nudge for a conversation.
+			if (parts[0] === "agents" && parts[2] === "nudge" && parts[3] === "dismiss" && parts.length === 4) {
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const session = typeof body.session === "string" && body.session ? body.session : "main";
+				const paths = Array.isArray(body.paths) ? body.paths.filter((p: unknown): p is string => typeof p === "string" && p.length > 0) : undefined;
+				this.manager.dismissWorktreeNudge(parts[1], session, paths);
+				return send(200, { ok: true });
 			}
 			// The owner's hand on a board: a task or a note of their own, and what becomes of a task.
 			if ((parts[0] === "boards" && parts.length === 3) || (parts[0] === "agents" && parts[2] === "boards" && parts[3] === "post" && parts.length === 4)) {

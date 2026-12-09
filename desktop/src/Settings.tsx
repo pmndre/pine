@@ -594,6 +594,13 @@ function General() {
 						</FieldContent>
 						<Switch id={`${field}-worktree-by-default`} checked={s.prefs.worktreeByDefault !== false} onCheckedChange={(worktreeByDefault) => void setPref({ worktreeByDefault })} />
 					</Field>
+					<Field orientation="horizontal" data-find="worktree-nudges">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-worktree-nudges`}>Suggest attaching worktrees</FieldLabel>
+							<FieldDescription>When on, shows a quiet one-line suggestion above the input if an Agent workspace conversation edits a git repository or creates a worktree.</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-worktree-nudges`} checked={s.prefs.worktreeNudges !== false} onCheckedChange={(worktreeNudges) => void setPref({ worktreeNudges })} />
+					</Field>
 					<Field orientation="horizontal" data-find="notifications">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-notify`}>Notifications</FieldLabel>

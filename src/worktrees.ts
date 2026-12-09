@@ -819,6 +819,48 @@ export async function adopt(repo: string, l: { path: string; branch?: string }):
 }
 
 /**
+ * Adopt any linked git worktree at `dir` (a checkout whose `.git` is a file pointing into a main
+ * repository's `.git/worktrees/`), regardless of branch prefix, so a conversation can bind to a
+ * worktree created outside pine. Returns `undefined` for main checkouts, non-git folders, or
+ * detached HEAD worktrees.
+ */
+export async function adoptPath(dir: string): Promise<Worktree | undefined> {
+	const resolved = realish(dir);
+	if (!fs.existsSync(resolved)) return undefined;
+	let top = resolved;
+	try {
+		if (!fs.statSync(resolved).isDirectory()) top = path.dirname(resolved);
+	} catch {
+		return undefined;
+	}
+	let linkedTop: string | undefined;
+	let cur = top;
+	while (true) {
+		const dotGit = path.join(cur, ".git");
+		try {
+			const st = fs.lstatSync(dotGit);
+			if (st.isFile()) {
+				linkedTop = cur;
+				break;
+			}
+			if (st.isDirectory()) return undefined;
+		} catch {}
+		const up = path.dirname(cur);
+		if (up === cur) return undefined;
+		cur = up;
+	}
+	const at = await inspect(linkedTop).catch(() => undefined);
+	if (!at || at.top === at.repo || !at.branch) return undefined;
+	const main = await inspect(at.repo).catch(() => undefined);
+	if (!main) return undefined;
+	const admin = realish((await must(at.top, ["rev-parse", "--path-format=absolute", "--git-dir"])).trim());
+	const base = main.branch ?? main.head;
+	const from = (await git(at.repo, ["merge-base", main.head, at.head])).out.trim() || at.head;
+	const sub = path.relative(at.top, top);
+	return { repo: main.repo, common: main.common, admin, path: at.top, branch: at.branch, base, from, sub, made: Date.now(), kind: "conversation" };
+}
+
+/**
  * Delete the branches sub-agents left (pine/<name>-sub, -sub-2, ...) that are checked out nowhere
  * and whose every commit is in what the repository has checked out: the conversation that started
  * them has merged them, and was told to delete them. Returns their names.

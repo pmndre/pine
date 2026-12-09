@@ -55,6 +55,7 @@ import { INTRODUCE, introducedKey, ONBOARDED_KEY } from "./hatch.ts";
 import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefused, endedLabel, endedNotice, endedReport, startedText, tailOf, terminalNotice, terminalReport, type TerminalRun, TIMEOUT_HINT } from "./background.ts";
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
+import { detectTargetAt, extractBashWritePaths, mergeCandidate, type WorktreeNudge, type WorktreeNudgeCandidate } from "./worktree-nudge.ts";
 import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type WorkspaceEntry } from "./cleanup.ts";
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
@@ -2442,8 +2443,18 @@ export class AgentManager {
 		}
 		const tree = this.worktreeOf(agentId, key);
 		if (tree && !(folder && isInside(tree.path, folder))) throw new Error(`the conversation ${session} works in the worktree ${tree.branch}. Merge it or discard it first (/worktree), or branch the conversation to work elsewhere`);
+		// Selecting a linked git worktree adopts it automatically so PR chips, diffs, and the Code panel work seamlessly.
+		if (folder && !tree) {
+			const adopted = await worktrees.adoptPath(folder).catch(() => undefined);
+			if (adopted) {
+				this.kv.set(`worktree:${agentId}:${key}`, adopted);
+				this.kv.set(treeKey("orphan", adopted.path), null);
+				this.rememberRepo(adopted.repo);
+			}
+		}
 		const prev = this.kv.get<string>(`folder:${agentId}:${key}`) ?? undefined;
 		this.kv.set(`folder:${agentId}:${key}`, folder ?? null);
+		if (folder) this.kv.set(`nudge:${agentId}:${key}`, null);
 		// Another folder can carry its own AGENTS.md and cwd: drop any cached HTTP head so steady() takes it anew,
 		// while keeping `files` so an open ACP session can report added/removed folder instructions in its note.
 		if (prev !== folder) {
@@ -2731,6 +2742,150 @@ export class AgentManager {
 		return out;
 	}
 
+	/** Whether another conversation besides `agentId:key` still points to the same worktree on disk. */
+	private otherWorktreeOwners(treePath: string, agentId: string, key: string): boolean {
+		const target = realish(treePath);
+		return this.worktreeRecords().some((r) => (r.agent !== agentId || r.session !== key) && realish(r.tree.path) === target);
+	}
+
+	/**
+	 * Adopt an existing linked git worktree on disk for a conversation (does not require it to be
+	 * unowned so shared N:1 bindings remain possible).
+	 */
+	async adoptWorktree(agentId: string, session: string, targetPath: string): Promise<{ folder: string; branch: string; base: string; path: string; repo: string }> {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (session.endsWith("~u")) throw new Error("this conversation holds what came from outside; attach the worktree for the conversation it belongs to");
+		const key = sessionKey(session);
+		this.notWorking(agentId, key, "attach a worktree to it");
+		const had = this.worktreeOf(agentId, key);
+		const resolved = realish(path.resolve(expandHome(targetPath)));
+		if (had && fs.existsSync(had.path) && realish(had.path) !== resolved) throw new Error(`the conversation ${key} works in the worktree ${had.branch} already. Branch the conversation into a separate worktree instead`);
+		const problem = this.folderProblem(agent, resolved);
+		if (problem) throw new Error(problem);
+		const adopted = await worktrees.adoptPath(resolved);
+		if (!adopted) throw new Error(`${targetPath} is not a linked git worktree on a branch`);
+		this.kv.set(`worktree:${agentId}:${key}`, adopted);
+		this.kv.set(treeKey("orphan", adopted.path), null);
+		this.kv.set(`nudge:${agentId}:${key}`, null);
+		this.rememberRepo(adopted.repo);
+		const { folder: now } = await this.setFolder(agentId, key, worktreeFolder(adopted));
+		this.log.info(`the conversation ${key} of ${agentId} adopted the worktree ${adopted.branch} (${adopted.path})`);
+		return { folder: now!, branch: adopted.branch, base: adopted.base, path: adopted.path, repo: adopted.repo };
+	}
+
+	/** Current passive worktree/repo nudge for an Agent workspace conversation, or null when nothing applies. */
+	worktreeNudgeOf(agentId: string, session: string): WorktreeNudge | null {
+		if (!this.cfg.agents[agentId] || session.endsWith("~u")) return null;
+		const key = sessionKey(session);
+		if (this.folderOf(agentId, key) || this.worktreeOf(agentId, key)) return null;
+		const saved = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agentId}:${key}`);
+		if (!Array.isArray(saved) || !saved.length) return null;
+		const dismissed = new Set((this.kv.get<string[]>(`nudge-dismiss:${agentId}:${key}`) ?? []).map(realish));
+		const bound = new Set([
+			...this.worktreeRecords().map((r) => realish(r.tree.path)),
+			...this.taskWorktreeRecords().filter((r) => Boolean(r.tree.owner)).map((r) => realish(r.tree.path)),
+		]);
+		const candidates: WorktreeNudgeCandidate[] = [];
+		for (const c of saved) {
+			const canon = realish(c.path);
+			if (dismissed.has(canon)) continue;
+			if (!fs.existsSync(canon)) continue;
+			if (c.kind === "worktree" && bound.has(canon)) continue;
+			const slug = this.slugCache.get(realish(c.repo))?.slug;
+			const pr = c.kind === "worktree" && c.branch && slug ? this.prCache.get(slug)?.prs.get(c.branch) : undefined;
+			candidates.push({
+				...c,
+				...(slug ? { label: slug } : {}),
+				...(pr ? { pr: { number: pr.number, state: pr.state } } : {}),
+			});
+		}
+		return candidates.length ? { candidates } : null;
+	}
+
+	/** Permanently hide the current nudge candidate(s) for this conversation. */
+	dismissWorktreeNudge(agentId: string, session: string, paths?: string[]): void {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session.replace(/~u$/, ""));
+		const cur = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agentId}:${key}`) ?? [];
+		const toDismiss = paths?.length ? paths.map((p) => realish(path.resolve(expandHome(p)))) : cur.map((c) => realish(c.path));
+		if (!toDismiss.length) return;
+		const prev = new Set((this.kv.get<string[]>(`nudge-dismiss:${agentId}:${key}`) ?? []).map(realish));
+		for (const p of toDismiss) prev.add(p);
+		this.kv.set(`nudge-dismiss:${agentId}:${key}`, [...prev]);
+		const remaining = cur.filter((c) => !prev.has(realish(c.path)));
+		this.kv.set(`nudge:${agentId}:${key}`, remaining.length ? remaining : null);
+		this.conversationChanged("nudge", agentId, key);
+	}
+
+	/**
+	 * Observe mutating file/git tool completions in an unattached Agent workspace conversation and
+	 * record a quiet nudge candidate when files are edited in a git repo or an orphan worktree.
+	 * Never runs on read-only tools or normal chat.
+	 */
+	private noteWorktreeWrite(agent: AgentConfig, live: Live, tool: string, input: any): void {
+		if (live.trust !== "owner" || live.ephemeral || live.leaf) return;
+		const key = sessionKey(live.key.replace(/~u$/, ""));
+		if (this.folderOf(agent.id, key) || this.worktreeOf(agent.id, key)) return;
+		let paths: string[] = [];
+		if ((tool === "write" || tool === "edit") && typeof input?.path === "string" && input.path.trim()) {
+			paths = [path.resolve(agent.workspace, expandHome(input.path.trim()))];
+		} else if (tool === "bash" && typeof input?.command === "string" && input.command.trim()) {
+			paths = extractBashWritePaths(input.command, agent.workspace);
+		} else {
+			return;
+		}
+		if (!paths.length) return;
+		const skipRoots = [agent.workspace, this.cfg.home];
+		const dismissed = new Set((this.kv.get<string[]>(`nudge-dismiss:${agent.id}:${key}`) ?? []).map(realish));
+		const bound = new Set([
+			...this.worktreeRecords().map((r) => realish(r.tree.path)),
+			...this.taskWorktreeRecords().filter((r) => Boolean(r.tree.owner)).map((r) => realish(r.tree.path)),
+		]);
+		const existing = this.kv.get<WorktreeNudgeCandidate[]>(`nudge:${agent.id}:${key}`) ?? [];
+		let next = existing;
+		let changed = false;
+		const reposToEnrich = new Map<string, string[]>();
+		for (const p of paths) {
+			const cand = detectTargetAt(p, skipRoots);
+			if (!cand) continue;
+			if (dismissed.has(realish(cand.path))) continue;
+			if (cand.kind === "worktree" && bound.has(realish(cand.path))) continue;
+			const updated = mergeCandidate(next, cand);
+			if (updated !== next) {
+				next = updated;
+				changed = true;
+			}
+			if (cand.kind === "worktree" && cand.branch) {
+				const list = reposToEnrich.get(cand.repo) ?? [];
+				if (!list.includes(cand.branch)) list.push(cand.branch);
+				reposToEnrich.set(cand.repo, list);
+			}
+		}
+		if (!changed) return;
+		this.kv.set(`nudge:${agent.id}:${key}`, next);
+		this.conversationChanged("nudge", agent.id, key);
+		// Quietly warm GitHub slug/PR cache in background so an open/merged PR badge appears on the nudge.
+		for (const [repo, branches] of reposToEnrich) {
+			const canon = realish(repo);
+			void (async () => {
+				try {
+					let slug = this.slugCache.get(canon)?.slug;
+					if (!slug) {
+						slug = await repoGitHubSlug(repo).catch(() => undefined);
+						this.slugCache.set(canon, { at: Date.now(), slug });
+					}
+					if (!slug) return;
+					const auth = await resolveGitHubToken(this.cfg).catch(() => undefined);
+					if (auth && this.prNeedsRefresh(slug, branches, false)) {
+						this.refreshRemotePrs(slug, branches, auth.token, auth.source);
+					}
+					this.conversationChanged("nudge", agent.id, key);
+				} catch {}
+			})();
+		}
+	}
+
 	/**
 	 * Take a conversation's worktree away, with its branch unless that is to stay, and let the
 	 * conversation work in the folder it came from again.
@@ -2738,11 +2893,12 @@ export class AgentManager {
 	async discardWorktree(agentId: string, session: string, o: { keepBranch?: boolean } = {}): Promise<{ folder?: string }> {
 		const { key, tree } = this.needWorktree(agentId, session);
 		this.notWorking(agentId, key, "discard the worktree");
-		await worktrees.remove(tree, o);
+		const shared = this.otherWorktreeOwners(tree.path, agentId, key);
+		if (!shared) await worktrees.remove(tree, o);
 		this.kv.set(`worktree:${agentId}:${key}`, null);
 		const back = tree.sub && fs.existsSync(path.join(tree.repo, tree.sub)) ? path.join(tree.repo, tree.sub) : tree.repo;
 		const r = await this.setFolder(agentId, key, fs.existsSync(back) ? back : null);
-		this.log.info(`the worktree ${tree.branch} of the conversation ${key} of ${agentId} was discarded${o.keepBranch ? "; the branch stays" : ""}`);
+		this.log.info(`the worktree ${tree.branch} of the conversation ${key} of ${agentId} was ${shared ? "detached (still shared by another conversation)" : `discarded${o.keepBranch ? "; the branch stays" : ""}`}`);
 		return r;
 	}
 
@@ -2774,9 +2930,10 @@ export class AgentManager {
 		let kept: string | undefined;
 		const tree = this.worktreeOf(agentId, key);
 		if (tree) {
+			const shared = this.otherWorktreeOwners(tree.path, agentId, key);
 			this.kv.set(`worktree:${agentId}:${key}`, null);
 			this.gitCache = undefined;
-			kept = await settle(tree);
+			if (!shared) kept = await settle(tree);
 		}
 		for (const r of this.taskWorktreeRecords()) {
 			if (r.tree.owner?.agent !== agentId || r.tree.owner?.session !== key) continue;
@@ -3145,6 +3302,7 @@ export class AgentManager {
 			programs: this.programsOf(agentId, session),
 			boards: this.boardsFor(agentId, session),
 			design: this.designOf(agentId, session),
+			nudge: this.worktreeNudgeOf(agentId, session),
 		};
 	}
 
@@ -3575,7 +3733,7 @@ export class AgentManager {
 	 * works now, a UI asks. Nothing is kept of it: what is kept is the list of tabs, which a UI
 	 * that starts later opens.
 	 */
-	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "folder" | "group" | "model" | "thinking" | "mode" | "taint", agentId: string, session: string, to?: string): void {
+	conversationChanged(change: "open" | "close" | "rename" | "remove" | "pin" | "folder" | "group" | "model" | "thinking" | "mode" | "taint" | "nudge", agentId: string, session: string, to?: string): void {
 		this.bus.publish("pine/conversation", { change, agent: agentId, session, ...(to ? { to } : {}) }, { persist: false, source: "pine" });
 	}
 
@@ -3651,7 +3809,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 		}
 		// Drop references to the removed conversation from workspace release records.
@@ -7420,6 +7578,7 @@ export class AgentManager {
 				if (event.isError) return reminded();
 				// What the conversation writes into its own instruction files it knows: it is not told again in a note.
 				if (short(live.trust) && (tool === "write" || tool === "edit") && typeof event.input?.path === "string") this.wroteOwn(agent, live, event.input.path);
+				this.noteWorktreeWrite(agent, live, tool, event.input);
 				noteLinks(tool, event.content);
 				// A picture a server made is drawn for the owner where the tool ran (keepToolImages). A
 				// model that reads text sees only a file name and a link in the answer, and would fetch

@@ -26,6 +26,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Item as ItemCard, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -1789,6 +1790,23 @@ function PromptJump({ targetId, ready, root, done }: { targetId?: number; ready:
 	return null;
 }
 
+/** Quiet worktree/repo nudge strip above the composer; subscribes to `store` so the Settings toggle applies immediately. */
+function WorktreeNudgeSlot({ tab }: { tab: Tab }) {
+	useModel(store);
+	useModel(tab);
+	if (!store.worktreeNudges || tab.kind !== "chat" || tab.folder || tab.worktree || tab.draftSetup) return null;
+	const candidates = tab.nudge?.candidates;
+	if (!candidates?.length) return null;
+	return (
+		<WorktreeNudgeBar
+			candidates={candidates}
+			pendingPath={tab.pendingAdopt}
+			onAttach={(path) => void store.adoptWorktree(tab, path)}
+			onDismiss={(paths) => void store.dismissNudge(tab, paths)}
+		/>
+	);
+}
+
 /**
  * The column of the transcript, and the size of what is said in it, set once here: messages and the owner's
  * bubbles read at the reading size (text-read, with its relaxed line height), larger than the stock parts' text-sm, which the lines of
@@ -1984,6 +2002,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 						{above === "choice" ? <ComposerChoice tab={tab} /> : above === "questions" ? <ComposerQuestions tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}
 					</QuestionCardHost.Provider>
 					<StatusLine tab={tab} />
+					{chat && !above ? <WorktreeNudgeSlot tab={tab} /> : null}
 					{chat ? (
 						<Composer tab={tab} host={slot} />
 					) : tab.busy || tab.isQueued ? (

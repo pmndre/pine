@@ -927,6 +927,20 @@ export interface ManualHit {
 	row: boolean;
 }
 
+export interface WorktreeNudgeCandidate {
+	kind: "worktree" | "repo";
+	path: string;
+	repo: string;
+	label: string;
+	branch?: string;
+	pr?: { number: number; state: GitPrBrief["state"] };
+	at: number;
+}
+
+export interface WorktreeNudge {
+	candidates: WorktreeNudgeCandidate[];
+}
+
 export interface OpenConversation {
 	folder: { folder?: string; repo?: boolean; workspace: string };
 	model: { model?: string; override?: string; modelProblem?: string };
@@ -940,6 +954,7 @@ export interface OpenConversation {
 	programs: Program[];
 	boards: BoardBrief[];
 	design?: DesignState;
+	nudge?: WorktreeNudge | null;
 }
 
 export const api = {
@@ -1108,6 +1123,9 @@ export const api = {
 		}
 	},
 	makeWorktree: (agent: string, session: string, name?: string, base?: string) => post<WorktreeMade>(`${a(agent)}/worktree`, { session, ...(name ? { name } : {}), ...(base ? { base } : {}) }),
+	adoptWorktree: (agent: string, session: string, path: string) => post<{ folder: string; branch: string; base: string; path: string; repo: string }>(`${a(agent)}/worktree/adopt`, { session, path }),
+	nudge: (agent: string, session: string) => get<{ nudge: WorktreeNudge | null }>(`${a(agent)}/nudge${s(session)}`),
+	dismissNudge: (agent: string, session: string, paths?: string[]) => post<{ ok: true }>(`${a(agent)}/nudge/dismiss`, { session, ...(paths?.length ? { paths } : {}) }),
 	mergeWorktree: (agent: string, session: string, how: "merge" | "squash" = "merge") => post<{ how: string; commit: string; commits: number; updated?: string }>(`${a(agent)}/worktree/merge`, { session, how }),
 	updateWorktree: (agent: string, session: string) => post<{ merged: number } | { conflicts: string[] }>(`${a(agent)}/worktree/update`, { session }),
 	discardWorktree: (agent: string, session: string, keepBranch = false) => post<{ folder?: string }>(`${a(agent)}/worktree/remove`, { session, keepBranch }),

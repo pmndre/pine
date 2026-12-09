@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -399,6 +399,10 @@ export class Tab extends Model {
 	mode?: AgentInfo["mode"];
 	/** The worktree it works in, if it has one: its branch, base, checkout path, and parent repository. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
+	/** Passive worktree/repo nudge detected while this conversation is still in the agent's workspace. */
+	nudge?: WorktreeNudge;
+	/** Linked worktree path queued to be attached as soon as the current turn finishes. */
+	pendingAdopt?: string;
 	/** Present while this chat tab is an unsent lazy draft (agent, folder, worktree, base branch, group, goal/swarm are editable in memory). */
 	draftSetup?: DraftSetup;
 	/** In-flight read-only Git branch probe for `draftSetup.folder`, awaited before first-prompt materialization. */
@@ -677,7 +681,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, sidebarLayout: "curved" };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved" };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -4304,6 +4308,7 @@ export class Store extends Model {
 				if (opened.thinking) tab.reasoning = opened.thinking.override;
 				if (opened.mode) tab.mode = opened.mode.override;
 				tab.worktree = opened.worktree ? { branch: opened.worktree.branch, base: opened.worktree.base, path: opened.worktree.path, repo: opened.worktree.repo } : undefined;
+				tab.nudge = opened.nudge ?? undefined;
 				if (opened.goal) tab.goal = opened.goal;
 				if (opened.swarm) tab.swarm = opened.swarm;
 				tab.bookmarks = opened.bookmarks ?? [];
@@ -4326,10 +4331,11 @@ export class Store extends Model {
 			),
 		]);
 		if (!openedOk) {
-			const [folder, goal, tree, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
+			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
 				api.worktree(agent, session).catch(() => undefined),
+				api.nudge(agent, session).catch(() => undefined),
 				api.sessionModel(agent, session).catch(() => undefined),
 				api.sessionThinking(agent, session).catch(() => undefined),
 				api.sessionMode(agent, session).catch(() => undefined),
@@ -4350,6 +4356,7 @@ export class Store extends Model {
 			if (thinking) tab.reasoning = thinking.override;
 			if (mode) tab.mode = mode.override;
 			if (tree) tab.worktree = tree.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
+			if (nudge) tab.nudge = nudge.nudge ?? undefined;
 			if (goal?.goal) tab.goal = goal.goal;
 			if (swarm?.swarm) tab.swarm = swarm.swarm;
 			tab.bookmarks = bookmarks;
@@ -5566,6 +5573,10 @@ export class Store extends Model {
 					if (t.kind === "chat" && t.agent === agent && t.session === session) {
 						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
 						if (tree) t.worktree = worktree;
+						if (t.folder || t.worktree) {
+							t.nudge = undefined;
+							t.pendingAdopt = undefined;
+						}
 						t.codeTick++;
 						t.touch();
 					}
@@ -5583,6 +5594,58 @@ export class Store extends Model {
 		if (!made) return;
 		await this.followWorktree(tab.agent, tab.session);
 		tab.note(worktreeNote(made));
+	}
+
+	/** Refreshes the passive worktree/repo nudge for an unattached conversation. */
+	private async followNudge(agent: string, session: string): Promise<void> {
+		const showing = this.tabs.filter((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		if (!showing.length) return;
+		const res = await api.nudge(agent, session).catch(() => undefined);
+		if (!res) return;
+		for (const t of showing) {
+			t.nudge = res.nudge ?? undefined;
+			t.touch();
+		}
+	}
+
+	/** Attach an existing linked git worktree to this conversation (or queue until the active turn ends). */
+	async adoptWorktree(tab: Tab, targetPath: string): Promise<void> {
+		if (tab.kind !== "chat") return;
+		const key = `${tab.agent}:${tab.session}`;
+		if (tab.busy || (this.busy.get(key)?.size ?? 0) > 0) {
+			tab.pendingAdopt = targetPath;
+			tab.touch();
+			this.touch();
+			return;
+		}
+		tab.pendingAdopt = undefined;
+		const adopted = await this.attempt(() => api.adoptWorktree(tab.agent, tab.session, targetPath));
+		if (!adopted) {
+			tab.touch();
+			return;
+		}
+		for (const t of this.tabs) {
+			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
+				t.nudge = undefined;
+				t.pendingAdopt = undefined;
+			}
+		}
+		await this.followWorktree(tab.agent, tab.session);
+		tab.note(`Attached worktree ${adopted.branch} (${tilde(adopted.path)}). Git diff, Code panel, and PR tracking are now linked to this conversation.`);
+	}
+
+	/** Dismiss the worktree/repo nudge for this conversation. */
+	async dismissNudge(tab: Tab, paths?: string[]): Promise<void> {
+		if (tab.kind !== "chat") return;
+		for (const t of this.tabs) {
+			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
+				t.nudge = undefined;
+				t.pendingAdopt = undefined;
+				t.touch();
+			}
+		}
+		this.touch();
+		await api.dismissNudge(tab.agent, tab.session, paths).catch(() => undefined);
 	}
 
 	/** What can be done with a conversation's worktree: merge it, bring its base in, discard it; or make one. */
@@ -6591,7 +6654,16 @@ export class Store extends Model {
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
 		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
 		if (!r) return;
-		for (const t of this.tabs) if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) ((t.folder = r.folder), (t.repo = r.repo), t.codeTick++);
+		for (const t of this.tabs)
+			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
+				t.folder = r.folder;
+				t.repo = r.repo;
+				if (r.folder) {
+					t.nudge = undefined;
+					t.pendingAdopt = undefined;
+				}
+				t.codeTick++;
+			}
 		tab.note(r.folder ? `This conversation now works in ${tilde(r.folder)}. From your next message on, ${tab.agent}'s tools start there and can read and change the files in it.` : `This conversation works in ${tab.agent}'s own workspace again. The folder is closed to it from your next message on.`);
 		tab.touch();
 		this.touch();
@@ -7100,6 +7172,11 @@ export class Store extends Model {
 	/** Whether a new conversation in a git repository starts in a worktree by default (Settings > General). */
 	get worktreeByDefault(): boolean {
 		return this.prefs.worktreeByDefault !== false;
+	}
+
+	/** Whether unattached Agent workspace conversations show a quiet nudge when editing a git repo or orphan worktree (Settings > General). */
+	get worktreeNudges(): boolean {
+		return this.prefs.worktreeNudges !== false;
 	}
 
 	/** How the sidebar indents rows under folders and agents (Settings > General and the sidebar view menu). */
@@ -7846,6 +7923,14 @@ export class Store extends Model {
 				if (!front && !stillBusy && !loopActive && !noReply && (status === "failed" || status === "done")) {
 					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
 				}
+				if (!stillBusy && tab?.pendingAdopt && !tab.folder && !tab.worktree) {
+					const pending = tab.pendingAdopt;
+					queueMicrotask(() => {
+						if (!tab.busy && !tab.folder && !tab.worktree && tab.pendingAdopt === pending) {
+							void this.adoptWorktree(tab, pending);
+						}
+					});
+				}
 				this.dirty.add(this);
 				this.installWhenDone();
 				// What an agent just did may have been making, changing or removing an agent.
@@ -8102,6 +8187,7 @@ export class Store extends Model {
 		else if (p.change === "model") return void (await this.followModel(agent, session), this.touch());
 		else if (p.change === "thinking") return void (await this.followThinking(agent, session), this.touch());
 		else if (p.change === "mode") return void (await this.followMode(agent, session), this.touch());
+		else if (p.change === "nudge") return void (await this.followNudge(agent, session), this.touch());
 		else if (p.change === "taint") return void (await this.refreshTaints());
 		void this.refreshConversations(agent);
 		this.touch();
