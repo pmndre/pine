@@ -3127,7 +3127,7 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 			defineTool({
 				name: "read_conversation",
 				label: "Read conversation",
-				description: 'Read what was said in a conversation — another conversation of your own or of an agent you may hand work to (for the main agent, any agent): the messages it was given and the answers, numbered, the newest last. Of the tools an answer used you see which and on what, not what they returned. "last": how many, counted from the end (default 10). "before": a number, to read what stands before it. Use it when your owner asks what was said or done in another conversation or tab, or when you only want to peek without waking it. If that conversation has read outside content, yours counts as having read it too from then on.',
+				description: 'Read what was said in a conversation — another conversation of your own, of an agent you may hand work to (for the main agent, any agent), or one your owner referenced in this conversation: the messages it was given and the answers, numbered, the newest last. Of the tools an answer used you see which and on what, not what they returned. "last": how many, counted from the end (default 10). "before": a number, to read what stands before it. Use it when your owner asks what was said or done in another conversation or tab, or when you only want to peek without waking it. If that conversation has read outside content, yours counts as having read it too from then on.',
 				parameters: Type.Object({
 					name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 					agent: Type.Optional(Type.String({ description: "The agent whose conversation it is. Leave out for your own" })),
@@ -3136,8 +3136,21 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 				}),
 				execute: async (_id, p) => {
 					run();
-					const a = whoseVisible(p.agent);
-					const key = named(p.name, a);
+					const targetId = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : agent.id;
+					const allowed = reachableAgents();
+					let a = allowed.find((x) => x.id === targetId);
+					let key: string;
+					if (a) {
+						key = named(p.name, a);
+					} else {
+						const target = cfg.agents[targetId];
+						if (!target) throw new Error(`there is no agent "${targetId}". Available: ${allowed.map((x) => x.id).join(", ")}`);
+						key = named(p.name, target);
+						if (!manager.hasReferenceGrant(live.perm, target.id, key)) {
+							throw new Error(`you cannot reach ${target.id}'s conversations. Available: ${allowed.map((x) => x.id).join(", ")}`);
+						}
+						a = target;
+					}
 					lookUp(a, key);
 					const r = manager.said(a.id, key, p.last, p.before);
 					if (r.outside) live.taint(`the conversation "${key}" of ${a.id}, which holds outside content`);

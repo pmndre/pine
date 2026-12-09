@@ -30,6 +30,8 @@ import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, cou
 import { createAgent, type NewAgent } from "./agent-admin.ts";
 import type { Router } from "./router.ts";
 import { fitQuotes, type SentQuote, shortQuotes, withQuotes } from "./quotes.ts";
+import { formatReferencesNote, isUntrustedSession, readReferences, type SentReference, stripReferencesNote } from "./references.ts";
+import { Refusal } from "./owner.ts";
 import { type DesignState, EMPTY_DESIGN, formatDesignNote, sanitizeDesignState } from "./design.ts";
 import { pruneOldDesigns, resolveWorkspaceDir } from "./design-store.ts";
 import { type Bookmark, bookmarkList, MAX_BOOKMARKS, readBookmark, remapBookmarks } from "./bookmarks.ts";
@@ -66,7 +68,7 @@ import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOL
 import { type Quota, Quotas } from "./quota.ts";
 import { Type } from "typebox";
 import type { AskedQuestion, ContextUse, CostUse, ImageRef, PineEvent, PublishOptions, ReplyTarget, Task, TaskKind, TaskResult, TaskStatus, Todo, TranscriptEntry, Trust } from "./types.ts";
-import { AUTO_SESSION, callTiming, cleanName, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
+import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
@@ -462,6 +464,7 @@ export interface SubmitOptions {
 	/** Files of the conversation's folder that the owner pointed at in the message ("src/a.ts", "src/a.ts#20-45"). */
 	mentions?: string[];
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	/**
 	 * What a UI shows of the message, where `prompt` holds words of pine's for the agent: the owner's
 	 * own words in the first message of a goal or a swarm, and of a note of pine's (`notify`) what it
@@ -533,13 +536,14 @@ export interface Withdrawn {
 	task: number;
 	prompt: string;
 	quotes?: SentQuote[];
+	references?: SentReference[];
 	body?: string;
 	steered?: number;
 }
 
-/** Remove the notes pine appended to an owner's prompt (mentions, attachments) so editing restores what was typed. */
+/** Remove the notes pine appended to an owner's prompt (references, mentions, attachments) so editing restores what was typed. */
 const stripPineSuffix = (s: string) =>
-	s
+	stripReferencesNote(s)
 		.replace(/\n\n\[your owner points at [^\]]*\]$/, "")
 		.replace(/(?:\n\n)?\[files attached by your owner, saved in your workspace: [^\]]*\]$/, "");
 
@@ -1541,6 +1545,49 @@ export class AgentManager {
 			});
 			prompt += `\n\n[your owner points at ${named.length === 1 ? "this file" : "these files"} in your working folder: ${named.join(", ")}. Read ${named.length === 1 ? "it" : "them"} before you answer.]`;
 		}
+		// Conversations the owner referenced: validated against live state, enriched with display metadata,
+		// appended as a metadata-only note, and persisted as a scoped read-only grant for this conversation.
+		const beforeRefs = prompt;
+		let references: SentReference[] | undefined;
+		if (o.references?.length) {
+			if (trust !== "owner") throw new Refusal(400, "only the owner can reference conversations");
+			const parsed = readReferences(o.references);
+			if (typeof parsed === "string") throw new Refusal(400, parsed);
+			const openTabs = this.uiTabs().tabs;
+			const resolved: SentReference[] = [];
+			const seenRefs = new Set<string>();
+			for (const ref of parsed) {
+				const targetAgent = this.cfg.agents[ref.agent];
+				if (!targetAgent) throw new Refusal(400, `unknown referenced agent "${ref.agent}"`);
+				if (isUntrustedSession(ref.session)) throw new Refusal(400, `conversation "${ref.session}" of ${targetAgent.id} is untrusted and cannot be referenced`);
+				const all = this.conversations(targetAgent.id);
+				const exact = all.find((c) => c.session === ref.session);
+				const key = exact ? exact.session : this.existingKey(ref.session, targetAgent.id);
+				if (isUntrustedSession(key)) throw new Refusal(400, `conversation "${key}" of ${targetAgent.id} is untrusted and cannot be referenced`);
+				const found = exact ?? all.find((c) => c.session === key);
+				const isOpenTab = openTabs.some((t) => t.agent === targetAgent.id && (t.session === key || this.existingKey(t.session, targetAgent.id) === key));
+				if (!found && !isOpenTab) throw new Refusal(400, `${targetAgent.id} has no conversation "${ref.session}"`);
+				if (targetAgent.id === agent.id && key === session) throw new Refusal(400, "a conversation cannot reference itself");
+				const dedupeKey = `${targetAgent.id}\0${key}`;
+				if (seenRefs.has(dedupeKey)) continue;
+				seenRefs.add(dedupeKey);
+				const title = found ? conversationTitle(found, (s) => all.find((c) => c.session === s)) : (ref.title || key);
+				const group = found?.group ?? ref.group;
+				const last = found?.last ?? ref.last;
+				resolved.push({
+					agent: targetAgent.id,
+					session: key,
+					...(title ? { title } : {}),
+					...(group ? { group } : {}),
+					...(last !== undefined ? { last } : {}),
+				});
+			}
+			if (resolved.length) {
+				references = resolved;
+				prompt += `${prompt ? "\n\n" : ""}${formatReferencesNote(references)}`;
+				if (!ephemeral) this.grantReferences(`${agent.id}:${session}`, references);
+			}
+		}
 		// A message of the owner's own answers what is open in the conversation (`TaskStore.questions`): every client is told.
 		const kind = o.kind ?? (o.event ? "event" : "prompt");
 		const answering = trust === "owner" && !ephemeral && !o.parent && !o.tainted && o.answers === undefined && (kind === "prompt" || (kind === "event" && o.reply)) ? this.openQuestions(agent.id, session) : [];
@@ -1548,7 +1595,13 @@ export class AgentManager {
 			for (const turn of answering) for (const q of turn.asked) this.bus.publish("question/answered", { id: q.id, agent: turn.agent, session: turn.session, task: turn.task, at: q.at, by: "message", message }, { source: "questions" });
 		};
 		const head = quotes ? withQuotes(quotes, "") : "";
-		const body = quotes ? (prompt.startsWith(head) ? prompt.slice(head.length).replace(/^\n\n/, "") : "") : (trust === "owner" || o.kind === "notify") && typeof o.shown === "string" ? truncate(o.shown, limit) : undefined;
+		const body = quotes
+			? (beforeRefs.startsWith(head) ? beforeRefs.slice(head.length).replace(/^\n\n/, "") : "")
+			: (trust === "owner" || o.kind === "notify") && typeof o.shown === "string"
+				? truncate(o.shown, limit)
+				: references?.length
+					? beforeRefs
+					: undefined;
 
 		if (o.whenBusy === "steer" && !ephemeral) {
 			const live = this.lives.get(`${agent.id}:${session}`);
@@ -1557,7 +1610,7 @@ export class AgentManager {
 			const sameReply = !o.reply || JSON.stringify(o.reply) === JSON.stringify(live?.current?.task.reply);
 			if (live?.current && live.session.isStreaming && !this.stopping && sameReply) {
 				const into = live.current.task;
-				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, body, tainted: o.tainted, answers: o.answers } });
+				const steered = this.tasks.insert({ agent: agent.id, session, kind: o.kind ?? "event", prompt, status: "done", priority: o.priority ?? 0, created: Date.now(), event: o.event?.id || undefined, hops: o.event?.hops ?? 0, depth: 0, meta: { trust, images, steered: into.id, label: `steered into #${into.id}`, quotes, references, body, tainted: o.tainted, answers: o.answers } });
 				this.tasks.update(steered.id, { finished: Date.now(), result: `steered into task #${into.id}` });
 				// What a source that is not the owner's reports marks the conversation that reads it, steered in as
 				// when it starts a turn (execute): before the work reads it, so that what it sends next is asked about.
@@ -1572,7 +1625,7 @@ export class AgentManager {
 				const entry: Steering = { id: steered.id, text, said, kind: steered.kind, images, tainted: o.tainted, reply: o.reply, event: o.event, level, read: false, answers: o.answers };
 				live.steering.push(entry);
 				this.queueSteer(live, entry);
-				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
+				this.bus.publish(`agent/${agent.id}/steered`, { task: into.id, by: steered.id, agent: agent.id, session, kind: steered.kind, prompt: truncate(prompt, 2000), images: images?.length || undefined, quotes: shortQuotes(quotes), references, body: body === undefined ? undefined : truncate(body, 2000), depth: 0 }, { persist: false, source: `agent:${agent.id}` });
 				told(steered.id);
 				return steered;
 			}
@@ -1611,6 +1664,7 @@ export class AgentManager {
 				compact: o.compact,
 				via: trust === "owner" && o.via === "app" ? "app" : undefined,
 				quotes,
+				references,
 				body,
 				trust,
 				tainted: o.tainted,
@@ -1784,7 +1838,9 @@ export class AgentManager {
 		const words = (): Withdrawn => ({
 			task: t.id,
 			prompt: stripPineSuffix(t.meta.quotes?.length ? t.prompt : (t.meta.body ?? t.prompt)),
-			...(t.meta.quotes?.length ? { quotes: t.meta.quotes, body: stripPineSuffix(t.meta.body ?? "") } : {}),
+			...(t.meta.quotes?.length ? { quotes: t.meta.quotes } : {}),
+			...(t.meta.references?.length ? { references: t.meta.references } : {}),
+			...(t.meta.quotes?.length || t.meta.references?.length ? { body: stripPineSuffix(t.meta.body ?? "") } : {}),
 			...(t.meta.steered !== undefined ? { steered: t.meta.steered } : {}),
 		});
 		if (t.meta.steered !== undefined) {
@@ -2257,7 +2313,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, [sessionKey(session), `${sessionKey(session)}~u`]);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -3090,6 +3146,31 @@ export class AgentManager {
 		return name.includes("~") && this.tasks.sessions(agentId).some((s) => s.session === name) ? name : undefined;
 	}
 
+	/** Record read-only conversation reference grants for `callerPerm` (`"<agent>:<session>"`), persisted in KV. */
+	private grantReferences(callerPerm: string, refs: ReadonlyArray<{ agent: string; session: string }>): void {
+		const key = `refgrant:${callerPerm}`;
+		const existing = this.kv.get<Array<{ agent: string; session: string }>>(key);
+		const list = Array.isArray(existing) ? existing.filter((r) => typeof r?.agent === "string" && typeof r?.session === "string" && !isUntrustedSession(r.session)) : [];
+		const seen = new Set(list.map((r) => `${r.agent}\0${r.session}`));
+		let changed = false;
+		for (const r of refs) {
+			if (isUntrustedSession(r.session)) continue;
+			const k = `${r.agent}\0${r.session}`;
+			if (seen.has(k)) continue;
+			seen.add(k);
+			list.push({ agent: r.agent, session: r.session });
+			changed = true;
+		}
+		if (changed) this.kv.set(key, list);
+	}
+
+	/** Whether `callerPerm` (`"<agent>:<session>"`) holds a scoped read-only reference grant for `(targetAgent, targetSession)`. */
+	hasReferenceGrant(callerPerm: string, targetAgent: string, targetSession: string): boolean {
+		if (isUntrustedSession(targetSession)) return false;
+		const list = this.kv.get<Array<{ agent: string; session: string }>>(`refgrant:${callerPerm}`);
+		return Array.isArray(list) && list.some((r) => r?.agent === targetAgent && r?.session === targetSession);
+	}
+
 	/** A conversation's key to read it, close its tab or remove it. Nothing runs or is set up under a "~" key by its name. */
 	existingKey(name: string, agentId: string): string {
 		return this.kept(agentId, cleanName(name)) ?? this.conversationKey(name, agentId);
@@ -3643,8 +3724,16 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
+		}
+		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
+		const removedKeys = new Set(keys);
+		for (const gKey of this.kv.keys("refgrant:")) {
+			const list = this.kv.get<Array<{ agent: string; session: string }>>(gKey);
+			if (!Array.isArray(list) || !list.some((r) => r?.agent === agentId && removedKeys.has(r.session))) continue;
+			const kept = list.filter((r) => !(r?.agent === agentId && removedKeys.has(r.session)));
+			this.kv.set(gKey, kept.length ? kept : null);
 		}
 		// Drop references to the removed conversation from workspace release records.
 		const verdict = this.kv.get<Verdict>(`verdict:${agentId}`);
@@ -3921,7 +4010,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "design", "name"]) {
+			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -3945,6 +4034,11 @@ export class AgentManager {
 		}
 		for (const r of this.taskWorktreeRecords()) {
 			if (r.tree.owner?.agent === agentId && r.tree.owner?.session === a) this.kv.set(r.key, { ...r.tree, owner: { agent: agentId, session: b } });
+		}
+		for (const gKey of this.kv.keys("refgrant:")) {
+			const list = this.kv.get<Array<{ agent: string; session: string }>>(gKey);
+			if (!Array.isArray(list) || !list.some((r) => r?.agent === agentId && r.session === a)) continue;
+			this.kv.set(gKey, list.map((r) => (r?.agent === agentId && r.session === a ? { ...r, session: b } : r)));
 		}
 		const ephMode = this.sessionEphemeralMode.get(`${agentId}:${a}`);
 		this.sessionEphemeralMode.delete(`${agentId}:${a}`);
@@ -5266,7 +5360,7 @@ export class AgentManager {
 		// written or an event that cannot go out would keep the place and leave the task running for good.
 		try {
 			this.tasks.update(task.id, { status: "running", started });
-			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
+			this.publishLive(task, `agent/${agent.id}/started`, { ...ids, kind: task.kind, reply: task.reply, label: task.meta.label, from: task.meta.from, ...(origin ? { origin } : {}), prompt: truncate(task.prompt, 2000), images: task.meta.images?.length || undefined, requeued: task.meta.requeued, compact: task.meta.compact, quotes: shortQuotes(task.meta.quotes), references: task.meta.references, body: task.meta.body === undefined ? undefined : truncate(task.meta.body, 2000) }, { source, cause: this.causeOf(task) });
 		} catch (e) {
 			slot.release();
 			this.liveTurns.delete(task.id);

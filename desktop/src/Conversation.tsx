@@ -37,6 +37,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
+import { ConversationChip } from "@/components/conversation-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { LocationMenu } from "@/components/location-menu";
@@ -54,7 +55,7 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
@@ -307,8 +308,24 @@ function FileAttachment({ name, className }: { name: string; className?: string 
 }
 
 /** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files and pictures it brought. */
+function SentReferenceChip({ reference, onOpen }: { reference: SentReference; onOpen?: (ref: SentReference) => void }) {
+	useModel(store);
+	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
+	return (
+		<ConversationChip
+			reference={reference}
+			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
+			group={liveConv?.group ?? reference.group}
+			last={liveConv?.last ?? reference.last}
+			preview={store.referencePreview(reference.agent, reference.session)}
+			onPreview={() => void store.loadReferencePreview(reference.agent, reference.session)}
+			onOpen={onOpen ? () => onOpen(reference) : undefined}
+		/>
+	);
+}
+
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -340,7 +357,14 @@ export function OwnerTurn({ text, from, files, images, menu, skeleton, footer, a
 						))}
 					</AttachmentGroup>
 				) : null}
-				{/* Files sent without a word: no empty bubble under them. */}
+				{references?.length ? (
+					<AttachmentGroup className="max-w-full justify-end" role="group" aria-label="Referenced conversations">
+						{references.map((ref) => (
+							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
+						))}
+					</AttachmentGroup>
+				) : null}
+				{/* Files or references sent without a word: no empty bubble under them. */}
 				{body.trim() || quotes?.length ? (
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
@@ -849,7 +873,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer":
 			return (
@@ -1429,7 +1453,7 @@ function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Ex
 	const label = useRef<HTMLSpanElement>(null);
 	useTick(60_000, Boolean(open && prompt.at));
 	const body = prompt.text.trim();
-	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length);
+	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length || prompt.references?.length);
 	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
 	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || body !== title);
 	const onOpenChange = (next: boolean) => {

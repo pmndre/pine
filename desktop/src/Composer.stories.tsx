@@ -4,7 +4,7 @@ import { store, Tab } from "./model.ts";
 
 // The message box as a conversation shows it, without a daemon: what the agent runs on reads
 // "model" and "auto" here, as for an agent the app does not know yet.
-function Box({ draft = "", files = false, quotes = false, replying = false, outside = false, paused = false, swarm = false, stashed = false }: { draft?: string; files?: boolean; quotes?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean }) {
+function Box({ draft = "", files = false, quotes = false, references = false, replying = false, outside = false, paused = false, swarm = false, stashed = false }: { draft?: string; files?: boolean; quotes?: boolean; references?: boolean; replying?: boolean; outside?: boolean; paused?: boolean; swarm?: boolean; stashed?: boolean }) {
 	const tab = new Tab("chat", "main", "main");
 	tab.draft = draft;
 	if (paused) tab.goal = { agent: "main", session: "main", objective: "File every invoice of March", status: "paused", round: 3, until: 10, note: "paused by you after round 3" };
@@ -19,10 +19,15 @@ function Box({ draft = "", files = false, quotes = false, replying = false, outs
 		tab.quotes[0].reply = "Ask Northwind for the number today.\nCopy accounts in.";
 		tab.replying = 1;
 	}
+	if (references)
+		tab.references.push(
+			{ agent: "dev", session: "image-only-message", title: "image-only-message", group: "Pine" },
+			{ agent: "dev", session: "stripe-checkout", title: "Stripe checkout", group: "covrflow" },
+		);
 	if (stashed)
 		tab.stashes.push(
-			{ id: 1, at: Date.now() - 4 * 60_000, draft: "Rename the invoice folders by month, then archive the ones from last year", attachments: [{ name: "screenshot.png", size: 84_200, data: "" }], quotes: [{ id: 3, tab: tab.key, source: { task: 1, part: "answer" }, text: "Folders are named by client today." }] },
-			{ id: 2, at: Date.now() - 3 * 3_600_000, draft: "Draft the reply to Northwind", attachments: [], quotes: [] },
+			{ id: 1, at: Date.now() - 4 * 60_000, draft: "Rename the invoice folders by month, then archive the ones from last year", attachments: [{ name: "screenshot.png", size: 84_200, data: "" }], quotes: [{ id: 3, tab: tab.key, source: { task: 1, part: "answer" }, text: "Folders are named by client today." }], references: [] },
+			{ id: 2, at: Date.now() - 3 * 3_600_000, draft: "Draft the reply to Northwind", attachments: [], quotes: [], references: [] },
 		);
 	if (outside) store.taints.set("main:main", "a web page");
 	else store.taints.delete("main:main");
@@ -44,6 +49,9 @@ export const Written: Story = { args: { draft: "Sum up the invoice and say what 
 
 /** Parts of the conversation quoted from its selection toolbar, as badges above the input beside a file. */
 export const Quoted: Story = { args: { draft: "Why is that one still open?", quotes: true, files: true } };
+
+/** Referenced conversations above the input, like attachments. */
+export const Referenced: Story = { args: { draft: "Reuse the approach of both for the drag preview, but keep it simpler", references: true } };
 
 export const Stashed: Story = { args: { draft: "First check why the build fails", stashed: true } };
 

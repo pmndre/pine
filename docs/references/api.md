@@ -89,9 +89,9 @@ HTTP API served by the pine daemon (default `http://127.0.0.1:7463`, configured 
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /agents/<id>/prompt` | `{ prompt, session?, wait?, attachments?, whenBusy?, mentions?, quotes?, via?, cancelOnDisconnect? }`: submit owner task (`200` result, or `202 { task, steered? }` when `wait: false`) |
+| `POST /agents/<id>/prompt` | `{ prompt, session?, wait?, attachments?, whenBusy?, mentions?, quotes?, references?, via?, cancelOnDisconnect? }`: submit owner task (`200` result, or `202 { task, steered? }` when `wait: false`) |
 | `POST /tasks/<id>/now` | Interrupt active step so running work reads steered message immediately (`{ sent }`) |
-| `POST /tasks/<id>/withdraw` | Withdraw unread steered or pending queued owner message (`{ withdrawn, task?, prompt?, quotes?, body?, steered? }`) |
+| `POST /tasks/<id>/withdraw` | Withdraw unread steered or pending queued owner message (`{ withdrawn, task?, prompt?, quotes?, references?, body?, steered? }`) |
 | `POST /tasks/<id>/cancel` | Cancel task (`{ cancelled }`) |
 | `GET /tasks?agent=&session=&status=&limit=` | List tasks (default `limit` 50, max 1000). `kind: "notify"` marks pine notices (`meta.label`, `meta.body`); `meta.asked` holds open/past `question` tool calls |
 | `GET /tasks/<id>` | Fetch one task record |
@@ -116,6 +116,7 @@ An agent's `question` stays open until you answer or cancel it: your next messag
 | `whenBusy` | `"steer"` injects into running work instead of queueing; response carries `steered` |
 | `mentions` | `@`-referenced file paths (e.g. `"src/a.ts#20-45"`) |
 | `quotes` | Up to 20 `{ text, source?, reply? }` (≤ 10,000 chars each); `source` is `{ task, part: "prompt" \| "answer" }`, `"letter"`, or `"welcome"`. Allows empty `prompt` |
+| `references` | Up to 10 `{ agent, session, title?, group?, last? }` conversation references (owner only; rejects `~u`, unknown, or self). Grants target- and caller-scoped `read_conversation` access without widening `ask_conversation`. Allows empty `prompt` |
 | `attachments` | Up to 10 `{ name, data }` base64 files (≤ 20 MB each), saved under workspace `inbox/` |
 | `via` | `"app"` marks Pine app formatting (adds Run buttons on bash blocks) |
 | `cancelOnDisconnect` | `true` cancels the task if the HTTP client disconnects before completion |
