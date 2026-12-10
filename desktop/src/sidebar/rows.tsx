@@ -398,11 +398,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					{ephemeral ? (
 						<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
 							<TooltipTrigger
-								render={<Badge variant="outline" data-slot="row-ephemeral" title="" className={cn("shrink-0 font-normal", !on && "opacity-75 group-hover/menu-button:opacity-100")} />}
+								render={<span data-slot="row-ephemeral" title="" className="inline-flex shrink-0" />}
 								onPointerEnter={() => s.loadEphemeralOrigin(agent, c.session)}
 								onFocus={() => s.loadEphemeralOrigin(agent, c.session)}
 							>
-								<span className="text-faint">ephemeral</span>
+								<Badge variant="outline" className={cn("font-normal", !on && "opacity-75 group-hover/menu-button:opacity-100")}>
+									<span className="text-faint">ephemeral</span>
+								</Badge>
 							</TooltipTrigger>
 							<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
 						</HoverTooltip>
