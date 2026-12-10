@@ -330,7 +330,7 @@ try {
 		console.log(`shot ${name}: ${frame} frames`);
 	};
 
-	// --- Replace with your feature's 2-3 tight shots ---
+	// --- Replace with the shots from your brief ---
 	await recordShot("demo", 90, async ({ hold, type }) => {
 		await hold(10);
 		await type("run the full test suite", 2);

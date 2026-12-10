@@ -221,11 +221,11 @@ npm run changelog -- --version v0.79.0 --write \
 
 Optional PR demo reels: the repository ships `.agents/skills/pr-reel/` (invoke `/skill:pr-reel`;
 `device-reel` is pinned in `skills-lock.json` and restored on demand via `npx skills install` into
-gitignored `.agents/skills/device-reel/`). All defaults are overridable from
-the prompt: 3D capture in Blender EEVEE Next (`nocturne-desk`, fetching the default CC-BY-4.0 laptop
-GLB on demand into gitignored `.scratch/reel-assets/` with SHA-256 verification, or using
-`PINE_REEL_LAPTOP_GLB`), or 2D `ffmpeg` capture (`2d`, also used automatically when Blender is not
-installed), published to a GitHub Gist as an MP4 plus clickable `sheet.jpg` thumbnail under
+gitignored `.agents/skills/device-reel/`). `device-reel` drives the brief, look selection (including
+optional Pine looks in `.agents/skills/pr-reel/looks/`), gates, and 2D (`--stage edit`) or 3D
+(Blender, with `scripts/ensure-model.mjs` fetching an optional CC-BY-4.0 laptop GLB into gitignored
+`.scratch/reel-assets/` with SHA-256 verification) assembly. Finished reels are published to a
+GitHub Gist as an MP4 plus a clickable thumbnail (`preview.gif` or hero poster frame) under
 `## Screenshots`. Plain static screenshots remain completely valid.
 
 ## npm publishing
