@@ -12,7 +12,7 @@ import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type Compact
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
@@ -258,14 +258,14 @@ const ownerSaid = (t: Task) => (t.meta?.quotes?.length ? t.prompt : (t.meta?.bod
 
 export type CodeView = CodeViewName;
 
-/** The ranges of the code panel's Changes view: from HEAD, from where a worktree's branch left its base, or the owner's last message. */
-export type ChangesRange = "changes" | "base" | "turn";
+/** The ranges of the code panel's Changes view: from where a worktree's branch left its base, from HEAD, or the owner's last message. */
+export type ChangesRange = ChangesRangeName;
 
-/** The ranges a tab's Changes offers, in order: "Since base" only for a conversation that works in a worktree, which has a base. */
-export const changeRanges = (tab: Pick<Tab, "worktree">): ChangesRange[] => (tab.worktree ? ["changes", "base", "turn"] : ["changes", "turn"]);
+/** The ranges a tab's Changes offers, from broadest to narrowest: "Since base" only for a conversation that works in a worktree, which has a base. */
+export const changeRanges = (tab: Pick<Tab, "worktree">): ChangesRange[] => (tab.worktree ? ["base", "changes", "turn"] : ["changes", "turn"]);
 
 /**
- * What a tab's Changes shows for the panel's view: the view itself when the tab offers it, and "All changes" for
+ * What a tab's Changes shows for the panel's view: the view itself when the tab offers it, and "Uncommitted" for
  * "Since base" on a tab without a worktree. The view is shared by every tab, so a worktree tab opened next still
  * shows Since base.
  */
@@ -877,6 +877,8 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
+	/** Last selected Changes range, restored when returning to Changes; defaults to Since base (Uncommitted outside a worktree). */
+	lastChangesRange: ChangesRange = "base";
 	/** Open file path in the Files view per conversation key ("agent:session") or "home" for the Files tab. */
 	codeFiles = new Map<string, string>();
 	/** Saved scroll positions in CSS pixels ("sidebar", "chat:<agent>:<session>", "file:<at>:<path>"). */
@@ -1210,6 +1212,8 @@ export class Store extends Model {
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
+			if (chrome.changesRange && isChangesRange(chrome.changesRange)) this.lastChangesRange = chrome.changesRange;
+			else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
 		} else if (this.envSidebars.has(initialEnv)) {
 			this.applySidebar(this.envSidebars.get(initialEnv));
 		}
@@ -2029,6 +2033,8 @@ export class Store extends Model {
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				if (initialLayout.codeView && isCodeView(initialLayout.codeView)) this.codeView = initialLayout.codeView;
+				if (initialLayout.changesRange && isChangesRange(initialLayout.changesRange)) this.lastChangesRange = initialLayout.changesRange;
+				else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
 				if (initialLayout.codeFiles) this.codeFiles = new Map(Object.entries(initialLayout.codeFiles));
 				if (initialLayout.scroll) this.scrolls = new Map(Object.entries(initialLayout.scroll));
 				if (initialLayout.settings?.section) this.section = initialLayout.settings.section;
@@ -4080,7 +4086,9 @@ export class Store extends Model {
 
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
-		if (this.codeView === view) return;
+		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
+		if (isChangesRange(view)) this.lastChangesRange = view;
+		if (this.codeView === view && !changedRange) return;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
 		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
@@ -4194,6 +4202,7 @@ export class Store extends Model {
 				sidebar: this.sidebar,
 				code: this.hasPane("code"),
 				codeView: this.codeView,
+				changesRange: this.lastChangesRange,
 				...(this.codeFiles.size ? { codeFiles: Object.fromEntries(this.codeFiles) } : {}),
 				...(settings ? { settings } : {}),
 				...(this.scrolls.size ? { scroll: Object.fromEntries(this.scrolls) } : {}),
