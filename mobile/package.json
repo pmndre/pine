@@ -29,9 +29,12 @@
     "@capacitor/cli": "^8.6.3",
     "@capacitor/core": "^8.6.3",
     "@capacitor/ios": "^8.6.3",
-    "@types/node": "^26.6.10",
+    "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.2"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   }
 }

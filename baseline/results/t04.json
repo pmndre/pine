@@ -136,7 +136,7 @@
         }
       }
     ],
-    "ms": 85
+    "ms": 98
   },
   {
     "id": "C2",
@@ -195,7 +195,7 @@
         }
       }
     ],
-    "ms": 21
+    "ms": 22
   },
   {
     "id": "C3",
@@ -206,7 +206,7 @@
         "label": "two 500s then ok",
         "value": {
           "requests": 3,
-          "ms": 452,
+          "ms": 445,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms",
@@ -229,7 +229,7 @@
         "label": "429 then ok",
         "value": {
           "requests": 2,
-          "ms": 117,
+          "ms": 167,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms"
@@ -250,7 +250,7 @@
         "label": "503 loading model then ok",
         "value": {
           "requests": 2,
-          "ms": 375,
+          "ms": 331,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms"
@@ -271,7 +271,7 @@
         "label": "400 bad request (not transient)",
         "value": {
           "requests": 1,
-          "ms": 3,
+          "ms": 2,
           "promptThrew": false,
           "retries": [],
           "agentEnds": [
@@ -289,7 +289,7 @@
         "label": "five 500s (retries exhausted)",
         "value": {
           "requests": 4,
-          "ms": 993,
+          "ms": 997,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms",
@@ -311,7 +311,7 @@
         }
       }
     ],
-    "ms": 1964
+    "ms": 1951
   },
   {
     "id": "C4",
@@ -321,13 +321,13 @@
       {
         "label": "server down",
         "value": {
-          "ms": 161,
+          "ms": 162,
           "promptThrew": false,
           "retries": 2,
           "last": {
             "role": "assistant",
             "stopReason": "error",
-            "error": "Connection error.: connect ECONNREFUSED 127.0.0.1:54041"
+            "error": "Connection error.: connect ECONNREFUSED 127.0.0.1:56947"
           }
         }
       },
@@ -346,7 +346,7 @@
         "value": "300000 (5 min) per docs/settings.md"
       }
     ],
-    "ms": 8193
+    "ms": 8187
   },
   {
     "id": "C5",
@@ -355,7 +355,7 @@
     "findings": [
       {
         "label": "default session file",
-        "value": "<PI_CODING_AGENT_DIR>/sessions/--private-var-folders-p_-7h2d2cr50rzbcy7cntnrpsyr0000gn-T-pi-baseline-oM2Dks-persist-repo--/2026-12-06T01-50-50-596Z_01a2490b-f6e4-7648-bdc4-9069bdecbd02.jsonl"
+        "value": "<PI_CODING_AGENT_DIR>/sessions/--private-var-folders-p_-7h2d2cr50rzbcy7cntnrpsyr0000gn-T-pi-baseline-aia9Sk-persist-repo--/2026-12-10T07-29-34-534Z_01a25edb-8546-704e-a7ab-1c447a6352ea.jsonl"
       },
       {
         "label": "createAgentSession({agentDir}) decides session location",
@@ -391,7 +391,7 @@
         "value": true
       }
     ],
-    "ms": 34
+    "ms": 36
   },
   {
     "id": "C6",
@@ -441,7 +441,7 @@
         }
       }
     ],
-    "ms": 98
+    "ms": 94
   },
   {
     "id": "C7",
@@ -468,9 +468,9 @@
       },
       {
         "label": "replaced prompt text",
-        "value": "You are gonzo, a legal aid agent. REPLACED-MARK\n\n<addendum>\nAPPENDED-MARK current house mode: away\n</addendum>\n\n<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-oM2Dks/sysprompt/repo/AGENTS.md\">\nMARK-AGENTS\n\n</project_instructions>\n</project_context>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the ta"
+        "value": "You are gonzo, a legal aid agent. REPLACED-MARK\n\n<addendum>\nAPPENDED-MARK current house mode: away\n</addendum>\n\n<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-aia9Sk/sysprompt/repo/AGENTS.md\">\nMARK-AGENTS\n\n</project_instructions>\n</project_context>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the ta"
       }
     ],
-    "ms": 11
+    "ms": 9
   }
 ]

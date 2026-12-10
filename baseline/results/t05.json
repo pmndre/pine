@@ -14,7 +14,7 @@
         ]
       }
     ],
-    "ms": 72
+    "ms": 69
   },
   {
     "id": "M0b",
@@ -24,12 +24,12 @@
       {
         "label": "servers whose tools were declared",
         "value": [
-          "fromglobaldir",
-          "fromproject"
+          "fromproject",
+          "fromglobaldir"
         ]
       }
     ],
-    "ms": 54
+    "ms": 60
   },
   {
     "id": "M1",
@@ -81,7 +81,7 @@
       },
       {
         "label": "60 KB result tail",
-        "value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\n[Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-mcp-6bb92b65257e340f.txt (read it with offset/limit)]"
+        "value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\n[Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-mcp-8985a53266e09508.txt (read it with offset/limit)]"
       }
     ],
     "ms": 49
@@ -103,11 +103,11 @@
       },
       {
         "label": "codemode declaration",
-        "value": "{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level `await` and `return` work. No Node, file system, network, or timers.\\n- `await tools.<name>({ ...args })` resolves to a string, or an object if the tool's declaration says so, and rejects with an Erro"
+        "value": "{\"type\":\"function\",\"function\":{\"name\":\"codemode\",\"description\":\"Run JavaScript in a sandbox: the input is the raw body of an async function (not JSON, no code fence). Tools are `await tools.<name>(args)`: the tools you are offered, and the tools and namespaces in the `codemode` section. Calls resolve to JSON values, or text for tools without an output type, and reject on failure, unless a tool with an output type res"
       },
       {
         "label": "mcp section in system prompt",
-        "value": "<mcp_servers>\nMCP servers whose tools are not declared to you. Call the tools of `codemode` servers from codemode scripts.\n- mcp__test (codemode): Mock MCP server test for baseline tests.\n</mcp_servers>"
+        "value": "(none)"
       },
       {
         "label": "codemode({code}) result",
@@ -118,7 +118,7 @@
         "value": "Script completed\nWall time 0.1 seconds\nOutput:\n\n{\"echo\":\"echo(test): from script\",\"who\":\"test\"}"
       }
     ],
-    "ms": 3994
+    "ms": 3991
   },
   {
     "id": "M3",
@@ -175,7 +175,7 @@
         "value": "echo(test): after search"
       }
     ],
-    "ms": 856
+    "ms": 848
   },
   {
     "id": "M4",
@@ -186,8 +186,8 @@
         "label": "session gonzo sees",
         "value": {
           "label": "gonzo",
-          "pid": 81500,
-          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-3edW6T/mcp4/gonzo",
+          "pid": 5377,
+          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-iNsHmr/mcp4/gonzo",
           "secret": "secret-gonzo",
           "cwdIsSessionCwd": true
         }
@@ -196,8 +196,8 @@
         "label": "session kevin sees",
         "value": {
           "label": "kevin",
-          "pid": 81501,
-          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-3edW6T/mcp4/kevin",
+          "pid": 5378,
+          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-iNsHmr/mcp4/kevin",
           "secret": "secret-kevin",
           "cwdIsSessionCwd": true
         }
@@ -218,7 +218,7 @@
         "value": true
       }
     ],
-    "ms": 3072
+    "ms": 3065
   },
   {
     "id": "M5",
@@ -243,7 +243,7 @@
         ]
       }
     ],
-    "ms": 105
+    "ms": 115
   },
   {
     "id": "M6",
@@ -274,7 +274,7 @@
         "value": "Bearer tok-123"
       }
     ],
-    "ms": 11
+    "ms": 12
   },
   {
     "id": "M7",
@@ -283,7 +283,7 @@
     "findings": [
       {
         "label": "first prompt ms",
-        "value": 3040
+        "value": 3045
       },
       {
         "label": "mcp tools declared on first prompt",
@@ -297,7 +297,7 @@
         "value": "ECHO[first prompt]"
       }
     ],
-    "ms": 3047
+    "ms": 3053
   },
   {
     "id": "M8",
@@ -317,6 +317,6 @@
         "value": "Script completed\nWall time 0.0 seconds\nOutput:\n\nblocked: destructive MCP tool blocked"
       }
     ],
-    "ms": 954
+    "ms": 935
   }
 ]
