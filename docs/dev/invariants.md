@@ -503,7 +503,7 @@ beside them, a picture on the web as a line to click) or as plain text, nowhere 
 It renders with Streamdown, whose defaults are not safe here, and replaces three of them:
 its cleaning rules (`CLEAN`), its link component and its image component. On every upgrade
 of Streamdown read its defaults again and run `npm run desktop:test`.
-`desktop/test/app/outside-content.test.ts` is the test for it, in the real window; keep it failing without each of the three.
+`desktop/test/renderer-security.test.ts` is the pure-Node test for it; keep it failing without each of the three.
 A view of the owner's (<home>/views, `src/views.ts`, docs/references/views.md) is the one script
 the page runs that is not the app's, and it runs in the page's one frame (`desktop/view.html`,
 `desktop/src/view-frame.ts`): sandboxed with `allow-scripts` and nothing else, so its origin is
@@ -513,9 +513,8 @@ the page's own policy allows that frame and no other). It is handed the state th
 prompt, an answer, a path, a tool's arguments, an event's text), and what it asks the panel to show or
 open is checked against what the panel knows (`knownTarget`). Never add `allow-same-origin` or another
 permission to the frame, never hand it the bridge, the token or text, and never let it import more
-than `pine/view`. `desktop/test/app/view-frame.test.ts` has a view that tries to reach the bridge, the top
-window, storage and an address on this computer, and looks for a word from a prompt and a path; it
-fails without the sandbox. Only the desktop app's bridge says it can run a view (`AppState.views`);
+than `pine/view`. `desktop/test/renderer-security.test.ts` pins the view frame's `sandbox="allow-scripts"`,
+`VIEW_CSP`, and isolation rules in pure Node; keep it failing without the sandbox. Only the desktop app's bridge says it can run a view (`AppState.views`);
 the mobile app and the web client build no frame and show no view.
 The terminal beside a conversation (`desktop/electron/terminal.ts`) is the owner's own shell,
 run by the main process; the page only types into it. What an answer holds reaches it only by

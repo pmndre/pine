@@ -37,6 +37,5 @@ it. Development only.
 
 ## Tests
 
-`test/tui.test.ts` drives `PineTui` on `FakeTerminal`: type keys one at a time, click with
-`term.click(x, y)`, drop files with `term.paste(path)`, and wait with `sees()`. Voice is tested
-on a stand-in helper (`test/voice.test.ts`), pictures in `test/pictures.test.ts`.
+TUI walkthrough tests (`test/tui.test.ts`) were removed (see [TESTS.md](../../TESTS.md)). Voice
+helpers are tested on a stand-in (`test/voice.test.ts`) and pictures in `test/pictures.test.ts`.

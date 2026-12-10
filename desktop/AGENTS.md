@@ -32,5 +32,5 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 
 - [docs/dev/desktop.md](../docs/dev/desktop.md) — Packing, signing, updates, layout, page drawing, stories.
 - [docs/dev/invariants.md](../docs/dev/invariants.md) — Rule 8 (embedded browser), Rule 10 (renderer isolation, Streamdown `CLEAN`/links/images, `view-frame` sandbox, terminal Run button, preview bridge, browser access), Rule 14 (views & boards).
-- [docs/dev/testing.md](../docs/dev/testing.md) — `startApp()`, `quiet`, `PINE_DESKTOP_*`, `PINE_PERF=1` (`view-perf`), `PINE_LIVE=1`.
+- [docs/dev/testing.md](../docs/dev/testing.md) — Test harnesses, stand-ins, and test-only env vars.
 - [docs/references/desktop.md](../docs/references/desktop.md) — Owner-facing docs.

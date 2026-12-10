@@ -2,12 +2,12 @@
 
 For contributors. Ground rules for what to test (and what not to test) live in [TESTS.md](../../TESTS.md); the quick summary lives in [AGENTS.md](../../AGENTS.md). This file holds the stand-ins, test-only environment variables and per-subsystem harness details.
 
-- [`TESTS.md`](TESTS.md) is the ground rules for every test. Read it before writing or reviewing one.
-  In short: test at the lowest place that holds the behaviour (a function; pine through `harness()`;
-  the app's page through its store with `openPage()`, without a window), and start the real app only
-  for the short list of things that exist nowhere else. Assert on state the code owns, on data the
-  test supplied and on established invariants, never on pixels, layout or UI copy. No test needs
-  another test, none assumes one system, none waits for the computer.
+- [`TESTS.md`](../../TESTS.md) is the sole test policy for this repo. Read it before touching any
+  test. In short: do not add new tests unless explicitly asked or required for a Tier 1 security
+  invariant; when a test is justified, keep it a pure, synchronous, deterministic unit test
+  asserting observable behaviour — never timers, sleeps, polling loops, promise races, browsers,
+  Electron windows, TUI walkthroughs, desktop page-store tests, pixels, layout, or UI copy. No test
+  needs another test, none assumes one system, none waits for the computer.
 - Every test builds its own home in a temp folder with `harness()` and talks to the scripted
   model server from `baseline/tests/mock.mjs`. A prompt containing `<<MOCK {"steps":[...]}>>`
   scripts the model's next replies; `@@REF:name@@` refers to `mock.state.scripts[name]` (use it
@@ -20,20 +20,17 @@ For contributors. Ground rules for what to test (and what not to test) live in [
   (a function: the mock answers the step when it returns true), not with `delayMs`: a delay that
   is long enough on an idle machine is not on a busy one, and test files run side by side.
 - Test files run in parallel. Use port 0 and temp folders; never a fixed port or a shared path.
-- UI tests type, click (`term.click(x, y)`) and drop files (`term.paste(path)`) on `FakeTerminal`
-  and assert on `app.screen()`. Send keys one at a time
-  (`term.type("text")` does) and wait with `sees()`, not with sleeps.
 - `pine init` downloads the browser. A test that runs it sets `PINE_SKIP_DOWNLOADS=1` (see
   `test/cli.test.ts`); the variable exists for tests only and is not a user option.
-- A browser sign-in to a model provider cannot happen in a test. The daemon of one of the app's
-  tests is given `PINE_LOGIN_STAND_IN=<file>` instead (`browserStandIn` in `src/owner.ts`, for tests
-  only, not a user option): it shows a page and a device code, and once the test writes a key into
-  that file it stores it through pi's own sign-in with a key (`desktop/test/page/setup.test.ts`).
+- A browser sign-in to a model provider cannot happen in a test. A test daemon can be given
+  `PINE_LOGIN_STAND_IN=<file>` instead (`browserStandIn` in `src/owner.ts`, for tests only, not a
+  user option): it shows a page and a device code, and once the test writes a key into that file it
+  stores it through pi's own sign-in with a key.
 - What answers on the usual ports of this computer (`GET /models/local`, `lookAround` in
   `src/models.ts`) is asked of stand-ins on port 0: `PINE_LOCAL_PORTS=8080=<port>,8090=<port>,...`
   (for tests only, not a user option) moves each usual port it names, and a usual port it does not
   name is not asked, so a test never reaches a model server of the developer's
-  (`test/local-models.test.ts`, `desktop/test/page/setup.test.ts`).
+  (`test/local-models.test.ts`).
 - `npm test` passes `--test-force-exit`, so a leaked handle cannot hang the run; a test that
   fails must still not leave a daemon behind (see the `after` hooks in `test/support/harness.ts`).
 - The source types are tested on stand-ins that run on any system and need no network: a web
@@ -61,8 +58,7 @@ For contributors. Ground rules for what to test (and what not to test) live in [
 - What pine tells or asks at a start (`src/notices.ts`) goes by the computer it runs on: is the browser build
   here, is there a browser for the extension. So a pine in `harness()` has nothing to ask (`notices` of the
   spec turns the real facts on, for a test about exactly that), and looks for the owner's browsers in an account
-  that has none. A test about a notice hands the list its own facts (`pine.notices.facts`), as
-  `test/notices.test.ts` and the notice test in `test/tui.test.ts` do.
+  that has none. A test about a notice hands the list its own facts (`pine.notices.facts`).
 - pine's own question for what a call needs outside the sandbox (`security.askAccess`) is off in
   `harness()`, so that a test about the sandbox meets the sandbox and not a question. The tests
   about it (`test/access.test.ts`) turn it on, set `HOME` to a folder of their own for "the
@@ -72,18 +68,10 @@ For contributors. Ground rules for what to test (and what not to test) live in [
   is not streamed is answered in one piece, and with `slotFiles` it writes and reads slot files
   (`state.slotActions`). The `live:` test at the end of `test/live.test.ts` asserts the same on a real
   server (`PINE_LIVE_URL`), by the tokens the server says it read and kept.
-- The desktop app has its own tests in `desktop/test/`, run by `npm run desktop:test` and not
-  by `npm test`, in two kinds that are told apart by where a file lies (TESTS.md, "Where a test goes").
-  - `desktop/test/*.test.ts` and `desktop/test/page/*.test.ts` start no app. The first are modules of
-    the main process and of the page under plain Node. The second are the page's behaviour: its real
-    store (`desktop/src/model.ts`) and what it drives, on a real pine of the test's own, through
-    `openPage()` in `desktop/test/support/page.ts`. The bridge there is made of the module the main
-    process makes its calls with (`desktop/electron/daemon.ts`); what Vite would build in is stood in
-    for by `desktop/test/support/page-hooks.mjs` (the one component the store imports, `import.meta.env`),
-    which also gives every page a copy of the page's modules of its own, so that no test shares a store
-    with another. A test calls the store method a click would call and reads the store. What the page
-    does belongs here, whatever it looks like: a new behaviour of the page gets a test of this kind, and
-    where the behaviour sits in a component it is moved into the store first.
+- The desktop app has its own pure-Node unit and renderer-security tests in `desktop/test/*.test.ts`,
+  run by `npm run desktop:test` and not by `npm test` (see `TESTS.md`).
+  - `desktop/test/*.test.ts` start no app and open no window — they test modules of the main process
+    and pure helpers under plain Node (desktop page-store tests under `desktop/test/page/` were removed).
   - Pure-Node renderer security checks (`desktop/test/renderer-security.test.ts`) verify the
     markdown sanitization schema (`CLEAN`), page and view CSPs, `BrowserWindow` isolation flags
     (`contextIsolation`, `sandbox`, `nodeIntegration: false`), and view iframe sandboxing without
@@ -118,9 +106,8 @@ For contributors. Ground rules for what to test (and what not to test) live in [
   the real host started by that browser, and plays the owner's hand on the tab strip through the
   extension's own worker. Run it (`npm run test:live`) when you change `extension/`, `mcp/chrome.ts` or
   upgrade Playwright MCP. A real Chrome or Brave with the extension from a store is tried by hand.
-  The question at the start about the extension is one of pine's notices (`src/notices.ts`): what
-  the page's store does with the answer is tested in `desktop/test/page/notices.test.ts`, on an account of the
-  test's own in which a Chrome lies (`PINE_CHROME_STORE`, for tests only, names another store page).
+  The question at the start about the extension is one of pine's notices (`src/notices.ts`);
+  `PINE_CHROME_STORE` (for tests only) overrides the store page URL when testing extension notices.
 - The browser in the app's panel is tested without a browser: the relay on its stand-in for
   Playwright's server (`FAKE_BROWSER` in `test/browser.test.ts`, which also plays the owner's
   hand), the control API and the app on a stand-in for the browser's door (a file in the test
@@ -216,8 +203,7 @@ For contributors. Ground rules for what to test (and what not to test) live in [
 - Cleanup is tested on folders of the test's own, with files whose time is set back (`aged` in
   `test/cleanup.test.ts`): no test waits for a file to grow old, and none removes anything outside its
   temp folders. pine tidies once at a start, beside a test's first lines: a test that counts what a pass
-  removes awaits `agents.tidy()` before it puts its old files there (passes run one after another). The
-  worktree tests make a repository in the account's home, as `test/worktrees.test.ts` does. The run in which pine
+  removes awaits `agents.tidy()` before it puts its old files there (passes run one after another). The run in which pine
   asks an agent about its files has a prompt of pine's own, so a test scripts it by a file in that workspace whose
   name is the script's (`@@REF:review@@`): the name stands in the list the agent is shown. Whether a chore is due is
   asked of the scheduler directly (`choresDue`), with the time it last ran set back in the store.

@@ -387,18 +387,8 @@ dark or phone twin is written.
 
 ## Tests
 
-The tests are of two kinds, told apart by where a file lies (the repository's `TESTS.md` says what
-goes where and why):
-
-| Command | Files | What they are |
-|---|---|---|
-| `npm run test:unit` | `test/*.test.ts`, `test/page/*.test.ts` | No app. Modules of the main process and of the page under plain Node, and in `test/page/` the page's real store on a real pine of the test's own (`openPage()` in `test/support/page.ts`): what the page does, without a window. Nothing is built; it runs on every system, in about twenty seconds |
-| `npm run test:app` | `test/app/*.test.ts` | The real app, for the few things that exist nowhere else: the start from end to end, what the main process does with a pine, the security boundaries of the real renderer. Each test starts an app, a home and a pine of its own (`startApp()` in `test/support/app.ts`) |
-
-`scripts/test.mjs` runs both. For a file of `test/app` it builds the app once into a temp folder of
-the run's own, and the tests start that build, drawn and never shown (`PINE_DESKTOP_HEADLESS`;
-`PINE_DESKTOP_SHOW=1` shows it), as many apps side by side as the computer has room for (one per
-two idle processors, two to six), two minutes at most a test. A file that failed is run again
-alone. A file run alone with `node --test` builds for itself if it needs the app. With `PINE_LIVE=1`
-on a Mac `test/app/voice-live.test.ts` dictates with the real voice helper from a recording. The
-repository's `AGENTS.md`, "Tests", has the rest.
+The desktop suite runs pure-Node unit and renderer-security tests (`test/*.test.ts`) via
+`npm test` / `npm run test:unit` (or `npm run desktop:test` from the root). Nothing is built, and
+no Electron window or browser is opened; it runs on every system in a few seconds. `scripts/test.mjs`
+runs the suite and re-runs a failed file once alone. See the repository's `TESTS.md` and `AGENTS.md`
+("Tests") for the test policy.

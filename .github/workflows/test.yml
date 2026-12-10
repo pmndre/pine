@@ -12,10 +12,8 @@ name: Test
 # and are not skipped. On Windows pine has no sandbox yet: those tests skip themselves, each with
 # the reason why.
 #
-# desktop: the Pine app's code without the app (desktop/test, desktop/test/page): the modules of its
-# main process and the page's store under plain Node, on a pine of the test's own. Nothing is built
-# and no window is opened, so it runs on all three systems, for every change: the page talks to
-# the daemon, and a change to the daemon is a change to what the page gets.
+# desktop: pure-Node unit and renderer-security tests (desktop/test/*.test.ts). Nothing is built
+# and no window is opened, so it runs on all three systems, for every change.
 #
 # No browser, Electron GUI window, or Playwright tests run in CI (see TESTS.md).
 
