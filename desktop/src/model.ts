@@ -139,7 +139,7 @@ export interface OwnerImage {
 export type Item = Base &
 	(
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -4878,7 +4878,7 @@ export class Store extends Model {
 			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
 			if (silent(t.result)) return;
 			if (t.result) tab.lastAnswer = t.result;
-			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false });
+			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
 		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
 		else if (t.status === "failed") this.failed(tab, t.error);
 	}
@@ -4917,7 +4917,7 @@ export class Store extends Model {
 		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
 		else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -8299,10 +8299,11 @@ export class Store extends Model {
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
 				if (!it?.steer) continue;
 				const into = Number(p.task);
+				const readAt = Number(p.at) || Date.now();
 				this.endThought(tab, into);
-				this.endAnswer(tab, into);
+				this.endAnswer(tab, into, readAt);
 				this.endWork(tab);
-				it.steer.read = Number(p.at) || Date.now();
+				it.steer.read = readAt;
 				if (it.waits) this.unwait(tab, it);
 				else it.v++;
 				this.dirty.add(tab);
@@ -8597,10 +8598,11 @@ export class Store extends Model {
 		this.did(tab, { p: "words", text: said.item.text }, at);
 	}
 
-	private endAnswer(tab: Tab, task: number): void {
+	private endAnswer(tab: Tab, task: number, at = Date.now()): void {
 		const item = tab.answers.get(task);
 		if (item) {
 			item.live = false;
+			item.at ??= at;
 			item.v++;
 		}
 		tab.answers.delete(task);
@@ -8654,7 +8656,7 @@ export class Store extends Model {
 			if (!it?.steer) return;
 			const into = Number(p.task);
 			this.endThought(tab, into, undefined, ts);
-			this.endAnswer(tab, into);
+			this.endAnswer(tab, into, ts);
 			this.endWork(tab, ts);
 			it.steer.read = Number(p.at) || ts;
 			if (it.waits) this.unwait(tab, it);
@@ -8769,7 +8771,7 @@ export class Store extends Model {
 					// A sound that arrives while you are looking is played; one from earlier waits for a click.
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };
 				if (p.context?.percent !== undefined) tab.context = p.context.percent;
 				if (p.context?.tokens !== undefined) tab.contextTokens = p.context.tokens;
@@ -8813,7 +8815,7 @@ export class Store extends Model {
 				}
 				tab.thinking = false;
 				this.endThought(tab, p.task, undefined, at);
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				tab.streamed.delete(p.task);
 				const key = `${p.task}:${p.call}`;
 				if (p.phase === "start") {
@@ -8886,7 +8888,7 @@ export class Store extends Model {
 					break;
 				}
 				const item = tab.answers.get(p.task);
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				this.endThought(tab, p.task, undefined, at);
 				// One that ended without starting (taken back, stopped while it waited) waits no more.
 				this.unwaitTask(tab, Number(p.task));
@@ -8930,7 +8932,7 @@ export class Store extends Model {
 				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
-					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 				} else if (p.status === "cancelled") tab.note("Stopped");
 				else if (p.status === "failed") this.failed(tab, p.error);
 				else tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");

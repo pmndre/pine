@@ -59,7 +59,7 @@ const conversation: Made[] = [
 		],
 	},
 	{ t: "steps", task: 1, items: [{ text: "Read the notes", status: "done" }, { text: "Sum them up", status: "in_progress" }, { text: "Say what is missing", status: "pending" }] },
-	{ t: "answer", task: 1, agent: "main", live: false, text: "The notes say **first line**.\n\n```ts\nconst a = 1;\n```\n\n[the docs](https://example.com/docs)" },
+	{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "The notes say **first line**.\n\n```ts\nconst a = 1;\n```\n\n[the docs](https://example.com/docs)" },
 ];
 
 const approval: Approval = { id: "a1", agent: "main", task: 1, tool: "bash", summary: "echo hello", why: "You listed bash under approve: it asks in every mode.", expires: 0, remember: "bash" };
@@ -268,6 +268,11 @@ export const ConversationSkeleton: Story = { args: { items: [] }, render: () => 
 
 /** A message of the owner's with what can be done with it: shown while the pointer or the focus is on it, and always on a touch screen. */
 export const OwnerMessageActions: Story = { args: { items: [] }, render: () => <OwnerTurn text="Rename the config file and update the imports" actions={<OwnerActions at={now} text="Rename the config file and update the imports" last onRewind={() => {}} onBranch={() => {}} />} /> };
+
+/** An answer of the agent's with what can be done with it: copy, quote, reply, and when it arrived. */
+export const AnswerMessageActions: Story = {
+	args: { items: [{ t: "answer", task: 1, agent: "main", live: false, at: now, text: "The build passed on the second run. The first failed because the cache held an old copy of the lockfile." }] },
+};
 
 /** The owner's turn while it loads. */
 export const OwnerTurnSkeleton: Story = { args: { items: [] }, render: () => <OwnerTurn skeleton /> };
