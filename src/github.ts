@@ -211,7 +211,7 @@ function parseRateLimitUntil(headers: { get(name: string): string | null }, now 
 }
 
 /**
- * Fetch open PRs and recent PRs for up to 30 tracked branches in one GraphQL POST to GITHUB.url.
+ * Fetch open PRs and recent PRs for up to 50 tracked branches in one GraphQL POST to GITHUB.url.
  * Returns normalized PR briefs keyed by head branch name plus an optional rate-limit timestamp.
  */
 export async function fetchRepoPrs(slug: string, branches: string[], token: string): Promise<{ prs: Map<string, GitPrBrief>; rateLimitedUntil?: number; unauthorized?: true }> {
@@ -219,7 +219,7 @@ export async function fetchRepoPrs(slug: string, branches: string[], token: stri
 	const [owner, name] = slug.split("/");
 	if (owner === "." || owner === ".." || name === "." || name === "..") return { prs: new Map() };
 
-	const tracked = [...new Set(branches.filter((b) => typeof b === "string" && b.length > 0))].slice(0, 30);
+	const tracked = [...new Set(branches.filter((b) => typeof b === "string" && b.length > 0))].slice(0, 50);
 	const varDecls = ["$owner: String!", "$name: String!", ...tracked.map((_, i) => `$b${i}: String!`)];
 	const aliasFields = tracked.map((_, i) => `b${i}: pullRequests(headRefName: $b${i}, first: 3, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ...PrFields } }`);
 	const query = [

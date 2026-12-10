@@ -144,8 +144,8 @@ test("fetchRepoPrs and githubTokenWorks reject redirects and filter non-github.c
 			return;
 		}
 		if (req.url === "/graphql") {
-			// Verify tracked branches are capped at 30.
-			assert.equal(Object.keys(body.variables).filter((k) => k.startsWith("b")).length, 30);
+			// Verify tracked branches are capped at 50.
+			assert.equal(Object.keys(body.variables).filter((k) => k.startsWith("b")).length, 50);
 			res.writeHead(200, { "content-type": "application/json" });
 			res.end(
 				JSON.stringify({
@@ -249,7 +249,7 @@ test("fetchRepoPrs and githubTokenWorks reject redirects and filter non-github.c
 	assert.equal(redirectTargetHit, false, "token must never be sent across a redirect");
 
 	// Non-github.com URLs are dropped; valid PR states and CI rollups are normalized.
-	const branches = ["feat-merged", "feat-closed", ...Array.from({ length: 35 }, (_, i) => `extra-${i}`)];
+	const branches = ["feat-merged", "feat-closed", ...Array.from({ length: 55 }, (_, i) => `extra-${i}`)];
 	const result = await fetchRepoPrs("pmndre/pine", branches, GOOD_TOKEN);
 	assert.equal(server.seen.at(-1)!.headers.authorization, `Bearer ${GOOD_TOKEN}`);
 	assert.deepEqual(result.prs.get("feat-open"), {

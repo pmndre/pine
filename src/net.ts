@@ -61,8 +61,13 @@ export function isPrivateAddress(ip: string): boolean {
 	if (zeros4 && ((g4 === 0 && g5 === 0) || (g4 === 0xffff && g5 === 0))) return true;
 	// 6to4 (2002::/16) carries an IPv4 address in its second and third groups.
 	if (g0 === 0x2002) return isPrivateIPv4(g1 >> 8, g1 & 0xff, g2 >> 8);
+	// NAT64 well-known prefix (RFC 6052, 64:ff9b::/96): DNS64 synthesizes this for IPv4-only hosts, so judge by the
+	// embedded IPv4 address; local-use NAT64 (RFC 8215, 64:ff9b:1::/48) and other 64:ff9b::/32 addresses stay private.
+	if (g0 === 0x0064 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) {
+		return isPrivateIPv4(g6 >> 8, g6 & 0xff, g7 >> 8);
+	}
 	// Unique local (fc00::/7), link-local (fe80::/10), deprecated site-local (fec0::/10), multicast (ff00::/8),
-	// NAT64 (64:ff9b::/96, 64:ff9b:1::/48), discard-only (100::/64), and Teredo (2001::/32).
+	// local-use NAT64 (64:ff9b:1::/48 and other 64:ff9b::/32), discard-only (100::/64), and Teredo (2001::/32).
 	return (
 		(g0 & 0xfe00) === 0xfc00 ||
 		(g0 & 0xff80) === 0xfe80 ||

@@ -60,8 +60,15 @@ test("isPrivateAddress: recognizes non-canonical, translated, zone-scoped and sp
 		"::ffff:0:7f00:1",
 		"64:ff9b::127.0.0.1",
 		"64:ff9b::7f00:1",
+		"64:ff9b::10.0.0.1",
+		"64:ff9b::a9fe:a9fe",
+		"64:ff9b::192.168.1.1",
+		"64:ff9b::100.64.0.1",
+		"64:ff9b::192.0.0.170",
 		"0064:ff9b::1",
 		"64:ff9b:1::1",
+		"64:ff9b:1::8.8.8.8",
+		"64:ff9b::1:8.8.8.8",
 		"100::1",
 		"2001::1",
 		"2002:7f00:1::1",
@@ -81,6 +88,10 @@ test("isPrivateAddress: recognizes non-canonical, translated, zone-scoped and sp
 		"2606:4700::1111",
 		"2606:2800:220:1::7",
 		"2002:808:808::1",
+		"64:ff9b::8.8.8.8",
+		"64:ff9b::808:808",
+		"64:ff9b::140.82.121.6",
+		"64:ff9b::8c52:7906",
 		"fc::1",
 		"fe8::1",
 		"ff::1",
@@ -100,7 +111,7 @@ test("isLocalHost, localTarget and browser vet treat IPv4-mapped and expanded IP
 	assert.equal(localTarget("http://[::ffff:169.254.169.254]/")?.key, "[::ffff:a9fe:a9fe]:80");
 	assert.equal(localTarget("http://[::ffff:8.8.8.8]:80/"), undefined);
 
-	for (const host of ["[::ffff:7f00:1]", "[::ffff:a9fe:a9fe]", "[0:0:0:0:0:0:0:1]", "[0:0:0:0:0:ffff:127.0.0.1]", "[::127.0.0.1]"]) {
+	for (const host of ["[::ffff:7f00:1]", "[::ffff:a9fe:a9fe]", "[0:0:0:0:0:0:0:1]", "[0:0:0:0:0:ffff:127.0.0.1]", "[::127.0.0.1]", "[64:ff9b::7f00:1]", "[64:ff9b:1::808:808]"]) {
 		await assert.rejects(() => vet(host, {}), /private address/, host);
 	}
 });
