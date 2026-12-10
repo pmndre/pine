@@ -212,6 +212,20 @@ changes them everywhere at once.
 | How the list is shown (the agents shown, grouping, order, filters), a fold, a pin, a name the owner gave | Kept with the window: the side bar comes back as it was left. What is not at its default lights the menu's button, and Reset to defaults undoes it |
 | The order (Sort by) | One for the whole list, in every grouping. Nothing has an order of its own |
 
+## Explicit over clever
+
+Predictable controls beat smart heuristics. Every visible mode, tab, filter, or range stays where
+the owner put it, and follows three tests:
+
+- **One unconditional default.** Pick a clear default rather than switching modes automatically
+  based on live data conditions.
+- **No hidden state.** A visible control maps one-to-one to stored state: two screens that look
+  identical must never behave differently depending on how the owner arrived there.
+- **Never move under the owner's feet.** Background updates refresh content, never the active
+  mode, tab, or filter. When the chosen view is empty while another view holds data, explain why
+  in the empty state and offer a direct action to switch instead of switching on the owner's
+  behalf.
+
 ## When a request and stock disagree
 
 Stock wins, unless one of the reasons above covers the request. Build the stock version and name
