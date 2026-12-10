@@ -16,7 +16,7 @@ import { addServer, findServer, mcpEnvName, piMcp, removeServer, splitCommand, v
 import { addDecision, checkDecision, decisionsText, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, usersOf, whereIs } from "./decisions.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { setEnv } from "./env-file.ts";
-import { type ApprovalRequest, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
+import { type ApprovalDetails, type ApprovalFact, type ApprovalRequest, attachLongText, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
 import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl } from "./models.ts";
@@ -1422,7 +1422,29 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const what = p.network ? "network access from the shell" : `${p.write ? "read and write" : "read"} access to ${p.path}`;
 					if (live.mode() === "bypass" || live.wide()) return ok(live.mode() === "bypass" ? "You already have that access in bypass mode." : "You already have that access: your shell and file tools reach your owner's whole account and the network.");
 					if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-					const decision = await manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "request_access", holds: "this conversation", tainted: Boolean(live.tainted), summary: `${what}\nreason: ${p.reason}`, why: `the agent asks for access beyond its sandbox, for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}` }, signal);
+					const decision = await manager.askApproval(
+						agent,
+						live,
+						r,
+						{
+							agent: asker,
+							task: r.task.id,
+							root: r.task.meta.root ?? r.task.id,
+							tool: "request_access",
+							holds: "this conversation",
+							tainted: Boolean(live.tainted),
+							summary: `${what}\nreason: ${p.reason}`,
+							details: {
+								headline: p.network ? "Allow network access in shell" : `Allow ${p.write ? "read & write" : "read"} access outside sandbox`,
+								facts: [
+									...(!p.network && p.path ? [{ label: "Path", value: p.path, mono: true }] : []),
+									{ label: "Reason", value: p.reason },
+								],
+							},
+							why: `the agent asks for access beyond its sandbox, for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
+						},
+						signal,
+					);
 					if (!decision.allow) throw new Error(`not granted (${decision.by}). Do not retry; work without it or tell your owner what is missing.`);
 					const refused = live.grant(kind, p.path);
 					if (refused) throw new Error(`cannot be granted: ${refused}`);
@@ -1457,16 +1479,16 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	};
 	/** Ask the owner. They see `summary` and `why` and say yes or no. */
 	/** Put something to the owner. With `inputs` they also type values that must not pass through a model, which come back in the decision. */
-	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean }>) => {
+	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean }>, details?: ApprovalDetails) => {
 		const r = run();
 		// A sub-agent never waits for the owner (the gate in coreExtension says the same).
 		if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-		return manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool, summary, why, tainted: Boolean(live.tainted), ...(inputs?.length ? { inputs } : {}) }, signal);
+		return manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool, summary, ...(details ? { details } : {}), why, tainted: Boolean(live.tainted), ...(inputs?.length ? { inputs } : {}) }, signal);
 	};
 	/** Ask the owner when `ask` holds, throwing `refused(by)` if they decline. Returns whether they were asked. */
-	const confirmIf = async (ask: boolean, tool: string, summary: string, why: string, signal: AbortSignal | undefined, refused: (by: string) => string): Promise<boolean> => {
+	const confirmIf = async (ask: boolean, tool: string, summary: string, why: string, signal: AbortSignal | undefined, refused: (by: string) => string, details?: ApprovalDetails): Promise<boolean> => {
 		if (!ask) return false;
-		const decision = await confirm(tool, summary, why, signal);
+		const decision = await confirm(tool, summary, why, signal, undefined, details);
 		if (!decision.allow) throw new Error(refused(decision.by));
 		return true;
 	};
@@ -1592,7 +1614,31 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				const summary = scope === "global" ? `subscribe ALL agents to the event source "${name}"` : `subscribe the agent ${agent.id} as such to the event source "${name}": the agent's main conversation is woken, not this one, and it stays when this conversation is closed`;
 				const why = scope === "global" ? "this changes what wakes every agent, not only this one" : "asked for in another conversation than the one that will be woken. Deny it if you meant this conversation only";
 				if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
-				const decision = await manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool: "subscribe", summary: `${summary}${details.note ? `\nNote: ${details.note}` : ""}`, why, tainted: Boolean(live.tainted) }, signal);
+				const subFacts: ApprovalFact[] = [
+					{ label: "Source", value: name, mono: true },
+					{ label: "Scope", value: scope === "global" ? "All agents" : `${agent.id} (main conversation)` },
+				];
+				const subMore = typeof details.note === "string" ? attachLongText(subFacts, "Note", details.note, "Wake-up note") : undefined;
+				const decision = await manager.askApproval(
+					agent,
+					live,
+					r,
+					{
+						agent: asker,
+						task: r.task.id,
+						root: r.task.meta.root ?? r.task.id,
+						tool: "subscribe",
+						summary: `${summary}${details.note ? `\nNote: ${details.note}` : ""}`,
+						details: {
+							headline: scope === "global" ? `Subscribe all agents to "${name}"` : `Subscribe ${agent.id} to "${name}"`,
+							facts: subFacts,
+							...(subMore ? { more: subMore } : {}),
+						},
+						why,
+						tainted: Boolean(live.tainted),
+					},
+					signal,
+				);
 				if (!decision.allow) throw new Error(`not subscribed (${decision.by}). Do not retry with this scope. If your owner meant this conversation only, subscribe without a scope.`);
 			}
 			if (scope === "global") {
@@ -1732,7 +1778,24 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const ask = Boolean(needs.length || (live.mode() !== "bypass" && (plan.opens || p.own || scope === "global" || live.tainted || live.mode() === "manual")));
 					if (ask) {
 						const summary = `add event source "${p.name}" (${type}) for ${whoIs(scope)}${p.note ? ", and subscribe to it" : ""}\nIt will: ${facts.join("; ")}.${p.note ? `\nNote: ${p.note}` : ""}`;
-						const decision = await confirm("add_source", summary, `this adds a source of events to pine's configuration${careful()}`, signal, needs);
+						const detailFacts: ApprovalFact[] = [
+							{ label: "Scope", value: scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only" },
+							...(plan.facts?.length ? plan.facts : plan.does.map((d, i) => ({ label: i === 0 ? "Behavior" : "Also", value: d }))),
+							...(p.own && !plan.owner ? [{ label: "Trust", value: "Trusted as your own messages (full tools)" }] : []),
+						];
+						const more = attachLongText(detailFacts, "Note", p.note, "Wake-up note");
+						const decision = await confirm(
+							"add_source",
+							summary,
+							`this adds a source of events to pine's configuration${careful()}`,
+							signal,
+							needs,
+							{
+								headline: `Add ${type} source "${p.name}"${p.note ? " and subscribe" : ""}`,
+								facts: detailFacts,
+								...(more ? { more } : {}),
+							},
+						);
 						if (!decision.allow) throw new Error(`not added (${decision.by}). Do not retry; tell your owner what you wanted to set up.`);
 						// What the owner typed is checked by the type like anything else, and goes from here into .env.
 						if (needs.length) plan = host.propose(agent.id, p.name, type, { ...(typeof p.options === "object" && p.options ? p.options : {}), ...decision.values }, scope === "global");
@@ -1845,7 +1908,21 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const uses = [...new Set([...code.matchAll(/(?:from\s*|import\s*\(\s*|require\s*\(\s*)["']([^"']+)["']/g)].map((m) => m[1]).filter((m) => !/source-types\.ts$|sources\.ts$/.test(m)))];
 						if (/\bfetch\s*\(/.test(code)) uses.push("fetch (the network)");
 						const summary = `register the source type "${p.name}" from ${file} (${code.trimEnd().split("\n").length} lines)\nThis is a program. Once registered it runs inside pine itself, with your rights and outside any sandbox, whenever a source of this type runs.\nIt uses: ${uses.join(", ") || "nothing it imports"}.\nRead the file before you say yes. pine keeps a copy of it exactly as it is now.`;
-						const decision = await confirm("add_source_type", summary, "this puts a program into pine that runs with your rights", signal);
+						const decision = await confirm(
+							"add_source_type",
+							summary,
+							"this puts a program into pine that runs with your rights",
+							signal,
+							undefined,
+							{
+								headline: `Register source type "${p.name}"`,
+								facts: [
+									{ label: "File", value: `${file} (${code.trimEnd().split("\n").length} lines)`, mono: true },
+									{ label: "Imports", value: uses.join(", ") || "none", mono: Boolean(uses.length) },
+									{ label: "Rights", value: "Runs inside pine with your full rights (no sandbox)" },
+								],
+							},
+						);
 						if (!decision.allow) throw new Error(`not registered (${decision.by}). Do not retry; tell your owner what the type is for.`);
 						const made = await host.addType(p.name, code);
 						// Every conversation learns of the new type with its next message.
@@ -1967,7 +2044,22 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					const asked = Boolean(secrets.length || approve === "never" || live.mode() !== "bypass");
 					let values: Record<string, string> | undefined;
 					if (asked) {
-						const decision = await confirm("add_mcp_server", summary, why, signal, secrets.map((name) => ({ name, label: `${name} (the server reads it from the environment)`, secret: true })));
+						const mcpFacts: ApprovalFact[] = [
+							{ label: "Scope", value: scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only" },
+							{ label: p.command ? "Command" : "URL", value: p.command ? argv.join(" ") : String(p.url), mono: true },
+							...(p.command ? [{ label: "Rights", value: reach }] : []),
+							...(secrets.length ? [{ label: "Secrets", value: secrets.join(", "), mono: true }] : []),
+							...(widened !== undefined ? [{ label: "Replaces", value: `Server from conversation "${widened}"` }] : []),
+							...(p.description ? [{ label: "Description", value: p.description }] : []),
+						];
+						const decision = await confirm(
+							"add_mcp_server",
+							summary,
+							why,
+							signal,
+							secrets.map((name) => ({ name, label: `${name} (the server reads it from the environment)`, secret: true })),
+							{ headline: `Add MCP server "${p.name}"`, facts: mcpFacts },
+						);
 						if (!decision.allow) throw new Error(`not added (${decision.by}). Do not retry; tell your owner they can add it themselves with: pine mcp add ${p.name} ${p.command ? `-- ${p.command}` : p.url}`);
 						values = decision.values;
 					}
@@ -2102,7 +2194,19 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						const when = p.start ? "each time pine starts" : p.cron ? `at the times "${p.cron.trim()}" (minute hour day month weekday)` : p.every ? `every ${p.every}` : `once, at ${localTime(at!).replace("T", " ")}`;
 						// Its own conversation's needs no question; what reaches further, or may not be the owner's wish, does (except in bypass).
 						if (live.mode() !== "bypass" && (scope === "global" || (scope === "agent" && !inMain) || live.tainted || live.mode() === "manual")) {
-							const decision = await confirm("add_schedule", `add the schedule "${entry.name}" for ${whoIs(scope)}\n${when}\nTask: ${truncate(String(entry.task), 1200)}`, `from then on ${scope === "global" ? "every agent" : "the agent"} is woken ${p.start ? "whenever pine starts" : at ? "at that time" : "at those times"} and does this as your wish, also when you are not there${careful()}`, signal);
+							const schedFacts: ApprovalFact[] = [
+								{ label: "Scope", value: scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only" },
+								{ label: "When", value: when },
+							];
+							const schedMore = attachLongText(schedFacts, "Task", String(entry.task), "Scheduled task");
+							const decision = await confirm(
+								"add_schedule",
+								`add the schedule "${entry.name}" for ${whoIs(scope)}\n${when}\nTask: ${truncate(String(entry.task), 1200)}`,
+								`from then on ${scope === "global" ? "every agent" : "the agent"} is woken ${p.start ? "whenever pine starts" : at ? "at that time" : "at those times"} and does this as your wish, also when you are not there${careful()}`,
+								signal,
+								undefined,
+								{ headline: `Add schedule "${entry.name}"`, facts: schedFacts, ...(schedMore ? { more: schedMore } : {}) },
+							);
 							if (!decision.allow) throw new Error(`not scheduled (${decision.by}). Do not retry; tell your owner what you wanted to schedule.`);
 						}
 						const made = sched.add(scope === "global" ? undefined : agent.id, entry);
@@ -2123,7 +2227,19 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						if (found.scope === "global") mainOnly("remove a schedule");
 						const own = found.scope === agent.id && found.session === here();
 						if (live.mode() !== "bypass" && (!own || live.tainted || live.mode() === "manual")) {
-							const decision = await confirm("remove_schedule", `remove the schedule "${found.name}" of ${found.scope === "global" ? "ALL agents" : `agent ${agent.id}`}\n${found.when}\nTask: ${truncate(found.task ?? "", 600)}`, `this ends something that was to be done at set times${careful()}`, signal);
+							const rmFacts: ApprovalFact[] = [
+								{ label: "Scope", value: found.scope === "global" ? "All agents" : agent.id },
+								{ label: "When", value: found.when },
+							];
+							const rmMore = attachLongText(rmFacts, "Task", found.task ?? "", "Scheduled task");
+							const decision = await confirm(
+								"remove_schedule",
+								`remove the schedule "${found.name}" of ${found.scope === "global" ? "ALL agents" : `agent ${agent.id}`}\n${found.when}\nTask: ${truncate(found.task ?? "", 600)}`,
+								`this ends something that was to be done at set times${careful()}`,
+								signal,
+								undefined,
+								{ headline: `Remove schedule "${found.name}"`, facts: rmFacts, ...(rmMore ? { more: rmMore } : {}) },
+							);
 							if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner.`);
 						}
 						sched.remove(found.scope === "global" ? undefined : agent.id, found.name);
@@ -2238,7 +2354,20 @@ ${skill.description}${skill.copy.length ? `
 With ${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} (${sizeText(skill.bytes)}) from ${p.files}` : ""}
 Instructions:
 ${truncate(skill.instructions, 1200)}`;
-						const decision = await confirm("add_skill", summary, `a skill becomes part of what ${scope === "global" ? "every agent" : "this agent"} is told, in ${scope === "local" ? "this conversation" : "all of the agent's conversations"}${careful()}`, signal);
+						const skillFacts: ApprovalFact[] = [
+							{ label: "Scope", value: scope === "global" ? "All agents" : scope === "agent" ? `${agent.id} (all conversations)` : "This conversation only" },
+							{ label: "Description", value: skill.description },
+							...(skill.copy.length ? [{ label: "Files", value: `${skill.copy.length} file${skill.copy.length === 1 ? "" : "s"} (${sizeText(skill.bytes)}) from ${p.files}`, mono: true }] : []),
+						];
+						const skillMore = attachLongText(skillFacts, "Instructions", skill.instructions, "Skill instructions");
+						const decision = await confirm(
+							"add_skill",
+							summary,
+							`a skill becomes part of what ${scope === "global" ? "every agent" : "this agent"} is told, in ${scope === "local" ? "this conversation" : "all of the agent's conversations"}${careful()}`,
+							signal,
+							undefined,
+							{ headline: `${replaces ? "Replace" : "Add"} skill "${skill.name}"`, facts: skillFacts, ...(skillMore ? { more: skillMore } : {}) },
+						);
 						if (!decision.allow) throw new Error(`not added (${decision.by}). Do not retry; tell your owner what the skill was for.`);
 					}
 					writeSkill(dir, skill);
@@ -2272,8 +2401,21 @@ ${truncate(skill.instructions, 1200)}`;
 					if (found.scope === "global") mainOnly("remove a skill");
 					const own = found.scope === "local" || (found.scope === "agent" && inMain);
 					if (live.mode() !== "bypass" && (!own || live.tainted || live.mode() === "manual")) {
-						const decision = await confirm("remove_skill", `remove the skill "${found.name}" of ${found.scope === "global" ? "ALL agents" : `agent ${agent.id}`}
-${found.description}`, `this takes away something ${found.scope === "global" ? "every agent" : "this agent"} was told how to do${careful()}`, signal);
+						const decision = await confirm(
+							"remove_skill",
+							`remove the skill "${found.name}" of ${found.scope === "global" ? "ALL agents" : `agent ${agent.id}`}
+${found.description}`,
+							`this takes away something ${found.scope === "global" ? "every agent" : "this agent"} was told how to do${careful()}`,
+							signal,
+							undefined,
+							{
+								headline: `Remove skill "${found.name}"`,
+								facts: [
+									{ label: "Scope", value: found.scope === "global" ? "All agents" : agent.id },
+									...(found.description ? [{ label: "Description", value: found.description }] : []),
+								],
+							},
+						);
 						if (!decision.allow) throw new Error(`not removed (${decision.by}). Do not retry; tell your owner.`);
 					}
 					deleteSkill(found.dir, found.scope === "global" ? cfg.home : agent.dir);
@@ -2340,7 +2482,21 @@ ${found.description}`, `this takes away something ${found.scope === "global" ? "
 						run();
 						const checked = checkRoute(cfg, p, p.call_model || p.ask_model ? await manager.availableModels() : [], own);
 						if (checked.entry.trust === "owner") notHere("a route whose events count as your owner's words");
-						const asked = await confirmIf(live.mode() !== "bypass", "add_route", `add the route "${p.name}"\n${checked.lines.join("\n")}`, `this adds a rule to pine's configuration that acts on events by itself${checked.wider ? `. Note: ${checked.wider}` : ""}${afterOutside()}`, signal, (by) => `not added (${by}). Do not retry; tell your owner what you proposed.`);
+						const asked = await confirmIf(
+							live.mode() !== "bypass",
+							"add_route",
+							`add the route "${p.name}"\n${checked.lines.join("\n")}`,
+							`this adds a rule to pine's configuration that acts on events by itself${checked.wider ? `. Note: ${checked.wider}` : ""}${afterOutside()}`,
+							signal,
+							(by) => `not added (${by}). Do not retry; tell your owner what you proposed.`,
+							{
+								headline: `Add route "${p.name}"`,
+								facts: checked.lines.map((l, i) => {
+									const m = /^([^:]{2,24}):\s+(.+)$/.exec(l);
+									return m ? { label: m[1].charAt(0).toUpperCase() + m[1].slice(1), value: m[2] } : { label: i === 0 ? "Trigger" : "Rule", value: l };
+								}),
+							},
+						);
 						manager.router?.add(addRoute(cfg, checked.entry));
 						await manager.sources?.routesChanged();
 						return ok(`${asked ? "Your owner confirmed it. " : ""}The route "${p.name}" is added and works from now on:\n${checked.lines.join("\n")}\nTo change it, remove it and add it again.`);

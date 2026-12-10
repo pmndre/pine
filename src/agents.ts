@@ -24,7 +24,7 @@ import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverTool } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
-import { type ApprovalDecision, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolSubject } from "./security.ts";
+import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
 import { openInBrowser, webLink } from "./open-link.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
@@ -912,6 +912,13 @@ export class AgentManager {
 					root: run.task.meta.root ?? run.task.id,
 					tool: "open_link",
 					summary: `open this page in your browser, for ${who}:\n${url}`,
+					details: {
+						headline: `Open link in your browser`,
+						facts: [
+							{ label: "URL", value: url, mono: true },
+							{ label: "Requested by", value: who },
+						],
+					},
 					why: `${who} runs in ${live.agent.id}'s sandbox, which cannot open your browser itself${live.tainted ? ". Careful: this conversation has read outside content, which may be where this comes from, and an address can carry what it read to the site" : ""}`,
 					tainted: Boolean(live.tainted),
 				},
@@ -7625,6 +7632,15 @@ export class AgentManager {
 				let mine = false;
 				await this.askOnce(`access:${live.perm}`, async () => {
 					mine = true;
+					const aboutClean = truncate(about.replace(/\s+/g, " "), 300);
+					const bashAbout = aboutClean.startsWith("bash: ") ? aboutClean.slice(6) : undefined;
+					const accessFacts: ApprovalFact[] = need.map((w) => (w.kind === "network" ? { label: "Access", value: "Network in shell" } : { label: w.kind === "write" ? "Write" : "Read", value: w.path ?? "", mono: true }));
+					if (!bashAbout && aboutClean) accessFacts.push({ label: "For", value: aboutClean, mono: true });
+					const accessDetails: ApprovalDetails = {
+						headline: need.length === 1 ? `Allow ${wantText(need[0])}` : `Allow access outside sandbox (${need.length} items)`,
+						facts: accessFacts,
+						...(bashAbout ? { code: bashAbout } : {}),
+					};
 					const decision = await run.slot.suspend(() =>
 						this.approvals.request(
 							{
@@ -7634,7 +7650,8 @@ export class AgentManager {
 								tool: "request_access",
 								holds: "this conversation",
 								tainted: Boolean(live.tainted),
-								summary: `${need.map(wantText).join("\n")}\nfor: ${truncate(about.replace(/\s+/g, " "), 300)}`,
+								summary: `${need.map(wantText).join("\n")}\nfor: ${aboutClean}`,
+								details: accessDetails,
 								why: `${when === "before" ? `${agent.id} is about to do this, and it lies outside the agent's sandbox` : `a command of ${agent.id} tried this, and the sandbox stopped it`}. A yes holds for this conversation, until it is reset${when === "after" ? "; the agent is told to run the command again" : ""}${live.tainted ? ". Careful: this conversation has read outside content, which may be where this comes from" : ""}`,
 							},
 							signal,
@@ -8160,6 +8177,13 @@ export class AgentManager {
 									root: run.task.meta.root ?? run.task.id,
 									tool,
 									summary: `${tool === "bash" ? `bash: ${truncate(String(input.command ?? ""), 300)}` : tool} -> ${name}, ${kind === "skills" ? `one of ${agent.id}'s own skills` : `${agent.id}'s own ${kind}`}${tool === "bash" ? "" : `\n${truncate(typeof input.content === "string" ? input.content : JSON.stringify(input.edits ?? input), 900)}`}`,
+									details: {
+										headline: `Modify ${name} (${kind === "skills" ? `${agent.id}'s own skill` : `${agent.id}'s own ${kind}`})`,
+										facts: [{ label: "Target", value: name, mono: true }],
+										...(tool === "bash"
+											? { code: truncate(String(input.command ?? ""), 600) }
+											: { more: { label: "Proposed change", text: truncate(typeof input.content === "string" ? input.content : JSON.stringify(input.edits ?? input, null, 2), 2000), mono: true } }),
+									},
 									why: `this conversation has read content from outside (${live.tainted}), which may try to steer the agent. ${name} is read in every later conversation, so what is written there stays after this one is reset. Yes: the agent may change its own memory and instructions${roots.ownDirs.length ? ", and the skills it keeps itself," : ""} in this conversation until it is reset. No: not this time (a later message can ask again)`,
 									holds: "this conversation",
 									tainted: true,
@@ -8244,6 +8268,13 @@ export class AgentManager {
 								root: run.task.meta.root ?? run.task.id,
 								tool,
 								summary: `open ${truncate(String(input.url), 300)} in the browser\n${local.key} is on this computer or your local network`,
+								details: {
+									headline: `Open local address in browser`,
+									facts: [
+										{ label: "URL", value: truncate(String(input.url), 300), mono: true },
+										{ label: "Host", value: `${local.key} (this computer or local network)`, mono: true },
+									],
+								},
 								holds: "this address in this conversation",
 								tainted: Boolean(live.tainted),
 								why: `the browser normally cannot reach local addresses; a yes lets it open ${local.key} for this conversation${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
@@ -8283,6 +8314,16 @@ export class AgentManager {
 										root: run.task.meta.root ?? run.task.id,
 										tool,
 										summary: `${screen ? "look at the whole screen" : `operate the app ${truncate(app.name, 80)}`}\n${appTool} ${truncate(JSON.stringify(input), 300)}`,
+										details: {
+											headline: screen ? "Capture the whole screen" : `Operate ${truncate(app.name, 80)}`,
+											facts: [
+												{ label: "Action", value: appTool, mono: true },
+												...Object.entries(input ?? {})
+													.filter(([k, v]) => k !== "app" && v !== undefined && v !== null && v !== "" && typeof v !== "object")
+													.slice(0, 4)
+													.map(([k, v]) => ({ label: k, value: truncate(String(v), 120) })),
+											],
+										},
 										why: `${screen ? "a picture of the screen shows every app that is open on it; a yes lets the agent take such pictures in this conversation" : `the agent acts in it as you: it can read what ${truncate(app.name, 80)} shows, and click and type in it. A yes holds for this app in this conversation`}${live.tainted ? ". Careful: this conversation has read outside content, which may be where the request comes from" : ""}`,
 										remember: "every app",
 										holds: screen ? "this conversation" : "this app in this conversation",
@@ -8354,7 +8395,8 @@ export class AgentManager {
 				if (why) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
-					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal);
+					const details = toolApprovalDetails(tool, input, subject);
+					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, details, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal);
 					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
 					if (decision.always) this.rememberAllowed(sessionId, rememberAs, live.tainted ? "tainted" : "clean");
 				}

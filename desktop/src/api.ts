@@ -319,6 +319,19 @@ export interface AskedQuestion {
 	when?: number;
 }
 
+export interface ApprovalFact {
+	label: string;
+	value: string;
+	mono?: boolean;
+}
+
+export interface ApprovalDetails {
+	headline: string;
+	facts?: ApprovalFact[];
+	code?: string;
+	more?: { label: string; text: string; mono?: boolean };
+}
+
 export interface Approval {
 	/** What `why` warns of, as values: the list of several requests marks each with them. */
 	critical?: boolean;
@@ -329,6 +342,7 @@ export interface Approval {
 	root?: number;
 	tool: string;
 	summary: string;
+	details?: ApprovalDetails;
 	why: string;
 	/** When an unanswered request counts as no. */
 	expires?: number;

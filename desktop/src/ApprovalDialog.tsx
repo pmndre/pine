@@ -1,5 +1,5 @@
 import { ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -12,6 +12,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { ScrollContent } from "@/components/scroll-content";
 import { Printed } from "@/components/printed";
 import type { Approval } from "./api.ts";
+import { approvalHeadline, moreCountLabel, resolveApprovalDetails } from "./approval-view.ts";
 import { store } from "./model.ts";
 
 /** A label that reads "name: what it is" or "NAME (what it is)" is its name and, under it, the rest. */
@@ -29,6 +30,59 @@ function Why({ req }: { req: Approval }) {
 			{req.remember ? <div>“Always here” stops asking about {req.remember} in this conversation.</div> : null}
 			{!req.remember && !req.holds && !req.inputs?.length ? <div>pine asks about this each time. It has no “always” option.</div> : null}
 		</>
+	);
+}
+
+/** Structured approval content: a short headline, compact label/value facts, optional command/code, and a collapsible secondary block. */
+export function ApprovalBody({ req }: { req: Approval }) {
+	const details = resolveApprovalDetails(req);
+	return (
+		<div className="flex min-w-0 flex-col gap-2.5 select-text">
+			<p className="font-medium text-foreground wrap-anywhere">{details.headline}</p>
+			{details.facts?.length ? (
+				<Item variant="muted" size="sm">
+					<ItemContent className="min-w-0">
+						<dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1.5">
+							{details.facts.map((f, i) => (
+								<Fragment key={`${f.label}-${i}`}>
+									<dt className="text-muted-foreground">{f.label}</dt>
+									<dd className="min-w-0 wrap-anywhere text-foreground">
+										{f.mono ? <code className="font-mono">{f.value}</code> : f.value}
+									</dd>
+								</Fragment>
+							))}
+						</dl>
+					</ItemContent>
+				</Item>
+			) : null}
+			{details.code ? <Printed sm text={details.code} /> : null}
+			{details.more ? (
+				<Collapsible>
+					<Item variant="outline" size="sm">
+						<CollapsibleTrigger render={<Item size="xs" className="group/more cursor-pointer p-0 text-start hover:bg-muted" render={<button type="button" />} />}>
+							<ItemMedia variant="icon">
+								<ChevronRightIcon className="transition-transform group-data-panel-open/more:rotate-90" />
+							</ItemMedia>
+							<ItemContent className="min-w-0">
+								<ItemTitle>
+									<span>{details.more.label}</span>
+									<span className="text-faint">{moreCountLabel(details.more.text)}</span>
+								</ItemTitle>
+							</ItemContent>
+						</CollapsibleTrigger>
+						<CollapsibleContent className="w-full">
+							{details.more.mono ? (
+								<Printed sm text={details.more.text} />
+							) : (
+								<div className="max-h-56 overflow-y-auto whitespace-pre-wrap wrap-anywhere text-foreground select-text">
+									{details.more.text}
+								</div>
+							)}
+						</CollapsibleContent>
+					</Item>
+				</Collapsible>
+			) : null}
+		</div>
 	);
 }
 
@@ -78,11 +132,13 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 						<span>{req.agent}</span>
 						{req.task ? <span className="text-faint">task #{req.task}</span> : null}
 						<Badge variant="secondary">{req.tool}</Badge>
+						{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+						{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
 						{total && total > 1 ? <Badge variant="secondary" className="ml-auto" data-mark="queue">{position ?? 1} of {total} approvals waiting</Badge> : null}
 					</div>
-					<Printed sm text={req.summary} />
+					<ApprovalBody req={req} />
 					{/* Lines of their own inside it: a div, since the stock description is a paragraph. */}
-					<DialogDescription render={<div />}>
+					<DialogDescription render={<div className="flex flex-col gap-1" />}>
 						<Why req={req} />
 					</DialogDescription>
 					{fields.length ? (
@@ -197,14 +253,14 @@ function Row({ req, showAgent }: { req: Approval; showAgent: boolean }) {
 							{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
 							{req.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
 						</ItemTitle>
-						{/* On one paragraph: a command's second line must not be the part that a closed row leaves out unsaid. */}
-						<ItemDescription>{req.summary.replace(/\s+/g, " ")}</ItemDescription>
+						{/* Short headline so a closed row is immediately scannable. */}
+						<ItemDescription>{approvalHeadline(req)}</ItemDescription>
 					</ItemContent>
 				</CollapsibleTrigger>
 				<CollapsibleContent className="w-full">
 					<div className="flex flex-col gap-3 select-text">
 						{req.task ? <div className="text-faint">{req.agent}, task #{req.task}</div> : null}
-						<Printed sm text={req.summary} />
+						<ApprovalBody req={req} />
 						<div className="text-muted-foreground"><Why req={req} /></div>
 						<ItemFooter className="justify-end">
 							<Button size="sm" variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny</Button>

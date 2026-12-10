@@ -96,9 +96,30 @@ export const type: SourceType = {
 		const does = render
 			? [`open ${where} in pine's browser every ${every}, without a window, and report when ${what} changes, and when the page stops or starts opening`, `the page's own scripts run in that browser, as in yours. From there the page reaches the internet${allowed ? ` and ${allowed} on your network, and nothing else on your network` : " and nothing on your own network"}`]
 			: [`${method === "POST" ? `send a POST request${o.body ? ` (${clip(String(o.body), 200)})` : ""} to` : "ask"} ${where} every ${every} and report when ${what} changes, and when it stops or starts answering`, ...(o.token ? [`with the token given, sent only to ${url.host}`] : [])];
+		const watchBrief = o.path
+			? `${o.path} (+ up/down)`
+			: names.length
+				? `${names.join(", ")} (+ up/down)`
+				: o.match
+					? `/${o.match}/ (+ up/down)`
+					: o.select
+						? `${o.select}${o.attr ? ` [${o.attr}]` : ""} (+ up/down)`
+						: render
+							? "Page text (+ up/down)"
+							: "Full response (+ up/down)";
+		const facts = [
+			{ label: method === "POST" ? "POST URL" : "URL", value: clip(url.href, 200), mono: true },
+			{ label: "Schedule", value: render ? `Every ${every} (headless browser)` : `Every ${every}` },
+			{ label: "Watches", value: watchBrief },
+			...(o.body ? [{ label: "Body", value: clip(String(o.body), 200), mono: true }] : []),
+			...(local ? [{ label: "Network", value: "This computer or local network" }] : []),
+			...(render ? [{ label: "Browser reach", value: allowed ? `Internet + ${allowed} only` : "Internet only (no local network)" }] : []),
+			...(o.token ? [{ label: "Auth", value: `Token sent only to ${url.host}` }] : []),
+		];
 		return {
 			options: { ...rest, url: url.href, ...(method === "POST" ? { method } : {}), ...(render ? { render: true } : {}) },
 			does,
+			facts,
 			opens: true,
 			tell: "The first look is the starting point and reports nothing; from then on only a change does. The sources tool shows what it found at the last look.",
 		};

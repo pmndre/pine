@@ -20,6 +20,8 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Printed } from "@/components/printed";
+import { ApprovalBody } from "./ApprovalDialog.tsx";
+import { approvalHeadline } from "./approval-view.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Card, CardContent } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -604,12 +606,13 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	if (state !== "open") {
 		const head = state === "gone" ? "No longer open" : state === "allowed" ? "Allowed" : "Denied";
 		const about = state === "gone" ? "pine restarted, or the question timed out" : [item.by ? `(${item.by})` : "", item.always && req.remember ? `${req.remember} will not ask again in this conversation` : ""].filter(Boolean).join(" · ");
-		const what = [head, question ? "" : req.tool, oneLine(req.summary)].filter(Boolean).join(" · ");
+		const headline = approvalHeadline(req);
+		const what = [head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 		return (
 			<Trace data-item="approval" data-state={state}>
 				<TraceLine>
 					<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
-					<TraceTitle className="select-text" title={req.summary}>
+					<TraceTitle className="select-text" title={headline}>
 						{what}
 					</TraceTitle>
 					{about ? <TraceDescription className="select-text">{about}</TraceDescription> : null}
@@ -622,13 +625,14 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 		<div data-item="approval" data-state={state}>
 			<ItemCard variant="outline" size="sm">
 				<ItemMedia variant="icon"><TriangleAlertIcon /></ItemMedia>
-				<ItemContent>
+				<ItemContent className="min-w-0 gap-2">
 					<ItemTitle>
 						Approval needed
-						<span className="font-mono">{req.tool}</span>
+						<Badge variant="secondary">{req.tool}</Badge>
+						{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+						{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
 					</ItemTitle>
-					{/* Not clamped: what is allowed here must be read whole. */}
-					<ItemDescription className="line-clamp-none whitespace-pre-wrap wrap-anywhere text-foreground select-text">{req.summary}</ItemDescription>
+					<ApprovalBody req={req} />
 					{req.why ? <ItemDescription className="line-clamp-none select-text">{req.why}</ItemDescription> : null}
 				</ItemContent>
 				<ItemActions>

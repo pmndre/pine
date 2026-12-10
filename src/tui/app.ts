@@ -1249,7 +1249,7 @@ class ApprovalDialog implements Component {
 			"",
 			`${c.gray("agent ")} ${asText(this.req.agent)}${this.req.task ? ` ${c.gray(`(task #${this.req.task})`)}` : ""}`,
 			`${c.gray("action")} ${c.bold(asText(this.req.tool))}`,
-			...asText(this.req.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`  ${l}`, inner)).slice(0, 12),
+			...tuiApprovalLines(this.req, inner, 12),
 			"",
 			...wrapTextWithAnsi(c.gray(`Why you are asked: ${asText(this.req.why)}`), inner),
 			...(this.req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${asText(this.req.holds)}: you are not asked about it again there.`), inner) : []),
@@ -1306,6 +1306,34 @@ class ApprovalDialog implements Component {
 		const pad = (l: string) => `${c.yellow("│")} ${l}${" ".repeat(Math.max(0, inner - visibleWidth(l)))} ${c.yellow("│")}`;
 		return [c.yellow(`╭${"─".repeat(inner + 2)}╮`), ...body.map((l) => pad(truncateToWidth(l, inner))), c.yellow(`╰${"─".repeat(inner + 2)}╯`)];
 	}
+}
+
+/** One-line summary of an approval for closed batch rows and inline notices. */
+function tuiApprovalOneLine(req: any): string {
+	const d = req?.details;
+	if (!d?.headline) return oneLine(asText(req?.summary));
+	if (req.tool === "bash" && d.code) return `bash: ${oneLine(asText(d.code))}`;
+	return oneLine(asText(d.headline));
+}
+
+/** Structured approval lines for TUI dialogs (falls back to raw summary lines when no details). */
+function tuiApprovalLines(req: any, width: number, maxLines = 12, indent = "  "): string[] {
+	const d = req?.details;
+	if (!d) return asText(req?.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`${indent}${l}`, width)).slice(0, maxLines);
+	const out: string[] = [];
+	if (d.headline) out.push(...wrapTextWithAnsi(`${indent}${c.bold(asText(d.headline))}`, width));
+	if (Array.isArray(d.facts)) {
+		for (const f of d.facts) out.push(...wrapTextWithAnsi(`${indent}${c.gray(`${asText(f.label)}:`)} ${asText(f.value)}`, width));
+	}
+	if (d.code) {
+		for (const l of asText(d.code).split("\n").slice(0, 4)) out.push(...wrapTextWithAnsi(`${indent}  ${l}`, width));
+	}
+	if (d.more?.text) {
+		const text = asText(d.more.text);
+		const meta = text.includes("\n") ? `${text.split("\n").length} lines` : `${text.length} chars`;
+		out.push(...wrapTextWithAnsi(`${indent}${c.gray(`${asText(d.more.label)} (${meta}):`)} ${c.gray(short(oneLine(text), 100))}`, width));
+	}
+	return out.slice(0, maxLines);
 }
 
 /** A request that a yes or a no answers, with nothing to type, pick or open first: several of these that wait are asked as one list. */
@@ -1417,8 +1445,8 @@ class ApprovalsDialog implements Component {
 			if (marked) from = list.length;
 			const marks = [req.critical ? c.red("[critical]") : "", req.tainted ? c.red("[after outside content]") : "", req.holds ? c.yellow(`[for ${asText(req.holds)}]`) : ""].filter(Boolean).join(" ");
 			list.push({ text: `${marked ? c.accent("›") : " "} ${open ? "▾" : "▸"} ${c.bold(asText(req.tool))}${agents ? ` ${c.gray(asText(req.agent))}` : ""} ${marks}`, header: req.id });
-			// The summary on one paragraph, so that a command's second line is not what a closed row leaves out unsaid.
-			const about = wrapTextWithAnsi(oneLine(asText(req.summary)), inner - 4);
+			// Short headline so a closed row is immediately scannable.
+			const about = wrapTextWithAnsi(tuiApprovalOneLine(req), inner - 4);
 			if (!open) list.push(...about.slice(0, 2).map((l, i) => ({ text: `    ${c.gray(i === 1 && about.length > 2 ? `${truncateToWidth(l, inner - 6)} …` : l)}`, header: req.id })));
 			else {
 				const why = [
@@ -1426,7 +1454,7 @@ class ApprovalsDialog implements Component {
 					...(req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${asText(req.holds)}: you are not asked about it again there.`), inner - 4) : []),
 					...(req.remember ? wrapTextWithAnsi(c.gray(`"Always here" stops asking about ${asText(req.remember)} in this conversation.`), inner - 4) : []),
 				];
-				const full = asText(req.summary).split("\n").flatMap((l) => wrapTextWithAnsi(l, inner - 4));
+				const full = req.details ? tuiApprovalLines(req, inner - 4, 24, "") : asText(req.summary).split("\n").flatMap((l) => wrapTextWithAnsi(l, inner - 4));
 				const shown = Math.max(3, Math.min(12, room - why.length - 3));
 				list.push(...[...full.slice(0, shown), ...(full.length > shown ? [c.gray(`… ${full.length - shown} more lines`)] : []), "", ...why, c.accent(`y allow · ${req.remember ? "s always here · " : ""}n deny`), ""].map((l) => ({ text: `    ${l}` })));
 			}
@@ -3775,7 +3803,7 @@ export class PineTui {
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {
 				const tab = this.tabFor(p) ?? this.active;
-				const card = this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(asText(p.tool))} ${c.gray(short(oneLine(asText(p.summary)), 120))}\n${c.gray(`  ${asText(p.why)} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
+				const card = this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(asText(p.tool))} ${c.gray(short(tuiApprovalOneLine(p), 120))}\n${c.gray(`  ${asText(p.why)} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
 				tab.approvals.set(p.id, { card, req: p });
 				this.attention(`pine: ${tab.agent} needs your approval`, typeof p.agent === "string" ? p.agent : tab.agent);
 				this.ask(tab, p);

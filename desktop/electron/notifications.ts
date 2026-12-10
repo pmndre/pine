@@ -33,6 +33,7 @@ export interface ApprovalNotificationInput {
 	agent: string;
 	tool: string;
 	summary: string;
+	details?: { headline?: string; code?: string };
 	why?: string;
 	critical?: boolean;
 	tainted?: boolean;
@@ -166,7 +167,8 @@ export function approvalSummaryText(summary: string, tool?: string, max = 180): 
 export function formatApprovalNotification(req: ApprovalNotificationInput, contextTitle?: string): FormattedNotification {
 	const agent = cleanText(req.agent, 40) || "Pine";
 	const ctx = contextTitle ? cleanText(contextTitle, 48) : undefined;
-	const summary = approvalSummaryText(req.summary, req.tool, 180);
+	const structured = req.details?.headline ? (req.tool === "bash" && req.details.code ? cleanText(`bash: ${req.details.code}`, 180) : cleanText(req.details.headline, 180)) : "";
+	const summary = structured || approvalSummaryText(req.summary, req.tool, 180);
 	const id = `approval:${req.id}`;
 
 	// Sign-in choice card: answered by picking an option in Pine.
