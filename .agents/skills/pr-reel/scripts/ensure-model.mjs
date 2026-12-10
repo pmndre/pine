@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Resolves a 3D device model (.glb) for Pine PR reels:
 //   1. --model <path>, PINE_REEL_DEVICE_GLB, or PINE_REEL_LAPTOP_GLB (local override)
-//   2. --device <id> (defaults to "macbook-pro-16"; run --list to inspect all 15 devices)
+//   2. --device <id> (defaults to "macbook-pro-16"; run --list to inspect all 14 devices)
 //   3. Cached <repo>/.scratch/reel-assets/<filename> (SHA-256 verified)
 //   4. One-time download from the pinned public GitHub Gist into .scratch/reel-assets/
 //
@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const CATALOG_GIST_RAW =
-	"https://gist.githubusercontent.com/abernier/f2adf3d72308682afeda587ac777f6b6/raw/5fd58e128aad51a442bc1a5ae0654bbb60d6e330";
+	"https://gist.githubusercontent.com/abernier/f2adf3d72308682afeda587ac777f6b6/raw/1e89adfd62d85b7a7542d84b0325a2b5445c71d0";
 
 export const MODELS = {
 	"macbook-pro-16": {
@@ -115,26 +115,6 @@ export const MODELS = {
 			author: "Imaginequad (https://sketchfab.com/Imaginequad)",
 			source: "https://sketchfab.com/3d-models/google-pixel-7-pro-3d5d6ad9b86c462f94bf1d0b08295b30",
 			licence: "CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)",
-		},
-	},
-	"iphone-duo-fold": {
-		id: "iphone-duo-fold",
-		category: "foldable",
-		brand: "Apple",
-		name: "Apple iPhone Duo Fold Star White 2026",
-		filename: "apple_iphone_duo_fold.glb",
-		url: `${CATALOG_GIST_RAW}/apple_iphone_duo_fold.glb`,
-		sha256: "18681b84de5896513cbaeaefc08ee8af8ed41856aecd85a4791b6075149f3a6d",
-		screenMaterial: "C_StarWhite_Screen_Inner",
-		outerScreenMaterial: "C_SW_Screen_Outer",
-		animated: true,
-		animation: "open-close[0..48]",
-		nonCommercial: false,
-		credit: {
-			asset: "Apple iPhone Duo Fold Star White 2026 (GLB)",
-			author: "UnknownOrigin (https://sketchfab.com/UnknownOrigin)",
-			source: "https://sketchfab.com/3d-models/apple-iphone-duo-fold-star-white-2026-animated-240492141edd4594ae13082a7fcbbb29",
-			licence: "Sketchfab Free Standard (https://sketchfab.com/licenses)",
 		},
 	},
 	"galaxy-z-fold-7": {
