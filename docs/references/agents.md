@@ -111,8 +111,13 @@ Each family takes a selector key and that action's arguments. Most families use 
 | `pine_agents` | `action` | Main agent only: `create_agent`, `update_agent`, `rename_agent`, `remove_agent`, `workspace_files`, `clean_workspace`. |
 | `pine_settings` | `action` | All agents: `add_route`, `remove_route` (own routes). Main agent also gets `set_setting`, `add_decision_model`, `remove_decision_model`, `add_model_server`, `remove_model_server`, `add_model`, `configure_model`, `remove_model`, `sign_in`, `sign_out`. |
 | `pine_board` | `action` | `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` ([boards.md](boards.md)). |
+<<<<<<< HEAD
 | `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `set_notifications`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
 | `pine_conversations` | `action` | All agents: `read_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`. |
+=======
+| `pine_other` | `action` | `request_access`, `give_files`, `cleanup`, `release_files`, `stop_program`, `remove_worktree`, `state_get`, `state_set`. |
+| `pine_conversations` | `action` | All agents: `read_conversation`, `start_conversation`, `ask_conversation`. Main agent also gets `set_conversation`, `remove_conversation`, `rename_group`, `remove_group`. |
+>>>>>>> 00cf9069 (feat(conversations): let any agent start a new persistent conversation with start_conversation)
 | `browser` (and other MCP servers) | `tool` / `action` | One family per MCP server, named after the server (`mcp_<name>` if reserved). `browser` uses `tool` (e.g. `tool: "browser_navigate"`). |
 
 This manual refers to actions by their own names: `add_source` means `pine_sources` with `action: "add_source"`; `sources` means `pine_list` with `what: ["sources"]`; `mcp__browser__browser_navigate` means `browser` with `tool: "browser_navigate"`.
@@ -246,29 +251,38 @@ Workspaces are mutually isolated; pine copies files across boundaries on demand:
 
 | Tool | Direction and destination |
 |---|---|
-| `delegate` / `ask_conversation` (`files`) | Caller -> receiver: copies land in receiver's `inbox/from-<caller>-<stamp>/`. Omit `files` when calling another conversation of the same agent. |
-| `give_files` (`files`) | Receiver -> caller (only during a delegated or cross-agent `ask_conversation` task): copies land in caller's `inbox/from-<agent>-<stamp>/` and are listed in the answer (or the follow-up message if `wait: false`). |
+| `delegate` / `start_conversation` / `ask_conversation` (`files`) | Caller -> receiver: copies land in receiver's `inbox/from-<caller>-<stamp>/`. Omit `files` when calling another conversation of the same agent. |
+| `give_files` (`files`) | Receiver -> caller (only during a delegated or cross-agent `start_conversation` / `ask_conversation` task): copies land in caller's `inbox/from-<agent>-<stamp>/` and are listed in the answer (or the follow-up message if `wait: false`). |
 
 Limits: max **20 files** per call, **20 MB** per file, **60 MB** total; files only (no directories). Filenames matching instruction files (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `SYSTEM.md`, `SKILL.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`, `USER.md`) are renamed `copy-of-<name>`. Copies are independent of originals. Untrusted runs and sub-agents cannot send or return files.
 
 ## Talking to another conversation
 
-Owner conversations (not sub-agents or untrusted runs) can inspect or message existing conversations of the same agent or any agent in `delegates` (all agents for `main`).
+Owner conversations (not sub-agents or untrusted runs) can inspect, start, or message conversations of the same agent or any agent in `delegates` (all agents for `main`).
 
 | Tool | Family | Purpose |
 |---|---|---|
 | `conversations` | `pine_list` | List reachable conversations with name, key, tab/pin/group/working status, folder or worktree, expiry, and groups. |
 | `read_conversation` | `pine_conversations` | Read messages and answers without waking the target (`last`: default `10`, max `30`; `before`: paginate backwards). Shows tool names/subjects, not tool outputs. Reading a tainted conversation taints the caller. |
-| `ask_conversation` | `pine_conversations` | `ask_conversation(name, message, agent?, wait?, files?)` — sends a self-contained message into an existing conversation. Runs with that conversation's history, folder/worktree, model, grants and tools; queues behind active work instead of interrupting. |
+| `start_conversation` | `pine_conversations` | `start_conversation(name, message, agent?, wait?, files?)` — starts a new, persistent conversation with its first message and returns its reply. Runs in that agent's default workspace, stays in its conversation list (reachable later via `ask_conversation` and `read_conversation`), and does not open a UI tab. Refuses names that already exist. |
+| `ask_conversation` | `pine_conversations` | `ask_conversation(name, message, agent?, wait?, files?)` — sends a self-contained message into an existing conversation. Runs with that conversation's history, folder/worktree, model, grants and tools; queues behind active work instead of interrupting. Refuses names that do not exist. |
 
-- **Live UI & follow-ups:** the caller shows a collapsible child line while waiting; the target shows the incoming message (`from <thread>`) and reply in its history. Both threads keep the full exchange, so follow-up calls continue naturally. `wait: false` returns immediately and delivers the answer later.
+- **Live UI & follow-ups:** the caller shows a collapsible child line while waiting; the target shows the incoming message (`from <thread>`) and reply in its history (and appears in the sidebar list immediately). Both threads keep the full exchange, so follow-up calls with `ask_conversation` continue naturally. `wait: false` returns immediately and delivers the answer later.
 - **Files:** same-agent conversations share a workspace (name paths directly; `files` is rejected). Cross-agent calls copy files via `files` and `give_files`.
-- **When to use what:** use `ask_conversation` to work with an existing thread holding context/folder/worktree; `read_conversation` to peek without waking it; `delegate` for a fresh one-off task or private agent thread; `pine_board` for multi-worker task queues with dependencies ([boards.md](boards.md)).
+- **When to use what:**
+  - `start_conversation`: start a **new** persistent conversation (yours or a delegate's) with an opening message — stays in the conversation list, does not open a UI tab, and refuses existing names.
+  - `ask_conversation`: send a message to an **existing** thread holding its own history, folder/worktree, model, and grants — refuses missing names.
+  - `read_conversation`: peek at an existing conversation without waking it.
+  - `set_conversation` (`main` agent only): manage UI tabs on the owner's screen (including opening an empty tab for the owner to write in), pins, renames, and groups ([setup.md](setup.md#conversations-and-tabs)).
+  - `subagent`: throwaway parallel copies of yourself in the same workspace (no conversation kept in the list).
+  - `delegate`: a fresh one-off task for another agent, or a mode-clamped private `thread-` inheriting your folder and board.
+  - `pine_board`: multi-worker task queues with dependencies ([boards.md](boards.md)).
 - **Safeguards:**
+  - **Names, duplicates & cleanup:** `start_conversation` refuses reserved names (`main`, `new`, names containing `~`) and any name already used by an existing conversation or open tab. Neither `start_conversation` nor `ask_conversation` sets a folder, worktree, or goal; unpinned conversations started by agents expire under `cleanup.conversationDays`.
   - **Deadlocks & depth:** wait cycles (`A` -> `B` -> `A`) are rejected immediately (reply directly or use `wait: false`). Chains stop at `limits.maxDelegationDepth` (`3`). Self-messaging is rejected.
-  - **Mode boundaries:** a stricter-mode caller (`manual` or `safe`) cannot message a wider-mode conversation (`auto` or `bypass`); use `read_conversation` or `delegate` instead.
-  - **Taint & restricted sessions:** taint flows both ways (a tainted caller asks approval and taints the target; a tainted target taints the caller on reply). `~u` sessions and stricter-mode (`~`) threads cannot be messaged.
-- **Conversation references:** when you attach a conversation reference to a message (desktop composer or `references` in `POST /agents/<id>/prompt`), pine sends only the pointer (not the transcript) and grants that specific conversation read-only `read_conversation` access to that specific target conversation — even across agents not in `delegates`. The grant does not widen `ask_conversation`, does not carry to other conversations, persists across restarts, and is revoked when either conversation is removed. Taint still carries over when reading a tainted target; `~u` (incognito) and self-references are rejected.
+  - **Mode boundaries:** a stricter-mode caller (`manual` or `safe`, including a conversation with a stricter per-conversation mode override) cannot start or message a wider-mode conversation (`auto` or `bypass`); use `read_conversation` or `delegate` instead.
+  - **Taint & restricted sessions:** taint flows both ways (a tainted caller asks approval and marks the target tainted; a tainted target taints the caller on reply). `~u` sessions and stricter-mode (`~`) threads cannot be messaged.
+- **Conversation references:** when you attach a conversation reference to a message (desktop composer or `references` in `POST /agents/<id>/prompt`), pine sends only the pointer (not the transcript) and grants that specific conversation read-only `read_conversation` access to that specific target conversation — even across agents not in `delegates`. The grant does not widen `start_conversation` or `ask_conversation`, does not carry to other conversations, persists across restarts, and is revoked when either conversation is removed. Taint still carries over when reading a tainted target; `~u` (incognito) and self-references are rejected.
 
 ## Sub-agents
 

@@ -46,6 +46,8 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["talk to another thread", /^agents#talking-to-another-conversation$/],
 		["ask another conversation", /^agents#talking-to-another-conversation$/],
 		["reference another conversation chip", /^(agents|desktop|api)($|#)/],
+		["start a new conversation", /^(agents#talking-to-another-conversation|setup#conversations-and-tabs|setup#conversations-collaboration-and-utilities\/start_conversation)$/],
+		["create another conversation", /^(agents#talking-to-another-conversation|setup#conversations-and-tabs|setup#conversations-collaboration-and-utilities\/start_conversation)$/],
 		["re-enter subagent worktree", /^coding($|#)/],
 		["node_modules worktreeinclude", /^coding($|#)/],
 		["remove_worktree", /^(coding|setup)($|#)/],

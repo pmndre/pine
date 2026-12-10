@@ -49,11 +49,16 @@ is not the owner's word: the agent's task at the start is a schedule with `start
 before it was added.
 The main agent is pine's administrator: besides `create_agent` it has `agents`,
 `update_agent`, `rename_agent`, `remove_agent`, `settings`, `set_setting`, `routes`, `add_route` and
-`remove_route` (`src/admin.ts`), and for the conversations there are (the owner's tabs and
-each agent's list, with its groups) `conversations`, `read_conversation`, `set_conversation`,
-`remove_conversation`, `rename_group` and `remove_group`. Those go through the functions the
+`remove_route` (`src/admin.ts`), and for managing the owner's tabs, pins, names, groups and
+removals across every agent `set_conversation`, `remove_conversation`, `rename_group` and
+`remove_group`. Those go through the functions the
 control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`,
-`setGroup`, `renameGroup`, `removeGroup`), never a second road.
+`setGroup`, `renameGroup`, `removeGroup`), never a second road. Every agent (in owner
+conversations, not sub-agents) has `conversations`, `read_conversation`, `start_conversation` and
+`ask_conversation` scoped to itself and its `delegates` (`whoseVisible`; all agents for `main`).
+`start_conversation` creates a new persistent conversation with its first message without opening
+a UI tab and refuses existing or reserved names; both `start_conversation` and `ask_conversation`
+enforce mode boundaries, depth limits and two-way taint.
 `read_conversation` hands on the messages and the answers and of a tool call only its name
 and subject, never what the tool returned (another agent's files are closed to the main
 agent), and marks the reading conversation when the one it reads holds outside content

@@ -8421,8 +8421,8 @@ export class Store extends Model {
 						home.note(`An event woke ${p.agent} in the conversation ${p.session}.`, "warn", { action: { label: "Open", run: () => void this.openTab(p.agent, String(p.session)) } });
 						this.dirty.add(home);
 					}
-					void this.refreshConversations(p.agent);
 				}
+				void this.refreshConversations(p.agent);
 			} else if (allow(own)) {
 				const i = own.awaiting.findIndex((x) => ownMessage(p.prompt, x));
 				// Its turn has started: what waited as it goes into the conversation, below the work it waited for.
@@ -8476,6 +8476,7 @@ export class Store extends Model {
 		// A message sent to another conversation runs live in that conversation's own tab (depth 0) AND as a child in the caller tab (depth > 0).
 		const own = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session && t.roots.has(p.task));
 		if (own && allow(own)) this.live(own, kind, p, 0);
+		else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
 		const caller = this.tabFor(p);
 		if (caller && caller !== own && allow(caller)) this.live(caller, kind, p, p.depth ?? 0);
 	}

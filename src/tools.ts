@@ -3259,9 +3259,9 @@ ${found.description}`,
 			);
 		}
 		// Conversations: what the owner has as tabs, and what each agent's list holds.
-		// Every agent (in the owner's conversations, not sub-agents) can list, read and message its own
-		// conversations and those of agents it may delegate to. The main agent sees all agents and can
-		// also pin, open/close tabs, rename, group and remove conversations.
+		// Every agent (in the owner's conversations, not sub-agents) can list, read, start and message
+		// its own conversations and those of agents it may delegate to. The main agent sees all agents
+		// and can also pin, open/close tabs, rename, group and remove conversations.
 		// What was said in a conversation that holds outside content is outside content where it is read.
 		const reachableAgents = (): AgentConfig[] =>
 			isMain
@@ -3282,11 +3282,59 @@ ${found.description}`,
 		const of = (a: AgentConfig) => (a.id === agent.id ? "yours" : `of ${a.id}`);
 		const tabOn = (a: AgentConfig, key: string) => manager.uiTabs().tabs.some((t) => t.agent === a.id && manager.existingKey(t.session, a.id) === key);
 		/** The conversation as the list has it; one that only has a tab so far has nothing said in it. */
-		const lookUp = (a: AgentConfig, key: string) => {
+		const lookUp = (a: AgentConfig, key: string, hint = "") => {
 			const all = manager.conversations(a.id);
 			const found = all.find((c) => c.session === key);
-			if (!found && !tabOn(a, key)) throw new Error(`${a.id === agent.id ? "you have" : `${a.id} has`} no conversation called "${key}". There ${all.length === 1 ? "is" : "are"}: ${all.map((c) => c.session).join(", ") || "none"}`);
+			if (!found && !tabOn(a, key)) throw new Error(`${a.id === agent.id ? "you have" : `${a.id} has`} no conversation called "${key}". There ${all.length === 1 ? "is" : "are"}: ${all.map((c) => c.session).join(", ") || "none"}${hint}`);
 			return found;
+		};
+		const sendToConversation = async (
+			r: ReturnType<typeof run>,
+			a: AgentConfig,
+			key: string,
+			targetLabel: string,
+			msg: string,
+			wait: boolean,
+			sent: Awaited<ReturnType<typeof handFiles>> | undefined,
+			signal: AbortSignal | undefined,
+			started: boolean,
+		) => {
+			const mine = here();
+			const fromName = manager.conversations(agent.id).find((c) => c.session === mine)?.name;
+			const fromLabel = fromName && fromName !== mine ? fromName : mine;
+			const header = a.id === agent.id
+				? `[message from your conversation "${fromLabel}" (${mine}) — reply concisely; your answer goes straight back to that conversation]`
+				: `[message from conversation "${fromLabel}" of agent ${agent.id} (${agent.id}:${mine}) — reply concisely; your answer goes straight back to that conversation]`;
+			const child = manager.submit({
+				agent: a.id,
+				prompt: `${header}\n${msg}${sent ? `\n\n${handedText(agent.id, sent.files, "task")}` : ""}`,
+				shown: msg,
+				session: key,
+				kind: "thread",
+				parent: r.task,
+				from: { agent: agent.id, session: mine, ...(fromLabel !== mine ? { label: fromLabel } : {}) },
+				tainted: live.tainted,
+				whenBusy: "queue",
+				notify: !wait ? { agent: agent.id, session: r.task.session } : undefined,
+				label: truncate(`${a.id === agent.id ? targetLabel : `${a.id}/${targetLabel}`}: ${msg}`, 80),
+			});
+			if (!wait) {
+				r.handedOff = true;
+				const filesNote = sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : "";
+				return ok(
+					started
+						? `Started conversation "${targetLabel}" ${of(a)} (message #${child.id}${filesNote}). Its answer will arrive as a separate message later; do not wait for it now. Use ask_conversation with name "${targetLabel}" to follow up.`
+						: `Message #${child.id} sent to conversation "${targetLabel}" ${of(a)}${filesNote}. Its answer will arrive as a separate message later; do not wait for it now.`,
+				);
+			}
+			const res = await manager.awaitChildren(r, [child.id], signal);
+			absorb(a.id === agent.id ? `conversation "${targetLabel}"` : `${a.id} (${targetLabel})`, res[0]);
+			const targetOutside = manager.outsideMark(a.id, key);
+			if (targetOutside && !live.tainted) live.taint(`the conversation "${key}" of ${a.id} (${targetOutside})`);
+			if (res[0].status !== "done") throw new Error(`conversation "${targetLabel}" ${of(a)} did not finish (${res[0].status}): ${res[0].error ?? "no details"}`);
+			const back = manager.tasks.get(child.id)?.meta.handed ?? [];
+			const whoTag = a.id === agent.id ? targetLabel : `${a.id}/${targetLabel}`;
+			return ok(`[${whoTag}] ${res[0].text || "(empty answer)"}${back.length ? `\n\n${handedText(a.id, back, "answer")}` : ""}`);
 		};
 		const ago = (ms: number) => {
 			const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
@@ -3378,9 +3426,40 @@ ${found.description}`,
 				},
 			}),
 			defineTool({
+				name: "start_conversation",
+				label: "Start conversation",
+				description: `Start a new, persistent conversation — of your own or of an agent you may hand work to — and send it its first message. The conversation stays in that agent's conversation list (visible to your owner and reachable later with ask_conversation and read_conversation) and runs in that agent's default workspace without opening a tab on your owner's screen. Use this when your owner asks to start or create another conversation (not a throwaway sub-agent). Fails if a conversation with that name already exists: use ask_conversation to message an existing conversation instead. Use subagent for throwaway parallel copies of yourself; use delegate for a one-off task or mode-clamped thread on another agent. Keep your message self-contained. For another agent's conversation, send needed files with "files" and ask it to return files with give_files; for your own, omit "files" (you share your workspace). If either side has read outside content, the other is marked as having read it too.`,
+				parameters: Type.Object({
+					name: Type.String({ description: "Short name for the new conversation (must not already exist)" }),
+					message: Type.String({ description: "First message to send to the new conversation. Be clear and self-contained" }),
+					agent: Type.Optional(Type.String({ description: "The agent whose conversation to start. Leave out for your own" })),
+					wait: Type.Optional(Type.Boolean({ description: "false: do not wait; the answer arrives later as a separate message. Default true." })),
+					files: Type.Optional(Type.Array(Type.String(), { description: `Files of yours that another agent's conversation needs, as paths (at most ${HAND_FILES}, each up to ${HAND_BYTES / 1024 / 1024} MB). Only for another agent's conversation (your own conversations share your workspace)` })),
+				}),
+				execute: async (_id, p, signal) => {
+					const r = run();
+					const msg = typeof p.message === "string" ? p.message.trim() : "";
+					if (!msg) throw new Error('give "message": the first message to send to the new conversation');
+					const a = whoseVisible(p.agent);
+					const chosen = manager.newConversationKey(a.id, typeof p.name === "string" ? p.name : "");
+					const callerLevel = manager.effectiveLevel(agent, live);
+					const targetLevel = manager.sessionLevel(a, chosen.key);
+					if (stricter(targetLevel, callerLevel) !== targetLevel) {
+						throw new Error(`cannot start a conversation of ${a.id}: ${a.id} runs in ${targetLevel} mode, which is wider than your current ${callerLevel} mode. Use delegate for a task held to ${callerLevel} mode.`);
+					}
+					if (r.task.depth + 1 > cfg.limits.maxDelegationDepth) throw new Error(`conversation depth limit (${cfg.limits.maxDelegationDepth}) reached; answer with what you have`);
+					if (p.files !== undefined && a.id === agent.id) throw new Error('"files" is only for another agent\'s conversation: your own conversations share your workspace, so name the file path in your message instead.');
+					const sent = p.files !== undefined ? await handFiles(a, p.files, signal) : undefined;
+					// Re-check after awaiting file copies so concurrent calls cannot take the same name.
+					const final = sent ? manager.newConversationKey(a.id, chosen.name) : chosen;
+					manager.nameSession(a.id, final.key, final.name);
+					return await sendToConversation(r, a, final.key, final.name, msg, p.wait !== false, sent, signal, true);
+				},
+			}),
+			defineTool({
 				name: "ask_conversation",
 				label: "Ask conversation",
-				description: `Send a message to an existing conversation — another conversation of your own or of an agent you may hand work to — so it runs there with its own history, folder and tools, and brings its answer back. Use this when your owner names or refers to another conversation or tab ("ask the backend thread...", "work this out with [thread]"). To only peek at what was said without waking it, use read_conversation. For a fresh one-off task for another agent without using an existing conversation, use delegate. Use conversations first if you do not know the conversation's exact name. Keep your message self-contained; if that conversation is busy, your message waits its turn there. For another agent's conversation, workspaces are separate: send needed files with "files" and ask it to return files with give_files. For another conversation of your own, you share the same workspace, so omit "files". If either side has read outside content, the other is marked as having read it too.`,
+				description: `Send a message to an existing conversation — another conversation of your own or of an agent you may hand work to — so it runs there with its own history, folder and tools, and brings its answer back. Use this when your owner names or refers to an existing conversation or tab ("ask the backend thread...", "work this out with [thread]"). Fails if no conversation with that name exists; use start_conversation to start a new conversation. To only peek at what was said without waking it, use read_conversation. For a fresh one-off task for another agent without using an existing conversation, use delegate. Use conversations first if you do not know the conversation's exact name. Keep your message self-contained; if that conversation is busy, your message waits its turn there. For another agent's conversation, workspaces are separate: send needed files with "files" and ask it to return files with give_files. For another conversation of your own, you share the same workspace, so omit "files". If either side has read outside content, the other is marked as having read it too.`,
 				parameters: Type.Object({
 					name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 					message: Type.String({ description: "What to ask or tell that conversation. Be clear and self-contained" }),
@@ -3399,7 +3478,7 @@ ${found.description}`,
 					if (key.includes("~")) throw new Error(`"${key}" is a thread held to a stricter mode. It cannot be messaged with ask_conversation; use delegate with its thread name to go on with it, or read_conversation to look at it.`);
 					const mine = here();
 					if (a.id === agent.id && key === mine) throw new Error("that is the conversation you are in right now; answer directly instead of messaging yourself.");
-					const target = lookUp(a, key);
+					const target = lookUp(a, key, ". To start a new conversation, use start_conversation.");
 					const callerLevel = manager.effectiveLevel(agent, live);
 					const targetLevel = manager.sessionLevel(a, key);
 					if (stricter(targetLevel, callerLevel) !== targetLevel) {
@@ -3413,37 +3492,8 @@ ${found.description}`,
 					}
 					if (p.files !== undefined && a.id === agent.id) throw new Error('"files" is only for another agent\'s conversation: your own conversations share your workspace, so name the file path in your message instead.');
 					const sent = p.files !== undefined ? await handFiles(a, p.files, signal) : undefined;
-					const fromName = manager.conversations(agent.id).find((c) => c.session === mine)?.name;
-					const fromLabel = fromName && fromName !== mine ? fromName : mine;
 					const targetLabel = target?.name && target.name !== key ? target.name : key;
-					const header = a.id === agent.id
-						? `[message from your conversation "${fromLabel}" (${mine}) — reply concisely; your answer goes straight back to that conversation]`
-						: `[message from conversation "${fromLabel}" of agent ${agent.id} (${agent.id}:${mine}) — reply concisely; your answer goes straight back to that conversation]`;
-					const child = manager.submit({
-						agent: a.id,
-						prompt: `${header}\n${msg}${sent ? `\n\n${handedText(agent.id, sent.files, "task")}` : ""}`,
-						shown: msg,
-						session: key,
-						kind: "thread",
-						parent: r.task,
-						from: { agent: agent.id, session: mine, ...(fromLabel !== mine ? { label: fromLabel } : {}) },
-						tainted: live.tainted,
-						whenBusy: "queue",
-						notify: p.wait === false ? { agent: agent.id, session: r.task.session } : undefined,
-						label: truncate(`${a.id === agent.id ? targetLabel : `${a.id}/${targetLabel}`}: ${msg}`, 80),
-					});
-					if (p.wait === false) {
-						r.handedOff = true;
-						return ok(`Message #${child.id} sent to conversation "${targetLabel}" ${of(a)}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. Its answer will arrive as a separate message later; do not wait for it now.`);
-					}
-					const res = await manager.awaitChildren(r, [child.id], signal);
-					absorb(a.id === agent.id ? `conversation "${targetLabel}"` : `${a.id} (${targetLabel})`, res[0]);
-					const targetOutside = manager.outsideMark(a.id, key);
-					if (targetOutside && !live.tainted) live.taint(`the conversation "${key}" of ${a.id} (${targetOutside})`);
-					if (res[0].status !== "done") throw new Error(`conversation "${targetLabel}" ${of(a)} did not finish (${res[0].status}): ${res[0].error ?? "no details"}`);
-					const back = manager.tasks.get(child.id)?.meta.handed ?? [];
-					const whoTag = a.id === agent.id ? targetLabel : `${a.id}/${targetLabel}`;
-					return ok(`[${whoTag}] ${res[0].text || "(empty answer)"}${back.length ? `\n\n${handedText(a.id, back, "answer")}` : ""}`);
+					return await sendToConversation(r, a, key, targetLabel, msg, p.wait !== false, sent, signal, false);
 				},
 			}),
 		);
@@ -3458,7 +3508,7 @@ ${found.description}`,
 				defineTool({
 					name: "set_conversation",
 					label: "Change conversation",
-					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. "group": the name of a group of that agent\'s conversations to put it into (made if there is none), "" to take it out of the group; its branches go with it. Give only what changes. With a name that is new and "tab": true, a new, empty conversation is opened as a tab: what is to be done in it your owner says there. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
+					description: 'Change a conversation, yours or another agent\'s, when your owner asks for it. "pinned": true keeps it however long it is not used, false takes the pin off. "tab": true opens a tab on it on your owner\'s screen, behind the one they are in; false closes its tab, which also ends what that conversation was subscribed to on its own, and the conversation stays in the list. "rename": its new name. "group": the name of a group of that agent\'s conversations to put it into (made if there is none), "" to take it out of the group; its branches go with it. Give only what changes. With a name that is new and "tab": true, a new, empty tab is opened for your owner to write in; to start a new conversation and send it a message (without opening a tab), use start_conversation instead. The folder a conversation works in and its goal are your owner\'s to set, not yours.',
 					parameters: Type.Object({
 						name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 						agent: Type.Optional(Type.String({ description: "The agent whose conversation it is. Leave out for your own" })),

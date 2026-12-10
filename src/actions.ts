@@ -416,6 +416,8 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	// Messaging another conversation wakes that conversation (with its own tools, folder and history)
 	// and brings its answer back: after outside content it is put to the owner like delegate.
 	if (tool === "ask_conversation") return { cls: "send", note: "messages another conversation, which runs there and brings its answer back" };
+	// Starting a new conversation wakes a new session with its first message and brings its answer back.
+	if (tool === "start_conversation") return { cls: "send", note: "starts a new conversation and sends it a message, which runs there and brings its answer back" };
 	// Files for the agent whose task this is: copies, made by pine, into that agent's workspace. Nothing leaves pine.
 	if (tool === "give_files") return { cls: "local", note: "gives copies of files to the agent that handed this task on" };
 	// Listing open sub-task worktrees only reads; removing one deletes that worktree (and its branch unless keepBranch).

@@ -3991,6 +3991,38 @@ export class AgentManager {
 	}
 
 	/**
+	 * Pick a session key for a brand-new named conversation of `agentId`, refusing reserved names
+	 * or names that already belong to an existing conversation or open tab.
+	 */
+	newConversationKey(agentId: string, rawName: string): { key: string; name: string } {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const text = cleanName(rawName);
+		if (!text) throw new Error('give "name": a short name for the new conversation');
+		if (text.includes("~")) throw new Error('"~" is reserved for pine\'s internal session keys; pick another name.');
+		const lower = text.toLowerCase();
+		if (lower === "main") throw new Error(`"main" is ${agentId}'s own main conversation, not a new one; use ask_conversation to message it or pick another name.`);
+		if (lower === "new") throw new Error('"new" is reserved; pick another name.');
+		const root = path.join(agent.dir, "sessions");
+		const sessions = this.tasks.sessions(agentId);
+		const tabs = this.uiTabs().tabs;
+		const exists = (k: string) =>
+			sessions.some((s) => s.session.replace(/~u$/, "") === k) ||
+			tabs.some((t) => t.agent === agentId && !t.session.includes("~") && sessionKey(t.session) === k) ||
+			fs.existsSync(path.join(root, k)) ||
+			fs.existsSync(path.join(root, `${k}~u`)) ||
+			this.lanes.has(`${agentId}:${k}`) ||
+			this.lives.has(`${agentId}:${k}`);
+		const named = this.namedKeys(agentId, text).find((k) => !k.startsWith("thread-") && exists(k));
+		if (named) throw new Error(`${agentId} already has a conversation called "${text}". Use ask_conversation to message it, or pick another name.`);
+		const plain = sessionKey(text);
+		const reserved = plain === "main" || plain === "new" || plain.startsWith("_t") || plain.startsWith("thread-");
+		const key = reserved ? `c-${hashedKey(text).slice(-8)}` : this.keyForName(agentId, text);
+		if (exists(key)) throw new Error(`${agentId} already has a conversation called "${this.nameOf(agentId, key) ?? key}". Use ask_conversation to message it, or pick another name.`);
+		return { key, name: text };
+	}
+
+	/**
 	 * A command of an answer that the owner ran in their own terminal (the Pine app's Run button),
 	 * as the app reports it: the conversation is told, in a message of pine's own, and goes on.
 	 * Only for a conversation of the owner's: the control API is its one caller. A conversation
@@ -8448,7 +8480,7 @@ export class AgentManager {
 				} else if (critical) why = yes ? undefined : `this is a critical action: it ${action.note ?? "can do lasting harm"}${live.tainted ? `. Careful: this conversation has read content from outside (${live.tainted}), which may be where it comes from` : ""}`;
 				else if (readOnly || yes) why = undefined;
 				else if (mode === "manual" && !grantedHere && !answeredManual && !answeredCall) why = "manual mode: actions wait for your go-ahead";
-				else if (live.tainted && (tool === "subscribe" || action.cls === "send") && !answeredCall) why = `this conversation has read content from outside (${live.tainted}), and ${tool === "delegate" ? "the other agent's answer can bring that agent's files into this conversation, from where they could be sent on" : tool === "ask_conversation" ? "messaging another conversation marks it as having read outside content too, and its answer can bring what it knows back here" : "this action can send information out or act on the world"}`;
+				else if (live.tainted && (tool === "subscribe" || action.cls === "send") && !answeredCall) why = `this conversation has read content from outside (${live.tainted}), and ${tool === "delegate" ? "the other agent's answer can bring that agent's files into this conversation, from where they could be sent on" : tool === "ask_conversation" ? "messaging another conversation marks it as having read outside content too, and its answer can bring what it knows back here" : tool === "start_conversation" ? "starting another conversation marks it as having read outside content too, and its answer can bring what it knows back here" : "this action can send information out or act on the world"}`;
 				if (why) {
 					if (lone) return { block: true, reason: `${tool}${subject ? ` (${truncate(subject, 120)})` : ""} was not done. ${SUBAGENT_CANNOT_ASK}` };
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;

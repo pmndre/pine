@@ -74,8 +74,8 @@ const SYNONYMS: string[][] = [
 	["conversation", "session", "tab", "chat", "thread", "sibling"],
 	// Referencing another conversation in a message without pasting its transcript.
 	["references", "reference", "referencing", "mention", "link", "pointer", "chip"],
-	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation".
-	["ask_conversation", "communicate", "collaborate", "coordinate", "sync"],
+	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation" or "start_conversation".
+	["ask_conversation", "start_conversation", "communicate", "collaborate", "coordinate", "sync"],
 	["quote", "quotes", "quoting", "quoted", "cite", "excerpt", "passage", "sentence", "selection", "select", "selected", "highlight"],
 	["group", "groups", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
 	["theme", "colour", "color", "colorscheme", "appearance", "skin", "dark", "light"],
@@ -360,7 +360,7 @@ interface Indexed {
 }
 
 /** The names of the tools pine gives its agents, as the manual writes them. */
-const TOOL = /^(?:(?:add|remove)_[a-z_]+|subscribe|unsubscribe|send|schedules|sources|manual|create_agent|update_agent|set_setting|agents|settings|routes|delegate|subagent|conversations|read_conversation|ask_conversation|set_conversation|request_access|publish_event|state_[gs]et)$/;
+const TOOL = /^(?:(?:add|remove)_[a-z_]+|subscribe|unsubscribe|send|schedules|sources|manual|create_agent|update_agent|set_setting|agents|settings|routes|delegate|subagent|conversations|read_conversation|start_conversation|ask_conversation|set_conversation|request_access|publish_event|state_[gs]et)$/;
 
 /** title, the headings above, code terms, text: how much a hit in each counts, and how strongly its length is held against it. */
 const FIELDS = [

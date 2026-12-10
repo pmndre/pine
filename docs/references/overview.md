@@ -57,7 +57,7 @@ A task is one prompt for one agent in one conversation:
 |---|---|
 | `delegate` | Hands a task to another agent under the stricter of the two modes; files cross only as pine-made copies (`files`, `give_files`) ([agents.md](agents.md)) |
 | `subagent` | Runs parallel clean-context copies of the agent; with `wait: false` the caller continues and receives all results later in one message ([agents.md](agents.md)) |
-| `conversations`, `read_conversation`, `ask_conversation` | Inspect or message existing conversations of yours or of agents you can delegate to ([agents.md](agents.md)) |
+| `conversations`, `read_conversation`, `start_conversation`, `ask_conversation` | Inspect, start, or message conversations of yours or of agents you can delegate to ([agents.md](agents.md)) |
 | Boards, `/swarm` | Shared tasks and notes; `/swarm` lets a lead agent drive sub-agents on a board until checked ([boards.md](boards.md)) |
 | `/goal` | Loops an agent on a task until a judge model confirms the goal is met ([agents.md](agents.md)) |
 | `state_get`, `state_set` | Small shared key-value facts ([agents.md](agents.md)) |

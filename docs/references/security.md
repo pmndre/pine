@@ -28,7 +28,7 @@ Each agent has a mode that controls both OS sandboxing and owner prompts. Runs t
 | Shell network access (`curl`, `git push`) | runs | runs | asks once | asks | refused |
 | Critical actions (`sudo`, force push, `git reset --hard`, `curl \| sh`, shell rc files, SSH keys) | runs | asks | asks | asks | refused |
 | Tool matching agent `approve` list or MCP `approve: "always"` | runs | asks | asks | asks | asks if `look`, else refused |
-| Sending out (non-owner `send`, `publish_event`, `delegate`, `ask_conversation`, `subscribe`, watched MCP) after taint | asks (paused) | asks | asks | asks | refused |
+| Sending out (non-owner `send`, `publish_event`, `delegate`, `start_conversation`, `ask_conversation`, `subscribe`, watched MCP) after taint | asks (paused) | asks | asks | asks | refused |
 | Own `MEMORY.md`, `AGENTS.md`, `SOUL.md`, `TOOLS.md`, own skill folders (plus shared `AGENTS.md`/`TOOLS.md`/`USER.md` for main) after taint | runs | runs | asks once/conv | asks once/conv | refused |
 | `CLAUDE.md`, `AGENTS.override.md`, `SYSTEM.md`, nested `AGENTS.md`, `.pi/`, `.agents/`, `.git/hooks`, `.git/config` after taint | runs (if active); asks (paused) | asks (file tools via `critical`; shell naming hooks/config via `critical`) | refused | refused | refused |
 | Local/LAN address in bundled browser | runs | asks once per `host:port` | asks once per `host:port` | asks once per `host:port` | refused |
@@ -82,7 +82,7 @@ Every tool call passes through `coreExtension()` (`src/agents.ts`) and is classi
 | `look` | Read-only; never prompts unless on `approve` | `read`, `grep`, `find`, `ls`, read-only `bash`, `readOnlyHint` MCP, inspection tools, `question`, `todo`, `stop_program`, conversation's own board |
 | `local` | Mutates inside agent's own folders or opened folder | `write`/`edit` in workspace/sandboxHome/folder, sandboxed `bash` without network, `download` from reachable origin, `design` `export`, `give_files`, named-board writes, `board_remove`, `remove_worktree` with `name`, un-watched MCP/app acts |
 | `reach` | Acts beyond agent folders | Unsandboxed/networked `bash`, `write`/`edit` outside own folders, `download` needing network |
-| `send` | Sends data out or wakes another agent/conversation | `publish_event`, non-owner `send`, `approveWhenTainted` matches, `delegate`, `ask_conversation`, MCP tools with `approve: "tainted"` |
+| `send` | Sends data out or wakes another agent/conversation | `publish_event`, non-owner `send`, `approveWhenTainted` matches, `delegate`, `start_conversation`, `ask_conversation`, MCP tools with `approve: "tainted"` |
 | `tell` | `send` through an owner-only source (`toOwner`, e.g. paired Telegram) | Runs without asking even after taint (unless on `approve`) |
 | `own` | Modifies agent's own persistent prompt/skills | `write`/`edit`/`bash` touching `MEMORY.md`, `AGENTS.md`, `SOUL.md`, `TOOLS.md`, shared files (main), own skill folders; `add_skill` |
 | `critical` | Runs code for others, touches keys/hooks, or bulk-destroys | `sudo`, `curl \| sh`, `rm -rf ~`/`/`, `chmod -R ~`, force push, `git reset --hard`, `git clean -f`, `git checkout -- .`, `git restore .`, `launchctl load`/`systemctl enable`/`crontab`, shell startup/SSH/cloud/package credential files, `.git/hooks`, `.git/config`, `.husky`, `write`/`edit`/`download` on instruction paths when tainted, unsandboxed mutating `bash` naming pine's code |
