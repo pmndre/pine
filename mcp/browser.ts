@@ -425,7 +425,7 @@ export interface BrowserView {
 }
 
 /** A page's own words (a title, an address) for a line in the owner's window: one line, and not endless. */
-const shown = (text: unknown, max: number) => String(text ?? "").replace(/[^@-^_\u007f-^_\u2028\u2029]+/g, " ").slice(0, max);
+const shown = (text: unknown, max: number) => String(text ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").slice(0, max);
 
 /** What is typed into an address line, as an address of the web; nothing else is opened. */
 export function webAddress(given: unknown): string | undefined {
