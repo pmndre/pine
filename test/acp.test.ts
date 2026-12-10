@@ -2050,19 +2050,36 @@ test("acp: switching models clears stale context before saving session notes and
 	assert.ok(lastPrompt.text.length < 4_500, `replay stayed within fast's 4k-window budget, got ${lastPrompt.text.length}`);
 });
 
-test("acp: harnessExecutorError matches only single-line Antigravity executor errors without thinking or tool calls", () => {
+test("acp: harnessExecutorError matches Antigravity executor and execution errors without thinking or tool calls", () => {
 	const errText = '⚠ agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema';
+	const streamErr =
+		"Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\n" +
+		"Server: BaseHTTP/0.6 Python/3.14.8\r\n" +
+		"Date: Thu, 10 Dec 2026 07:35:12 GMT\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"Content-Length: 20";
 	assert.equal(harnessExecutorError([{ type: "text", text: errText }], "antigravity-acp"), 'agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema');
 	assert.equal(harnessExecutorError([{ type: "text", text: `⚠️ ${errText.slice(2)}` }], "antigravity-acp"), 'agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema');
+	assert.equal(harnessExecutorError([{ type: "text", text: streamErr }], "antigravity-acp"), streamErr);
+	assert.equal(harnessExecutorError([{ type: "text", text: streamErr.replaceAll("\r\n", "\n") }], "antigravity-acp"), streamErr.replaceAll("\r\n", "\n"));
+	assert.equal(harnessExecutorError([{ type: "text", text: "Agent execution error:   " }], "antigravity-acp"), undefined, "empty error body is not matched");
 	assert.equal(harnessExecutorError([{ type: "text", text: errText }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched");
+	assert.equal(harnessExecutorError([{ type: "text", text: streamErr }], "claude-acp"), undefined, "non-Antigravity harnesses are not matched for execution errors");
 	assert.equal(harnessExecutorError([{ type: "thinking", thinking: "explaining the log" }, { type: "text", text: errText }], "antigravity-acp"), undefined);
+	assert.equal(harnessExecutorError([{ type: "thinking", thinking: "explaining the log" }, { type: "text", text: streamErr }], "antigravity-acp"), undefined);
 	assert.equal(harnessExecutorError([{ type: "toolCall", id: "c1", name: "read", arguments: {} }, { type: "text", text: errText }], "antigravity-acp"), undefined);
 	assert.equal(harnessExecutorError([{ type: "text", text: `The log showed:\n${errText}` }], "antigravity-acp"), undefined);
-	assert.equal(harnessExecutorError([{ type: "text", text: `${errText}\nThat happens when a schema has a bad regex.` }], "antigravity-acp"), undefined, "multi-line explanations quoting the error are not matched");
+	assert.equal(harnessExecutorError([{ type: "text", text: `The log showed:\n${streamErr}` }], "antigravity-acp"), undefined);
 });
 
-test("acp: Antigravity executor errors on end_turn fail the run, close the broken session, and fail sub-tasks", { skip }, async (t) => {
+test("acp: Antigravity executor errors on end_turn fail the run, close broken sessions, and retry transient ones in place", { skip }, async (t) => {
 	const errText = '⚠ agent executor error: building toolbox: tool "mcp_pine_demo" advertises an invalid parameter schema';
+	const transientErr =
+		"Agent execution error: iterateResponseStream: invalid stream chunk: HTTP/1.0 502 Bad Gateway\r\n" +
+		"Server: BaseHTTP/0.6 Python/3.14.8\r\n" +
+		"Date: Thu, 10 Dec 2026 07:35:12 GMT\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"Content-Length: 20";
 	const files = {
 		"acp/acp.json": JSON.stringify({
 			harnesses: {
@@ -2070,14 +2087,33 @@ test("acp: Antigravity executor errors on end_turn fail the run, close the broke
 			},
 		}),
 	};
-	const h = await harness({ files, agents: { main: { agent: { model: "acp-antigravity-acp/default", mode: "auto" } } } });
+	const h = await harness({
+		files,
+		agents: {
+			main: {
+				agent: {
+					model: "acp-antigravity-acp/default",
+					mode: "auto",
+					settings: { retry: { enabled: true, maxRetries: 2, baseDelayMs: 10, maxDelayMs: 20 } },
+				},
+			},
+			noretry: {
+				agent: {
+					model: "acp-antigravity-acp/default",
+					mode: "auto",
+					settings: { retry: { enabled: false } },
+				},
+			},
+		},
+	});
 	t.after(() => h.close());
 	const agyRecord = () => {
 		const f = path.join(h.home, "acp", "antigravity-acp", "home", "record.jsonl");
 		return fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 	};
+	const turnsDirective = (turns: unknown[][]) => `<<ACP ${JSON.stringify({ turns }).replaceAll(">", "\\u003e")}>>`;
 
-	// 1. Direct run: executor error on end_turn fails AND closes the broken session so the next turn opens fresh.
+	// 1. Fatal executor error on end_turn fails AND closes the broken session so the next turn opens fresh.
 	const r1 = await h.pine.agents.wait(h.pine.agents.submit({ agent: "main", session: "s1", trust: "owner", prompt: acp([{ say: errText }]) }).id);
 	assert.equal(r1.status, "failed");
 	assert.match(r1.error ?? "", /agent executor error: building toolbox/);
@@ -2108,6 +2144,59 @@ test("acp: Antigravity executor errors on end_turn fail the run, close the broke
 	assert.equal(r3.status, "done", r3.error ?? "expected parent done");
 	assert.match(r3.text ?? "", /Sub-task 1: failed/i);
 	assert.match(r3.text ?? "", /agent executor error: building toolbox/);
+
+	// 4. Retryable multi-line Agent execution error (502): pi retries automatically on the same open harness session.
+	const before4 = agyRecord().length;
+	const r4 = await h.pine.agents.wait(
+		h.pine.agents.submit({
+			agent: "main",
+			session: "s4",
+			trust: "owner",
+			prompt: `do the thing ${turnsDirective([[{ say: transientErr }], [{ say: "recovered after 502" }]])}`,
+		}).id,
+	);
+	assert.equal(r4.status, "done", r4.error ?? "expected auto-retry recovery");
+	assert.equal(r4.text, "recovered after 502");
+	const rec4 = agyRecord().slice(before4);
+	const opened4 = rec4.filter((e) => e.kind === "new").map((e) => e.session);
+	assert.equal(opened4.length, 1, "transient 502 error kept the single harness session open across retry");
+	assert.equal(rec4.filter((e) => e.kind === "close" && e.session === opened4[0]).length, 0, "transient 502 error did not close the harness session");
+	assert.equal(rec4.filter((e) => e.kind === "prompt" && e.session === opened4[0]).length, 2, "pi retried the prompt on the same session");
+
+	// 5. Mid-turn 502 after a tool call on a fresh session: retry reuses the open session and delivers the tool result without replaying history.
+	const before5 = agyRecord().length;
+	const r5 = await h.pine.agents.wait(
+		h.pine.agents.submit({
+			agent: "main",
+			session: "s5",
+			trust: "owner",
+			prompt: `check manual ${acp([{ call: "manual", args: { search: "acp" }, asks: true }, { say: transientErr }])}`,
+		}).id,
+	);
+	assert.equal(r5.status, "done", r5.error ?? "expected mid-turn auto-retry recovery");
+	const rec5 = agyRecord().slice(before5);
+	const opened5 = rec5.filter((e) => e.kind === "new").map((e) => e.session);
+	assert.equal(opened5.length, 1, "mid-turn 502 kept the same harness session open");
+	assert.equal(rec5.filter((e) => e.kind === "close" && e.session === opened5[0]).length, 0, "mid-turn 502 did not close the session");
+	const prompts5 = rec5.filter((e) => e.kind === "prompt" && e.session === opened5[0]);
+	assert.equal(prompts5.length, 2, "mid-turn 502 sent a retry prompt on the same session");
+	assert.match(prompts5[1].text, /A result of a tool call of yours:/, "retry prompt delivered the tool result");
+	assert.ok(!prompts5[1].text.includes("You are taking up a conversation"), "retry prompt did not treat the open session as fresh");
+
+	// 6. When retry is off, a transient 502 still fails as an error (not done) and keeps the session open for the next user turn.
+	const before6 = agyRecord().length;
+	const r6 = await h.pine.agents.wait(h.pine.agents.submit({ agent: "noretry", session: "s6", trust: "owner", prompt: acp([{ say: transientErr }]) }).id);
+	assert.equal(r6.status, "failed");
+	assert.match(r6.error ?? "", /Agent execution error: iterateResponseStream.*502 Bad Gateway/);
+	const rec6 = agyRecord().slice(before6);
+	const opened6 = rec6.filter((e) => e.kind === "new").map((e) => e.session);
+	assert.equal(opened6.length, 1);
+	assert.equal(rec6.filter((e) => e.kind === "close" && e.session === opened6[0]).length, 0, "transient error left the session open");
+
+	const r6Next = await h.pine.agents.wait(h.pine.agents.submit({ agent: "noretry", session: "s6", trust: "owner", prompt: acp([{ say: "still open" }]) }).id);
+	assert.equal(r6Next.status, "done", r6Next.error ?? "expected next turn to reuse open session");
+	assert.equal(r6Next.text, "still open");
+	assert.equal(agyRecord().slice(before6).filter((e) => e.kind === "new").length, 1, "next turn reused the same open harness session");
 });
 
 test("acp: resuming after a MEMORY.md edit without before_agent_start extensions sends no stale memory or bogus systemDelta", { skip }, async (t) => {

@@ -100,10 +100,13 @@ async function turn(sess, params) {
 	record({ kind: "prompt", session: sess.id, text, blocks: params.prompt.map((b) => b.type) });
 	const all = [...text.matchAll(/<<ACP (\{[\s\S]*?\})>>/g)];
 	const script = all.length ? JSON.parse(all.at(-1)[1]) : { steps: [{ say: `echo: ${text.replace(/<pine-note>[\s\S]*?<\/pine-note>\s*/g, "").trim()}` }] };
+	const turnIndex = sess.turns ?? 0;
+	sess.turns = turnIndex + 1;
+	const steps = Array.isArray(script.turns) ? (script.turns[Math.min(turnIndex, script.turns.length - 1)] ?? []) : (script.steps ?? []);
 	let last = "";
 	let end = "end_turn";
 	let promptUsage;
-	for (const step of script.steps ?? []) {
+	for (const step of steps) {
 		if (sess.cancelled) break;
 		if (step.say !== undefined) update(sess.id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: String(step.say).replaceAll("{{result}}", last) } });
 		if (step.think !== undefined) update(sess.id, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: step.think } });

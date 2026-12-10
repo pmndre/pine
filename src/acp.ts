@@ -24,7 +24,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pineVersion } from "./service.ts";
-import { type AssistantMessage, type AssistantMessageEventStream, createAssistantMessageEventStream, getCurrentSystemMessage, getCurrentTools, getSystemMessageText, type Message, type Model, type SimpleStreamOptions, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
+import { type AssistantMessage, type AssistantMessageEventStream, createAssistantMessageEventStream, getCurrentSystemMessage, getCurrentTools, getSystemMessageText, isRetryableAssistantError, type Message, type Model, type SimpleStreamOptions, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { AgentConfig, PineConfig } from "./config.ts";
 import { isInside, realish, type Roots, SANDBOX_BIN, sandboxArgv, sandboxKind } from "./security.ts";
 import { errText, type Logger } from "./util.ts";
@@ -976,7 +976,8 @@ export class AcpHost {
 			else if (m.role === "user") words.push(...userBlocks(m));
 		}
 		// The results the program waits for answer its calls. What else came is said along with them.
-		if (sess.held.size) {
+		const hadHeld = sess.held.size > 0;
+		if (hadHeld) {
 			const said = words.length ? `\n\n[Written to you while this ran:]\n${words.map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}` : "";
 			const held = [...sess.held.values()];
 			held.forEach((h, i) => {
@@ -1041,6 +1042,10 @@ export class AcpHost {
 			if (blocks.length) {
 				sess.pending.push(...blocks);
 				sess.pendingUndo ??= undo;
+			} else if (hadHeld) {
+				// Held tool calls were just answered on an active prompt; advance undo past the prompt that
+				// issued them so a mid-turn retry does not rewind to seen === 0 and replay the conversation.
+				sess.undo = undo;
 			}
 		}
 		await this.consume(sess, options, msg, out);
@@ -1262,16 +1267,17 @@ export class AcpHost {
 				sess.pending = [];
 				sess.late = [];
 				sess.pendingUndo = undefined;
-				if (execError) {
+				msg.stopReason = "error";
+				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execError ? "error" : ev.reason, execError ?? ev.error);
+				const retryable = Boolean(execError && isRetryableAssistantError(msg));
+				if (execError && !retryable) {
 					// A fatal executor error leaves the harness session broken: close it and drop its resume pointer so the next turn opens fresh.
 					this.unnote(sess);
 					await this.close(sess);
-				} else if (ev.reason === "error" && restore) {
+				} else if ((ev.reason === "error" || retryable) && restore) {
 					Object.assign(sess, restore);
 					this.note(sess);
 				}
-				msg.stopReason = "error";
-				msg.errorMessage = stopText(sess.harness, this.nameOf(sess.harness), execError ? "error" : ev.reason, execError ?? ev.error);
 				out.push({ type: "error", reason: "error", error: { ...msg } });
 				out.end({ ...msg });
 				return;
@@ -1920,10 +1926,12 @@ export function stopText(harness: string, name: string, reason: string, error?: 
 }
 
 /**
- * Antigravity reports fatal internal executor errors such as toolbox-build failures as a single-line
- * `agent_message_chunk` (`⚠ agent executor error: ...`) followed by `stopReason: "end_turn"` instead
- * of a JSON-RPC error. Detect that turn-level error on `antigravity*` harnesses when no thinking or
- * tool calls occurred so Pine closes the broken session and fails the run instead of completing as `done`.
+ * Antigravity reports internal executor/execution errors (both fatal toolbox-build failures like
+ * `⚠ agent executor error: ...` and transient stream/proxy errors like `Agent execution error: ...`
+ * with embedded multi-line HTTP responses) as ordinary `agent_message_chunk` text followed by
+ * `stopReason: "end_turn"` instead of a JSON-RPC error. Detect that turn-level error on
+ * `antigravity*` harnesses when no thinking or tool calls occurred so Pine fails the run (and lets
+ * pi retry transient ones on the same session) instead of completing as `done`.
  */
 export function harnessExecutorError(content: AssistantMessage["content"], harness?: string): string | undefined {
 	if (harness !== undefined && !harness.startsWith("antigravity")) return undefined;
@@ -1933,7 +1941,7 @@ export function harnessExecutorError(content: AssistantMessage["content"], harne
 		if (block.type === "thinking" && block.thinking.trim()) return undefined;
 		if (block.type === "text") text += block.text;
 	}
-	const m = /^⚠\uFE0F?\s*(agent executor error:\s*[^\r\n]+)$/i.exec(text.trim());
+	const m = /^(?:⚠\uFE0F?\s*)?(agent execut(?:or|ion) error:\s*\S[\s\S]*)$/i.exec(text.trim());
 	return m ? m[1].trim() : undefined;
 }
 

@@ -132,10 +132,13 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
 - Its Go toolbox builder validates every MCP tool's JSON Schema with RE2 and rejects the entire toolbox if any tool
   advertises an ECMAScript-only regex `pattern` or `patternProperties`. `sanitizeAcpSchema()` strips both on
   `tools/list` while pi still validates `tool.parameters` against the full original schema when a tool is called.
-- Fatal internal executor failures (such as toolbox-build errors) arrive as a single-line `⚠ agent executor error: ...`
-  message chunk followed by `stopReason: "end_turn"` rather than a JSON-RPC error. `harnessExecutorError()` catches
-  that on `antigravity*` harnesses when no thinking or tool calls occurred, closes the broken session, and fails the
-  turn via `stopText()` instead of completing as `done`.
+- Internal executor and execution failures arrive as ordinary `agent_message_chunk` text followed by
+  `stopReason: "end_turn"` rather than a JSON-RPC error: fatal toolbox-build failures as `⚠ agent executor error: ...`
+  and transient proxy/stream failures as `Agent execution error: ...` (often spanning multiple lines with embedded HTTP
+  headers). `harnessExecutorError()` catches both on `antigravity*` harnesses when no thinking or tool calls occurred
+  and fails the turn via `stopText()` instead of completing as `done`. If pi classifies the error as retryable
+  (`isRetryableAssistantError`), pine restores the session's undo state and keeps it open so pi's automatic retry
+  reuses it; otherwise pine drops the resume pointer and closes the broken session so the next turn opens fresh.
 
 Found on OpenCode 2.2.5 / 2.4.4 (`opencode acp`):
 
