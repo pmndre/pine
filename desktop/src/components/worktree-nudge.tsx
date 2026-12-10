@@ -9,7 +9,7 @@ import { prTone } from "../sidebar/git.tsx";
 
 export interface WorktreeNudgeBarProps {
 	candidates: ReadonlyArray<WorktreeNudgeCandidate>;
-	/** Disables Attach while a turn is running. */
+	/** Disables Attach, Choose folder, and worktree selection while a turn is running. */
 	busy?: boolean;
 	onAttach: (path: string) => void;
 	onDismiss: (paths: string[]) => void;
@@ -40,6 +40,7 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 	const repo = repos[0];
 	const activePath = worktrees.some((w) => w.path === selected) ? selected : firstPath;
 	const items = worktrees.map((w) => ({ value: w.path, label: candidateLabel(w) }));
+	const busyTitle = busy ? "Wait for the current turn to finish" : undefined;
 
 	return (
 		<Item variant="outline" size="xs" data-worktree-nudge={mode} className="flex-nowrap bg-card">
@@ -70,8 +71,8 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 			</ItemContent>
 			<ItemActions className="shrink-0">
 				{mode === "multi" ? (
-					<Select items={items} value={activePath} onValueChange={(v) => v && setSelected(v)}>
-						<SelectTrigger size="sm" aria-label="Choose worktree" className="max-w-52">
+					<Select items={items} value={activePath} disabled={busy} onValueChange={(v) => v && setSelected(v)}>
+						<SelectTrigger size="sm" aria-label="Choose worktree" title={busyTitle} className="max-w-52">
 							<SelectValue />
 						</SelectTrigger>
 						<SelectContent alignItemWithTrigger={false} align="end" className="w-auto min-w-(--anchor-width) max-w-(--available-width)">
@@ -90,13 +91,13 @@ export function WorktreeNudgeBar({ candidates, busy, onAttach, onDismiss, onOpen
 						variant="outline"
 						size="sm"
 						disabled={busy || !activePath}
-						title={busy ? "Wait for the current turn to finish" : undefined}
+						title={busyTitle}
 						onClick={() => onAttach(activePath)}
 					>
 						Attach
 					</Button>
 				) : onOpenFolderMenu ? (
-					<Button variant="link" size="sm" onClick={onOpenFolderMenu}>
+					<Button variant="link" size="sm" disabled={busy} title={busyTitle} onClick={onOpenFolderMenu}>
 						Choose folder
 					</Button>
 				) : null}

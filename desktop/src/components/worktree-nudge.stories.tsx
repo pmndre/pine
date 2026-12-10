@@ -70,3 +70,11 @@ export const MainRepoInfoOnly: Story = {
 		],
 	},
 };
+
+/** Main repository nudge while a turn is running — Choose folder is disabled. */
+export const MainRepoBusy: Story = {
+	args: {
+		...MainRepoInfoOnly.args,
+		busy: true,
+	},
+};
