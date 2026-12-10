@@ -5,7 +5,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { Approvals, audit, globMatch, matchesToolPattern, sandboxAvailable, sandboxKind } from "../src/security.ts";
+import { checkAgentChange } from "../src/admin.ts";
+import { loadConfig, PINE_ROOT } from "../src/config.ts";
+import { bwrapArgs } from "../src/sandbox-linux.ts";
+import { Approvals, audit, checkPath, globMatch, matchesToolPattern, outsidePath, realish, rootsFor, sandboxAvailable, sandboxKind, sandboxProfile, shellRefuses } from "../src/security.ts";
 import { Bus, openDb } from "../src/store.ts";
 import { createLogger } from "../src/util.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg, notesOf, refused, sleep, textOf, toolRefused, until } from "./support/harness.ts";
@@ -837,5 +840,78 @@ test("approvals: deciding one request refreshes timeout timers for sibling reque
 	assert.deepEqual(approvals.pending().map((r) => r.id), [reqE.id]);
 	approvals.denyAll("shutdown");
 	assert.equal((await pE).by, "shutdown");
+});
+
+test("sandbox.write implies read access in checkPath, shellRefuses, and sandbox profiles", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-write-read-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	const home = path.join(dir, "pine");
+	const agentDir = path.join(home, "agents", "worker");
+	fs.mkdirSync(path.join(agentDir, "workspace"), { recursive: true });
+	const writeOnlyInHome = path.join(realish(os.homedir()), "pine-test-write-only");
+	const writeOnlyReal = path.join(dir, "writable");
+	fs.mkdirSync(writeOnlyReal, { recursive: true });
+	const unrelatedInHome = path.join(realish(os.homedir()), "pine-test-unrelated");
+	fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify({ main: "worker" }));
+	fs.writeFileSync(path.join(agentDir, "agent.json"), JSON.stringify({ mode: "safe", sandbox: { write: [writeOnlyInHome, writeOnlyReal], sharedTmp: false } }));
+
+	const cfg = loadConfig(home);
+	const agent = cfg.agents.worker;
+	assert.deepEqual(agent.sandbox.read, [], "precondition: paths are listed only under sandbox.write");
+	const roots = rootsFor(cfg, agent);
+	const inHomeFile = path.join(writeOnlyInHome, "note.txt");
+	const realFile = path.join(writeOnlyReal, "note.txt");
+	const realWrite = realish(writeOnlyReal);
+
+	assert.ok(roots.ownedRead.includes(writeOnlyInHome), "ownedRead includes sandbox.write path");
+	assert.ok(roots.read.includes(writeOnlyInHome), "read includes sandbox.write path");
+	assert.ok(roots.ownedRead.includes(realWrite), "ownedRead includes existing sandbox.write path");
+	assert.ok(roots.read.includes(realWrite), "read includes existing sandbox.write path");
+
+	for (const variant of ["normal", "restricted"] as const) {
+		assert.equal(checkPath(roots, "read", inHomeFile, roots.cwd, variant), undefined, `checkPath read (${variant})`);
+		assert.equal(checkPath(roots, "write", inHomeFile, roots.cwd, variant), undefined, `checkPath write (${variant})`);
+		assert.equal(checkPath(roots, "read", realFile, roots.cwd, variant), undefined, `checkPath read real (${variant})`);
+		assert.equal(checkPath(roots, "write", realFile, roots.cwd, variant), undefined, `checkPath write real (${variant})`);
+		assert.equal(outsidePath(roots, "read", inHomeFile, roots.cwd, variant), undefined, `outsidePath read (${variant})`);
+		assert.ok(checkPath(roots, "read", path.join(unrelatedInHome, "secret.txt"), roots.cwd, variant), `unrelated home path stays refused (${variant})`);
+	}
+
+	assert.equal(shellRefuses(roots, "read", inHomeFile), false, "shellRefuses read allows sandbox.write path");
+	assert.equal(shellRefuses(roots, "write", inHomeFile), false, "shellRefuses write allows sandbox.write path");
+	assert.equal(shellRefuses(roots, "read", path.join(unrelatedInHome, "secret.txt")), true, "shellRefuses read still refuses unrelated home path");
+
+	const profile = sandboxProfile(cfg, agent, roots, "normal");
+	const readLines = profile.split(/\r?\n/).filter((l) => l.startsWith("(allow file-read* "));
+	assert.equal(readLines.length, 2, "expected user-home and pine-home file-read* allow rules");
+	for (const line of readLines) {
+		assert.ok(line.includes(`(subpath ${JSON.stringify(writeOnlyInHome)})`), `Seatbelt read rule includes sandbox.write path: ${line}`);
+		assert.ok(!line.includes(JSON.stringify(unrelatedInHome)), `Seatbelt read rule excludes unrelated path: ${line}`);
+	}
+
+	const bwrap = bwrapArgs({
+		userHome: realish(dir),
+		pineHome: roots.home,
+		pineCode: PINE_ROOT,
+		read: roots.read,
+		write: roots.write,
+		ownedRead: roots.ownedRead,
+		ownedWrite: roots.ownedWrite,
+		closed: [...roots.secrets, ...roots.others],
+		shared: [],
+		network: false,
+		sharedTmp: false,
+		variant: "normal",
+	});
+	const roIdx = bwrap.findIndex((a, i) => a === "--ro-bind" && bwrap[i + 1] === realWrite && bwrap[i + 2] === realWrite);
+	const rwIdx = bwrap.findIndex((a, i) => a === "--bind" && bwrap[i + 1] === realWrite && bwrap[i + 2] === realWrite);
+	assert.ok(roIdx >= 0, "bwrapArgs includes sandbox.write folder in read mounts");
+	assert.ok(rwIdx > roIdx, "bwrapArgs upgrades sandbox.write folder to read-write --bind after --ro-bind");
+
+	// Forgetting a write-only folder drops it even when stored with a ~ prefix in agent.json.
+	const ch = checkAgentChange(cfg, agent, { forget: [writeOnlyInHome] }, []);
+	const raw: { sandbox?: { read?: string[]; write?: string[] } } = { sandbox: { write: ["~/pine-test-write-only"] } };
+	ch.json(raw);
+	assert.equal(raw.sandbox?.write, undefined, "forget removes ~-prefixed sandbox.write entry");
 });
 

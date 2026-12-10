@@ -122,9 +122,10 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 	const designsDir = realish(agentDesignsDir(agent));
 	// Skills are read, never written, by the agent they are for: its own, its conversations', and those for all agents.
 	const skills = [agentSkillsDir(agent), conversationsDir(agent), globalSkillsDir(cfg), ...cfg.skills, ...agent.skills].map(realish);
-	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
-	const ownedRead = [...new Set([workspace, designsDir, realish(sandboxHome), realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish), ...keepsUser])];
+	// Write access always implies read access, both in path checks and in the OS sandbox.
 	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...keepsUser])];
+	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
+	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
 	return {
 		ownDirs: skillFolders(cfg, agent),
 		workspace,

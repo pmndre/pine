@@ -328,7 +328,7 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 	if (adds.read.length || adds.write.length || drops.length) {
 		steps.push((raw) => {
 			raw.sandbox = typeof raw.sandbox === "object" && raw.sandbox ? raw.sandbox : {};
-			const next = (list: unknown, add: string[]) => [...new Set([...(Array.isArray(list) ? list.map(String) : []), ...add])].filter((x) => !drops.includes(realish(path.resolve(agent.dir, x))));
+			const next = (list: unknown, add: string[]) => [...new Set([...(Array.isArray(list) ? list.map(String) : []), ...add])].filter((x) => !drops.includes(realish(resolvePath(x, agent.dir))));
 			const read = next(raw.sandbox.read, adds.read);
 			const write = next(raw.sandbox.write, adds.write);
 			if (read.length) raw.sandbox.read = read;
