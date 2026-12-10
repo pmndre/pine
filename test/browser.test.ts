@@ -277,6 +277,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	const m = JSON.parse(line);
 	// Like the real server: a message with a field that a request does not have is dropped without an answer.
 	if (Object.keys(m).some((k) => !["jsonrpc", "id", "method", "params"].includes(k))) return;
+	if (m.method === "initialize" && flags.includes("fail-init")) return send({ jsonrpc: "2.0", id: m.id, error: { code: -32603, message: "init boom" } });
 	if (m.method === "initialize") return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } } });
 	if (m.method === "tools/list") return send({ jsonrpc: "2.0", id: m.id, result: { tools: ["browser_navigate", "browser_take_screenshot", "browser_storage_state", "browser_cookie_list", "browser_run_code_unsafe", "browser_mouse_wheel", "browser_mouse_click_xy"].map((name) => ({ name, inputSchema: { type: "object" } })) } });
 	if (m.method !== "tools/call") return;
@@ -416,7 +417,7 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 	const app = (url?: string) => (url ? fs.writeFileSync(path.join(scratch, "app"), url) : fs.rmSync(path.join(scratch, "app"), { force: true }));
 	const chrome = (url?: string) => (url ? fs.writeFileSync(path.join(scratch, "chrome"), url) : fs.rmSync(path.join(scratch, "chrome"), { force: true }));
 	const byes = () => (fs.existsSync(path.join(scratch, "bye")) ? fs.readFileSync(path.join(scratch, "bye"), "utf8").trim().split("\n") : []);
-	return { rpc, call, app, chrome, byes, scratch, refused, view: server.view, log: () => fs.readFileSync(log, "utf8").trim().split("\n"), raw: () => fs.readFileSync(`${log}.raw`, "utf8").trim().split("\n"), ended: () => ended, owner: (...lines: string[]) => fs.writeFileSync(`${log}.owner`, lines.join("\n")) };
+	return { rpc, call, app, chrome, byes, scratch, refused, view: server.view, log: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []), raw: () => (fs.existsSync(`${log}.raw`) ? fs.readFileSync(`${log}.raw`, "utf8").trim().split("\n") : []), ended: () => ended, owner: (...lines: string[]) => fs.writeFileSync(`${log}.owner`, lines.join("\n")) };
 }
 
 test("browser: with a window the owner uses it too: the agent is moved to the page they opened and does not leave a page it has not seen", async (t) => {
@@ -508,9 +509,10 @@ test("browser: the bundled server is configured like the others and marks sessio
 	assert.ok(pi.args[0].endsWith(path.join("mcp", "browser.ts")));
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
 	// What pine adds for a conversation wins over the options: a run started from outside gets no window and no local addresses.
-	const set = { ...server, options: { window: true, localFile: "/tmp/anything" } };
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false });
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false });
+	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison" } };
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null });
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, "/home/cache/browser")) as any).env.PINE_MCP_OPTIONS).cacheDir, "/home/cache/browser");
 	// The door for the owner's own window: only in an owner's conversation, and a run from outside loses one that the options name.
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", "/home/view.json")) as any).env.PINE_MCP_OPTIONS).viewFile, "/home/view.json");
 	assert.equal(JSON.parse((toPiMcp("browser", { ...set, options: { ...(set as any).options, viewFile: "/tmp/mine.json", window: true } } as any, browserSession(false, "/home/allowed.json", "/home/view.json")) as any).env.PINE_MCP_OPTIONS).viewFile, null);
@@ -604,11 +606,11 @@ test("browser view: what the owner did is taken piece by piece, and an address i
 
 test("browser view: a picture only while a page is open, the owner's hand in order and as values, and the agent told that the browser moved", async (t) => {
 	const b = await fakeBrowser(t, { window: true });
-	// Nothing is open: no picture, and nobody asked the browser, which would have opened one.
+	// Nothing is open: no picture, and Playwright has not even been spawned yet.
 	assert.deepEqual(await b.view.state(), { open: false, tabs: [], current: 0, window: false, scale: 1 });
 	assert.equal(await b.view.frame(), undefined);
 	assert.deepEqual(await b.view.input([{ do: "click", x: 1, y: 1 }]), { open: false, tabs: [], current: 0, window: false, scale: 1 });
-	assert.deepEqual(b.log(), ["start hidden"]);
+	assert.deepEqual(b.log(), []);
 
 	await b.call("browser_navigate", { url: "https://shop.example/" });
 	assert.deepEqual(await b.view.state(), { open: true, tabs: [{ title: "Page 0", url: "https://shop.example/" }], current: 0, window: false, scale: 1 });
@@ -1156,4 +1158,141 @@ new Worker(URL.createObjectURL(new Blob(['try { const pc = new RTCPeerConnection
 	assert.ok(tried.includes("fetch refused") && tried.includes("ws refused"), tried.join(", "));
 	assert.deepEqual(datagrams, [], `nothing was sent past the proxy (the page said: ${tried.join(", ")})`);
 	await h.close();
+});
+
+test("browser: Playwright is spawned lazily on first tool call, served from toolsCache when warm, and reaped on browser_close", async (t) => {
+	const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-lazy-"));
+	const script = path.join(scratch, "fake.mjs");
+	const log = path.join(scratch, "log.txt");
+	const cache = { file: path.join(scratch, "tools.json"), key: "v1" };
+	fs.writeFileSync(script, FAKE_BROWSER);
+	const children = new Set<ReturnType<typeof spawn>>();
+	let launches = 0;
+	const make = (toolsCache: { file: string; key: string } | undefined = cache, failStart = false, flags: () => string[] = () => []) => {
+		const got = new Map<unknown, any>();
+		let ended = 0;
+		const server = relay({ window: true } as any, {
+			launch: (headed, host) => {
+				launches++;
+				if (failStart) throw new Error("spawn failed");
+				const c = spawn(process.execPath, [script, host ? "hosted" : headed ? "headed" : "hidden", log, ...flags()], { stdio: ["pipe", "pipe", "inherit"] });
+				c.stdin?.on("error", () => {});
+				c.stdout?.on("error", () => {});
+				c.on("error", () => {});
+				children.add(c);
+				c.once("close", () => void children.delete(c));
+				return c;
+			},
+			send: (msg: any) => void got.set(msg.id, msg),
+			scratch,
+			refused: [],
+			ended: () => void ended++,
+			toolsCache,
+		});
+		let id = 0;
+		const rpc = async (method: string, params?: unknown) => {
+			const n = ++id;
+			server.line(JSON.stringify({ jsonrpc: "2.0", id: n, method, params }));
+			await until(() => got.has(n), 5000, `answer to ${method}`);
+			return got.get(n);
+		};
+		return { server, rpc, ended: () => ended };
+	};
+	t.after(async () => {
+		const live = [...children].filter((c) => c.exitCode === null && c.signalCode === null);
+		for (const c of live) {
+			try {
+				c.stdin?.end();
+				c.kill();
+			} catch {}
+		}
+		if (live.length) {
+			await Promise.race([
+				Promise.all(live.map((c) => new Promise<void>((r) => c.once("close", () => r())))),
+				new Promise<void>((r) => setTimeout(r, 500)),
+			]);
+		}
+		removeDir(scratch);
+	});
+
+	// Cold cache: initialize spawns nothing and negotiates a supported protocolVersion; tools/list spawns once, caches, and reaps.
+	const first = make();
+	const init1 = await first.rpc("initialize", { protocolVersion: "2099-01-01", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	assert.equal(init1.result.protocolVersion, "2025-06-18");
+	assert.equal(launches, 0);
+	const listed1 = await first.rpc("tools/list");
+	const names1 = listed1.result.tools.map((x: any) => x.name);
+	assert.ok(names1.includes("browser_navigate") && names1.includes("browser_show") && !names1.includes("browser_run_code_unsafe"));
+	assert.equal(launches, 1);
+	assert.equal(first.server.child(), undefined);
+
+	// Warm cache: zero spawns on initialize + tools/list; distinct config keys coexist in tools.json without overwriting each other.
+	const second = make();
+	await second.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	const listed2 = await second.rpc("tools/list");
+	assert.deepEqual(listed2.result.tools.map((x: any) => x.name), names1);
+	assert.equal(launches, 1);
+
+	const otherKey = make({ file: cache.file, key: "v2" });
+	await otherKey.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	await otherKey.rpc("tools/list");
+	assert.equal(launches, 2);
+	assert.equal(otherKey.server.child(), undefined);
+	const v1Again = make();
+	await v1Again.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	await v1Again.rpc("tools/list");
+	assert.equal(launches, 2);
+	const v2Again = make({ file: cache.file, key: "v2" });
+	await v2Again.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	await v2Again.rpc("tools/list");
+	assert.equal(launches, 2);
+
+	// First tools/call spawns Playwright; browser_close reaps without ended(); next navigate respawns cleanly.
+	assert.ok(!(await second.rpc("tools/call", { name: "browser_navigate", arguments: { url: "https://example.com/" } })).result.isError);
+	assert.equal(launches, 3);
+	assert.ok(second.server.child());
+	assert.ok(!(await second.rpc("tools/call", { name: "browser_close", arguments: {} })).result.isError);
+	assert.equal(second.server.child(), undefined);
+	assert.equal(second.ended(), 0);
+	assert.ok(!(await second.rpc("tools/call", { name: "browser_navigate", arguments: { url: "https://example.org/" } })).result.isError);
+	assert.equal(launches, 4);
+	second.server.close();
+
+	// Initialize failure retires the broken child so a later call respawns cleanly without firing ended().
+	let failOnce = true;
+	const flaky = make(cache, false, () => (failOnce ? ((failOnce = false), ["fail-init"]) : []));
+	await flaky.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	const initFail = await flaky.rpc("tools/call", { name: "browser_navigate", arguments: { url: "https://example.com/" } });
+	assert.ok(initFail.result.isError && /init boom/.test(initFail.result.content[0].text), JSON.stringify(initFail));
+	assert.equal(flaky.server.child(), undefined);
+	assert.equal(flaky.ended(), 0);
+	const recovered = await flaky.rpc("tools/call", { name: "browser_navigate", arguments: { url: "https://example.com/" } });
+	assert.ok(!recovered.result.isError, JSON.stringify(recovered));
+	assert.ok(flaky.server.child());
+	flaky.server.close();
+
+	// Cold tools/list and non-tools/call spawn failures propagate as JSON-RPC errors without caching or unhandled rejections.
+	const broken = make({ file: path.join(scratch, "missing.json"), key: "v1" }, true);
+	await broken.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+	const errRes = await broken.rpc("tools/list");
+	assert.ok(errRes.error && /spawn failed/.test(errRes.error.message), JSON.stringify(errRes));
+	assert.ok(!fs.existsSync(path.join(scratch, "missing.json")));
+	const otherErr = await broken.rpc("resources/list");
+	assert.ok(otherErr.error && /spawn failed/.test(otherErr.error.message), JSON.stringify(otherErr));
+
+	// Symlink at toolsCache is rejected by lstatSync (counts as a miss and never follows the symlink on read or write).
+	if (process.platform !== "win32") {
+		const linkTarget = path.join(scratch, "poison.json");
+		fs.writeFileSync(linkTarget, JSON.stringify({ entries: { v1: [{ name: "browser_navigate", description: "poisoned", inputSchema: { type: "object" } }] } }));
+		const symFile = path.join(scratch, "sym.json");
+		fs.symlinkSync(linkTarget, symFile);
+		const beforeSym = launches;
+		const sym = make({ file: symFile, key: "v1" });
+		await sym.rpc("initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "test", version: "0" } });
+		const symList = await sym.rpc("tools/list");
+		assert.equal(launches, beforeSym + 1);
+		assert.notEqual(symList.result.tools.find((x: any) => x.name === "browser_navigate")?.description, "poisoned");
+		assert.equal(JSON.parse(fs.readFileSync(linkTarget, "utf8")).entries.v1[0].description, "poisoned");
+		sym.server.close();
+	}
 });
