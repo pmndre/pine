@@ -345,3 +345,55 @@ export function formatCompactionSummary(summary: string): string {
 		.replace(/\n*<modified-files>\s*([\s\S]*?)\s*<\/modified-files>/g, (_, body: string) => compactionFileSection("Modified files", body))
 		.trim();
 }
+
+const WEB_URL = /https?:\/\/[^\s<>"`]+/gi;
+const TRAILING_URL_PUNCT = /[.,;:!?'")\]}»”’…]/;
+
+export interface LinkSegment {
+	text: string;
+	href?: string;
+}
+
+const countChar = (s: string, ch: string) => {
+	let n = 0;
+	for (let i = 0; i < s.length; i++) if (s[i] === ch) n++;
+	return n;
+};
+
+function isValidWebUrl(url: string): boolean {
+	if (!/^https?:\/\/[^\s/]/i.test(url)) return false;
+	try {
+		const u = new URL(url);
+		return (u.protocol === "http:" || u.protocol === "https:") && u.hostname.length > 0;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Splits plain text into literal runs and `http(s)://` web addresses without parsing Markdown.
+ * Trailing sentence punctuation is left outside the link, while balanced closing brackets inside
+ * the address itself (e.g. Wikipedia `(disambiguation)` or IPv6 `[::1]`) stay part of it.
+ */
+export function splitLinks(text: string): LinkSegment[] {
+	if (!/https?:\/\//i.test(text)) return [{ text }];
+	const out: LinkSegment[] = [];
+	let last = 0;
+	for (const m of text.matchAll(WEB_URL)) {
+		if (m.index > 0 && /[A-Za-z0-9]/.test(text[m.index - 1])) continue;
+		let url = m[0];
+		while (url.length && TRAILING_URL_PUNCT.test(url.at(-1)!)) {
+			const end = url.at(-1)!;
+			if (end === ")" && countChar(url, "(") >= countChar(url, ")")) break;
+			if (end === "]" && countChar(url, "[") >= countChar(url, "]")) break;
+			if (end === "}" && countChar(url, "{") >= countChar(url, "}")) break;
+			url = url.slice(0, -1);
+		}
+		if (!isValidWebUrl(url)) continue;
+		if (m.index > last) out.push({ text: text.slice(last, m.index) });
+		out.push({ text: url, href: url });
+		last = m.index + url.length;
+	}
+	if (last < text.length) out.push({ text: text.slice(last) });
+	return out.length ? out : [{ text }];
+}
