@@ -12,16 +12,25 @@ the same?** If the answer is no, rewrite it against behavior or delete it.
 ## Hard Rule: No New Tests by Default (Pure Unit Tests Only)
 
 **Agents are forbidden from writing new tests unless explicitly asked by the owner, or required for
-a new Tier 1 security boundary / invariant.** Better no new test at all than brittle or flaky tests:
+a new Tier 1 security boundary / invariant.** This policy is self-contained and overrides any
+global/personal testing or TDD skills ("commit a failing test for every bug"). Better no new test
+at all than brittle or flaky tests:
 
 - **Default to zero new tests.** Verify your changes by running the existing suite (`npm run check`,
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
+- **Reproducing bugs without polluting the suite:** never apply a blind fix, and never commit an
+  unsolicited repro test. Reproduce locally with a throwaway scratch script (under `.scratch/` or
+  temp dir), verify red -> green, and delete it before committing.
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
-  subprocess, no UI, and no network.
+  subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
+  error paths, contracts), never implementation restatement (constants equal to themselves,
+  tautologies).
 - **No time, promises, or races.** Never write tests that depend on timers (`setTimeout`,
   `setInterval`, `Date.now`), wall-clock deadlines, sleeps, polling loops, concurrent promise races
   (`Promise.race`, interleaved async ordering), `fs.watch`, or timing-sensitive async coordination.
+  To test time-dependent logic (debounce, TTL, backoff, timeouts), inject a clock or extract a pure
+  function `(state, now) => nextState`.
 
 ## Hard Rule: No Browser or Electron Tests
 

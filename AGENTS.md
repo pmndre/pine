@@ -261,11 +261,13 @@ released by fast-forwarding only (`git push origin next:main` — never a merge 
 
 ## Tests
 
-**Read [TESTS.md](TESTS.md) before touching any test.** See [docs/dev/testing.md](docs/dev/testing.md)
+**Read [TESTS.md](TESTS.md) before touching any test.** `TESTS.md` is the sole test policy for this
+repo and overrides any global or personal testing/TDD skills. See [docs/dev/testing.md](docs/dev/testing.md)
 for existing harness stand-ins and test-only env vars.
 
 - **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions. **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination.**
+- **Bugfixes without blind fixes or committed bloat:** if you need to reproduce a bug locally, run a throwaway scratch script (under `.scratch/` or temp dir), verify red -> green, and delete it before committing.
+- **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions asserting observable behaviour (not implementation restatement). **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination** — inject time/state as arguments instead.
 - **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
 - When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.
 - Every new security invariant needs a focused regression test that fails without the code providing it.
