@@ -168,6 +168,7 @@ test("admin: removing an agent erases all references, files and runtime state, o
 	await as("helper", "side")(call("add_schedule", { name: "soon", task: "Look again.", every: "1h" }));
 	await idle();
 	h.pine.agents.kv.set("taint:helper:main", "something from outside");
+	h.pine.agents.kv.set("allowed:helper:main", { "critical:throws away changes that were not committed": "clean" });
 	h.pine.agents.nameSession("helper", "side", "Papers 📄");
 	h.pine.agents.setGroup("helper", "main", "Papers");
 	const dir = path.join(h.home, "agents", "helper");
@@ -197,9 +198,10 @@ test("admin: removing an agent erases all references, files and runtime state, o
 	assert.ok(!h.pine.sources.list().some((s: any) => s.name === "papers"));
 	assert.ok(!h.pine.schedules!.list().some((s: any) => s.name === "weekly" || s.name === "soon"));
 	assert.equal(h.pine.agents.kv.get("taint:helper:main"), undefined);
+	assert.equal(h.pine.agents.kv.get("allowed:helper:main"), undefined);
 	assert.deepEqual(json(path.join(h.home, "pine.json")).routes, [{ name: "route1", on: "test/other", set: { "seen/other": "yes" } }]);
 	assert.deepEqual(h.pine.cfg.routes.map((r: any) => r.name), ["route1"]);
-	for (const prefix of ["taint:", "keep:", "folder:", "group:", "groups:", "name:", "todos:", "turns:", "undone:", "timer:", "source:"]) {
+	for (const prefix of ["taint:", "keep:", "allowed:", "folder:", "group:", "groups:", "name:", "todos:", "turns:", "undone:", "timer:", "source:"]) {
 		assert.deepEqual(h.pine.agents.kv.keys(prefix).filter((k: string) => k.includes("helper") && h.pine.agents.kv.get(k) != null), [], prefix);
 	}
 	const left = (d: string): string[] => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [e.name, ...left(path.join(d, e.name))] : [e.name])) : []);
@@ -245,6 +247,7 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 	await h.pine.agents.run({ agent: "helper", session: "side", prompt: "REMEMBER-ME-42", ...owner });
 	await idle();
 	h.pine.agents.kv.set("taint:helper:main", "something from outside");
+	h.pine.agents.kv.set("allowed:helper:main", { "critical:throws away changes that were not committed": "clean" });
 	h.pine.agents.nameSession("helper", "side", "Papers 📄");
 	h.pine.agents.kv.set("conversations:pinned", ["helper:side"]);
 	h.pine.agents.setGroup("helper", "side", "Papers");
@@ -276,6 +279,7 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 	assert.equal(/^PINE_SOURCE_HOOK_SCHOLAR_SECRET=(.*)$/m.exec(env2)?.[1], secret);
 	assert.match(fs.readFileSync(file("scholar"), "utf8"), /\$\{PINE_SOURCE_HOOK_SCHOLAR_SECRET\}/);
 	assert.equal(h.pine.agents.kv.get("taint:scholar:main"), "something from outside");
+	assert.deepEqual(h.pine.agents.kv.get("allowed:scholar:main"), { "critical:throws away changes that were not committed": "clean" });
 	assert.deepEqual(h.pine.agents.kv.get("conversations:pinned"), ["scholar:side"]);
 	assert.equal(h.pine.agents.nameOf("scholar", "side"), "Papers 📄");
 	assert.deepEqual([h.pine.agents.groupOf("scholar", "side"), h.pine.agents.groups("scholar")], ["Papers", { names: ["Papers", "Empty"], order: "name" }]);
@@ -283,7 +287,7 @@ test("admin: renaming an agent moves config, files, secrets, history, routes, an
 	assert.deepEqual(h.pine.schedules!.list().filter((s: any) => s.scope === "scholar").map((s: any) => s.name).sort(), ["soon", "weekly"]);
 
 	// Zero residual references to old id.
-	for (const prefix of ["taint:", "keep:", "folder:", "group", "name:", "todos:", "turns:", "undone:", "prefix:", "note:", "goal:", "swarm:", "timer:", "source:"]) {
+	for (const prefix of ["taint:", "keep:", "allowed:", "folder:", "group", "name:", "todos:", "turns:", "undone:", "prefix:", "note:", "goal:", "swarm:", "timer:", "source:"]) {
 		assert.deepEqual(h.pine.agents.kv.keys(prefix).filter((k: string) => k.includes("helper") && h.pine.agents.kv.get(k) != null), [], prefix);
 	}
 	const left = (d: string): string[] => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? [e.name, ...left(path.join(d, e.name))] : [e.name])) : []);

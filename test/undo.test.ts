@@ -516,3 +516,46 @@ test("snapshots: a folder inside a repository follows the ignore rules above it,
 	// A repository that ignores the folder altogether (a home folder kept in git) has no say in it.
 	assert.deepEqual(await changedIn(project(t, true), "*\n"), ["debug.log", "index.ts", "node_modules/dep/index.js"]);
 });
+
+test("undo and redo revert and restore persisted always-here approvals even across a daemon restart", mac, async () => {
+	const h = await harness({ pine: { defaults: { mode: undefined } }, agents: { main: {} } });
+	const asked: any[] = [];
+	const answer = { allow: true, always: false };
+	const wire = () => {
+		h.pine.bus.subscribe("approval/requested", (e) => {
+			asked.push(e.payload);
+			h.pine.approvals.decide((e.payload as any).id, answer.allow, "test", answer.always);
+		});
+	};
+	wire();
+	const say = (text: string, steps: any[]) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: `${text} ${mockMsg(steps)}` });
+	const reset = call("bash", { command: "git reset --hard HEAD~1" });
+	const force = call("bash", { command: "git push --force origin main" });
+
+	// Turn 1 grants always for reset; Turn 2 grants always for force push.
+	answer.always = true;
+	await say("ONE", [{ tools: [reset] }]);
+	await say("TWO", [{ tools: [force] }]);
+	assert.equal(asked.length, 2);
+
+	// Restart, undo Turn 2, then restart again and redo Turn 2: both persisted always grants come back.
+	await h.restart();
+	wire();
+	answer.always = false;
+	await h.pine.agents.undo("main", "s");
+	await h.restart();
+	wire();
+	await h.pine.agents.redo("main", "s");
+	await say("AFTER REDO", [{ tools: [reset, force] }]);
+	assert.equal(asked.length, 2, "redo restores Turn 2's persisted always grant across restart");
+
+	// Undo AFTER REDO and Turn 2 after another restart: reset stays allowed while force push asks again.
+	await h.restart();
+	wire();
+	await h.pine.agents.undo("main", "s");
+	await h.pine.agents.undo("main", "s");
+	await say("AFTER UNDO", [{ tools: [reset, force] }]);
+	assert.equal(asked.length, 3, "reset stays allowed while force push asks again after undoing Turn 2");
+	assert.match(asked[2].why, /force push/);
+	await h.close();
+});

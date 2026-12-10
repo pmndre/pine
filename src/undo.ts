@@ -21,10 +21,27 @@ import { errText, type Logger } from "./util.ts";
 // own run to its end, and the same for every later task. What changed in the folder between two
 // steps (the owner at work in an editor) belongs to no step and is not taken back.
 
-/** The outside-content mark of a conversation and the owner's yes to it, as the store holds them. */
+export type AllowedState = "clean" | "tainted";
+
+/** Read a persisted per-conversation "always" map from kv, keeping only valid entries. */
+export function readAllowed(raw: unknown): Record<string, AllowedState> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Record<string, AllowedState> = {};
+	let any = false;
+	for (const [k, v] of Object.entries(raw)) {
+		if (v === "clean" || v === "tainted") {
+			out[k] = v;
+			any = true;
+		}
+	}
+	return any ? out : undefined;
+}
+
+/** The outside-content mark of a conversation and the owner's persisted answers for it, as the store holds them. */
 export interface Marks {
 	taint?: string;
 	keep?: boolean;
+	allowed?: Record<string, AllowedState>;
 }
 
 export interface Turn {
@@ -472,12 +489,14 @@ export async function undoMessage(h: UndoHost, agentId: string, key: string): Pr
 		const files = await h.turns.back(turn, started);
 		const taken = h.tasks.take(rows.map((t) => t.id));
 		for (const t of taken) h.forgetTask(t.id);
-		const marks: Marks = { taint: h.kv.get<string>(`taint:${perm}`) ?? undefined, keep: h.kv.get(`keep:${perm}`) === true };
+		const allowed = readAllowed(h.kv.get(`allowed:${perm}`));
+		const marks: Marks = { taint: h.kv.get<string>(`taint:${perm}`) ?? undefined, keep: h.kv.get(`keep:${perm}`) === true, ...(allowed ? { allowed } : {}) };
 		h.turns.remember(msg.id, "after", h.rights(perm));
 		if (turn) {
 			h.turns.drop(agentId, key, msg.id);
 			h.kv.set(`taint:${perm}`, turn.marks.taint ?? null);
 			h.kv.set(`keep:${perm}`, turn.marks.keep ? true : null);
+			h.kv.set(`allowed:${perm}`, readAllowed(turn.marks.allowed) ?? null);
 			h.setRights(perm, h.turns.recall(msg.id, "before"));
 		}
 		const redo = h.turns.park(agentId, key, { task: msg.id, rows: taken, turn, file: stood && path.basename(stood.file), leaf: stood?.leaf, cur: files.cur, paths: files.paths, marks });
@@ -553,6 +572,7 @@ export async function redoMessage(h: UndoHost, agentId: string, key: string): Pr
 			h.turns.putBack(agentId, key, rec.turn);
 			h.kv.set(`taint:${perm}`, rec.marks.taint ?? null);
 			h.kv.set(`keep:${perm}`, rec.marks.keep ? true : null);
+			h.kv.set(`allowed:${perm}`, readAllowed(rec.marks.allowed) ?? null);
 			h.setRights(perm, h.turns.recall(rec.task, "after"));
 		}
 		const msg = rec.rows.find((t) => t.id === rec.task);

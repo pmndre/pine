@@ -96,6 +96,17 @@ test("actions: every tool call has a class, and the class is what decides", asyn
 		["git reset --hard HEAD~3", /throws away changes/],
 		["git clean -fdx", /throws away changes/],
 		["sudo apt install x", /administrator rights/],
+		["sudo -i", /administrator rights/],
+		["echo ok && sudo reboot", /administrator rights/],
+		["cat f | sudo tee /etc/hosts", /administrator rights/],
+		["FOO=1 env -u BAR /usr/bin/sudo -u root id", /administrator rights/],
+		['echo "$(sudo id)"', /administrator rights/],
+		["if sudo test -f /root/x; then echo ok; fi", /administrator rights/],
+		["! sudo true", /administrator rights/],
+		["{ sudo id; }", /administrator rights/],
+		["'sudo' id", /administrator rights/],
+		["\\sudo id", /administrator rights/],
+		["cat <<EOF\n$(sudo id)\nEOF", /administrator rights/],
 		["echo 'export X=1' | tee -a ~/.zshrc", /makes other programs run/],
 		["cp key.pub ~/.ssh/authorized_keys", /makes other programs run/],
 		["launchctl load ~/Library/LaunchAgents/x.plist", /makes other programs run|keeps running/],
@@ -104,7 +115,24 @@ test("actions: every tool call has a class, and the class is what decides", asyn
 		["git show --output=/Users/x/.ssh/authorized_keys", /makes other programs run/],
 	];
 	for (const [c, why] of critical) assert.match(criticalCommand(c) ?? "", why, c);
-	for (const c of ["rm -rf node_modules", "rm -rf ./build", "git push origin main", "git reset HEAD a.ts", "cat ~/.zshrc", "ls ~/.ssh/", "crontab -l", "curl https://x.example/a.json | jq .", "npm run dev"]) assert.equal(criticalCommand(c), undefined, c);
+	for (const c of [
+		"rm -rf node_modules",
+		"rm -rf ./build",
+		"git push origin main",
+		"git reset HEAD a.ts",
+		"cat ~/.zshrc",
+		"ls ~/.ssh/",
+		"crontab -l",
+		"curl https://x.example/a.json | jq .",
+		"npm run dev",
+		`log show --predicate 'process == "sudo" OR eventMessage CONTAINS "sudo"' --last 10m`,
+		`log show --predicate "process == 'sudo'"`,
+		"grep sudo /var/log/auth.log",
+		'echo "run sudo apt update"',
+		'git commit -m "fix sudo match"',
+		"# sudo apt update",
+		"cat <<'EOF'\nsudo apt update\nEOF",
+	]) assert.equal(criticalCommand(c), undefined, c);
 });
 
 test("auto mode: outside content takes nothing away and ordinary work is not asked about; what sends something out is", async () => {
@@ -200,5 +228,91 @@ test("auto mode: a critical action asks the owner in every conversation, and \"a
 	h.pine.agents.setMode("main", "bypass");
 	await run([{ tools: [reset] }], "fourth");
 	assert.equal(asked.length, 6);
+	await h.close();
+});
+
+test("always-here approvals survive daemon restart, still respect taint, and clear on reset, branch, and move", async () => {
+	const h = await harness({
+		pine: { defaults: { mode: undefined } },
+		agents: {
+			main: { agent: { mcp: { feed }, publish: ["out/#"] } },
+			scout: { agent: { description: "Second agent" } },
+		},
+	});
+	const asked: any[] = [];
+	const answer = { allow: true, always: false };
+	const wire = () => {
+		h.pine.bus.subscribe("approval/requested", (e) => {
+			asked.push(e.payload);
+			h.pine.approvals.decide((e.payload as any).id, answer.allow, "test", answer.always);
+		});
+	};
+	wire();
+	const run = (steps: any[], session = "work", agent = "main") => h.pine.agents.run({ agent, session, prompt: mockMsg(steps), ...owner });
+	const reset = call("bash", { command: "git reset --hard HEAD~1" });
+	const force = call("bash", { command: "git push --force origin main" });
+
+	// Clean "always" for one critical kind survives a daemon restart.
+	answer.allow = true;
+	answer.always = true;
+	await run([{ tools: [reset] }], "work");
+	assert.equal(asked.length, 1);
+
+	await h.restart();
+	wire();
+	answer.always = false;
+	await run([{ tools: [reset] }], "work");
+	assert.equal(asked.length, 1, "clean always grant survives restart for the same critical kind");
+
+	// Other critical kinds still ask after restart.
+	await run([{ tools: [force] }], "work");
+	assert.equal(asked.length, 2, "a different critical kind still asks after restart");
+	assert.match(asked[1].why, /force push/);
+
+	// Renaming the conversation carries the persisted always grant across another restart.
+	const renamed = await h.pine.agents.renameSession("main", "work", "Renamed Work");
+	await h.restart();
+	wire();
+	await run([{ tools: [reset] }], renamed.session);
+	assert.equal(asked.length, 2, "renamed conversation keeps its persisted always grant across restart");
+
+	// Branching does NOT carry the always grant.
+	const branched = await h.pine.agents.branchSession("main", renamed.session);
+	await run([{ tools: [reset] }], branched.session);
+	assert.equal(asked.length, 3, "a branched conversation does not inherit always grants");
+
+	// Moving to another agent does NOT carry the always grant (Rule 16).
+	const moved = await h.pine.agents.moveSession("main", renamed.session, "scout");
+	await run([{ tools: [reset] }], moved.session, "scout");
+	assert.equal(asked.length, 4, "a moved conversation does not carry always grants to another agent");
+
+	// Clean always grant still stops counting after outside content (even across restart).
+	answer.always = true;
+	await run([{ tools: [reset] }], "taint-test");
+	assert.equal(asked.length, 5);
+	await h.restart();
+	wire();
+	answer.always = false;
+	await run([taint, { tools: [reset] }], "taint-test");
+	assert.equal(asked.length, 6, "clean always grant does not cover calls after outside content");
+	assert.match(asked[5].why, /Careful: this conversation has read content from outside/);
+
+	// Tainted always grant survives restart too.
+	answer.always = true;
+	await run([{ tools: [reset] }], "taint-test");
+	assert.equal(asked.length, 7);
+	await h.restart();
+	wire();
+	answer.always = false;
+	await run([{ tools: [reset] }], "taint-test");
+	assert.equal(asked.length, 7, "tainted always grant survives restart");
+
+	// Resetting the conversation clears the persisted always grant (and stays cleared across restart).
+	await h.pine.agents.resetSession("main", "taint-test");
+	await h.restart();
+	wire();
+	await run([{ tools: [reset] }], "taint-test");
+	assert.equal(asked.length, 8, "reset clears persisted always grants");
+
 	await h.close();
 });

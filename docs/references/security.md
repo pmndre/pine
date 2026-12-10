@@ -183,7 +183,7 @@ An untrusted-triggered task runs in a separate `<session>~u` session, always san
 
 A conversation is tainted when it: calls a `taints: true` MCP server (`web`, `browser`, `computer`), matches `security.taintTools`, calls `read_source` or `workspace_files`, receives an answer from a tainted delegate/conversation, reads a tainted conversation, downloads from a non-MCP or tainting server, or reads a board item from a tainted/untrusted run. Tainted conversations publish `untrusted` events.
 
-**Approvals**: Delivered via TUI/Desktop dialogs (batched per turn), Telegram buttons (one per request; agent-owned bots show only their own), or CLI (`pine approvals`, `pine approve <id> [--always]`, `pine deny <id>`). "Always here" scopes to the whole MCP server, single tool, or specific critical-action reason until reset/restart (never offered for `approve` list or MCP `approve: "always"`). Clean-session "Always" grants do not carry across taint.
+**Approvals**: Delivered via TUI/Desktop dialogs (batched per turn), Telegram buttons (one per request; agent-owned bots show only their own), or CLI (`pine approvals`, `pine approve <id> [--always]`, `pine deny <id>`). "Always here" scopes to the whole MCP server, single tool, or specific critical-action reason until reset (survives daemon restart; `/undo` reverts it; never offered for `approve` list or MCP `approve: "always"`). Clean-session "Always" grants do not carry across taint.
 
 **Clearing taint**:
 

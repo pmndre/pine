@@ -32,7 +32,9 @@ Every tool call passes the `tool_call` handler, in this order:
 8. `isTaintSource` marks the conversation after a call whose result is outside content.
 
 "Always" answers are kept in `AgentManager.allowed` by `Live.perm` as `clean` or `tainted`: a
-`clean` one stops counting once the conversation is tainted.
+`clean` one stops counting once the conversation is tainted. Explicit "Always" answers are
+persisted in `kv` (`allowed:<agent>:<session>`) across daemon restarts and cleared on reset,
+removal, or undo (recorded in `Marks.allowed`).
 
 ## Classes (`classify` in `src/actions.ts`)
 

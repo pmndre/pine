@@ -62,7 +62,7 @@ import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTr
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
-import { branchFile, onBranchEntries, ownerMessage, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
+import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
@@ -799,11 +799,13 @@ export class AgentManager {
 	/** Until when a UI of the owner's counts as showing the browser itself (browserEmbedded). */
 	private embedUntil = 0;
 	/**
-	 * What the owner allowed "always" in a conversation ("agent:session" -> "server:<name>" or
-	 * "tool:<name>"), with the state the conversation was in. A yes given before the conversation
-	 * read outside content does not cover it afterwards. Gone with a reset or a restart.
+	 * What the owner allowed "always" in a conversation ("agent:session" -> "server:<name>",
+	 * "tool:<name>" or "critical:<note>"), with the state the conversation was in. A yes given
+	 * before the conversation read outside content does not cover it afterwards. Explicit
+	 * "always" answers are persisted in `kv` (`allowed:<agent>:<session>`) across restarts and
+	 * cleared on reset, removal or undo.
 	 */
-	private allowed = new Map<string, Map<string, "clean" | "tainted">>();
+	private allowed = new Map<string, Map<string, AllowedState>>();
 	/**
 	 * Access granted to a conversation with request_access, by the same key. Its sub-agents share it.
 	 * `local` is what the owner allowed the bundled browser to open on this computer or the local
@@ -958,6 +960,27 @@ export class AgentManager {
 		this.programs.onEnded = (conversation) => void this.tellEnded(conversation);
 		this.snapshots = new Snapshots(path.join(deps.cfg.dataDir, "snapshots"));
 		this.turns = new Turns({ kv: deps.kv, tasks: deps.tasks, snapshots: this.snapshots, log: deps.log });
+		for (const key of this.kv.keys("allowed:")) {
+			const saved = readAllowed(this.kv.get(key));
+			if (saved) this.allowed.set(key.slice("allowed:".length), new Map(Object.entries(saved)));
+		}
+	}
+
+	/** Record an "always" grant in memory and (for explicit non-ephemeral grants) in kv so it survives restarts. */
+	private rememberAllowed(perm: string, key: string, state: AllowedState, persist = true): void {
+		let map = this.allowed.get(perm);
+		if (!map) {
+			map = new Map();
+			this.allowed.set(perm, map);
+		}
+		map.set(key, state);
+		if (!persist) return;
+		const sep = perm.indexOf(":");
+		const session = sep >= 0 ? perm.slice(sep + 1) : perm;
+		if (session.startsWith("_t")) return;
+		const saved = readAllowed(this.kv.get(`allowed:${perm}`)) ?? {};
+		saved[key] = state;
+		this.kv.set(`allowed:${perm}`, saved);
 	}
 
 	// ---- the browser of a conversation, in a window of the owner's own (src/browser-view.ts) -------
@@ -2485,7 +2508,7 @@ export class AgentManager {
 				fs.renameSync(dir, `${dir}.reset-${Date.now()}`);
 				found = true;
 			}
-			this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
+			this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "refgrant"]);
 		}
 		const detached = this.detachedOf(agentId, [sessionKey(session), `${sessionKey(session)}~u`]);
 		// What was said in it is not its history any more: a UI reads a conversation from its tasks.
@@ -2583,7 +2606,7 @@ export class AgentManager {
 		};
 	}
 
-	/** Put back what `rightsOf` returned. Without it (the daemon was restarted since): as after a restart, nothing. */
+	/** Put back what `rightsOf` returned. Without it (the daemon was restarted since): reload persisted `allowed:` marks from kv and drop in-memory grants. */
 	private setRights(perm: string, r: ReturnType<AgentManager["rightsOf"]> | undefined): void {
 		this.allowed.delete(perm);
 		// The agent's list of steps is not a right: it stays as it is.
@@ -2591,7 +2614,11 @@ export class AgentManager {
 		this.dropGrants(perm);
 		if (steps.length) this.kv.set(`todos:${perm}`, steps);
 		this.bypassAnyway.delete(perm);
-		if (!r) return;
+		if (!r) {
+			const kept = readAllowed(this.kv.get(`allowed:${perm}`));
+			if (kept) this.allowed.set(perm, new Map(Object.entries(kept)));
+			return;
+		}
 		if (r.allowed.size) this.allowed.set(perm, new Map(r.allowed));
 		if (r.bypass) this.bypassAnyway.add(perm);
 		if (r.grants) {
@@ -4060,7 +4087,7 @@ export class AgentManager {
 				fs.rmSync(path.join(root, name), { recursive: true, force: true });
 				removed = true;
 			}
-			if (this.clearSessionState(agentId, key, ["taint", "keep", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
+			if (this.clearSessionState(agentId, key, ["taint", "keep", "allowed", "prefix", "note", "branch", "visited", "chrome", "bookmarks", "todos", "design", "folder", "model", "thinking", "mode", "group", "name", "refgrant", "nudge", "nudge-dismiss"])) removed = true;
 			if (this.sessionEphemeralMode.delete(`${agentId}:${key}`)) removed = true;
 		}
 		// Revoke reference grants pointing to the removed conversation so a later session with the same key never inherits access.
@@ -4349,7 +4376,7 @@ export class AgentManager {
 				map.delete(was);
 				if (had !== undefined) map.set(now, had);
 			}
-			for (const mark of ["taint", "keep", "prefix", "note", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
+			for (const mark of ["taint", "keep", "allowed", "prefix", "note", "visited", "bookmarks", "todos", "design", "name", "refgrant"]) {
 				const had = this.kv.get(`${mark}:${agentId}:${a}${end}`);
 				this.kv.set(`${mark}:${agentId}:${a}${end}`, null);
 				if (had !== undefined && had !== null) this.kv.set(`${mark}:${agentId}:${b}${end}`, had);
@@ -5762,7 +5789,10 @@ export class AgentManager {
 			stepsBefore = task.kind === "prompt" && live.trust === "owner" && !live.leaf && this.todos(live.perm).some((t) => t.status !== "done") ? JSON.stringify(this.todos(live.perm)) : undefined;
 			introducing = this.cfg.defaults.introduce && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !task.meta.compact && !this.kv.get(introducedKey(agent.id));
 			// For the owner's undo: where the conversation stands before this task, and what it may do there (src/undo.ts).
-			if (live.trust === "owner" && !live.ephemeral) this.turns.starting(task, { file: live.session.sessionManager.getSessionFile(), leaf: live.session.sessionManager.getLeafId(), root: realish(live.folder ?? agent.workspace), marks: { taint: this.kv.get<string>(`taint:${live.perm}`) ?? undefined, keep: this.kv.get(`keep:${live.perm}`) === true }, rights: this.rightsOf(live.perm) });
+			if (live.trust === "owner" && !live.ephemeral) {
+				const allowed = readAllowed(this.kv.get(`allowed:${live.perm}`));
+				this.turns.starting(task, { file: live.session.sessionManager.getSessionFile(), leaf: live.session.sessionManager.getLeafId(), root: realish(live.folder ?? agent.workspace), marks: { taint: this.kv.get<string>(`taint:${live.perm}`) ?? undefined, keep: this.kv.get(`keep:${live.perm}`) === true, ...(allowed ? { allowed } : {}) }, rights: this.rightsOf(live.perm) });
+			}
 			// Live activity for viewers (the TUI, `pine events -f`). None of it is stored.
 			const live_ = { persist: false, source } as const;
 			let compacted = "";
@@ -7506,9 +7536,8 @@ export class AgentManager {
 				// Given to a conversation that has already read outside content, the yes was given knowing
 				// that: the shell is not asked about again there. Given before, it is asked once after.
 				if (live.tainted) {
-					if (!this.allowed.has(live.perm)) this.allowed.set(live.perm, new Map());
-					this.allowed.get(live.perm)!.set("tool:bash", "tainted");
-					this.allowed.get(live.perm)!.set("tool:download", "tainted");
+					this.rememberAllowed(live.perm, "tool:bash", "tainted", false);
+					this.rememberAllowed(live.perm, "tool:download", "tainted", false);
 				}
 			}
 			else {
@@ -8234,10 +8263,7 @@ export class AgentManager {
 								if (!decision.allow) return;
 								this.allowApp(sessionId, app.key, app.name);
 								// Given for every app, the yes was given knowing that the agent reads what is on the screen: it holds after that too.
-								if (decision.always) {
-									if (!this.allowed.has(sessionId)) this.allowed.set(sessionId, new Map());
-									this.allowed.get(sessionId)!.set(rememberKey, "tainted");
-								}
+								if (decision.always) this.rememberAllowed(sessionId, rememberKey, "tainted");
 							});
 							if (!allowedApp()) return { block: true, reason: `not approved (${by}). ${screen ? "You may not look at the whole screen" : `You may not operate ${app.name}`} in this conversation. Do not retry; tell the user what you wanted to do and why.` };
 							// The yes was given looking at this very call; one that only waited for it is judged like any later one.
@@ -8298,10 +8324,7 @@ export class AgentManager {
 					const summary = `${tool}${subject ? `: ${subject}` : ""}\n${truncate(JSON.stringify(input), 1200)}`;
 					const decision = await this.askApproval(agent, live, run, { agent: agent.id, task: run.task.id, root: run.task.meta.root ?? run.task.id, tool, summary, why: why!, remember, critical, tainted: Boolean(live.tainted) }, ctx?.signal);
 					if (!decision.allow) return { block: true, reason: `not approved (${decision.by}). Do not retry; tell the user what you wanted to do and why.` };
-					if (decision.always) {
-						if (!this.allowed.has(sessionId)) this.allowed.set(sessionId, new Map());
-						this.allowed.get(sessionId)!.set(rememberAs, live.tainted ? "tainted" : "clean");
-					}
+					if (decision.always) this.rememberAllowed(sessionId, rememberAs, live.tainted ? "tainted" : "clean");
 				}
 				if (isTaintSource(tool)) live.taint(`${tool} returned outside content`);
 				return undefined;

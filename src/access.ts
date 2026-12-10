@@ -484,17 +484,22 @@ function words(command: string, depth = 0): Word[][] {
 	return [...out, ...extra].filter((c) => c.length);
 }
 
-/** Skip leading VAR=val assignments and wrapper commands (with their flags) to reach the actual verb word. */
-function firstVerbIndex(args: Word[]): number {
+/** Shell keywords and grouping tokens that precede a command without being the command themselves. */
+const SHELL_PREFIXES = new Set(["if", "then", "elif", "else", "while", "until", "do", "!", "{"]);
+
+/** Skip leading shell prefixes, VAR=val assignments and wrapper commands (with their flags) to reach the actual verb word. */
+function firstVerb(args: Word[]): { index: number; wrappers: string[] } {
 	let first = 0;
+	const wrappers: string[] = [];
 	while (first < args.length) {
 		const text = args[first].text;
-		if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) {
+		if (SHELL_PREFIXES.has(text) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(text)) {
 			first++;
 			continue;
 		}
 		const base = path.basename(text);
 		if (!WRAPPERS.has(base)) break;
+		wrappers.push(base);
 		first++;
 		const argFlags =
 			base === "env"
@@ -518,7 +523,7 @@ function firstVerbIndex(args: Word[]): number {
 			break;
 		}
 	}
-	return first;
+	return { index: first, wrappers };
 }
 
 const currentUsername = (() => {
@@ -529,14 +534,22 @@ const currentUsername = (() => {
 	}
 })();
 
-/** The program each simple command of a command line starts, without its folder ("git", "npm"). Quoted text is not taken for a command. */
-export function verbs(command: string, opts: { unlimited?: boolean } = {}): string[] {
+/**
+ * The program each simple command of a command line starts, without its folder ("git", "npm").
+ * Quoted text is not taken for a command. With `wrappers`, wrapper commands (such as `sudo`,
+ * `env`, `nohup`) are included alongside the program they wrap.
+ */
+export function verbs(command: string, opts: { unlimited?: boolean; wrappers?: boolean } = {}): string[] {
 	const input = !opts.unlimited && command.length > 20_000 ? command.slice(0, 20_000) : command;
-	return words(input).map((simple) => {
+	const out: string[] = [];
+	for (const simple of words(input)) {
 		const args = simple.filter((w) => !w.redirect);
-		const first = firstVerbIndex(args);
-		return path.basename(args[first]?.text ?? "");
-	});
+		const { index, wrappers } = firstVerb(args);
+		if (opts.wrappers) out.push(...wrappers);
+		const verb = path.basename(args[index]?.text ?? "");
+		if (verb || !opts.wrappers) out.push(verb);
+	}
+	return out;
 }
 
 /**
@@ -563,7 +576,7 @@ export function reaches(command: string, where: { cwd: string; shellHome: string
 	const input = !opts.unlimited && command.length > 20_000 ? command.slice(0, 20_000) : command;
 	for (const simple of words(input)) {
 		const args = simple.filter((w) => !w.redirect);
-		const first = firstVerbIndex(args);
+		const first = firstVerb(args).index;
 		const verb = path.basename(args[first]?.text ?? "");
 		const named: Array<{ reach: Reach; redirect: boolean }> = [];
 		for (const w of simple) {

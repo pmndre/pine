@@ -264,7 +264,7 @@ export function criticalCommand(command: string): string | undefined {
 	const gitPrefix = String.raw`\bgit(?:\s+(?:-[Cc]\s+\S+|-[cC]\S+|--git-dir(?:=\S+|\s+\S+)|--work-tree(?:=\S+|\s+\S+)|--no-pager|--bare))*`;
 	if (new RegExp(`${gitPrefix}\\s+push\\b[^\\n;&|]*(\\s--force\\b|\\s-f\\b|\\s--force-with-lease\\b|\\s\\+\\S)`).test(c)) return "rewrites what was pushed (force push)";
 	if (new RegExp(`${gitPrefix}\\s+(reset\\s+--hard|clean\\s+-[a-zA-Z]*f|checkout\\s+--\\s+\\.|restore\\s+\\.)`).test(c)) return "throws away changes that were not committed";
-	if (/\bsudo\b/.test(c)) return "runs with administrator rights";
+	if (verbs(c, { unlimited: true, wrappers: true }).some((v) => v.toLowerCase() === "sudo")) return "runs with administrator rights";
 	if (!readOnlyCommand(c) && PROTECTED_IN_COMMAND.test(c)) return "touches a file that makes other programs run or holds the keys to the account";
 	if (/\b(chmod|chown)\s+-[a-zA-Z]*R[a-zA-Z]*\s+\S+\s+(\/|~|\$HOME|\$\{HOME\})\/?(\*)?(\s|$|[;&|)])/.test(c)) return "changes the permissions of a whole home folder or disk";
 	if (/\blaunchctl\s+(load|bootstrap|submit)\b|\bsystemctl\s+(--user\s+)?enable\b|\bcrontab\b(?!\s+-l\b)/.test(c)) return "installs something that keeps running or starts by itself";
