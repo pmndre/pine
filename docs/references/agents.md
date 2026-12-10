@@ -347,7 +347,7 @@ Each agent has a `notify` setting in `agent.json` (default `true`, so existing h
 
 A skill is a folder with a `SKILL.md` containing YAML frontmatter (`name`, `description`, optional `argument-hint`, optional `disable-model-invocation: true`) and Markdown steps, with any referenced files beside it.
 
-**Manual invocation.** Start a message with `/skill:<name> [args]` or `/skill:<pack>:<name> [args]` (for extension skills). In the app and terminal UI, `/skill:` autocompletes packs and skills with `Tab`; `/<name>` also matches skills below commands. Skills with `disable-model-invocation: true` stay hidden from the prompt list and run only via `/skill:`.
+**Manual invocation.** Mention `/skill:<name> [args]` or `/skill:<pack>:<name> [args]` (for extension skills) anywhere in a message — at the start or inline, including multiple skills in one prompt (expanded daemon-side in order, deduplicated, ignoring code blocks and backticks). In the app and terminal UI, `/` at the start autocompletes commands and skills, while `/` after whitespace or a newline autocompletes skills only (with in-place insertion and inline ghost hints in the app). Skills with `disable-model-invocation: true` stay hidden from the prompt list and run only via `/skill:`.
 
 ### Managed skills vs. skill folders
 

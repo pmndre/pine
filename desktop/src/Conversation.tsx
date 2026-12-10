@@ -58,7 +58,7 @@ import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type Quot
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
-import { isQuotePart, sameSource } from "../../src/quotes.ts";
+import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
 const NOTE_TONE: Record<string, string | undefined> = { warn: "text-warn", bad: "text-destructive", good: "text-primary", accent: "text-primary" };
@@ -403,6 +403,39 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 	);
 }
 
+/** Copy a message to the clipboard, holding "Copied" for two seconds as stock's copy button does. */
+function CopyMessageButton({ text }: { text: string }) {
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(false), 2000);
+		return () => clearTimeout(t);
+	}, [copied]);
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
+				{copied ? <CheckIcon /> : <CopyIcon />}
+			</TooltipTrigger>
+			<TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/**
+ * Attach quoted text (from a selection or a whole answer) to the conversation's composer,
+ * focusing either the main composer or the quote's own reply box (`reply`).
+ */
+function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply: boolean): void {
+	const trimmed = raw.trim();
+	if (!trimmed) return;
+	const text = trimmed.length > MAX_QUOTE_CHARS ? `${trimmed.slice(0, MAX_QUOTE_CHARS - 1).trimEnd()}…` : trimmed;
+	let it = tab.quotes.find((q) => q.text === text && sameSource(q.source, source));
+	if (!it) tab.quotes.push((it = { id: quoteId(), text, tab: tab.key, ...(source ? { source } : {}) }));
+	if (reply) tab.replying = it.id;
+	tab.touchDraft();
+	store.ask_(reply ? "focus-reply" : "focus-input");
+}
+
 /**
  * Under a message of the owner's that the daemon can take back: when it was sent, going back to before it (it and
  * everything after it are taken back, and it returns to the message box), and copying it. `last`: the owner's last
@@ -411,13 +444,6 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; onRewind: () => void; onBranch?: () => void }) {
 	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
 	useTick(60_000, Boolean(at));
-	const [copied, setCopied] = useState(false);
-	// "Copied" stands for two seconds, as stock's copy button does.
-	useEffect(() => {
-		if (!copied) return;
-		const t = setTimeout(() => setCopied(false), 2000);
-		return () => clearTimeout(t);
-	}, [copied]);
 	// As stock's Message footer: a value in font-normal beside ghost icon buttons, the footer's gap-2 between them.
 	return (
 		<>
@@ -438,15 +464,44 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 						<TooltipContent>Branch from here: a new conversation with what was said up to this message. This one stays as it is.</TooltipContent>
 					</HoverTooltip>
 				) : null}
-				{text?.trim() ? (
-					<HoverTooltip>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
-							{copied ? <CheckIcon /> : <CopyIcon />}
-						</TooltipTrigger>
-						<TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
-					</HoverTooltip>
-				) : null}
+				{text?.trim() ? <CopyMessageButton text={text} /> : null}
 			</div>
+		</>
+	);
+}
+
+/**
+ * Under a settled answer of the agent's: copying it, quoting it into the composer, quoting it with a dedicated
+ * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
+ */
+export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
+	useTick(60_000, Boolean(at));
+	const hasText = Boolean(text?.trim());
+	if (!hasText && !at) return null;
+	return (
+		<>
+			{hasText ? (
+				<div className="flex">
+					<CopyMessageButton text={text!} />
+					{onQuote ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
+								<QuoteIcon />
+							</TooltipTrigger>
+							<TooltipContent>Quote</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					{onReply ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}>
+								<ReplyIcon />
+							</TooltipTrigger>
+							<TooltipContent>Quote this message and reply to it</TooltipContent>
+						</HoverTooltip>
+					) : null}
+				</div>
+			) : null}
+			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
 		</>
 	);
 }
@@ -906,14 +961,27 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
 			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
-		case "answer":
+		case "answer": {
+			const chat = tab.kind === "chat";
+			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: tab.kind === "chat" ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						{hasActions ? (
+							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+								<AnswerActions
+									at={item.at}
+									text={item.text}
+									onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
+									onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
+								/>
+							</MessageFooter>
+						) : null}
 					</MessageContent>
 				</Message>
 			);
+		}
 		case "work":
 			return <Work item={item} />;
 		case "compact":
@@ -1875,15 +1943,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const source = selected ? selectionSource(scroller.current) : undefined;
 	const quote = (reply: boolean) => {
 		if (!selected) return;
-		const text = selected.text.trim();
-		if (!text) return;
-		let it = tab.quotes.find((q) => q.text === text && sameSource(q.source, source));
-		if (!it) tab.quotes.push((it = { id: quoteId(), text, tab: tab.key, ...(source ? { source } : {}) }));
-		if (reply) tab.replying = it.id;
-		tab.touchDraft();
+		addQuote(tab, selected.text, source, reply);
 		window.getSelection()?.removeAllRanges();
 		unselect();
-		store.ask_(reply ? "focus-reply" : "focus-input");
 	};
 	const streaming = Boolean(source && typeof source !== "string" && source.part === "answer" && tab.items.some((it) => it.t === "answer" && it.task === source.task && it.live));
 	// A turn's questions change form (one line each, in full, split by a steered message) as they are folded

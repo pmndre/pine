@@ -3362,7 +3362,7 @@ export class AgentManager {
 		const folders: Record<string, GitBrief> = {};
 		const trees: Record<string, GitBrief> = {};
 		const allRecords = this.worktreeRecords().filter((r) => Boolean(this.cfg.agents[r.agent]));
-		// Prioritize most recently active worktrees so active/recently-merged PRs never fall past the 30-branch GraphQL cap.
+		// Prioritize most recently active worktrees so active/recently-merged PRs never fall past the 50-branch GraphQL cap.
 		const lastBySession = new Map<string, number>();
 		for (const agentId of new Set(allRecords.map((r) => r.agent))) {
 			for (const s of this.tasks.sessions(agentId)) lastBySession.set(`${agentId}:${sessionKey(s.session)}`, s.last);

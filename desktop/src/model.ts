@@ -12,7 +12,7 @@ import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type Compact
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
+import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
 import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
@@ -139,7 +139,7 @@ export interface OwnerImage {
 export type Item = Base &
 	(
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -258,14 +258,14 @@ const ownerSaid = (t: Task) => (t.meta?.quotes?.length ? t.prompt : (t.meta?.bod
 
 export type CodeView = CodeViewName;
 
-/** The ranges of the code panel's Changes view: from HEAD, from where a worktree's branch left its base, or the owner's last message. */
-export type ChangesRange = "changes" | "base" | "turn";
+/** The ranges of the code panel's Changes view: from where a worktree's branch left its base, from HEAD, or the owner's last message. */
+export type ChangesRange = ChangesRangeName;
 
-/** The ranges a tab's Changes offers, in order: "Since base" only for a conversation that works in a worktree, which has a base. */
-export const changeRanges = (tab: Pick<Tab, "worktree">): ChangesRange[] => (tab.worktree ? ["changes", "base", "turn"] : ["changes", "turn"]);
+/** The ranges a tab's Changes offers, from broadest to narrowest: "Since base" only for a conversation that works in a worktree, which has a base. */
+export const changeRanges = (tab: Pick<Tab, "worktree">): ChangesRange[] => (tab.worktree ? ["base", "changes", "turn"] : ["changes", "turn"]);
 
 /**
- * What a tab's Changes shows for the panel's view: the view itself when the tab offers it, and "All changes" for
+ * What a tab's Changes shows for the panel's view: the view itself when the tab offers it, and "Uncommitted" for
  * "Since base" on a tab without a worktree. The view is shared by every tab, so a worktree tab opened next still
  * shows Since base.
  */
@@ -877,6 +877,8 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
+	/** Last selected Changes range, restored when returning to Changes; defaults to Since base (Uncommitted outside a worktree). */
+	lastChangesRange: ChangesRange = "base";
 	/** Open file path in the Files view per conversation key ("agent:session") or "home" for the Files tab. */
 	codeFiles = new Map<string, string>();
 	/** Saved scroll positions in CSS pixels ("sidebar", "chat:<agent>:<session>", "file:<at>:<path>"). */
@@ -1210,6 +1212,8 @@ export class Store extends Model {
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
+			if (chrome.changesRange && isChangesRange(chrome.changesRange)) this.lastChangesRange = chrome.changesRange;
+			else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
 		} else if (this.envSidebars.has(initialEnv)) {
 			this.applySidebar(this.envSidebars.get(initialEnv));
 		}
@@ -1395,6 +1399,31 @@ export class Store extends Model {
 		else this.flash(`${from} is now called ${to}.${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}. Give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls the webhook.` : ""}`, done.addresses.length ? "warn" : "good", done.addresses.length ? 12_000 : 3500);
 		this.touch();
 		return true;
+	}
+
+	/** Agents whose subscription pause/resume request is in flight, preventing racing double-clicks. */
+	pausingSubscriptions = new Set<string>();
+
+	/** Pause or resume an agent's event subscriptions without removing sources or asking again. */
+	async setSubscriptionsPaused(id: string, paused: boolean): Promise<void> {
+		if (this.pausingSubscriptions.has(id)) return;
+		const prev = this.agents.find((a) => a.id === id);
+		if (!prev) return;
+		this.pausingSubscriptions.add(id);
+		this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptionsPaused: paused || undefined } : a));
+		this.touch();
+		try {
+			const res = await this.attempt(() => api.setSubscriptionsPaused(id, paused));
+			if (!res) {
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: prev.subscriptions, subscriptionsPaused: prev.subscriptionsPaused } : a));
+			} else {
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: res.subscriptions || undefined, subscriptionsPaused: res.subscriptionsPaused || undefined } : a));
+				LISTS.touch();
+			}
+		} finally {
+			this.pausingSubscriptions.delete(id);
+			this.touch();
+		}
 	}
 
 	/** An agent's color, set at once: a preset, any other `#rrggbb`, or "none". */
@@ -2029,6 +2058,8 @@ export class Store extends Model {
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				if (initialLayout.codeView && isCodeView(initialLayout.codeView)) this.codeView = initialLayout.codeView;
+				if (initialLayout.changesRange && isChangesRange(initialLayout.changesRange)) this.lastChangesRange = initialLayout.changesRange;
+				else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
 				if (initialLayout.codeFiles) this.codeFiles = new Map(Object.entries(initialLayout.codeFiles));
 				if (initialLayout.scroll) this.scrolls = new Map(Object.entries(initialLayout.scroll));
 				if (initialLayout.settings?.section) this.section = initialLayout.settings.section;
@@ -2232,8 +2263,8 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.subscriptions ?? 0}|${a.subscriptionsPaused ? 1 : 0}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.subscriptions ?? 0}|${a.subscriptionsPaused ? 1 : 0}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
@@ -4080,7 +4111,9 @@ export class Store extends Model {
 
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
-		if (this.codeView === view) return;
+		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
+		if (isChangesRange(view)) this.lastChangesRange = view;
+		if (this.codeView === view && !changedRange) return;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
 		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
@@ -4194,6 +4227,7 @@ export class Store extends Model {
 				sidebar: this.sidebar,
 				code: this.hasPane("code"),
 				codeView: this.codeView,
+				changesRange: this.lastChangesRange,
 				...(this.codeFiles.size ? { codeFiles: Object.fromEntries(this.codeFiles) } : {}),
 				...(settings ? { settings } : {}),
 				...(this.scrolls.size ? { scroll: Object.fromEntries(this.scrolls) } : {}),
@@ -4878,7 +4912,7 @@ export class Store extends Model {
 			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
 			if (silent(t.result)) return;
 			if (t.result) tab.lastAnswer = t.result;
-			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false });
+			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
 		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
 		else if (t.status === "failed") this.failed(tab, t.error);
 	}
@@ -4917,7 +4951,7 @@ export class Store extends Model {
 		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
 		else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -8122,7 +8156,7 @@ export class Store extends Model {
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
 		// A source, schedule or route added or taken away, by an agent, another UI or the CLI: the lists that show them ask again.
-		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch());
+		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch(), this.refreshAgents());
 		if (e.topic === "pine/models") {
 			this.briefDetails.clear();
 			LISTS.touch();
@@ -8299,10 +8333,11 @@ export class Store extends Model {
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
 				if (!it?.steer) continue;
 				const into = Number(p.task);
+				const readAt = Number(p.at) || Date.now();
 				this.endThought(tab, into);
-				this.endAnswer(tab, into);
+				this.endAnswer(tab, into, readAt);
 				this.endWork(tab);
-				it.steer.read = Number(p.at) || Date.now();
+				it.steer.read = readAt;
 				if (it.waits) this.unwait(tab, it);
 				else it.v++;
 				this.dirty.add(tab);
@@ -8597,10 +8632,11 @@ export class Store extends Model {
 		this.did(tab, { p: "words", text: said.item.text }, at);
 	}
 
-	private endAnswer(tab: Tab, task: number): void {
+	private endAnswer(tab: Tab, task: number, at = Date.now()): void {
 		const item = tab.answers.get(task);
 		if (item) {
 			item.live = false;
+			item.at ??= at;
 			item.v++;
 		}
 		tab.answers.delete(task);
@@ -8654,7 +8690,7 @@ export class Store extends Model {
 			if (!it?.steer) return;
 			const into = Number(p.task);
 			this.endThought(tab, into, undefined, ts);
-			this.endAnswer(tab, into);
+			this.endAnswer(tab, into, ts);
 			this.endWork(tab, ts);
 			it.steer.read = Number(p.at) || ts;
 			if (it.waits) this.unwait(tab, it);
@@ -8769,7 +8805,7 @@ export class Store extends Model {
 					// A sound that arrives while you are looking is played; one from earlier waits for a click.
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };
 				if (p.context?.percent !== undefined) tab.context = p.context.percent;
 				if (p.context?.tokens !== undefined) tab.contextTokens = p.context.tokens;
@@ -8813,7 +8849,7 @@ export class Store extends Model {
 				}
 				tab.thinking = false;
 				this.endThought(tab, p.task, undefined, at);
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				tab.streamed.delete(p.task);
 				const key = `${p.task}:${p.call}`;
 				if (p.phase === "start") {
@@ -8886,7 +8922,7 @@ export class Store extends Model {
 					break;
 				}
 				const item = tab.answers.get(p.task);
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				this.endThought(tab, p.task, undefined, at);
 				// One that ended without starting (taken back, stopped while it waited) waits no more.
 				this.unwaitTask(tab, Number(p.task));
@@ -8930,7 +8966,7 @@ export class Store extends Model {
 				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
-					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 				} else if (p.status === "cancelled") tab.note("Stopped");
 				else if (p.status === "failed") this.failed(tab, p.error);
 				else tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");

@@ -54,6 +54,8 @@ export interface WindowLayout {
 	code: boolean;
 	/** Which view of the side panel is open ("files", "changes", "terminal", "browser", ...). */
 	codeView?: CodeViewName;
+	/** Last selected range of the Changes view ("base", "changes", "turn"), restored when returning to Changes. */
+	changesRange?: ChangesRangeName;
 	/** Open file path in the Files view, per conversation key ("agent:session") or "home" for the Files tab. */
 	codeFiles?: Record<string, string>;
 	/** Settings tab state (selected section and agent page), when kept. */
@@ -107,6 +109,13 @@ export type CodeViewName = (typeof CODE_VIEWS)[number];
 
 export const isCodeView = (value: unknown): value is CodeViewName => typeof value === "string" && (CODE_VIEWS as readonly string[]).includes(value);
 
+/** Ranges of the Changes view in the side panel, from broadest to narrowest. */
+export const CHANGES_RANGES = ["base", "changes", "turn"] as const;
+
+export type ChangesRangeName = (typeof CHANGES_RANGES)[number];
+
+export const isChangesRange = (value: unknown): value is ChangesRangeName => typeof value === "string" && (CHANGES_RANGES as readonly string[]).includes(value);
+
 /** Reference to whichever tab is active in a window (chat conversation or non-chat tab). */
 export type ActiveTabRef = WindowTabRef | NonChatTab;
 
@@ -134,7 +143,7 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
 export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored">;
@@ -341,6 +350,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const order = cleanOrder(r.order);
 	const dock = cleanSaved(r.dock, cleanDockItem);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const codeFiles = cleanCodeFiles(r.codeFiles);
 	const settings = cleanSettings(r.settings);
 	const scroll = cleanScroll(r.scroll);
@@ -361,6 +371,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		sidebar: r.sidebar !== false,
 		code: r.code === true,
 		...(codeView ? { codeView } : {}),
+		...(changesRange ? { changesRange } : {}),
 		...(codeFiles ? { codeFiles } : {}),
 		...(settings ? { settings } : {}),
 		...(scroll ? { scroll } : {}),
@@ -387,6 +398,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const r = raw as Record<string, unknown>;
 	const order = cleanOrder(r.order);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const lens = isLens(r.lens) ? r.lens : undefined;
 	const pinned = cleanFolded(r.pinned);
 	const named = cleanNamed(r.named);
@@ -400,6 +412,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		aside: r.aside === true,
 		view: r.view === true,
 		...(codeView ? { codeView } : {}),
+		...(changesRange ? { changesRange } : {}),
 		...(order ? { order } : {}),
 		widths: cleanWidths(r.widths),
 		folded: cleanFolded(r.folded),
@@ -421,6 +434,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		aside: layout.aside,
 		view: layout.view,
 		...(layout.codeView ? { codeView: layout.codeView } : {}),
+		...(layout.changesRange ? { changesRange: layout.changesRange } : {}),
 		...(layout.order ? { order: [...layout.order] } : {}),
 		widths: { ...layout.widths },
 		folded: [...layout.folded],
@@ -457,6 +471,7 @@ export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): Chro
 		aside: chrome.aside,
 		view: chrome.view,
 		...(chrome.codeView ? { codeView: chrome.codeView } : {}),
+		...(chrome.changesRange ? { changesRange: chrome.changesRange } : {}),
 		...(chrome.order ? { order: [...chrome.order] } : {}),
 		widths: { ...chrome.widths },
 		folded: [],

@@ -378,7 +378,7 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 }
 
 /** What differs from the last commit, from where a worktree's branch left its base, or from before the owner's last message. */
-function Changes({ tab, range, openFile }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void }) {
+function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void; onSinceBase: () => void }) {
 	const turn = range === "turn";
 	const base = range === "base" ? ("base" as const) : undefined;
 	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, tab.session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, range]);
@@ -418,7 +418,7 @@ function Changes({ tab, range, openFile }: { tab: Tab; range: ChangesRange; open
 			{git && (git.pr || (git.stack && git.stack.size > 1)) ? <ChangesGitDetail git={git} repo={repo} /> : null}
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
-				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle></EmptyHeader></Empty>}
+				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyDescription>{plural(data.worktree.ahead, "commit")} ahead of {shortBase(data.worktree.base)}.</EmptyDescription> : null}</EmptyHeader>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyContent><Button variant="outline" size="sm" data-action="since-base" onClick={onSinceBase}>Show since {shortBase(data.worktree.base)}</Button></EmptyContent> : null}</Empty>}
 				{data.more ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… and more.</p> : null}
 			</ScrollContent></ScrollArea>
 		</>
@@ -908,7 +908,7 @@ function Running({ tab }: { tab: Tab }) {
 /** A worktree's base as the header names it: a branch by its name, a commit by its short sha. */
 const shortBase = (base: string) => (/^[0-9a-f]{40,}$/i.test(base) ? base.slice(0, 7) : base);
 
-const RANGE_LABELS: Record<ChangesRange, string> = { changes: "All changes", base: "Since base", turn: "Last turn" };
+const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes: "Uncommitted", turn: "Last turn" };
 
 export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
@@ -941,7 +941,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 					<ScrollContent className="min-w-fit pb-1.5">
 					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
-					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v as CodeView)}>
+					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 						<TabsList variant="line" activateOnFocus>
 							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
@@ -983,14 +983,14 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				<AgentView tab={tab} />
 			) : range ? (
 				<>
-					{/* Which changes: all that git knows of in the folder, all the worktree's branch did since its base, or what the owner's last message changed. */}
+					{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}
 					<div className={SUB}>
 						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
 							{changeRanges(tab).map((r) => <ToggleGroupItem key={r} value={r} data-range={r}>{RANGE_LABELS[r]}</ToggleGroupItem>)}
 						</ToggleGroup>
 					</div>
 					{/* Keyed by range: a switch starts from the skeleton, never from the last range's rows. */}
-					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} />
+					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} onSinceBase={() => setView("base")} />
 				</>
 			) : view === "files" ? (
 				<Files tab={tab} file={openFile} setFile={setFile} />

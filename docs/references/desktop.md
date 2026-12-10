@@ -275,7 +275,7 @@ agent steps show at the top. Tabs appear in this order:
 
 | Tab | Contents |
 |---|---|
-| `Changes` | **All changes** (git diff since HEAD, commits ahead for worktrees), **Since base** (worktrees only: everything the branch changed since its base, committed or not), and **Last turn** diff with **Undo**. |
+| `Changes` | **Since base** (worktrees only, default: everything the branch changed since its base, committed or not), **Uncommitted** (git diff since HEAD), and **Last turn** diff with **Undo**. |
 | `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), and code editor. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |

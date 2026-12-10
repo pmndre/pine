@@ -17,6 +17,7 @@ export function agentItems(a: AgentInfo): MenuEntry[] {
 		{ id: "new", label: `New Conversation with ${a.id}` },
 		{ id: "folder", label: `Open a Folder with ${a.id}…` },
 		{ id: "group", label: "New Group…" },
+		...(a.subscriptions ? [{ id: "subscriptions", label: a.subscriptionsPaused ? "Resume Event Subscriptions" : "Pause Event Subscriptions" }] : []),
 		{ id: "sep-own", label: "", separator: true },
 		{ id: "rename", label: "Rename…" },
 		{ id: "color", label: "Avatar…" },
@@ -35,6 +36,7 @@ export async function agentPicked(a: AgentInfo, picked: string | undefined | nul
 	if (picked === "new") await s.newConversation(a.id);
 	if (picked === "folder") await pickFolder(a.id);
 	if (picked === "group") await s.newGroup(a.id);
+	if (picked === "subscriptions") await s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused);
 	if (picked === "rename" || picked === "color") edit(picked);
 	if (picked === "notify") await s.notifyAgent(a.id, a.notify === false);
 	if (picked === "settings") s.openSettings("agents", a.id);

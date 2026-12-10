@@ -198,14 +198,16 @@ so (`docs/references/mobile.md`).
 
 ## Visual changelog & PR media
 
-UI pull requests include clean captures (demo/throwaway state, no private conversations or keys)
-under `## Screenshots` (`.github/pull_request_template.md`). Name comparisons with `Before` /
-`After` in the `alt` attribute or filename so the gallery strip prefers the `After` view; add
-`<!-- changelog-ignore -->` on an image line (or `<!-- changelog-ignore-pr -->` in the body) to
-keep a debug capture out of release notes.
+UI pull requests can include static screenshots under `## Screenshots`
+(`.github/pull_request_template.md`) for code review, or a uniform 16:9 demo reel generated with
+`/skill:pr-reel`. To keep release galleries visually uniform, `scripts/changelog.mjs` only picks
+up reels explicitly marked with `<!-- pr-reel -->` (linking a `preview.gif` thumbnail to its HD
+`.mp4` video); plain static screenshots stay in the PR body for review only. Add
+`<!-- changelog-ignore -->` on a reel line (or `<!-- changelog-ignore-pr -->` in the body) to opt
+a reel out of release notes.
 
-`scripts/changelog.mjs` extracts PR numbers from the commits entering a release, reads embedded
-`https://` images from those PR bodies via `gh api`, and renders a mobile-safe inline thumbnail
+`scripts/changelog.mjs` extracts PR numbers from the commits entering a release, reads `pr-reel`
+embeds from those PR bodies via `gh api` (with retries), and renders a mobile-safe inline thumbnail
 strip (`<p>` with wrapped `<img width="210">`, no `<table>`). `scripts/release.mjs` prepends it
 to the GitHub Release notes alongside `--generate-notes` (failures are skipped so an API hiccup
 never blocks a release).
@@ -219,14 +221,14 @@ npm run changelog -- --version v0.79.0 --write \
   --reel-video https://.../v0.79.0-reel.mp4
 ```
 
-Optional PR demo reels: the repository ships `.agents/skills/pr-reel/` (invoke `/skill:pr-reel`;
+PR demo reels: the repository ships `.agents/skills/pr-reel/` (invoke `/skill:pr-reel`;
 `device-reel` is pinned in `skills-lock.json` and restored on demand via `npx skills install` into
 gitignored `.agents/skills/device-reel/`). `device-reel` drives the brief, look selection (including
 optional Pine looks in `.agents/skills/pr-reel/looks/`), gates, and 2D (`--stage edit`) or 3D
 (Blender, with `scripts/ensure-model.mjs` fetching an optional CC-BY-4.0 laptop GLB into gitignored
 `.scratch/reel-assets/` with SHA-256 verification) assembly. Finished reels are published to a
-GitHub Gist as an MP4 plus a clickable thumbnail (`preview.gif` or hero poster frame) under
-`## Screenshots`. Plain static screenshots remain completely valid.
+GitHub Gist as an HD `.mp4` plus a clickable thumbnail (`preview.gif` or hero poster frame) wrapped
+in `<!-- pr-reel --> ... <!-- /pr-reel -->` under `## Screenshots`.
 
 ## npm publishing
 

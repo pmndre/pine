@@ -5,7 +5,7 @@ description: Record a short demo reel of a Pine feature (2D or 3D via pinned dev
 
 # Pine PR Reel
 
-Pine-specific adapter for [`device-reel`](../device-reel/SKILL.md): how to capture Pine on throwaway state, optional Pine looks and assets, and how to attach the finished reel to a PR so `scripts/changelog.mjs` picks it up in GitHub Releases and `CHANGELOG.md`.
+Pine-specific adapter for [`device-reel`](../device-reel/SKILL.md): how to capture Pine on throwaway state, optional Pine looks and assets, and how to attach the finished reel to a PR with `<!-- pr-reel -->` markers so `scripts/changelog.mjs` picks it up in GitHub Releases and `CHANGELOG.md`.
 
 All film mechanics — brief (`brief.json`), look resolution (`reel-looks`), human gates, legibility checks, rendering (`reel-render-shot`), and assembly (`reel-assemble`) — belong to `device-reel`. Follow `device-reel/SKILL.md` verbatim rather than overriding its workflow or hardcoding a single look, device, or camera rig.
 
@@ -48,19 +48,24 @@ Copy the printed `credit` object into `<film>/brief.json`'s `credits`. Build Ble
 
 ## 5. Attach to the PR (`## Screenshots`)
 
-After `device-reel` finishes and `sheet.jpg` passes review:
+After `device-reel` finishes and `sheet.jpg` passes local review:
 
 1. **Choose the PR thumbnail** (shown at `210px` wide in GitHub Releases and `CHANGELOG.md` via `scripts/changelog.mjs`). Ask the contributor if not already specified, defaulting to whichever reads best for the PR:
-   - a compact animated `preview.gif` (e.g. `480–640px` wide, `12–15 fps`, palette-optimized, kept lightweight for GitHub Camo) when motion tells the story, or
-   - a single crisp hero frame (`poster.png` / `.jpg`) when one frame communicates the UI more clearly.
+   - a compact 16:9 animated `preview.gif` (kept under GitHub Camo's 5 MB limit) when motion tells the story:
+     ```bash
+     ffmpeg -y -v error -i <slug>.mp4 \
+       -vf "fps=10,scale=420:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+       -loop 0 preview.gif
+     ```
+   - or a single crisp hero frame (`poster.png` / `.jpg`) when one frame communicates the UI more clearly.
    - Reserve `sheet.jpg` for internal cut review unless the contributor asks for it (its tiles shrink to ~70px in the release gallery).
 2. **Host** `<slug>.mp4` and the chosen thumbnail on a GitHub Gist (`gh gist create` + `git push` of the binary files) to obtain immutable raw commit URLs — unless the contributor prefers local files for manual GitHub drag-and-drop.
-3. **Update the PR body** under `## Screenshots` via `gh pr edit`:
+3. **Update the PR body** under `## Screenshots` (or `## Evidence`) via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->` so `scripts/changelog.mjs` picks up only `pr-reel` demos in GitHub Releases and `CHANGELOG.md`:
 
 ```markdown
-https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4
-
-[![<short description> — click to watch MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<thumbnail>)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
+<!-- pr-reel -->
+[![<short description> — click to watch HD MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<thumbnail>)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
+<!-- /pr-reel -->
 ```
 
 4. **Deliver** the local MP4 path, PR link, asset credits from `brief.json`, and — if useful and not skipped — a 1-sentence X post draft.

@@ -1,4 +1,4 @@
-import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -14,6 +14,7 @@ import { AgentPicker } from "@/components/agent-picker";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
+import { SubscriptionPill } from "@/components/subscription-pill";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
@@ -160,6 +161,16 @@ function LensToolbar() {
 						</ButtonGroup>
 					)}
 				</div>
+				{sole?.subscriptions && !renaming ? (
+					<SubscriptionPill
+						agent={sole.id}
+						count={sole.subscriptions}
+						paused={Boolean(sole.subscriptionsPaused)}
+						disabled={s.pausingSubscriptions.has(sole.id)}
+						onToggle={() => void s.setSubscriptionsPaused(sole.id, !sole.subscriptionsPaused)}
+						className="mx-0.5"
+					/>
+				) : null}
 				<SidebarSearch />
 				<New />
 				<ViewMenu
@@ -200,6 +211,12 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 	return (
 		<CommandGroup forceMount heading={a.id}>
 			<CommandItem forceMount value="new group" data-agent-action="group" onSelect={() => (close(), void s.newGroup(a.id))}><FolderPlusIcon />New group…</CommandItem>
+			{a.subscriptions ? (
+				<CommandItem forceMount value={a.subscriptionsPaused ? "resume event subscriptions" : "pause event subscriptions"} data-agent-action="subscriptions" onSelect={() => (close(), void s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused))}>
+					{a.subscriptionsPaused ? <PlayIcon /> : <PauseIcon />}
+					{a.subscriptionsPaused ? "Resume event subscriptions" : "Pause event subscriptions"}
+				</CommandItem>
+			) : null}
 			<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => onEdit("rename")}><PencilLineIcon />Rename…</CommandItem>
 			<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => onEdit("color")}><PaletteIcon />Avatar…</CommandItem>
 			<CommandItem forceMount value={a.notify === false ? "turn on notifications unmute" : "mute notifications"} data-agent-action="notify" onSelect={() => (close(), void s.notifyAgent(a.id, a.notify === false))}>
