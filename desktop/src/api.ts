@@ -552,9 +552,9 @@ export interface AgentDetail {
 	read: string[];
 	write: string[];
 	/** What pine removes by itself that this agent sets differently, and the folders of its workspace swept by age. */
-	cleanup?: { conversationDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
+	cleanup?: { conversationDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
 	/** The settings for all agents, which hold where it sets nothing. */
-	defaultCleanup?: { conversationDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
+	defaultCleanup?: { conversationDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
 	holdings: { conversations: string[]; sources: string[]; servers: string[]; schedules: string[]; skills: string[]; designs?: string[]; routes: string[]; files: number; outside: boolean };
 	files: { instructions?: string; soul?: string; tooling?: string; memory?: string; rules?: string };
 }
@@ -577,6 +577,8 @@ export interface TrashEntry {
 	path: string;
 	homePath: string;
 	original: string;
+	kind?: "workspace" | "session";
+	label?: string;
 	folder: boolean;
 	bytes: number;
 	files: number;
@@ -1244,7 +1246,7 @@ export const api = {
 	settings: () => get<Setting[]>("/settings"),
 	storage: () => get<Storage>("/storage"),
 	trash: () => get<TrashList>("/storage/trash"),
-	restoreTrash: (agent: string, path: string) => post<{ restored: string }>("/storage/trash/restore", { agent, path }),
+	restoreTrash: (agent: string, path: string) => post<{ restored: string; kind?: "workspace" | "session" }>("/storage/trash/restore", { agent, path }),
 	deleteTrash: (agent: string, path: string) => post<{ freed: number }>("/storage/trash/delete", { agent, path }),
 	emptyTrash: (agent?: string) => post<{ freed: number; removed: number }>("/storage/trash/empty", agent ? { agent } : {}),
 	tidy: () => post<Record<string, number | boolean>>("/storage/tidy"),

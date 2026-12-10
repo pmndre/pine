@@ -341,7 +341,8 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
 	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
-	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
+	const ephemeral = c.session.startsWith("_t");
+	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
@@ -370,6 +371,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				className={cn("@container/row", nest(depth, layout, last, false, wide))}
 				data-agent={agent}
 				data-session={c.session}
+				data-ephemeral={ephemeral || undefined}
 				data-branch-of={c.branch?.from}
 				data-worktree={c.worktree?.branch}
 				onContextMenu={(e) => (e.preventDefault(), void menu())}
@@ -388,9 +390,9 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
-					<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+					<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint")}><Title agent={agent} session={c.session} /></span>
 					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
 					{showGit && git ? <GitCounts git={git} /> : null}
 				</SidebarMenuButton>

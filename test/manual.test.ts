@@ -39,6 +39,7 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["schedule cron route", /^events($|#)/],
 		["mcp server oauth", /^mcp($|#)/],
 		["cleanup workspace trash", /^cleanup($|#)/],
+		["ephemeral sessions trash", /^cleanup($|#)/],
 		["acp claude code gemini", /^acp($|#)/],
 		["opencode model", /^acp($|#)/],
 		["delegate subagent", /^agents($|#)/],

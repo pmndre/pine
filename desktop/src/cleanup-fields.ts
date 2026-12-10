@@ -3,7 +3,7 @@
 // draws with it and `test/cleanup-fields.test.ts` checks it.
 import type { AgentDetail, Tidy } from "./api.ts";
 
-export type CleanupKey = "conversationDays" | "runDays" | "scratchDays" | "cacheMb" | "trashDays" | "idleDays" | "receivedDays" | "designDays";
+export type CleanupKey = "conversationDays" | "ephemeralDays" | "runDays" | "scratchDays" | "cacheMb" | "trashDays" | "idleDays" | "receivedDays" | "designDays";
 
 /** How a workspace is tidied, as the page offers it. */
 export const TIDY: Array<{ value: Tidy; label: string; about: string }> = [
@@ -15,17 +15,18 @@ export const TIDY: Array<{ value: Tidy; label: string; about: string }> = [
 /** An agent's own numbers, in the order the page lists them. `zero` says what 0 does. */
 export const CLEANUP_FIELDS: Array<{ key: CleanupKey; label: string; about: string; zero: string }> = [
 	{ key: "conversationDays", label: "Delete unused conversations after (days)", about: "Counts from the last message in a conversation. Your main conversation, open tabs, and any conversations that are pinned, in a group, on a schedule, or watching a source are always kept.", zero: "Set to 0 to keep them forever." },
+	{ key: "ephemeralDays", label: "Trash ephemeral sessions after (days)", about: "Moves finished ephemeral sessions (_t... runs from fresh event subscriptions, schedules, or routes) into Pine's trash after this many days. They stay in trash until Empty trash after expires.", zero: "Set to 0 to leave them until the event log expires." },
 	{ key: "runDays", label: "Keep sub-agent history for (days)", about: "How long to keep the step-by-step logs of helper tasks (sub-agents and handed-off work). Their final answers always stay in the conversation.", zero: "Set to 0 to keep these logs as long as the conversation exists." },
 	{ key: "scratchDays", label: "Delete temp files after (days)", about: "Deletes files in the agent's temporary folder this many days after they were last changed. Output from a background command that's still running is never deleted.", zero: "Set to 0 to keep temp files forever." },
 	{ key: "cacheMb", label: "Cache size limit (MB)", about: "Max space for saved downloads (the cache from tools like npm or pip that can be downloaded again). Once it goes over this limit, the oldest saved downloads are deleted first.", zero: "Set to 0 for no limit." },
 	{ key: "idleDays", label: "Unused for at least (days)", about: "When automatic tidying is on, a file must go this many days without being changed, opened, or mentioned by the agent before it can move to the trash.", zero: "Set to 0 to skip the wait." },
-	{ key: "trashDays", label: "Empty trash after (days)", about: "Files moved to pine's trash (~/.pine/trash/<agent>) wait this many days before being deleted for good. You can still inspect or put them back in Settings > Storage until then.", zero: "Set to 0 to delete them right away." },
+	{ key: "trashDays", label: "Empty trash after (days)", about: "Tidied workspace files and trashed ephemeral sessions wait in Pine's trash (~/.pine/trash/<agent>) this many days before being deleted for good. You can still inspect or put them back in Settings > Storage until then.", zero: "Set to 0 to delete them right away." },
 	{ key: "receivedDays", label: "Delete received files after (days)", about: "Deletes files that arrived through the agent's connected sources, like email attachments or photos sent on Telegram, after this many days.", zero: "Set to 0 to keep them forever." },
 	{ key: "designDays", label: "Delete unused designs after (days)", about: "Deletes design workspaces in the agent's designs folder (agents/<agent>/designs) this many days after they were last modified. Workspaces currently open in a tab are kept.", zero: "Set to 0 to keep designs forever." },
 ];
 
 /** The most each takes, as pine checks it. */
-const MOST: Record<CleanupKey, number> = { conversationDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
+const MOST: Record<CleanupKey, number> = { conversationDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
 
 export type Cleanup = NonNullable<AgentDetail["cleanup"]>;
 
@@ -93,6 +94,7 @@ export function tidySummary(done: Record<string, number | boolean>): string | un
 	const num = (k: string) => (typeof done[k] === "number" ? (done[k] as number) : 0);
 	const bits = [
 		num("conversations") && `${num("conversations")} conversation${num("conversations") === 1 ? "" : "s"}`,
+		num("ephemeral") && `${num("ephemeral")} ephemeral session${num("ephemeral") === 1 ? "" : "s"} moved to trash`,
 		num("runs") && `${num("runs")} sub-agent record${num("runs") === 1 ? "" : "s"}`,
 		num("scratch") && `${num("scratch")} temp file${num("scratch") === 1 ? "" : "s"}`,
 		num("caches") && `${sizeText(num("caches"))} of caches`,

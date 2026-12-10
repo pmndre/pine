@@ -159,6 +159,8 @@ export interface TaskMeta {
 	asked?: AskedQuestion[];
 	/** `input` is what the model server had to read anew; `cached` is what it took from its prompt cache. */
 	stats?: { input: number; output: number; cached?: number; reasoning?: number; turns: number; tools: string[]; ms: number; context?: ContextUse; timing?: CallTiming; cost?: CostUse };
+	/** Timestamp when an ephemeral session was restored from Pine's trash, resetting its ephemeral retention clock. */
+	restoredAt?: number;
 }
 
 /** Summary produced when `compact` shortened the conversation. */

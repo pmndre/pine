@@ -1147,6 +1147,7 @@ interface Setting {
 /** What each of an agent's cleanup settings is called, in the settings list and in a change to an agent. */
 export const CLEANUP_TITLES: Record<(typeof CLEANUP_KEYS)[number], string> = {
 	conversationDays: "Delete unused conversations",
+	ephemeralDays: "Trash ephemeral sessions after",
 	runDays: "Keep sub-agent history",
 	scratchDays: "Delete temp files",
 	cacheMb: "Cache size limit",
@@ -1158,14 +1159,14 @@ export const CLEANUP_TITLES: Record<(typeof CLEANUP_KEYS)[number], string> = {
 /** How a value of each reads, with its unit, and what 0 means. */
 export const cleanupValue = (k: (typeof CLEANUP_KEYS)[number], v: number): string =>
 	v === 0
-		? ({ conversationDays: "0 (keep forever)", runDays: "0 (keep as long as the conversation)", scratchDays: "0 (keep forever)", cacheMb: "0 (no limit)", trashDays: "0 (delete immediately)", idleDays: "0 (no wait)", receivedDays: "0 (keep forever)", designDays: "0 (keep forever)" } as const)[k]
+		? ({ conversationDays: "0 (keep forever)", ephemeralDays: "0 (never move to trash)", runDays: "0 (keep as long as the conversation)", scratchDays: "0 (keep forever)", cacheMb: "0 (no limit)", trashDays: "0 (delete immediately)", idleDays: "0 (no wait)", receivedDays: "0 (keep forever)", designDays: "0 (keep forever)" } as const)[k]
 		: k === "cacheMb"
 			? `${v} MB`
 			: `${v} ${v === 1 ? "day" : "days"}`;
 /** What each way of tidying a workspace means, in a few words. */
 export const TIDY_TEXT: Record<Tidy, string> = { auto: "automatic (no confirmation; only files the agent released and nothing used for a while)", ask: "ask first (each list needs confirmation)", off: "off (workspace files are never removed)" };
 /** The largest value each takes. */
-export const CLEANUP_MOST: Record<(typeof CLEANUP_KEYS)[number], number> = { conversationDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
+export const CLEANUP_MOST: Record<(typeof CLEANUP_KEYS)[number], number> = { conversationDays: 3650, ephemeralDays: 3650, runDays: 3650, scratchDays: 3650, cacheMb: 1_000_000, trashDays: 365, idleDays: 3650, receivedDays: 3650, designDays: 3650 };
 
 const ms = (n: number) => (n % 60_000 === 0 ? `${n / 60_000}m` : n % 1000 === 0 ? `${n / 1000}s` : `${n}ms`);
 
@@ -1233,10 +1234,11 @@ export const SETTINGS: Record<string, Setting> = {
 	"limits.maxPoolTasks": { title: "Largest batch of sub-agent tasks", about: "Maximum tasks an agent can put into a single batch when splitting up a big job (like checking many files). Sub-agents work through the batch a few tasks at a time.", kind: { from: 1, to: 1000 }, now: (c) => String(c.limits.maxPoolTasks), live: true },
 	"limits.maxDownloadMb": { title: "Largest download", about: "Maximum file size an agent is allowed to download, in megabytes.", kind: { from: 1, to: 100_000 }, now: (c) => String(c.limits.maxDownloadMb), live: true },
 	"cleanup.conversationDays": { title: CLEANUP_TITLES.conversationDays, about: "How many days an inactive conversation stays before Pine deletes it. Main conversations, plus any that are pinned, grouped, open in a tab, subscribed to a source, or scheduled, are never deleted automatically. Set to 0 to keep conversations forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.conversationDays }, now: (c) => String(c.cleanup.conversationDays), live: true },
+	"cleanup.ephemeralDays": { title: CLEANUP_TITLES.ephemeralDays, about: "How many days finished ephemeral sessions (_t... one-off runs from fresh event subscriptions, schedules, or routes) stay before moving to Pine's trash. They wait in trash until Empty trash after expires, and can be inspected or put back in Settings > Storage until then. Set to 0 to leave them until the event log expires. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.ephemeralDays }, now: (c) => String(c.cleanup.ephemeralDays), live: true },
 	"cleanup.runDays": { title: CLEANUP_TITLES.runDays, about: "How many days to keep the step-by-step log of a finished sub-agent or delegated task. The final answer always stays in your conversation. Set to 0 to keep the log for as long as the conversation exists. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.runDays }, now: (c) => String(c.cleanup.runDays), live: true },
 	"cleanup.scratchDays": { title: CLEANUP_TITLES.scratchDays, about: "How many days after a file in an agent's temporary folder was last changed before Pine deletes it. Output files from background commands that are still running are kept. Set to 0 to keep temporary files forever. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.scratchDays }, now: (c) => String(c.cleanup.scratchDays), live: true },
 	"cleanup.cacheMb": { title: CLEANUP_TITLES.cacheMb, about: "Maximum megabytes of downloaded package caches (saved downloads for tools like npm or pip) each agent can store. Once it passes this limit, Pine deletes the oldest cache files first, and tools will download them again if needed. Set to 0 for no limit. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.cacheMb }, now: (c) => String(c.cleanup.cacheMb), live: true },
-	"cleanup.trashDays": { title: CLEANUP_TITLES.trashDays, about: "How many days tidied workspace files sit in pine's trash (~/.pine/trash/<agent>) before being permanently deleted. You can still inspect or put them back in Settings > Storage until then. Set to 0 to delete them right away without using the trash. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.trashDays }, now: (c) => String(c.cleanup.trashDays), live: true },
+	"cleanup.trashDays": { title: CLEANUP_TITLES.trashDays, about: "How many days tidied workspace files and trashed ephemeral sessions sit in Pine's trash (~/.pine/trash/<agent>) before being permanently deleted. You can still inspect or put them back in Settings > Storage until then. Set to 0 to delete them right away without keeping them in trash. Each agent can override this.", kind: { from: 0, to: CLEANUP_MOST.trashDays }, now: (c) => String(c.cleanup.trashDays), live: true },
 	"cleanup.tidy": {
 		title: "Workspace tidying",
 		about: "How Pine cleans up old files in an agent's workspace. Each agent can override this.\nauto: cleans up without asking, moving only files the agent marked as unneeded and nothing has used recently into the trash.\nask: asks for your approval before removing each list of files.\noff: never removes files from the workspace automatically.",

@@ -4528,6 +4528,10 @@ export class Store extends Model {
 		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		if (historyRes.ok) {
+			if (session.startsWith("_t") && historyRes.v.length === 0 && !tab.running.size && !this.busy.has(tab.key)) {
+				this.closeTab(tab);
+				return;
+			}
 			sync = (await this.applyHistory(tab, historyRes.v, { refill: false, todos: rawTodos })) ?? sync;
 		} else {
 			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");

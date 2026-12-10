@@ -58,7 +58,7 @@ import { BACKGROUND_HELP, BACKGROUND_NOT_HERE, BACKGROUND_PARAM, backgroundRefus
 import { Snapshots } from "./snapshots.ts";
 import * as worktrees from "./worktrees.ts";
 import { detectTargetAt, extractBashWritePaths, mergeCandidate, type WorktreeNudge, type WorktreeNudgeCandidate } from "./worktree-nudge.ts";
-import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type WorkspaceEntry } from "./cleanup.ts";
+import { caches, capCaches, clearCaches, deleteFromTrash, emptyAllTrash, emptyTrash, listTrash, listWorkspace, nameIn, removeAll, removeOld, restoreFromTrash, restoreSessionFromTrash, scanMinutes, scanned, type Size, sizeOf, sizeText, toTrash, type TrashEntry, type TrashKind, trashKindOf, trashSession, type WorkspaceEntry } from "./cleanup.ts";
 import type { Notices } from "./notices.ts";
 import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat, worktreeDiffStat } from "./workspace-view.ts";
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
@@ -3584,7 +3584,9 @@ export class AgentManager {
 	/** The tabs a UI had open, to open them again, and so that an open conversation is not removed. */
 	uiTabs(): { tabs: Array<{ agent: string; session: string }>; active: number; code: boolean; notify: boolean } {
 		const saved = this.kv.get<any>("ui:tabs");
-		const tabs = Array.isArray(saved?.tabs) ? saved.tabs.filter((t: any) => typeof t?.agent === "string" && typeof t?.session === "string" && this.cfg.agents[t.agent]) : [];
+		const tabs = Array.isArray(saved?.tabs)
+			? saved.tabs.filter((t: any) => typeof t?.agent === "string" && typeof t?.session === "string" && this.cfg.agents[t.agent] && (!t.session.startsWith("_t") || this.tasks.hasSession(t.agent, t.session)))
+			: [];
 		return { tabs: tabs.map((t: any) => ({ agent: t.agent, session: t.session })), active: Number.isInteger(saved?.active) ? saved.active : 0, code: saved?.code === true, notify: saved?.notify !== false };
 	}
 
@@ -4689,6 +4691,47 @@ export class AgentManager {
 	// agent, and none of it looks at what a file says: where it lies and how old it is decides.
 
 	/**
+	 * Move finished standalone ephemeral sessions (`_t<id>`) older than `ephemeralDays` to pine's
+	 * trash (`trash/<agent>/sessions/_t<id>`), where they stay until `trashDays` expires. Closes any
+	 * open UI tab for each trashed session. Returns how many sessions moved to trash.
+	 */
+	trashEphemeral(agent: AgentConfig): number {
+		const days = cleanupOf(this.cfg, agent).ephemeralDays;
+		if (!(days > 0)) return 0;
+		const waitingIds = new Set(this.kv.keys(`undone:${agent.id}:`).flatMap((k) => (this.kv.get<Array<{ rows?: Task[] }>>(k) ?? []).flatMap((u) => (u.rows ?? []).map((r) => r.id))));
+		const pinnedSessions = new Set(this.pinned().filter((k) => k.startsWith(`${agent.id}:`)).map((k) => k.slice(agent.id.length + 1)));
+		const expired = this.tasks.expiredEphemeral(agent.id, days * 86_400_000, waitingIds, pinnedSessions);
+		if (!expired.length) return 0;
+		const runningTaskIds = new Set([...this.running.values()].map((r) => r.task.id));
+		const runningSessions = new Set([...this.running.values()].filter((r) => r.task.agent === agent.id).map((r) => r.task.session));
+		const tasksDirFor = (aid: string) => path.join(this.cfg.agents[aid]?.dir ?? agent.dir, "sessions", "_tasks");
+		let gone = 0;
+		const closedSessions: string[] = [];
+		for (const { session, rows } of expired) {
+			if (runningSessions.has(session) || rows.some((r) => runningTaskIds.has(r.id))) continue;
+			try {
+				trashSession(trashDir(this.cfg.home), agent.id, session, rows, tasksDirFor, { metaFile: trashMetaFile(this.cfg) });
+			} catch (e) {
+				this.log.warn(`could not move ephemeral session ${agent.id}/${session} to trash: ${errText(e)}`);
+				continue;
+			}
+			this.tasks.take(rows.map((r) => r.id));
+			closedSessions.push(session);
+			gone++;
+		}
+		if (closedSessions.length) {
+			const closed = new Set(closedSessions);
+			const ui = this.uiTabs();
+			if (ui.tabs.some((t) => t.agent === agent.id && closed.has(t.session))) {
+				const kept = ui.tabs.filter((t) => !(t.agent === agent.id && closed.has(t.session)));
+				this.saveUiTabs(kept, Math.min(ui.active, Math.max(0, kept.length - 1)));
+			}
+			for (const session of closedSessions) this.conversationChanged("remove", agent.id, session);
+		}
+		return gone;
+	}
+
+	/**
 	 * The folders that hold what a sub-agent or a handed-on task did, step by step
 	 * (sessions/_tasks/<task>): one goes when its task is gone from the list (its conversation was
 	 * removed or reset), or `runDays` after the task ended. They lie in pine's home, where no agent
@@ -4772,16 +4815,17 @@ export class AgentManager {
 	 * cap, the folders emptied by age, old design workspaces and what has waited long enough in pine's trash.
 	 * `except`: the run that asks for it, which does not count as the agent working.
 	 */
-	async tidyNow(agentId: string, except?: number): Promise<{ conversations: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; sources: number }> {
+	async tidyNow(agentId: string, except?: number): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; sources: number }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`there is no agent "${agentId}". Agents: ${Object.keys(this.cfg.agents).join(", ")}`);
 		if (this.workingNow(agentId, except)) throw new Error(`${agentId} is working right now. Clean up when it is done`);
 		const conversations = await this.pruneConversations(agentId);
+		const ephemeral = this.trashEphemeral(agent);
 		const runs = this.tidyRuns(agent);
 		const a = await this.tidyAgent(agent, except);
 		const sources = this.sources?.pruneReceived(agentId) ?? 0;
-		this.log.info(`cleaned up for ${agentId} now: ${conversations} conversations, ${runs} sub-agent records, ${a.scratch} temp files, ${sizeText(a.caches)} of caches, ${a.folders} files in folders emptied by age, ${a.trash} trashed item${a.trash === 1 ? "" : "s"}${a.designs ? `, ${a.designs} design workspace${a.designs === 1 ? "" : "s"}` : ""}${sources ? `, ${sources} received files` : ""}`);
-		return { conversations, runs, ...a, sources };
+		this.log.info(`cleaned up for ${agentId} now: ${conversations} conversations, ${ephemeral} ephemeral sessions trashed, ${runs} sub-agent records, ${a.scratch} temp files, ${sizeText(a.caches)} of caches, ${a.folders} files in folders emptied by age, ${a.trash} trashed item${a.trash === 1 ? "" : "s"}${a.designs ? `, ${a.designs} design workspace${a.designs === 1 ? "" : "s"}` : ""}${sources ? `, ${sources} received files` : ""}`);
+		return { conversations, ephemeral, runs, ...a, sources };
 	}
 
 	/** Whether a conversation was given this folder to work in, or something inside it. */
@@ -4934,13 +4978,13 @@ export class AgentManager {
 	 * (`pruneConversations`), then what each agent left behind, then the worktrees that are nobody's.
 	 * One step that fails says so and does not stop the others.
 	 */
-	async tidy(): Promise<{ conversations: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; worktrees: number; sources: number }> {
+	async tidy(): Promise<{ conversations: number; ephemeral: number; runs: number; scratch: number; caches: number; folders: number; trash: number; designs: number; worktrees: number; sources: number }> {
 		// One at a time: a second call waits for the one that runs, then does its own pass.
 		const before = this.tidying;
 		let done!: () => void;
 		this.tidying = new Promise<void>((r) => (done = r));
 		await before;
-		const out = { conversations: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, worktrees: 0, sources: 0 };
+		const out = { conversations: 0, ephemeral: 0, runs: 0, scratch: 0, caches: 0, folders: 0, trash: 0, designs: 0, worktrees: 0, sources: 0 };
 		if (this.stopping) {
 			done();
 			return out;
@@ -4950,6 +4994,7 @@ export class AgentManager {
 			for (const agent of Object.values(this.cfg.agents)) {
 				if (this.stopping) break;
 				try {
+					out.ephemeral += this.trashEphemeral(agent);
 					out.runs += this.tidyRuns(agent);
 					const a = await this.tidyAgent(agent);
 					out.scratch += a.scratch;
@@ -5086,14 +5131,26 @@ export class AgentManager {
 	}
 
 	/**
-	 * Put one trashed file or folder back into its agent's workspace at its original path, and mark it
-	 * kept so the next automatic tidying does not immediately take it away again.
+	 * Put one trashed item back: either a file/folder into its agent's workspace (marked kept so the
+	 * next automatic tidying does not immediately take it away again), or a trashed ephemeral session
+	 * back into the task store and `_tasks/` folder (with a fresh `restoredAt` timestamp).
 	 */
-	async restoreTrash(agentId: string, rel: string): Promise<{ restored: string }> {
+	async restoreTrash(agentId: string, rel: string): Promise<{ restored: string; kind?: TrashKind }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		const root = trashDir(this.cfg.home);
+		const meta = trashMetaFile(this.cfg);
+		if (trashKindOf(root, agentId, rel, meta) === "session") {
+			const tasksDirFor = (aid: string) => path.join(this.cfg.agents[aid]?.dir ?? agent.dir, "sessions", "_tasks");
+			const done = await restoreSessionFromTrash(root, agentId, rel, tasksDirFor, meta);
+			const now = Date.now();
+			const restoredRows = done.tasks.map((t) => ({ ...t, meta: { ...(t.meta ?? {}), restoredAt: now } }));
+			this.tasks.putBack(restoredRows);
+			this.log.info(`restored ephemeral session ${done.restored} for ${agentId} from pine's trash`);
+			return { restored: done.restored, kind: "session" };
+		}
 		if (this.workingNow(agentId)) throw new Error(`${agentId} is working right now; put it back when it is done`);
-		const done = await restoreFromTrash(trashDir(this.cfg.home), agentId, rel, agent.workspace, trashMetaFile(this.cfg));
+		const done = await restoreFromTrash(root, agentId, rel, agent.workspace, meta);
 		const v = this.verdict(agent);
 		delete v.released[done.restored];
 		v.kept[done.restored] = Date.now();

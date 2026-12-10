@@ -169,16 +169,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		const events = bus.prune(window);
 		if (events) log.info(`removed ${events} events older than ${cfg.cleanup.eventDays} days`);
 		tasks.pruneQuestions(window);
-		const oneOff = agents.pruneOneOff(window);
-		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
-		const compacted = compact(db);
-		if (compacted) log.info("the database was compacted");
 		const media = agents.pruneMedia(window);
 		const logRolled = Boolean(opts.logFile && rollLog(opts.logFile, cfg.cleanup.logMb));
 		if (logRolled) log.info(`the log held more than ${cfg.cleanup.logMb} MB: its older half was dropped`);
 		const t = await agents.tidy();
+		const oneOff = agents.pruneOneOff(window);
+		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
+		const compacted = compact(db);
+		if (compacted) log.info("the database was compacted");
 		const said = [
 			t.conversations && `${t.conversations} conversation${t.conversations === 1 ? "" : "s"} not used for their time`,
+			t.ephemeral && `${t.ephemeral} ephemeral session${t.ephemeral === 1 ? "" : "s"} moved to trash`,
 			t.runs && `what ${t.runs} sub-agent run${t.runs === 1 ? "" : "s"} did step by step`,
 			t.scratch && `${t.scratch} old temp file${t.scratch === 1 ? "" : "s"}`,
 			t.caches && `${Math.round(t.caches / 1024 / 1024)} MB of caches`,

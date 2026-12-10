@@ -571,6 +571,45 @@ export class TaskStore {
 		return this.drop(sql, agent);
 	}
 
+	/** Whether an agent has any task in `session`. */
+	hasSession(agent: string, session: string): boolean {
+		return Boolean(this.db.prepare("SELECT 1 FROM tasks WHERE agent = ? AND session = ? LIMIT 1").get(agent, session));
+	}
+
+	/**
+	 * Standalone completed ephemeral sessions (`session = "_t..."`) of an agent whose last activity
+	 * (or restore timestamp) is older than `olderThanMs`, along with all tasks in each session and
+	 * their one-off `_t...` descendants. Skips active, kept (undo/redo), or pinned sessions.
+	 */
+	expiredEphemeral(agent: string, olderThanMs: number, keep: Set<number> = new Set(), pinnedSessions: Set<string> = new Set()): Array<{ session: string; rows: Task[] }> {
+		if (!(olderThanMs > 0)) return [];
+		const cutoff = Date.now() - olderThanMs;
+		const sessions = this.db
+			.prepare(
+				"SELECT DISTINCT session FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND (parent IS NULL OR parent NOT IN (SELECT id FROM tasks)) ORDER BY id ASC",
+			)
+			.all(agent) as Array<{ session: string }>;
+		const treeStmt = this.db.prepare(`
+			WITH RECURSIVE tree(id) AS (
+				SELECT id FROM tasks WHERE agent = ? AND session = ?
+				UNION
+				SELECT t.id FROM tasks t JOIN tree g ON t.parent = g.id WHERE t.session LIKE '\\_t%' ESCAPE '\\'
+			)
+			SELECT * FROM tasks WHERE id IN (SELECT id FROM tree) ORDER BY id ASC
+		`);
+		const out: Array<{ session: string; rows: Task[] }> = [];
+		for (const { session } of sessions) {
+			if (pinnedSessions.has(session)) continue;
+			const rows = (treeStmt.all(agent, session) as any[]).map((r) => this.fromRow(r));
+			if (!rows.length) continue;
+			if (rows.some((r) => r.status === "pending" || r.status === "running" || keep.has(r.id))) continue;
+			const last = Math.max(...rows.map((r) => Math.max(r.finished ?? r.created, r.meta?.restoredAt ?? 0)));
+			if (last >= cutoff) continue;
+			out.push({ session, rows });
+		}
+		return out;
+	}
+
 	/**
 	 * Delete completed one-off tasks (`session = "_t..."`) of an agent older than `olderThanMs` that
 	 * are roots (e.g. weekly reviews, `session: "new"` schedules) or orphaned, along with their

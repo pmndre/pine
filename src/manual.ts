@@ -42,6 +42,7 @@ const SYNONYMS: string[][] = [
 	["unused", "idle", "stale", "untouched", "forgotten", "abandoned"],
 	["storage", "disk", "space", "gigabytes", "megabytes", "full", "room"],
 	["trash", "bin", "recycle", "restore", "undelete"],
+	["ephemeral", "one-off", "fresh", "temporary"],
 	// The agent picker at the top of the app's side bar: what somebody calls it who has not read "picker".
 	["picker", "switcher", "chooser", "dropdown"],
 	["schedule", "cron", "timer", "reminder", "remind", "alarm", "recurring", "periodic", "daily", "hourly", "interval", "heartbeat", "clock", "time"],
