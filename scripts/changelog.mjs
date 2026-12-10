@@ -1,6 +1,7 @@
 // Visual changelog builder for GitHub Releases and CHANGELOG.md.
 //
-// Reads merged PR numbers from git commit subjects, fetches each PR's media from its body, and
+// Reads merged PR numbers from git commit subjects, fetches each PR's `pr-reel` demo reels from
+// its body (ignoring arbitrary static screenshots so the release gallery stays uniform), and
 // formats a mobile-safe inline thumbnail strip (no <table>, so GitHub wraps images cleanly at
 // narrow widths). Shared by scripts/release.mjs (for GitHub Release notes) and runnable directly
 // via "npm run changelog" to preview or update CHANGELOG.md.
@@ -12,6 +13,8 @@ import { pathToFileURL } from "node:url";
 const IGNORE_URL = /(?:^|\/)(?:img\.shields\.io|shields\.io|codecov\.io|coveralls\.io|badge\.svg|avatars\.githubusercontent\.com|gravatar\.com)/i;
 const VIDEO_EXT = /\.(?:mp4|mov|webm)(?:\?|$)/i;
 const TESTFLIGHT_RE = /^https:\/\/testflight\.apple\.com\/join\/[A-Za-z0-9]+$/;
+const PR_REEL_OPEN = /<!--\s*pr-reel\s*-->/i;
+const PR_REEL_CLOSE = /<!--\s*\/pr-reel\s*-->/i;
 
 function escapeAttr(value) {
 	return String(value)
@@ -35,7 +38,7 @@ function cleanTitle(title) {
 }
 
 /**
- * @typedef {{ url: string; alt: string; kind: "image" | "video"; role: "before" | "after" | "capture"; prNumber: number; prUrl: string; prTitle: string }} MediaItem
+ * @typedef {{ url: string; videoUrl: string; alt: string; kind: "image"; role: "reel"; prNumber: number; prUrl: string; prTitle: string }} MediaItem
  * @typedef {{ number: number; title: string; url: string; author?: string; mergedAt?: string; media?: MediaItem[] }} PrEntry
  * @typedef {{ poster: string; video: string }} ReelSpec
  */
@@ -64,8 +67,11 @@ export function prNumbersOf(subjects) {
 }
 
 /**
- * Extracts safe https:// image/video embeds from a PR body (HTML `<img>` and Markdown `![]()`).
- * Skips badges, avatars, and lines or bodies marked with `<!-- changelog-ignore -->`.
+ * Extracts uniform `pr-reel` embeds from a PR body — only linked thumbnail->video embeds marked
+ * with `<!-- pr-reel -->` (inline, on the immediately preceding line, or wrapped in
+ * `<!-- pr-reel --> ... <!-- /pr-reel -->`). Plain screenshots without the marker are ignored so
+ * release galleries stay visually uniform. Respects `<!-- changelog-ignore -->` and
+ * `<!-- changelog-ignore-pr -->`.
  * @param {string | null | undefined} body
  * @param {{ number: number; title: string; url: string }} pr
  * @returns {MediaItem[]}
@@ -73,55 +79,85 @@ export function prNumbersOf(subjects) {
 export function extractMedia(body, pr) {
 	const text = body ?? "";
 	if (/<!--\s*changelog-ignore-pr\s*-->/i.test(text)) return [];
-	// Remove lines explicitly opted out so debug captures stay out of release galleries.
-	const filtered = text
-		.split("\n")
-		.filter((line) => !/<!--\s*changelog-ignore\s*-->/i.test(line))
-		.join("\n");
 
 	const seen = new Set();
 	const items = [];
-	const push = (rawUrl, rawAlt) => {
-		const url = rawUrl.trim();
-		if (!/^https:\/\//i.test(url) || seen.has(url) || IGNORE_URL.test(url)) return;
+	const push = (rawThumb, rawAlt, rawVideo) => {
+		const url = rawThumb.trim();
+		const videoUrl = rawVideo.trim();
+		if (!/^https:\/\//i.test(url) || !/^https:\/\//i.test(videoUrl)) return;
+		if (VIDEO_EXT.test(url) || !VIDEO_EXT.test(videoUrl)) return;
+		if (seen.has(url) || IGNORE_URL.test(url)) return;
 		seen.add(url);
-		const alt = (rawAlt ?? "").trim() || pr.title;
-		const label = `${alt} ${url.split("/").pop() ?? ""}`;
-		const role = /\bbefore\b/i.test(label) ? "before" : /\bafter\b/i.test(label) ? "after" : "capture";
 		items.push({
 			url,
-			alt,
-			kind: VIDEO_EXT.test(url) ? "video" : "image",
-			role,
+			videoUrl,
+			alt: (rawAlt ?? "").trim() || pr.title,
+			kind: "image",
+			role: "reel",
 			prNumber: pr.number,
 			prUrl: pr.url,
 			prTitle: pr.title,
 		});
 	};
 
-	// HTML <img ...>: handle '>' and apostrophes inside quoted attributes (e.g. alt="Settings > Skills").
-	for (const match of filtered.matchAll(/<img\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
-		const tag = match[0];
-		const srcMatch = /\bsrc=(?:"([^"]+)"|'([^']+)')/i.exec(tag);
-		const altMatch = /\balt=(?:"([^"]*)"|'([^']*)')/i.exec(tag);
-		const src = srcMatch?.[1] ?? srcMatch?.[2];
-		const alt = altMatch?.[1] ?? altMatch?.[2] ?? "";
-		if (src) push(src, alt);
-	}
+	const lines = text.split("\n");
+	let inBlock = false;
+	let armed = false;
 
-	// Markdown ![alt](url "optional title")
-	for (const match of filtered.matchAll(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-		push(match[2], match[1]);
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const hasOpen = PR_REEL_OPEN.test(line);
+		const hasClose = PR_REEL_CLOSE.test(line);
+		if (/<!--\s*changelog-ignore\s*-->/i.test(line)) {
+			if (hasClose) inBlock = false;
+			armed = false;
+			continue;
+		}
+		if (!hasOpen && hasClose) {
+			inBlock = false;
+			armed = false;
+			continue;
+		}
+		const active = hasOpen || inBlock || armed;
+		const before = items.length;
+
+		if (active) {
+			// Markdown linked thumbnail: [![alt](thumb "title")](video "title")
+			for (const match of line.matchAll(/\[!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+				push(match[2], match[1], match[3]);
+			}
+			// HTML linked thumbnail: <a href="video"><img src="thumb" alt="alt" /></a>
+			for (const match of line.matchAll(/<a\b[^>]*\bhref=(?:"([^"]+)"|'([^']+)')[^>]*>\s*<img\b((?:[^>"']|"[^"]*"|'[^']*')*)>\s*<\/a>/gi)) {
+				const video = match[1] ?? match[2];
+				const attrs = match[3] ?? "";
+				const srcMatch = /\bsrc=(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+				const altMatch = /\balt=(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+				const src = srcMatch?.[1] ?? srcMatch?.[2];
+				const alt = altMatch?.[1] ?? altMatch?.[2] ?? "";
+				if (src && video) push(src, alt, video);
+			}
+		}
+
+		if (hasClose) {
+			inBlock = false;
+			armed = false;
+		} else if (hasOpen) {
+			const hasClosingAhead = lines.slice(i + 1).some((l) => PR_REEL_CLOSE.test(l));
+			if (hasClosingAhead) inBlock = true;
+			else armed = items.length === before;
+		} else if (line.trim()) {
+			armed = false;
+		}
 	}
 
 	return items;
 }
 
 /**
- * Selects gallery thumbnails across visual PRs: prefers "after" / regular captures over "before"
- * screenshots so the release strip shows the new UI rather than the old one. Picks round-robin
- * across PRs (one per PR first, then a second up to `maxTotal`) so every visual PR is represented
- * before any PR takes a second slot, then keeps each PR's thumbnails adjacent.
+ * Selects gallery thumbnails across PRs with `pr-reel` demos. Picks round-robin across PRs (one
+ * per PR first, then a second up to `maxTotal`) so every reel PR is represented before any PR
+ * takes a second slot, then keeps each PR's thumbnails adjacent.
  * @param {PrEntry[]} prs
  * @param {{ maxPerPr?: number; maxTotal?: number }} [opts]
  * @returns {MediaItem[]}
@@ -132,9 +168,8 @@ export function pickGalleryMedia(prs, { maxPerPr = 2, maxTotal = 12 } = {}) {
 	for (const pr of prs) {
 		const media = (pr.media ?? []).filter((m) => m.kind === "image");
 		if (media.length === 0) continue;
-		const preferred = media.filter((m) => m.role !== "before");
 		buckets.push({
-			candidates: (preferred.length > 0 ? preferred : media).slice(0, maxPerPr),
+			candidates: media.slice(0, maxPerPr),
 			picked: /** @type {MediaItem[]} */ ([]),
 		});
 	}
@@ -224,7 +259,7 @@ export function formatChangelogEntry({ version, date, reel, prs = [], commits = 
 		lines.push("### Visual highlights", "");
 		for (const pr of visualPrs) {
 			const n = pr.media.length;
-			lines.push(`- **${cleanTitle(pr.title)}** ([#${pr.number}](${pr.url})) — ${n} capture${n > 1 ? "s" : ""}`);
+			lines.push(`- **${cleanTitle(pr.title)}** ([#${pr.number}](${pr.url})) — ${n} reel${n > 1 ? "s" : ""}`);
 		}
 		lines.push("");
 	}
@@ -425,7 +460,7 @@ function runCli() {
 		const file = path.join(root, "CHANGELOG.md");
 		const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 		fs.writeFileSync(file, upsertChangelog(existing, version, entry), "utf8");
-		console.log(`Updated CHANGELOG.md (${version}: ${prs.filter((p) => p.media.length > 0).length} visual PRs, ${commits.length} commits).`);
+		console.log(`Updated CHANGELOG.md (${version}: ${prs.filter((p) => p.media.length > 0).length} reel PRs, ${commits.length} commits).`);
 	} else {
 		process.stdout.write(entry);
 	}

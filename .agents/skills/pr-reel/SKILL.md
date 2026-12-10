@@ -5,7 +5,7 @@ description: Record a short, clean demo reel (3D Blender via device-reel or cris
 
 # Pine PR Reel
 
-Produces a short demo MP4 of a Pine feature for a PR description so reviewers can see the interaction at a glance and `scripts/changelog.mjs` picks up its contact sheet automatically in GitHub Releases and `CHANGELOG.md`.
+Produces a short demo MP4 and uniform 16:9 animated `preview.gif` of a Pine feature for a PR description so reviewers can see the interaction at a glance and `scripts/changelog.mjs` picks up only uniform `pr-reel` demos automatically in GitHub Releases and `CHANGELOG.md`.
 
 Every default below is a starting point — override any of them in your prompt (length, theme, 2D vs 3D, look, hosting, or skipping the X post).
 
@@ -20,7 +20,7 @@ Every default below is a starting point — override any of them in your prompt 
 | Pine theme | A bundled theme distinct from recent PR reels (e.g. `tokyo-night`, `github-dark`, `catppuccin-mocha`, `dracula`, `pmndre`) | "use `github-light`" |
 | Framing | Arrive directly on the feature (no slow intro zoom), 2–3 tight readable shots | "1 wide establishing shot + 1 close-up" |
 | App state | Real Pine desktop (`desktop/scripts/preview.ts`) on a throwaway daemon with open sidebar and realistic repos/conversations (never `Echo:` or stubs) | Custom seeded threads for your feature |
-| Hosting | Public or secret GitHub Gist via `gh` (MP4 + clickable `sheet.jpg` in PR `## Screenshots`) | "keep local for manual GitHub drag-and-drop" |
+| Hosting | Public or secret GitHub Gist via `gh` (HD MP4 + animated 16:9 `preview.gif` in PR `## Screenshots`, marked with `<!-- pr-reel -->`) | "keep local for manual GitHub drag-and-drop" |
 | Social | Offer a 1-sentence X post draft at the end | "skip X post" |
 
 ## Film directory
@@ -81,26 +81,36 @@ blender --background --python .agents/skills/pr-reel/templates/build_shots.py --
 ```
 
 2. Render each shot in the background with `reel-render-shot --fresh`, assemble with `reel-assemble --out <slug>.mp4`, and generate `sheet.jpg` with `reel-contact-sheet --out sheet.jpg`.
-3. Inspect `sheet.jpg` (check legibility, screen colour fidelity, and every cut).
+3. Inspect `sheet.jpg` locally (check legibility, screen colour fidelity, and every cut).
+4. Generate the uniform 16:9 animated preview GIF (`420px` wide, `10 fps`, under GitHub Camo's 5 MB limit) for the PR body and release gallery:
+
+```bash
+ffmpeg -y -v error -i <slug>.mp4 \
+  -vf "fps=10,scale=420:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+  -loop 0 preview.gif
+```
 
 **2D mode (explicit option or Blender-free fallback):**
 
 ```bash
 cd <film> && ../../.agents/skills/device-reel/bin/reel-assemble --stage edit --out <slug>.mp4
 cd <film> && ../../.agents/skills/device-reel/bin/reel-contact-sheet --stage edit --out sheet.jpg
+ffmpeg -y -v error -i <slug>.mp4 \
+  -vf "fps=10,scale=420:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3" \
+  -loop 0 preview.gif
 ```
 
-Pass `--size <WxH>`, `--pad <px>`, or `--bg <color>` to override the default `1280x720` canvas (`32px` pad, `#0e1118` backdrop). Inspect `sheet.jpg` and confirm the MP4 plays cleanly (`ffprobe`).
+Pass `--size <WxH>`, `--pad <px>`, or `--bg <color>` to override the default `1280x720` canvas (`32px` pad, `#0e1118` backdrop). Inspect `sheet.jpg` and confirm the MP4 plays cleanly (`ffprobe`) and `preview.gif` stays under 5 MB.
 
 ### 5. Attach to the PR & close out
 
-1. Unless the user asked for local files only, publish `<slug>.mp4` and `sheet.jpg` to a GitHub Gist (`gh gist create` + `git push` of the binary files) and get the immutable raw commit URLs.
-2. Add the reel under `## Screenshots` (or `## Evidence`) in the PR body via `gh pr edit` using a clickable contact sheet so `scripts/changelog.mjs` automatically picks up the thumbnail in GitHub Releases and `CHANGELOG.md`:
+1. Unless the user asked for local files only, publish `<slug>.mp4` and `preview.gif` to a GitHub Gist (`gh gist create` + `git push` of the binary files) and get the immutable raw commit URLs.
+2. Add the reel under `## Screenshots` (or `## Evidence`) in the PR body via `gh pr edit`, wrapped in `<!-- pr-reel --> ... <!-- /pr-reel -->` so `scripts/changelog.mjs` picks up only uniform `pr-reel` demos in GitHub Releases and `CHANGELOG.md`:
 
 ```markdown
-https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4
-
-[![<short description> — click to watch MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/sheet.jpg)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
+<!-- pr-reel -->
+[![<short description> — click to watch HD MP4](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/preview.gif)](https://gist.githubusercontent.com/<user>/<id>/raw/<sha>/<slug>.mp4)
+<!-- /pr-reel -->
 ```
 
 3. Deliver the local MP4 path, PR link, credits (when using third-party 3D assets), and — unless skipped — a 1-sentence X post draft.
