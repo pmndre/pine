@@ -37,7 +37,7 @@ import {
 import type { TranscriptEntry } from "../types.ts";
 import type { AskedQuestion, CostUse, PineEvent, Task } from "../types.ts";
 import { TOOL_CALLS, type ToolCalls } from "../config.ts";
-import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, type SkillEntry, suggestSkills } from "../skill-suggest.ts";
+import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, type SkillEntry, slashTokenAt, suggestSkills } from "../skill-suggest.ts";
 import { silent } from "../silent.ts";
 import { conversationTitle, errText, expandHome, formatCost, openInSystem, promptTopic, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
@@ -492,35 +492,40 @@ class Mentions implements AutocompleteProvider {
 	private typed(lines: string[], line: number, col: number): string | undefined {
 		return (lines[line] ?? "").slice(0, col).match(/(?:^|\s)@([^\s@#]*)$/)?.[1];
 	}
-	/** Whether the cursor is inside a `/skill:...` token on the first line. */
-	private skillPrefix(lines: string[], line: number, col: number): string | undefined {
-		if (line !== 0) return undefined;
-		const before = (lines[0] ?? "").slice(0, col);
-		return /^\/skill:([^\s]*)$/i.test(before) ? before : undefined;
-	}
-	/** Whether the cursor is inside a non-empty `/<query>` command search on the first line. */
-	private slashSearch(lines: string[], line: number, col: number): string | undefined {
-		if (line !== 0) return undefined;
-		const before = (lines[0] ?? "").slice(0, col);
-		return /^\/([a-z0-9._-]+)$/i.test(before) ? before : undefined;
+	/** Text from the start of the input up to the cursor. */
+	private beforeCursor(lines: string[], line: number, col: number): string {
+		const head = (lines[line] ?? "").slice(0, col);
+		return line === 0 ? head : `${lines.slice(0, line).join("\n")}\n${head}`;
 	}
 	async getSuggestions(lines: string[], line: number, col: number, options: { signal: AbortSignal; force?: boolean }) {
-		const skillBefore = this.skillPrefix(lines, line, col);
-		if (skillBefore !== undefined) {
+		const before = this.beforeCursor(lines, line, col);
+		const tok = slashTokenAt(before);
+		if (tok) {
+			if (/^\/skill:/i.test(tok.token)) {
+				const list = await this.skills().catch(() => [] as SkillEntry[]);
+				if (options.signal.aborted) return null;
+				const found = suggestSkills(list, before);
+				if (!found?.length) return null;
+				return { items: found.map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about })), prefix: tok.token };
+			}
+			const word = tok.token.slice(1).toLowerCase();
+			if (tok.atStart) {
+				if (!word) return this.inner.getSuggestions(lines, line, col, options);
+				const base = await this.inner.getSuggestions(lines, line, col, options);
+				const list = await this.skills().catch(() => [] as SkillEntry[]);
+				if (options.signal.aborted) return null;
+				const matched = searchSkillsForSlash(list, word).map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about }));
+				const items = [...(base?.items ?? []), ...matched];
+				return items.length ? { items, prefix: base?.prefix ?? tok.token } : null;
+			}
+			// Mid-prompt: skills only (never built-in UI commands).
 			const list = await this.skills().catch(() => [] as SkillEntry[]);
-			if (options.signal.aborted) return null;
-			const found = suggestSkills(list, skillBefore);
-			if (!found?.length) return null;
-			return { items: found.map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about })), prefix: skillBefore };
-		}
-		const slashBefore = this.slashSearch(lines, line, col);
-		if (slashBefore !== undefined) {
-			const base = await this.inner.getSuggestions(lines, line, col, options);
-			const list = await this.skills().catch(() => [] as SkillEntry[]);
-			if (options.signal.aborted) return null;
-			const matched = searchSkillsForSlash(list, slashBefore.slice(1)).map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about }));
-			const items = [...(base?.items ?? []), ...matched];
-			return items.length ? { items, prefix: base?.prefix ?? slashBefore } : null;
+			if (options.signal.aborted || !list.length) return null;
+			const found = !word
+				? (suggestSkills(list, "/skill:") ?? [])
+				: [...("skill:".startsWith(word) ? [skillCommandEntry(list.length)] : []), ...searchSkillsForSlash(list, word)];
+			if (!found.length) return null;
+			return { items: found.map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about })), prefix: tok.token };
 		}
 		const typed = this.typed(lines, line, col);
 		if (typed === undefined) return this.inner.getSuggestions(lines, line, col, options);
@@ -530,13 +535,14 @@ class Mentions implements AutocompleteProvider {
 	}
 	applyCompletion(lines: string[], line: number, col: number, item: AutocompleteItem, prefix: string) {
 		const text = lines[line] ?? "";
-		if (item.value === "skill:") {
+		if (item.value === "skill:" || item.value === "/skill:") {
+			const start = Math.max(0, col - prefix.length);
 			const next = [...lines];
-			next[line] = `/skill:${text.slice(col)}`;
-			return { lines: next, cursorLine: line, cursorCol: 7 };
+			next[line] = `${text.slice(0, start)}/skill:${text.slice(col)}`;
+			return { lines: next, cursorLine: line, cursorCol: start + 7 };
 		}
-		if (item.value.startsWith("/skill:") && (this.skillPrefix(lines, line, col) !== undefined || this.slashSearch(lines, line, col) !== undefined)) {
-			const start = col - prefix.length;
+		if (item.value.startsWith("/skill:") && slashTokenAt(this.beforeCursor(lines, line, col)) !== undefined) {
+			const start = Math.max(0, col - prefix.length);
 			const next = [...lines];
 			if (item.value.endsWith(":")) {
 				next[line] = `${text.slice(0, start)}${item.value}${text.slice(col)}`;
@@ -552,7 +558,9 @@ class Mentions implements AutocompleteProvider {
 		return { lines: next, cursorLine: line, cursorCol: start + item.value.length + 1 };
 	}
 	shouldTriggerFileCompletion(lines: string[], line: number, col: number): boolean {
-		return this.skillPrefix(lines, line, col) !== undefined || this.typed(lines, line, col) !== undefined || (this.inner.shouldTriggerFileCompletion?.(lines, line, col) ?? false);
+		const tok = slashTokenAt(this.beforeCursor(lines, line, col));
+		const inlineSlash = tok !== undefined && (!tok.atStart || /^\/skill:/i.test(tok.token));
+		return inlineSlash || this.typed(lines, line, col) !== undefined || (this.inner.shouldTriggerFileCompletion?.(lines, line, col) ?? false);
 	}
 }
 
@@ -1634,7 +1642,12 @@ export class PineTui {
 		this.editor = new Editor(this.tui, editorTheme, { paddingX: 1, autocompleteMaxVisible: 8 });
 		this.editor.onSubmit = (text) => void this.submit(text);
 		this.editor.onChange = (text) => {
-			if (isSkillSubmenu(text) && !this.editor.isShowingAutocomplete()) queueMicrotask(() => (this.editor as any).tryTriggerAutocomplete?.());
+			const cur = (this.editor as any).getCursor?.() as { line: number; col: number } | undefined;
+			const lines = (this.editor as any).getLines?.() as string[] | undefined;
+			const before = cur && lines ? [...lines.slice(0, cur.line), (lines[cur.line] ?? "").slice(0, cur.col)].join("\n") : text;
+			const tok = slashTokenAt(before);
+			const submenu = isSkillSubmenu(text) || Boolean(tok && isSkillSubmenu(tok.token));
+			if (submenu && !this.editor.isShowingAutocomplete()) queueMicrotask(() => (this.editor as any).tryTriggerAutocomplete?.());
 		};
 		this.header = clickable((w) => this.renderHeader(w), () => this.headerHits);
 		this.status = { invalidate: () => {}, render: (w) => this.renderStatus(w) };
