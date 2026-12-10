@@ -13,7 +13,7 @@ import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Pref
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
@@ -930,6 +930,8 @@ export class Store extends Model {
 	private drafts = new Map<string, Map<string, KeptDraft>>();
 	private referencePreviews = new Map<string, ReferencePreview>();
 	private referencePreviewPending = new Set<string>();
+	private ephemeralOrigins = new Map<string, string>();
+	private ephemeralOriginPending = new Set<string>();
 	/** Per-environment sidebar configurations (`host ?? ""` -> `EnvSidebar`), kept across environment switches. */
 	private envSidebars = new Map<string, EnvSidebar>();
 	/** The environment key (`host ?? ""`) currently loaded into this store, once initialized. */
@@ -1811,6 +1813,8 @@ export class Store extends Model {
 		this.titles = new Map();
 		this.referencePreviews.clear();
 		this.referencePreviewPending.clear();
+		this.ephemeralOrigins.clear();
+		this.ephemeralOriginPending.clear();
 		this.titled = false;
 		this.themesRead = false;
 		this.browserChecked = false;
@@ -4443,7 +4447,10 @@ export class Store extends Model {
 			if (seed?.folder) void this.refreshConversations(agent);
 			return;
 		}
-		if (!filled) return;
+		if (!filled) {
+			if (session.startsWith("_t")) this.loadEphemeralOrigin(agent, session);
+			return;
+		}
 		await this.fill(tab);
 		void this.refreshConversations(agent);
 	}
@@ -4557,6 +4564,9 @@ export class Store extends Model {
 		let history = raw.filter((t) => isConversationTurn(t)).reverse();
 		// Register history task ids before fetching `/live` so child events arriving over SSE meanwhile are held for this tab.
 		for (const t of history) tab.roots.add(t.id);
+		if (session.startsWith("_t") && history.length > 0 && !this.ephemeralOrigins.has(tab.key)) {
+			this.ephemeralOrigins.set(tab.key, describeEphemeral(history[0]));
+		}
 		const runningIds = history.filter((t) => t.status === "running").map((t) => t.id);
 		const [liveRes, todos] = await Promise.all([
 			runningIds.length ? api.live(agent, session).catch(() => undefined) : Promise.resolve(undefined),
@@ -5238,6 +5248,47 @@ export class Store extends Model {
 		} finally {
 			this.referencePreviewPending.delete(key);
 		}
+	}
+
+	/** Cached explanation of what created an ephemeral `_t...` session, for the sidebar chip tooltip. */
+	ephemeralOriginOf(agent: string, session: string): string | undefined {
+		return this.ephemeralOrigins.get(`${agent}:${session}`);
+	}
+
+	/** Lazily fetch the originating task for an ephemeral `_t...` session (and drop stale background tabs whose session is gone). */
+	loadEphemeralOrigin(agent: string, session: string): void {
+		if (!session.startsWith("_t")) return;
+		const key = `${agent}:${session}`;
+		if (this.ephemeralOrigins.has(key) || this.ephemeralOriginPending.has(key)) return;
+		this.ephemeralOriginPending.add(key);
+		const epoch = this.loadEpoch;
+		void (async () => {
+			try {
+				const match = /^_t(\d+)$/.exec(session);
+				let task: Task | undefined;
+				if (match) {
+					const found = await api.taskRecord(Number(match[1])).catch(() => undefined);
+					if (found && found.agent === agent && found.session === session) task = found;
+				}
+				if (!task) {
+					const rows = await api.history(agent, session, 5).catch(() => undefined);
+					if (epoch !== this.loadEpoch) return;
+					if (rows && rows.length > 0) task = rows.at(-1);
+					else if (rows && rows.length === 0) {
+						const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+						if (tab && !tab.running.size && !this.busy.has(tab.key)) this.closeTab(tab);
+						return;
+					}
+				}
+				if (epoch !== this.loadEpoch) return;
+				if (task) {
+					this.ephemeralOrigins.set(key, describeEphemeral(task));
+					this.touch();
+				}
+			} finally {
+				this.ephemeralOriginPending.delete(key);
+			}
+		})();
 	}
 
 	private dragTimer?: number;
@@ -8410,6 +8461,12 @@ export class Store extends Model {
 		}
 
 		if (kind === "started" && isConversationTurn(p)) {
+			if (typeof p.agent === "string" && typeof p.session === "string" && p.session.startsWith("_t")) {
+				const eKey = `${p.agent}:${p.session}`;
+				if (!this.ephemeralOrigins.has(eKey)) {
+					this.ephemeralOrigins.set(eKey, describeEphemeral({ kind: typeof p.kind === "string" ? p.kind : undefined, prompt: typeof p.prompt === "string" ? p.prompt : undefined, meta: { label: typeof p.label === "string" ? p.label : undefined, chain: Array.isArray(p.chain) ? p.chain : undefined } }));
+				}
+			}
 			// A top-level turn (or a message sent from another conversation into this one): shown in the target tab.
 			const own = p.depth === 0 ? (this.tabFor(p) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session)) : this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			const caller = (p.depth ?? 0) > 0 ? this.tabFor(p) : undefined;

@@ -192,6 +192,57 @@ export function eventLabel(label: unknown, prompt: string): string {
 	return typeof label === "string" && label.trim() ? label.trim() : "event";
 }
 
+/** Human-readable explanation of what created an ephemeral `_t...` session, from its first task. */
+export function describeEphemeral(task: { kind?: string; prompt?: string; meta?: { label?: string; chain?: string[]; copyOf?: string; unattended?: boolean } }): string {
+	const prompt = task.prompt ?? "";
+	const rawLabel = typeof task.meta?.label === "string" ? task.meta.label.trim() : "";
+
+	if (rawLabel.startsWith("schedule: ")) {
+		const name = rawLabel.slice("schedule: ".length).trim();
+		if (name) return `This session was created by the "${name}" schedule.`;
+	}
+	const schedPrompt = /^\[It is time for your schedule "([^"]+)"/.exec(prompt);
+	if (schedPrompt) return `This session was created by the "${schedPrompt[1]}" schedule.`;
+
+	const subSource = /^\[You are subscribed to the event source "([^"]+)"/.exec(prompt);
+	if (subSource) return `This session was created by the "${subSource[1]}" event source (fresh session per event).`;
+
+	const talkSource = /^\[(?:Your owner|Somebody) wrote this to you through "([^"]+)"/.exec(prompt);
+	if (talkSource) {
+		const src = talkSource[1];
+		const prefix = `${src}: `;
+		const sender = rawLabel.startsWith(prefix) ? rawLabel.slice(prefix.length).trim() : "";
+		return sender ? `This session was created by a message from ${sender} via "${src}".` : `This session was created by a message via "${src}".`;
+	}
+
+	if (task.kind === "event") {
+		const label = eventLabel(rawLabel, prompt);
+		const subLabel = /^([^:]+):\s*source\/.+/.exec(label);
+		if (subLabel) return `This session was created by the "${subLabel[1].trim()}" event source.`;
+		const bareSource = /^source\/([^/@]+)(?:@[^/]+)?(?:\/(.+))?$/.exec(label);
+		if (bareSource) return `This session was created by the "${bareSource[1]}" event source.`;
+		if (label !== "event") return `This session was created by the "${label}" event.`;
+		return "This session was created by an incoming event.";
+	}
+
+	if (task.kind === "delegate") {
+		const from = task.meta?.chain?.at(-1);
+		return from ? `This session was created by a one-off task from ${from}.` : "This session was created by a one-off delegated task.";
+	}
+
+	if (task.kind === "subagent") return "This session was created for a sub-agent run.";
+	if (task.meta?.copyOf) return `This session was created for a background check of "${task.meta.copyOf}".`;
+	if (task.meta?.unattended) return "This session was created for a background run.";
+	return "Ephemeral session created for a one-off run.";
+}
+
+/** Full hover tooltip text for an ephemeral session chip in the sidebar. */
+export function ephemeralTooltip(origin: string | undefined, pinned?: boolean): string {
+	const base = origin || "Ephemeral session created for a one-off run.";
+	const lifecycle = pinned ? "Pinned, so auto-cleanup skips it." : "Moves to Trash automatically under Settings > Storage.";
+	return `${base} ${lifecycle}`;
+}
+
 export function taskSummary(status: string, stats: Stats | undefined, error?: string): string {
 	return [status, ...(stats ? [took(stats.ms), plural(stats.tools.length, "tool call"), `${count(stats.input + (stats.cached ?? 0))}↑ ${count(stats.output)}↓`, speedText(speedOf(stats.timing))] : []), ...(error ? [error] : [])].filter(Boolean).join(" · ");
 }
