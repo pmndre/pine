@@ -452,6 +452,8 @@ export interface AgentConfig {
 	sources: Record<string, SourceConfig>;
 	/** What this agent's conversations are subscribed to: its own sources or global ones. */
 	subscribe: SubscriptionConfig[];
+	/** True while the owner has paused this agent's event subscriptions: sources stay configured and routes pause until resumed. */
+	subscriptionsPaused: boolean;
 	/** What this agent does at set times: for the agent as such, or (with `session`) for one conversation. */
 	schedules: ScheduleConfig[];
 	extensions: string[];
@@ -737,6 +739,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		globalMcp: raw.globalMcp ?? true,
 		sources: loadSources(raw.sources, dir, `${where}: sources`, problems, Object.keys(cfg.sourceTypes)),
 		subscribe: loadSubscriptions(raw.subscribe, `${where}: subscribe`, problems),
+		subscriptionsPaused: raw.subscriptionsPaused === true,
 		schedules: loadSchedules(raw.schedules, problems, where, id),
 		extensions: paths(raw.extensions, dir),
 		skills: paths(raw.skills, dir),

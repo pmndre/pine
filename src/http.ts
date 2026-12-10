@@ -294,7 +294,10 @@ export class HttpServer {
 					const problems = await this.manager.modelProblems();
 					const mainId = mainAgentId(this.cfg);
 					const onboarded = this.manager.onboarded();
-					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
+					return send(200, Object.values(this.cfg.agents).map((a) => {
+						const subs = this.sources?.subscriptionSummary(a.id);
+						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(subs?.paused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
+					}));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, await this.manager.availableModels());
@@ -676,6 +679,13 @@ export class HttpServer {
 				} catch (e) {
 					throw new HttpError(400, errText(e));
 				}
+			}
+			if (parts[0] === "agents" && parts[2] === "subscriptions" && parts.length === 3) {
+				if (!this.sources) throw new HttpError(404, "not found");
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (typeof body.paused !== "boolean") throw new HttpError(400, "paused (boolean) required");
+				const res = await this.sources.setSubscriptionsPaused(parts[1], body.paused);
+				return send(200, { subscriptions: res.count, subscriptionsPaused: res.paused });
 			}
 			if (parts[0] === "agents" && (parts[2] === "subscribe" || parts[2] === "unsubscribe") && parts.length === 3) {
 				if (!this.sources) throw new HttpError(404, "not found");

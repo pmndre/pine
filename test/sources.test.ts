@@ -652,3 +652,99 @@ test("sources: debounce batches bursts after quiet window and add_source shares 
 		await h.close();
 	}
 });
+
+test("sources: pausing an agent stops its event delivery and unpausing resumes without re-subscribing or asking", async () => {
+	const h = await harness({
+		pine: {
+			http: { port: await freePort() },
+			sources: { bell: { use: "./sources/bell.ts", trust: "owner", description: "rings" } },
+		},
+		files: { "sources/bell.ts": SILENT },
+		agents: {
+			main: { agent: { subscribe: [{ source: "bell", note: "note ring", throttle: "0s" }] } },
+			ops: {
+				agent: {
+					sources: { own: { use: "../../sources/bell.ts", trust: "owner", description: "ops bell" } },
+					subscribe: [
+						{ source: "bell", note: "ops ring", throttle: "0s" },
+						{ source: "own", note: "ops own", throttle: "0s" },
+					],
+				},
+			},
+		},
+	});
+	const approvals: any[] = [];
+	const watchApprovals = () => h.pine.bus.subscribe("approval/requested", (e) => { approvals.push(e.payload); });
+	watchApprovals();
+	const ring = (topic: string, id: string) => h.pine.bus.publish(topic, { id }, { source: "source:test", trust: "owner" });
+	const doneFor = (agent: string) => eventTasks(h).filter((t: any) => t.agent === agent && t.status === "done");
+	const callApi = async (method: string, urlPath: string, body?: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${urlPath}`, {
+			method,
+			headers: { authorization: `Bearer ${h.pine.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+		});
+		return { status: res.status, body: await res.json() };
+	};
+	const agents = async () => (await callApi("GET", "/agents")).body as Array<{ id: string; subscriptions?: number; subscriptionsPaused?: boolean }>;
+	try {
+		const initial = await agents();
+		assert.equal(initial.find((a) => a.id === "main")?.subscriptions, 1);
+		assert.equal(initial.find((a) => a.id === "main")?.subscriptionsPaused, undefined);
+		assert.equal(initial.find((a) => a.id === "ops")?.subscriptions, 2);
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/own@ops")?.running, true);
+
+		// Baseline: both agents receive events on the shared source.
+		ring("source/bell/rang", "before-pause");
+		await until(() => doneFor("main").length === 1 && doneFor("ops").length === 1, 6000, "both agents woke");
+
+		// Pause ops via control API: its own source stops, shared source stays up for main, and ops gets no events.
+		const paused = await callApi("POST", "/agents/ops/subscriptions", { paused: true });
+		assert.equal(paused.status, 200);
+		assert.deepEqual(paused.body, { subscriptions: 2, subscriptionsPaused: true });
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/own@ops")?.running, false);
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/bell")?.running, true);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "ops", "agent.json"), "utf8")).subscriptionsPaused, true);
+
+		ring("source/bell/rang", "while-paused");
+		ring("source/own@ops/rang", "own-while-paused");
+		await until(() => doneFor("main").length === 2, 6000, "main still receives shared events");
+		await h.pine.bus.drain();
+		assert.equal(doneFor("ops").length, 1, "paused agent must not wake for events");
+		assert.equal(eventTasks(h).filter((t: any) => t.agent === "ops").length, 1);
+
+		// Pausing main too stops the shared source once no unpaused subscriber remains.
+		await callApi("POST", "/agents/main/subscriptions", { paused: true });
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/bell")?.running, false);
+
+		// Restart: paused state persists, sources stay stopped, and ops still ignores events.
+		await h.restart();
+		watchApprovals();
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/bell")?.running, false);
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/own@ops")?.running, false);
+		assert.equal((await agents()).find((a) => a.id === "ops")?.subscriptionsPaused, true);
+		ring("source/bell/rang", "after-restart-paused");
+		await h.pine.bus.drain();
+		assert.equal(eventTasks(h).filter((t: any) => t.agent === "ops").length, 1);
+
+		// Resume ops: sources restart and events flow again without re-subscribing or asking approval.
+		const resumed = await callApi("POST", "/agents/ops/subscriptions", { paused: false });
+		assert.equal(resumed.status, 200);
+		assert.deepEqual(resumed.body, { subscriptions: 2, subscriptionsPaused: false });
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/own@ops")?.running, true);
+		assert.equal(h.pine.sources.list().find((s) => s.topic === "source/bell")?.running, true);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "ops", "agent.json"), "utf8")).subscriptionsPaused, undefined);
+		assert.equal(approvals.length, 0, "resuming must not trigger any approval prompt");
+
+		ring("source/own@ops/rang", "after-resume");
+		await until(() => doneFor("ops").length === 2, 6000, "ops wakes again after resume");
+		assert.ok(doneFor("ops").some((t: any) => t.prompt.includes("after-resume")));
+
+		// Unsubscribing an agent's last subscription clears subscriptionsPaused so future subscriptions start live.
+		await callApi("POST", "/agents/main/unsubscribe", { source: "bell" });
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.home, "agents", "main", "agent.json"), "utf8")).subscriptionsPaused, undefined);
+		assert.equal((await agents()).find((a) => a.id === "main")?.subscriptionsPaused, undefined);
+	} finally {
+		await h.close();
+	}
+});

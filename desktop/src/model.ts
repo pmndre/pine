@@ -1397,6 +1397,31 @@ export class Store extends Model {
 		return true;
 	}
 
+	/** Agents whose subscription pause/resume request is in flight, preventing racing double-clicks. */
+	pausingSubscriptions = new Set<string>();
+
+	/** Pause or resume an agent's event subscriptions without removing sources or asking again. */
+	async setSubscriptionsPaused(id: string, paused: boolean): Promise<void> {
+		if (this.pausingSubscriptions.has(id)) return;
+		const prev = this.agents.find((a) => a.id === id);
+		if (!prev) return;
+		this.pausingSubscriptions.add(id);
+		this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptionsPaused: paused || undefined } : a));
+		this.touch();
+		try {
+			const res = await this.attempt(() => api.setSubscriptionsPaused(id, paused));
+			if (!res) {
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: prev.subscriptions, subscriptionsPaused: prev.subscriptionsPaused } : a));
+			} else {
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: res.subscriptions || undefined, subscriptionsPaused: res.subscriptionsPaused || undefined } : a));
+				LISTS.touch();
+			}
+		} finally {
+			this.pausingSubscriptions.delete(id);
+			this.touch();
+		}
+	}
+
 	/** An agent's color, set at once: a preset, any other `#rrggbb`, or "none". */
 	async colorAgent(id: string, color: string): Promise<void> {
 		if (!(await this.attempt(() => api.updateAgent(id, { color })))) return;
@@ -2232,8 +2257,8 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.subscriptions ?? 0}|${a.subscriptionsPaused ? 1 : 0}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.subscriptions ?? 0}|${a.subscriptionsPaused ? 1 : 0}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
@@ -8122,7 +8147,7 @@ export class Store extends Model {
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
 		// A source, schedule or route added or taken away, by an agent, another UI or the CLI: the lists that show them ask again.
-		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch());
+		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch(), this.refreshAgents());
 		if (e.topic === "pine/models") {
 			this.briefDetails.clear();
 			LISTS.touch();

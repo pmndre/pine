@@ -293,9 +293,15 @@ export class SourceHost {
 		return this.cfg.routes.some((r) => r.on.some((p) => p.split("/")[0] === "source" && p.split("/")[1] === key));
 	}
 
-	/** Whether this source has a reason to run: configured as always, subscribed, or named by a route. */
+	/** Whether this source has a reason to run: configured as always, subscribed by an unpaused agent, or named by a route. */
 	private shouldRun(key: string, source: SourceConfig): boolean {
-		return source.enabled && (source.start === "always" || this.subscribersOf(key).length > 0 || this.routed(key));
+		return source.enabled && (source.start === "always" || this.hasActiveSubscribers(key) || this.routed(key));
+	}
+
+	/** Whether at least one unpaused agent listens to this source (directly or through a global subscription). */
+	private hasActiveSubscribers(key: string): boolean {
+		if (Object.values(this.cfg.agents).some((a) => !a.subscriptionsPaused && a.subscribe.some((sub) => sourceFor(this.cfg, a.id, sub.source)?.key === key))) return true;
+		return this.cfg.subscribe.some((sub) => sub.source === key && this.reached(sub).length > 0);
 	}
 
 	/** Routes came or went: a source a route now listens to is started, one nothing wants any more is stopped. */
@@ -311,11 +317,76 @@ export class SourceHost {
 		return this.cfg.subscribe.some((sub) => sub.source === key) ? ["all agents", ...own] : own;
 	}
 
-	/** The agents a subscription for everyone reaches: those that can use the source and have no entry of their own for their main conversation. */
+	/** The unpaused agents a subscription for everyone reaches: those that can use the source and have no entry of their own for their main conversation. */
 	private reached(sub: SubscriptionConfig): string[] {
 		return Object.values(this.cfg.agents)
-			.filter((a) => sourceFor(this.cfg, a.id, sub.source)?.scope === "global" && !a.subscribe.some((x) => x.source === sub.source && x.session === sub.session))
+			.filter((a) => !a.subscriptionsPaused && sourceFor(this.cfg, a.id, sub.source)?.scope === "global" && !a.subscribe.some((x) => x.source === sub.source && x.session === sub.session))
 			.map((a) => a.id);
+	}
+
+	/** How many enabled event subscriptions apply to an agent (its own plus inherited global ones), and whether it is paused. */
+	subscriptionSummary(agentId: string): { count: number; paused: boolean } {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) return { count: 0, paused: false };
+		const keys = new Set<string>();
+		for (const sub of agent.subscribe) {
+			const found = sourceFor(this.cfg, agentId, sub.source);
+			if (found?.source.enabled) keys.add(`${found.key}:${sub.session}`);
+		}
+		for (const sub of this.cfg.subscribe) {
+			const found = sourceFor(this.cfg, agentId, sub.source);
+			if (found?.scope === "global" && found.source.enabled) keys.add(`${found.key}:${sub.session}`);
+		}
+		return { count: keys.size, paused: agent.subscriptionsPaused };
+	}
+
+	/** Clear `subscriptionsPaused` once an agent has no remaining subscriptions, so a future subscription starts live. */
+	private clearPausedIfEmpty(agentId: string): void {
+		const agent = this.cfg.agents[agentId];
+		if (!agent?.subscriptionsPaused || this.subscriptionSummary(agentId).count > 0) return;
+		agent.subscriptionsPaused = false;
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			delete json.subscriptionsPaused;
+		});
+	}
+
+	/**
+	 * Pause or resume an agent's event subscriptions without removing them or asking again.
+	 * While paused, its subscription routes are taken off the router and sources with no other
+	 * active listener stop; on resume, the routes are wired again and its sources start back up.
+	 */
+	async setSubscriptionsPaused(agentId: string, paused: boolean): Promise<{ count: number; paused: boolean }> {
+		const agent = this.cfg.agents[agentId];
+		if (!agent) throw new Error(`unknown agent "${agentId}"`);
+		if (agent.subscriptionsPaused === paused) return this.subscriptionSummary(agentId);
+		editJson(path.join(agent.dir, "agent.json"), (json) => {
+			if (paused) json.subscriptionsPaused = true;
+			else delete json.subscriptionsPaused;
+		});
+		agent.subscriptionsPaused = paused;
+		const affected = new Set<string>();
+		for (const sub of agent.subscribe) {
+			const found = sourceFor(this.cfg, agentId, sub.source);
+			if (found) affected.add(found.key);
+			if (paused) this.router.remove(this.routeName(agentId, sub));
+			else if (found?.source.enabled) this.router.add(this.route(agentId, found.key, found.source, sub));
+		}
+		for (const sub of this.cfg.subscribe) {
+			const found = sourceFor(this.cfg, agentId, sub.source);
+			if (found?.scope === "global") affected.add(found.key);
+		}
+		this.wireGlobal();
+		for (const key of affected) {
+			if (paused) {
+				await this.settle(key);
+			} else {
+				const entry = this.all().find((x) => x.key === key);
+				if (entry && this.shouldRun(key, entry.source)) await this.ensure(key);
+			}
+		}
+		automationsChanged(this.bus);
+		this.log.info(`${agentId} event subscriptions ${paused ? "paused" : "resumed"}`);
+		return this.subscriptionSummary(agentId);
 	}
 
 	/** (Re)build the routes of the subscriptions for everyone. Called whenever any subscription changes, since an agent's own entry takes the place of the general one. */
@@ -521,6 +592,7 @@ export class SourceHost {
 			}
 		}, "sources-out");
 		for (const agent of Object.values(this.cfg.agents)) {
+			if (agent.subscriptionsPaused) continue;
 			for (const sub of agent.subscribe) {
 				const found = sourceFor(this.cfg, agent.id, sub.source);
 				if (found) this.router.add(this.route(agent.id, found.key, found.source, sub));
@@ -1258,9 +1330,11 @@ export class SourceHost {
 	async attach(agentId: string): Promise<void> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) return;
-		for (const sub of agent.subscribe) {
-			const found = sourceFor(this.cfg, agentId, sub.source);
-			if (found) this.router.add(this.route(agentId, found.key, found.source, sub));
+		if (!agent.subscriptionsPaused) {
+			for (const sub of agent.subscribe) {
+				const found = sourceFor(this.cfg, agentId, sub.source);
+				if (found) this.router.add(this.route(agentId, found.key, found.source, sub));
+			}
 		}
 		this.wireGlobal();
 		for (const { key, source } of this.all()) if (key.endsWith(`@${agentId}`) && this.shouldRun(key, source)) await this.ensure(key);
@@ -1311,10 +1385,15 @@ export class SourceHost {
 		});
 		agent.subscribe = [...agent.subscribe.filter((x) => !(x.source === sub.source && x.session === sub.session)), sub];
 		const route = this.route(agentId, found.key, found.source, sub);
-		this.router.add(route);
-		this.wireGlobal();
-		await this.ensure(found.key);
-		this.log.info(`${agentId} subscribed the conversation "${sub.session}" to ${found.key}`);
+		if (!agent.subscriptionsPaused) {
+			this.router.add(route);
+			this.wireGlobal();
+			await this.ensure(found.key);
+		} else {
+			this.wireGlobal();
+			automationsChanged(this.bus);
+		}
+		this.log.info(`${agentId} subscribed the conversation "${sub.session}" to ${found.key}${agent.subscriptionsPaused ? " (subscriptions paused)" : ""}`);
 		// How long events are ignored after one that woke the agent (the subscription's throttle), or how long the source
 		// has to be quiet before the agent is woken at all (its debounce), for the agent to be told.
 		return { ...this.started(found.key), session: sub.session, pauseMs: route.throttleMs, quietMs: route.debounceMs || undefined };
@@ -1333,7 +1412,8 @@ export class SourceHost {
 		});
 		this.cfg.subscribe = [...this.cfg.subscribe.filter((x) => x.source !== name), sub];
 		this.wireGlobal();
-		await this.ensure(name);
+		if (this.shouldRun(name, source)) await this.ensure(name);
+		automationsChanged(this.bus);
 		this.log.info(`all agents are subscribed to ${name}`);
 		return { ...this.started(name), agents: this.reached(sub) };
 	}
@@ -1357,8 +1437,10 @@ export class SourceHost {
 		});
 		agent.subscribe = agent.subscribe.filter((x) => !gone.includes(x));
 		for (const g of gone) this.router.remove(this.routeName(agentId, g));
+		this.clearPausedIfEmpty(agentId);
 		this.wireGlobal();
 		if (found) await this.settle(found.key);
+		automationsChanged(this.bus);
 		this.log.info(`${agentId} unsubscribed ${gone.map((g) => `"${g.session}"`).join(", ")} from ${found?.key ?? name}`);
 		return gone.map((g) => g.session);
 	}
@@ -1370,8 +1452,10 @@ export class SourceHost {
 			if (!json.subscribe.length) delete json.subscribe;
 		});
 		this.cfg.subscribe = this.cfg.subscribe.filter((x) => x.source !== name);
+		for (const a of Object.values(this.cfg.agents)) this.clearPausedIfEmpty(a.id);
 		this.wireGlobal();
 		await this.settle(name);
+		automationsChanged(this.bus);
 		this.log.info(`the subscription of all agents to ${name} ended`);
 		return true;
 	}
