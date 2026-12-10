@@ -70,7 +70,7 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 		<Dialog open onOpenChange={(open) => open || s.closeAsking()}>
 			<DialogContent showCloseButton={false} initialFocus={fields.length ? first : true} className="sm:max-w-xl" data-dialog="approval" data-tool={req.tool} data-inputs={fields.length || undefined}>
 				<DialogHeader>
-					<DialogTitle className="flex items-start gap-2 leading-snug"><TriangleAlertIcon className="size-4 shrink-0 translate-y-0.5 text-warn" /> {fields.length ? "Approval needed, plus something only you can provide" : "Approval needed"}</DialogTitle>
+					<DialogTitle className="flex items-start gap-2 leading-snug"><span className="flex h-[1lh] shrink-0 items-center"><TriangleAlertIcon className="text-warn" /></span> {fields.length ? "Approval needed, plus something only you can provide" : "Approval needed"}</DialogTitle>
 				</DialogHeader>
 				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent className="flex flex-col gap-3 px-4 select-text">

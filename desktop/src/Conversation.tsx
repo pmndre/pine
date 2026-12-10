@@ -797,10 +797,10 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
 			{/* The tone and the kind are said as data: the tests find the note by them. As stock's Checkpoint: the
 			    label and its buttons in the MarkerContent, inline-flex with a gap-2. */}
 			<Marker data-tone={item.tone} data-kind={item.kind} className="select-text">
-				<MarkerIcon className={MARKER_ICON_TOP}>
+				<MarkerIcon>
 					<Undo2Icon />
 				</MarkerIcon>
-				<MarkerContent className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+				<MarkerContent className="inline-flex items-center gap-2">
 					{item.text}
 					{item.more?.length ? (
 						<Popover>

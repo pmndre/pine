@@ -341,7 +341,7 @@ export function SettingsItem(props: SettingsItemProps) {
 			)}
 			{...rest}
 		>
-			{media ? <ItemMedia variant={mediaVariant} className={cn(mediaVariant === "icon" && "self-start translate-y-0.5")}>{media}</ItemMedia> : null}
+			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
 			<ItemContent className={cn("min-w-0", contentClassName)}>
 				<ItemTitle className={cn("flex-wrap", titleClassName)}>{title}</ItemTitle>
 				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", descriptionClassName)}>{line}</ItemDescription>)}
@@ -1251,11 +1251,9 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 											{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 											<SettingsItem
 												variant="default"
-												className="flex-nowrap"
 												media={added ? <PlusIcon /> : <FolderIcon />}
 												mediaVariant="icon"
-												title={<span className={cn("font-mono break-all", dropped && "line-through")}>{tilde(p)}</span>}
-												actionsClassName="shrink-0 self-start"
+												title={<span className={cn("font-mono", dropped && "line-through")}>{tilde(p)}</span>}
 												actions={<>
 													<Badge variant="secondary">{`${write ? "read and write" : "read only"}${added ? ", not saved yet" : ""}`}</Badge>
 													<HoverTooltip>
