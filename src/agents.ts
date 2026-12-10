@@ -958,6 +958,7 @@ export class AgentManager {
 		this.goals = new Goals(this, deps.log, sessionKey);
 		this.swarms = new Swarms(this, deps.log, sessionKey);
 		this.programs.onEnded = (conversation) => void this.tellEnded(conversation);
+		this.programs.onChange = (conversation) => this.backgroundChanged(conversation);
 		this.snapshots = new Snapshots(path.join(deps.cfg.dataDir, "snapshots"));
 		this.turns = new Turns({ kv: deps.kv, tasks: deps.tasks, snapshots: this.snapshots, log: deps.log });
 		for (const key of this.kv.keys("allowed:")) {
@@ -1122,6 +1123,26 @@ export class AgentManager {
 		const job = this.programs.start({ conversation: live.perm, agent: agent.id, command, prefix, cwd: roots.cwd, env: shellEnv(agent, roots, {}, live.wide()), dir: path.join(roots.sandboxHome, "tmp", "background"), reply: live.current?.task.reply, tainted: live.tainted });
 		this.log.info(`conversation ${live.perm}: started the background command ${job.id} (${truncate(command, 80)})`);
 		return { content: [{ type: "text" as const, text: startedText(job) }], details: {} };
+	}
+
+	/** Tell connected UIs when a conversation's active background commands change. */
+	private backgroundChanged(conversation: string): void {
+		const sep = conversation.indexOf(":");
+		if (sep < 0) return;
+		const agent = conversation.slice(0, sep);
+		const session = conversation.slice(sep + 1);
+		const jobs = this.programs.active().filter((j) => j.conversation === conversation);
+		const stepsInProgress = jobs.length > 0 && this.todos(conversation).some((t) => t.status === "in_progress");
+		this.bus.publish(
+			"pine/background",
+			{
+				agent,
+				session,
+				jobs: jobs.map((j) => ({ id: j.id, command: truncate(j.command, 200), started: j.started, ports: j.ports })),
+				stepsInProgress,
+			},
+			{ persist: false, source: "pine" },
+		);
 	}
 
 	/**
@@ -2406,6 +2427,15 @@ export class AgentManager {
 						...(origin ? { origin } : {}),
 					};
 				}),
+			background: this.programs.active().map((j) => ({
+				id: j.id,
+				agent: j.agent,
+				session: j.conversation.slice(j.agent.length + 1),
+				command: truncate(j.command, 200),
+				started: j.started,
+				ports: j.ports,
+				stepsInProgress: this.todos(j.conversation).some((t) => t.status === "in_progress"),
+			})),
 			sessions: [...this.lives.values()].map((l) => ({ agent: l.agent.id, session: l.key, busy: Boolean(l.current), tainted: l.tainted, trust: l.trust, mode: l.mode(), context: contextOf(l.session, this.acp), cost: sessionCostOf(l.session, this.acp), quota: this.quotas.get(l.session?.model?.provider) })),
 			modes: Object.fromEntries(Object.values(this.cfg.agents).map((a) => [a.id, a.mode])),
 		};
@@ -7368,6 +7398,7 @@ export class AgentManager {
 		this.kv.set(`todos:${live.perm}`, list);
 		const ev = this.bus.publish(`agent/${live.agent.id}/todos`, { task: task.meta.root ?? task.id, root: task.meta.root ?? task.id, agent: live.agent.id, session: live.perm.slice(live.agent.id.length + 1), depth: 0, items: list }, { persist: false, source: `agent:${live.agent.id}` });
 		this.appendLive(this.liveTurns.has(task.id) ? task.id : (task.meta.root ?? task.id), ev);
+		if (this.programs.running(live.perm).length) this.backgroundChanged(live.perm);
 		return list;
 	}
 
@@ -7376,6 +7407,7 @@ export class AgentManager {
 		this.kv.set(`todos:${live.perm}`, []);
 		const ev = this.bus.publish(`agent/${live.agent.id}/todos`, { task: task.meta.root ?? task.id, root: task.meta.root ?? task.id, agent: live.agent.id, session: live.perm.slice(live.agent.id.length + 1), depth: 0, items: [] }, { persist: false, source: `agent:${live.agent.id}` });
 		this.appendLive(this.liveTurns.has(task.id) ? task.id : (task.meta.root ?? task.id), ev);
+		if (this.programs.running(live.perm).length) this.backgroundChanged(live.perm);
 	}
 
 	/** The Design pane state for a conversation (open artboards, selected element, pinned annotations). */

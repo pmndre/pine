@@ -310,6 +310,8 @@ export class Programs {
 	private dir: string;
 	/** Background commands by token: those being run, and those that have ended and were not told yet. */
 	private jobs = new Map<string, Background>();
+	/** Last observed listening TCP ports for each background command, updated when `list` inspects processes. */
+	private jobPorts = new Map<string, number[]>();
 	/** Those of them that an earlier daemon started: this one is not their parent and has to look. */
 	private adopted = new Set<string>();
 	private telling = new Map<string, NodeJS.Timeout>();
@@ -320,6 +322,8 @@ export class Programs {
 	private snapshotOverride?: (ids: Set<number>) => Snapshot | undefined;
 	/** Called a moment after background commands of a conversation have ended: `ended` has them. */
 	onEnded?: (conversation: string) => void;
+	/** Called whenever a conversation's active background commands change (started, ended, stopped, or listening state changed). */
+	onChange?: (conversation: string) => void;
 
 	/** `dir` lies in pine's home, where no agent can write: an agent cannot put a group on a list. */
 	constructor(dir: string, opts?: { snapshot?: (ids: Set<number>) => Snapshot | undefined }) {
@@ -375,6 +379,7 @@ export class Programs {
 
 	private drop(job: Background): void {
 		this.jobs.delete(job.token);
+		this.jobPorts.delete(job.token);
 		this.adopted.delete(job.token);
 		for (const kind of ["json", "exit"] as const) fs.rmSync(this.record(job.token, kind), { force: true });
 	}
@@ -399,7 +404,13 @@ export class Programs {
 		this.save(job);
 		fs.appendFileSync(this.file(o.conversation), `${child.pid}\n`);
 		child.once("exit", (code, signal) => this.settle(job, { code: code ?? undefined, signal: signal ?? undefined, seconds: Math.round((Date.now() - job.started) / 1000) }));
+		this.onChange?.(o.conversation);
 		return job;
+	}
+
+	/** All background commands across all conversations that are still running and have not been stopped. */
+	active(): Array<Background & { ports: number[] }> {
+		return [...this.jobs.values()].filter((j) => !j.ended && !j.stopped).map((j) => ({ ...j, ports: this.jobPorts.get(j.token) ?? [] }));
 	}
 
 	/** The files that an agent's background commands which are still being run write their output to. */
@@ -428,10 +439,15 @@ export class Programs {
 		this.adopted.delete(job.token);
 		job.ended = ended;
 		// What the agent stopped itself, the tool has told it. A conversation that was reset is told nothing.
-		if (job.stopped === "agent" || job.stopped === "reset") return this.drop(job);
+		if (job.stopped === "agent" || job.stopped === "reset") {
+			this.drop(job);
+			this.onChange?.(job.conversation);
+			return;
+		}
 		// Kept until the conversation has been told, also over a restart.
 		this.save(job);
 		fs.rmSync(this.record(job.token, "exit"), { force: true });
+		this.onChange?.(job.conversation);
 		this.remind(job.conversation);
 	}
 
@@ -616,13 +632,22 @@ export class Programs {
 		}
 		const pids = left.flatMap((p) => p.rows.map((r) => r.pid));
 		const ports = snap.ports ? filterPorts(snap.ports, pids) : listening(pids);
-		return left.map(({ id, rows, job }) => {
+		let portsChanged = false;
+		const programs = left.map(({ id, rows, job }) => {
 			// The program is what listens; failing that, what has been there longest.
 			const main = rows.find((r) => ports.has(r.pid)) ?? [...rows].sort((a, b) => b.seconds - a.seconds || a.pid - b.pid)[0];
 			const program = { id, command: main.command, processes: rows.length, ports: [...new Set(rows.flatMap((r) => ports.get(r.pid) ?? []))].sort((a, b) => a - b), seconds: Math.max(...rows.map((r) => r.seconds)) };
+			if (job) {
+				const hadPorts = (this.jobPorts.get(job.token)?.length ?? 0) > 0;
+				const hasPorts = program.ports.length > 0;
+				this.jobPorts.set(job.token, program.ports);
+				if (hadPorts !== hasPorts) portsChanged = true;
+			}
 			// A background command is named by what the agent ran, and the shell that waits for it is not counted.
 			return job ? { ...program, command: job.command, processes: Math.max(1, rows.length - 1), background: true, output: job.output } : program;
 		});
+		if (portsChanged) this.onChange?.(conversation);
+		return programs;
 	}
 
 	/**
@@ -645,6 +670,7 @@ export class Programs {
 		if (job) {
 			job.stopped = by;
 			this.save(job);
+			this.onChange?.(conversation);
 		}
 		setTimeout(() => {
 			if (this.list(conversation).some((p) => p.id === id)) signal("SIGKILL");
@@ -676,15 +702,18 @@ export class Programs {
 	stopAll(conversation: string): number {
 		const running = this.list(conversation);
 		for (const p of running) this.stop(conversation, p.id, "reset");
+		let changed = false;
 		// Nothing is told to a conversation that is no longer what it was.
 		for (const job of [...this.jobs.values()]) {
 			if (job.conversation !== conversation) continue;
 			if (job.ended) this.drop(job);
 			else {
+				if (!job.stopped) changed = true;
 				job.stopped = "reset";
 				this.save(job);
 			}
 		}
+		if (changed) this.onChange?.(conversation);
 		clearTimeout(this.telling.get(conversation));
 		this.telling.delete(conversation);
 		return running.length;

@@ -345,7 +345,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
-	const elapsed = useElapsed(standing === "working" ? s.busySince.get(key) : undefined);
+	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);

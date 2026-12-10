@@ -126,7 +126,11 @@ export function AgentView({ tab }: { tab: Tab }) {
 	const loads = (extensions.data ?? []).filter((x) => x.scope === "global" || x.agent === id);
 	const tools = (servers.data ?? []).filter((x) => x.enabled && x.agents.includes(id) && (!x.session || x.session === tab.session));
 	const helpers = [...tab.children].reverse().slice(0, 8);
-	const elsewhere = [...s.busy].filter(([key, tasks]) => tasks.size && key.startsWith(`${id}:`) && key !== tab.key).map(([key]) => key.slice(id.length + 1));
+	const bg = s.workingBackgrounds(id, tab.session);
+	const elsewhereSet = new Set<string>();
+	for (const [key, tasks] of s.busy) if (tasks.size && key.startsWith(`${id}:`) && key !== tab.key) elsewhereSet.add(key.slice(id.length + 1));
+	for (const key of s.backgrounds.keys()) if (key.startsWith(`${id}:`) && key !== tab.key && s.hasWorkingBackground(id, key.slice(id.length + 1))) elsewhereSet.add(key.slice(id.length + 1));
+	const elsewhere = [...elsewhereSet];
 	// What was typed into the agent's files and not saved yet. It is kept while the lists are asked again
 	// (after each turn), and dropped with the agent.
 	const unsaved = detail.data ? changedFiles(detail.data.files, texts) : [];
@@ -165,10 +169,10 @@ export function AgentView({ tab }: { tab: Tab }) {
 					</div>
 				</header>
 
-				{tab.busy || helpers.length || elsewhere.length ? (
+				{tab.busy || bg.length || helpers.length || elsewhere.length ? (
 					<AgentSection title="At work">
 						<ItemGroup>
-							{tab.busy ? <AgentRow media={<Pulse />} title="this conversation" about={`${tab.thinking ? "thinking" : "working"}${tab.toolCalls ? ` · ${plural(tab.toolCalls, "tool call")}` : ""}`} /> : null}
+							{tab.busy ? <AgentRow media={<Pulse />} title="this conversation" about={`${tab.thinking ? "thinking" : "working"}${tab.toolCalls ? ` · ${plural(tab.toolCalls, "tool call")}` : ""}`} /> : bg.length ? <AgentRow media={<Pulse />} title="this conversation" about={`${plural(bg.length, "background command")} running`} onOpen={() => void s.command("code-running")} /> : null}
 							{helpers.map(([task, c]) => <AgentRow key={task} media={c.running ? <Pulse /> : <CheckIcon />} title={c.agent} about={`${childKind(c.kind)} #${task}: ${c.label}`} onOpen={() => void s.openTask(task)} />)}
 							{elsewhere.map((session) => <AgentRow key={session} media={<Pulse />} title={session} about={`another conversation with ${id}`} onOpen={() => void s.openTab(id, session)} />)}
 						</ItemGroup>

@@ -6,3 +6,8 @@ export const STANDING_WEIGHT: Record<Standing, number> = { waits: 5, failed: 4, 
 
 /** A few words for each, after an agent's name: "scout working". */
 export const STANDING_WORD: Record<Standing, string> = { waits: "needs you", working: "working", queued: "queued", failed: "failed", unread: "new answer" };
+
+/** Whether a background command counts as active work: any finite command (not listening on a port), or any background command while a step is in progress. A parked server listening on a port with no open step stays quiet. */
+export function isWorkingBackground(job: { ports?: readonly number[] }, hasStepInProgress: boolean): boolean {
+	return hasStepInProgress || !job.ports?.length;
+}

@@ -8,7 +8,7 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -24,7 +24,7 @@ import { computerWord, deviceWord, homeScreenKeeps, httpService, isConnecting, i
 import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.ts";
 import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
-import { STANDING_WEIGHT, type Standing } from "./standing.ts";
+import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 
@@ -848,6 +848,9 @@ export class Store extends Model {
 	queued = new Map<string, Map<number, QueuedTask>>();
 	/** Running child tasks (sub-agents and one-off delegated runs) keyed by task id, shown under their parent conversation in the side bar. */
 	subtasks = new Map<number, ActiveSubtask>();
+	/** Running background commands (`bash` with `background: true`) per conversation ("agent:session"). */
+	backgrounds = new Map<string, BackgroundJob[]>();
+	private backgroundsV = 0;
 	/** Git summary per repository folder path, for the side bar. */
 	gitFolders = new Map<string, GitBrief>();
 	/** Git summary per worktree conversation ("agent:session"), compared against its base branch. */
@@ -1351,6 +1354,13 @@ export class Store extends Model {
 				map.set(moved(key), value);
 			}
 		}
+		for (const [key, jobs] of [...this.backgrounds]) {
+			const nextKey = moved(key);
+			if (nextKey === key) continue;
+			this.backgrounds.delete(key);
+			this.backgrounds.set(nextKey, jobs.map((j) => ({ ...j, agent: to })));
+			this.backgroundsV++;
+		}
 		for (const [key, value] of [...this.scrolls]) {
 			const next = key.startsWith(`chat:${from}:`)
 				? `chat:${to}${key.slice(5 + from.length)}`
@@ -1761,6 +1771,8 @@ export class Store extends Model {
 		this.busySince = new Map();
 		this.queued = new Map();
 		this.subtasks = new Map();
+		this.backgrounds = new Map();
+		this.backgroundsV++;
 		this.gitFolders = new Map();
 		this.gitWorktrees = new Map();
 		this.ended = new Map();
@@ -2427,6 +2439,7 @@ export class Store extends Model {
 		busySize: number;
 		queuedSize: number;
 		subtasksSize: number;
+		backgroundsV: number;
 		standingBySession?: Map<string, Standing>;
 		standingByAgent?: Map<string, Standing>;
 		allEntries?: Entry[];
@@ -2455,6 +2468,7 @@ export class Store extends Model {
 			m.busySize === this.busy.size &&
 			m.queuedSize === this.queued.size &&
 			m.subtasksSize === this.subtasks.size &&
+			m.backgroundsV === this.backgroundsV &&
 			m.convRefs.every(([id, ref, len]) => {
 				const cur = this.conversations.get(id);
 				return cur === ref && cur.length === len;
@@ -2475,6 +2489,7 @@ export class Store extends Model {
 			busySize: this.busy.size,
 			queuedSize: this.queued.size,
 			subtasksSize: this.subtasks.size,
+			backgroundsV: this.backgroundsV,
 		};
 		this.sideMemo = next;
 		return next;
@@ -2502,6 +2517,14 @@ export class Store extends Model {
 		}
 		for (const sub of this.subtasks.values()) {
 			raiseSession(`${sub.origin.agent}:${sub.origin.session}`, "working");
+		}
+		for (const [key] of this.backgrounds) {
+			const sep = key.indexOf(":");
+			if (sep < 0) continue;
+			const agent = key.slice(0, sep);
+			const session = key.slice(sep + 1);
+			if (!this.hasWorkingBackground(agent, session)) continue;
+			raiseSession(key, "working");
 		}
 		for (const [key, tasks] of this.queued) {
 			if (!tasks.size || !key.includes(":")) continue;
@@ -3166,7 +3189,7 @@ export class Store extends Model {
 	calling(agent: string): { agent: string; session: string; standing: Standing } | undefined {
 		const sessions = new Set<string>();
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent) sessions.add(t.session);
-		for (const key of [...this.busy.keys(), ...this.queued.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
+		for (const key of [...this.busy.keys(), ...this.backgrounds.keys(), ...this.queued.keys(), ...this.ended.keys()]) if (key.startsWith(`${agent}:`)) sessions.add(key.slice(agent.length + 1));
 		for (const sub of this.subtasks.values()) if (sub.origin.agent === agent) sessions.add(sub.origin.session);
 		let most: { agent: string; session: string; standing: Standing } | undefined;
 		for (const session of sessions) {
@@ -3198,14 +3221,50 @@ export class Store extends Model {
 		return best;
 	}
 
+	/** Active background commands of a conversation that represent ongoing work (excluding parked servers with no open step). */
+	workingBackgrounds(agent: string, session: string): BackgroundJob[] {
+		const jobs = this.backgrounds.get(`${agent}:${session}`);
+		if (!jobs?.length) return [];
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const hasStepInProgress = tab?.steps ? tab.steps.items.some((s) => s.status === "in_progress") : jobs.some((j) => j.stepsInProgress);
+		return jobs.filter((j) => {
+			const livePorts = tab?.programs.find((p) => p.id === j.id)?.ports;
+			return isWorkingBackground({ ports: livePorts?.length ? livePorts : j.ports }, hasStepInProgress);
+		});
+	}
+
+	hasWorkingBackground(agent: string, session: string): boolean {
+		return this.workingBackgrounds(agent, session).length > 0;
+	}
+
+	/** Whether a tab has active work underway: a running turn, a working background command, or a running sub-task. */
+	isWorking(tab: Tab): boolean {
+		if (tab.busy) return true;
+		if (tab.kind !== "chat") return false;
+		return this.hasWorkingBackground(tab.agent, tab.session) || [...tab.children.values()].some((c) => c.running);
+	}
+
+	/** When the conversation's active work started (for the live elapsed clock): turn start if busy, else earliest working background command. */
+	workingSince(agent: string, session: string): number | undefined {
+		const since = this.busySince.get(`${agent}:${session}`);
+		if (since !== undefined) return since;
+		const bg = this.workingBackgrounds(agent, session);
+		return bg.length ? Math.min(...bg.map((j) => j.started)) : undefined;
+	}
+
 	/** Whether an agent is at work in a conversation, open in a tab or not. */
 	isBusy(agent: string, session?: string): boolean {
 		if (session !== undefined) {
 			if ((this.busy.get(`${agent}:${session}`)?.size ?? 0) > 0) return true;
+			if (this.hasWorkingBackground(agent, session)) return true;
 			for (const s of this.subtasks.values()) if (s.origin.agent === agent && s.origin.session === session) return true;
 			return false;
 		}
 		for (const [key, tasks] of this.busy) if (tasks.size && key.startsWith(`${agent}:`)) return true;
+		for (const key of this.backgrounds.keys()) {
+			if (!key.startsWith(`${agent}:`)) continue;
+			if (this.hasWorkingBackground(agent, key.slice(agent.length + 1))) return true;
+		}
 		for (const s of this.subtasks.values()) if (s.origin.agent === agent) return true;
 		return false;
 	}
@@ -6144,6 +6203,7 @@ export class Store extends Model {
 				busy: [...this.busy].map(([k, v]) => [k, [...v], this.busySince.get(k)]),
 				queued: [...this.queued].map(([k, m]) => [k, [...m.values()]]),
 				subtasks: [...this.subtasks],
+				backgrounds: [...this.backgrounds],
 				modes: this.agents.map((a) => [a.id, a.mode]),
 			});
 			const before = snap();
@@ -6214,6 +6274,26 @@ export class Store extends Model {
 				if (typeof r.started === "number") this.busySince.set(key, r.started);
 				else if (!this.busySince.has(key)) this.busySince.set(key, Date.now());
 			}
+			if (s.background !== undefined) {
+				const prevBg = JSON.stringify([...this.backgrounds]);
+				const affected = new Set(this.backgrounds.keys());
+				this.backgrounds.clear();
+				for (const j of s.background) {
+					const key = `${j.agent}:${j.session}`;
+					affected.add(key);
+					const list = this.backgrounds.get(key) ?? [];
+					list.push(j);
+					this.backgrounds.set(key, list);
+				}
+				if (JSON.stringify([...this.backgrounds]) !== prevBg) {
+					this.backgroundsV++;
+					for (const tab of this.tabs) {
+						if (tab.kind !== "chat" || !affected.has(`${tab.agent}:${tab.session}`)) continue;
+						if (tab.steps) tab.steps.v++;
+						tab.touch();
+					}
+				}
+			}
 			this.installWhenDone();
 			for (const x of s.sessions) {
 				const open = this.tabs.find((t) => t.kind === "chat" && t.agent === x.agent && t.session === x.session);
@@ -6280,7 +6360,7 @@ export class Store extends Model {
 	private tickPrograms(): void {
 		const t = this.active;
 		if (!t || t.kind !== "chat" || this.service.status !== "ready") return;
-		if (!t.programsRead || t.programs.length || t.busy || Date.now() < t.programsWatchUntil || (this.shown("code") && this.codeView === "running")) void this.pollPrograms();
+		if (!t.programsRead || t.programs.length || t.busy || this.backgrounds.has(`${t.agent}:${t.session}`) || Date.now() < t.programsWatchUntil || (this.shown("code") && this.codeView === "running")) void this.pollPrograms();
 	}
 
 	private async pollPrograms(): Promise<void> {
@@ -6289,9 +6369,15 @@ export class Store extends Model {
 		const list = await api.programs(t.agent, t.session).catch(() => undefined);
 		// A failed poll still ends the first read: Running shows its empty state rather than skeleton lines forever.
 		if (!list) return void (!t.programsRead && ((t.programsRead = true), t.touch()));
-		const changed = !t.programsRead || list.length !== t.programs.length || list.some((p, i) => p.id !== t.programs[i]?.id);
+		const portsChanged = list.length !== t.programs.length || list.some((p, i) => p.id !== t.programs[i]?.id || p.ports.join(",") !== t.programs[i]?.ports.join(","));
+		const changed = !t.programsRead || portsChanged;
 		t.programs = list;
 		t.programsRead = true;
+		if (portsChanged && this.backgrounds.has(`${t.agent}:${t.session}`)) {
+			this.backgroundsV++;
+			if (t.steps) t.steps.v++;
+			this.touch();
+		}
 		if (changed || (list.length > 0 && this.shown("code") && this.codeView === "running")) t.touch();
 	}
 
@@ -7970,6 +8056,36 @@ export class Store extends Model {
 			return;
 		}
 		if (e.topic === "pine/conversation") return void (WORK.touch(), this.followed(p));
+		if (e.topic === "pine/background" && typeof p.agent === "string" && typeof p.session === "string") {
+			const key = `${p.agent}:${p.session}`;
+			const rawJobs: Array<{ id: number; command: string; started: number; ports?: number[] }> = Array.isArray(p.jobs) ? p.jobs : [];
+			const stepsInProgress = p.stepsInProgress === true;
+			if (rawJobs.length) {
+				this.backgrounds.set(
+					key,
+					rawJobs.map((j) => ({
+						id: Number(j.id),
+						agent: p.agent,
+						session: p.session,
+						command: String(j.command ?? ""),
+						started: Number(j.started) || e.ts || Date.now(),
+						ports: Array.isArray(j.ports) ? j.ports.map(Number) : [],
+						stepsInProgress,
+					})),
+				);
+			} else {
+				this.backgrounds.delete(key);
+			}
+			this.backgroundsV++;
+			this.dirty.add(this);
+			for (const tab of this.tabs) {
+				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session) continue;
+				if (tab.steps) tab.steps.v++;
+				this.dirty.add(tab);
+				if (tab === this.active) void this.pollPrograms();
+			}
+			return;
+		}
 		// A board changed: the tab in front asks again if it is one of its own. (It says which board, and nothing of what is on it.)
 		if (e.topic === "pine/board") {
 			WORK.touch();
@@ -8021,7 +8137,19 @@ export class Store extends Model {
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));
 		if (kind === "swarm") return (WORK.touch(), this.swarmEvent(p));
-		if (kind === "todos") WORK.touch();
+		if (kind === "todos") {
+			WORK.touch();
+			if (typeof p.agent === "string" && typeof p.session === "string") {
+				const key = `${p.agent}:${p.session}`;
+				const existing = this.backgrounds.get(key);
+				if (existing?.length) {
+					const inProg = Array.isArray(p.items) && p.items.some((t: { status?: string }) => t.status === "in_progress");
+					this.backgrounds.set(key, existing.map((j) => ({ ...j, stepsInProgress: inProg })));
+					this.backgroundsV++;
+					this.dirty.add(this);
+				}
+			}
+		}
 
 		// Running sub-agents and one-off delegated tasks: listed under their parent conversation in the side bar until done.
 		if (typeof p.task === "number") {
@@ -8103,8 +8231,9 @@ export class Store extends Model {
 				const stillBusy = (this.busy.get(key)?.size ?? 0) > 0;
 				const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 				const loopActive = tab?.goal?.status === "active" || tab?.swarm?.status === "active";
+				const bgActive = status === "done" && this.hasWorkingBackground(p.agent, p.session);
 				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
-				if (!front && !stillBusy && !loopActive && !noReply && (status === "failed" || status === "done")) {
+				if (!front && !stillBusy && !loopActive && !bgActive && !noReply && (status === "failed" || status === "done")) {
 					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
 				}
 				this.dirty.add(this);
@@ -8343,9 +8472,16 @@ export class Store extends Model {
 			}
 			const ended = this.ended.get(`${agent}:${session}`);
 			if (ended) this.ended.delete(`${agent}:${session}`), this.ended.set(`${agent}:${p.to}`, ended);
+			const bg = this.backgrounds.get(`${agent}:${session}`);
+			if (bg) {
+				this.backgrounds.delete(`${agent}:${session}`);
+				this.backgrounds.set(`${agent}:${p.to}`, bg.map((j) => ({ ...j, session: p.to })));
+				this.backgroundsV++;
+			}
 			void this.refreshTaints();
 		} else if (p.change === "remove") {
 			const key = `${agent}:${session}`;
+			if (this.backgrounds.delete(key)) this.backgroundsV++;
 			const queue = this.ownRemoves.get(key);
 			const mark = queue?.shift();
 			if (queue && !queue.length) this.ownRemoves.delete(key);
@@ -8581,6 +8717,7 @@ export class Store extends Model {
 					failed: 0,
 				};
 				tab.children.set(p.task, { agent: p.agent, kind: p.kind, label: short(oneLine(String(p.label ?? p.prompt ?? "")), 60), running: true, part, calls: new Set() });
+				if (tab.steps) tab.steps.v++;
 				this.did(tab, part, at);
 				break;
 			}
@@ -8742,7 +8879,10 @@ export class Store extends Model {
 					} else this.did(tab, { p: "child", task: p.task, agent: p.agent, kind: what, label: child?.label ?? "", status: p.status, how, tools: n, depth }, at);
 					// A sub-agent that worked after its conversation's turn (the check of a swarm's answer, which pine starts
 					// itself, or a pool's sub-agent that outlived the turn): no end of a turn follows that would close the group.
-					if (!tab.busy && ![...tab.children.values()].some((c) => c.running)) this.endWork(tab, at);
+					if (!tab.busy && ![...tab.children.values()].some((c) => c.running)) {
+						if (tab.steps) tab.steps.v++;
+						this.endWork(tab, at);
+					}
 					break;
 				}
 				const item = tab.answers.get(p.task);

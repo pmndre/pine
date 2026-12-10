@@ -960,7 +960,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		case "questions":
 			return <Questions item={item} tab={tab} open={openQuestions} />;
 		case "steps":
-			return <Steps items={item.items} live={item === tab.steps && tab.busy} />;
+			return <Steps items={item.items} live={item === tab.steps && store.isWorking(tab)} />;
 		case "media":
 			return item.kind === "image" ? (
 				<Picture url={item.url} name={item.name} />
@@ -1284,7 +1284,8 @@ function FindBar({ root, close, initial }: { root: () => HTMLElement | null; clo
 
 /** The line above the input: what is going on right now, and the way to stop it. */
 export function StatusLine({ tab }: { tab: Tab }) {
-	useTick(1000, tab.busy || tab.isQueued);
+	const bg = tab.kind === "chat" ? store.workingBackgrounds(tab.agent, tab.session) : [];
+	useTick(1000, tab.busy || tab.isQueued || bg.length > 0);
 	// What this conversation was asked. A question of another conversation this tab holds (that one has no
 	// tab of its own) is said as waiting there, and never answered from here.
 	const waiting = [...tab.approvals.values()].filter((a) => !isPick(a.req) || store.ownAsk(tab, a.req));
@@ -1325,6 +1326,17 @@ export function StatusLine({ tab }: { tab: Tab }) {
 		if (held) return line(<TriangleAlertIcon />, `${held.req.agent} has a question for you in another conversation.`, <Button variant="outline" size="xs" data-action="go" onClick={() => void store.goToAsk(held.req)}>Go there</Button>, true, "question-elsewhere");
 		if (elsewhere) return line(<TriangleAlertIcon />, `${elsewhere.agent} · ${elsewhere.session} is waiting for you.`, <Button variant="outline" size="xs" data-action="go" onClick={() => store.activate(elsewhere)}>Go there</Button>, true, "waiting-elsewhere");
 		if (helpers) return line(<Pulse className="size-1.5" />, `${plural(helpers, "sub-task")} running`, undefined, false, "subtasks");
+		if (bg.length) {
+			const secs = Math.max(0, Math.round((Date.now() - Math.min(...bg.map((b) => b.started))) / 1000));
+			const steps = tab.steps?.items ?? [];
+			const at = steps.findIndex((s) => s.status === "in_progress");
+			const parts = [
+				`${plural(bg.length, "background command")} running`,
+				clock(secs),
+				at >= 0 ? `step ${at + 1} of ${steps.length}` : "",
+			].filter(Boolean);
+			return line(<Pulse className="size-1.5" />, parts.join(" · "), <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "background");
+		}
 		if (tab.programs.length) return line(<PlayIcon />, `${plural(tab.programs.length, "program")} still running`, <Button variant="ghost" size="xs" data-action="show" onClick={() => void store.command("code-running")}>Show</Button>, false, "programs");
 		return null;
 	}

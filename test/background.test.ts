@@ -73,11 +73,16 @@ test("background: the call returns at once, the output can be read meanwhile, an
 	const run = (steps: any[], session?: string) => h.pine.agents.run({ agent: "main", prompt: mockMsg(steps), ...(session ? { session } : {}), ...owner });
 	const records = () => fs.readdirSync(path.join(h.pine.cfg.dataDir, "programs", "background"));
 
+	const bgEvents: any[] = [];
+	const unsubBg = h.pine.bus.subscribe("pine/background", (e) => { bgEvents.push(e.payload); });
+	t.after(unsubBg);
+
 	// The run is over while the command is not.
 	const command = waits("go", "exit 3");
-	assert.equal((await run([{ tools: [background(command)] }, { text: "started" }])).text, "started");
+	assert.equal((await run([{ tools: [{ name: "todo", args: { items: [{ text: "Run checks", status: "in_progress" }] } }, background(command)] }, { text: "started" }])).text, "started");
 	const [job] = running();
 	assert.ok(job && !gone(job.id), "the command is still being run");
+	assert.ok(bgEvents.some((p) => p.agent === "main" && p.session === "main" && p.jobs?.some((j: any) => j.id === job.id) && p.stepsInProgress === true), "pine/background reports active job with stepsInProgress");
 	const said = h.toolResults().at(-1)!;
 	assert.ok(said.includes(`Started in the background as ${job.id}.`) && said.includes(job.output) && /Do not wait for it and do not check on it in a loop/.test(said), said);
 	// Its output lies in the agent's own temp folder; what pine knows about it lies in pine's data, closed to the agent.
@@ -89,6 +94,8 @@ test("background: the call returns at once, the output can be read meanwhile, an
 	const headers = { authorization: `Bearer ${h.pine.token}`, "content-type": "application/json" };
 	const got = (await (await fetch(`http://127.0.0.1:${h.pine.http!.port}/agents/main/programs?session=main`, { headers })).json()) as any[];
 	assert.deepEqual(got.map((p) => [p.id, p.background, p.output]), [[job.id, true, job.output]]);
+	const st = (await (await fetch(`http://127.0.0.1:${h.pine.http!.port}/status`, { headers })).json()) as any;
+	assert.deepEqual(st.background.map((b: any) => [b.id, b.agent, b.session, b.stepsInProgress]), [[job.id, "main", "main", true]]);
 
 	// The agent looks at the output so far with its ordinary file tool, and its note names the command.
 	await run([{ tools: [call("read", { path: job.output })] }, { text: "looked" }]);
@@ -109,6 +116,8 @@ test("background: the call returns at once, the output can be read meanwhile, an
 	const heard = h.mock.state.requests.at(-1).body.messages.map((m: any) => `${m.role}: ${rawTextOf(m.content)}`).join("\n");
 	assert.ok(heard.includes("assistant: started") && heard.includes(`Command ${job.id}: `), "the model reads it after what was said before");
 	assert.deepEqual([running(), h.pine.agents.programsOf("main", "main"), records()], [[], [], []]);
+	assert.deepEqual(h.pine.agents.status().background, []);
+	assert.ok(bgEvents.at(-1)?.jobs?.length === 0, "pine/background clears once the command ends");
 
 	// Two that end close together are one message, and one that ends well says so.
 	await run([{ tools: [background(waits("go2")), background(waits("go2", "exit 2"))] }, { text: "two started" }]);
