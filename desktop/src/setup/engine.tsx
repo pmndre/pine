@@ -237,7 +237,7 @@ export function SetupScript({ tab }: { tab: Tab }) {
 			{problem ? null : (
 				<div data-slot="setup-model" data-model={facts.main.model}>
 					<Marker className="select-text">
-						<MarkerIcon>
+						<MarkerIcon className="self-start translate-y-0.5">
 							<CpuIcon />
 						</MarkerIcon>
 						<MarkerContent>

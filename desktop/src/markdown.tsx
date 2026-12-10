@@ -341,8 +341,8 @@ function Details({ open, children }: React.ComponentProps<"details"> & ExtraProp
 
 function Summary({ children }: React.ComponentProps<"summary"> & ExtraProps) {
 	return (
-		<CollapsibleTrigger className={cn("group flex w-full cursor-pointer items-center gap-1 py-2 text-left font-medium text-muted-foreground select-none hover:text-foreground", FOCUS)}>
-			<ChevronRightIcon className="size-4 shrink-0 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+		<CollapsibleTrigger className={cn("group flex w-full cursor-pointer items-start gap-1 py-2 text-left font-medium text-muted-foreground select-none hover:text-foreground", FOCUS)}>
+			<ChevronRightIcon className="size-4 shrink-0 translate-y-1 transition-transform group-data-panel-open:rotate-90" aria-hidden />
 			{children}
 		</CollapsibleTrigger>
 	);

@@ -90,8 +90,8 @@ export function SignInCard({ provider, url, code, question, error, onOpen, onCop
 					</InputGroupAddon>
 				</InputGroup>
 			) : null}
-			<span className="flex items-center gap-2 text-muted-foreground">
-				<Pulse label="Loading" />
+			<span className="flex items-start gap-2 text-muted-foreground">
+				<Pulse label="Loading" className="translate-y-1.5" />
 				{url ? "Waiting for you to sign in in the browser…" : "Starting…"}
 			</span>
 		</FormCard>

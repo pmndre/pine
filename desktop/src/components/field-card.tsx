@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { TriangleAlertIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Pulse } from "@/components/pulse";
@@ -84,8 +85,8 @@ export function FieldCard({ label, type = "text", help, error, button, busy, wai
 			end={
 				<>
 					{busy || waiting ? (
-						<span className="flex items-center gap-2 text-muted-foreground">
-							<Pulse label="Loading" />
+						<span className={cn("flex gap-2 text-muted-foreground", busy ? "items-start" : "items-center")}>
+							<Pulse label="Loading" className={busy ? "translate-y-1.5" : undefined} />
 							{busy}
 						</span>
 					) : null}

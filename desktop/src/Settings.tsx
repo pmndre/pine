@@ -341,7 +341,7 @@ export function SettingsItem(props: SettingsItemProps) {
 			)}
 			{...rest}
 		>
-			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
+			{media ? <ItemMedia variant={mediaVariant} className={cn(mediaVariant === "icon" && "self-start translate-y-0.5")}>{media}</ItemMedia> : null}
 			<ItemContent className={cn("min-w-0", contentClassName)}>
 				<ItemTitle className={cn("flex-wrap", titleClassName)}>{title}</ItemTitle>
 				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", descriptionClassName)}>{line}</ItemDescription>)}
@@ -1251,9 +1251,11 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 											{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 											<SettingsItem
 												variant="default"
+												className="flex-nowrap"
 												media={added ? <PlusIcon /> : <FolderIcon />}
 												mediaVariant="icon"
-												title={<span className={cn("font-mono", dropped && "line-through")}>{tilde(p)}</span>}
+												title={<span className={cn("font-mono break-all", dropped && "line-through")}>{tilde(p)}</span>}
+												actionsClassName="shrink-0 self-start"
 												actions={<>
 													<Badge variant="secondary">{`${write ? "read and write" : "read only"}${added ? ", not saved yet" : ""}`}</Badge>
 													<HoverTooltip>
@@ -1783,7 +1785,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 							</Field>
 						)
 					) : !state?.done && !error ? (
-						<div className="flex items-center gap-2 text-muted-foreground"><Pulse label="Loading" /> {state?.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
+						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {state?.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
 					{state?.done && !state.error ? (
 						<Alert data-tone="good">
@@ -2212,7 +2214,7 @@ function AcpSignInDialog({ acp }: { acp: AcpPrograms }) {
 							<FieldDescription>After you sign in, the page will show you a code. Paste it here.</FieldDescription>
 						</Field>
 					) : s.step !== "failed" && s.step !== "terminal" ? (
-						<div className="flex items-center gap-2 text-muted-foreground"><Pulse label="Loading" /> {s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
+						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
 				</FieldGroup>
 				<DialogFooter>
@@ -2526,7 +2528,9 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 						</Field>
 						<Field orientation="horizontal">
 							<Switch id={`${field}-local`} checked={f.local} onCheckedChange={(local) => setF({ ...f, local })} />
-							<FieldLabel htmlFor={`${field}-local`}>On my network, under a name that does not look local (Tailscale)</FieldLabel>
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-local`}>On my network, under a name that does not look local (Tailscale)</FieldLabel>
+							</FieldContent>
 						</Field>
 						<Field>
 							<FieldLabel htmlFor={`${field}-key`}>Key</FieldLabel>
