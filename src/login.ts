@@ -7,7 +7,14 @@ import { modelRuntime } from "./models.ts";
 import { openInSystem } from "./util.ts";
 
 /** Providers whose usual way in is a browser sign-in with a subscription. */
-const OAUTH_FIRST = ["anthropic", "openai-codex", "github-copilot"];
+const OAUTH_FIRST = ["anthropic", "openai-codex", "github-copilot", "google-ai-ultra"];
+
+/** Default auth method when the caller did not ask for one explicitly. */
+export function defaultLoginKind(provider: string, auth?: { apiKey?: unknown; oauth?: unknown }): "api_key" | "oauth" {
+	if (OAUTH_FIRST.includes(provider)) return "oauth";
+	if (auth?.oauth && !auth?.apiKey) return "oauth";
+	return "api_key";
+}
 
 export interface Prompter {
 	text(message: string): Promise<string>;
@@ -90,11 +97,12 @@ export async function knownProviders(cfg: PineConfig): Promise<string[]> {
  */
 export async function login(cfg: PineConfig, provider: string, type?: "api_key" | "oauth", prompter?: Prompter, signal?: AbortSignal): Promise<string[]> {
 	const rt = await runtime(cfg);
-	if (!rt.getProvider(provider)) throw new Error(`unknown provider "${provider}". Known: ${rt.getProviders().map((p: any) => p.id).sort().join(", ")}`);
+	const meta = rt.getProvider(provider);
+	if (!meta) throw new Error(`unknown provider "${provider}". Known: ${rt.getProviders().map((p: any) => p.id).sort().join(", ")}`);
 	const own = prompter ? undefined : terminalPrompter();
 	const p = prompter ?? own!;
+	const kind = type ?? defaultLoginKind(provider, (meta as any).auth);
 	try {
-		const kind = type ?? (OAUTH_FIRST.includes(provider) ? "oauth" : "api_key");
 		await rt.login(provider, kind, {
 			signal,
 			prompt: async (q: any) => {
@@ -115,7 +123,10 @@ export async function login(cfg: PineConfig, provider: string, type?: "api_key" 
 				else if (e.type === "device_code") {
 					p.say(`Go to ${e.verificationUri} and enter the code ${e.userCode}`);
 					p.open(e.verificationUri);
-				} else if (e.message) p.say(e.message);
+				} else if (e.message) {
+					const links = Array.isArray(e.links) ? e.links.map((l: any) => l?.url).filter((u: unknown): u is string => typeof u === "string" && Boolean(u)).join(" ") : "";
+					p.say(links ? `${e.message} (${links})` : e.message);
+				}
 			},
 		});
 		await (rt as any).settleCredentialWrites?.();
@@ -126,7 +137,7 @@ export async function login(cfg: PineConfig, provider: string, type?: "api_key" 
 	if (fs.existsSync(authFile)) fs.chmodSync(authFile, 0o600);
 	const models = [...(await rt.getAvailable())].filter((m: any) => m.provider === provider).map((m: any) => `${provider}/${m.id}`);
 	// A pasted key is stored as it is; only the first request shows whether the provider accepts it.
-	const head = (type ?? (OAUTH_FIRST.includes(provider) ? "oauth" : "api_key")) === "oauth" ? `Signed in to ${provider}.` : `Stored the key for ${provider} (it is checked when the first message is sent).`;
+	const head = kind === "oauth" ? `Signed in to ${provider}.` : `Stored the key for ${provider} (it is checked when the first message is sent).`;
 	p.say(`${head} ${models.length} models are available, for example:\n${models.slice(0, 8).map((m) => `  ${m}`).join("\n")}\n\nTo choose one: "defaults": { "model": "<provider/id>" } in pine.json, or /model in the terminal UI.`);
 	return models;
 }

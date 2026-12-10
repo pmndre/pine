@@ -10,6 +10,7 @@ import type { Provider } from "./api.ts";
 export const SUBSCRIPTIONS: Record<string, { title: string; about: string }> = {
 	anthropic: { title: "Claude", about: "Sign in with your Claude Pro or Max subscription" },
 	"openai-codex": { title: "ChatGPT", about: "Sign in with your ChatGPT Plus or Pro subscription" },
+	"google-ai-ultra": { title: "Google AI Ultra", about: "Sign in with your Google AI Ultra plan" },
 	"github-copilot": { title: "GitHub Copilot", about: "Sign in with your GitHub Copilot subscription" },
 };
 
@@ -28,9 +29,8 @@ export const KEY_PROVIDERS: Record<string, { title: string; about: string }> = {
 
 /** Providers that are better known by another name, and what to say about them on their row. */
 const KNOWN: Record<string, { title?: string; about?: string; words: string }> = {
-	// pi took out direct OAuth for Gemini / Antigravity: searching for one finds this row, which points
-	// to an API key or installing Gemini CLI / Antigravity over ACP right below.
-	google: { title: "Google Gemini", about: "Needs an API key from Google AI Studio. For a Gemini or Antigravity subscription, install Gemini CLI or Antigravity under Agent Client Protocol below", words: "gemini antigravity gemini-cli ai studio" },
+	google: { title: "Google Gemini", about: "Needs an API key from Google AI Studio. For a Google AI Ultra plan, sign in above; for Gemini CLI or Antigravity, install under Coding agents", words: "gemini antigravity gemini-cli ai studio" },
+	"google-ai-ultra": { words: "gemini google ultra" },
 	"google-vertex": { words: "gemini" },
 	anthropic: { words: "claude anthropic" },
 	"openai-codex": { words: "chatgpt codex gpt" },

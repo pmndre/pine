@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 import { loadConfig } from "../src/config.ts";
+import { defaultLoginKind } from "../src/login.ts";
 import { addModelServer, checkServerName, effortMap, listModelServers, lookAt, modelKeyName, modelKeys, removeModelServer, serverUrl } from "../src/models.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg } from "./support/harness.ts";
 
@@ -759,4 +760,11 @@ test("broken models.json keeps the previous working models and recovers once fix
 	assert.ok(notified >= 1, "fs.watch should reload models.json and publish pine/models");
 	assert.ok((await h.pine.agents.availableModels()).includes("mock/recovered"));
 	await h.close();
+});
+
+test("defaultLoginKind picks oauth for subscription and oauth-only providers", () => {
+	assert.equal(defaultLoginKind("google-ai-ultra"), "oauth");
+	assert.equal(defaultLoginKind("future-oauth-only", { oauth: {} }), "oauth");
+	assert.equal(defaultLoginKind("google", { apiKey: {} }), "api_key");
+	assert.equal(defaultLoginKind("anthropic", { apiKey: {}, oauth: {} }), "oauth");
 });
