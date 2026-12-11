@@ -132,7 +132,7 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 						{busy ? <Spinner /> : null}
 						Share to Pine
 					</DialogTitle>
-					<DialogDescription>Choose a conversation or start a new one with an agent.</DialogDescription>
+					<DialogDescription>Pick a conversation or agent.</DialogDescription>
 					{text || files.length > 0 || skipped.length > 0 ? (
 						<Item variant="muted" size="sm" data-slot="share-preview">
 							{preview.kind === "image" && previewUrl ? (
