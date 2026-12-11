@@ -191,7 +191,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 			<PopoverContent
 				align="end"
 				data-steps-card=""
-				className={cn("ring-0 w-[calc(100vw-1rem)] p-3 text-xs sm:w-88", FROSTED_POPOVER_SURFACE)}
+				className={cn("ring-0 w-[calc(100vw-1rem)] p-3 text-xs sm:w-[max(var(--anchor-width),22rem)]", FROSTED_POPOVER_SURFACE)}
 			>
 				<Progress value={pct} className={cn("gap-2", PROGRESS_STYLE)}>
 					<ProgressLabel className="inline-flex items-center gap-2 text-xs">
