@@ -34,6 +34,7 @@ import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
 import { PublishDialog } from "./PublishDialog.tsx";
+import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { newApp, shortcut, tilde, until } from "./text.ts";
 import { onPick } from "./lists.tsx";
 import { Logo } from "@/components/logo";
@@ -1517,6 +1518,55 @@ const keepWidth = (layout: Layout, panel: keyof typeof PANEL_WIDTH_KEYS, key: st
 	if (typeof bridge.windowLayout !== "function") localStorage.setItem(key, String(px));
 };
 
+/** Connects `ShareDialog` to the live store's agents, conversations, and active chat tab. */
+function ShareTargetHost() {
+	const s = useModel(store);
+	const share = s.pendingShare;
+	if (!share) return null;
+	const active = s.active?.kind === "chat" ? s.active : undefined;
+	const seen = new Set<string>();
+	const conversations: ShareConversationOption[] = [];
+	if (active) {
+		const key = `${active.agent}:${active.session}`;
+		seen.add(key);
+		conversations.push({
+			agent: active.agent,
+			session: active.session,
+			title: s.titleKnown(active.agent, active.session) ? s.titleOf(active.agent, active.session) : active.draftSetup ? "New conversation" : active.session,
+			folder: active.folder,
+			last: Date.now(),
+			current: true,
+		});
+	}
+	for (const a of s.agents) {
+		for (const c of s.conversations.get(a.id) ?? []) {
+			if (c.session.endsWith("~u")) continue;
+			const key = `${a.id}:${c.session}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			conversations.push({
+				agent: a.id,
+				session: c.session,
+				title: s.titleOf(a.id, c.session),
+				folder: c.folder,
+				last: c.last ?? 0,
+			});
+		}
+	}
+	return (
+		<ShareDialog
+			key={share.id}
+			share={share}
+			agents={s.agents}
+			conversations={conversations}
+			activeAgent={s.agentInFront()}
+			busy={s.applyingShare}
+			onPick={(dest) => void s.applyShare(dest)}
+			onCancel={() => s.dropShare()}
+		/>
+	);
+}
+
 export function App() {
 	const s = useModel(store);
 	const [help, setHelp] = useState(false);
@@ -1575,6 +1625,7 @@ export function App() {
 			{s.updateAsk ? <UpdateAsk /> : null}
 			{s.homeScreen ? <HomeScreenTip /> : null}
 			{s.pairAsk ? <PairConfirm key={s.pairAsk.link} link={s.pairAsk} device={s.device} onPair={() => void s.confirmPair()} onCancel={() => s.dropPair()} /> : null}
+			{ready && s.pendingShare ? <ShareTargetHost /> : null}
 			{s.picker ? <PickDialog key={s.picker.title} p={s.picker} /> : null}
 			{s.publishing ? <PublishDialog /> : null}
 			{/* A new agent is met in its conversation: once made, that opens in a tab, wherever the dialog was opened from. */}

@@ -143,7 +143,7 @@ export function archiveArgs(o: { archive: string; derivedData: string; short: st
 		// The packages at their committed versions, as for the unsigned IPA.
 		"-onlyUsePackageVersionsFromResolvedFile",
 		"archive",
-		`PRODUCT_BUNDLE_IDENTIFIER=${o.bundleId}`,
+		`PINE_BUNDLE_ID=${o.bundleId}`,
 		"CODE_SIGNING_ALLOWED=NO",
 		"CODE_SIGNING_REQUIRED=NO",
 		"CODE_SIGN_IDENTITY=",
