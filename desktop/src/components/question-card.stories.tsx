@@ -2,7 +2,7 @@ import { ChevronDownIcon } from "lucide-react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Button } from "@/components/ui/button";
 import type { AskedQuestion } from "../api.ts";
-import { AnsweredQuestions, AskedLines, FoldedQuestionBar, QuestionCard, QuestionsCard, QuestionTrace } from "./question-card.tsx";
+import { AnsweredQuestions, AskedInFull, AskedLines, FoldedQuestionBar, QuestionCard, QuestionsCard, QuestionTrace } from "./question-card.tsx";
 
 // A question put to the owner, and the line it folds into once answered:
 // pine's own (QuestionCard: its setup steps, a sign-in's choice above the composer) and an agent's (QuestionsCard, collapsible above the composer).
@@ -88,12 +88,12 @@ export const Folded: Story = {
 	),
 };
 
-/** An agent's questions in the thread, numbered in their turn ("Q1 · ..."): compact trace lines while the docked card is open, and the read-only inline card when folded or turned off. */
+/** An agent's questions in the thread, numbered in their turn ("Q1 · ..."): one line each while their card is open, and in full while the card is folded or turned off. Here a message steered into the turn answered the first, and the two asked after it keep their numbers. */
 export const AgentAskedInThread: Story = {
 	render: () => (
 		<div className="flex flex-col gap-4">
 			<AskedLines questions={[database]} />
-			<AnsweredQuestions questions={[colors, name]} numbers={[2, 3]} from="main asks" pending onExpand={() => {}} />
+			<AskedInFull questions={[colors, name]} numbers={[2, 3]} from="main asks" />
 		</div>
 	),
 };

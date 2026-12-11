@@ -510,7 +510,40 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
 	);
 }
 
-/** One option chip in an inline question card: mirrors `QuestionnaireChoice`'s radio dot vs checkbox check. */
+/**
+ * A turn's open questions in full, read only, in the conversation while their card is folded away
+ * or turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
+ * `AskedLines` numbers it), its few words and who asks, and its options with what each means.
+ */
+export function AskedInFull({ questions, numbers, from, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string }) {
+	return (
+		<ItemGroup {...props}>
+			{questions.map((q, i) => (
+				<Item key={i} variant="outline" size="sm" data-question-number={numbers?.[i] ?? i + 1}>
+					<ItemMedia variant="icon"><MessageCircleQuestionIcon /></ItemMedia>
+					<ItemContent>
+						<ItemTitle className="whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
+						<ItemDescription>{aboutOf(q, from)}</ItemDescription>
+						{q.options?.length ? (
+							<ol className="flex flex-col gap-1 select-text">
+								{q.options.map((o, n) => (
+									<li key={n} data-recommended={n === 0 && !q.multiSelect ? "" : undefined}>
+										<span className="font-medium">{n + 1}. {o.label}</span>
+										{/* As on the card: the option the agent would pick comes first, for a question with one answer. */}
+										{n === 0 && !q.multiSelect ? <> <Badge variant="secondary">recommended</Badge></> : null}
+										{o.description ? <span className="text-muted-foreground"> · {o.description}</span> : null}
+									</li>
+								))}
+							</ol>
+						) : null}
+					</ItemContent>
+				</Item>
+			))}
+		</ItemGroup>
+	);
+}
+
+/** One option chip in an answered inline question card: mirrors `QuestionnaireChoice`'s radio dot vs checkbox check. */
 function AnsweredChoiceChip({
 	option,
 	chosen,
@@ -607,12 +640,10 @@ function ChangeAnswerButton({
 }
 
 /**
- * A turn's questions inline in the conversation, read-only: used both while open questions are
- * folded (or `questionCards` is off in Settings) and once settled. Keeps every offered option
- * visible as a compact chip (radio dot for single choice, checkbox check for `multiSelect`,
- * description on hover) so the card never jumps between folded and answered; `QuestionsCard`
- * above the composer remains the single interactive form (`Open` unfolds it, `Change` rewinds
- * and reopens it pre-filled).
+ * A turn's settled questions inline in the conversation: keeps every offered option visible as a
+ * compact read-only chip (radio dot for single choice, checkbox check for `multiSelect`, option
+ * description on hover) so the owner never loses sight of what was offered, and offers a `Change`
+ * action that rewinds the answer turn and reopens `QuestionsCard` pre-filled.
  */
 export function AnsweredQuestions({
 	questions,
@@ -621,8 +652,6 @@ export function AnsweredQuestions({
 	picked,
 	typed,
 	exact,
-	pending,
-	onExpand,
 	onEdit,
 	editTip,
 	className,
@@ -638,26 +667,17 @@ export function AnsweredQuestions({
 	typed?: ReadonlyArray<string | undefined>;
 	/** True when the owner's reply matched the card's structure (unanswered questions in a series were skipped). */
 	exact?: boolean;
-	/** True while questions are still waiting for an answer (folded or `questionCards: false`). */
-	pending?: boolean;
-	/** Re-open the docked `QuestionsCard` above the composer (shown when folded). */
-	onExpand?: () => void;
 	/** Rewind to before the answer and reopen `QuestionsCard` pre-filled (optionally focused on `questionIndex`). */
 	onEdit?: (questionIndex?: number) => void;
 	/** Tooltip content explaining that changing rewinds this answer and everything after it. */
 	editTip?: React.ReactNode;
 }) {
 	if (!questions.length) return null;
-	const openButton = onExpand ? (
-		<Button variant="ghost" size="xs" data-action="open-question-card" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={onExpand}>
-			Open
-		</Button>
-	) : null;
 	if (questions.length === 1) {
 		const q = questions[0];
 		const num = numbers?.[0] ?? 1;
 		const chosen = picked?.[0] ?? [];
-		const sub = [aboutOf(q, from), q.multiSelect ? "multi-select" : !q.options?.length ? (pending ? "answer by typing below" : "open question") : ""].filter(Boolean).join(" · ");
+		const sub = [aboutOf(q, from), q.multiSelect ? "multi-select" : !q.options?.length ? "open question" : ""].filter(Boolean).join(" · ");
 		return (
 			<ItemGroup {...props} className={className}>
 				<Item variant="outline" size="sm" className="items-start bg-card" data-question-number={num}>
@@ -673,7 +693,7 @@ export function AnsweredQuestions({
 								</ItemTitle>
 								{sub ? <ItemDescription className="line-clamp-1">{sub}</ItemDescription> : null}
 							</div>
-							{openButton ?? (onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null)}
+							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
 						</div>
 						{q.options?.length ? (
 							<div className="flex flex-wrap gap-1.5" role="list">
@@ -684,7 +704,7 @@ export function AnsweredQuestions({
 										chosen={chosen.includes(n + 1)}
 										multiple={q.multiSelect}
 										recommended={n === 0 && !q.multiSelect}
-										dimmed={!pending && chosen.length === 0}
+										dimmed={chosen.length === 0}
 									/>
 								))}
 							</div>
@@ -705,9 +725,7 @@ export function AnsweredQuestions({
 						<span className="font-medium text-foreground">{questions.length} questions</span> · {from}
 					</ItemDescription>
 				</ItemContent>
-				{openButton ? (
-					<ItemActions>{openButton}</ItemActions>
-				) : onEdit ? (
+				{onEdit ? (
 					<ItemActions>
 						<ChangeAnswerButton label="Change answers" aria="Change answers" tip={editTip} onClick={() => onEdit(undefined)} />
 					</ItemActions>
@@ -717,7 +735,7 @@ export function AnsweredQuestions({
 				const num = numbers?.[i] ?? i + 1;
 				const chosen = picked?.[i] ?? [];
 				const custom = typed?.[i]?.trim() || undefined;
-				const skipped = Boolean(!pending && exact && chosen.length === 0 && !custom);
+				const skipped = Boolean(exact && chosen.length === 0 && !custom);
 				return (
 					<div key={i} className="flex flex-col">
 						{i > 0 ? <ItemSeparator className="my-0" /> : null}
@@ -756,7 +774,7 @@ export function AnsweredQuestions({
 												chosen={chosen.includes(n + 1)}
 												multiple={q.multiSelect}
 												recommended={n === 0 && !q.multiSelect}
-												dimmed={!pending && chosen.length === 0}
+												dimmed={chosen.length === 0}
 											/>
 										))}
 										{custom ? (
