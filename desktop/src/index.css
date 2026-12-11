@@ -734,6 +734,7 @@ button[data-slot="badge"][data-variant="outline"]:hover {
    monochrome mini-switch so it never competes with live status dots. Outside any layer so the
    mini-switch overrides stock components/ui/switch.tsx utilities without modifying ui/. */
 [data-slot="pinned-zone"] {
+	--sidebar-accent: var(--muted);
 	position: relative;
 	margin-inline: calc(0.5rem - 1px);
 	border-radius: calc(var(--radius-md) + 1px);
@@ -750,6 +751,7 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
 }
 html[data-translucent="true"] [data-slot="pinned-zone"] {
+	--sidebar-accent: var(--sidebar);
 	background-color: color-mix(in srgb, var(--sunk) 55%, transparent);
 }
 [data-slot="pinned-zone"][data-pin-drag] {
@@ -759,7 +761,7 @@ html[data-translucent="true"] [data-slot="pinned-zone"] {
 	box-shadow: inset 0 1.5px 5px rgb(0 0 0 / 0.48);
 }
 [data-slot="pinned-zone"][data-drop] {
-	background-color: color-mix(in srgb, var(--sidebar-accent) 45%, var(--sunk));
+	background-color: color-mix(in srgb, var(--press) 45%, var(--sunk));
 }
 .dark [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--foreground) 3.5%, var(--sunk));
