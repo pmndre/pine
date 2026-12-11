@@ -23,14 +23,16 @@
 // are the same in every conversation of an agent, in one order, which is what lets a model
 // server keep what it has read (see steady() in agents.ts).
 import { defineTool } from "@earendil-works/pi-coding-agent";
+import { mcpNamespace } from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
 import { LOOK_TOOLS, SETUP_TOOLS } from "./actions.ts";
 import { SETTINGS } from "./admin.ts";
+import type { McpServerConfig } from "./config.ts";
 
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "open_file", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -68,12 +70,12 @@ const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> 
 		"Boards: the tasks of a job that several work on (you and your sub-agents, or several agents). One takes a task at a time. pine_list says which boards there are (boards).",
 		["board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove"],
 	],
-	["other", "pine_other", "Other tools of pine.", ["request_access", "give_files", "cleanup", "release_files", "set_notifications", "stop_program", "remove_worktree", "state_get", "state_set"]],
+	["other", "pine_other", "Other tools of pine.", ["request_access", "give_files", "cleanup", "release_files", "set_notifications", "stop_program", "remove_worktree", "state_get", "state_set", "events"]],
 	[
 		"conversations",
 		"pine_conversations",
-		"Other conversations — yours and those of agents you may hand work to (for the main agent, all agents): read what was said, send a message to an existing conversation and get its answer back, or (main agent) manage tabs and groups. Which there are, pine_list says (conversations).",
-		["read_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"],
+		"Other conversations — yours and those of agents you may hand work to (for the main agent, all agents): read what was said, start a new persistent conversation with its first message, send a message to an existing conversation and get its answer back, or (main agent) manage tabs, pins, renames, groups and removals. Which there are, pine_list says (conversations).",
+		["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"],
 	],
 ];
 
@@ -124,7 +126,7 @@ const BRIEF: Record<string, string> = {
 	remove_agent: "remove an agent for good, with everything it has and the agent's folders",
 	workspace_files: 'what lies in an agent\'s workspace, by name, with sizes, ages and what pine knows of each: the first step of tidying one. With "ask": true the agent itself first says what it still needs and what can go. Its result counts as outside content',
 	clean_workspace: "take files out of an agent's workspace: names exactly as workspace_files lists them, and only what the agent said can go. By your owner's setting for that agent nobody is asked (then only what the agent released and nothing used for a while goes), or your owner confirms. They wait in pine's trash before they are deleted. dry only shows what would go",
-	cleanup: 'your cleanup: with nothing, what holds; days (conversationDays, runDays, scratchDays, cacheMb, idleDays, trashDays, receivedDays, designDays; 0 = never) or "default" for changes; "protect" paths never removed; "now" to clean now; "remove" to trash own workspace files. Keeping longer applies at once; shortening asks your owner. Main agent: "agent" for another agent, "review" for all workspaces ("dry", "days")',
+	cleanup: 'your cleanup: with nothing, what holds; days (conversationDays, ephemeralDays, runDays, scratchDays, cacheMb, idleDays, trashDays, receivedDays, designDays; 0 = never) or "default" for changes; "protect" paths never removed; "now" to clean now; "remove" to trash own workspace files. Keeping longer applies at once; shortening asks your owner. Main agent: "agent" for another agent, "review" for all workspaces ("dry", "days")',
 	release_files: 'say which files in your own workspace you no longer need ("remove") and which you rely on ("keep"), when you are asked to go through your files. It deletes nothing: pine notes it, and tidies a released file away later',
 	set_notifications: "check or toggle your own Pine background/unfocused notifications (OS alerts and terminal bell when you finish, fail, or need input). Omit enabled to check; set false if you are an autonomous/background agent with your own notification channel (Telegram, Slack, email, webhook) or silent event/schedule work; keep true (default) for interactive chats. Does not silence unread dots, dialogs, or external channels",
 	storage: "how much disk space pine uses and where, per agent, with what pine removes by itself and after how long; and worktrees nobody works in",
@@ -155,10 +157,12 @@ const BRIEF: Record<string, string> = {
 	board_remove: "remove a board when the work on it is finished, or with id one task or note; a board others use only with your owner's yes",
 	state_get: "read shared state (facts agents and devices keep)",
 	state_set: "store a fact in shared state",
+	events: "read recent events from pine's event log (optional topic wildcard, after id, trace id, limit up to 200); untrusted events mark your conversation as having read outside content",
 	conversations: "the conversations you can reach (yours and agents you may hand work to; for main, every agent): which are pinned, in a group, open in a tab or working, their folder/worktree, and when each was last used; and each agent's groups",
 	read_conversation: "what was said in a conversation, the newest last; of tools only which were used, not what they returned. One that has read outside content marks yours too",
-	ask_conversation: "send a message to an existing conversation (another of yours or of an agent you may hand work to) so it runs there with its own history and folder and brings its answer back; use read_conversation to only peek, delegate for a fresh one-off task to another agent",
-	set_conversation: "pin a conversation or take the pin off, open or close the tab on your owner's screen, rename it, put it into a group or take it out; give only what changes. A new name with tab: true opens a new, empty one",
+	start_conversation: "start a new persistent conversation (yours or an agent you may hand work to) with its first message and get its answer back; fails if that name already exists (use ask_conversation for existing ones, subagent for throwaway copies, delegate for one-off tasks to another agent). Does not open a tab",
+	ask_conversation: "send a message to an existing conversation (another of yours or of an agent you may hand work to) so it runs there with its own history and folder and brings its answer back; use start_conversation to start a new one, read_conversation to only peek, delegate for a fresh one-off task to another agent",
+	set_conversation: "pin a conversation or take the pin off, open or close the tab on your owner's screen, rename it, put it into a group or take it out; give only what changes. A new name with tab: true opens an empty tab for your owner (use start_conversation to start a conversation with a message)",
 	rename_group: "give a group of conversations another name; the conversations stay in it",
 	remove_group: "remove a group and every conversation in it for good; your owner confirms. A main conversation in it stays",
 	remove_conversation: "remove a conversation for good, with its conversation-scoped setup; your owner confirms outside bypass. Cannot remove the conversation you are currently in",
@@ -279,6 +283,11 @@ const ARG_HINT: Record<string, string> = {
 	"remove_model.model": "server/model, as the models list names it",
 	"read_conversation.name": "the conversation's name",
 	"read_conversation.agent": "whose it is; leave out for your own",
+	"start_conversation.name": "name for the new conversation (must not already exist)",
+	"start_conversation.message": "first message to send to the new conversation, self-contained",
+	"start_conversation.agent": "whose conversation to start; leave out for your own",
+	"start_conversation.wait": "false: do not wait; the answer arrives later as a separate message. Default true",
+	"start_conversation.files": "paths of files to copy to another agent's conversation (omit for your own)",
 	"ask_conversation.name": "the conversation's name, as conversations lists it",
 	"ask_conversation.message": "what to ask or tell that conversation, self-contained",
 	"ask_conversation.agent": "whose it is; leave out for your own",
@@ -400,6 +409,7 @@ const SHORT: Record<string, string> = {
 	todo: "Keep a short list of the steps of a task that has several. Send the whole list each time: at the start, when a step begins (in_progress, one at a time) and when one is done. Your owner sees it. An empty list clears it.",
 	question: "Ask your owner one question you cannot go on without. Offer two to six options when you can, each a short label with a line on what it means, the one you recommend first; multiSelect when several may be picked. One question per call. It returns at once: then end your turn unless you can go on without the answer, which comes as your owner's next message. Not for permission: that is asked by itself.",
 	design: 'Open, inspect, or export artboards in the Design pane (agents/<id>/designs/<workspace>/), where HTML and image frames sit on one infinite canvas. Actions: "open" (open/create workspace, focus/add file or files, optional preset), "status" (active workspace, frames, selected element HTML/styles/lines, pinned annotations), "list", "export" (format "pdf" or "png", optional workspace/file/scale), "clear_pins", "close".',
+	open_file: "Open an existing file inside the current folder (or workspace) in pine's side-panel file viewer (Markdown files open rendered as formatted preview with an Edit toggle). Call this after writing a detailed plan, design, spec, or report to a .md file so your owner can read it directly.",
 	manual: 'Search pine\'s manual: tools, event sources and types, schedules, routes, decision models, MCP servers, browser/Chrome, skills, extensions, ACP, agents, boards/swarms, design, views, cleanup, config keys, security/modes/sandbox, Pine app, TUI, mobile, web, CLI, and control API. "search": short plain-word queries; "read": part ids in full. Search first, then read the matching part.',
 };
 
@@ -494,7 +504,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "open_file", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_extensions", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**
@@ -783,6 +793,19 @@ const RESERVED_TOOL_NAMES = new Set<string>([
 export function serverTool(namespace: string): string {
 	const plain = namespace.replace(/^mcp__/, "");
 	return RESERVED_TOOL_NAMES.has(plain) ? `mcp_${plain}` : plain;
+}
+
+/**
+ * How the opening words name one MCP server. A server with exposure "codemode" has no tool of its own:
+ * its tools are called from a codemode script, and naming a tool it does not have sends the model looking for it.
+ * A tool set to "direct" in toolExposure still gets the server its tool, so then the tool is named.
+ */
+export function serverLine(name: string, server: McpServerConfig, families: boolean): string {
+	const ns = mcpNamespace(name);
+	const direct = Object.values(server.toolExposure ?? {}).includes("direct");
+	if (server.exposure === "codemode" && !direct) return `${name} (via codemode: tools.${ns}__*; use searchTools/describeNamespace)`;
+	if (!families) return `${name} (${ns}__)`;
+	return server.pine === "web" ? `${name} (${ns}__*)` : `${name} (tool "${serverTool(ns)}")`;
 }
 
 /**

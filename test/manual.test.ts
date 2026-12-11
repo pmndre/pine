@@ -39,12 +39,15 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["schedule cron route", /^events($|#)/],
 		["mcp server oauth", /^mcp($|#)/],
 		["cleanup workspace trash", /^cleanup($|#)/],
+		["ephemeral sessions trash", /^cleanup($|#)/],
 		["acp claude code gemini", /^acp($|#)/],
 		["opencode model", /^acp($|#)/],
 		["delegate subagent", /^agents($|#)/],
 		["talk to another thread", /^agents#talking-to-another-conversation$/],
 		["ask another conversation", /^agents#talking-to-another-conversation$/],
 		["reference another conversation chip", /^(agents|desktop|api)($|#)/],
+		["start a new conversation", /^(agents#talking-to-another-conversation|setup#conversations-and-tabs|setup#conversations-collaboration-and-utilities\/start_conversation)$/],
+		["create another conversation", /^(agents#talking-to-another-conversation|setup#conversations-and-tabs|setup#conversations-collaboration-and-utilities\/start_conversation)$/],
 		["re-enter subagent worktree", /^coding($|#)/],
 		["node_modules worktreeinclude", /^coding($|#)/],
 		["remove_worktree", /^(coding|setup)($|#)/],
@@ -144,6 +147,7 @@ test("manual: chapters, chapter lookup, path traversal rejection, and lookUp", (
 	const row = lookUp(manual, "bashTimeoutSec").find((h) => h.row);
 	assert.ok(row, "named key row is found");
 	assert.ok(chapter(manual, row!.chapter)!.sections.some((x) => x.id === row!.section));
+	assert.ok(lookUp(manual, "open file viewer markdown").some((h) => h.chapter === "setup" || h.chapter === "desktop"), "plain-language file viewer lookup finds setup/desktop docs");
 });
 
 test("manual: control API serves chapters and search behind auth and rejects path traversal", async (t) => {

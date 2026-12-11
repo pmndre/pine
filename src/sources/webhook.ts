@@ -27,9 +27,29 @@ export const type: SourceType = {
 		{ additionalProperties: false },
 	),
 	plan(o, setup) {
-		if (o.open === true) return { options: { open: true }, does: [`accept web requests at /hook/${setup.key} on pine's control port from ANYONE who can reach it`], opens: true, tell: `Callers use POST /hook/${setup.key} on pine's control address.` };
+		if (o.open === true) {
+			return {
+				options: { open: true },
+				does: [`accept web requests at /hook/${setup.key} on pine's control port from ANYONE who can reach it`],
+				facts: [
+					{ label: "Endpoint", value: `POST /hook/${setup.key}`, mono: true },
+					{ label: "Access", value: "Open — anyone who can reach pine's control port" },
+				],
+				opens: true,
+				tell: `Callers use POST /hook/${setup.key} on pine's control address.`,
+			};
+		}
 		const made = !o.secret;
-		return { options: { secret: o.secret ?? setup.random(24) }, does: [`accept web requests at /hook/${setup.key} on pine's control port from callers that present a secret${made ? " (made now)" : ""}`], opens: true, tell: `Callers use POST /hook/${setup.key} on pine's control address and present the secret, which your owner finds in pine's .env file as ${setup.envName("secret")}.` };
+		return {
+			options: { secret: o.secret ?? setup.random(24) },
+			does: [`accept web requests at /hook/${setup.key} on pine's control port from callers that present a secret${made ? " (made now)" : ""}`],
+			facts: [
+				{ label: "Endpoint", value: `POST /hook/${setup.key}`, mono: true },
+				{ label: "Access", value: `Requires secret${made ? " (generated now)" : ""}` },
+			],
+			opens: true,
+			tell: `Callers use POST /hook/${setup.key} on pine's control address and present the secret, which your owner finds in pine's .env file as ${setup.envName("secret")}.`,
+		};
 	},
 };
 

@@ -431,8 +431,8 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 				);
 			})}
 			{outside ? (
-				<p data-slot="questions-outside" className="flex items-center gap-1.5 text-muted-foreground">
-					<EyeIcon className="size-4 shrink-0" />
+				<p data-slot="questions-outside" className="flex items-start gap-1.5 text-muted-foreground">
+					<EyeIcon className="size-4 shrink-0 translate-y-0.5" />
 					This conversation has read outside content: these questions may come from it.
 				</p>
 			) : null}

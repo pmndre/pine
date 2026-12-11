@@ -114,6 +114,8 @@ export interface TaskMeta {
 	steered?: number;
 	/** When the work a steered message was given to read it (ms). */
 	read?: number;
+	/** Completed assistant reply produced before this steered message was read, kept so history preserves pre-steer answers in order. */
+	before?: string;
 	/** Not a message for the model: the conversation is to be shortened (its earlier part summarised). */
 	compact?: boolean;
 	/** Summary produced when `compact` shortened the conversation. */
@@ -141,6 +143,10 @@ export interface TaskMeta {
 	 * the run works there, on a branch of its own, and what it did stays on that branch.
 	 */
 	worktree?: { repo: string; common: string; admin: string; path: string; branch: string; base: string; from: string; sub: string; made: number; kind: "conversation" | "task"; squashed?: string };
+	/** `worktree` was made for this task (not re-entered): settled untouched, it is removed. */
+	worktreeNew?: true;
+	/** What became of `worktree` when pine settled it for a task handed on without waiting (`notify`): it goes with the answer. */
+	worktreeNote?: string;
 	/**
 	 * The conversation ("agent:session") whose board this run works on, for a task handed to another
 	 * agent for one run: it sees the tasks and notes of the conversation that handed it on (src/boards.ts).
@@ -159,6 +165,8 @@ export interface TaskMeta {
 	asked?: AskedQuestion[];
 	/** `input` is what the model server had to read anew; `cached` is what it took from its prompt cache. */
 	stats?: { input: number; output: number; cached?: number; reasoning?: number; turns: number; tools: string[]; ms: number; context?: ContextUse; timing?: CallTiming; cost?: CostUse };
+	/** Timestamp when an ephemeral session was restored from Pine's trash, resetting its ephemeral retention clock. */
+	restoredAt?: number;
 }
 
 /** Summary produced when `compact` shortened the conversation. */

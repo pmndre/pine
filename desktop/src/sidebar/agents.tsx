@@ -7,10 +7,11 @@ import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, Si
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
 import { SectionColorPicker } from "@/components/section-color-picker";
 import { StatusMark } from "@/components/status-mark";
+import { SubscriptionPill } from "@/components/subscription-pill";
 import type { AgentInfo } from "../api.ts";
 import { sectionStanding, type Threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
@@ -155,6 +156,7 @@ function Conversations({ a }: { a: AgentInfo }) {
 export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions?: string[]; children?: ReactNode }) {
 	const s = store;
 	const { setOpenMobile } = useSidebar();
+	const canHover = useCanHover();
 	const key = agentSectionKey(a.id);
 	const searching = s.isSearching();
 	const only = children ? undefined : s.soleConversation(a.id);
@@ -175,6 +177,17 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 		if (picked?.startsWith("conv:")) return conversationPicked(a.id, only, picked.slice("conv:".length));
 		await agentPicked(a, picked);
 	};
+	const hasSubs = Boolean(a.subscriptions);
+	const pill = hasSubs ? (
+		<SubscriptionPill
+			agent={a.id}
+			count={a.subscriptions!}
+			paused={Boolean(a.subscriptionsPaused)}
+			disabled={s.pausingSubscriptions.has(a.id)}
+			onToggle={() => void s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused)}
+			className="relative z-1"
+		/>
+	) : null;
 	const label = (
 		<span data-slot="agent-label" className="flex min-w-0 flex-1 items-center gap-1.5">
 			<span data-slot="agent-name" className="min-w-0 flex-initial truncate font-semibold">{a.id}</span>
@@ -195,8 +208,54 @@ export function AgentSection({ a, sessions, children }: { a: AgentInfo; sessions
 					</div>
 				) : (
 					<>
-						{only ? (
-							<SidebarMenuButton data-slot="agent-line" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={room} title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
+						{hasSubs ? (
+							// A button cannot hold a button: the row button stretches across the line (`after:inset-0`) while
+							// the subscription pill sits as a sibling (`relative z-1`) directly after the agent's name.
+							<div
+								data-active={front || undefined}
+								data-preview-trigger={only ? "sidebar" : undefined}
+								data-agent={only ? a.id : undefined}
+								data-session={only ? only.session : undefined}
+								className={cn(
+									"peer/menu-button group/menu-button relative flex h-8 w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md p-2 text-left text-sm transition-[width,height,padding] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground has-[>[data-slot=agent-line]:focus-visible]:ring-2 has-[>[data-slot=agent-line]:focus-visible]:ring-sidebar-ring data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground",
+									room,
+								)}
+							>
+								{only ? (
+									<button
+										type="button"
+										data-slot="agent-line"
+										data-agent={a.id}
+										data-session={only.session}
+										className="flex min-w-0 shrink items-center gap-2 outline-hidden after:absolute after:inset-0 after:content-['']"
+										title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`}
+										onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}
+									>
+										<AgentAvatar agent={a} size="sm" />
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold", a.subscriptionsPaused && "text-muted-foreground")}>{a.id}</span>
+									</button>
+								) : (
+									<CollapsibleTrigger
+										render={
+											<button
+												type="button"
+												data-slot="agent-line"
+												className="flex min-w-0 shrink items-center gap-1.5 outline-hidden after:absolute after:inset-0 after:content-[''] [&_svg]:size-4 [&_svg]:shrink-0"
+												title={`${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}\n${plural(count, "conversation")}`}
+											/>
+										}
+									>
+										<AgentAvatar agent={a} size="sm" className="mr-0.5" />
+										<span data-slot="agent-name" className={cn("min-w-0 truncate font-semibold", a.subscriptionsPaused && "text-muted-foreground")}>{a.id}</span>
+										{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
+									</CollapsibleTrigger>
+								)}
+								{pill}
+								{what ? <span className="pointer-events-none min-w-0 flex-1 truncate text-xs text-faint">{what}</span> : <span className="flex-1" />}
+								{mark ? <StatusMark standing={mark} className="pointer-events-none" /> : only && only.tasks ? <span data-slot="row-time" className="pointer-events-none flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}
+							</div>
+						) : only ? (
+							<SidebarMenuButton data-slot="agent-line" data-preview-trigger="sidebar" data-agent={a.id} data-session={only.session} isActive={Boolean(front)} className={room} title={canHover && s.hoverPreviews ? undefined : `${a.id}: ${a.description || "no description"}\n${a.model} · ${a.mode}`} onClick={() => (setOpenMobile(false), void s.openFromSidebar(a.id, only.session))}>
 								<AgentAvatar agent={a} size="sm" />
 								{label}
 								{mark ? <StatusMark standing={mark} /> : only.tasks ? <span data-slot="row-time" className="flex-none text-xs text-faint tabular-nums">{shortAgo(only.last)}</span> : null}

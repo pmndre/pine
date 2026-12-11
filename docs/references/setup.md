@@ -146,11 +146,12 @@ Routes in `pine.json` react directly to bus events ([events.md](events.md)). `ad
 
 ## Conversations and tabs
 
-Every agent (in owner chats, not sub-agents) can list, read, and message its own conversations and those of its `delegates` ([agents.md](agents.md)); main sees all agents and manages tabs, pins, names, and groups.
+Every agent (in owner chats, not sub-agents) can list, read, start, and message its own conversations and those of its `delegates` ([agents.md](agents.md)); main sees all agents and manages UI tabs, pins, names, groups, and removals.
 
+- `start_conversation` creates a new persistent conversation with an opening message in the target agent's default workspace, without opening a tab on your screen, and refuses existing or reserved names. `ask_conversation` messages an existing non-`~u`, non-mode-capped (`~`) conversation, keeping its folder/worktree, and refuses missing names. Both block stricter-to-wider mode calls, cap chain depth, and propagate taint both ways.
 - Names accept spaces and emoji (`conversations` shows display name and key; `name` accepts either). Grouping moves branches along. Renaming keeps history, pin, tab, group, and local setup; renaming `main` sets a display name while keeping key `main`.
-- Agent-opened tabs appear behind yours. Closing a non-main tab ends its conversation-scoped subscriptions (asking outside `bypass`) while keeping the conversation.
-- `read_conversation` omits tool results and taints the reader if the target holds outside content or ends in `~u`. `ask_conversation` targets only existing non-`~u`, non-mode-capped (`~`) conversations, keeps the target's folder/worktree, blocks deadlocks, propagates taint both ways, and refuses stricter-to-wider mode calls.
+- Agent-opened tabs (`set_conversation` with `tab: true`, `main` only) appear behind yours; a new name with `tab: true` opens an empty tab for you to write in. Closing a non-main tab ends its conversation-scoped subscriptions (asking outside `bypass`) while keeping the conversation.
+- `read_conversation` omits tool results and taints the reader if the target holds outside content or ends in `~u`.
 - No tool can rename, close, or remove the active conversation you are in (or remove a group containing it), or set a conversation's folder or goal.
 
 ## All tools
@@ -228,8 +229,9 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 |---|---|---|
 | `conversations` | Any (main: all) | [`agent`]. Lists reachable conversations (pin, group, tab, activity, folder/worktree, messages, expiry, taint) and groups |
 | `read_conversation` | Any (main: all) | `name`, [`agent`], [`last`: 1–30, default 10], [`before`]. Reads messages/answers without tool outputs |
-| `ask_conversation` | Any (main: all) | `name`, `message`, [`agent`], [`wait`], [`files`]. Messages an existing conversation and returns its reply ([agents.md](agents.md)) |
-| `set_conversation` | Main | `name`, [`agent`], [`pinned`], [`tab`], [`rename`], [`group`]. Pins, opens/closes tab (new name + `tab: true` opens a new chat), renames, or groups (`""` ungroups) |
+| `start_conversation` | Any (main: all) | `name`, `message`, [`agent`], [`wait`], [`files`]. Starts a new persistent conversation with its first message (no tab opened; fails if name exists) ([agents.md](agents.md)) |
+| `ask_conversation` | Any (main: all) | `name`, `message`, [`agent`], [`wait`], [`files`]. Messages an existing conversation and returns its reply (fails if missing) ([agents.md](agents.md)) |
+| `set_conversation` | Main | `name`, [`agent`], [`pinned`], [`tab`], [`rename`], [`group`]. Pins, opens/closes tab (new name + `tab: true` opens an empty tab for the owner), renames, or groups (`""` ungroups) |
 | `remove_conversation` | Main | `name`, [`agent`]. Deletes a conversation and its `local` setup |
 | `rename_group` | Main | `name`, `to`, [`agent`]. Renames a conversation group |
 | `remove_group` | Main | `name`, [`agent`]. Deletes a group and all conversations in it |
@@ -245,9 +247,11 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `board_remove` | Any | [`board`], [`id`]. Deletes an item or board |
 | `state_get` | Any with `state.read` | `key`. Reads shared state ([agents.md](agents.md)) |
 | `state_set` | Any with `state.write` | `key`, `value`. Writes shared state |
+| `events` | Owner runs (not sub-agents) | [`topic`], [`after`], [`trace`], [`limit`] (max 200). Reads visible event history; untrusted events taint ([events.md](events.md)) |
 | `question` | Owner chats only | `question`, [`header` ≤12 chars], [`options`: 2–6 `{label, description?}`], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
 | `todo` | Owner runs | `items` (≤30 `{text, status: pending \| in_progress \| done}`). Sent whole; reminds after 6 tool calls without update; drops stale lists after the next owner turn |
 | `design` | Owner runs | `action` (`open` \| `status` \| `list` \| `export` \| `clear_pins` \| `close`), [`workspace`], [`file`], [`files`], [`preset`], [`format`], [`scale`], [`ids`]. Controls the Design pane under `agents/<id>/designs/` ([design.md](design.md)) |
+| `open_file` | Owner runs | `path` (relative to the conversation folder/workspace, or an absolute path inside it). Opens an existing file in the Code panel's **Files** tab; Markdown files open rendered as formatted preview with an **Edit** toggle |
 | `stop_program` | Any with `bash` | [`id`]. Lists or stops daemon-tracked background/left-running commands ([coding.md](coding.md)) |
 | `remove_worktree` | Any | [`name`], [`keepBranch`]. Lists or removes open sub-task worktrees owned by this conversation; never removes the conversation's own worktree ([coding.md](coding.md)) |
 | `request_access` | Sandboxed owner runs | [`path`], [`write`], [`network`], `reason`. Requests temporary path or shell network access for this conversation ([security.md](security.md)) |

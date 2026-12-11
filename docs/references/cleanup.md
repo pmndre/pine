@@ -9,6 +9,7 @@ pine runs a full tidy pass at startup and every 6 hours (`pine storage tidy` run
 | Category | Path / scope | Removal rule | Setting |
 |---|---|---|---|
 | Idle conversations | `agents/<id>/sessions/` | Days without a message. Never removes `main`, pinned, grouped, open-tab, subscribed, scheduled, route-named, or goal/swarm conversations | `cleanup.conversationDays` |
+| Ephemeral sessions | `data/pine.db`, `agents/<id>/sessions/_tasks/` -> `trash/<agent>/sessions/` | Days after finishing before moving standalone `_t...` runs (from `fresh: true` subscriptions, `session: "new"` schedules/routes, etc.) to Pine's trash, where they wait for `trashDays` before permanent deletion | `cleanup.ephemeralDays` |
 | Sub-agent & delegate logs | `agents/<id>/sessions/_tasks/` | Days after completion (or with parent conversation); final answer stays in thread | `cleanup.runDays` |
 | Agent temp files | `sandbox/<id>/tmp/` (`$TMPDIR`) | Days since last write; active background-command outputs stay | `cleanup.scratchDays` |
 | Agent caches | `sandbox/<id>/` (`.npm`, `.pnpm-store`, `.yarn/cache`, `.bun/install/cache`, `.cargo/registry`, `.gradle/caches`, `.m2/repository`, `.nuget/packages`, `go/pkg/mod/cache`, `.cache/*`, `Library/Caches/*`, Windows `AppData/Local/*` caches) | Oldest-modified caches removed whole until total fits cap | `cleanup.cacheMb` |
@@ -30,12 +31,13 @@ Numeric values are whole days or megabytes. `0` means **never** (except `trashDa
 | Key | Default | Scope | Meaning |
 |---|---|---|---|
 | `cleanup.conversationDays` | `7` | Global + agent | Days inactive before removing eligible conversations (legacy alias: `limits.conversationDays`). |
+| `cleanup.ephemeralDays` | `1` | Global + agent | Days after finishing before moving standalone ephemeral (`_t...`) sessions to Pine's trash, where they wait for `cleanup.trashDays` before permanent deletion (`0`: keep until `cleanup.eventDays`). |
 | `cleanup.runDays` | `7` | Global + agent | Days to keep sub-agent/delegated step logs after completion. |
 | `cleanup.scratchDays` | `7` | Global + agent | Days before deleting temp files in `sandbox/<id>/tmp`. |
 | `cleanup.cacheMb` | `1024` | Global + agent | Max MB for package/tool caches in `sandbox/<id>/`. |
 | `cleanup.tidy` | `auto` | Global + agent | Workspace tidying mode: `auto` (no prompt when all gates pass), `ask` (confirm every list), `off` (never). |
 | `cleanup.idleDays` | `14` | Global + agent | Minimum unused days before `tidy: "auto"` moves a released file to trash. |
-| `cleanup.trashDays` | `7` | Global + agent | Days trashed workspace files stay in `~/.pine/trash/<agent>` (`0`: permanent delete immediately). |
+| `cleanup.trashDays` | `7` | Global + agent | Days trashed workspace files and ephemeral sessions stay in `~/.pine/trash/<agent>` (`0`: permanent delete immediately). |
 | `cleanup.receivedDays` | `7` | Global + agent | Days to keep files received by event sources (overridden by a source's own `keepDays`). |
 | `cleanup.designDays` | `30` | Global + agent | Days untouched design workspaces in `agents/<id>/designs` stay before removal (`0`: forever). |
 | `cleanup.folders` | `{}` | Agent only | Map of workspace-relative folder to days (`1`–`3650`), e.g. `{ "audio": 2 }`. Cannot target workspace root, skill folders, or a `protect` path (a protected subfolder inside a swept folder is allowed). |

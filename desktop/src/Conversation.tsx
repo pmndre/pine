@@ -20,11 +20,12 @@ import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Button } from "@/components/ui/button";
 import { Printed } from "@/components/printed";
+import { ApprovalSections } from "./ApprovalDialog.tsx";
+import { approvalHeadline } from "./approval-view.ts";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
-import { Item as ItemCard, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { AnsweredQuestions, AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
@@ -52,17 +53,20 @@ import { Composer } from "./Composer.tsx";
 import { WelcomeLetter } from "./WelcomeLetter.tsx";
 import { fileIconOf } from "@/components/file-icon";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
-import { ImageAttachment, ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
+import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
 import { Pulse } from "@/components/pulse";
-import { isQuotePart, sameSource } from "../../src/quotes.ts";
+import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
 const NOTE_TONE: Record<string, string | undefined> = { warn: "text-warn", bad: "text-destructive", good: "text-primary", accent: "text-primary" };
+
+/** Multi-line markers anchor their 16px icon optically to line 1 of text-sm (20px -> 2px offset). */
+const MARKER_ICON_TOP = "self-start translate-y-0.5";
 
 const TONE_ICON: Record<Tone, LucideIcon> = { muted: InfoIcon, warn: TriangleAlertIcon, bad: TriangleAlertIcon, good: CheckIcon, accent: Undo2Icon };
 
@@ -309,6 +313,7 @@ function FileAttachment({ name, className }: { name: string; className?: string 
 
 /** The owner's turn (or a task's prompt): a bubble on the owner's side, with the files and pictures it brought. */
 function SentReferenceChip({ reference, onOpen }: { reference: SentReference; onOpen?: (ref: SentReference) => void }) {
+	useModel(PREVIEWS);
 	useModel(store);
 	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
 	return (
@@ -317,15 +322,17 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
 			group={liveConv?.group ?? reference.group}
 			last={liveConv?.last ?? reference.last}
-			preview={store.referencePreview(reference.agent, reference.session)}
-			onPreview={() => void store.loadReferencePreview(reference.agent, reference.session)}
+			preview={store.conversationPreview(reference.agent, reference.session)}
+			attention={store.previewAttention(reference.agent, reference.session)}
+			metadata={store.previewMetadata(reference.agent, reference.session, { hideContextLabel: true })}
+			onPreview={() => void store.loadConversationPreview(reference.agent, reference.session)}
 			onOpen={onOpen ? () => onOpen(reference) : undefined}
 		/>
 	);
 }
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
-export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -376,7 +383,9 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 											{q.reply?.trim() ? (
 												<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
 													<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-													<span className="min-w-0 break-words">{q.reply.trim()}</span>
+													<span className="min-w-0 break-words">
+														<LinkedText text={q.reply.trim()} where={where} />
+													</span>
 												</div>
 											) : null}
 										</div>
@@ -389,7 +398,7 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 									))}
 								</div>
 							) : null}
-							{body}
+							<LinkedText text={body} where={where} />
 						</BubbleContent>
 					</Bubble>
 				) : null}
@@ -404,6 +413,39 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 	);
 }
 
+/** Copy a message to the clipboard, holding "Copied" for two seconds as stock's copy button does. */
+function CopyMessageButton({ text }: { text: string }) {
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return;
+		const t = setTimeout(() => setCopied(false), 2000);
+		return () => clearTimeout(t);
+	}, [copied]);
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
+				{copied ? <CheckIcon /> : <CopyIcon />}
+			</TooltipTrigger>
+			<TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/**
+ * Attach quoted text (from a selection or a whole answer) to the conversation's composer,
+ * focusing either the main composer or the quote's own reply box (`reply`).
+ */
+function addQuote(tab: Tab, raw: string, source: QuoteSource | undefined, reply: boolean): void {
+	const trimmed = raw.trim();
+	if (!trimmed) return;
+	const text = trimmed.length > MAX_QUOTE_CHARS ? `${trimmed.slice(0, MAX_QUOTE_CHARS - 1).trimEnd()}…` : trimmed;
+	let it = tab.quotes.find((q) => q.text === text && sameSource(q.source, source));
+	if (!it) tab.quotes.push((it = { id: quoteId(), text, tab: tab.key, ...(source ? { source } : {}) }));
+	if (reply) tab.replying = it.id;
+	tab.touchDraft();
+	store.ask_(reply ? "focus-reply" : "focus-input");
+}
+
 /**
  * Under a message of the owner's that the daemon can take back: when it was sent, going back to before it (it and
  * everything after it are taken back, and it returns to the message box), and copying it. `last`: the owner's last
@@ -412,13 +454,6 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: number; text?: string; last?: boolean; onRewind: () => void; onBranch?: () => void }) {
 	// How long ago, said again each minute: "just now" must not stay so (shares one timer across all messages).
 	useTick(60_000, Boolean(at));
-	const [copied, setCopied] = useState(false);
-	// "Copied" stands for two seconds, as stock's copy button does.
-	useEffect(() => {
-		if (!copied) return;
-		const t = setTimeout(() => setCopied(false), 2000);
-		return () => clearTimeout(t);
-	}, [copied]);
 	// As stock's Message footer: a value in font-normal beside ghost icon buttons, the footer's gap-2 between them.
 	return (
 		<>
@@ -439,15 +474,44 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 						<TooltipContent>Branch from here: a new conversation with what was said up to this message. This one stays as it is.</TooltipContent>
 					</HoverTooltip>
 				) : null}
-				{text?.trim() ? (
-					<HoverTooltip>
-						<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="copy" data-state={copied ? "copied" : undefined} aria-label={copied ? "Copied" : "Copy the message"} onClick={() => void navigator.clipboard.writeText(text).then(() => setCopied(true), () => store.flash("Could not copy the message.", "warn"))} />}>
-							{copied ? <CheckIcon /> : <CopyIcon />}
-						</TooltipTrigger>
-						<TooltipContent>{copied ? "Copied" : "Copy"}</TooltipContent>
-					</HoverTooltip>
-				) : null}
+				{text?.trim() ? <CopyMessageButton text={text} /> : null}
 			</div>
+		</>
+	);
+}
+
+/**
+ * Under a settled answer of the agent's: copying it, quoting it into the composer, quoting it with a dedicated
+ * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
+ */
+export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
+	useTick(60_000, Boolean(at));
+	const hasText = Boolean(text?.trim());
+	if (!hasText && !at) return null;
+	return (
+		<>
+			{hasText ? (
+				<div className="flex">
+					<CopyMessageButton text={text!} />
+					{onQuote ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
+								<QuoteIcon />
+							</TooltipTrigger>
+							<TooltipContent>Quote</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					{onReply ? (
+						<HoverTooltip>
+							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="reply" aria-label="Reply to the message" onClick={onReply} />}>
+								<ReplyIcon />
+							</TooltipTrigger>
+							<TooltipContent>Quote this message and reply to it</TooltipContent>
+						</HoverTooltip>
+					) : null}
+				</div>
+			) : null}
+			{at ? <time dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()} className="font-normal">{ago(at)}</time> : null}
 		</>
 	);
 }
@@ -510,7 +574,7 @@ function QueuedLine({ tab, task, editable }: { tab: Tab; task: number; editable:
 
 /** One step of a piece of work, as its record has it: what it was given, a thought, a tool call, or what it wrote. Also drawn under the view. */
 export function Entry({ entry, agent }: { entry: TranscriptEntry; agent: string }) {
-	if (entry.kind === "user") return <OwnerTurn text={entry.text ?? ""} from="task" />;
+	if (entry.kind === "user") return <OwnerTurn text={entry.text ?? ""} from="task" where={{ agent }} />;
 	if (entry.kind === "text")
 		return (
 			<Message>
@@ -548,12 +612,13 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	if (state !== "open") {
 		const head = state === "gone" ? "No longer open" : state === "allowed" ? "Allowed" : "Denied";
 		const about = state === "gone" ? "pine restarted, or the question timed out" : [item.by ? `(${item.by})` : "", item.always && req.remember ? `${req.remember} will not ask again in this conversation` : ""].filter(Boolean).join(" · ");
-		const what = [head, question ? "" : req.tool, oneLine(req.summary)].filter(Boolean).join(" · ");
+		const headline = approvalHeadline(req);
+		const what = [head, question ? "" : req.tool, oneLine(headline)].filter(Boolean).join(" · ");
 		return (
 			<Trace data-item="approval" data-state={state}>
 				<TraceLine>
 					<TraceIcon>{state === "allowed" ? <CheckIcon /> : <XIcon />}</TraceIcon>
-					<TraceTitle className="select-text" title={req.summary}>
+					<TraceTitle className="select-text" title={headline}>
 						{what}
 					</TraceTitle>
 					{about ? <TraceDescription className="select-text">{about}</TraceDescription> : null}
@@ -564,18 +629,25 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 	if (question) return null;
 	return (
 		<div data-item="approval" data-state={state}>
-			<ItemCard variant="outline" size="sm">
-				<ItemMedia variant="icon"><TriangleAlertIcon /></ItemMedia>
-				<ItemContent>
-					<ItemTitle>
-						Approval needed
-						<span className="font-mono">{req.tool}</span>
-					</ItemTitle>
-					{/* Not clamped: what is allowed here must be read whole. */}
-					<ItemDescription className="line-clamp-none whitespace-pre-wrap wrap-anywhere text-foreground select-text">{req.summary}</ItemDescription>
-					{req.why ? <ItemDescription className="line-clamp-none select-text">{req.why}</ItemDescription> : null}
-				</ItemContent>
-				<ItemActions>
+			<Card size="sm" className="min-w-0 gap-0 py-0 select-text">
+				<CardHeader className="py-3">
+					<CardTitle className="flex flex-wrap items-center gap-2">
+						<TriangleAlertIcon className="size-4 shrink-0 text-warn" />
+						<span>Approval needed</span>
+						<Badge variant="secondary">{req.tool}</Badge>
+						{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+						{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
+					</CardTitle>
+				</CardHeader>
+				<Separator />
+				<ApprovalSections req={req} flushBottom={false} />
+				{req.why ? (
+					<>
+						<Separator />
+						<CardContent className="py-3 text-muted-foreground">{req.why}</CardContent>
+					</>
+				) : null}
+				<CardFooter className="justify-end gap-2">
 					{typed ? (
 						<>
 							<Button size="sm" variant="outline" data-action="deny" onClick={() => void store.decide(req.id, false)}>Deny</Button>
@@ -588,8 +660,8 @@ function ApprovalCard({ item }: { item: Extract<Item, { t: "approval" }> }) {
 							<Button size="sm" data-action="allow" onClick={() => void store.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
 						</>
 					)}
-				</ItemActions>
-			</ItemCard>
+				</CardFooter>
+			</Card>
 		</div>
 	);
 }
@@ -932,7 +1004,7 @@ function UndoNote({ item }: { item: Extract<Item, { t: "note" }> }) {
 			</Marker>
 			{warnings.map((l, i) => (
 				<Marker key={i} data-tone={l.tone ?? "warn"} className="select-text">
-					<MarkerIcon className={NOTE_TONE.warn}>
+					<MarkerIcon className={cn(MARKER_ICON_TOP, NOTE_TONE.warn)}>
 						<TriangleAlertIcon />
 					</MarkerIcon>
 					<MarkerContent>{l.text}</MarkerContent>
@@ -1020,16 +1092,29 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
-		case "answer":
+		case "answer": {
+			const chat = tab.kind === "chat";
+			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: tab.kind === "chat" ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						{hasActions ? (
+							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
+								<AnswerActions
+									at={item.at}
+									text={item.text}
+									onQuote={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, false) : undefined}
+									onReply={chat ? () => addQuote(tab, item.text, { task: item.task, part: "answer" }, true) : undefined}
+								/>
+							</MessageFooter>
+						) : null}
 					</MessageContent>
 				</Message>
 			);
+		}
 		case "work":
 			return <Work item={item} />;
 		case "compact":
@@ -1040,7 +1125,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			return (
 				// The tone is said as data too: the tests find a note by it.
 				<Marker data-tone={item.tone} data-kind={item.kind} className="select-text">
-					<MarkerIcon className={NOTE_TONE[item.tone]}>
+					<MarkerIcon className={cn(MARKER_ICON_TOP, NOTE_TONE[item.tone])}>
 						<ToneIcon />
 					</MarkerIcon>
 					<MarkerContent>
@@ -1090,7 +1175,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const w = item.swarm;
 			return (
 				<Marker className="select-text" data-item="swarm" data-state={w.status === "active" && w.checking ? "checking" : w.status}>
-					<MarkerIcon>{w.status === "done" ? <CheckIcon /> : w.status === "active" ? <UsersIcon /> : <ClockIcon />}</MarkerIcon>
+					<MarkerIcon className={MARKER_ICON_TOP}>{w.status === "done" ? <CheckIcon /> : w.status === "active" ? <UsersIcon /> : <ClockIcon />}</MarkerIcon>
 					<MarkerContent>
 						swarm · {w.note}
 						{item.full ? <span className="block">the job: {short(oneLine(w.objective), 320)}</span> : null}
@@ -1103,7 +1188,7 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const wait = g.status !== "met" && g.status !== "active";
 			return (
 				<Marker className="select-text">
-					<MarkerIcon>{g.status === "met" ? <CheckIcon /> : wait ? <ClockIcon /> : <TargetIcon />}</MarkerIcon>
+					<MarkerIcon className={MARKER_ICON_TOP}>{g.status === "met" ? <CheckIcon /> : wait ? <ClockIcon /> : <TargetIcon />}</MarkerIcon>
 					<MarkerContent>
 						goal · {g.note}
 						{g.reason ? <span className="block">{short(oneLine(g.reason), 240)}</span> : null}
@@ -1599,96 +1684,6 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 }
 
 /**
- * The conversation's title in `ConvHead`: hovering or focusing opens a compact shadcn `HoverCard`
- * with the full opening prompt when it adds unseen content (truncated, multi-line, renamed, or
- * carrying quotes/attachments); clicking always jumps back to it.
- */
-function FirstPromptTitle({ title, prompt, onJump }: { title: string; prompt: Extract<Item, { t: "user" }>; onJump?: () => void }) {
-	const [open, setOpen] = useState(false);
-	const label = useRef<HTMLSpanElement>(null);
-	useTick(60_000, Boolean(open && prompt.at));
-	const body = prompt.text.trim();
-	const hasMedia = Boolean(prompt.images?.length || prompt.files?.length || prompt.references?.length);
-	const hasContent = Boolean(body || hasMedia || prompt.quotes?.length);
-	const hasExtra = Boolean(hasMedia || prompt.quotes?.length || body !== title);
-	const onOpenChange = (next: boolean) => {
-		if (!next) return setOpen(false);
-		if (!hasContent) return;
-		const truncated = label.current ? label.current.scrollWidth > label.current.clientWidth + 1 : false;
-		if (hasExtra || truncated) setOpen(true);
-	};
-	return (
-		<HoverCard open={open} onOpenChange={onOpenChange}>
-			<HoverCardTrigger
-				delay={120}
-				closeDelay={150}
-				render={
-					<Button
-						variant="ghost"
-						size="xs"
-						data-slot="breadcrumb-page"
-						aria-current="page"
-						className="min-w-0 max-w-full shrink font-normal text-foreground"
-						onClick={onJump ? () => {
-							setOpen(false);
-							onJump();
-						} : undefined}
-					/>
-				}
-			>
-				<span ref={label} className="truncate">{title}</span>
-			</HoverCardTrigger>
-			<HoverCardContent align="start" data-slot="first-prompt-card" className="flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2.5 p-3">
-				<div className="flex items-center justify-between gap-2 text-xs">
-					<span className="font-medium text-foreground">First prompt</span>
-					{prompt.at ? (
-						<time dateTime={new Date(prompt.at).toISOString()} title={new Date(prompt.at).toLocaleString()} className="shrink-0 text-muted-foreground tabular-nums">
-							{ago(prompt.at)}
-						</time>
-					) : null}
-				</div>
-				<Separator />
-				{body || prompt.quotes?.length ? (
-					<ScrollArea className="flex max-h-60 min-h-0 min-w-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-						<ScrollContent>
-							<blockquote className="flex flex-col gap-2 border-s-2 border-border ps-3 text-xs leading-relaxed text-muted-foreground italic select-text">
-								{prompt.quotes?.length ? (
-									<div className="flex flex-col gap-1.5">
-										{prompt.quotes.map((q, i) => (
-											<p key={i} className="border-s-2 border-border ps-2 whitespace-pre-wrap break-words text-muted-foreground/80">
-												{q.text}
-											</p>
-										))}
-									</div>
-								) : null}
-								{body ? <p className="whitespace-pre-wrap break-words">{body}</p> : null}
-							</blockquote>
-						</ScrollContent>
-					</ScrollArea>
-				) : null}
-				{hasMedia ? (
-					<AttachmentGroup className="gap-2 py-0" tabIndex={0} role="group" aria-label="Attached files">
-						{prompt.images?.map((img, i) => (
-							<Attachment key={`img:${i}`} size="xs" className="max-w-44">
-								<AttachmentMedia variant="image">
-									<img src={img.url} alt={img.name} draggable={false} />
-								</AttachmentMedia>
-								<AttachmentContent>
-									<AttachmentTitle>{img.name}</AttachmentTitle>
-								</AttachmentContent>
-							</Attachment>
-						))}
-						{prompt.files?.map((file, i) => (
-							<FileAttachment key={`file:${i}`} name={file} className="max-w-44" />
-						))}
-					</AttachmentGroup>
-				) : null}
-			</HoverCardContent>
-		</HoverCard>
-	);
-}
-
-/**
  * What a conversation is, in one line at its top, as a path from general to specific: its group (if
  * any), what it branched from, and which conversation or task it is; plus bookmarks and context
  * usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
@@ -1733,7 +1728,16 @@ function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPr
 							// Not known yet: a bar in its place, at the line's height, as in the sidebar and the tabs.
 							<Skeleton data-slot="title-skeleton" className="h-3 w-28" />
 						) : chat && firstPrompt ? (
-							<FirstPromptTitle title={title} prompt={firstPrompt} onJump={onJumpToFirstPrompt} />
+							<Button
+								variant="ghost"
+								size="xs"
+								data-slot="breadcrumb-page"
+								aria-current="page"
+								className="min-w-0 max-w-full shrink font-normal text-foreground"
+								onClick={onJumpToFirstPrompt}
+							>
+								<span className="truncate">{title}</span>
+							</Button>
 						) : (
 							<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
 						)}
@@ -1993,15 +1997,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const source = selected ? selectionSource(scroller.current) : undefined;
 	const quote = (reply: boolean) => {
 		if (!selected) return;
-		const text = selected.text.trim();
-		if (!text) return;
-		let it = tab.quotes.find((q) => q.text === text && sameSource(q.source, source));
-		if (!it) tab.quotes.push((it = { id: quoteId(), text, tab: tab.key, ...(source ? { source } : {}) }));
-		if (reply) tab.replying = it.id;
-		tab.touchDraft();
+		addQuote(tab, selected.text, source, reply);
 		window.getSelection()?.removeAllRanges();
 		unselect();
-		store.ask_(reply ? "focus-reply" : "focus-input");
 	};
 	const streaming = Boolean(source && typeof source !== "string" && source.part === "answer" && tab.items.some((it) => it.t === "answer" && it.task === source.task && it.live));
 	// A turn's questions change form (one line each, in full, split by a steered message) as they are folded

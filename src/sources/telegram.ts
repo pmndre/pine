@@ -381,7 +381,18 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			const chat = ownerChat();
 			if (chat === undefined) return;
 			const always = r.remember ? [{ text: `Always: ${truncate(String(r.remember), 30)}`, callback_data: `ap:${r.id}:2` }] : [];
-			const msg = await send(chat, `Approval needed\nAgent: ${r.agent}${r.task ? ` (task #${r.task})` : ""}\nAction: ${truncate(String(r.summary), 1200)}\nWhy you are asked: ${r.why}`, { reply_markup: { inline_keyboard: [[{ text: "Allow", callback_data: `ap:${r.id}:1` }, ...always, { text: "Deny", callback_data: `ap:${r.id}:0` }]] } });
+			const action = (() => {
+				const d = r.details;
+				if (!d) return truncate(String(r.summary), 1200);
+				if (r.tool === "bash" && d.code) return `bash: ${truncate(String(d.code), 500)}`;
+				const lines: string[] = [];
+				if (d.headline) lines.push(String(d.headline));
+				if (Array.isArray(d.facts)) for (const f of d.facts) lines.push(`${f.label}: ${f.value}`);
+				if (d.code) lines.push(truncate(String(d.code), 400));
+				if (d.more?.text) lines.push(`${d.more.label}: ${truncate(String(d.more.text), 240)}`);
+				return truncate(lines.join("\n"), 1200);
+			})();
+			const msg = await send(chat, `Approval needed\nAgent: ${r.agent}${r.task ? ` (task #${r.task})` : ""}\nAction: ${action}\nWhy you are asked: ${r.why}`, { reply_markup: { inline_keyboard: [[{ text: "Allow", callback_data: `ap:${r.id}:1` }, ...always, { text: "Deny", callback_data: `ap:${r.id}:0` }]] } });
 			if (msg?.message_id) asked.set(r.id, msg.message_id);
 		});
 		// Answered or cancelled elsewhere (in a UI, through the control API): its buttons go here too.

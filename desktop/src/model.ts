@@ -8,12 +8,12 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type BrowserState, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
 import { bridge, type AppState, type ChromeLayout, type NotifyOptions, type Prefs, type ServiceState, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
-import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
-import { addPrinted, baseName, childKind, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
+import { cleanEnvSidebar, isChangesRange, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type ChangesRangeName, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
+import { addPrinted, baseName, childKind, describeEphemeral, errText, eventBody, eventLabel, isConversationTurn, isGoalRound, learnHome, localAddress, MODES, oneLine, parseCompactionTokens, plural, short, shortcut, type Speed, speedOf, speedText, taskSummary, threadFrom, tilde, took, undoLines } from "./text.ts";
 import { runnable } from "./runnable.ts";
 import { type QuoteSource, type SentQuote, withQuotes } from "../../src/quotes.ts";
 import { isUntrustedSession, MAX_REFERENCES, parseReferenceUrls, referenceUrl, sameReference, type SentReference, stripReferencesNote } from "../../src/references.ts";
@@ -25,6 +25,7 @@ import { applyAppearance, applyLook, cleanLook, type ThemeEntry } from "./theme.
 import { agentSectionKey, clampSectionColor, groupSectionKey } from "./section-colors.ts";
 import * as dock from "./dock.ts";
 import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
+import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, buildPreviewMetadata, type ConversationPreviewData, type PreviewAttentionItem, type PreviewMetadata } from "./conversation-preview.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
@@ -99,6 +100,9 @@ export const WORK = new Model();
 /** Says that a file on disk may have changed (a tool call ended, window focused, a file saved). */
 export const DISK = new Model();
 
+/** Narrow signal for cached conversation previews (hover cards, reference chips) so loading a preview never re-renders the whole app. */
+export const PREVIEWS = new Model();
+
 /** Draw again whenever the model says it changed. */
 export function useModel<T extends Model>(model: T): T {
 	useSyncExternalStore(model.subscribe, model.version);
@@ -165,7 +169,7 @@ export interface OwnerImage {
 export type Item = Base &
 	(
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer }
-		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
+		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
 		| { t: "note"; tone: Tone; text: string; kind?: string; lines?: Array<{ text: string; tone?: Tone }>; /** What is behind the line, shown on a click (an undo's details). */ more?: string[]; action?: { label: string; /** What the button does, when its label alone does not say it. */ aria?: string; run: () => void } }
 		| { t: "compact"; task: number; status: "running" | "done" | "failed" | "cancelled"; text: string; summary?: string; tokensBefore?: number; tokensAfter?: number; /** True when a summary can be expanded (inline or fetched lazily via `/tasks/:id/transcript` for older compactions). */ hasSummary?: boolean; /** Set when a lazy fetch found no stored summary on disk. */ missing?: boolean; error?: string }
@@ -207,13 +211,6 @@ export interface Attachment {
 export const attachmentMention = (name: string): string => (/\s/.test(name) ? `@"${name}"` : `@${name}`);
 
 export type { Bookmark, QuoteSource, SentQuote, SentReference };
-
-export interface ReferencePreview {
-	loading?: boolean;
-	text?: string;
-	last?: number;
-	missing?: boolean;
-}
 
 export interface ReferenceCandidate {
 	agent: string;
@@ -284,14 +281,14 @@ const ownerSaid = (t: Task) => (t.meta?.quotes?.length ? t.prompt : (t.meta?.bod
 
 export type CodeView = CodeViewName;
 
-/** The ranges of the code panel's Changes view: from HEAD, from where a worktree's branch left its base, or the owner's last message. */
-export type ChangesRange = "changes" | "base" | "turn";
+/** The ranges of the code panel's Changes view: from where a worktree's branch left its base, from HEAD, or the owner's last message. */
+export type ChangesRange = ChangesRangeName;
 
-/** The ranges a tab's Changes offers, in order: "Since base" only for a conversation that works in a worktree, which has a base. */
-export const changeRanges = (tab: Pick<Tab, "worktree">): ChangesRange[] => (tab.worktree ? ["changes", "base", "turn"] : ["changes", "turn"]);
+/** The ranges a tab's Changes offers, from broadest to narrowest: "Since base" only for a conversation that works in a worktree, which has a base. */
+export const changeRanges = (tab: Pick<Tab, "worktree">): ChangesRange[] => (tab.worktree ? ["base", "changes", "turn"] : ["changes", "turn"]);
 
 /**
- * What a tab's Changes shows for the panel's view: the view itself when the tab offers it, and "All changes" for
+ * What a tab's Changes shows for the panel's view: the view itself when the tab offers it, and "Uncommitted" for
  * "Since base" on a tab without a worktree. The view is shared by every tab, so a worktree tab opened next still
  * shows Since base.
  */
@@ -522,6 +519,12 @@ export class Tab extends Model {
 
 	// the panel beside it
 	codeTick = 0;
+	/** URL currently being opened by showInBrowser so BrowserView shows loading state and polls immediately. */
+	browserOpening?: string;
+	/** Monotonic counter guarding overlapping showInBrowser calls. */
+	browserOpenSeq = 0;
+	/** Latest BrowserState returned by showInBrowser so BrowserView applies it without an extra GET roundtrip. */
+	browserState?: BrowserState;
 	/** Code blocks the owner ran from an answer, waiting for the terminal to type them (Terminal.tsx). */
 	runs: string[] = [];
 
@@ -767,7 +770,7 @@ export class Store extends Model {
 	private lostConnection = false;
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
-	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved" };
+	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false };
 	/** The themes in the themes folder of pine's home, and the one in force (`ui.theme`, pmndre when none is chosen). */
 	themes: ThemeEntry[] = [];
 	/** Whether `refreshThemes` has answered once, read or not: Settings draws skeletons until then. */
@@ -856,6 +859,8 @@ export class Store extends Model {
 	editingAgent?: { id: string; what: "rename" | "color" };
 	/** Pinned projects and worktrees, by folder ("project:<folder>", "worktree:<path>"). */
 	lensPins = new Set<string>(localJson("pine.lensPins", [] as string[], isStringArray));
+	/** When true, pinned conversations are shown only in the Pinned zone and hidden from the list below. */
+	pinnedOnlyHere = localStorage.getItem("pine.pinnedOnlyHere") === "true";
 	/** The names the owner gave folders in the side bar, by folder; a folder without one goes by its own name (`projectName`). */
 	projectNames = new Map<string, string>(Object.entries(localJson("pine.projectNames", {} as Record<string, string>, isStringRecord)));
 	/** The colors the owner gave sidebar collapsible sections (folders and groups), by section key (`#rrggbb`, clamped for readability). */
@@ -905,6 +910,8 @@ export class Store extends Model {
 	sidebar = localStorage.getItem("pine.sidebar") !== "hidden";
 	/** Which part of the side panel is in front (its files, the browser, the terminal...). */
 	codeView: CodeView = "files";
+	/** Last selected Changes range, restored when returning to Changes; defaults to Since base (Uncommitted outside a worktree). */
+	lastChangesRange: ChangesRange = "base";
 	/** Open file path in the Files view per conversation key ("agent:session") or "home" for the Files tab. */
 	codeFiles = new Map<string, string>();
 	/** Saved scroll positions in CSS pixels ("sidebar", "chat:<agent>:<session>", "file:<at>:<path>"). */
@@ -954,8 +961,11 @@ export class Store extends Model {
 	opened = false;
 	/** Unsent composer drafts and stashes, kept per environment (`host ?? ""`) then conversation key (`agent:session`). */
 	private drafts = new Map<string, Map<string, KeptDraft>>();
-	private referencePreviews = new Map<string, ReferencePreview>();
-	private referencePreviewPending = new Set<string>();
+	private ephemeralMeta = new Map<string, { origin?: string; last: number; tasks: number }>();
+	private ephemeralOriginPending = new Set<string>();
+	/** Cached full conversation previews for sidebar HoverCard and inline ConversationChip. */
+	private conversationPreviews = new Map<string, ConversationPreviewData>();
+	private conversationPreviewPending = new Set<string>();
 	/** Per-environment sidebar configurations (`host ?? ""` -> `EnvSidebar`), kept across environment switches. */
 	private envSidebars = new Map<string, EnvSidebar>();
 	/** The environment key (`host ?? ""`) currently loaded into this store, once initialized. */
@@ -1076,6 +1086,7 @@ export class Store extends Model {
 			...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 			...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 			...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
+			...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 			...this.sideView(),
 		};
 	}
@@ -1092,6 +1103,7 @@ export class Store extends Model {
 				.map(([k, v]) => [k, clampSectionColor(v)] as const)
 				.filter((entry): entry is [string, string] => Boolean(entry[1])),
 		);
+		this.pinnedOnlyHere = saved?.pinnedOnlyHere === true;
 	}
 
 	private syncFlatSidebarStorage(): void {
@@ -1102,6 +1114,7 @@ export class Store extends Model {
 			localStorage.setItem("pine.lensPins", JSON.stringify([...this.lensPins]));
 			localStorage.setItem("pine.projectNames", JSON.stringify(Object.fromEntries(this.projectNames)));
 			localStorage.setItem("pine.sectionColors", JSON.stringify(Object.fromEntries(this.sectionColors)));
+			localStorage.setItem("pine.pinnedOnlyHere", this.pinnedOnlyHere ? "true" : "false");
 		} catch {
 			// No writable storage here (e.g. private browsing).
 		}
@@ -1238,6 +1251,8 @@ export class Store extends Model {
 			this.widths = { ...chrome.widths };
 			this.applySidebar(first.windowLayout ? sidebarOf(first.windowLayout) : (this.envSidebars.get(initialEnv) ?? sidebarOf(chrome)));
 			if (chrome.codeView && isCodeView(chrome.codeView)) this.codeView = chrome.codeView;
+			if (chrome.changesRange && isChangesRange(chrome.changesRange)) this.lastChangesRange = chrome.changesRange;
+			else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
 		} else if (this.envSidebars.has(initialEnv)) {
 			this.applySidebar(this.envSidebars.get(initialEnv));
 		}
@@ -1279,20 +1294,29 @@ export class Store extends Model {
 	 */
 	async showInBrowser(tab: Tab, url: string): Promise<void> {
 		const before = { open: this.isOpen("code"), view: this.codeView };
+		const seq = ++tab.browserOpenSeq;
+		tab.browserOpening = url;
 		this.setCodeView("browser");
 		this.open("code");
+		tab.touch();
 		this.touch();
 		const state = await api.browserOpen(tab.agent, tab.session, url).catch(() => undefined);
+		if (tab.browserOpenSeq === seq) tab.browserOpening = undefined;
 		if (state?.open) {
 			if (state.error) this.flash(state.error, "warn", 6000);
+			tab.browserState = state;
 			tab.codeTick++;
 			this.saveTabs();
+			tab.touch();
 			return this.touch();
 		}
 		// Put back as it was: the side panel closed if it was, and on the part it showed.
-		this.setCodeView(before.view);
-		if (!before.open) this.close("code");
+		if (tab.browserOpenSeq === seq) {
+			this.setCodeView(before.view);
+			if (!before.open) this.close("code");
+		}
 		this.flash("This conversation has no browser, so the address opened in your own browser.", "muted", 6000);
+		tab.touch();
 		this.touch();
 		void bridge.open(url);
 	}
@@ -1423,6 +1447,31 @@ export class Store extends Model {
 		else this.flash(`${from} is now called ${to}.${done.addresses.length ? ` The webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}. Give ${done.addresses.length === 1 ? "it" : "them"} to whoever calls the webhook.` : ""}`, done.addresses.length ? "warn" : "good", done.addresses.length ? 12_000 : 3500);
 		this.touch();
 		return true;
+	}
+
+	/** Agents whose subscription pause/resume request is in flight, preventing racing double-clicks. */
+	pausingSubscriptions = new Set<string>();
+
+	/** Pause or resume an agent's event subscriptions without removing sources or asking again. */
+	async setSubscriptionsPaused(id: string, paused: boolean): Promise<void> {
+		if (this.pausingSubscriptions.has(id)) return;
+		const prev = this.agents.find((a) => a.id === id);
+		if (!prev) return;
+		this.pausingSubscriptions.add(id);
+		this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptionsPaused: paused || undefined } : a));
+		this.touch();
+		try {
+			const res = await this.attempt(() => api.setSubscriptionsPaused(id, paused));
+			if (!res) {
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: prev.subscriptions, subscriptionsPaused: prev.subscriptionsPaused } : a));
+			} else {
+				this.agents = this.agents.map((a) => (a.id === id ? { ...a, subscriptions: res.subscriptions || undefined, subscriptionsPaused: res.subscriptionsPaused || undefined } : a));
+				LISTS.touch();
+			}
+		} finally {
+			this.pausingSubscriptions.delete(id);
+			this.touch();
+		}
 	}
 
 	/** An agent's color, set at once: a preset, any other `#rrggbb`, or "none". */
@@ -1786,6 +1835,8 @@ export class Store extends Model {
 		this.focus = undefined;
 		this.chatLast = undefined;
 		this.selected = new Set();
+		this.searchQuery = "";
+		this.searchOpen = false;
 		this.applySidebar(this.envSidebars.get(nextEnv));
 		if (typeof bridge.windowLayout !== "function") this.syncFlatSidebarStorage();
 		this.pendingProjectReveal = undefined;
@@ -1808,8 +1859,11 @@ export class Store extends Model {
 		this.updateWhenDone = false;
 		this.said = [];
 		this.titles = new Map();
-		this.referencePreviews.clear();
-		this.referencePreviewPending.clear();
+		this.ephemeralMeta.clear();
+		this.ephemeralOriginPending.clear();
+		this.conversationPreviews.clear();
+		this.conversationPreviewPending.clear();
+		PREVIEWS.touch();
 		this.titled = false;
 		this.themesRead = false;
 		this.browserChecked = false;
@@ -2057,6 +2111,8 @@ export class Store extends Model {
 				panes = { code: false, view: false };
 			} else if (initialLayout) {
 				if (initialLayout.codeView && isCodeView(initialLayout.codeView)) this.codeView = initialLayout.codeView;
+				if (initialLayout.changesRange && isChangesRange(initialLayout.changesRange)) this.lastChangesRange = initialLayout.changesRange;
+				else if (isChangesRange(this.codeView)) this.lastChangesRange = this.codeView;
 				if (initialLayout.codeFiles) this.codeFiles = new Map(Object.entries(initialLayout.codeFiles));
 				if (initialLayout.scroll) this.scrolls = new Map(Object.entries(initialLayout.scroll));
 				if (initialLayout.settings?.section) this.section = initialLayout.settings.section;
@@ -2260,8 +2316,8 @@ export class Store extends Model {
 		if (this.service.status !== "ready") return;
 		const list = await this.askAgents().catch(() => undefined);
 		if (!list) return;
-		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
-		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.modelProblem ?? ""}`).join("\n");
+		const was = this.agents.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.subscriptions ?? 0}|${a.subscriptionsPaused ? 1 : 0}|${a.modelProblem ?? ""}`).join("\n");
+		const now = list.map((a) => `${a.id}|${a.description}|${a.color ?? ""}|${a.initials ?? ""}|${a.scroll ?? ""}|${a.notify !== false ? 1 : 0}|${a.model}|${a.ownModel ? 1 : 0}|${a.onboarded ? 1 : 0}|${a.mode}|${a.thinking}|${a.subscriptions ?? 0}|${a.subscriptionsPaused ? 1 : 0}|${a.modelProblem ?? ""}`).join("\n");
 		if (was === now) return;
 		const fresh = list.filter((a) => !this.agents.some((x) => x.id === a.id)).map((a) => a.id);
 		const gone = this.agents.filter((a) => !list.some((x) => x.id === a.id)).map((a) => a.id);
@@ -2451,6 +2507,14 @@ export class Store extends Model {
 		this.toggleFold(sectionFold(lens, key));
 	}
 
+	/** Show pinned conversations only in the Pinned zone (`true`) or keep them in the list below too (`false`, default). */
+	setPinnedOnlyHere(onlyHere: boolean): void {
+		if (this.pinnedOnlyHere === onlyHere) return;
+		this.pinnedOnlyHere = onlyHere;
+		this.keepSidebar();
+		this.touch();
+	}
+
 	/**
 	 * Every conversation of every agent: the same ones in every grouping of the side bar. An agent's own conversation
 	 * is among them from the start, before anything was said in it, so that no agent is ever without one.
@@ -2593,10 +2657,38 @@ export class Store extends Model {
 
 	/** The text currently typed in the sidebar's search field (in memory only, never persisted). */
 	searchQuery = "";
+	/** Whether the sidebar's inline search field is open (in memory only, never persisted). */
+	searchOpen = false;
+	/** Monotonic counter bumped whenever the inline search field should take focus. */
+	searchFocusSeq = 0;
 
 	/** Whether the sidebar search field currently has a non-empty query. */
 	isSearching(): boolean {
 		return this.searchQuery.trim().length > 0;
+	}
+
+	/** Whether the sidebar's inline search field is shown: explicitly opened, or whenever a query is active. */
+	searchVisible(): boolean {
+		return this.searchOpen || this.searchQuery.length > 0;
+	}
+
+	/** Opens the sidebar's inline search field and focuses it (or re-focuses it when already shown). */
+	openSearch(): void {
+		this.searchOpen = true;
+		this.searchFocusSeq++;
+		void this.refreshSaid();
+		this.touch();
+	}
+
+	/** Clears any active sidebar search query and removes the inline search field. */
+	closeSearch(): void {
+		if (!this.searchOpen && !this.searchQuery) return;
+		this.searchOpen = false;
+		if (this.searchQuery) {
+			this.searchQuery = "";
+			if (this.selected.size) this.selected = new Set();
+		}
+		this.touch();
 	}
 
 	setLens(lens: Lens): void {
@@ -2941,8 +3033,24 @@ export class Store extends Model {
 			if (t.kind !== "chat" || t.agent !== id) continue;
 			const at = rows.findIndex((c) => c.session === t.session);
 			// A conversation a tab shows and nothing was said in yet: not in the daemon's list, or there without a time. It is as new as its tab.
-			if (at < 0) rows.push({ session: t.session, tasks: 0, last: t.session === "main" ? 0 : t.createdAt, pinned: this.pins.has(t.key), open: true, group: this.placed.get(`${id}:${t.session}`), ...(t.folder ? { folder: t.folder } : {}), ...(t.repo ? { repo: true } : {}), ...(t.worktree ? { worktree: t.worktree } : {}) });
+			const eph = t.session.startsWith("_t") ? this.ephemeralMeta.get(t.key) : undefined;
+			if (at < 0) rows.push({ session: t.session, tasks: eph?.tasks ?? 0, last: eph?.last ?? (t.session === "main" ? 0 : t.createdAt), pinned: this.pins.has(t.key), open: true, group: this.placed.get(`${id}:${t.session}`), ...(t.folder ? { folder: t.folder } : {}), ...(t.repo ? { repo: true } : {}), ...(t.worktree ? { worktree: t.worktree } : {}) });
 			else if (!rows[at].tasks) rows[at] = { ...rows[at], last: rows[at].last || (t.session === "main" ? 0 : t.createdAt), pinned: rows[at].pinned || this.pins.has(t.key), open: true, ...(!rows[at].folder && t.folder ? { folder: t.folder } : {}), ...(!rows[at].repo && t.repo ? { repo: true } : {}), ...(!rows[at].worktree && t.worktree ? { worktree: t.worktree } : {}) };
+		}
+		// Any session with an active standing (working, queued, failed, unread, waits) not yet in the daemon list
+		// or open tabs — e.g. a fresh: true ephemeral run in flight, or on an older daemon without ?ephemeral=1 —
+		// gets a row so expanding the agent always reveals whatever raised the collapsed agent's badge.
+		const prefix = `${id}:`;
+		const seen = new Set(rows.map((c) => c.session));
+		const { bySession } = this.standingMaps();
+		for (const key of bySession.keys()) {
+			if (!key.startsWith(prefix)) continue;
+			const session = key.slice(prefix.length);
+			if (seen.has(session)) continue;
+			seen.add(session);
+			const eph = session.startsWith("_t") ? this.ephemeralMeta.get(key) : undefined;
+			const last = eph?.last || this.busySince.get(key) || this.queuedOf(id, session)?.since || 0;
+			rows.push({ session, tasks: eph?.tasks ?? (last ? 1 : 0), last, pinned: this.pins.has(key), open: false, group: this.placed.get(key) });
 		}
 		if (!rows.length && !(this.groups.get(id)?.groups.length)) rows.push({ session: "main", tasks: 0, last: 0, pinned: false, open: false });
 		return rows;
@@ -2968,7 +3076,7 @@ export class Store extends Model {
 		if (!m.agentBodies) m.agentBodies = new Map();
 		const cached = m.agentBodies.get(id);
 		if (cached) return cached;
-		const rows = this.agentRows(id);
+		const rows = this.pinnedOnlyHere ? this.agentRows(id).filter((c) => !isPinned(c)) : this.agentRows(id);
 		const filtered = this.lensView("all").filters.length > 0;
 		const q = this.searchQuery.trim().toLowerCase();
 		const keep =
@@ -2988,6 +3096,7 @@ export class Store extends Model {
 			const byFolder = levels.includes("folder");
 			const q = this.searchQuery.trim().toLowerCase();
 			const entries = this.scopedEntries().filter((e) => {
+				if (this.pinnedOnlyHere && isPinned(e.c)) return false;
 				const folder = e.c.worktree?.repo ?? e.c.folder;
 				const pinned = e.c.pinned || (byFolder && Boolean(folder && this.lensPins.has(projectKey(folder))));
 				return passes(filters, pinned, this.entryStanding(e)) && (!q || this.matchesConversation(e.agent, e.c, q));
@@ -4092,10 +4201,13 @@ export class Store extends Model {
 		const c = this.agentRows(agent).find((x) => x.session === session);
 		const groups = this.groupBys("all");
 		const keys = revealSectionKeys(groups, agent, c, Boolean(this.soleAgent()), Date.now());
-		const holders = [
-			...keys.map((key) => sectionFold("all", key)),
-			...(c?.group && groups.includes("agent") ? [`${agent}:group:${c.group}`] : []),
-		];
+		const holders =
+			this.pinnedOnlyHere && c && isPinned(c)
+				? [sectionFold("all", "pinned")]
+				: [
+						...keys.map((key) => sectionFold("all", key)),
+						...(c?.group && groups.includes("agent") ? [`${agent}:group:${c.group}`] : []),
+					];
 		if (holders.filter((key) => this.folded.delete(key)).length) {
 			this.keepSidebar();
 		}
@@ -4108,7 +4220,9 @@ export class Store extends Model {
 
 	/** Sets the active view of the side panel and persists it with the window layout. */
 	setCodeView(view: CodeView): void {
-		if (this.codeView === view) return;
+		const changedRange = isChangesRange(view) && this.lastChangesRange !== view;
+		if (isChangesRange(view)) this.lastChangesRange = view;
+		if (this.codeView === view && !changedRange) return;
 		this.codeView = view;
 		if (view === "running" && this.shown("code")) void this.pollPrograms();
 		if (view === "design" && this.shown("code") && this.codeTab && !this.codeTab.design.open) void this.updateDesign(this.codeTab, { open: true });
@@ -4222,6 +4336,7 @@ export class Store extends Model {
 				sidebar: this.sidebar,
 				code: this.hasPane("code"),
 				codeView: this.codeView,
+				changesRange: this.lastChangesRange,
 				...(this.codeFiles.size ? { codeFiles: Object.fromEntries(this.codeFiles) } : {}),
 				...(settings ? { settings } : {}),
 				...(this.scrolls.size ? { scroll: Object.fromEntries(this.scrolls) } : {}),
@@ -4234,6 +4349,7 @@ export class Store extends Model {
 				...(this.lensPins.size ? { pinned: [...this.lensPins] } : {}),
 				...(this.projectNames.size ? { named: Object.fromEntries(this.projectNames) } : {}),
 				...(this.sectionColors.size ? { colored: Object.fromEntries(this.sectionColors) } : {}),
+				...(this.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 				...this.sideView(),
 			};
 			this.tabsSaved = bridge.windowLayout(snapshot).catch(() => {});
@@ -4437,7 +4553,10 @@ export class Store extends Model {
 			if (seed?.folder) void this.refreshConversations(agent);
 			return;
 		}
-		if (!filled) return;
+		if (!filled) {
+			if (session.startsWith("_t")) this.loadEphemeralOrigin(agent, session);
+			return;
+		}
 		await this.fill(tab);
 		void this.refreshConversations(agent);
 	}
@@ -4522,6 +4641,10 @@ export class Store extends Model {
 		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		if (historyRes.ok) {
+			if (session.startsWith("_t") && historyRes.v.length === 0 && !tab.running.size && !this.busy.has(tab.key)) {
+				this.closeTab(tab);
+				return;
+			}
 			sync = (await this.applyHistory(tab, historyRes.v, { refill: false, todos: rawTodos })) ?? sync;
 		} else {
 			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
@@ -4547,6 +4670,15 @@ export class Store extends Model {
 		let history = raw.filter((t) => isConversationTurn(t)).reverse();
 		// Register history task ids before fetching `/live` so child events arriving over SSE meanwhile are held for this tab.
 		for (const t of history) tab.roots.add(t.id);
+		if (session.startsWith("_t") && history.length > 0) {
+			const prev = this.ephemeralMeta.get(tab.key);
+			const last = Math.max(prev?.last ?? 0, ...history.map((t) => t.created));
+			this.ephemeralMeta.set(tab.key, {
+				origin: prev?.origin ?? describeEphemeral(history[0]),
+				last,
+				tasks: Math.max(prev?.tasks ?? 0, history.length),
+			});
+		}
 		const runningIds = history.filter((t) => t.status === "running").map((t) => t.id);
 		const [liveRes, todos] = await Promise.all([
 			runningIds.length ? api.live(agent, session).catch(() => undefined) : Promise.resolve(undefined),
@@ -4578,7 +4710,20 @@ export class Store extends Model {
 			if (t.status === "running") tab.running.add(t.id);
 			if (t.status !== "running" && t.status !== "pending") done.add(t.id);
 		}
-		for (const t of history) this.past(tab, t);
+		const replayedReads = new Set<number>();
+		if (liveSnap) {
+			for (const e of liveSnap.events) {
+				if (e.topic.split("/")[2] === "read") {
+					const by = Number((e.payload as { by?: unknown } | undefined)?.by);
+					if (Number.isFinite(by)) replayedReads.add(by);
+				}
+			}
+		}
+		const beforeBySteer = new Map<number, string>();
+		for (const t of history) {
+			if (t.meta?.steered !== undefined && typeof t.meta.before === "string" && t.meta.before.trim()) beforeBySteer.set(t.id, t.meta.before);
+		}
+		this.pastHistory(tab, history, replayedReads);
 		const knownQueued = this.queued.get(`${agent}:${session}`);
 		if (knownQueued) {
 			for (const [id, q] of knownQueued) {
@@ -4607,7 +4752,7 @@ export class Store extends Model {
 			for (const id of liveSnap.running) replayed.add(id);
 			for (const e of liveSnap.events) {
 				if (typeof e.seq === "number" && e.seq > replayedSeq) replayedSeq = e.seq;
-				this.replayLive(tab, e);
+				this.replayLive(tab, e, beforeBySteer);
 			}
 		}
 		if (opts.refill) {
@@ -4711,15 +4856,17 @@ export class Store extends Model {
 				// Fast append-only path: nothing was running or awaiting start before disconnect and nothing is running now.
 				// Append only turns whose id is not yet in `tab.roots`, preserving existing items,
 				// expand state, scroll position, and conversations longer than the history window.
-				let added = false;
+				const fresh: Task[] = [];
 				for (const t of history) {
 					if (t.status !== "running" && t.status !== "pending") sync.done.add(t.id);
 					if (tab.roots.has(t.id)) continue;
 					tab.roots.add(t.id);
-					this.past(tab, t);
-					added = true;
+					fresh.push(t);
 				}
-				if (added) this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
+				if (fresh.length) {
+					this.pastHistory(tab, fresh);
+					this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
+				}
 			} else {
 				const applied = await this.applyHistory(tab, raw, { epoch, refill: true });
 				if (applied) {
@@ -4861,9 +5008,36 @@ export class Store extends Model {
 		tab.add({ t: "model", agent: tab.agent });
 	}
 
-	private past(tab: Tab, t: Task): void {
-		// One that has not started, or was steered into running work and not read yet, waits below that work (`waits`).
-		const waits = t.status === "pending" || (t.meta?.steered !== undefined && !t.meta.read && tab.running.has(t.meta.steered)) ? { waits: t.id } : {};
+	private pastHistory(tab: Tab, history: Task[], replayedReads?: Set<number>): void {
+		const byId = new Map<number, Task>();
+		for (const t of history) byId.set(t.id, t);
+		// For a finished turn that read steered messages, its final outcome belongs below its last read steered message
+		// (pre-steer replies are restored from each steered message's `meta.before`).
+		const lastReadSteer = new Map<number, number>();
+		for (const t of history) {
+			const into = t.meta?.steered;
+			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && !tab.running.has(into)) lastReadSteer.set(into, t.id);
+		}
+		for (const t of history) this.past(tab, t, { byId, lastReadSteer, replayedReads });
+	}
+
+	private pastOutcome(tab: Tab, t: Task): void {
+		if (t.status === "done") {
+			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
+			if (silent(t.result)) return;
+			if (t.result) tab.lastAnswer = t.result;
+			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false, at: t.finished ?? t.created });
+		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
+		else if (t.status === "failed") this.failed(tab, t.error);
+	}
+
+	private past(tab: Tab, t: Task, ctx?: { byId: Map<number, Task>; lastReadSteer: Map<number, number>; replayedReads?: Set<number> }): void {
+		const steeredInto = t.meta?.steered;
+		const isUserSteer = steeredInto !== undefined && t.kind !== "event" && t.kind !== "notify" && !isGoalRound(t.kind, t.meta?.label);
+		const replayedRead = isUserSteer && ctx?.replayedReads?.has(t.id) === true;
+		// One that has not started, or was steered into running work and not read yet (or whose `read` event is about to be replayed),
+		// waits below that work (`waits`) so pre-steer work lands above it.
+		const waits = t.status === "pending" || (steeredInto !== undefined && (!t.meta?.read || replayedRead) && tab.running.has(steeredInto)) ? { waits: t.id } : {};
 		if (t.meta?.compact) {
 			const status = t.status === "done" ? "done" : t.status === "cancelled" ? "cancelled" : t.status === "failed" ? "failed" : "running";
 			const c = t.meta.compaction;
@@ -4886,6 +5060,10 @@ export class Store extends Model {
 				...waits,
 			});
 		}
+		if (steeredInto !== undefined && t.meta?.read !== undefined && !replayedRead && t.meta.before && !silent(t.meta.before)) {
+			tab.lastAnswer = t.meta.before;
+			tab.add({ t: "answer", task: steeredInto, agent: t.agent, text: t.meta.before, live: false, at: t.meta.read });
+		}
 		const images = (t.meta?.images ?? []).map((img, i) => ({ name: imageName(img, `attached picture ${i + 1}`), url: media.task(t.id, i) }));
 		if (t.kind === "event") {
 			tab.add({ t: "event", label: eventLabel(t.meta?.label, t.prompt), body: eventBody(t.prompt), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
@@ -4897,18 +5075,18 @@ export class Store extends Model {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
 		} else {
-			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && t.meta?.steered === undefined ? t.id : undefined, at: t.created, steer: t.meta?.steered === undefined ? undefined : { task: t.id, into: t.meta.steered, read: t.meta.read, at: t.created }, ...waits });
+			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
 		}
-		// It was read by work that was already running; the answer is that work's.
-		if (t.meta?.steered !== undefined) return;
+		// It was read by work that was already running; the final outcome of that work lands below its last read steered message.
+		if (steeredInto !== undefined) {
+			if (ctx?.lastReadSteer.get(steeredInto) === t.id) {
+				const parent = ctx.byId.get(steeredInto);
+				if (parent) this.pastOutcome(tab, parent);
+			}
+			return;
+		}
 		if (t.meta?.asked?.length) tab.add({ t: "questions", task: t.id, agent: t.agent, asked: [...t.meta.asked] });
-		if (t.status === "done") {
-			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
-			if (silent(t.result)) return;
-			if (t.result) tab.lastAnswer = t.result;
-			tab.add({ t: "answer", task: t.id, agent: t.agent, text: t.result || "(no answer)", live: false });
-		} else if (t.status === "cancelled") tab.note("Stopped", "muted");
-		else if (t.status === "failed") this.failed(tab, t.error);
+		if (!ctx?.lastReadSteer.has(t.id)) this.pastOutcome(tab, t);
 	}
 
 	/** A tab on one task, typically a sub-agent: what it was given, thought and wrote, and every tool call. */
@@ -4945,7 +5123,7 @@ export class Store extends Model {
 		if (entries.length) for (const entry of entries) tab.add({ t: "entry", entry });
 		else {
 			tab.add({ t: "user", text: task.prompt, from: "task" });
-			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false });
+			if (task.result && !silent(task.result)) tab.add({ t: "answer", task: id, agent: task.agent, text: task.result, live: false, at: task.finished ?? task.created });
 		}
 		if (live) {
 			tab.running.add(id);
@@ -5183,51 +5361,131 @@ export class Store extends Model {
 		return out;
 	}
 
-	referencePreview(agent: string, session: string): ReferencePreview | undefined {
-		return this.referencePreviews.get(`${agent}:${session}`);
+	/** Current preview data for `(agent, session)`: prefers live open tab, falls back to lazy cache. */
+	conversationPreview(agent: string, session: string): ConversationPreviewData | undefined {
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.loaded);
+		if (tab) {
+			const conv = this.conversations.get(tab.agent)?.find((c) => c.session === tab.session);
+			return buildPreviewFromTab(tab, this.openQuestions(tab)?.asked, conv?.last);
+		}
+		return this.conversationPreviews.get(`${agent}:${session}`);
 	}
 
-	async loadReferencePreview(agent: string, session: string): Promise<ReferencePreview> {
+	/** Lazily fetches and caches transcript preview data for `(agent, session)` (no-op if open tab or already cached). */
+	async loadConversationPreview(agent: string, session: string): Promise<ConversationPreviewData> {
 		const key = `${agent}:${session}`;
-		const cached = this.referencePreviews.get(key);
-		if (cached && !cached.loading) return cached;
-		if (this.referencePreviewPending.has(key)) return cached ?? { loading: true };
-		this.referencePreviewPending.add(key);
-		this.referencePreviews.set(key, { loading: true });
-		this.touch();
+		const existing = this.conversationPreview(agent, session);
+		if (existing && !existing.loading) return existing;
+		if (this.conversationPreviewPending.has(key)) return existing ?? { loading: true, messages: [], totalMessages: 0 };
+		this.conversationPreviewPending.add(key);
+		this.conversationPreviews.set(key, { loading: true, messages: [], totalMessages: 0 });
 		try {
-			const tasks = await api.history(agent, session, 6);
+			const tasks = await api.history(agent, session, 60);
 			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
-			let text: string | undefined;
-			let last: number | undefined = conv?.last;
-			for (const t of tasks) {
-				if (!isConversationTurn(t)) continue;
-				const res = typeof t.result === "string" && t.result.trim() && !t.result.startsWith("steered into task #") ? t.result.trim() : "";
-				if (res) {
-					text = short(oneLine(res), 220);
-					last = t.finished ?? t.created ?? last;
-					break;
-				}
-				const saidText = stripReferencesNote(ownerSaid(t)).replace(/\n\n\[(?:your owner points at|files attached by your owner,)[\s\S]*$/m, "").trim();
-				if (saidText) {
-					text = short(oneLine(saidText), 220);
-					last = t.created ?? last;
-					break;
-				}
-			}
-			const preview: ReferencePreview = !conv && !tasks.length ? { missing: true } : { ...(text ? { text } : {}), ...(last !== undefined ? { last } : {}) };
-			this.referencePreviews.set(key, preview);
-			this.touch();
+			const hasRunning = tasks.some((t) => isConversationTurn(t) && t.status === "running");
+			const liveRes = hasRunning ? await api.live(agent, session).catch(() => undefined) : undefined;
+			const preview = buildPreviewFromHistory(tasks, conv, liveRes?.events);
+			this.conversationPreviews.set(key, preview);
+			PREVIEWS.touch();
 			return preview;
 		} catch {
 			const conv = this.conversations.get(agent)?.find((c) => c.session === session);
-			const preview: ReferencePreview = conv ? { ...(conv.last ? { last: conv.last } : {}) } : { missing: true };
-			this.referencePreviews.set(key, preview);
-			this.touch();
-			return preview;
+			const fallback: ConversationPreviewData = conv
+				? { messages: [], totalMessages: 0, ...(conv.last ? { last: conv.last } : {}) }
+				: { missing: true, messages: [], totalMessages: 0 };
+			this.conversationPreviews.set(key, fallback);
+			PREVIEWS.touch();
+			return fallback;
 		} finally {
-			this.referencePreviewPending.delete(key);
+			this.conversationPreviewPending.delete(key);
 		}
+	}
+
+	/** Cached explanation of what created an ephemeral `_t...` session, for the sidebar chip tooltip. */
+	ephemeralOriginOf(agent: string, session: string): string | undefined {
+		return this.ephemeralMeta.get(`${agent}:${session}`)?.origin;
+	}
+
+	/** Lazily fetch origin, task count, and real activity timestamp for an ephemeral `_t...` session (and drop stale background tabs whose session is gone). */
+	loadEphemeralOrigin(agent: string, session: string): void {
+		if (!session.startsWith("_t")) return;
+		const key = `${agent}:${session}`;
+		const existing = this.ephemeralMeta.get(key);
+		if ((existing?.origin && existing.tasks > 0) || this.ephemeralOriginPending.has(key)) return;
+		this.ephemeralOriginPending.add(key);
+		const epoch = this.loadEpoch;
+		void (async () => {
+			try {
+				const rows = await api.history(agent, session, 50).catch(() => undefined);
+				if (epoch !== this.loadEpoch) return;
+				if (rows) {
+					if (rows.length === 0) {
+						const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+						if (tab && !tab.running.size && !this.busy.has(tab.key)) this.closeTab(tab);
+						return;
+					}
+					const turns = rows.filter(isConversationTurn);
+					const first = turns.at(-1) ?? rows.at(-1)!;
+					const prev = this.ephemeralMeta.get(key);
+					const last = Math.max(prev?.last ?? 0, ...rows.map((r) => r.created));
+					this.ephemeralMeta.set(key, {
+						origin: prev?.origin ?? describeEphemeral(first),
+						last,
+						tasks: Math.max(prev?.tasks ?? 0, turns.length || rows.length),
+					});
+					this.touch();
+					return;
+				}
+				const match = /^_t(\d+)$/.exec(session);
+				if (match) {
+					const found = await api.taskRecord(Number(match[1])).catch(() => undefined);
+					if (epoch !== this.loadEpoch) return;
+					if (found && found.agent === agent && found.session === session) {
+						const prev = this.ephemeralMeta.get(key);
+						this.ephemeralMeta.set(key, {
+							origin: prev?.origin ?? describeEphemeral(found),
+							last: Math.max(prev?.last ?? 0, found.created),
+							tasks: Math.max(prev?.tasks ?? 0, 1),
+						});
+						this.touch();
+					}
+				}
+			} finally {
+				this.ephemeralOriginPending.delete(key);
+			}
+		})();
+	}
+
+	/** Live + cached attention items for `(agent, session)`, sorted highest-priority first. */
+	previewAttention(agent: string, session: string): PreviewAttentionItem[] {
+		const key = `${agent}:${session}`;
+		const preview = this.conversationPreview(agent, session);
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		return buildPreviewAttention({
+			key,
+			tab,
+			preview,
+			questions: tab ? this.openQuestions(tab)?.asked : preview?.openQuestions,
+			endedFailed: this.ended.get(key) === "failed",
+			busy: (this.busy.get(key)?.size ?? 0) > 0 || Boolean(tab?.busy),
+			busySince: this.busySince.get(key) ?? tab?.startedAt,
+			subtasks: this.subtasksOf(agent, session),
+		});
+	}
+
+	/** Compact non-redundant footer metadata for `(agent, session)`. */
+	previewMetadata(agent: string, session: string, opts?: { hideContextLabel?: boolean }): PreviewMetadata {
+		const conv = this.conversations.get(agent)?.find((c) => c.session === session);
+		const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === session);
+		const worktree = conv?.worktree ?? tab?.worktree;
+		const folder = conv?.folder ?? tab?.folder;
+		const git = worktree ? this.worktreeGit(agent, session) : folder ? this.folderGit(folder) : undefined;
+		const preview = this.conversationPreview(agent, session);
+		const messageCount = preview && !preview.loading && !preview.missing ? preview.totalMessages : undefined;
+		const effectiveConv: Conversation | undefined =
+			conv ?? (tab ? { session, tasks: 0, last: 0, pinned: false, open: true, worktree: tab.worktree, folder: tab.folder, model: tab.model } : undefined);
+		const defaultModel = this.agent(agent)?.model;
+		return buildPreviewMetadata({ conv: effectiveConv, git, defaultModel, messageCount, hideContextLabel: opts?.hideContextLabel });
 	}
 
 	private dragTimer?: number;
@@ -6133,7 +6391,7 @@ export class Store extends Model {
 						else this.pins.delete(`${id}:${c.session}`);
 					}
 					// Older daemons omitted `topic` on /sessions; fall back to `refreshSaid` only when needed.
-					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u"))) void this.refreshSaid();
+					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u") && !c.session.startsWith("_t"))) void this.refreshSaid();
 				}
 				this.briefDetails.delete(id);
 			} finally {
@@ -6733,6 +6991,8 @@ export class Store extends Model {
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
 		const images = files.filter((f): f is Attachment & { preview: string } => Boolean(f.preview)).map((f) => ({ name: f.name, url: f.preview }));
 		const mine = tab.add({ t: "user", text: typed, ...(otherFiles.length ? { files: otherFiles } : {}), ...(images.length ? { images } : {}), quotes: sent, ...(sentRefs ? { references: sentRefs } : {}), at: Date.now(), ...waits });
+		// Whatever response was already shown when the owner replied stays as a response and is never folded into tool calls.
+		if (tab.said) tab.said = undefined;
 		if (files.length) this.sentFiles.set(mine, files);
 		tab.awaiting.push(text);
 		const titleKey = `${tab.agent}:${tab.session}`;
@@ -6876,7 +7136,8 @@ export class Store extends Model {
 		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
-		for (const t of history) (this.past(tab, t), tab.roots.add(t.id));
+		for (const t of history) tab.roots.add(t.id);
+		this.pastHistory(tab, history);
 		const said = undoLines(r, redo);
 		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
 		// (a warning). An undo says that it went back, with the way forward again beside it.
@@ -7277,19 +7538,21 @@ export class Store extends Model {
 		void this.refreshConversations(tab.agent);
 	}
 
-	async rename(agent: string, session: string, to: string): Promise<void> {
+	async rename(agent: string, session: string, to: string): Promise<string | undefined> {
 		const done = await this.attempt(() => api.renameSession(agent, session, to));
-		if (!done) return;
+		if (!done) return undefined;
 		for (const t of this.tabs) if (t.kind === "chat" && t.agent === agent && t.session === session) ((t.session = done.session), t.touch());
 		const conv = this.conversations.get(agent)?.find((c) => c.session === session);
 		if (conv) {
 			conv.session = done.session;
 			conv.name = done.name;
 		}
+		if (this.conversationPreviews.delete(`${agent}:${session}`)) PREVIEWS.touch();
 		this.saveTabs();
 		this.touch();
 		void this.refreshConversations(agent);
 		void this.refreshTaints();
+		return done.session;
 	}
 
 	async askRename(tab: Tab): Promise<void> {
@@ -7334,11 +7597,13 @@ export class Store extends Model {
 		const newer = maxId !== undefined && this.tabs.some((t) => t.kind === "chat" && t.agent === agent && t.session === session && t.id > maxId);
 		if (!newer) {
 			this.ended.delete(key);
+			this.ephemeralMeta.delete(key);
 			this.titles.delete(key);
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
 			this.placed.delete(key);
+			if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 			this.selected.delete(conversationKey(agent, session));
 			const list = this.conversations.get(agent);
 			if (list) this.conversations.set(agent, list.filter((c) => c.session !== session));
@@ -7530,6 +7795,20 @@ export class Store extends Model {
 		this.prefs = { ...this.prefs, sidebarLayout };
 		this.touch();
 		this.prefs = await bridge.prefs({ sidebarLayout }).catch(() => this.prefs);
+		this.touch();
+	}
+
+	/** Whether hovering a conversation in the sidebar opens a preview card (Settings > General and the sidebar view menu). */
+	get hoverPreviews(): boolean {
+		return this.prefs.hoverPreviews === true;
+	}
+
+	/** Toggle sidebar hover previews, keeping Settings and the view menu in sync. */
+	async setHoverPreviews(hoverPreviews: boolean): Promise<void> {
+		if (this.hoverPreviews === hoverPreviews) return;
+		this.prefs = { ...this.prefs, hoverPreviews };
+		this.touch();
+		this.prefs = await bridge.prefs({ hoverPreviews }).catch(() => this.prefs);
 		this.touch();
 	}
 
@@ -8286,10 +8565,25 @@ export class Store extends Model {
 			}
 			return;
 		}
+		// Agent asked to open a file in the side panel's Files view (the `open_file` tool).
+		if (e.topic === "pine/file") {
+			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
+			if (tab && typeof p.file === "string" && p.file) {
+				this.setCodeFile(tab.key, p.file);
+				tab.codeTick++;
+				tab.touch();
+				if (tab === this.codeTab) {
+					this.setCodeView("files");
+					if (!this.shown("code")) this.open("code");
+				}
+				this.dirty.add(this);
+			}
+			return;
+		}
 		// A theme chosen in another UI, or by the main agent: the window follows.
 		// The model agents run on: whether it can answer is in what is said about each agent (modelProblem).
 		// A source, schedule or route added or taken away, by an agent, another UI or the CLI: the lists that show them ask again.
-		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch());
+		if (e.topic === "pine/automations") return void (this.briefDetails.clear(), LISTS.touch(), this.refreshAgents());
 		if (e.topic === "pine/models") {
 			this.briefDetails.clear();
 			LISTS.touch();
@@ -8372,6 +8666,7 @@ export class Store extends Model {
 		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
 			const key = `${p.agent}:${p.session}`;
 			if (kind === "started") {
+				if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 				if (!this.busy.has(key)) this.busy.set(key, new Set());
 				this.busy.get(key)!.add(p.task);
 				if (!this.busySince.has(key)) this.busySince.set(key, typeof p.started === "number" ? p.started : e.ts || Date.now());
@@ -8384,7 +8679,7 @@ export class Store extends Model {
 				}
 				this.dirty.add(this);
 			} else if (kind === "done" || kind === "failed") {
-				this.referencePreviews.delete(key);
+				if (this.conversationPreviews.delete(key)) PREVIEWS.touch();
 				for (const [bKey, tasks] of this.busy) {
 					tasks.delete(p.task);
 					if (!tasks.size) {
@@ -8402,6 +8697,11 @@ export class Store extends Model {
 				const noReply = status === "done" && typeof p.text === "string" && silent(p.text);
 				if (!front && !stillBusy && !loopActive && !bgActive && !noReply && (status === "failed" || status === "done")) {
 					this.ended.set(key, this.ended.get(key) === "failed" || status === "failed" ? "failed" : "unread");
+					if (p.session.startsWith("_t")) {
+						const prev = this.ephemeralMeta.get(key);
+						const ts = Number(e.ts) || Date.now();
+						if (!prev?.last) this.ephemeralMeta.set(key, { origin: prev?.origin, last: ts, tasks: prev?.tasks || 1 });
+					}
 				}
 				this.dirty.add(this);
 				this.installWhenDone();
@@ -8466,10 +8766,12 @@ export class Store extends Model {
 				const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
 				if (!it?.steer) continue;
 				const into = Number(p.task);
+				const readAt = Number(p.at) || Date.now();
 				this.endThought(tab, into);
-				this.endAnswer(tab, into);
+				this.endAnswer(tab, into, readAt);
 				this.endWork(tab);
-				it.steer.read = Number(p.at) || Date.now();
+				tab.streamed.delete(into);
+				it.steer.read = readAt;
 				if (it.waits) this.unwait(tab, it);
 				else it.v++;
 				this.dirty.add(tab);
@@ -8498,6 +8800,7 @@ export class Store extends Model {
 			// A message that went into running work: ours is on screen already, somebody else's is shown.
 			const tab = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			if (!tab) return;
+			if (tab.said) tab.said = undefined;
 			// When it came, on the daemon's clock as a question's `when` is: what the turn asked before it, it answers.
 			const at = Number(e.ts) || Date.now();
 			if (tab.roots.has(p.by)) {
@@ -8538,6 +8841,16 @@ export class Store extends Model {
 		}
 
 		if (kind === "started" && isConversationTurn(p)) {
+			if (typeof p.agent === "string" && typeof p.session === "string" && p.session.startsWith("_t")) {
+				const eKey = `${p.agent}:${p.session}`;
+				const prev = this.ephemeralMeta.get(eKey);
+				const ts = Number(e.ts) || Date.now();
+				this.ephemeralMeta.set(eKey, {
+					origin: prev?.origin ?? describeEphemeral({ kind: typeof p.kind === "string" ? p.kind : undefined, prompt: typeof p.prompt === "string" ? p.prompt : undefined, meta: { label: typeof p.label === "string" ? p.label : undefined, chain: Array.isArray(p.chain) ? p.chain : undefined } }),
+					last: Math.max(prev?.last ?? 0, ts),
+					tasks: (prev?.tasks ?? 0) + 1,
+				});
+			}
 			// A top-level turn (or a message sent from another conversation into this one): shown in the target tab.
 			const own = p.depth === 0 ? (this.tabFor(p) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session)) : this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session);
 			const caller = (p.depth ?? 0) > 0 ? this.tabFor(p) : undefined;
@@ -8549,8 +8862,8 @@ export class Store extends Model {
 						home.note(`An event woke ${p.agent} in the conversation ${p.session}.`, "warn", { action: { label: "Open", run: () => void this.openTab(p.agent, String(p.session)) } });
 						this.dirty.add(home);
 					}
-					void this.refreshConversations(p.agent);
 				}
+				void this.refreshConversations(p.agent);
 			} else if (allow(own)) {
 				const i = own.awaiting.findIndex((x) => ownMessage(p.prompt, x));
 				// Its turn has started: what waited as it goes into the conversation, below the work it waited for.
@@ -8604,6 +8917,7 @@ export class Store extends Model {
 		// A message sent to another conversation runs live in that conversation's own tab (depth 0) AND as a child in the caller tab (depth > 0).
 		const own = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session && t.roots.has(p.task));
 		if (own && allow(own)) this.live(own, kind, p, 0);
+		else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
 		const caller = this.tabFor(p);
 		if (caller && caller !== own && allow(caller)) this.live(caller, kind, p, p.depth ?? 0);
 	}
@@ -8764,10 +9078,11 @@ export class Store extends Model {
 		this.did(tab, { p: "words", text: said.item.text }, at);
 	}
 
-	private endAnswer(tab: Tab, task: number): void {
+	private endAnswer(tab: Tab, task: number, at = Date.now()): void {
 		const item = tab.answers.get(task);
 		if (item) {
 			item.live = false;
+			item.at ??= at;
 			item.v++;
 		}
 		tab.answers.delete(task);
@@ -8811,19 +9126,27 @@ export class Store extends Model {
 	}
 
 	/** Replay one buffered event from `GET /agents/<id>/live` into a tab catching up mid-turn. */
-	private replayLive(tab: Tab, e: PineEvent): void {
+	private replayLive(tab: Tab, e: PineEvent, beforeBySteer?: Map<number, string>): void {
 		const p = (e.payload ?? {}) as any;
 		const kind = e.topic.split("/")[2];
 		if (!kind) return;
 		const ts = typeof e.ts === "number" && e.ts > 0 ? e.ts : Date.now();
 		if (kind === "read") {
-			const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === Number(p.by));
+			const by = Number(p.by);
+			const it = tab.items.findLast((x): x is Of<"user"> => x.t === "user" && x.steer?.task === by);
 			if (!it?.steer) return;
 			const into = Number(p.task);
+			const readAt = Number(p.at) || ts;
 			this.endThought(tab, into, undefined, ts);
-			this.endAnswer(tab, into);
+			this.endAnswer(tab, into, readAt);
 			this.endWork(tab, ts);
-			it.steer.read = Number(p.at) || ts;
+			tab.streamed.delete(into);
+			const before = beforeBySteer?.get(by);
+			if (before && !silent(before) && !(tab.tail?.t === "answer" && tab.tail.text.trim() === before.trim())) {
+				tab.lastAnswer = before;
+				tab.add({ t: "answer", task: into, agent: tab.agent, text: before, live: false, at: readAt });
+			}
+			it.steer.read = readAt;
 			if (it.waits) this.unwait(tab, it);
 			else it.v++;
 			return;
@@ -8936,7 +9259,9 @@ export class Store extends Model {
 					// A sound that arrives while you are looking is played; one from earlier waits for a click.
 					if (!replay && tab === this.active) item.arrived = { heard: false };
 				}
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
+				// A finished reply (not accompanied by tool calls) closes prior work and stays an answer even if steered work continues.
+				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab, at);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0, reasoning: p.reasoning ?? 0 };
 				if (p.context?.percent !== undefined) tab.context = p.context.percent;
 				if (p.context?.tokens !== undefined) tab.contextTokens = p.context.tokens;
@@ -8980,7 +9305,7 @@ export class Store extends Model {
 				}
 				tab.thinking = false;
 				this.endThought(tab, p.task, undefined, at);
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				tab.streamed.delete(p.task);
 				const key = `${p.task}:${p.call}`;
 				if (p.phase === "start") {
@@ -9053,7 +9378,7 @@ export class Store extends Model {
 					break;
 				}
 				const item = tab.answers.get(p.task);
-				this.endAnswer(tab, p.task);
+				this.endAnswer(tab, p.task, at);
 				this.endThought(tab, p.task, undefined, at);
 				// One that ended without starting (taken back, stopped while it waited) waits no more.
 				this.unwaitTask(tab, Number(p.task));
@@ -9097,7 +9422,7 @@ export class Store extends Model {
 				} else if (p.status === "done") {
 					// Streaming normally showed the answer already; this covers a missed stream.
 					if (p.text && !silent(p.text)) tab.lastAnswer = p.text;
-					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
+					if (!item && !tab.streamed.has(p.task) && p.text && !silent(p.text)) tab.add({ t: "answer", task: p.task, agent: p.agent ?? tab.agent, text: p.text, live: false, at, ...(tab === this.active ? { arrived: { heard: false } } : {}) });
 				} else if (p.status === "cancelled") tab.note("Stopped");
 				else if (p.status === "failed") this.failed(tab, p.error);
 				else tab.note(`${p.status}${p.error && p.error !== p.status ? `: ${p.error}` : ""}`, "bad");

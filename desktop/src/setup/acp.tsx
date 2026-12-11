@@ -241,8 +241,8 @@ function Card({ ctx }: { ctx: SetupContext }) {
 					) : null
 				}
 			>
-				<span className="flex items-center gap-2 text-muted-foreground">
-					<Pulse label="Loading" />
+				<span className="flex items-start gap-2 text-muted-foreground">
+					<Pulse label="Loading" className="translate-y-1.5" />
 					{s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}
 				</span>
 			</FormCard>
@@ -310,8 +310,8 @@ function Card({ ctx }: { ctx: SetupContext }) {
 	if (acp.looking || (!acp.available && !acp.lookError)) {
 		return (
 			<FormCard data-card="setup-acp" title="Looking up agent CLIs…" start={back}>
-				<span className="flex items-center gap-2 text-muted-foreground">
-					<Pulse label="Loading" />
+				<span className="flex items-start gap-2 text-muted-foreground">
+					<Pulse label="Loading" className="translate-y-1.5" />
 					Reading the ACP Registry…
 				</span>
 			</FormCard>

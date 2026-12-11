@@ -87,43 +87,65 @@ test("changelog: extracts PR numbers, filters PR media safely, and formats mobil
 		[292, 290],
 	);
 
-	const pr = { number: 292, title: "feat(skills): standard skills", url: "https://github.com/pmndre/pine/pull/292" };
+	const pr = { number: 300, title: "feat: passive worktree nudges", url: "https://github.com/pmndre/pine/pull/300" };
 	const body = [
+		// Unmarked static screenshots and arbitrary linked images stay out of release galleries.
 		`<img width="420" alt="Before: old app's menu" src="https://gist.githubusercontent.com/u/1/raw/before.png" />`,
-		`<img width="420" alt="Settings > Skills & toggles" src="https://gist.githubusercontent.com/u/1/raw/after-skills.png" />`,
-		`![Dialog view](https://gist.githubusercontent.com/u/1/raw/dialog.png "dialog")`,
-		`![Ignored](https://gist.githubusercontent.com/u/1/raw/debug.png) <!-- changelog-ignore -->`,
-		`![Badge](https://img.shields.io/badge/tests-passing-green)`,
-		`![Local](file:///tmp/secret.png)`,
-		`![Duplicate](https://gist.githubusercontent.com/u/1/raw/dialog.png)`,
+		`![Plain screenshot](https://gist.githubusercontent.com/u/1/raw/plain.png)`,
+		`[![Unmarked linked video](https://gist.githubusercontent.com/u/1/raw/unmarked.gif)](https://gist.githubusercontent.com/u/1/raw/unmarked.mp4)`,
+		// Explicit block: <!-- pr-reel --> ... <!-- /pr-reel -->
+		`<!-- pr-reel -->`,
+		`https://gist.githubusercontent.com/u/1/raw/reel-1.mp4`,
+		`[![Worktree > Attach & toggle](https://gist.githubusercontent.com/u/1/raw/preview-1.gif "reel")](https://gist.githubusercontent.com/u/1/raw/reel-1.mp4)`,
+		`![Plain image inside block is skipped](https://gist.githubusercontent.com/u/1/raw/still.png)`,
+		`<!-- /pr-reel -->`,
+		// HTML linked reel with inline marker (must not leave later unmarked lines armed)
+		`<a href="https://gist.githubusercontent.com/u/1/raw/reel-2.mp4"><img src="https://gist.githubusercontent.com/u/1/raw/preview-2.gif" alt="Settings toggle" /></a> <!-- pr-reel -->`,
+		`[![Trailing unmarked](https://gist.githubusercontent.com/u/1/raw/trailing.gif)](https://gist.githubusercontent.com/u/1/raw/trailing.mp4)`,
+		// Opt-out, badge, non-https, and duplicate are skipped
+		`[![Ignored](https://gist.githubusercontent.com/u/1/raw/ignored.gif)](https://gist.githubusercontent.com/u/1/raw/ignored.mp4) <!-- pr-reel --> <!-- changelog-ignore -->`,
+		`[![Badge](https://img.shields.io/badge/tests-passing-green)](https://gist.githubusercontent.com/u/1/raw/b.mp4) <!-- pr-reel -->`,
+		`[![Local](file:///tmp/secret.gif)](https://gist.githubusercontent.com/u/1/raw/s.mp4) <!-- pr-reel -->`,
+		`[![Duplicate](https://gist.githubusercontent.com/u/1/raw/preview-1.gif)](https://gist.githubusercontent.com/u/1/raw/reel-1.mp4) <!-- pr-reel -->`,
 	].join("\n");
 
 	const media = extractMedia(body, pr);
-	assert.equal(media.length, 3);
+	assert.equal(media.length, 2);
 	assert.deepEqual(
-		media.map((m: any) => [m.role, m.alt]),
+		media.map((m: any) => [m.role, m.alt, m.videoUrl]),
 		[
-			["before", "Before: old app's menu"],
-			["after", "Settings > Skills & toggles"],
-			["capture", "Dialog view"],
+			["reel", "Worktree > Attach & toggle", "https://gist.githubusercontent.com/u/1/raw/reel-1.mp4"],
+			["reel", "Settings toggle", "https://gist.githubusercontent.com/u/1/raw/reel-2.mp4"],
 		],
 	);
-	assert.deepEqual(extractMedia(`<!-- changelog-ignore-pr -->\n![x](https://example.com/a.png)`, pr), []);
+	// Standalone preceding-line <!-- pr-reel --> arms only the next non-blank line.
+	const singleMarker = extractMedia(
+		[
+			`<!-- pr-reel -->`,
+			`[![Single](https://example.com/p.gif)](https://example.com/v.mp4)`,
+			`[![Not armed](https://example.com/other.gif)](https://example.com/other.mp4)`,
+		].join("\n"),
+		pr,
+	);
+	assert.equal(singleMarker.length, 1);
+	assert.equal(singleMarker[0].alt, "Single");
 
-	// Gallery strip prefers "after" / regular captures over "before" and renders without <table>.
-	const picked = pickGalleryMedia([{ ...pr, media }], { maxPerPr: 2 });
-	assert.deepEqual(picked.map((m: any) => m.role), ["after", "capture"]);
+	assert.deepEqual(
+		extractMedia(`<!-- changelog-ignore-pr -->\n<!-- pr-reel -->\n[![x](https://example.com/a.gif)](https://example.com/a.mp4)`, pr),
+		[],
+	);
 
-	// Round-robin fairness: every visual PR gets one thumbnail before any gets a second, while keeping each PR's picks adjacent.
+	// Round-robin fairness: every reel PR gets one thumbnail before any gets a second, while keeping each PR's picks adjacent.
 	const manyPrs = [1, 2, 3].map((n) => ({
 		number: n,
 		title: `feat: pr ${n}`,
 		url: `https://github.com/pmndre/pine/pull/${n}`,
 		media: [1, 2].map((k) => ({
-			url: `https://example.com/${n}-${k}.png`,
-			alt: `PR ${n} shot ${k}`,
+			url: `https://example.com/${n}-${k}.gif`,
+			videoUrl: `https://example.com/${n}-${k}.mp4`,
+			alt: `PR ${n} reel ${k}`,
 			kind: "image" as const,
-			role: "capture" as const,
+			role: "reel" as const,
 			prNumber: n,
 			prUrl: `https://github.com/pmndre/pine/pull/${n}`,
 			prTitle: `feat: pr ${n}`,
@@ -131,14 +153,14 @@ test("changelog: extracts PR numbers, filters PR media safely, and formats mobil
 	}));
 	assert.deepEqual(
 		pickGalleryMedia(manyPrs, { maxPerPr: 2, maxTotal: 4 }).map((m: any) => `${m.prNumber}:${m.alt}`),
-		["1:PR 1 shot 1", "1:PR 1 shot 2", "2:PR 2 shot 1", "3:PR 3 shot 1"],
+		["1:PR 1 reel 1", "1:PR 1 reel 2", "2:PR 2 reel 1", "3:PR 3 reel 1"],
 	);
 
 	const gallery = formatGallery([{ ...pr, media }]);
 	assert.match(gallery, /^<p>\n/);
 	assert.doesNotMatch(gallery, /<table/i);
 	assert.match(gallery, /width="210"/);
-	assert.match(gallery, /Settings &gt; Skills &amp; toggles \(#292\)/);
+	assert.match(gallery, /Worktree &gt; Attach &amp; toggle \(#300\)/);
 
 	// Release notes prefix combines TestFlight link, reel, and gallery; returns empty when none apply.
 	assert.equal(formatReleaseNotesPrefix({ version: "v0.79.0", prs: [] }), "");
@@ -155,10 +177,10 @@ test("changelog: extracts PR numbers, filters PR media safely, and formats mobil
 
 test("changelog: formats a full CHANGELOG.md entry and upserts versions idempotently", () => {
 	const visualPr = {
-		number: 292,
-		title: "feat(skills): load standard ~/.agents/skills by default",
-		url: "https://github.com/pmndre/pine/pull/292",
-		media: [{ url: "https://example.com/skills.png", alt: "Skills", kind: "image" as const, role: "capture" as const, prNumber: 292, prUrl: "https://github.com/pmndre/pine/pull/292", prTitle: "feat(skills): load standard ~/.agents/skills by default" }],
+		number: 300,
+		title: "feat: passive worktree attachment nudges and Settings toggle",
+		url: "https://github.com/pmndre/pine/pull/300",
+		media: [{ url: "https://example.com/preview.gif", videoUrl: "https://example.com/reel.mp4", alt: "Worktree nudge", kind: "image" as const, role: "reel" as const, prNumber: 300, prUrl: "https://github.com/pmndre/pine/pull/300", prTitle: "feat: passive worktree attachment nudges and Settings toggle" }],
 	};
 	const textPrs = Array.from({ length: 4 }, (_, i) => ({
 		number: 280 + i,
@@ -170,11 +192,12 @@ test("changelog: formats a full CHANGELOG.md entry and upserts versions idempote
 		version: "v0.79.0",
 		date: "2026-12-09",
 		prs: [visualPr, ...textPrs],
-		commits: ["feat(skills): load standard ~/.agents/skills by default (#292)", "chore: extra local commit"],
+		commits: ["feat: passive worktree attachment nudges and Settings toggle (#300)", "chore: extra local commit"],
 		visibleLimit: 2,
 	});
 	assert.match(entry, /^## v0\.79\.0 — 2026-12-09/);
 	assert.match(entry, /### Visual highlights/);
+	assert.match(entry, /— 1 reel/);
 	assert.match(entry, /### Also in this release/);
 	assert.match(entry, /<details><summary>3 more changes<\/summary>/);
 
@@ -201,7 +224,7 @@ test("changelog: fetchPrsMedia retries transient failures and skips permanently 
 				number: num,
 				title: "feat: worktree nudge",
 				html_url: `https://github.com/pmndre/pine/pull/${num}`,
-				body: "![Preview](https://example.com/preview.gif)",
+				body: "<!-- pr-reel -->\n[![Preview](https://example.com/preview.gif)](https://example.com/reel.mp4)\n<!-- /pr-reel -->",
 			});
 		},
 	});

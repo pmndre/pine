@@ -326,6 +326,38 @@ test("a message for a busy session can be queued or steered into the running tas
 	await h.close();
 });
 
+test("agent/<id>/message publishes stopReason and steered messages persist pre-steer replies in meta.before", async () => {
+	const h = await harness({ agents: { main: {} } });
+	let go1 = false;
+	h.mock.state.scripts.pre = [
+		{ tools: [{ name: "bash", args: { command: "echo ok" } }] },
+		{ text: "PRE-STEER-SUMMARY", until: () => go1 },
+	];
+	h.mock.state.scripts.post = [{ text: "POST-STEER-DONE" }];
+	const messages: Array<Record<string, unknown>> = [];
+	const unsub = h.pine.bus.subscribe("agent/main/message", (ev) => {
+		if (ev.payload && typeof ev.payload === "object") messages.push(ev.payload as Record<string, unknown>);
+	});
+	const first = h.pine.agents.submit({ agent: "main", prompt: "@@REF:pre@@ work", ...owner });
+	await until(() => h.mock.state.requests.length >= 2, 5000, "second step reached model");
+	const steered = h.pine.agents.submit({ agent: "main", prompt: "@@REF:post@@ follow up", kind: "prompt", whenBusy: "steer", ...owner });
+	assert.equal(steered.meta.steered, first.id);
+	go1 = true;
+	const res = await h.pine.agents.wait(first.id);
+	unsub();
+	assert.equal(res.status, "done");
+	assert.equal(res.text, "POST-STEER-DONE");
+	assert.deepEqual(
+		messages.map((m) => m.stopReason),
+		["toolUse", "stop", "stop"],
+		"message events carry stopReason for toolUse and completed replies",
+	);
+	const savedSteer = h.pine.tasks.get(steered.id)!;
+	assert.equal(typeof savedSteer.meta.read, "number");
+	assert.equal(savedSteer.meta.before, "PRE-STEER-SUMMARY", "completed reply before steered message was read is persisted");
+	await h.close();
+});
+
 /** A path for the shell, quoted: on Windows it is Git's bash, where a backslash in a path given as it is is no separator. */
 const shPath = (p: string) => `'${p.replace(/\\/g, "/")}'`;
 
@@ -410,6 +442,28 @@ test("a pending queued message can be withdrawn before it starts", async () => {
 	assert.equal(r2.status, "done");
 	assert.ok(!h.mock.state.requests.some((q: any) => JSON.stringify(q.body.messages).includes("SKIP-Q1")), "the withdrawn queued message never ran");
 	assert.ok(h.mock.state.requests.some((q: any) => users(q).includes("RUN-Q2")), "the remaining queued message still ran");
+	await h.close();
+});
+
+test("the next turn after a time-out is told once that the previous turn hit the time limit, and a reset forgets it", async () => {
+	const h = await harness({ agents: { main: { agent: { taskTimeoutSec: 0.25 } } } });
+	const lastUser = (req: any) => JSON.stringify((req?.body?.messages ?? []).at(-1));
+	const slow = () => mockMsg([{ tools: [{ name: "bash", args: { command: "sleep 0.6" } }] }]);
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: slow(), ...owner })).status, "failed");
+	h.pine.cfg.agents.main.taskTimeoutSec = 30;
+	let before = h.mock.state.requests.length;
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: "continue", ...owner })).status, "done");
+	assert.match(lastUser(h.mock.state.requests[before]), /0\.25 s/, "the next turn is told");
+	before = h.mock.state.requests.length;
+	assert.equal((await h.pine.agents.run({ agent: "main", prompt: "one more", ...owner })).status, "done");
+	assert.doesNotMatch(lastUser(h.mock.state.requests[before]), /0\.25 s/, "only once");
+	h.pine.cfg.agents.main.taskTimeoutSec = 0.25;
+	assert.equal((await h.pine.agents.run({ agent: "main", session: "reset-me", prompt: slow(), ...owner })).status, "failed");
+	h.pine.cfg.agents.main.taskTimeoutSec = 30;
+	await h.pine.agents.resetSession("main", "reset-me");
+	before = h.mock.state.requests.length;
+	assert.equal((await h.pine.agents.run({ agent: "main", session: "reset-me", prompt: "fresh start", ...owner })).status, "done");
+	assert.doesNotMatch(lastUser(h.mock.state.requests[before]), /0\.25 s/, "a reset conversation does not inherit it");
 	await h.close();
 });
 

@@ -1,17 +1,20 @@
-import { ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { cn } from "cn";
+import { ChevronDownIcon, TriangleAlertIcon } from "lucide-react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Item, ItemContent, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
 import { ScrollContent } from "@/components/scroll-content";
 import { Printed } from "@/components/printed";
 import type { Approval } from "./api.ts";
+import { approvalHeadline, moreCountLabel, resolveApprovalDetails } from "./approval-view.ts";
 import { store } from "./model.ts";
 
 /** A label that reads "name: what it is" or "NAME (what it is)" is its name and, under it, the rest. */
@@ -32,6 +35,101 @@ function Why({ req }: { req: Approval }) {
 	);
 }
 
+/**
+ * The structured sections of an approval inside a stock `Card` (`size="sm"`): headline, compact
+ * label/value facts, optional command/code block, and a collapsible secondary block (wake-up note,
+ * skill instructions, arguments), divided by stock `Separator`s so every band shares one border and
+ * one inset. Callers that already own the outer `Card` (`Row`, inline `ApprovalCard`) render this
+ * directly so borders never double-nest.
+ */
+export function ApprovalSections({ req, asHeader = false, flushBottom = true, meta }: { req: Approval; asHeader?: boolean; flushBottom?: boolean; meta?: ReactNode }) {
+	const details = resolveApprovalDetails(req);
+	return (
+		<>
+			{asHeader ? (
+				<CardHeader className="py-3">
+					<CardTitle className="wrap-anywhere">{details.headline}</CardTitle>
+				</CardHeader>
+			) : (
+				<CardContent className="flex flex-col gap-1 py-3">
+					<div className="font-medium text-foreground wrap-anywhere">{details.headline}</div>
+					{meta}
+				</CardContent>
+			)}
+			{details.facts?.length ? (
+				<>
+					<Separator />
+					<CardContent className="py-3">
+						<dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1.5">
+							{details.facts.map((f, i) => (
+								<Fragment key={`${f.label}-${i}`}>
+									<dt className="whitespace-nowrap text-muted-foreground">{f.label}</dt>
+									<dd className="min-w-0 wrap-anywhere text-foreground">
+										{f.mono ? <code className="font-mono">{f.value}</code> : f.value}
+									</dd>
+								</Fragment>
+							))}
+						</dl>
+					</CardContent>
+				</>
+			) : null}
+			{details.code ? (
+				<>
+					<Separator />
+					<CardContent className="py-3">
+						<Printed sm capped={details.code.split("\n").length > 6} text={details.code} />
+					</CardContent>
+				</>
+			) : null}
+			{details.more ? (
+				<>
+					<Separator />
+					<Collapsible>
+						<CollapsibleTrigger
+							render={
+								<Button
+									variant="ghost"
+									className={cn(
+										"group/more h-auto w-full items-center justify-between gap-2 rounded-none px-3 py-2.5 text-left font-normal hover:bg-muted/50 aria-expanded:bg-transparent aria-expanded:hover:bg-muted/50",
+										flushBottom && "rounded-b-xl data-panel-open:rounded-b-none",
+									)}
+								/>
+							}
+						>
+							<span className="flex min-w-0 items-baseline gap-2">
+								<span className="font-medium text-foreground">{details.more.label}</span>
+								<span className="text-faint tabular-nums">{moreCountLabel(details.more.text)}</span>
+							</span>
+							<ChevronDownIcon className="text-muted-foreground transition-transform duration-150 group-data-panel-open/more:rotate-180" />
+						</CollapsibleTrigger>
+						<CollapsibleContent>
+							<Separator />
+							<CardContent className="py-3">
+								{details.more.mono ? (
+									<Printed sm capped={details.more.text.split("\n").length > 6} text={details.more.text} />
+								) : (
+									<div className="max-h-56 overflow-y-auto leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text">
+										{details.more.text}
+									</div>
+								)}
+							</CardContent>
+						</CollapsibleContent>
+					</Collapsible>
+				</>
+			) : null}
+		</>
+	);
+}
+
+/** Structured approval content framed in one unified `Card`. */
+export function ApprovalBody({ req }: { req: Approval }) {
+	return (
+		<Card size="sm" className="min-w-0 gap-0 py-0 select-text">
+			<ApprovalSections req={req} asHeader />
+		</Card>
+	);
+}
+
 /** A request for the owner's approval. Values only the owner has are typed here and go straight to the daemon. */
 export function ApprovalDialog({ req, position, total }: { req: Approval; position?: number; total?: number }) {
 	const s = store;
@@ -40,8 +138,9 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 	// An empty value is marked as missing once the owner tried to allow without it, not before.
 	const [tried, setTried] = useState(false);
 	const missing = (name: string) => tried && !values[name]?.trim();
-	// The first value asked for, where there is one; past what is to be approved, which comes first.
+	// The first value asked for, where there is one; otherwise the dialog itself so opening does not light up a collapsible trigger.
 	const first = useRef<HTMLInputElement>(null);
+	const popup = useRef<HTMLDivElement>(null);
 	const allow = (always = false) => {
 		if (fields.length) {
 			setTried(true);
@@ -68,21 +167,23 @@ export function ApprovalDialog({ req, position, total }: { req: Approval; positi
 	}, [req.id]);
 	return (
 		<Dialog open onOpenChange={(open) => open || s.closeAsking()}>
-			<DialogContent showCloseButton={false} initialFocus={fields.length ? first : true} className="sm:max-w-xl" data-dialog="approval" data-tool={req.tool} data-inputs={fields.length || undefined}>
+			<DialogContent ref={popup} showCloseButton={false} initialFocus={fields.length ? first : popup} className="sm:max-w-xl" data-dialog="approval" data-tool={req.tool} data-inputs={fields.length || undefined}>
 				<DialogHeader>
-					<DialogTitle className="flex items-center gap-2"><TriangleAlertIcon className="shrink-0 text-warn" /> {fields.length ? "Approval needed, plus something only you can provide" : "Approval needed"}</DialogTitle>
-				</DialogHeader>
-				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-					<ScrollContent className="flex flex-col gap-3 px-4 select-text">
-					<div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+					<DialogTitle className="flex items-start gap-2 leading-snug"><span className="flex h-[1lh] shrink-0 items-center"><TriangleAlertIcon className="text-warn" /></span> {fields.length ? "Approval needed, plus something only you can provide" : "Approval needed"}</DialogTitle>
+					<div className="flex flex-wrap items-center gap-2 text-muted-foreground select-text">
 						<span>{req.agent}</span>
 						{req.task ? <span className="text-faint">task #{req.task}</span> : null}
 						<Badge variant="secondary">{req.tool}</Badge>
+						{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+						{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
 						{total && total > 1 ? <Badge variant="secondary" className="ml-auto" data-mark="queue">{position ?? 1} of {total} approvals waiting</Badge> : null}
 					</div>
-					<Printed sm text={req.summary} />
+				</DialogHeader>
+				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ScrollContent className="flex flex-col gap-3 px-4 py-0.5 select-text">
+					<ApprovalBody req={req} />
 					{/* Lines of their own inside it: a div, since the stock description is a paragraph. */}
-					<DialogDescription render={<div />}>
+					<DialogDescription render={<div className="flex flex-col gap-1" />}>
 						<Why req={req} />
 					</DialogDescription>
 					{fields.length ? (
@@ -129,6 +230,7 @@ export function ApprovalsDialog({ reqs, more = 0 }: { reqs: Approval[]; more?: n
 	const [settledAt, setSettledAt] = useState<string>();
 	const settled = settledAt === newest;
 	const [sending, setSending] = useState(false);
+	const popup = useRef<HTMLDivElement>(null);
 	const agents = new Set(reqs.map((r) => r.agent)).size > 1;
 	const all = (allow: boolean) => {
 		if (sending || (allow && !settled)) return;
@@ -152,7 +254,7 @@ export function ApprovalsDialog({ reqs, more = 0 }: { reqs: Approval[]; more?: n
 	});
 	return (
 		<Dialog open onOpenChange={(open) => open || s.closeAsking()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-xl" data-dialog="approvals">
+			<DialogContent ref={popup} showCloseButton={false} initialFocus={popup} className="sm:max-w-xl" data-dialog="approvals">
 				<DialogHeader>
 					<DialogTitle className="flex flex-wrap items-center gap-2">
 						<TriangleAlertIcon className="shrink-0 text-warn" />
@@ -163,9 +265,9 @@ export function ApprovalsDialog({ reqs, more = 0 }: { reqs: Approval[]; more?: n
 				</DialogHeader>
 				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
-						<ItemGroup className="px-4">
+						<div role="list" className="flex flex-col gap-2.5 px-4 py-0.5">
 							{reqs.map((req) => <Row key={req.id} req={req} showAgent={agents} />)}
-						</ItemGroup>
+						</div>
 					</ScrollContent>
 				</ScrollArea>
 				<DialogFooter>
@@ -184,36 +286,42 @@ function Row({ req, showAgent }: { req: Approval; showAgent: boolean }) {
 	const s = store;
 	return (
 		<Collapsible role="listitem" data-approval={req.id} data-tool={req.tool}>
-			<Item variant="outline" size="sm">
-				<CollapsibleTrigger render={<Item size="xs" className="group/row cursor-pointer p-0 text-start hover:bg-muted" render={<button type="button" />} />}>
-					<ItemMedia variant="icon">
-						<ChevronRightIcon className="transition-transform group-data-panel-open/row:rotate-90" />
-					</ItemMedia>
-					<ItemContent className="min-w-0">
-						<ItemTitle>
+			<Card size="sm" className="min-w-0 gap-0 py-0">
+				<CollapsibleTrigger
+					render={
+						<Button
+							variant="ghost"
+							className="group/row h-auto w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left font-normal hover:bg-muted/50 aria-expanded:bg-transparent aria-expanded:hover:bg-muted/50 data-panel-open:rounded-b-none"
+						/>
+					}
+				>
+					<span className="flex min-w-0 flex-1 flex-col gap-1">
+						<span className="flex flex-wrap items-center gap-2">
 							<Badge variant="secondary">{req.tool}</Badge>
 							{showAgent ? <span className="text-muted-foreground">{req.agent}</span> : null}
 							{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
 							{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
 							{req.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
-						</ItemTitle>
-						{/* On one paragraph: a command's second line must not be the part that a closed row leaves out unsaid. */}
-						<ItemDescription>{req.summary.replace(/\s+/g, " ")}</ItemDescription>
-					</ItemContent>
+						</span>
+						{/* Short headline so a closed row is immediately scannable. */}
+						<span className="min-w-0 truncate text-muted-foreground">{approvalHeadline(req)}</span>
+					</span>
+					<ChevronDownIcon className="text-muted-foreground transition-transform duration-150 group-data-panel-open/row:rotate-180" />
 				</CollapsibleTrigger>
-				<CollapsibleContent className="w-full">
-					<div className="flex flex-col gap-3 select-text">
-						{req.task ? <div className="text-faint">{req.agent}, task #{req.task}</div> : null}
-						<Printed sm text={req.summary} />
-						<div className="text-muted-foreground"><Why req={req} /></div>
-						<ItemFooter className="justify-end">
-							<Button size="sm" variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny</Button>
-							{req.remember ? <Button size="sm" variant="outline" data-action="always" onClick={() => void s.decide(req.id, true, true)}>Always here</Button> : null}
-							<Button size="sm" data-action="allow" onClick={() => void s.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
-						</ItemFooter>
-					</div>
+				<CollapsibleContent className="select-text">
+					<Separator />
+					<ApprovalSections req={req} flushBottom={false} meta={req.task ? <div className="text-faint">{req.agent}, task #{req.task}</div> : undefined} />
+					<Separator />
+					<CardContent className="flex flex-col gap-1 py-3 text-muted-foreground">
+						<Why req={req} />
+					</CardContent>
+					<CardFooter className="justify-end gap-2">
+						<Button size="sm" variant="destructive" data-action="deny" onClick={() => void s.decide(req.id, false)}>Deny</Button>
+						{req.remember ? <Button size="sm" variant="outline" data-action="always" onClick={() => void s.decide(req.id, true, true)}>Always here</Button> : null}
+						<Button size="sm" data-action="allow" onClick={() => void s.decide(req.id, true)}>{req.holds ? "Allow" : "Allow once"}</Button>
+					</CardFooter>
 				</CollapsibleContent>
-			</Item>
+			</Card>
 		</Collapsible>
 	);
 }

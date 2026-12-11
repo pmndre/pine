@@ -112,8 +112,9 @@ for you across connected machines.
 ### Sidebar lenses
 
 One compact toolbar row below the title bar holds the **lens dropdown** joined with the **agent
-picker** (`ButtonGroup`), followed by a **search popover** (`🔍`), the lens's primary `+` action,
-and the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
+picker** (`ButtonGroup`), followed by a **search button** (`🔍`) that opens an inline search field
+below the toolbar (with an `×` button to clear and remove it), the lens's primary `+` action, and
+the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
 filters persist per window separately for All agents and each single agent):
 
 | Lens | Contents | Group by | Filters | Primary action |
@@ -137,6 +138,8 @@ filters persist per window separately for All agents and each single agent):
   Conversation, Open a Folder…, New Group…, Rename…, **Avatar…** (avatar color & 1–2 char initials),
   **Mute / Turn On Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New Worktree, Rename…,
   **Color…** (tints the folder section), Pin/Unpin.
+- **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
+  or clicking away confirms, `Esc` keeps the old name.
 - **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
   under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
   in a tab; they disappear when finished.
@@ -275,8 +278,8 @@ agent steps show at the top. Tabs appear in this order:
 
 | Tab | Contents |
 |---|---|
-| `Changes` | **All changes** (git diff since HEAD, commits ahead for worktrees), **Since base** (worktrees only: everything the branch changed since its base, committed or not), and **Last turn** diff with **Undo**. |
-| `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), and code editor. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
+| `Changes` | **Since base** (worktrees only, default: everything the branch changed since its base, committed or not), **Uncommitted** (git diff since HEAD), and **Last turn** diff with **Undo**. |
+| `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), rendered Markdown preview (`.md`/`.markdown`/`.mdx`, with Preview/Edit toggle), and code editor. Agents can open files directly here via `open_file`. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
@@ -293,9 +296,7 @@ agent steps show at the top. Tabs appear in this order:
 - **Remote downloads**: On remote environments and the web client, **Download…** saves a single
   file directly, or packs a folder or multi-file selection into a `.zip` archive (up to `100 MB` /
   `2,000` files). Secret files are never downloadable.
-- **Editor & Home Files**: Syntax highlighting, line numbers, `⌘F`, auto-reloads on external edits
-  (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the
-  daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
+- **Editor, Markdown preview & Home Files**: Markdown files (`.md`, `.markdown`, `.mdx`) open rendered as formatted preview by default, with a **Preview / Edit** (or **Source**) toggle in the file bar. Code editor provides syntax highlighting, line numbers, `⌘F`, and auto-reloads on external edits (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
   workspaces, `themes`, `views`, `skills`, and instruction files; read-only for `pine.json`,
   `agent.json`, and `data/`; locked (never shown) for `.env`, `auth.json`, `models.json`, keys, and
   tokens.

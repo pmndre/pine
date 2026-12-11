@@ -253,14 +253,24 @@ function signInHint(id: string, e: unknown): string {
 	return auth ? `${text}. Sign in to it in Settings > Models > Agent Client Protocol, or in a terminal: pine acp login ${id}` : text;
 }
 
-/**
- * How a program takes pine's prompt for a session: in place of its own (`override`), else after it
- * (`append`), as its capabilities list them. Nothing where it takes none: pine's prompt is then the
- * first words of the first prompt.
- */
-function promptMode(proc: Proc): "override" | "append" | undefined {
+/** The mode of a system prompt the program takes for a session, as ACP's capabilities list it. */
+function acpPromptMode(proc: Proc): "override" | "append" | undefined {
 	const modes = proc.caps?.agentCapabilities?.sessionCapabilities?.systemPrompt?.mode;
 	return modes?.override ? "override" : modes?.append ? "append" : undefined;
+}
+
+/** Whether the program takes pine's prompt after its own in `_meta.antigravity.systemPrompt.append` (Antigravity's, not ACP's). */
+function antigravityPromptAppend(proc: Proc): boolean {
+	return proc.caps?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+}
+
+/**
+ * How a program takes pine's prompt for a session: in place of its own (`override`), else after it
+ * (`append`), as its capabilities list them (Antigravity's `_meta` too). Nothing where it takes none:
+ * pine's prompt is then the first words of the first prompt.
+ */
+function promptMode(proc: Proc): "override" | "append" | undefined {
+	return acpPromptMode(proc) ?? (antigravityPromptAppend(proc) ? "append" : undefined);
 }
 
 /** What a program's command is put behind: its sandbox (`harnessRoots`), with the network. Its sign-in runs behind it too. */
@@ -393,8 +403,8 @@ export function promptUsageOf(raw: unknown): AcpPromptUsage | undefined {
 }
 
 type Ev =
-	| { t: "text"; s: string; own?: "used" | "refused" }
-	| { t: "thought"; s: string }
+	| { t: "text"; seq: number; s: string; own?: "used" | "refused" }
+	| { t: "thought"; seq: number; s: string }
 	| { t: "call"; held: Held }
 	| { t: "usage"; used?: number; size?: number; cost?: AcpCost | null }
 	| { t: "end"; seq: number; reason: string; error?: string; usage?: AcpPromptUsage };
@@ -558,7 +568,8 @@ function readNotes(home: string, id: string): Record<string, SessionNote> {
 	}
 }
 
-const STILL_RUNNING = "This tool is still running. Its result will come in a later message from pine. Go on with something else, or end your turn and wait for it.";
+const STILL_RUNNING = "This tool is still running, and pine will not run another tool until it finishes. End your turn now without calling more tools; its result will arrive in a later message from pine.";
+const BUSY_WITH_RELEASED = "Not run: another tool of yours is still running. End your turn now, and call this again after its result arrives.";
 
 /**
  * The provider side of ACP: the programs the owner installed, as providers of pi's, their
@@ -577,6 +588,8 @@ export class AcpHost {
 	private windows = new Map<string, number | null>();
 	/** Whether the last completed `end_turn` step of a pi session had only pine own-tool notice(s) and no model text. */
 	private noticeOnly = new Map<string, { harness: string; name: string; afterRefusal: boolean }>();
+	/** Sessions that forget is closing, by conversation: its next turn waits for the close before it takes the session up again. */
+	private closing = new Map<string, Promise<void>>();
 	private door?: http.Server;
 	private doorPort = 0;
 	private file: AcpFile = { harnesses: {} };
@@ -641,11 +654,20 @@ export class AcpHost {
 		this.noticeOnly.clear();
 	}
 
-	/** Forget a conversation's session: its next turn opens a new one and hands the program the conversation so far. */
-	forget(piSession: string): void {
+	/**
+	 * Forget a conversation's session: a program that can close it closes it now, keeping its resume note unless a one-off.
+	 * One that cannot close it, or cannot resume a conversation that goes on, keeps it open: a new session would lose its context.
+	 */
+	forget(piSession: string, keepNote = true): void {
 		this.noticeOnly.delete(piSession);
 		const s = this.bySess.get(piSession);
-		if (s) this.close(s);
+		const can = s?.proc.caps?.agentCapabilities?.sessionCapabilities;
+		if (!s || !can?.close || (keepNote && !can.resume)) return;
+		if (keepNote) this.note(s);
+		else this.unnote(s);
+		const closed = this.close(s);
+		this.closing.set(piSession, closed);
+		void closed.finally(() => this.closing.get(piSession) === closed && this.closing.delete(piSession));
 	}
 
 	/**
@@ -768,7 +790,7 @@ export class AcpHost {
 	/** A request without a conversation (a summary, the judge of a goal): a session of its own, no tools, one prompt, closed after. */
 	private async once(id: string, model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		const proc = await this.proc(id);
-		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.systemPrompt(proc, context), ...PLAIN });
+		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context) });
 		const sess = this.newSess(id, proc, created, "", { agent: "", key: "", cwd: "", taint: () => {} });
 		await this.choose(sess, model, options);
 		const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true), { type: "text", text: transcript(nonSystem(context.messages)) }]);
@@ -822,6 +844,8 @@ export class AcpHost {
 		}
 		let resumed: SessionNote | undefined;
 		if (!sess) {
+			// A program may answer a resume before an earlier close of the same session (it handles requests side by side).
+			await this.closing.get(pi);
 			const proc = await this.proc(id);
 			const word = crypto.randomBytes(18).toString("base64url");
 			// A program may connect to the bridge while it opens the session (Claude Code does, and lists the tools then):
@@ -831,7 +855,7 @@ export class AcpHost {
 			// refuses one it cannot read. pine's tools work in the conversation's folder, and the note before each message names it.
 			let created: any;
 			try {
-				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.systemPrompt(proc, context), ...PLAIN };
+				const open = { cwd: this.sessionCwd(id, pi), mcpServers: [await this.bridgeFor(proc, word)], ...this.openParams(proc, context) };
 				// The session it had before a restart (or before the program was stopped when idle, or reopened for a tool-list change),
 				// where the conversation is still what that session heard: the program keeps what its tools returned, which a retelling leaves out.
 				const note = resumeNote ?? readNotes(this.cfg.home, id)[pi];
@@ -940,11 +964,14 @@ export class AcpHost {
 		}
 	}
 
-	/** pine's prompt, where the program takes one for a session. */
-	private systemPrompt(proc: Proc, context: TranscriptContext): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> } } {
-		const mode = promptMode(proc);
+	/** What opens a session: `PLAIN`, and pine's prompt where the program takes one (ACP's `systemPrompt` first, else Antigravity's `_meta`). */
+	private openParams(proc: Proc, context: TranscriptContext): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> }; _meta: Record<string, unknown> } {
 		const text = systemText(context.messages);
-		return mode && text ? { systemPrompt: { mode, content: [{ type: "text", text }] } } : {};
+		const mode = promptMode(proc);
+		if (!text || !mode) return { ...PLAIN };
+		if (acpPromptMode(proc)) return { systemPrompt: { mode, content: [{ type: "text", text }] }, ...PLAIN };
+		// A deep merge: a plain spread would drop PLAIN's own-tools lockdown beside the prompt.
+		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: text } } } };
 	}
 
 	/** pine's prompt as the first words of the first prompt, where the program takes none for a session. */
@@ -1197,6 +1224,7 @@ export class AcpHost {
 				if (calls.length) break;
 				continue;
 			}
+			if ((ev.t === "text" || ev.t === "thought" || ev.t === "end") && ev.seq !== sess.seq) continue;
 			if (ev.t === "text") {
 				if (ev.own) {
 					hadOwnNotice = true;
@@ -1228,8 +1256,6 @@ export class AcpHost {
 				afterRefusal = false;
 				calls.push(ev.held);
 			} else if (ev.t === "end") {
-				// The end of a prompt before the one that runs now.
-				if (ev.seq !== sess.seq) continue;
 				// The end of a prompt that was stopped: if the next turn queued blocks while it settled, start it now.
 				if (ev.seq === sess.cancelled) {
 					clearTimeout(sess.cancelTimer);
@@ -1623,11 +1649,11 @@ export class AcpHost {
 		switch (u.sessionUpdate) {
 			case "agent_message_chunk":
 			case "agent_message":
-				if (text(u.content)) this.push(sess, { t: "text", s: text(u.content) });
+				if (text(u.content)) this.push(sess, { t: "text", seq: sess.seq, s: text(u.content) });
 				break;
 			case "agent_thought_chunk":
 			case "agent_thought":
-				if (text(u.content)) this.push(sess, { t: "thought", s: text(u.content) });
+				if (text(u.content)) this.push(sess, { t: "thought", seq: sess.seq, s: text(u.content) });
 				break;
 			case "usage_update": {
 				const used = nonNeg(u.used);
@@ -1683,7 +1709,7 @@ export class AcpHost {
 	private noteOwn(sess: Sess, title: string, kind: unknown, refused: boolean): void {
 		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
-		this.push(sess, { t: "text", s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
+		this.push(sess, { t: "text", seq: sess.seq, s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
 		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
 	}
 
@@ -1779,6 +1805,8 @@ export class AcpHost {
 				if (!sess.tools.some((t) => t.name === name)) return { result: { content: [{ type: "text", text: `There is no tool "${name}" here.` }], isError: true } };
 				// Listed while its session was being opened: a call waits for the session's turn.
 				if (!sess.proc) return { result: { content: [{ type: "text", text: "The session is not open yet. Call the tool again in your turn." }], isError: true } };
+				// A released tool is still running inside pi: new tool calls cannot be consumed until it finishes, so refuse immediately instead of stacking another patience timeout.
+				if (sess.released.size > 0) return { result: { content: [{ type: "text", text: BUSY_WITH_RELEASED }], isError: true } };
 				const args = m.params?.arguments && typeof m.params.arguments === "object" && !Array.isArray(m.params.arguments) ? m.params.arguments : {};
 				sess.bridged++;
 				const result = await new Promise<McpResult>((resolve) => {

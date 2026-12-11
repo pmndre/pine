@@ -42,6 +42,7 @@ const SYNONYMS: string[][] = [
 	["unused", "idle", "stale", "untouched", "forgotten", "abandoned"],
 	["storage", "disk", "space", "gigabytes", "megabytes", "full", "room"],
 	["trash", "bin", "recycle", "restore", "undelete"],
+	["ephemeral", "one-off", "fresh", "temporary"],
 	// The agent picker at the top of the app's side bar: what somebody calls it who has not read "picker".
 	["picker", "switcher", "chooser", "dropdown"],
 	["schedule", "cron", "timer", "reminder", "remind", "alarm", "recurring", "periodic", "daily", "hourly", "interval", "heartbeat", "clock", "time"],
@@ -73,8 +74,8 @@ const SYNONYMS: string[][] = [
 	["conversation", "session", "tab", "chat", "thread", "sibling"],
 	// Referencing another conversation in a message without pasting its transcript.
 	["references", "reference", "referencing", "mention", "link", "pointer", "chip"],
-	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation".
-	["ask_conversation", "communicate", "collaborate", "coordinate", "sync"],
+	// Thread-to-thread communication: what somebody asks who has not read "ask_conversation" or "start_conversation".
+	["ask_conversation", "start_conversation", "communicate", "collaborate", "coordinate", "sync"],
 	["quote", "quotes", "quoting", "quoted", "cite", "excerpt", "passage", "sentence", "selection", "select", "selected", "highlight"],
 	["group", "groups", "folders", "organise", "organize", "categorise", "categorize", "categories", "sort", "tidy", "order", "arrange"],
 	["theme", "colour", "color", "colorscheme", "appearance", "skin", "dark", "light"],
@@ -131,6 +132,7 @@ const SYNONYMS: string[][] = [
 	["serial", "uart", "comport", "rs232", "tty", "p1", "arduino", "esp32", "microcontroller", "dsmr", "nmea"],
 	["onvif", "camera", "ipcam", "cctv", "nvr", "surveillance"],
 	["presence", "geofence", "bonjour", "mdns", "zeroconf", "reachable"],
+	["open_file", "viewer", "markdown", "fileviewer", "sidepanel"],
 	["system", "computer", "mac", "laptop", "sleep", "wake", "lock", "unlock", "battery"],
 	["catalogue", "catalog", "family", "families", "declare", "declared", "declaration", "toolset", "grouped", "schema"],
 	["cache", "cached", "caching", "kv", "slot", "warm", "reread", "reprocess", "reprocessing", "kept", "prefix", "page", "paging"],
@@ -359,7 +361,7 @@ interface Indexed {
 }
 
 /** The names of the tools pine gives its agents, as the manual writes them. */
-const TOOL = /^(?:(?:add|remove)_[a-z_]+|subscribe|unsubscribe|send|schedules|sources|manual|create_agent|update_agent|set_setting|agents|settings|routes|delegate|subagent|conversations|read_conversation|ask_conversation|set_conversation|request_access|publish_event|state_[gs]et)$/;
+const TOOL = /^(?:(?:add|remove)_[a-z_]+|subscribe|unsubscribe|send|schedules|sources|manual|create_agent|update_agent|set_setting|agents|settings|routes|delegate|subagent|conversations|read_conversation|start_conversation|ask_conversation|set_conversation|request_access|publish_event|state_[gs]et)$/;
 
 /** title, the headings above, code terms, text: how much a hit in each counts, and how strongly its length is held against it. */
 const FIELDS = [

@@ -1,7 +1,7 @@
 // Pine's Trash in Settings > Storage: inspect files and folders tidied out of agents' workspaces
 // (~/.pine/trash/<agent>/...), put any item back into its workspace, delete one permanently, or
 // empty all trash at once. Files are read through the control API's home viewer (always read-only).
-import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, FolderIcon, LockIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+import { ChevronLeftIcon, ChevronRightIcon, ExternalLinkIcon, FolderIcon, LockIcon, MessageSquareIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -153,7 +153,12 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 		const done = await store.attempt(() => api.restoreTrash(item.agent, item.path));
 		setActing(false);
 		if (!done) return;
-		store.flash(`Put ${done.restored} back into ${item.agent}'s workspace.`, "good", 4000);
+		if (done.kind === "session") {
+			store.flash(`Restored session ${done.restored} for ${item.agent}.`, "good", 4000);
+			void store.openTab(item.agent, done.restored);
+		} else {
+			store.flash(`Put ${done.restored} back into ${item.agent}'s workspace.`, "good", 4000);
+		}
 		setTick((n) => n + 1);
 		onChanged();
 	};
@@ -187,9 +192,9 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 
 	const about = data
 		? items.length > 0
-			? `${items.length} ${items.length === 1 ? "item" : "items"} (${sizeText(data.total)}) in ${tilde(data.root)}. Inspect any file, put it back in its workspace, or delete it permanently.`
-			: `Files tidied out of agents' workspaces wait in ${tilde(data.root)}/<agent> before they are deleted permanently.`
-		: "Files tidied out of agents' workspaces wait here before they are deleted permanently.";
+			? `${items.length} ${items.length === 1 ? "item" : "items"} (${sizeText(data.total)}) in ${tilde(data.root)}. Inspect any item, put it back, or delete it permanently.`
+			: `Tidied workspace files and ephemeral sessions wait in ${tilde(data.root)}/<agent> before they are deleted permanently.`
+		: "Tidied workspace files and ephemeral sessions wait here before they are deleted permanently.";
 
 	const emptyLabel = activeFilter === "all" ? "Delete all…" : `Delete all for ${activeFilter}…`;
 
@@ -227,7 +232,7 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 					<EmptyHeader>
 						<EmptyMedia variant="icon"><Trash2Icon /></EmptyMedia>
 						<EmptyTitle>Trash is empty</EmptyTitle>
-						<EmptyDescription>Tidied workspace files wait here until their retention window expires.</EmptyDescription>
+						<EmptyDescription>Tidied workspace files and ephemeral sessions wait here until their retention window expires.</EmptyDescription>
 					</EmptyHeader>
 				</Empty>
 			) : (
@@ -264,14 +269,16 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 												)}
 											>
 												<span className="mt-0.5 shrink-0">
-													<FileKind name={baseName(item.path)} dir={item.folder} />
+													{item.kind === "session" ? <MessageSquareIcon aria-hidden className="size-4 shrink-0 text-faint" /> : <FileKind name={baseName(item.path)} dir={item.folder} />}
 												</span>
 												<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-													<span className="truncate text-xs font-medium">{item.path}</span>
+													<span className="truncate text-xs font-medium">{item.kind === "session" ? item.original : item.path}</span>
+													{item.label ? <span className="truncate text-[11px] text-muted-foreground">{item.label}</span> : null}
 													<span className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
 														<Badge variant="secondary" className="h-4 px-1.5 text-[10px]">{item.agent}</Badge>
+														{item.kind === "session" ? <Badge variant="outline" className="h-4 px-1.5 text-[10px]">Session</Badge> : null}
 														<span className="tabular-nums">{sizeText(item.bytes)}</span>
-														{item.folder ? <span>· {item.files} {item.files === 1 ? "file" : "files"}</span> : null}
+														{item.folder && item.kind !== "session" ? <span>· {item.files} {item.files === 1 ? "file" : "files"}</span> : null}
 													</span>
 													<span className="truncate text-[11px] text-muted-foreground">
 														{ago(item.at)} · {expiryText(item.expires)}
@@ -307,7 +314,9 @@ export function TrashSection({ data, error, onChanged }: { data?: TrashList; err
 										</div>
 									</div>
 									<div className="flex min-h-0 min-w-0 flex-1 flex-col">
-										{selected.folder ? (
+										{selected.kind === "session" ? (
+											<FileView key={`${selected.homePath}/session.md`} source={source} at="trash" file={`${selected.homePath}/session.md`} />
+										) : selected.folder ? (
 											<TrashedFolderView key={selected.homePath} rootPath={selected.homePath} source={source} />
 										) : (
 											<FileView key={selected.homePath} source={source} at="trash" file={selected.homePath} />

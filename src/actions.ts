@@ -20,7 +20,7 @@ import { isGitRunPath, isInside, isInstructionPath, isOwn, isOwnFile, ownFileOf,
 export type ActionClass = "look" | "local" | "reach" | "send" | "tell" | "own" | "critical" | "setup";
 
 /** Tools that only look. */
-export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
+export const LOOK_TOOLS = ["read", "grep", "find", "ls", "state_get", "events", "sources", "read_source", "tool_search", "manual", "schedules", "mcp_servers", "skills", "models", "stop_program", "question", "todo", "design", "open_file", "agents", "settings", "routes", "find_tools", "conversations", "read_conversation", "boards", "board_read", "extensions", "storage", "workspace_files"];
 /** The tools that write on a board (src/boards.ts). */
 const BOARD_WRITES = ["board_post", "board_claim", "board_done", "board_answer"];
 /** Tools that change pine's setup or ask for access. Each asks the owner where it matters, so the gate does not ask again. */
@@ -364,7 +364,7 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 		const mutates =
 			input &&
 			typeof input === "object" &&
-			["conversationDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
+			["conversationDays", "ephemeralDays", "runDays", "scratchDays", "cacheMb", "idleDays", "trashDays", "receivedDays", "designDays", "tidy", "sweep", "unsweep", "protect", "unprotect", "now", "remove", "review"].some(
 				(k) => input[k] !== undefined && input[k] !== "",
 			);
 		return { cls: mutates ? "setup" : "look" };
@@ -416,6 +416,8 @@ export function classify(tool: string, input: any, ctx: ActionContext): Action {
 	// Messaging another conversation wakes that conversation (with its own tools, folder and history)
 	// and brings its answer back: after outside content it is put to the owner like delegate.
 	if (tool === "ask_conversation") return { cls: "send", note: "messages another conversation, which runs there and brings its answer back" };
+	// Starting a new conversation wakes a new session with its first message and brings its answer back.
+	if (tool === "start_conversation") return { cls: "send", note: "starts a new conversation and sends it a message, which runs there and brings its answer back" };
 	// Files for the agent whose task this is: copies, made by pine, into that agent's workspace. Nothing leaves pine.
 	if (tool === "give_files") return { cls: "local", note: "gives copies of files to the agent that handed this task on" };
 	// Listing open sub-task worktrees only reads; removing one deletes that worktree (and its branch unless keepBranch).

@@ -385,57 +385,122 @@ export async function allSkillsWithExtensions(cfg: PineConfig): Promise<Array<Sk
 }
 
 /**
- * Expand a direct owner `/skill:<name> [args]` or `/skill:<pack>:<name> [args]` prompt into the
- * skill's instructions for the model. Returns `undefined` when the prompt does not invoke a known
- * active skill (leaving it unchanged). Rejects any symlink escaping the skill's own directory.
+ * Extract `/skill:<target>` invocations outside fenced code blocks and inline backtick spans,
+ * in order of appearance. Skips unfinished namespaces ending in `:` and path-like tokens with `/`.
+ */
+function extractSkillTargets(text: string): string[] {
+	const targets: string[] = [];
+	let inFence = false;
+	for (const line of text.split(/\r?\n/)) {
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith("```") && !trimmed.slice(3).includes("```")) {
+			inFence = !inFence;
+			continue;
+		}
+		if (inFence) continue;
+		// Strip inline backtick spans on this line so code examples like `` `/skill:foo` `` are ignored.
+		let plain = "";
+		let i = 0;
+		while (i < line.length) {
+			if (line[i] === "`") {
+				let n = 0;
+				while (i + n < line.length && line[i + n] === "`") n++;
+				const close = line.indexOf("`".repeat(n), i + n);
+				if (close >= 0) {
+					plain += " ";
+					i = close + n;
+					continue;
+				}
+				// Unclosed backtick: treat the rest of the line as code.
+				break;
+			}
+			plain += line[i++];
+		}
+		for (const m of plain.matchAll(/(?:^|\s)\/skill:([^\s]+)/gi)) {
+			const raw = m[1];
+			if (raw.includes("/") || raw.endsWith(":")) continue;
+			const clean = raw.replace(/[.,;!?)}\]]+$/, "");
+			if (!clean || clean.endsWith(":")) continue;
+			targets.push(clean);
+		}
+	}
+	return targets;
+}
+
+/**
+ * Expand one or more direct owner `/skill:<name>` or `/skill:<pack>:<name>` invocations (at the
+ * start of the prompt or inline) into skill instruction blocks for the model. Returns `undefined`
+ * when no known active skill is invoked (leaving the prompt unchanged). Rejects any symlink
+ * escaping a skill's own directory.
  */
 export async function expandSkillPrompt(cfg: PineConfig, agent: AgentConfig, session: string, text: string, folder?: string): Promise<string | undefined> {
-	const m = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-	if (!m) return undefined;
-	const target = m[1];
-	const args = m[2]?.trim() ?? "";
-	if (target.endsWith(":")) return undefined;
+	const targets = extractSkillTargets(text);
+	if (!targets.length) return undefined;
 
-	const colon = target.indexOf(":");
-	let found: SkillInfo | undefined;
-	if (colon >= 0) {
-		const extQ = target.slice(0, colon).toLowerCase();
-		const nameQ = target.slice(colon + 1);
-		const exts = await extensionSkills(cfg, agent);
-		found = exts.find((s) => s.fromExtension?.toLowerCase() === extQ && s.name === nameQ);
-		if (!found) {
-			const prefixMatches = exts.filter((s) => s.fromExtension?.toLowerCase().startsWith(extQ) && s.name === nameQ);
-			if (prefixMatches.length === 1) found = prefixMatches[0];
+	let exts: SkillInfo[] | undefined;
+	let all: SkillInfo[] | undefined;
+	const seenFiles = new Set<string>();
+	const blocks: string[] = [];
+
+	for (const target of targets) {
+		const colon = target.indexOf(":");
+		let found: SkillInfo | undefined;
+		if (colon >= 0) {
+			const extQ = target.slice(0, colon).toLowerCase();
+			const nameQ = target.slice(colon + 1);
+			if (!nameQ) continue;
+			exts ??= await extensionSkills(cfg, agent);
+			found = exts.find((s) => s.fromExtension?.toLowerCase() === extQ && s.name === nameQ);
+			if (!found) {
+				const prefixMatches = exts.filter((s) => s.fromExtension?.toLowerCase().startsWith(extQ) && s.name === nameQ);
+				if (prefixMatches.length === 1) found = prefixMatches[0];
+			}
+		} else {
+			all ??= await listAllSkills(cfg, agent, session, folder);
+			found = all.find((s) => s.name === target);
 		}
-	} else {
-		const all = await listAllSkills(cfg, agent, session, folder);
-		found = all.find((s) => s.name === target);
-	}
-	if (!found) return undefined;
+		if (!found) continue;
 
-	const isFile = found.dir.endsWith(".md");
-	const file = isFile ? found.dir : path.join(found.dir, "SKILL.md");
-	const dirRoot = found.rootDir ?? (found.folder ? realish(found.folder) : realish(isFile ? path.dirname(found.dir) : found.dir));
-	if (!fs.existsSync(file)) return undefined;
-	// Guard against both file and directory symlinks inside a skill folder escaping to arbitrary files.
-	if (!isInside(dirRoot, realish(file))) return undefined;
-	let raw: string;
-	try {
-		const flags = fs.constants.O_RDONLY | (found.own ? (fs.constants.O_NOFOLLOW ?? 0) : 0);
-		const fd = fs.openSync(file, flags);
+		const isFile = found.dir.endsWith(".md");
+		const file = isFile ? found.dir : path.join(found.dir, "SKILL.md");
+		const dirRoot = found.rootDir ?? (found.folder ? realish(found.folder) : realish(isFile ? path.dirname(found.dir) : found.dir));
+		if (!fs.existsSync(file)) continue;
+		const resolvedFile = realish(file);
+		// Guard against both file and directory symlinks inside a skill folder escaping to arbitrary files.
+		if (!isInside(dirRoot, resolvedFile)) continue;
+		if (seenFiles.has(resolvedFile)) continue;
+		let raw: string;
 		try {
-			if (!fs.fstatSync(fd).isFile()) return undefined;
-			raw = fs.readFileSync(fd, "utf8");
-		} finally {
-			fs.closeSync(fd);
+			const flags = fs.constants.O_RDONLY | (found.own ? (fs.constants.O_NOFOLLOW ?? 0) : 0);
+			const fd = fs.openSync(file, flags);
+			try {
+				if (!fs.fstatSync(fd).isFile()) continue;
+				raw = fs.readFileSync(fd, "utf8");
+			} finally {
+				fs.closeSync(fd);
+			}
+		} catch {
+			continue;
 		}
-	} catch {
-		return undefined;
+		seenFiles.add(resolvedFile);
+		const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "").trim();
+		const baseDir = isFile ? path.dirname(file) : found.dir;
+		blocks.push(`<skill name="${found.name}" location="${file}">\nReferences are relative to ${baseDir}.\n\n${body}\n</skill>`);
 	}
-	const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "").trim();
-	const baseDir = isFile ? path.dirname(file) : found.dir;
-	const head = `<skill name="${found.name}" location="${file}">\nReferences are relative to ${baseDir}.\n\n${body}\n</skill>`;
-	return args ? `${head}\n\n${args}` : head;
+
+	if (!blocks.length) return undefined;
+
+	const trimmed = text.trim();
+	// Preserve legacy single-leading-skill formatting (`<skill>...</skill>\n\nargs`) when it is the only invocation.
+	if (blocks.length === 1 && targets.length === 1) {
+		const lead = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/i.exec(trimmed);
+		if (lead) {
+			const args = lead[2]?.trim() ?? "";
+			return args ? `${blocks[0]}\n\n${args}` : blocks[0];
+		}
+	}
+
+	return `${blocks.join("\n\n")}\n\n${trimmed}`;
 }
 
 /** A folder that is to become a skill folder of an agent, checked: where it is, how it is written into agent.json, and what is in it now. */

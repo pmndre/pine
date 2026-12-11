@@ -1,13 +1,15 @@
 import { Listbox, ListboxItem } from "@ui-sdk/react/listbox";
 import { EllipsisIcon, GitBranchIcon, type LucideIcon, MessageSquareIcon, StarIcon } from "lucide-react";
-import { createContext, type CSSProperties, memo, type ReactNode, useContext } from "react";
+import { createContext, type CSSProperties, memo, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { contextMenu, type MenuEntry } from "@/components/page-menu";
 import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
@@ -16,7 +18,7 @@ import { SHOW_IN } from "../FileActions.tsx";
 import { conversationKey, type Entry } from "../lenses.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
-import { childKind, macKeys, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
+import { childKind, ephemeralTooltip, macKeys, queuePlace, shortAgo, shortElapsed, until } from "../text.ts";
 import { parseWorktreeAction, worktreeMenuEntries } from "../worktree-actions.ts";
 import { useTick } from "../use-load.ts";
 import { endDrag, startDrag } from "./drag.ts";
@@ -265,8 +267,8 @@ export function ConversationsSkeleton() {
 }
 
 export type ConversationRowProps =
-	| { skeleton?: false; agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean }
-	| { skeleton: true; agent?: string; c?: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean };
+	| { skeleton?: false; agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean }
+	| { skeleton: true; agent?: string; c?: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean };
 
 /** Key for a running sub-task row inside a sidebar Listbox (`#` cannot start an agent id, so it never collides with `conversationKey`). */
 export const subtaskKey = (task: number) => `#task:${task}`;
@@ -316,9 +318,49 @@ function useElapsed(started: number | undefined): string | undefined {
 	return started === undefined ? undefined : shortElapsed(started, Date.now());
 }
 
-const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; layout: SidebarLayout }) {
+let focusAfterRename: { agent: string; session: string } | undefined;
+
+function focusRow(list: Element | null | undefined, agent: string, session: string): void {
+	const rows = [...(list ?? document).querySelectorAll<HTMLElement>("[data-slot=sidebar-menu-item][data-agent][data-session]")];
+	const option = rows.find((r) => r.dataset.agent === agent && r.dataset.session === session)?.querySelector<HTMLElement>("[role=option]");
+	if (!option) return void (focusAfterRename = { agent, session });
+	focusAfterRename = undefined;
+	option.focus();
+}
+
+function ConversationNameInput({ title, onDone }: { title: string; onDone: (to: string | undefined, byKey: boolean) => void }) {
+	const [value, setValue] = useState(title);
+	const ended = useRef(false);
+	const finish = (keep: boolean, byKey: boolean) => {
+		if (ended.current) return;
+		ended.current = true;
+		const to = value.trim();
+		onDone(keep && to && to !== title ? to : undefined, byKey);
+	};
+	return (
+		<Input
+			autoFocus
+			data-field="rename-conversation"
+			aria-label={`New name for ${title}`}
+			className="-ml-[7px] h-7 min-w-0 flex-1 px-1.5"
+			value={value}
+			onFocus={(e) => e.currentTarget.select()}
+			onChange={(e) => setValue(e.target.value)}
+			onKeyDown={(e) => {
+				e.stopPropagation();
+				if (e.nativeEvent.isComposing) return;
+				if (e.key === "Enter") (e.preventDefault(), finish(true, true));
+				if (e.key === "Escape") (e.preventDefault(), finish(false, true));
+			}}
+			onBlur={() => finish(true, false)}
+		/>
+	);
+}
+
+const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = false, showAgent = false, inPinned = false, layout }: { agent: string; c: Conv; depth?: number; last?: boolean; hasChild?: boolean; showAgent?: boolean; inPinned?: boolean; layout: SidebarLayout }) {
 	const s = store;
 	const wide = useContext(WideSlot);
+	const canHover = useCanHover();
 	// A conversation is moved with its branches: a branch shown under its original is not moved by itself.
 	const movable = depth === 0 && !c.session.endsWith("~u");
 	const tab = s.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === c.session);
@@ -326,6 +368,14 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const key = conversationKey(agent, c.session);
 	const title = s.titleOf(agent, c.session);
 	const picked = s.selected.has(key);
+	const [renaming, setRenaming] = useState(false);
+	const item = useRef<HTMLLIElement>(null);
+	useEffect(() => {
+		const wanted = focusAfterRename;
+		if (renaming || !wanted || wanted.agent !== agent || wanted.session !== c.session) return;
+		focusAfterRename = undefined;
+		item.current?.querySelector<HTMLElement>("[role=option]")?.focus();
+	}, [renaming, agent, c.session]);
 	// The menu of a row among several selected is the selection's. A row that is not selected has its own, and takes the selection's place.
 	const menu = async (where?: { x: number; y: number }) => {
 		const seq = ++menuSeq;
@@ -341,9 +391,11 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
 	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
-	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
+	const ephemeral = c.session.startsWith("_t");
+	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
+	const iconTone = ephemeral && !on ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
 	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
@@ -362,14 +414,36 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className={iconTone} /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
+	if (renaming)
+		return (
+			<>
+				<SidebarMenuItem ref={item} role="none" className={nest(depth, layout, last, false, wide)} data-agent={agent} data-session={c.session} data-renaming="">
+					<div className="flex h-8 items-center gap-2 px-2 text-sm [&_svg]:size-4 [&_svg]:shrink-0">
+						{mark}
+						<ConversationNameInput title={title} onDone={(to, byKey) => {
+							const from = c.session;
+							const list = item.current?.closest("[role=listbox]");
+							focusAfterRename = byKey && !to ? { agent, session: from } : undefined;
+							setRenaming(false);
+							if (to) void s.rename(agent, from, to).then((session) => byKey && focusRow(list, agent, session ?? from));
+						}} />
+					</div>
+				</SidebarMenuItem>
+				{subRows}
+			</>
+		);
 	return (
 		<>
 			{/* The row is the stock menu button drawn as the list's option, so the list keeps its one tab stop and its arrows. */}
 			<SidebarMenuItem
 				role="none"
+				ref={item}
 				className={cn("@container/row", nest(depth, layout, last, false, wide))}
 				data-agent={agent}
 				data-session={c.session}
+				data-ephemeral={ephemeral || undefined}
 				data-branch-of={c.branch?.from}
 				data-worktree={c.worktree?.branch}
 				onContextMenu={(e) => (e.preventDefault(), void menu())}
@@ -382,22 +456,42 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					if (e.shiftKey) s.selectTo(agent, c.session, shownOrder(e.currentTarget));
 					else s.toggleSelected(agent, c.session);
 				}}
+				onDoubleClick={(e) => {
+					if (held(e) || e.shiftKey || !s.titleKnown(agent, c.session)) return;
+					if (e.target instanceof Element && e.target.closest("[data-action=more]")) return;
+					focusAfterRename = undefined;
+					setRenaming(true);
+				}}
 				draggable={movable}
 				// A drag takes the row, or the whole selection when the row is part of it.
 				onDragStart={movable ? (e) => startDrag(e, s.dragged(agent, c.session), title) : undefined}
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} data-agent={agent} data-session={c.session} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={`${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
-					<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>
-					<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+				<SidebarMenuButton isActive={on} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+					{mark}
+					<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
+					{ephemeral ? (
+						<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
+							<TooltipTrigger
+								render={<span data-slot="row-ephemeral" title="" className="inline-flex shrink-0" />}
+								onPointerEnter={() => s.loadEphemeralOrigin(agent, c.session)}
+								onFocus={() => s.loadEphemeralOrigin(agent, c.session)}
+							>
+								<Badge variant="outline" className={cn("font-normal", !on && "opacity-75 group-hover/menu-button:opacity-100")}>
+									<span className="text-faint">ephemeral</span>
+								</Badge>
+							</TooltipTrigger>
+							<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
+						</HoverTooltip>
+					) : null}
 					{/* Kept inside the button so every row's git status shares one vertical right edge beside the fixed time column and never collides with the title. */}
 					{showGit && git ? <GitCounts git={git} /> : null}
 				</SidebarMenuButton>
 				{/* The avatar stands last, aligned on the More button's own 20px slot (`right-1` + `pr-0.5` = 6px inset, the same center as a 16px icon inside `SidebarMenuAction`); with the pointer or the keyboard on the row, More takes the last place. */}
 				{time || showAgent ? (
 					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
@@ -407,7 +501,7 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 					<TooltipContent>Pin, rename, branch, remove and more</TooltipContent>
 				</HoverTooltip>
 			</SidebarMenuItem>
-			{subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />)}
+			{subRows}
 		</>
 	);
 });
@@ -426,10 +520,10 @@ export function rowsPick() {
 }
 
 /** A cross-agent list of conversation rows with arrow-key navigation, each with its agent's avatar where the lens shows several agents in one list (`showAgent` says so for a list that is across agents whatever the grouping: Pinned). */
-export function EntryRows({ label, entries, showAgent = store.rowShowsAgent() }: { label: string; entries: Entry[]; showAgent?: boolean }) {
+export function EntryRows({ label, entries, showAgent = store.rowShowsAgent(), inPinned = false }: { label: string; entries: Entry[]; showAgent?: boolean; inPinned?: boolean }) {
 	return (
 		<Listbox aria-label={label} className="outline-none" {...LISTBOX} {...rowsPick()} render={<SidebarMenu />}>
-			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={showAgent} />)}
+			{entries.map((e) => <ConversationRow key={conversationKey(e.agent, e.c.session)} agent={e.agent} c={e.c} showAgent={showAgent} inPinned={inPinned} />)}
 		</Listbox>
 	);
 }

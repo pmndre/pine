@@ -192,8 +192,8 @@ test("cleanup: pine.json and an agent's own file say what goes; the old names ar
 	const cfg = h.pine.cfg;
 	assert.deepEqual([cfg.cleanup.conversationDays, cfg.cleanup.eventDays, cfg.cleanup.cacheMb, cfg.cleanup.runDays, cfg.cleanup.worktreeDays], [3, 9, 50, 7, 7]);
 	assert.deepEqual([cfg.cleanup.reviewDays, cfg.cleanup.tidy, cfg.cleanup.idleDays, cfg.cleanup.receivedDays], [7, "auto", 14, 7]);
-	assert.deepEqual(cleanupOf(cfg, cfg.agents.main), { conversationDays: 3, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto", folders: {}, protect: [] });
-	assert.deepEqual(cleanupOf(cfg, cfg.agents.voice), { conversationDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 30, receivedDays: 7, designDays: 30, tidy: "ask", folders: { audio: 2 }, protect: [] });
+	assert.deepEqual(cleanupOf(cfg, cfg.agents.main), { conversationDays: 3, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto", folders: {}, protect: [] });
+	assert.deepEqual(cleanupOf(cfg, cfg.agents.voice), { conversationDays: 1, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 50, trashDays: 7, idleDays: 30, receivedDays: 7, designDays: 30, tidy: "ask", folders: { audio: 2 }, protect: [] });
 	assert.deepEqual([sweepFolder("out/sound"), sweepFolder("../x"), sweepFolder("/etc"), sweepFolder("."), sweepFolder("")], ["out/sound", undefined, undefined, undefined, undefined]);
 
 	const file = path.join(h.home, "pine.json");
@@ -758,7 +758,7 @@ test("cleanup: the control API says what pine's home holds, tidies now, empties 
 	// An agent's own numbers, as its page sends them, and what its page reads back.
 	assert.equal((await call("POST", "/agents/voice/update", { cleanup: { conversationDays: 2, folders: { audio: 1 } } })).status, 200);
 	const detail = (await call("GET", "/agents/voice/detail")).body;
-	assert.deepEqual([detail.cleanup, detail.defaultCleanup], [{ conversationDays: 2, folders: { audio: 1 }, protect: [] }, { conversationDays: 7, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto" }]);
+	assert.deepEqual([detail.cleanup, detail.defaultCleanup], [{ conversationDays: 2, folders: { audio: 1 }, protect: [] }, { conversationDays: 7, ephemeralDays: 1, runDays: 7, scratchDays: 7, cacheMb: 1024, trashDays: 7, idleDays: 14, receivedDays: 7, designDays: 30, tidy: "auto" }]);
 	assert.equal((await call("POST", "/agents/voice/update", { cleanup: { folders: { "../x": 1 } } })).status, 400);
 	// And pine's own, among its settings.
 	assert.equal((await call("POST", "/settings", { key: "cleanup.worktreeDays", value: "30" })).body.now, "30");
@@ -1327,5 +1327,186 @@ test("cleanup: centralized trash API lists across agents, previews via /home/fil
 	assert.ok(fs.existsSync(path.join(tRoot, "finder", "leftover.txt")));
 	await h.pine.agents.removeAgent("finder");
 	assert.ok(!fs.existsSync(path.join(tRoot, "finder")));
+});
+
+test("cleanup: ephemeral sessions move to trash after ephemeralDays (default 1d), close open tabs, restore cleanly, and delete after trashDays", async (t) => {
+	const h = await harness({
+		pine: { http: { port: 0 }, main: "main", cleanup: { ephemeralDays: 1, trashDays: 7 } },
+		agents: { main: {}, watcher: {} },
+	} as any);
+	t.after(() => h.close());
+	const req = async (method: string, url: string, body?: unknown) => {
+		const res = await fetch(`http://127.0.0.1:${h.pine.http!.port}${url}`, {
+			method,
+			headers: { authorization: `Bearer ${h.pine.token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+			body: body !== undefined ? JSON.stringify(body) : undefined,
+		});
+		return { status: res.status, body: (await res.json().catch(() => ({}))) as any };
+	};
+
+	const now = Date.now();
+	const oldTs = now - 2 * 86_400_000;
+	const freshTs = now - 2 * 3_600_000;
+
+	// 1. Old standalone ephemeral session (2d old) with a child sub-agent and on-disk _tasks transcript
+	const oldRoot = h.pine.tasks.insert({
+		agent: "watcher",
+		session: "_t1",
+		kind: "event",
+		prompt: "PR #42 opened: fix widget",
+		status: "done",
+		priority: 0,
+		created: oldTs,
+		started: oldTs,
+		finished: oldTs + 1000,
+		result: "Reviewed PR #42 and posted comment.",
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner", label: "PR #42 opened" },
+	});
+	const oldSession = `_t${oldRoot.id}`;
+	h.pine.tasks.update(oldRoot.id, { session: oldSession, started: oldTs, finished: oldTs + 1000, result: "Reviewed PR #42 and posted comment." });
+	const oldChild = h.pine.tasks.insert({
+		agent: "watcher",
+		session: "_t2",
+		kind: "subagent",
+		prompt: "run checks",
+		status: "done",
+		priority: 0,
+		created: oldTs + 100,
+		hops: 0,
+		parent: oldRoot.id,
+		depth: 1,
+		meta: { trust: "owner" },
+	});
+	h.pine.tasks.update(oldChild.id, { session: `_t${oldChild.id}`, started: oldTs + 100, finished: oldTs + 500, result: "all green" });
+	const watcherTasksDir = path.join(h.pine.cfg.agents.watcher.dir, "sessions", "_tasks");
+	fs.mkdirSync(path.join(watcherTasksDir, String(oldRoot.id)), { recursive: true });
+	fs.writeFileSync(path.join(watcherTasksDir, String(oldRoot.id), "log.jsonl"), '{"msg":"hi"}\n');
+
+	// 2. Fresh standalone ephemeral session (2h old) -> must NOT be trashed
+	const freshRoot = h.pine.tasks.insert({
+		agent: "watcher",
+		session: "_t99",
+		kind: "event",
+		prompt: "PR #43 opened",
+		status: "done",
+		priority: 0,
+		created: freshTs,
+		started: freshTs,
+		finished: freshTs + 500,
+		result: "ok",
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner" },
+	});
+	const freshSession = `_t${freshRoot.id}`;
+	h.pine.tasks.update(freshRoot.id, { session: freshSession });
+
+	// 3. Old pinned ephemeral session -> must NOT be trashed
+	const pinnedRoot = h.pine.tasks.insert({
+		agent: "watcher",
+		session: "_t88",
+		kind: "event",
+		prompt: "Important PR",
+		status: "done",
+		priority: 0,
+		created: oldTs,
+		started: oldTs,
+		finished: oldTs + 500,
+		result: "kept",
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner" },
+	});
+	const pinnedSession = `_t${pinnedRoot.id}`;
+	h.pine.tasks.update(pinnedRoot.id, { session: pinnedSession });
+	h.pine.agents.pinSession("watcher", pinnedSession, true);
+
+	// 4. Old sub-agent belonging to a kept named conversation -> must NOT be trashed as standalone ephemeral
+	const namedParent = h.pine.tasks.insert({
+		agent: "watcher",
+		session: "admin",
+		kind: "prompt",
+		prompt: "hello",
+		status: "done",
+		priority: 0,
+		created: oldTs,
+		finished: oldTs + 100,
+		result: "hi",
+		hops: 0,
+		depth: 0,
+		meta: { trust: "owner" },
+	});
+	const namedChild = h.pine.tasks.insert({
+		agent: "watcher",
+		session: "_t77",
+		kind: "subagent",
+		prompt: "helper",
+		status: "done",
+		priority: 0,
+		created: oldTs,
+		finished: oldTs + 50,
+		result: "helped",
+		hops: 0,
+		parent: namedParent.id,
+		depth: 1,
+		meta: { trust: "owner" },
+	});
+	h.pine.tasks.update(namedChild.id, { session: `_t${namedChild.id}` });
+
+	// Open the old ephemeral session in ui:tabs and watch conversation change events
+	h.pine.agents.saveUiTabs([{ agent: "watcher", session: "admin" }, { agent: "watcher", session: oldSession }], 1);
+	const removedEvents: Array<{ agent: string; session: string }> = [];
+	h.pine.bus.subscribe("pine/conversation", (e) => {
+		const p = e.payload as any;
+		if (p.change === "remove") removedEvents.push({ agent: p.agent, session: p.session });
+	});
+
+	// Run tidy -> moves only oldSession (+ its child) to trash
+	const res = await h.pine.agents.tidy();
+	assert.equal(res.ephemeral, 1);
+	assert.equal(h.pine.tasks.get(oldRoot.id), undefined, "old ephemeral root removed from tasks");
+	assert.equal(h.pine.tasks.get(oldChild.id), undefined, "old ephemeral child removed from tasks");
+	assert.ok(!fs.existsSync(path.join(watcherTasksDir, String(oldRoot.id))), "transcript moved out of _tasks");
+	assert.ok(h.pine.tasks.get(freshRoot.id), "fresh ephemeral stays");
+	assert.ok(h.pine.tasks.get(pinnedRoot.id), "pinned ephemeral stays");
+	assert.ok(h.pine.tasks.get(namedChild.id), "sub-agent of kept conversation stays");
+	assert.deepEqual(h.pine.agents.uiTabs().tabs, [{ agent: "watcher", session: "admin" }], "trashed ephemeral tab removed from ui:tabs");
+	assert.deepEqual(removedEvents, [{ agent: "watcher", session: oldSession }], "conversation remove event emitted");
+
+	// Trash API lists it as kind: "session", with readable session.md via /home/file
+	const listed = (await req("GET", "/storage/trash")).body;
+	assert.equal(listed.items.length, 1);
+	const item = listed.items[0];
+	assert.equal(item.agent, "watcher");
+	assert.equal(item.original, oldSession);
+	assert.equal(item.kind, "session");
+	assert.equal(item.label, "PR #42 opened");
+	assert.ok(typeof item.expires === "number" && item.expires > now, "trash item expires after trashDays");
+	const md = (await req("GET", `/home/file?path=${encodeURIComponent(`${item.homePath}/session.md`)}`)).body;
+	assert.ok(md.text.includes("PR #42 opened: fix widget"));
+	assert.ok(md.text.includes("Reviewed PR #42 and posted comment."));
+
+	// Restore puts tasks and transcript back, and resets restoredAt so an immediate tidy does not re-trash it
+	const restored = await req("POST", "/storage/trash/restore", { agent: "watcher", path: item.path });
+	assert.equal(restored.status, 200);
+	assert.deepEqual(restored.body, { restored: oldSession, kind: "session" });
+	assert.ok(h.pine.tasks.get(oldRoot.id), "root task restored");
+	assert.ok(h.pine.tasks.get(oldChild.id), "child task restored");
+	assert.ok(fs.existsSync(path.join(watcherTasksDir, String(oldRoot.id), "log.jsonl")), "transcript restored");
+	assert.equal((await req("GET", "/storage/trash")).body.items.length, 0);
+	assert.equal((await h.pine.agents.tidy()).ephemeral, 0, "restored session is not immediately re-trashed");
+
+	// Age restoredAt past ephemeralDays + set trashDays = 0 -> moves to trash and empties immediately
+	const restoredRow = h.pine.tasks.get(oldRoot.id)!;
+	h.pine.tasks.update(oldRoot.id, { meta: { ...restoredRow.meta, restoredAt: oldTs } });
+	const restoredChild = h.pine.tasks.get(oldChild.id)!;
+	h.pine.tasks.update(oldChild.id, { meta: { ...restoredChild.meta, restoredAt: oldTs } });
+	h.pine.cfg.cleanup.trashDays = 0;
+	const purged = await h.pine.agents.tidy();
+	assert.equal(purged.ephemeral, 1);
+	assert.equal(purged.trash, 1, "trashDays=0 deletes the trashed ephemeral session immediately");
+	assert.equal((await req("GET", "/storage/trash")).body.items.length, 0);
 });
 

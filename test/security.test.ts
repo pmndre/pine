@@ -5,7 +5,10 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { Approvals, audit, globMatch, matchesToolPattern, sandboxAvailable, sandboxKind } from "../src/security.ts";
+import { checkAgentChange } from "../src/admin.ts";
+import { loadConfig, PINE_ROOT } from "../src/config.ts";
+import { bwrapArgs } from "../src/sandbox-linux.ts";
+import { Approvals, audit, checkPath, globMatch, matchesToolPattern, outsidePath, realish, rootsFor, sandboxAvailable, sandboxKind, sandboxProfile, shellRefuses } from "../src/security.ts";
 import { Bus, openDb } from "../src/store.ts";
 import { createLogger } from "../src/util.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg, notesOf, refused, sleep, textOf, toolRefused, until } from "./support/harness.ts";
@@ -232,8 +235,8 @@ test("a run started by an outside event gets a reduced tool set and its own sess
 	h.pine.bus.publish("hook/mail", { text: inject }, { source: "http" });
 	await until(() => h.pine.tasks.list({ status: "done" }).length === 2);
 	const [ownerReq, outsideReq] = [h.mock.state.requests[0], h.mock.state.requests[1]];
-	assert.deepEqual(h.toolsOffered(ownerReq).filter((t) => !["boards", "board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove", "conversations", "read_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group", "find_tools", "question", "todo", "design", "request_access", "give_files", "stop_program", "remove_worktree", "mcp_servers", "add_mcp_server", "remove_mcp_server", "subscribe", "unsubscribe", "add_source", "read_source", "remove_source", "add_source_type", "remove_source_type", "extensions", "add_extension", "update_extension", "remove_extension", "skills", "add_skill", "remove_skill", "schedules", "add_schedule", "remove_schedule", "manual", "send", "models", "create_agent", "agents", "update_agent", "rename_agent", "remove_agent", "settings", "set_setting", "routes", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "storage", "workspace_files", "clean_workspace", "release_files", "set_notifications", "cleanup"].includes(t)).sort(), ["bash", "delegate", "download", "edit", "publish_event", "read", "sources", "state_get", "state_set", "subagent", "write"]);
-	assert.ok(h.toolsOffered(ownerReq).includes("ask_conversation") && !h.toolsOffered(outsideReq).includes("ask_conversation") && !h.toolsOffered(outsideReq).includes("conversations") && !h.toolsOffered(outsideReq).includes("read_conversation"));
+	assert.deepEqual(h.toolsOffered(ownerReq).filter((t) => !["boards", "board_read", "board_post", "board_claim", "board_done", "board_answer", "board_remove", "conversations", "read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group", "find_tools", "question", "todo", "design", "open_file", "request_access", "give_files", "stop_program", "remove_worktree", "mcp_servers", "add_mcp_server", "remove_mcp_server", "subscribe", "unsubscribe", "add_source", "read_source", "remove_source", "add_source_type", "remove_source_type", "extensions", "add_extension", "update_extension", "remove_extension", "skills", "add_skill", "remove_skill", "schedules", "add_schedule", "remove_schedule", "manual", "send", "models", "create_agent", "agents", "update_agent", "rename_agent", "remove_agent", "settings", "set_setting", "routes", "add_route", "remove_route", "add_decision_model", "remove_decision_model", "add_model_server", "remove_model_server", "add_model", "configure_model", "remove_model", "sign_in", "sign_out", "sign_in_mcp_server", "storage", "workspace_files", "clean_workspace", "release_files", "set_notifications", "cleanup", "events"].includes(t)).sort(), ["bash", "delegate", "download", "edit", "publish_event", "read", "sources", "state_get", "state_set", "subagent", "write"]);
+	assert.ok(h.toolsOffered(ownerReq).includes("ask_conversation") && h.toolsOffered(ownerReq).includes("start_conversation") && !h.toolsOffered(outsideReq).includes("ask_conversation") && !h.toolsOffered(outsideReq).includes("start_conversation") && !h.toolsOffered(outsideReq).includes("conversations") && !h.toolsOffered(outsideReq).includes("read_conversation"));
 	assert.ok(h.toolsOffered(ownerReq).includes("add_mcp_server") && h.toolsOffered(ownerReq).includes("send"));
 	// A board is where the owner's conversations share work: a run that outside content started has none unless its profile says so.
 	assert.ok(h.toolsOffered(ownerReq).includes("board_post") && !h.toolsOffered(outsideReq).some((t) => t.startsWith("board")));
@@ -242,7 +245,8 @@ test("a run started by an outside event gets a reduced tool set and its own sess
 	assert.ok(h.toolsOffered(ownerReq).includes("set_notifications") && !h.toolsOffered(outsideReq).includes("set_notifications"));
 	// What was written earlier in a channel is the owner's to have read: a run that outside content started cannot ask a source for it.
 	assert.ok(h.toolsOffered(ownerReq).includes("read_source") && !h.toolsOffered(outsideReq).includes("read_source") && !h.toolsOffered(outsideReq).includes("send"));
-	assert.ok(h.toolsOffered(ownerReq).includes("question") && h.toolsOffered(ownerReq).includes("todo") && h.toolsOffered(ownerReq).includes("design") && !h.toolsOffered(outsideReq).includes("question") && !h.toolsOffered(outsideReq).includes("todo") && !h.toolsOffered(outsideReq).includes("design"), "asking the owner, the list of steps and design mode are for the owner's own conversations");
+	assert.ok(h.toolsOffered(ownerReq).includes("events") && !h.toolsOffered(outsideReq).includes("events"));
+	assert.ok(h.toolsOffered(ownerReq).includes("question") && h.toolsOffered(ownerReq).includes("todo") && h.toolsOffered(ownerReq).includes("design") && h.toolsOffered(ownerReq).includes("open_file") && !h.toolsOffered(outsideReq).includes("question") && !h.toolsOffered(outsideReq).includes("todo") && !h.toolsOffered(outsideReq).includes("design") && !h.toolsOffered(outsideReq).includes("open_file"), "asking the owner, the list of steps, design mode and opening files are for the owner's own conversations");
 	assert.ok(!h.toolsOffered(outsideReq).includes("request_access") && !h.toolsOffered(outsideReq).includes("add_mcp_server") && !h.toolsOffered(outsideReq).includes("add_source_type") && !h.toolsOffered(outsideReq).includes("add_skill") && !h.toolsOffered(outsideReq).includes("add_schedule"), "a run started from outside cannot ask for more access or change the setup");
 	assert.deepEqual(h.toolsOffered(outsideReq).sort(), ["find", "grep", "ls", "read", "state_get"]);
 	assert.deepEqual(h.toolResults(), ["Tool bash not found", "Tool delegate not found", "Tool publish_event not found", "Tool write not found"]);
@@ -837,5 +841,78 @@ test("approvals: deciding one request refreshes timeout timers for sibling reque
 	assert.deepEqual(approvals.pending().map((r) => r.id), [reqE.id]);
 	approvals.denyAll("shutdown");
 	assert.equal((await pE).by, "shutdown");
+});
+
+test("sandbox.write implies read access in checkPath, shellRefuses, and sandbox profiles", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-write-read-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	const home = path.join(dir, "pine");
+	const agentDir = path.join(home, "agents", "worker");
+	fs.mkdirSync(path.join(agentDir, "workspace"), { recursive: true });
+	const writeOnlyInHome = path.join(realish(os.homedir()), "pine-test-write-only");
+	const writeOnlyReal = path.join(dir, "writable");
+	fs.mkdirSync(writeOnlyReal, { recursive: true });
+	const unrelatedInHome = path.join(realish(os.homedir()), "pine-test-unrelated");
+	fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify({ main: "worker" }));
+	fs.writeFileSync(path.join(agentDir, "agent.json"), JSON.stringify({ mode: "safe", sandbox: { write: [writeOnlyInHome, writeOnlyReal], sharedTmp: false } }));
+
+	const cfg = loadConfig(home);
+	const agent = cfg.agents.worker;
+	assert.deepEqual(agent.sandbox.read, [], "precondition: paths are listed only under sandbox.write");
+	const roots = rootsFor(cfg, agent);
+	const inHomeFile = path.join(writeOnlyInHome, "note.txt");
+	const realFile = path.join(writeOnlyReal, "note.txt");
+	const realWrite = realish(writeOnlyReal);
+
+	assert.ok(roots.ownedRead.includes(writeOnlyInHome), "ownedRead includes sandbox.write path");
+	assert.ok(roots.read.includes(writeOnlyInHome), "read includes sandbox.write path");
+	assert.ok(roots.ownedRead.includes(realWrite), "ownedRead includes existing sandbox.write path");
+	assert.ok(roots.read.includes(realWrite), "read includes existing sandbox.write path");
+
+	for (const variant of ["normal", "restricted"] as const) {
+		assert.equal(checkPath(roots, "read", inHomeFile, roots.cwd, variant), undefined, `checkPath read (${variant})`);
+		assert.equal(checkPath(roots, "write", inHomeFile, roots.cwd, variant), undefined, `checkPath write (${variant})`);
+		assert.equal(checkPath(roots, "read", realFile, roots.cwd, variant), undefined, `checkPath read real (${variant})`);
+		assert.equal(checkPath(roots, "write", realFile, roots.cwd, variant), undefined, `checkPath write real (${variant})`);
+		assert.equal(outsidePath(roots, "read", inHomeFile, roots.cwd, variant), undefined, `outsidePath read (${variant})`);
+		assert.ok(checkPath(roots, "read", path.join(unrelatedInHome, "secret.txt"), roots.cwd, variant), `unrelated home path stays refused (${variant})`);
+	}
+
+	assert.equal(shellRefuses(roots, "read", inHomeFile), false, "shellRefuses read allows sandbox.write path");
+	assert.equal(shellRefuses(roots, "write", inHomeFile), false, "shellRefuses write allows sandbox.write path");
+	assert.equal(shellRefuses(roots, "read", path.join(unrelatedInHome, "secret.txt")), true, "shellRefuses read still refuses unrelated home path");
+
+	const profile = sandboxProfile(cfg, agent, roots, "normal");
+	const readLines = profile.split(/\r?\n/).filter((l) => l.startsWith("(allow file-read* "));
+	assert.equal(readLines.length, 2, "expected user-home and pine-home file-read* allow rules");
+	for (const line of readLines) {
+		assert.ok(line.includes(`(subpath ${JSON.stringify(writeOnlyInHome)})`), `Seatbelt read rule includes sandbox.write path: ${line}`);
+		assert.ok(!line.includes(JSON.stringify(unrelatedInHome)), `Seatbelt read rule excludes unrelated path: ${line}`);
+	}
+
+	const bwrap = bwrapArgs({
+		userHome: realish(dir),
+		pineHome: roots.home,
+		pineCode: PINE_ROOT,
+		read: roots.read,
+		write: roots.write,
+		ownedRead: roots.ownedRead,
+		ownedWrite: roots.ownedWrite,
+		closed: [...roots.secrets, ...roots.others],
+		shared: [],
+		network: false,
+		sharedTmp: false,
+		variant: "normal",
+	});
+	const roIdx = bwrap.findIndex((a, i) => a === "--ro-bind" && bwrap[i + 1] === realWrite && bwrap[i + 2] === realWrite);
+	const rwIdx = bwrap.findIndex((a, i) => a === "--bind" && bwrap[i + 1] === realWrite && bwrap[i + 2] === realWrite);
+	assert.ok(roIdx >= 0, "bwrapArgs includes sandbox.write folder in read mounts");
+	assert.ok(rwIdx > roIdx, "bwrapArgs upgrades sandbox.write folder to read-write --bind after --ro-bind");
+
+	// Forgetting a write-only folder drops it even when stored with a ~ prefix in agent.json.
+	const ch = checkAgentChange(cfg, agent, { forget: [writeOnlyInHome] }, []);
+	const raw: { sandbox?: { read?: string[]; write?: string[] } } = { sandbox: { write: ["~/pine-test-write-only"] } };
+	ch.json(raw);
+	assert.equal(raw.sandbox?.write, undefined, "forget removes ~-prefixed sandbox.write entry");
 });
 

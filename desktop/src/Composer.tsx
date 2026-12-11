@@ -17,19 +17,39 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { QuoteChip, QuoteReply } from "@/components/quote-chip";
 import { StashChip } from "@/components/stash-chip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ComposerCardSlot } from "@/components/question-card";
 import { useMediaQuery } from "usehooks-ts";
 import { cn } from "@/lib/utils";
 import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
-import { type Attachment, attachmentMention, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, PREVIEWS, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
 import { questionLabel } from "./questions.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
 import { isUntrustedSession } from "../../src/references.ts";
-import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, suggestSkills } from "../../src/skill-suggest.ts";
+import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, slashTokenAt, suggestSkills } from "../../src/skill-suggest.ts";
+
+/** Narrow wrapper so loading a referenced conversation's preview only re-renders this chip, not the whole composer. */
+function ComposerReferenceChip({ reference, onOpen, onRemove }: { reference: SentReference; onOpen: () => void; onRemove: () => void }) {
+	useModel(PREVIEWS);
+	const liveConv = store.conversations.get(reference.agent)?.find((c) => c.session === reference.session);
+	return (
+		<ConversationChip
+			reference={reference}
+			title={liveConv ? store.titleOf(reference.agent, reference.session) : reference.title}
+			group={liveConv?.group ?? reference.group}
+			last={liveConv?.last ?? reference.last}
+			preview={store.conversationPreview(reference.agent, reference.session)}
+			attention={store.previewAttention(reference.agent, reference.session)}
+			metadata={store.previewMetadata(reference.agent, reference.session, { hideContextLabel: true })}
+			onPreview={() => void store.loadConversationPreview(reference.agent, reference.session)}
+			onOpen={onOpen}
+			onRemove={onRemove}
+		/>
+	);
+}
 
 const MAX_FILE = 20 * 1024 * 1024;
 const MAX_FILES = 10;
@@ -98,7 +118,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const [items, setItems] = useState<Suggestion[]>([]);
 	const highlighted = useRef<Suggestion | undefined>(undefined);
 	const [activeItem, setActiveItem] = useState<Suggestion | undefined>(undefined);
-	const [kind, setKind] = useState<"slash" | "file" | undefined>();
+	const [kind, setKind] = useState<"slash" | "skill" | "file" | undefined>();
 	const [atEnd, setAtEnd] = useState(true);
 	const [dismissedFor, setDismissedFor] = useState<string | undefined>(undefined);
 	const recall = useRef(-1);
@@ -218,32 +238,52 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		area.current?.focus();
 	};
 
-	const slashItemsFor = (before: string, skills = activeSkillsFor(store.skills, tab.agent, tab.session)): Suggestion[] | undefined => {
-		const skillItems = suggestSkills(skills, before);
-		if (skillItems !== undefined) return skillItems;
-		if (/^\/[a-z0-9._-]*$/i.test(before)) {
-			const word = before.slice(1).toLowerCase();
+	const slashItemsFor = (before: string, skills = activeSkillsFor(store.skills, tab.agent, tab.session)): { items: Suggestion[]; kind: "slash" | "skill" } | undefined => {
+		const tok = slashTokenAt(before);
+		if (!tok) return undefined;
+		if (/^\/skill:/i.test(tok.token)) {
+			const skillItems = suggestSkills(skills, before);
+			return skillItems !== undefined ? { items: skillItems, kind: tok.atStart ? "slash" : "skill" } : undefined;
+		}
+		const word = tok.token.slice(1).toLowerCase();
+		if (tok.atStart) {
 			const cmds: Suggestion[] = COMMANDS.filter((c) => c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
 			if ("skill:".startsWith(word)) cmds.push(skillCommandEntry(skills.length));
 			// Non-empty `/<query>` also searches skills below native commands so `/foo` finds `/skill:<pack>:foo`.
 			if (word) cmds.push(...searchSkillsForSlash(skills, word));
-			return cmds;
+			return { items: cmds, kind: "slash" };
 		}
-		return undefined;
+		// Mid-prompt: skills only (UI slash commands only apply at position 0).
+		if (!word) {
+			const top = suggestSkills(skills, "/skill:");
+			return top?.length ? { items: top, kind: "skill" } : undefined;
+		}
+		const matched: Suggestion[] = [];
+		if ("skill:".startsWith(word) && skills.length) matched.push(skillCommandEntry(skills.length));
+		matched.push(...searchSkillsForSlash(skills, word));
+		return matched.length ? { items: matched, kind: "skill" } : undefined;
 	};
 
-	/** What is being typed right before the cursor: a command or `/skill:` path at the start of the input, or a file after an @. */
+	/** What is being typed right before the cursor: a `/` command at start, an inline `/skill:` or `/<skill>` anywhere, or a file/conversation after `@`. */
 	const suggest = async (value: string, cursor: number) => {
 		const before = value.slice(0, cursor);
-		const slash = slashItemsFor(before);
-		if (slash !== undefined) {
-			setKind("slash");
-			setItems(slash);
-			if (!store.skillsLoaded && (/^\/skill:/i.test(before) || /^\/[a-z0-9._-]+$/i.test(before))) {
+		const tok = slashTokenAt(before);
+		if (tok) {
+			const slash = slashItemsFor(before);
+			if (slash !== undefined) {
+				setKind(slash.kind);
+				setItems(slash.items);
+			} else {
+				close();
+			}
+			if (!store.skillsLoaded && (!tok.atStart || /^\/skill:/i.test(tok.token) || tok.token.length > 1)) {
 				const loaded = await store.refreshSkills();
 				if (area.current && area.current.value.slice(0, area.current.selectionStart) !== before) return;
 				const next = slashItemsFor(before, activeSkillsFor(loaded, tab.agent, tab.session));
-				if (next !== undefined) setItems(next);
+				if (next !== undefined) {
+					setKind(next.kind);
+					setItems(next.items);
+				}
 			}
 			return;
 		}
@@ -322,8 +362,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			}, 120);
 			return;
 		}
-		// Ensure skills are loaded if a complete `/skill:<name> ` invocation was typed or pasted directly.
-		if (!store.skillsLoaded && /^\/skill:[^\s]+\s/i.test(before)) void store.refreshSkills();
+		// Ensure skills are loaded if a complete `/skill:<name> ` invocation was typed or pasted directly (at start or inline).
+		if (!store.skillsLoaded && /(?:^|\s)\/skill:[^\s/]+\s/i.test(before)) void store.refreshSkills();
 		close();
 	};
 
@@ -353,28 +393,33 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (el) focusAt(el, tab.draft, pos);
 	};
 
-	const take = (s: Suggestion, forcedKind?: "slash" | "file") => {
+	const take = (s: Suggestion, forcedKind?: "slash" | "skill" | "file") => {
 		if (s.disabled) return;
 		const el = area.current!;
 		const cursor = el.selectionStart;
 		const before = text.slice(0, cursor);
+		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
 		if (s.group === "conversation" && s.ref) {
 			store.addReference(tab, s.ref);
 			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
-			const whole = lead + text.slice(cursor);
+			const whole = lead + after;
 			set(whole);
 			close();
 			focusAt(el, whole, lead.length);
 			return;
 		}
-		if (activeKind === "slash" && s.submenu) {
-			const whole = `/${s.value}`;
+		const isSlash = activeKind === "slash" || activeKind === "skill";
+		const tok = isSlash ? slashTokenAt(before) : undefined;
+		if (isSlash && s.submenu) {
+			const lead = tok ? before.slice(0, tok.start) : "";
+			const inserted = `${lead}/${s.value}`;
+			const whole = inserted + after;
 			set(whole);
 			highlighted.current = undefined;
 			setActiveItem(undefined);
-			focusAt(el, whole, whole.length);
-			void suggest(whole, whole.length);
+			focusAt(el, whole, inserted.length);
+			void suggest(whole, inserted.length);
 			return;
 		}
 		if (activeKind === "slash" && s.value === "design") {
@@ -386,12 +431,27 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			void suggest(whole, whole.length);
 			return;
 		}
-		const next = activeKind === "slash" ? `/${s.value} ` : `${before.replace(/@([^\s@]*)$/, `@${s.value} `)}`;
-		const whole = activeKind === "slash" ? next : next + text.slice(cursor);
-		const pos = activeKind === "slash" ? whole.length : next.length;
+		if (isSlash) {
+			if (tok) {
+				const inserted = `${before.slice(0, tok.start)}/${s.value} `;
+				const tail = after.startsWith(" ") ? after.slice(1) : after;
+				const whole = inserted + tail;
+				set(whole);
+				close();
+				focusAt(el, whole, inserted.length);
+				return;
+			}
+			const whole = `/${s.value} `;
+			set(whole);
+			close();
+			focusAt(el, whole, whole.length);
+			return;
+		}
+		const next = `${before.replace(/@([^\s@]*)$/, `@${s.value} `)}`;
+		const whole = next + after;
 		set(whole);
 		close();
-		focusAt(el, whole, pos);
+		focusAt(el, whole, next.length);
 	};
 
 	// The card above, as it says itself (`HostedCard`): drawn again only when what the composer shows of it changes.
@@ -408,16 +468,20 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					text,
 					skills: activeSkills,
 					commands: COMMANDS,
-					activeSuggestion: kind === "slash" && items.length ? (activeItem ?? items[0]) : undefined,
+					activeSuggestion: (kind === "slash" || kind === "skill") && items.length ? (activeItem ?? items[0]) : undefined,
 					history: promptHistory,
 				})
 			: undefined;
+
+	useLayoutEffect(() => {
+		if (ghostRef.current && area.current) ghostRef.current.scrollTop = area.current.scrollTop;
+	}, [ghost?.suffix, text]);
 
 	const acceptGhost = (): boolean => {
 		const el = area.current;
 		if (!el || !ghost?.accept) return false;
 		if (el.selectionStart !== text.length || el.selectionEnd !== text.length) return false;
-		if (kind === "slash" && items.length && ghost.source === "command") {
+		if ((kind === "slash" || kind === "skill") && items.length && ghost.source === "command") {
 			const s = highlighted.current ?? items[0];
 			if (!s) return false;
 			take(s);
@@ -486,8 +550,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 				if (!s.disabled) return take(s);
 				return;
 			}
-			// A command typed out whole is run, not picked again (namespace sub-menus always drill down).
-			const whole = e.key === "Enter" && !e.shiftKey && kind === "slash" && !s.submenu && s.value === text.slice(1).trim();
+			// A command or canonical `/skill:` typed out whole at the end is sent, not picked again (namespace sub-menus always drill down).
+			const cursor = area.current?.selectionStart ?? text.length;
+			const isSlash = kind === "slash" || kind === "skill";
+			const tok = isSlash ? slashTokenAt(text.slice(0, cursor)) : undefined;
+			const matchesTyped = tok ? s.value === tok.token.slice(1) : kind === "slash" && s.value === text.slice(1).trim();
+			const whole = e.key === "Enter" && !e.shiftKey && isSlash && !s.submenu && matchesTyped && cursor === text.length;
 			if (!whole && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Escape" || (e.key === "Enter" && !e.shiftKey && !newlineByDefault))) return;
 		}
 		// Tab when the popup is closed first accepts an inline ghost completion, otherwise re-triggers `/` or `@`.
@@ -500,12 +568,12 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			const cursor = area.current.selectionStart ?? text.length;
 			const before = text.slice(0, cursor);
 			const slash = slashItemsFor(before);
-			if (slash && slash.length) {
+			if (slash && slash.items.length) {
 				e.preventBaseUIHandler();
 				e.preventDefault();
-				if (slash.length === 1) return take(slash[0], "slash");
-				setKind("slash");
-				setItems(slash);
+				if (slash.items.length === 1) return take(slash.items[0], slash.kind);
+				setKind(slash.kind);
+				setItems(slash.items);
 				return;
 			}
 			if (/(?:^|\s)@([^\s@]*)$/.test(before)) {
@@ -817,22 +885,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									}}
 								/>
 							))}
-							{tab.references.map((ref) => {
-								const liveConv = store.conversations.get(ref.agent)?.find((c) => c.session === ref.session);
-								return (
-									<ConversationChip
-										key={`ref:${ref.agent}:${ref.session}`}
-										reference={ref}
-										title={liveConv ? store.titleOf(ref.agent, ref.session) : ref.title}
-										group={liveConv?.group ?? ref.group}
-										last={liveConv?.last ?? ref.last}
-										preview={store.referencePreview(ref.agent, ref.session)}
-										onPreview={() => void store.loadReferencePreview(ref.agent, ref.session)}
-										onOpen={() => void store.openTab(ref.agent, ref.session)}
-										onRemove={() => tab.removeReference(ref.agent, ref.session)}
-									/>
-								);
-							})}
+							{tab.references.map((ref) => (
+								<ComposerReferenceChip
+									key={`ref:${ref.agent}:${ref.session}`}
+									reference={ref}
+									onOpen={() => void store.openTab(ref.agent, ref.session)}
+									onRemove={() => tab.removeReference(ref.agent, ref.session)}
+								/>
+							))}
 							{tab.attachments.map((f, i) => {
 								const token = attachmentMention(f.name);
 								const Kind = fileIconOf(f.name);
@@ -1000,6 +1060,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									})()
 								) : (
 									<ComboboxGroup>
+										{kind === "skill" ? <ComboboxLabel>Skills</ComboboxLabel> : null}
 										{items.map((s, i) => (
 											<ComboboxItem key={s.value} value={s} index={i}>
 												<span data-part="label" className="shrink-0 font-mono">{s.label}</span>

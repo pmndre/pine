@@ -66,7 +66,17 @@ export const type: SourceType = {
 		if (o.mask) maskTest(o.mask);
 		if (o.settle) parseDuration(o.settle);
 		const only = [o.mask ? `files named ${o.mask}` : "", o.pattern ? `paths matching ${o.pattern}` : ""].filter(Boolean).join(", ");
-		return { options: { ...o, dir }, does: [`watch the folder ${dir}${only ? ` (${only})` : ""} for new and changed files`, ...(own ? [] : [`let ${setup.agent} read the files in that folder`])], opens: !own, read: own ? undefined : dir };
+		return {
+			options: { ...o, dir },
+			does: [`watch the folder ${dir}${only ? ` (${only})` : ""} for new and changed files`, ...(own ? [] : [`let ${setup.agent} read the files in that folder`])],
+			facts: [
+				{ label: "Folder", value: dir, mono: true },
+				...(only ? [{ label: "Filter", value: only, mono: true }] : []),
+				...(own ? [] : [{ label: "Access", value: `Grants ${setup.agent} read access` }]),
+			],
+			opens: !own,
+			read: own ? undefined : dir,
+		};
 	},
 };
 

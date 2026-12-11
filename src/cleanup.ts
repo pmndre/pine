@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { TRASH_DIR } from "./config.ts";
 import { bin, helperArgv, helperBase, helperPath, isInside, realish } from "./security.ts";
+import type { Task } from "./types.ts";
+import { promptTopic } from "./util.ts";
 
 // What pine removes by itself, and the hands it removes with. The policy (what goes after how
 // long) is the owner's: `cleanup` in pine.json and in an agent's agent.json (src/config.ts). What
@@ -390,7 +392,9 @@ export function rollLog(file: string, capMb: number): boolean {
 /** A file of a workspace as the review names it: from the top of the workspace, forward slashes. */
 const relOf = (workspace: string, full: string) => path.relative(workspace, full).split(path.sep).join("/");
 
-type TrashMeta = Record<string, { at: number; original: string }>;
+export type TrashKind = "workspace" | "session";
+type TrashMetaEntry = { at: number; original: string; kind?: TrashKind; label?: string };
+type TrashMeta = Record<string, TrashMetaEntry>;
 
 const metaPath = (trashBase: string, metaFile?: string) => metaFile ?? path.join(trashBase, ".meta.json");
 
@@ -401,7 +405,9 @@ function readTrashMeta(file: string): TrashMeta {
 		const out: TrashMeta = {};
 		for (const [k, v] of Object.entries(raw)) {
 			if (v && typeof v === "object" && typeof (v as any).at === "number" && typeof (v as any).original === "string") {
-				out[k] = { at: (v as any).at, original: (v as any).original };
+				const kind = (v as any).kind === "session" ? "session" : (v as any).kind === "workspace" ? "workspace" : undefined;
+				const label = typeof (v as any).label === "string" && (v as any).label ? (v as any).label : undefined;
+				out[k] = { at: (v as any).at, original: (v as any).original, ...(kind ? { kind } : {}), ...(label ? { label } : {}) };
 			}
 		}
 		return out;
@@ -576,8 +582,150 @@ export async function toTrash(trashBase: string, agentId: string, workspace: str
 	return moved.map((m) => m.rel);
 }
 
-/** What waits in an agent's trash folder (`trash/<agent>`), with when it was put there and its original workspace path. */
-export function trashed(trashBase: string, agentId: string, metaFile?: string): Array<{ path: string; rel: string; original: string; at: number }> {
+/** Format an ephemeral session's tasks as a readable Markdown summary stored alongside `tasks.json` in trash. */
+function formatSessionMarkdown(agentId: string, session: string, rows: Task[]): string {
+	const root = rows.find((r) => r.session === session) ?? rows[0];
+	const lines: string[] = [`# ${session}`, ""];
+	if (root) {
+		const meta: string[] = [`Agent: \`${agentId}\``, `Kind: \`${root.kind}\``, `Status: \`${root.status}\``];
+		if (root.created) meta.push(`Created: ${new Date(root.created).toISOString()}`);
+		if (root.finished) meta.push(`Finished: ${new Date(root.finished).toISOString()}`);
+		lines.push(meta.join(" · "), "");
+	}
+	for (const t of rows) {
+		const isChild = t.session !== session;
+		lines.push(isChild ? `## Child task #${t.id} (${t.agent} · ${t.kind} · ${t.status})` : `## Task #${t.id} (${t.kind} · ${t.status})`, "");
+		const promptText = typeof t.meta?.body === "string" && t.meta.body.trim() ? t.meta.body : t.prompt;
+		if (promptText?.trim()) {
+			lines.push("### Prompt", "", promptText.trim(), "");
+		}
+		if (t.result?.trim()) {
+			lines.push("### Result", "", t.result.trim(), "");
+		}
+		if (t.error?.trim()) {
+			lines.push("### Error", "", t.error.trim(), "");
+		}
+	}
+	return `${lines.join("\n").trimEnd()}\n`;
+}
+
+/**
+ * Move an ephemeral session (`_t<id>`) into pine's trash (`trash/<agent>/sessions/<session>`), saving
+ * its serialized task rows, a readable `session.md` summary, and any on-disk `_tasks/<id>` transcript
+ * folders so it can be inspected, restored, or auto-deleted after `trashDays`.
+ */
+export function trashSession(
+	trashBase: string,
+	agentId: string,
+	session: string,
+	rows: Task[],
+	tasksDirFor: (agentId: string) => string,
+	opts: { now?: number; metaFile?: string } = {},
+): string {
+	if (!session || /[/\\\0]/.test(session) || session === "." || session === "..") throw new Error(`invalid session name "${session}"`);
+	const now = opts.now ?? Date.now();
+	fs.mkdirSync(trashBase, { recursive: true, mode: 0o700 });
+	const realTrash = realish(trashBase);
+	const agentTrash = path.join(realTrash, agentId);
+	fs.mkdirSync(agentTrash, { recursive: true, mode: 0o700 });
+	if (!fs.lstatSync(agentTrash).isDirectory()) throw new Error(`${agentTrash} is not a folder; nothing was moved`);
+	const mfile = metaPath(realTrash, opts.metaFile);
+	const meta = readTrashMeta(mfile);
+	const rel = uniqueTrashRel(agentTrash, `sessions/${session}`, agentId, true, meta);
+	const dst = path.join(agentTrash, rel);
+	const movedTranscripts: Array<{ from: string; to: string }> = [];
+	try {
+		fs.mkdirSync(dst, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(path.join(dst, "tasks.json"), `${JSON.stringify(rows, null, 2)}\n`, { mode: 0o600 });
+		fs.writeFileSync(path.join(dst, "session.md"), formatSessionMarkdown(agentId, session, rows), { mode: 0o600 });
+		for (const t of rows) {
+			const srcDir = path.join(tasksDirFor(t.agent), String(t.id));
+			let st: fs.Stats | undefined;
+			try {
+				st = fs.lstatSync(srcDir);
+			} catch {}
+			if (st?.isDirectory() && !st.isSymbolicLink()) {
+				const target = path.join(dst, "transcript", String(t.id));
+				moveSync(srcDir, target);
+				movedTranscripts.push({ from: srcDir, to: target });
+			}
+		}
+		const root = rows.find((r) => r.session === session) ?? rows[0];
+		const rawLabel = root?.meta?.label || (typeof root?.meta?.body === "string" && root.meta.body.trim() ? root.meta.body : root?.prompt) || "";
+		const label = promptTopic(rawLabel) || undefined;
+		meta[`${agentId}/${rel}`] = { at: now, original: session, kind: "session", ...(label ? { label } : {}) };
+		writeTrashMeta(mfile, meta);
+		return rel;
+	} catch (err) {
+		for (const m of movedTranscripts) {
+			try {
+				if (fs.existsSync(m.to) && !fs.existsSync(m.from)) moveSync(m.to, m.from);
+			} catch {}
+		}
+		try {
+			fs.rmSync(dst, { recursive: true, force: true });
+		} catch {}
+		throw err;
+	}
+}
+
+/** Whether a tracked item in pine's trash is a workspace file/folder or a trashed ephemeral session. */
+export function trashKindOf(trashBase: string, agentId: string, rel: string, metaFile?: string): TrashKind {
+	if (!fs.existsSync(trashBase)) return "workspace";
+	const realTrash = realish(trashBase);
+	const agentTrash = path.join(realTrash, agentId);
+	if (!realFolder(realTrash, agentTrash)) return "workspace";
+	const src = nameIn(agentTrash, rel.replace(/\/+$/, ""));
+	const normRel = relOf(agentTrash, src);
+	const meta = readTrashMeta(metaPath(realTrash, metaFile));
+	return meta[`${agentId}/${normRel}`]?.kind ?? "workspace";
+}
+
+/** Put a trashed ephemeral session back: moves its transcript folders back and returns its serialized tasks. */
+export async function restoreSessionFromTrash(
+	trashBase: string,
+	agentId: string,
+	rel: string,
+	tasksDirFor: (agentId: string) => string,
+	metaFile?: string,
+): Promise<{ restored: string; tasks: Task[] }> {
+	const realTrash = realish(trashBase);
+	const agentTrash = path.join(realTrash, agentId);
+	if (!realFolder(realTrash, agentTrash)) throw new Error(`there is no trash for ${agentId}`);
+	const src = nameIn(agentTrash, rel.replace(/\/+$/, ""));
+	const normRel = relOf(agentTrash, src);
+	const mfile = metaPath(realTrash, metaFile);
+	const meta = readTrashMeta(mfile);
+	const entry = meta[`${agentId}/${normRel}`];
+	if (entry?.kind !== "session") throw new Error(`"${rel}" is not a trashed session`);
+	let tasks: Task[];
+	try {
+		const raw = JSON.parse(fs.readFileSync(path.join(src, "tasks.json"), "utf8"));
+		if (!Array.isArray(raw) || !raw.length) throw new Error("empty");
+		tasks = raw as Task[];
+	} catch {
+		throw new Error(`cannot restore session "${entry.original}": saved task data is missing or unreadable`);
+	}
+	const agentByTask = new Map(tasks.map((t) => [String(t.id), t.agent]));
+	const transcriptRoot = path.join(src, "transcript");
+	if (fs.existsSync(transcriptRoot)) {
+		for (const e of fs.readdirSync(transcriptRoot, { withFileTypes: true })) {
+			if (!/^\d+$/.test(e.name) || !e.isDirectory() || e.isSymbolicLink()) continue;
+			const target = path.join(tasksDirFor(agentByTask.get(e.name) ?? agentId), e.name);
+			if (!fs.existsSync(target)) moveSync(path.join(transcriptRoot, e.name), target);
+		}
+	}
+	await removeAll(agentTrash, [src]);
+	const key = `${agentId}/${normRel}`;
+	for (const k of Object.keys(meta)) if (k === key || k.startsWith(`${key}/`)) delete meta[k];
+	writeTrashMeta(mfile, meta);
+	pruneEmptyUp(path.dirname(src), agentTrash);
+	removeIfEmpty(agentTrash);
+	return { restored: entry.original, tasks };
+}
+
+/** What waits in an agent's trash folder (`trash/<agent>`), with when it was put there and its original path. */
+export function trashed(trashBase: string, agentId: string, metaFile?: string): Array<{ path: string; rel: string; original: string; at: number; kind?: TrashKind; label?: string }> {
 	if (!fs.existsSync(trashBase)) return [];
 	const realTrash = realish(trashBase);
 	const agentTrash = path.join(realTrash, agentId);
@@ -585,7 +733,7 @@ export function trashed(trashBase: string, agentId: string, metaFile?: string): 
 	const mfile = metaPath(realTrash, metaFile);
 	const meta = readTrashMeta(mfile);
 	const prefix = `${agentId}/`;
-	const tracked = new Map<string, { path: string; rel: string; original: string; at: number }>();
+	const tracked = new Map<string, { path: string; rel: string; original: string; at: number; kind?: TrashKind; label?: string }>();
 	let dirty = false;
 	for (const [k, info] of Object.entries(meta)) {
 		if (!k.startsWith(prefix)) continue;
@@ -598,7 +746,7 @@ export function trashed(trashBase: string, agentId: string, metaFile?: string): 
 		}
 		try {
 			fs.lstatSync(full);
-			tracked.set(rel, { path: full, rel, original: info.original, at: info.at });
+			tracked.set(rel, { path: full, rel, original: info.original, at: info.at, ...(info.kind ? { kind: info.kind } : {}), ...(info.label ? { label: info.label } : {}) });
 		} catch {
 			delete meta[k];
 			dirty = true;
@@ -634,12 +782,14 @@ export function trashed(trashBase: string, agentId: string, metaFile?: string): 
 
 export interface TrashEntry {
 	agent: string;
-	/** Path inside `trash/<agent>`, forward slashes (e.g. `nonsense.png`). */
+	/** Path inside `trash/<agent>`, forward slashes (e.g. `nonsense.png` or `sessions/_t3161`). */
 	path: string;
 	/** Path from pine's home, for the read-only viewer (`trash/<agent>/...`). */
 	homePath: string;
-	/** Original path from the top of the agent's workspace. */
+	/** Original path from the top of the agent's workspace, or session id (e.g. `_t3161`) for trashed sessions. */
 	original: string;
+	kind?: TrashKind;
+	label?: string;
 	folder: boolean;
 	bytes: number;
 	files: number;
@@ -676,6 +826,8 @@ export async function listTrash(trashBase: string, agents: Array<{ id: string; t
 				path: item.rel,
 				homePath: `${TRASH_DIR}/${agent}/${item.rel}`,
 				original: item.original,
+				...(item.kind ? { kind: item.kind } : {}),
+				...(item.label ? { label: item.label } : {}),
 				folder,
 				bytes: s.bytes,
 				files: s.files,

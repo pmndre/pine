@@ -421,10 +421,10 @@ export class World {
 	}
 
 	/** What the owner is asked right now, as `/approvals` says when the view opens. */
-	setAsks(list: Array<{ id: string; task: number; tool: string; summary: string }>): void {
+	setAsks(list: Array<{ id: string; task: number; tool: string; summary: string; details?: { headline?: string } }>): void {
 		for (const a of list) {
 			const j = this.jobs.get(a.task);
-			if (j && !ENDED.includes(j.doing)) (j.ask = { id: a.id, tool: a.tool, summary: label(a.summary, 160) }), (j.doing = "asking");
+			if (j && !ENDED.includes(j.doing)) (j.ask = { id: a.id, tool: a.tool, summary: label(a.details?.headline || a.summary, 160) }), (j.doing = "asking");
 		}
 		this.touch();
 	}
@@ -535,12 +535,13 @@ export class World {
 		if (ns === "approval") {
 			const j = this.jobs.get(p.task);
 			if (e.topic === "approval/requested") {
+				const text = String(p.details?.headline || p.summary || "");
 				if (j) {
-					j.ask = { id: p.id, tool: String(p.tool ?? ""), summary: label(String(p.summary ?? ""), 160) };
+					j.ask = { id: p.id, tool: String(p.tool ?? ""), summary: label(text, 160) };
 					j.doing = "asking";
 				}
 				this.pulse(`agent:${p.agent}`, "you", "ask", at, p.task);
-				this.say(at, `${p.agent} asked you: ${label(String(p.summary ?? p.tool ?? ""), 70)}`, { agent: p.agent, job: p.task, tone: "ask" });
+				this.say(at, `${p.agent} asked you: ${label(text || String(p.tool ?? ""), 70)}`, { agent: p.agent, job: p.task, tone: "ask" });
 				return true;
 			}
 			if (e.topic === "approval/decided") {

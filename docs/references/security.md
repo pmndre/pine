@@ -28,7 +28,7 @@ Each agent has a mode that controls both OS sandboxing and owner prompts. Runs t
 | Shell network access (`curl`, `git push`) | runs | runs | asks once | asks | refused |
 | Critical actions (`sudo`, force push, `git reset --hard`, `curl \| sh`, shell rc files, SSH keys) | runs | asks | asks | asks | refused |
 | Tool matching agent `approve` list or MCP `approve: "always"` | runs | asks | asks | asks | asks if `look`, else refused |
-| Sending out (non-owner `send`, `publish_event`, `delegate`, `ask_conversation`, `subscribe`, watched MCP) after taint | asks (paused) | asks | asks | asks | refused |
+| Sending out (non-owner `send`, `publish_event`, `delegate`, `start_conversation`, `ask_conversation`, `subscribe`, watched MCP) after taint | asks (paused) | asks | asks | asks | refused |
 | Own `MEMORY.md`, `AGENTS.md`, `SOUL.md`, `TOOLS.md`, own skill folders (plus shared `AGENTS.md`/`TOOLS.md`/`USER.md` for main) after taint | runs | runs | asks once/conv | asks once/conv | refused |
 | `CLAUDE.md`, `AGENTS.override.md`, `SYSTEM.md`, nested `AGENTS.md`, `.pi/`, `.agents/`, `.git/hooks`, `.git/config` after taint | runs (if active); asks (paused) | asks (file tools via `critical`; shell naming hooks/config via `critical`) | refused | refused | refused |
 | Local/LAN address in bundled browser | runs | asks once per `host:port` | asks once per `host:port` | asks once per `host:port` | refused |
@@ -46,7 +46,7 @@ Each agent has a mode that controls both OS sandboxing and owner prompts. Runs t
 
 ### Plan mode
 
-Only calls classified as `look` run; everything else is refused without prompting. `look` includes `read`, `grep`, `find`, `ls`, read-only shell commands (no redirects, subshells, background `&`, or mutating flags like `find -delete`, `git diff --output`), web search/fetch, MCP tools with `readOnlyHint: true`, list/inspection tools (`manual`, `state_get`, `sources`, `read_source`, `schedules`, `mcp_servers`, `skills`, `models`, `agents`, `settings`, `routes`, `conversations`, `read_conversation`, `boards`, `board_read`, `extensions`, `storage`, `workspace_files` without `ask`, `cleanup` without mutating args, `remove_worktree` without `name`), `question`, `todo`, `stop_program`, unnamed conversation-board writes (`board_post`/`claim`/`done`/`answer`), `design` (except `export`), and `computer` look tools (after app/screen approval). Outside runs also obey `plan`. Plan mode is not a security boundary: shell classification is lexical, MCP `readOnlyHint` is server-declared, and the sandbox stays at the underlying mode.
+Only calls classified as `look` run; everything else is refused without prompting. `look` includes `read`, `grep`, `find`, `ls`, read-only shell commands (no redirects, subshells, background `&`, or mutating flags like `find -delete`, `git diff --output`), web search/fetch, MCP tools with `readOnlyHint: true`, list/inspection tools (`manual`, `state_get`, `events`, `sources`, `read_source`, `schedules`, `mcp_servers`, `skills`, `models`, `agents`, `settings`, `routes`, `conversations`, `read_conversation`, `boards`, `board_read`, `extensions`, `storage`, `workspace_files` without `ask`, `cleanup` without mutating args, `remove_worktree` without `name`), `question`, `todo`, `stop_program`, unnamed conversation-board writes (`board_post`/`claim`/`done`/`answer`), `design` (except `export`), `open_file`, and `computer` look tools (after app/screen approval). Outside runs also obey `plan`. Plan mode is not a security boundary: shell classification is lexical, MCP `readOnlyHint` is server-declared, and the sandbox stays at the underlying mode.
 
 ### Bypass mode, pausing, and exceptions
 
@@ -79,10 +79,10 @@ Every tool call passes through `coreExtension()` (`src/agents.ts`) and is classi
 
 | Class | Meaning | Examples |
 |---|---|---|
-| `look` | Read-only; never prompts unless on `approve` | `read`, `grep`, `find`, `ls`, read-only `bash`, `readOnlyHint` MCP, inspection tools, `question`, `todo`, `stop_program`, conversation's own board |
+| `look` | Read-only; never prompts unless on `approve` | `read`, `grep`, `find`, `ls`, read-only `bash`, `readOnlyHint` MCP, inspection tools, `question`, `todo`, `open_file`, `stop_program`, conversation's own board |
 | `local` | Mutates inside agent's own folders or opened folder | `write`/`edit` in workspace/sandboxHome/folder, sandboxed `bash` without network, `download` from reachable origin, `design` `export`, `give_files`, named-board writes, `board_remove`, `remove_worktree` with `name`, un-watched MCP/app acts |
 | `reach` | Acts beyond agent folders | Unsandboxed/networked `bash`, `write`/`edit` outside own folders, `download` needing network |
-| `send` | Sends data out or wakes another agent/conversation | `publish_event`, non-owner `send`, `approveWhenTainted` matches, `delegate`, `ask_conversation`, MCP tools with `approve: "tainted"` |
+| `send` | Sends data out or wakes another agent/conversation | `publish_event`, non-owner `send`, `approveWhenTainted` matches, `delegate`, `start_conversation`, `ask_conversation`, MCP tools with `approve: "tainted"` |
 | `tell` | `send` through an owner-only source (`toOwner`, e.g. paired Telegram) | Runs without asking even after taint (unless on `approve`) |
 | `own` | Modifies agent's own persistent prompt/skills | `write`/`edit`/`bash` touching `MEMORY.md`, `AGENTS.md`, `SOUL.md`, `TOOLS.md`, shared files (main), own skill folders; `add_skill` |
 | `critical` | Runs code for others, touches keys/hooks, or bulk-destroys | `sudo`, `curl \| sh`, `rm -rf ~`/`/`, `chmod -R ~`, force push, `git reset --hard`, `git clean -f`, `git checkout -- .`, `git restore .`, `launchctl load`/`systemctl enable`/`crontab`, shell startup/SSH/cloud/package credential files, `.git/hooks`, `.git/config`, `.husky`, `write`/`edit`/`download` on instruction paths when tainted, unsandboxed mutating `bash` naming pine's code |
@@ -181,7 +181,7 @@ An untrusted-triggered task runs in a separate `<session>~u` session, always san
 
 ### 4. Taint, approvals, and `/untaint`
 
-A conversation is tainted when it: calls a `taints: true` MCP server (`web`, `browser`, `computer`), matches `security.taintTools`, calls `read_source` or `workspace_files`, receives an answer from a tainted delegate/conversation, reads a tainted conversation, downloads from a non-MCP or tainting server, or reads a board item from a tainted/untrusted run. Tainted conversations publish `untrusted` events.
+A conversation is tainted when it: calls a `taints: true` MCP server (`web`, `browser`, `computer`), matches `security.taintTools`, calls `read_source` or `workspace_files`, reads an untrusted event via `events`, receives an answer from a tainted delegate/conversation, reads a tainted conversation, downloads from a non-MCP or tainting server, or reads a board item from a tainted/untrusted run. Tainted conversations publish `untrusted` events.
 
 **Approvals**: Delivered via TUI/Desktop dialogs (batched per turn), Telegram buttons (one per request; agent-owned bots show only their own), or CLI (`pine approvals`, `pine approve <id> [--always]`, `pine deny <id>`). "Always here" scopes to the whole MCP server, single tool, or specific critical-action reason until reset (survives daemon restart; `/undo` reverts it; never offered for `approve` list or MCP `approve: "always"`). Clean-session "Always" grants do not carry across taint.
 
