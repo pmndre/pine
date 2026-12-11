@@ -224,7 +224,7 @@ function Pinned() {
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
-					<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} />
+					<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} inPinned />
 					{dropping ? (
 						<div className="mx-1 mt-0.5 flex h-7 items-center justify-center gap-1.5 rounded-md bg-background/50 text-xs font-medium text-foreground">
 							<StarIcon className="size-3.5 shrink-0 text-muted-foreground" />
