@@ -114,20 +114,26 @@ final class ShareViewController: UIViewController {
 		}
 
 		if let url = URL(string: "pine://share?id=\(shareId)") {
-			openContainingApp(url)
+			openContainingApp(url) { [weak self] in
+				self?.finish()
+			}
+			return
 		}
 		finish()
 	}
 
-	private func openContainingApp(_ url: URL) {
+	private func openContainingApp(_ url: URL, completion: @escaping @MainActor () -> Void) {
 		var responder: UIResponder? = self
 		while let current = responder {
 			if let app = current as? UIApplication {
-				app.open(url, options: [:], completionHandler: nil)
+				app.open(url, options: [:]) { _ in
+					Task { @MainActor in completion() }
+				}
 				return
 			}
 			responder = current.next
 		}
+		completion()
 	}
 
 	private func finish() {
