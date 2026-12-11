@@ -190,7 +190,7 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 			<PopoverTrigger openOnHover={canHover && !pinned} delay={180} closeDelay={150} render={trigger} />
 			<PopoverContent
 				data-steps-card=""
-				className={cn("ring-0 w-[max(var(--anchor-width),22rem)] max-w-[calc(100vw-1rem)] p-3 text-xs", FROSTED_POPOVER_SURFACE)}
+				className={cn("ring-0 w-fit max-w-[calc(100vw-1rem)] p-3 text-xs", FROSTED_POPOVER_SURFACE)}
 			>
 				<Progress value={pct} className={cn("gap-2", PROGRESS_STYLE)}>
 					<ProgressLabel className="inline-flex items-center gap-2 text-xs">
