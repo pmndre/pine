@@ -1,0 +1,201 @@
+import { cn } from "cn";
+import { ChevronDownIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ListChecksIcon } from "lucide-react";
+import { type ComponentProps, type RefObject, useRef, useState } from "react";
+import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
+import { useCanHover } from "@/components/hover-tooltip";
+import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Progress, ProgressLabel, ProgressValue } from "@/components/ui/progress";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+
+export interface StepItem {
+	text: string;
+	status: string;
+}
+
+export interface StepsCapsuleProps {
+	items: readonly StepItem[];
+	/** Whether the conversation is actively working (animates the in-progress indicator). */
+	live: boolean;
+	/** Optional container whose right edge the popover aligns flush with (e.g. the right header group). */
+	alignTo?: RefObject<HTMLElement | null>;
+	/** Opens the popover initially (Storybook). */
+	defaultOpen?: boolean;
+}
+
+const STEPPED_PULSE = "[animation:pulse_2s_steps(4,jump-none)_infinite] motion-reduce:animate-none";
+const STEPS_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
+const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
+
+/**
+ * Compact rounded capsule inside `ConvHead` showing the conversation's step progress (`done/total`,
+ * active step title on wide panes, mini progress track). Hovering opens the frosted checklist
+ * popover; clicking latches it open until dismissed (outside click, Escape, or a second click).
+ * On touch screens a tap toggles the same popover.
+ */
+export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: StepsCapsuleProps) {
+	const canHover = useCanHover();
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const [open, setOpen] = useState(defaultOpen);
+	const [pinned, setPinned] = useState(defaultOpen);
+
+	if (!items.length) return null;
+
+	const total = items.length;
+	const done = items.filter((t) => t.status === "done").length;
+	const pct = Math.round((done / total) * 100);
+	const allDone = done === total;
+	const active = items.find((t) => t.status === "in_progress");
+	const summaryItem = active ?? items.find((t) => t.status !== "done");
+	const doing = (t: StepItem) => t.status === "in_progress" && live;
+	const running = items.some(doing);
+
+	const label = allDone
+		? `Steps: all ${total} done`
+		: summaryItem
+			? `Steps: ${done} of ${total} done — ${summaryItem.text}`
+			: `Steps: ${done} of ${total} done`;
+
+	const onOpenChange: NonNullable<ComponentProps<typeof Popover>["onOpenChange"]> = (next, details) => {
+		if (details.reason === "trigger-press") {
+			if (!pinned) {
+				setPinned(true);
+				setOpen(true);
+			} else {
+				setPinned(false);
+				setOpen(false);
+			}
+			return;
+		}
+		if (details.reason === "trigger-hover") {
+			if (!next && pinned) return;
+			setOpen(next);
+			return;
+		}
+		setPinned(false);
+		setOpen(next);
+	};
+
+	const alignOffset = () => {
+		const triggerEl = triggerRef.current;
+		const groupEl = alignTo?.current;
+		if (!triggerEl || !groupEl) return 0;
+		// Negative alignmentAxis shifts `align="end"` rightward to sit flush with the group's right edge.
+		return Math.min(0, Math.round(triggerEl.getBoundingClientRect().right - groupEl.getBoundingClientRect().right));
+	};
+
+	const trigger = (
+		<Button
+			ref={triggerRef}
+			variant={allDone && !pinned ? "ghost" : "outline"}
+			size="sm"
+			data-slot="steps-capsule"
+			data-state={running ? "running" : allDone ? "done" : "idle"}
+			data-pinned={pinned || undefined}
+			aria-label={label}
+			title={summaryItem?.text ?? label}
+			className={cn(
+				"shrink-0 rounded-full pr-2.5 pl-[11px] font-normal",
+				allDone
+					? "text-muted-foreground"
+					: "max-w-52 gap-1.5 overflow-hidden bg-background shadow-xs hover:bg-muted/50 dark:bg-background dark:hover:bg-muted/50 @xl:max-w-72 @2xl:max-w-92",
+				pinned && "border-primary/50 text-foreground dark:border-primary/50",
+			)}
+			onClick={() => {
+				// Clicking while hover-opened within Base UI's patient-click window skips onOpenChange: latch here.
+				if (open && !pinned) {
+					setPinned(true);
+					setOpen(true);
+				}
+			}}
+		>
+			{allDone ? (
+				<>
+					<CircleCheckIcon className="text-primary" />
+					<span className="tabular-nums">
+						{done}/{total}
+					</span>
+				</>
+			) : (
+				<>
+					{active ? (
+						<CircleDotIcon className={cn("text-primary", running && STEPPED_PULSE)} />
+					) : (
+						<ListChecksIcon className="text-muted-foreground" />
+					)}
+					<Badge
+						variant="secondary"
+						className={cn(
+							"px-1.5 tabular-nums",
+							active ? "bg-primary/15 text-primary" : "text-muted-foreground",
+						)}
+					>
+						{done}/{total}
+					</Badge>
+					{summaryItem ? <span className="hidden min-w-0 flex-1 truncate text-foreground @lg:inline">{summaryItem.text}</span> : null}
+					<Progress value={pct} aria-hidden className={cn("hidden w-6 shrink-0 @xl:flex", PROGRESS_STYLE)} />
+					<ChevronDownIcon className={cn("text-muted-foreground transition-transform", open && "rotate-180")} />
+				</>
+			)}
+		</Button>
+	);
+
+	return (
+		<Popover open={open} onOpenChange={onOpenChange}>
+			<PopoverTrigger openOnHover={canHover && !pinned} delay={180} closeDelay={150} render={trigger} />
+			<PopoverContent
+				align="end"
+				alignOffset={alignOffset}
+				data-steps-card=""
+				className={cn(
+					"ring-0 flex w-fit min-w-[min(18rem,calc(100vw-1rem))] max-w-[min(32rem,calc(100vw-1rem))] flex-col gap-3 p-3",
+					FROSTED_POPOVER_SURFACE,
+				)}
+			>
+				<Progress value={pct} className={cn("gap-2", PROGRESS_STYLE)}>
+					<ProgressLabel className="inline-flex items-center gap-2">
+						<ListChecksIcon className={cn("size-4 shrink-0", active ? "text-primary" : "text-muted-foreground")} />
+						Steps
+					</ProgressLabel>
+					<ProgressValue>{() => `${done} of ${total} done`}</ProgressValue>
+				</Progress>
+				<ScrollArea className={STEPS_LIST_CLASS}>
+					<ScrollContent>
+						<Trace>
+							{items.map((t, i) => {
+								const activeStep = t.status === "in_progress";
+								const activeLive = doing(t);
+								return (
+									<TraceLine
+										key={i}
+										status={activeLive ? "running" : t.status === "done" ? undefined : "pending"}
+										className={cn(activeStep && "opacity-100 text-foreground font-medium")}
+									>
+										<TraceIcon className={cn(activeStep && "text-primary")}>
+											{t.status === "done" ? (
+												<CircleCheckIcon />
+											) : activeStep ? (
+												<CircleDotIcon className={cn(activeLive && STEPPED_PULSE)} />
+											) : (
+												<CircleIcon />
+											)}
+										</TraceIcon>
+										<TraceTitle
+											title={t.text}
+											className="bg-none! select-text [-webkit-text-fill-color:currentColor]!"
+										>
+											{t.text}
+										</TraceTitle>
+									</TraceLine>
+								);
+							})}
+						</Trace>
+					</ScrollContent>
+				</ScrollArea>
+			</PopoverContent>
+		</Popover>
+	);
+}

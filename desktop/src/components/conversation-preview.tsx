@@ -27,15 +27,18 @@ import { ciDotTone, ciTextTone, prTone } from "../sidebar/git.tsx";
 import { count, shortElapsed, stripMarkdown } from "../text.ts";
 import { useTick } from "../use-load.ts";
 
-/** Shared floating surface for non-interactive conversation preview hovercards (tab/sidebar host & inline chips). */
-export const PREVIEW_POPOVER_CLASS =
-	"pointer-events-none w-[356px] overflow-hidden rounded-lg p-0 text-sm text-popover-foreground outline-hidden " +
+/** Shared frosted translucent overlay surface (backdrop blur + subtle ring/shadow, opaque fallback). */
+export const FROSTED_POPOVER_SURFACE =
 	"bg-popover dark:[--popover:var(--raised)] dark:[--card:var(--surface)] " +
 	"supports-[backdrop-filter:blur(1px)]:bg-popover/84 supports-[backdrop-filter:blur(1px)]:dark:bg-popover/80 " +
 	"supports-[backdrop-filter:blur(1px)]:backdrop-blur-md supports-[backdrop-filter:blur(1px)]:backdrop-saturate-140 " +
 	"shadow-[0_18px_44px_-8px_rgb(0_0_0/0.22),0_6px_16px_-4px_rgb(0_0_0/0.12),0_0_0_1px_color-mix(in_srgb,var(--foreground)_14%,transparent)] " +
 	"dark:shadow-[0_16px_36px_-6px_rgb(0_0_0/0.72),0_4px_12px_-2px_rgb(0_0_0/0.48),0_0_0_1px_color-mix(in_srgb,var(--foreground)_20%,transparent)] " +
 	"[[data-translucent=true]_&]:[--card:var(--surface)] [[data-translucent=true]_&]:[--muted:var(--sunk)]";
+
+/** Shared floating surface for non-interactive conversation preview hovercards (tab/sidebar host & inline chips). */
+export const PREVIEW_POPOVER_CLASS =
+	`pointer-events-none w-[356px] overflow-hidden rounded-lg p-0 text-sm text-popover-foreground outline-hidden ${FROSTED_POPOVER_SURFACE}`;
 
 export interface ConversationPreviewProps {
 	data?: ConversationPreviewData;
