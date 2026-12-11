@@ -2,7 +2,6 @@
 // iOS Share Extension). Shows a compact preview of what arrived (text and/or files) and lets the
 // owner route it to the current conversation, a new conversation with any agent, or an existing
 // conversation. Takes all data as props so stories need no bridge.
-import { MessageSquarePlusIcon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -10,9 +9,12 @@ import { fileIconOf } from "@/components/file-icon";
 import { Badge } from "@/components/ui/badge";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Item, ItemContent, ItemDescription } from "@/components/ui/item";
+import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import type { AgentInfo } from "./api.ts";
 import type { IncomingShare } from "./bridge.ts";
+import { useNamedLine } from "./lists.tsx";
 import { baseName, size } from "./text.ts";
 
 export interface ShareConversationOption {
@@ -43,6 +45,7 @@ function matches(query: string, ...fields: (string | undefined)[]): boolean {
 
 export function ShareDialog({ share, agents, conversations, activeAgent, busy, onPick, onCancel }: ShareDialogProps) {
 	const [query, setQuery] = useState("");
+	// On touch screens, keep initial focus on the popup so the soft keyboard does not cover the list.
 	const touch = useMediaQuery("(pointer: coarse)");
 	const popup = useRef<HTMLDivElement>(null);
 
@@ -74,48 +77,56 @@ export function ShareDialog({ share, agents, conversations, activeAgent, busy, o
 		[conversations, query],
 	);
 
+	const firstValue = showCurrent ? `current:${current.agent}:${current.session}` : shownAgents[0] ? `new:${shownAgents[0].id}` : undefined;
+	const line = useNamedLine(query, firstValue);
+
 	const files = share.files ?? [];
+	const skipped = share.skipped ?? [];
 	const text = share.text?.trim();
 
 	return (
 		<Dialog open onOpenChange={(open) => open || busy || onCancel()}>
-			<DialogContent ref={popup} initialFocus={touch ? popup : true} showCloseButton={!busy} className="gap-0 overflow-hidden rounded-xl! p-0 sm:max-w-lg" data-slot="share-dialog">
-				<DialogHeader className="border-b px-4 py-3 text-left">
-					<DialogTitle className="flex items-center gap-2 text-base">
+			<DialogContent ref={popup} initialFocus={touch ? popup : true} showCloseButton={!busy} className="gap-0 overflow-hidden p-0 sm:max-w-lg" data-slot="share-dialog">
+				<DialogHeader className="p-4">
+					<DialogTitle className="flex items-center gap-2">
 						{busy ? <Spinner /> : null}
 						Share to Pine
 					</DialogTitle>
 					<DialogDescription>Choose a conversation or start a new one with an agent.</DialogDescription>
-					{text || files.length > 0 ? (
-						<div className="mt-2 flex flex-col gap-1.5 rounded-lg bg-muted/60 px-2.5 py-2 text-xs text-foreground" data-slot="share-preview">
-							{text ? <p className="line-clamp-2 break-words text-muted-foreground">{text}</p> : null}
-							{files.length > 0 ? (
-								<div className="flex flex-wrap gap-1.5">
-									{files.slice(0, 4).map((f) => {
-										const Icon = fileIconOf(f.name);
-										return (
-											<Badge key={f.id} variant="secondary" className="max-w-full gap-1 font-normal">
-												<Icon data-icon="inline-start" />
-												<span className="max-w-40 truncate">{f.name}</span>
-												{f.size > 0 ? <span className="text-muted-foreground">{size(f.size)}</span> : null}
-											</Badge>
-										);
-									})}
-									{files.length > 4 ? <Badge variant="outline">+{files.length - 4} more</Badge> : null}
-								</div>
-							) : null}
-						</div>
+					{text || files.length > 0 || skipped.length > 0 ? (
+						<Item variant="muted" size="xs" data-slot="share-preview">
+							<ItemContent>
+								{text ? <ItemDescription className="line-clamp-2 break-words">{text}</ItemDescription> : null}
+								{files.length > 0 ? (
+									<div className="flex flex-wrap gap-1.5">
+										{files.slice(0, 4).map((f) => {
+											const Icon = fileIconOf(f.name);
+											return (
+												<Badge key={f.id} variant="secondary" className="max-w-full">
+													<Icon data-icon="inline-start" />
+													<span className="max-w-40 truncate">{f.name}</span>
+													{f.size > 0 ? <span className="text-muted-foreground">{size(f.size)}</span> : null}
+												</Badge>
+											);
+										})}
+										{files.length > 4 ? <Badge variant="outline">+{files.length - 4} more</Badge> : null}
+									</div>
+								) : null}
+								{skipped.length > 0 ? <ItemDescription>{skipped.join(" ")}</ItemDescription> : null}
+							</ItemContent>
+						</Item>
 					) : null}
 				</DialogHeader>
-				<Command shouldFilter={false} loop className="rounded-none border-0">
+				<Separator />
+				<Command {...line} shouldFilter={false} loop>
 					<CommandInput placeholder="Search agents or conversations…" value={query} onValueChange={setQuery} disabled={busy} />
-					<CommandList className="max-h-80 scroll-fade">
+					<CommandList className="scroll-fade">
 						{showCurrent ? (
 							<CommandGroup heading="Current conversation">
-								<CommandItem value={`current:${current.agent}:${current.session}`} disabled={busy} onSelect={() => onPick({ agent: current.agent, session: current.session })}>
+								<CommandItem value={`current:${current.agent}:${current.session}`} data-checked={true} disabled={busy} onSelect={() => onPick({ agent: current.agent, session: current.session })}>
 									<AgentAvatar agent={agentMap.get(current.agent) ?? { id: current.agent, main: current.agent === "main" }} size="xs" />
-									<span className="min-w-0 flex-1 truncate">{current.title}</span>
-									<span className="shrink-0 text-xs text-muted-foreground">{current.agent}</span>
+									<span className="max-w-3/5 flex-none truncate">{current.title}</span>
+									<span className="min-w-0 truncate text-xs text-muted-foreground">{current.agent}</span>
 								</CommandItem>
 							</CommandGroup>
 						) : null}
@@ -125,11 +136,8 @@ export function ShareDialog({ share, agents, conversations, activeAgent, busy, o
 								{shownAgents.map((a) => (
 									<CommandItem key={a.id} value={`new:${a.id}`} disabled={busy} onSelect={() => onPick({ agent: a.id })}>
 										<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials, main: a.id === "main" }} size="xs" />
-										<span className="min-w-0 flex-1 truncate">{a.id}</span>
-										<span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-											<MessageSquarePlusIcon />
-											New
-										</span>
+										<span className="max-w-3/5 flex-none truncate">{a.id}</span>
+										<span className="min-w-0 truncate text-xs text-muted-foreground">New conversation</span>
 									</CommandItem>
 								))}
 							</CommandGroup>
@@ -142,8 +150,8 @@ export function ShareDialog({ share, agents, conversations, activeAgent, busy, o
 									return (
 										<CommandItem key={`${c.agent}:${c.session}`} value={`conv:${c.agent}:${c.session}`} disabled={busy} onSelect={() => onPick({ agent: c.agent, session: c.session })}>
 											<AgentAvatar agent={info ? { id: info.id, color: info.color, initials: info.initials, main: info.id === "main" } : { id: c.agent, main: c.agent === "main" }} size="xs" />
-											<span className="min-w-0 flex-1 truncate">{c.title}</span>
-											<span className="max-w-28 shrink-0 truncate text-xs text-muted-foreground">{c.folder ? `${c.agent} · ${baseName(c.folder)}` : c.agent}</span>
+											<span className="max-w-3/5 flex-none truncate">{c.title}</span>
+											<span className="min-w-0 truncate text-xs text-muted-foreground">{c.folder ? `${c.agent} · ${baseName(c.folder)}` : c.agent}</span>
 										</CommandItem>
 									);
 								})}
