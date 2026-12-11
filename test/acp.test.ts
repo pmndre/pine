@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
 import { checkPath, grantable, realish, rootsFor } from "../src/security.ts";
@@ -2224,4 +2225,161 @@ test("acp: resuming after a MEMORY.md edit without before_agent_start extensions
 	const resumedSys = resumed?.systemPrompt?.content?.[0]?.text ?? "";
 	assert.ok(resumedSys.includes("NEW-MEM-FACT."), "resumed systemPrompt carries new MEMORY.md");
 	assert.ok(!resumedSys.includes("OLD-MEM-FACT."), "resumed systemPrompt does not concatenate stale MEMORY.md");
+});
+
+test("acp: fails fast on follow-up tool calls while a STILL_RUNNING tool is in flight and drops stale post-release text", { skip: skip ?? false }, async (t) => {
+	const script = `
+		const fs = require("node:fs");
+		const path = require("node:path");
+		const rec = path.join(process.env.HOME, "record.jsonl");
+		const log = (o) => fs.appendFileSync(rec, JSON.stringify(o) + "\\n");
+		let buf = "";
+		let mcpUrl = "";
+		let promptNum = 0;
+		const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+		async function callTool(id, name, args) {
+			const r = await fetch(mcpUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) });
+			const j = await r.json();
+			return { isError: j.result?.isError === true, text: j.result?.content?.[0]?.text ?? "" };
+		}
+		async function handle(m) {
+			if (m.method === "initialize") return { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } };
+			if (m.method === "session/new") {
+				mcpUrl = m.params.mcpServers[0].url;
+				return { sessionId: "s1", models: { currentModelId: "default", availableModels: [{ modelId: "default", name: "Default" }] } };
+			}
+			if (m.method === "session/prompt") {
+				promptNum++;
+				if (promptNum === 1) {
+					const r1 = await callTool(1, "write", { path: "note.txt", content: "hello" });
+					log({ kind: "call1", ...r1 });
+					// Disobey STILL_RUNNING and issue a second tool call while pi is still blocked on the first.
+					const r2 = await callTool(2, "read", { path: "note.txt" });
+					log({ kind: "call2", ...r2 });
+					// Emit filler text after STILL_RUNNING before ending turn 1.
+					send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "STALE_POST_RELEASE_TEXT" } } } });
+					return { stopReason: "end_turn" };
+				}
+				send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "CLEAN_FINAL_ANSWER" } } } });
+				return { stopReason: "end_turn" };
+			}
+		}
+		process.stdin.setEncoding("utf8");
+		process.stdin.on("data", (c) => {
+			buf += c;
+			for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
+				const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+				if (!line) continue;
+				const msg = JSON.parse(line);
+				if (msg.method) handle(msg).then((result) => msg.id != null && send({ id: msg.id, result: result ?? null }), (e) => msg.id != null && send({ id: msg.id, error: { code: -32603, message: String(e) } }));
+			}
+		});
+	`;
+	const files = {
+		"acp/acp.json": JSON.stringify({
+			harnesses: { cascade: { name: "Cascade", dir: path.dirname(STANDIN), command: process.execPath, args: ["-e", script], toolPatienceSec: 0.4 } },
+		}),
+	};
+	const h = await harness({ files, agents: { main: { agent: { model: "acp-cascade/default", mode: "manual" } } } });
+	t.after(() => h.close());
+	const recPath = path.join(h.home, "acp", "cascade", "home", "record.jsonl");
+	const recOf = () => (fs.existsSync(recPath) ? fs.readFileSync(recPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+	const task = h.pine.agents.submit({ agent: "main", session: "s", trust: "owner", prompt: "run slow write" });
+	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+	const hasIdleReleased = () => {
+		const bySess = (h.pine.agents.acp as any).bySess as Map<string, any>;
+		return [...bySess.values()].some((s) => !s.prompting && s.held.size === 0 && s.released.size === 1);
+	};
+	await until(() => recOf().some((e) => e.kind === "call2"), 5000, "follow-up call answered");
+	await until(hasIdleReleased, 5000, "prompt 1 ended with released tool still in flight");
+	const call2 = recOf().find((e) => e.kind === "call2")!;
+	assert.equal(call2.isError, true, "unrun follow-up call must return isError: true so the model does not wait for a phantom result");
+	assert.match(call2.text, /^Not run:.*end your turn/i);
+	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
+	const res = await h.pine.agents.wait(task.id);
+	assert.equal(res.status, "done", res.error ?? "expected done");
+	assert.equal(res.text?.includes("CLEAN_FINAL_ANSWER"), true);
+	assert.equal(res.text?.includes("STALE_POST_RELEASE_TEXT"), false, "stale post-release text from prompt 1 must not leak into prompt 2");
+});
+
+test("acp: a program that takes pine's prompt in _meta.antigravity.systemPrompt.append (Antigravity) gets it there on new and resume, and not in the first message", { skip }, async (t) => {
+	const h = await harness({
+		files: acpFiles({}, { ACP_STANDIN_NO_SYSTEM: "1", ACP_STANDIN_AGY_SYSTEM: "1" }),
+		agents: { main: { agent: { model: "acp-standin/default" }, files: { "MEMORY.md": "# Memory\n- Likes tea.\n" } } },
+	});
+	t.after(() => h.close());
+	const say = (text: string) => h.pine.agents.run({ agent: "main", session: "s", trust: "owner", prompt: text });
+
+	assert.equal((await say(`ONE ${acp([{ say: "ok1" }])}`)).status, "done");
+	await h.restart();
+	assert.equal((await say(`TWO ${acp([{ say: "ok2" }])}`)).status, "done");
+
+	const opened = record(h).find((e) => e.kind === "new");
+	const resumed = record(h).find((e) => e.kind === "resume");
+	for (const sent of [opened, resumed]) {
+		assert.equal(sent.systemPrompt, null, "no ACP systemPrompt the program did not list");
+		assert.ok(sent.meta.antigravity.systemPrompt.append.includes("Likes tea."), "pine's prompt in _meta");
+		assert.deepEqual(sent.meta.antigravity.enabledTools, [], "PLAIN's own-tools lockdown stays beside it");
+		assert.equal(sent.meta.disableBuiltInTools, true);
+	}
+	assert.equal(countOf(record(h).find((e) => e.kind === "prompt").text, "Likes tea."), 0, "the first message does not repeat pine's prompt");
+});
+
+test("acp: when a conversation's agent session is disposed, a program that can close and resume its session is told to close it, and one that cannot keeps it", { skip }, async () => {
+	for (const [canClose, env] of [[true, { ACP_STANDIN_SLOW_CLOSE: "1" }], [false, { ACP_STANDIN_NO_CLOSE: "1" }], [false, { ACP_STANDIN_NO_RESUME: "1" }]] as const) {
+		const h = await harness({ files: acpFiles({}, env), agents: { main: { agent: { model: "acp-standin/smart", idleMs: "150ms" } } } });
+		const say = (text: string) => h.pine.agents.run({ agent: "main", session: "conv", trust: "owner", prompt: text });
+		const first = await say(`first ${acp([{ say: "P1" }])}`);
+		assert.equal(first.status, "done", first.error ?? "");
+		const opened = record(h).find((e) => e.kind === "new")?.session;
+		assert.ok(opened, "a session opened");
+		await until(() => !h.pine.agents.status().sessions.some((s) => s.agent === "main" && s.session === "conv"), 5000, "the agent session was disposed after idleMs");
+		if (canClose) await until(() => record(h).some((e) => e.kind === "close" && e.session === opened), 5000, "the program was told to close the session");
+		const second = await say(`second ${acp([{ say: "P2" }])}`);
+		assert.equal(second.status, "done", second.error ?? "");
+		if (canClose) assert.deepEqual(record(h).filter((e) => e.session === opened && ["close", "closed", "resume"].includes(e.kind)).map((e) => e.kind), ["close", "closed", "resume"], "the next turn takes the session up again once it is closed");
+		else assert.deepEqual(record(h).filter((e) => e.kind === "new" || e.kind === "resume" || e.kind === "close").map((e) => e.kind), ["new"], "the next turn goes on in the same open session");
+		await h.close();
+	}
+});
+
+test("acp: a one-off run, or a conversation that is reset, closes its program session and leaves no resume note", { skip }, async (t) => {
+	const h = await harness({ files: acpFiles(), agents: { main: { agent: { model: "acp-standin/smart" } } } });
+	t.after(() => h.close());
+	const file = path.join(h.home, "acp", "standin", "sessions.json");
+	const notes = () => Object.values(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}).map((n: any) => n.session);
+	const once = await h.pine.agents.run({ agent: "main", session: "new", trust: "owner", prompt: `once ${acp([{ say: "O" }])}` });
+	assert.equal(once.status, "done", once.error ?? "");
+	const kept = await h.pine.agents.run({ agent: "main", session: "conv", trust: "owner", prompt: `kept ${acp([{ say: "K" }])}` });
+	assert.equal(kept.status, "done", kept.error ?? "");
+	const [oneOff, conv] = record(h).filter((e) => e.kind === "new").map((e) => e.session);
+	await until(() => record(h).some((e) => e.kind === "closed" && e.session === oneOff), 5000, "the one-off run's session was closed");
+	assert.ok(notes().includes(conv) && !notes().includes(oneOff), "a conversation that goes on keeps its note, a one-off run does not");
+	await h.pine.agents.resetSession("main", "conv");
+	await until(() => record(h).some((e) => e.kind === "closed" && e.session === conv), 5000, "the reset conversation's session was closed");
+	assert.ok(!notes().includes(conv), "a reset conversation is never taken up again");
+});
+
+test("acp: archive downloads run through undici's fetch with publicOnlyAgent and refuse private https targets with the real cause", { skip }, async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-acp-private-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const regFile = path.join(dir, "registry.json");
+	fs.writeFileSync(
+		regFile,
+		JSON.stringify({
+			agents: [
+				{
+					id: "antigravity-acp",
+					name: "Google Antigravity",
+					version: "1.0.0",
+					distribution: { binary: { [platformKey()]: { archive: "https://127.0.0.1/agy.zip", cmd: "./agy", sha256: "0".repeat(64) } } },
+				},
+			],
+		}),
+	);
+	process.env.PINE_ACP_REGISTRY = regFile;
+	t.after(() => delete process.env.PINE_ACP_REGISTRY);
+	const h = await harness({ agents: { main: {} } });
+	t.after(() => h.close());
+	await assert.rejects(() => acpInstall(h.pine.cfg, "antigravity-acp"), /private address/i, "must reach publicOnlyAgent via undici fetch, not fail with a dispatcher mismatch");
 });

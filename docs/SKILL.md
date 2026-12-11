@@ -103,6 +103,7 @@ Available in owner conversations (sub-agents omit setup, delegation, and convers
 | `subagent` | Run parallel tasks in clean contexts; batches form a board work pool | [boards.md](references/boards.md) |
 | `boards`, `board_read`, `board_post`, `board_claim`, `board_done`, `board_answer`, `board_remove` | Coordinate shared tasks and notes on a board | [boards.md](references/boards.md) |
 | `state_get`, `state_set` | Read or write small shared state values | [agents.md](references/agents.md) |
+| `events` | Read recent visible events from pine's event log (`topic`, `after`, `trace`, `limit`) | [events.md](references/events.md) |
 | `design` | Open, inspect, export (PDF/PNG), or clear pins on HTML artboards and images in `agents/<id>/designs/` | [design.md](references/design.md) |
 | `download` | Fetch a public `https` URL byte-for-byte into your workspace | [mcp.md](references/mcp.md) |
 | `stop_program` | Stop any process group left running in this conversation (dev server or `background: true` command); omit `id` to list running programs | [coding.md](references/coding.md) |
@@ -140,7 +141,7 @@ pine
 ```
 
 `pine init` creates `~/.pine` with the main agent (`main`) and three bundled MCP servers (`web`, `browser`, and `computer`), downloads Chromium for browser tools, and on Linux sets up the `bwrap` sandbox. Then connect a model:
-- Provider account or API key: `pine login <provider>` (e.g. `anthropic`, `openai-codex`, `github-copilot`).
+- Provider account or API key: `pine login <provider>` (e.g. `anthropic`, `openai-codex`, `github-copilot`, `google-ai-ultra`).
 - Vendor agent CLI over ACP (owner-only; no agent tool installs ACP programs): `pine acp add <id>` then `pine acp login <id>` (`antigravity-acp`, `gemini`, `claude-acp`, `codex-acp`, `opencode`; [references/acp.md](references/acp.md)).
 - Local/OpenAI-compatible server: `pine model add <name> <url>` ([references/operations.md](references/operations.md)).
 

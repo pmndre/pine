@@ -37,7 +37,7 @@ import {
 import type { TranscriptEntry } from "../types.ts";
 import type { AskedQuestion, CostUse, PineEvent, Task } from "../types.ts";
 import { TOOL_CALLS, type ToolCalls } from "../config.ts";
-import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, type SkillEntry, suggestSkills } from "../skill-suggest.ts";
+import { activeSkillsFor, isSkillInvocation, isSkillSubmenu, searchSkillsForSlash, skillCommandEntry, type SkillEntry, slashTokenAt, suggestSkills } from "../skill-suggest.ts";
 import { silent } from "../silent.ts";
 import { conversationTitle, errText, expandHome, formatCost, openInSystem, promptTopic, safeName, type Speed, speedOf, speedText, unfolded } from "../util.ts";
 import { Listening, type VoiceTools, voiceTools } from "./voice.ts";
@@ -492,35 +492,40 @@ class Mentions implements AutocompleteProvider {
 	private typed(lines: string[], line: number, col: number): string | undefined {
 		return (lines[line] ?? "").slice(0, col).match(/(?:^|\s)@([^\s@#]*)$/)?.[1];
 	}
-	/** Whether the cursor is inside a `/skill:...` token on the first line. */
-	private skillPrefix(lines: string[], line: number, col: number): string | undefined {
-		if (line !== 0) return undefined;
-		const before = (lines[0] ?? "").slice(0, col);
-		return /^\/skill:([^\s]*)$/i.test(before) ? before : undefined;
-	}
-	/** Whether the cursor is inside a non-empty `/<query>` command search on the first line. */
-	private slashSearch(lines: string[], line: number, col: number): string | undefined {
-		if (line !== 0) return undefined;
-		const before = (lines[0] ?? "").slice(0, col);
-		return /^\/([a-z0-9._-]+)$/i.test(before) ? before : undefined;
+	/** Text from the start of the input up to the cursor. */
+	private beforeCursor(lines: string[], line: number, col: number): string {
+		const head = (lines[line] ?? "").slice(0, col);
+		return line === 0 ? head : `${lines.slice(0, line).join("\n")}\n${head}`;
 	}
 	async getSuggestions(lines: string[], line: number, col: number, options: { signal: AbortSignal; force?: boolean }) {
-		const skillBefore = this.skillPrefix(lines, line, col);
-		if (skillBefore !== undefined) {
+		const before = this.beforeCursor(lines, line, col);
+		const tok = slashTokenAt(before);
+		if (tok) {
+			if (/^\/skill:/i.test(tok.token)) {
+				const list = await this.skills().catch(() => [] as SkillEntry[]);
+				if (options.signal.aborted) return null;
+				const found = suggestSkills(list, before);
+				if (!found?.length) return null;
+				return { items: found.map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about })), prefix: tok.token };
+			}
+			const word = tok.token.slice(1).toLowerCase();
+			if (tok.atStart) {
+				if (!word) return this.inner.getSuggestions(lines, line, col, options);
+				const base = await this.inner.getSuggestions(lines, line, col, options);
+				const list = await this.skills().catch(() => [] as SkillEntry[]);
+				if (options.signal.aborted) return null;
+				const matched = searchSkillsForSlash(list, word).map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about }));
+				const items = [...(base?.items ?? []), ...matched];
+				return items.length ? { items, prefix: base?.prefix ?? tok.token } : null;
+			}
+			// Mid-prompt: skills only (never built-in UI commands).
 			const list = await this.skills().catch(() => [] as SkillEntry[]);
-			if (options.signal.aborted) return null;
-			const found = suggestSkills(list, skillBefore);
-			if (!found?.length) return null;
-			return { items: found.map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about })), prefix: skillBefore };
-		}
-		const slashBefore = this.slashSearch(lines, line, col);
-		if (slashBefore !== undefined) {
-			const base = await this.inner.getSuggestions(lines, line, col, options);
-			const list = await this.skills().catch(() => [] as SkillEntry[]);
-			if (options.signal.aborted) return null;
-			const matched = searchSkillsForSlash(list, slashBefore.slice(1)).map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about }));
-			const items = [...(base?.items ?? []), ...matched];
-			return items.length ? { items, prefix: base?.prefix ?? slashBefore } : null;
+			if (options.signal.aborted || !list.length) return null;
+			const found = !word
+				? (suggestSkills(list, "/skill:") ?? [])
+				: [...("skill:".startsWith(word) ? [skillCommandEntry(list.length)] : []), ...searchSkillsForSlash(list, word)];
+			if (!found.length) return null;
+			return { items: found.map((s) => ({ value: `/${s.value}`, label: s.label, description: s.about })), prefix: tok.token };
 		}
 		const typed = this.typed(lines, line, col);
 		if (typed === undefined) return this.inner.getSuggestions(lines, line, col, options);
@@ -530,13 +535,14 @@ class Mentions implements AutocompleteProvider {
 	}
 	applyCompletion(lines: string[], line: number, col: number, item: AutocompleteItem, prefix: string) {
 		const text = lines[line] ?? "";
-		if (item.value === "skill:") {
+		if (item.value === "skill:" || item.value === "/skill:") {
+			const start = Math.max(0, col - prefix.length);
 			const next = [...lines];
-			next[line] = `/skill:${text.slice(col)}`;
-			return { lines: next, cursorLine: line, cursorCol: 7 };
+			next[line] = `${text.slice(0, start)}/skill:${text.slice(col)}`;
+			return { lines: next, cursorLine: line, cursorCol: start + 7 };
 		}
-		if (item.value.startsWith("/skill:") && (this.skillPrefix(lines, line, col) !== undefined || this.slashSearch(lines, line, col) !== undefined)) {
-			const start = col - prefix.length;
+		if (item.value.startsWith("/skill:") && slashTokenAt(this.beforeCursor(lines, line, col)) !== undefined) {
+			const start = Math.max(0, col - prefix.length);
 			const next = [...lines];
 			if (item.value.endsWith(":")) {
 				next[line] = `${text.slice(0, start)}${item.value}${text.slice(col)}`;
@@ -552,7 +558,9 @@ class Mentions implements AutocompleteProvider {
 		return { lines: next, cursorLine: line, cursorCol: start + item.value.length + 1 };
 	}
 	shouldTriggerFileCompletion(lines: string[], line: number, col: number): boolean {
-		return this.skillPrefix(lines, line, col) !== undefined || this.typed(lines, line, col) !== undefined || (this.inner.shouldTriggerFileCompletion?.(lines, line, col) ?? false);
+		const tok = slashTokenAt(this.beforeCursor(lines, line, col));
+		const inlineSlash = tok !== undefined && (!tok.atStart || /^\/skill:/i.test(tok.token));
+		return inlineSlash || this.typed(lines, line, col) !== undefined || (this.inner.shouldTriggerFileCompletion?.(lines, line, col) ?? false);
 	}
 }
 
@@ -1241,7 +1249,7 @@ class ApprovalDialog implements Component {
 			"",
 			`${c.gray("agent ")} ${asText(this.req.agent)}${this.req.task ? ` ${c.gray(`(task #${this.req.task})`)}` : ""}`,
 			`${c.gray("action")} ${c.bold(asText(this.req.tool))}`,
-			...asText(this.req.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`  ${l}`, inner)).slice(0, 12),
+			...tuiApprovalLines(this.req, inner, 12),
 			"",
 			...wrapTextWithAnsi(c.gray(`Why you are asked: ${asText(this.req.why)}`), inner),
 			...(this.req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${asText(this.req.holds)}: you are not asked about it again there.`), inner) : []),
@@ -1298,6 +1306,34 @@ class ApprovalDialog implements Component {
 		const pad = (l: string) => `${c.yellow("│")} ${l}${" ".repeat(Math.max(0, inner - visibleWidth(l)))} ${c.yellow("│")}`;
 		return [c.yellow(`╭${"─".repeat(inner + 2)}╮`), ...body.map((l) => pad(truncateToWidth(l, inner))), c.yellow(`╰${"─".repeat(inner + 2)}╯`)];
 	}
+}
+
+/** One-line summary of an approval for closed batch rows and inline notices. */
+function tuiApprovalOneLine(req: any): string {
+	const d = req?.details;
+	if (!d?.headline) return oneLine(asText(req?.summary));
+	if (req.tool === "bash" && d.code) return `bash: ${oneLine(asText(d.code))}`;
+	return oneLine(asText(d.headline));
+}
+
+/** Structured approval lines for TUI dialogs (falls back to raw summary lines when no details). */
+function tuiApprovalLines(req: any, width: number, maxLines = 12, indent = "  "): string[] {
+	const d = req?.details;
+	if (!d) return asText(req?.summary).split("\n").slice(0, 8).flatMap((l) => wrapTextWithAnsi(`${indent}${l}`, width)).slice(0, maxLines);
+	const out: string[] = [];
+	if (d.headline) out.push(...wrapTextWithAnsi(`${indent}${c.bold(asText(d.headline))}`, width));
+	if (Array.isArray(d.facts)) {
+		for (const f of d.facts) out.push(...wrapTextWithAnsi(`${indent}${c.gray(`${asText(f.label)}:`)} ${asText(f.value)}`, width));
+	}
+	if (d.code) {
+		for (const l of asText(d.code).split("\n").slice(0, 4)) out.push(...wrapTextWithAnsi(`${indent}  ${l}`, width));
+	}
+	if (d.more?.text) {
+		const text = asText(d.more.text);
+		const meta = text.includes("\n") ? `${text.split("\n").length} lines` : `${text.length} chars`;
+		out.push(...wrapTextWithAnsi(`${indent}${c.gray(`${asText(d.more.label)} (${meta}):`)} ${c.gray(short(oneLine(text), 100))}`, width));
+	}
+	return out.slice(0, maxLines);
 }
 
 /** A request that a yes or a no answers, with nothing to type, pick or open first: several of these that wait are asked as one list. */
@@ -1409,8 +1445,8 @@ class ApprovalsDialog implements Component {
 			if (marked) from = list.length;
 			const marks = [req.critical ? c.red("[critical]") : "", req.tainted ? c.red("[after outside content]") : "", req.holds ? c.yellow(`[for ${asText(req.holds)}]`) : ""].filter(Boolean).join(" ");
 			list.push({ text: `${marked ? c.accent("›") : " "} ${open ? "▾" : "▸"} ${c.bold(asText(req.tool))}${agents ? ` ${c.gray(asText(req.agent))}` : ""} ${marks}`, header: req.id });
-			// The summary on one paragraph, so that a command's second line is not what a closed row leaves out unsaid.
-			const about = wrapTextWithAnsi(oneLine(asText(req.summary)), inner - 4);
+			// Short headline so a closed row is immediately scannable.
+			const about = wrapTextWithAnsi(tuiApprovalOneLine(req), inner - 4);
 			if (!open) list.push(...about.slice(0, 2).map((l, i) => ({ text: `    ${c.gray(i === 1 && about.length > 2 ? `${truncateToWidth(l, inner - 6)} …` : l)}`, header: req.id })));
 			else {
 				const why = [
@@ -1418,7 +1454,7 @@ class ApprovalsDialog implements Component {
 					...(req.holds ? wrapTextWithAnsi(c.gray(`"Allow" holds for ${asText(req.holds)}: you are not asked about it again there.`), inner - 4) : []),
 					...(req.remember ? wrapTextWithAnsi(c.gray(`"Always here" stops asking about ${asText(req.remember)} in this conversation.`), inner - 4) : []),
 				];
-				const full = asText(req.summary).split("\n").flatMap((l) => wrapTextWithAnsi(l, inner - 4));
+				const full = req.details ? tuiApprovalLines(req, inner - 4, 24, "") : asText(req.summary).split("\n").flatMap((l) => wrapTextWithAnsi(l, inner - 4));
 				const shown = Math.max(3, Math.min(12, room - why.length - 3));
 				list.push(...[...full.slice(0, shown), ...(full.length > shown ? [c.gray(`… ${full.length - shown} more lines`)] : []), "", ...why, c.accent(`y allow · ${req.remember ? "s always here · " : ""}n deny`), ""].map((l) => ({ text: `    ${l}` })));
 			}
@@ -1634,7 +1670,12 @@ export class PineTui {
 		this.editor = new Editor(this.tui, editorTheme, { paddingX: 1, autocompleteMaxVisible: 8 });
 		this.editor.onSubmit = (text) => void this.submit(text);
 		this.editor.onChange = (text) => {
-			if (isSkillSubmenu(text) && !this.editor.isShowingAutocomplete()) queueMicrotask(() => (this.editor as any).tryTriggerAutocomplete?.());
+			const cur = (this.editor as any).getCursor?.() as { line: number; col: number } | undefined;
+			const lines = (this.editor as any).getLines?.() as string[] | undefined;
+			const before = cur && lines ? [...lines.slice(0, cur.line), (lines[cur.line] ?? "").slice(0, cur.col)].join("\n") : text;
+			const tok = slashTokenAt(before);
+			const submenu = isSkillSubmenu(text) || Boolean(tok && isSkillSubmenu(tok.token));
+			if (submenu && !this.editor.isShowingAutocomplete()) queueMicrotask(() => (this.editor as any).tryTriggerAutocomplete?.());
 		};
 		this.header = clickable((w) => this.renderHeader(w), () => this.headerHits);
 		this.status = { invalidate: () => {}, render: (w) => this.renderStatus(w) };
@@ -2477,7 +2518,14 @@ export class PineTui {
 	 * into that turn came after (one steered in before a question does not answer it).
 	 */
 	private renderHistory(tab: Tab, history: Task[]): void {
-		for (const t of history) this.renderPast(tab, t);
+		const byId = new Map<number, Task>();
+		for (const t of history) byId.set(t.id, t);
+		const lastReadSteer = new Map<number, number>();
+		for (const t of history) {
+			const into = t.meta?.steered;
+			if (into !== undefined && t.meta?.read !== undefined && byId.has(into) && byId.get(into)!.status !== "running") lastReadSteer.set(into, t.id);
+		}
+		for (const t of history) this.renderPast(tab, t, byId, lastReadSteer);
 		const last = history.filter((t) => t.meta?.steered === undefined).at(-1);
 		const steered = history.filter((t) => last && t.meta?.steered === last.id).map((t) => t.created);
 		const told = steered.length ? Math.max(...steered) : undefined;
@@ -2493,20 +2541,7 @@ export class PineTui {
 		else this.say(tab, c.gray(`⟲ ${text}`));
 	}
 
-	private renderPast(tab: Tab, t: Task): void {
-		if (t.meta?.compact) {
-			const text = t.status === "done" ? (t.result || "The earlier part of the conversation was summarised.") : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
-			const hasSummary = t.status === "done" && (Boolean(t.meta.compaction?.summary) || /about\s+\d+\s+tokens before/i.test(t.result ?? ""));
-			return this.renderCompact(tab, t.id, text, hasSummary);
-		}
-		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
-		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
-		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
-		else this.user(tab, ownerWords(t.prompt, t.meta), t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind);
-		(t.meta?.images ?? []).forEach((_, i) => this.picture(tab, `attached picture ${i + 1}`, () => this.client.taskImage(t.id, i)));
-		// It was read by work that was already running; the answer is that work's.
-		if (t.meta?.steered !== undefined) return;
-		this.pastAsked(tab, t);
+	private renderPastOutcome(tab: Tab, t: Task): void {
 		if (t.status === "done") {
 			// NO_REPLY: the agent had nothing to say, which is shown as nothing.
 			if (silent(t.result)) return;
@@ -2516,6 +2551,35 @@ export class PineTui {
 		}
 		else if (t.status === "failed" || t.status === "cancelled") this.say(tab, c.red(`✗ ${t.status}${t.error ? `: ${t.error}` : ""}`));
 		else this.say(tab, c.gray(`… ${t.status}`));
+	}
+
+	private renderPast(tab: Tab, t: Task, byId?: Map<number, Task>, lastReadSteer?: Map<number, number>): void {
+		if (t.meta?.compact) {
+			const text = t.status === "done" ? (t.result || "The earlier part of the conversation was summarised.") : `shortening the conversation: ${t.status}${t.error ? ` (${t.error})` : ""}`;
+			const hasSummary = t.status === "done" && (Boolean(t.meta.compaction?.summary) || /about\s+\d+\s+tokens before/i.test(t.result ?? ""));
+			return this.renderCompact(tab, t.id, text, hasSummary);
+		}
+		const steeredInto = t.meta?.steered;
+		if (steeredInto !== undefined && t.meta?.read !== undefined && t.meta.before && !silent(t.meta.before)) {
+			tab.lastAnswer = t.meta.before;
+			this.add(tab, new Answer(t.meta.before));
+			this.answerPictures(tab, t.agent, t.meta.before, false);
+		}
+		if (t.kind === "event" && t.meta?.label) this.eventLine(tab, t.meta.label, t.prompt);
+		else if (isGoalRound(t.kind, t.meta?.label)) this.say(tab, c.gray(`↻ ${t.meta.label}`));
+		else if (t.kind === "notify") this.pineLine(tab, t.meta?.label, t.meta?.body);
+		else this.user(tab, ownerWords(t.prompt, t.meta), t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind);
+		(t.meta?.images ?? []).forEach((_, i) => this.picture(tab, `attached picture ${i + 1}`, () => this.client.taskImage(t.id, i)));
+		// It was read by work that was already running; the answer is that work's (placed below its last read steered message).
+		if (steeredInto !== undefined) {
+			if (lastReadSteer?.get(steeredInto) === t.id) {
+				const parent = byId?.get(steeredInto);
+				if (parent) this.renderPastOutcome(tab, parent);
+			}
+			return;
+		}
+		this.pastAsked(tab, t);
+		if (!lastReadSteer?.has(t.id)) this.renderPastOutcome(tab, t);
 	}
 
 	private flash(text: string, ms = 4000): void {
@@ -3762,7 +3826,7 @@ export class PineTui {
 		if (ns === "approval") {
 			if (e.topic === "approval/requested") {
 				const tab = this.tabFor(p) ?? this.active;
-				const card = this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(asText(p.tool))} ${c.gray(short(oneLine(asText(p.summary)), 120))}\n${c.gray(`  ${asText(p.why)} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
+				const card = this.say(tab, `${c.yellow("⚠ approval needed")} ${c.bold(asText(p.tool))} ${c.gray(short(tuiApprovalOneLine(p), 120))}\n${c.gray(`  ${asText(p.why)} · ${p.inputs?.length ? "it needs something only you have: /approve opens the dialog to enter it" : `/approve${p.remember ? ", /approve always" : ""}`} or /deny`)}`);
 				tab.approvals.set(p.id, { card, req: p });
 				this.attention(`pine: ${tab.agent} needs your approval`, typeof p.agent === "string" ? p.agent : tab.agent);
 				this.ask(tab, p);
@@ -3784,6 +3848,14 @@ export class PineTui {
 		if (e.topic === "pine/agents") return void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
+		// Agent opened a file in the side pane (`open_file` tool).
+		if (e.topic === "pine/file") {
+			if (typeof p.file === "string" && p.file && this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session) {
+				this.showCode(true);
+				this.code.showFile(p.file);
+			}
+			return;
+		}
 		if (ns !== "agent") return;
 		if (kind === "goal" || kind === "swarm") return this.loopEvent(kind, p);
 
@@ -4090,6 +4162,7 @@ export class PineTui {
 					this.answerPictures(tab, p.agent, tab.blocks.get(p.task)!.text);
 				}
 				this.endBlock(tab, p.task);
+				if (typeof p.stopReason === "string" && p.stopReason !== "toolUse") this.endWork(tab);
 				tab.tokens = { input: p.input ?? 0, output: p.output ?? 0, cached: p.cached ?? 0 };
 				if (p.context?.percent !== undefined) tab.context = p.context.percent;
 				if (p.cost) tab.cost = p.cost;

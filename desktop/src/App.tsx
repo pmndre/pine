@@ -38,10 +38,12 @@ import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { newApp, shortcut, tilde, until } from "./text.ts";
 import { onPick } from "./lists.tsx";
 import { Logo } from "@/components/logo";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { ConversationPreviewHoverHost } from "@/components/conversation-preview";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ActivityRow } from "@/components/activity-row";
+import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { LENS_VIEW, Title } from "./sidebar/index.tsx";
 import { WorkItems } from "./sidebar/work.tsx";
@@ -653,6 +655,7 @@ function TabFace({ item }: { item: string }) {
 /** `end`: a tab is dragged over the end of the row, and the last tab draws the line where it would land. */
 function DockTab({ item, row, index, end }: { item: string; row: string[]; index: number; end?: boolean }) {
 	const s = store;
+	const canHover = useCanHover();
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
 	const pane = paneOf(item);
@@ -679,6 +682,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 		s.closeTabs(action, tab);
 	};
 	const splits = !s.sheets && (holder?.items.length ?? 0) > 1;
+	const hoverPreview = tab?.kind === "chat" && canHover;
 	// The least width is what the tab holds besides its name (the avatar, the gaps, the close button) and a few letters of the
 	// name: narrower, what does not shrink spills over the next tab. Past that, the row scrolls.
 	// The stock tab, drawn as a div: it holds a button of its own (close), which a button cannot.
@@ -700,6 +704,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					data-slot={pane ? "pane-tab" : "tab"}
 					data-pane={pane}
 					data-for={pane === "code" && s.codeTab ? `${s.codeTab.agent}:${s.codeTab.session}` : undefined}
+					data-preview-trigger={tab?.kind === "chat" ? "tab" : undefined}
 					data-agent={tab?.kind === "chat" ? tab.agent : undefined}
 					data-session={tab?.kind === "chat" ? tab.session : undefined}
 					data-kind={tab?.kind}
@@ -734,7 +739,7 @@ function DockTab({ item, row, index, end }: { item: string; row: string[]; index
 					}}
 					onClick={() => s.front(item)}
 					onAuxClick={(e) => e.button === 1 && close()}
-					title={tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
+					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, output, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
 					{kept ? <StarIcon className="text-warn" /> : null}
@@ -1278,10 +1283,10 @@ function NoTab() {
 	const [drop, setDrop] = useState(false);
 	// A window with no tab has no row to drop a tab on: the whole of it takes a tab of another window.
 	return (
-		<Empty
+		<div
 			data-slot="no-tab"
 			data-drop={drop || undefined}
-			className="data-[drop]:bg-accent"
+			className="@container/notab flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto rounded-xl px-4 py-6 @lg/notab:px-8 data-[drop]:bg-accent"
 			onDragOver={(e) => {
 				if (tabDragKind(e) !== "other") return;
 				e.preventDefault();
@@ -1296,34 +1301,39 @@ function NoTab() {
 				void s.dropTab({ group: dock.groupsOf(s.dock)[0].id });
 			}}
 		>
-			<EmptyHeader>
-				<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
-				<EmptyTitle>No tab is open</EmptyTitle>
-				<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
-			</EmptyHeader>
-			<EmptyContent className="flex-row justify-center">
-				<ButtonGroup>
-					<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
-					<DropdownMenu>
-						<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
-							<ChevronDownIcon />
-						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="w-fit min-w-48">
-							<DropdownMenuGroup>
-								<DropdownMenuLabel>Work</DropdownMenuLabel>
-								<WorkItems />
-							</DropdownMenuGroup>
-							<DropdownMenuSeparator />
-							<DropdownMenuGroup>
-								<DropdownMenuLabel>Automations</DropdownMenuLabel>
-								<AutomationItems />
-							</DropdownMenuGroup>
-						</DropdownMenuContent>
-					</DropdownMenu>
-				</ButtonGroup>
-				{main ? <Button variant="outline" data-action="open-main" onClick={() => void s.openTab(main.id, "main")}>Open {main.id}</Button> : null}
-			</EmptyContent>
-		</Empty>
+			<div className="my-auto flex w-full flex-col items-center gap-6">
+				<Empty className="flex-none p-0">
+					<EmptyHeader>
+						<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
+						<EmptyTitle>No tab is open</EmptyTitle>
+						<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
+					</EmptyHeader>
+					<EmptyContent className="flex-row justify-center">
+						<ButtonGroup>
+							<Button onClick={() => void s.newConversation()}>New conversation<Kbd>{shortcut("⌘T")}</Kbd></Button>
+							<DropdownMenu>
+								<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
+									<ChevronDownIcon />
+								</DropdownMenuTrigger>
+								<DropdownMenuContent align="end" className="w-fit min-w-48">
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>Work</DropdownMenuLabel>
+										<WorkItems />
+									</DropdownMenuGroup>
+									<DropdownMenuSeparator />
+									<DropdownMenuGroup>
+										<DropdownMenuLabel>Automations</DropdownMenuLabel>
+										<AutomationItems />
+									</DropdownMenuGroup>
+								</DropdownMenuContent>
+							</DropdownMenu>
+						</ButtonGroup>
+						{main ? <Button variant="outline" data-action="open-main" onClick={() => void s.openTab(main.id, "main")}>Open {main.id}</Button> : null}
+					</EmptyContent>
+				</Empty>
+				<WhatsNew />
+			</div>
+		</div>
 	);
 }
 
@@ -1657,6 +1667,7 @@ export function App() {
 			{s.newAgent ? <NewAgent close={() => ((s.newAgent = false), s.touch())} made={(id) => ((s.newAgent = false), s.touch(), void s.openTab(id, "main"))} /> : null}
 			{s.palette ? <Palette /> : null}
 			<Asking />
+			<ConversationPreviewHoverHost />
 			{help ? <Help close={() => setHelp(false)} /> : null}
 		</div>
 	);

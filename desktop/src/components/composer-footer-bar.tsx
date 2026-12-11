@@ -267,8 +267,10 @@ function ModePicker({ tab }: { tab: Tab }) {
 						<DropdownMenuSeparator />
 						<DropdownMenuGroup>
 							<DropdownMenuItem data-action="untaint" onClick={() => void s.untaint(tab.agent, tab.session)}>
-								<ShieldCheckIcon />
-								<Item size="xs">
+								<Item size="xs" className="min-w-0 flex-1">
+									<ItemMedia variant="icon">
+										<ShieldCheckIcon />
+									</ItemMedia>
 									<ItemContent>
 										<ItemTitle>Trust thread</ItemTitle>
 										<ItemDescription className="line-clamp-none">Clear the outside-content mark ({tainted})</ItemDescription>
@@ -578,19 +580,19 @@ function WorktreeMenuItems({
 						{primary.includes("merge") ? (
 							<DropdownMenuItem data-action="worktree-merge" onClick={() => onWorktreeAction(info, "merge")}>
 								<GitMergeIcon />
-								<span>Merge into {info.base}</span>
+								<span className="truncate" title={`Merge into ${info.base}`}>Merge into {info.base}</span>
 							</DropdownMenuItem>
 						) : null}
 						{primary.includes("squash") ? (
 							<DropdownMenuItem data-action="worktree-squash" onClick={() => onWorktreeAction(info, "squash")}>
 								<GitMergeIcon />
-								<span>Squash into {info.base}</span>
+								<span className="truncate" title={`Squash into ${info.base}`}>Squash into {info.base}</span>
 							</DropdownMenuItem>
 						) : null}
 						{primary.includes("update") ? (
 							<DropdownMenuItem data-action="worktree-update" onClick={() => onWorktreeAction(info, "update")}>
 								<RotateCwIcon />
-								<span>Update from {info.base}</span>
+								<span className="truncate" title={`Update from ${info.base}`}>Update from {info.base}</span>
 							</DropdownMenuItem>
 						) : null}
 						{primary.includes("commit") ? (
@@ -642,8 +644,10 @@ function WorktreeMenuItems({
 function CopyMenuItem({ action, label, value, display, onCopy }: { action: string; label: string; value: string; display?: string; onCopy: () => void }) {
 	return (
 		<DropdownMenuItem data-action={action} onClick={onCopy}>
-			<CopyIcon />
 			<Item size="xs" className="min-w-0 flex-1">
+				<ItemMedia variant="icon">
+					<CopyIcon />
+				</ItemMedia>
 				<ItemContent className="min-w-0">
 					<ItemTitle>{label}</ItemTitle>
 					<ItemDescription className="truncate font-mono" title={value}>

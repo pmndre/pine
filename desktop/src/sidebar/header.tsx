@@ -1,4 +1,4 @@
-import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PencilLineIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
+import { BellIcon, BellOffIcon, FolderPlusIcon, GitBranchIcon, PaletteIcon, PauseIcon, PencilLineIcon, PlayIcon, SettingsIcon, StarIcon, StarOffIcon, Trash2Icon, XIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
 import { cn } from "cn";
@@ -11,9 +11,10 @@ import { ActivityRow, type CallingAgent } from "@/components/activity-row";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { AgentPicker } from "@/components/agent-picker";
-import { HoverTooltip } from "@/components/hover-tooltip";
+import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { LensBar } from "@/components/lens-bar";
 import { contextMenu } from "@/components/page-menu";
+import { SubscriptionPill } from "@/components/subscription-pill";
 import { ViewMenu } from "@/components/view-menu";
 import type { AgentInfo } from "../api.ts";
 import type { SidebarLayout } from "../bridge.ts";
@@ -22,7 +23,7 @@ import { store } from "../model.ts";
 import { type AgentEdit, agentItems, agentMenu, agentPicked } from "./agent-menu.ts";
 import { LENS_VIEW } from "./index.tsx";
 import { openSelectedWorktreeMenu } from "./rows.tsx";
-import { SidebarSearch } from "./search.tsx";
+import { SidebarSearchField, SidebarSearchTrigger } from "./search.tsx";
 
 const SIDEBAR_LAYOUTS: Array<{ value: SidebarLayout; label: string }> = [
 	{ value: "curved", label: "Curved rail" },
@@ -61,14 +62,15 @@ export function SidebarActivity({
 }
 
 /**
- * What every lens has at its top: one compact toolbar row (`[lens | agent picker]`, search popover, `+`, view menu),
- * and the selection bar when rows are picked.
+ * What every lens has at its top: one compact toolbar row (`[lens | agent picker]`, search trigger, `+`, view menu),
+ * the inline search field whenever search is open or active, and the selection bar when rows are picked.
  */
 export function LensHeader() {
 	const s = store;
 	return (
 		<>
 			<LensToolbar />
+			{s.searchVisible() ? <SidebarSearchField /> : null}
 			{s.selected.size ? <SelectionBar /> : null}
 		</>
 	);
@@ -76,11 +78,12 @@ export function LensHeader() {
 
 /**
  * The sidebar's unified single-row toolbar: lens dropdown joined with the agent picker (`ButtonGroup`), followed by
- * search (popover), the lens's `+` action, and the view menu. While the picker shows one agent alone it is that
+ * the search trigger, the lens's `+` action, and the view menu. While the picker shows one agent alone it is that
  * agent's line: right-click opens its menu, and an agent with no line in the list below is renamed inline here.
  */
 function LensToolbar() {
 	const s = store;
+	const canHover = useCanHover();
 	const { setOpenMobile } = useSidebar();
 	const [picking, setPicking] = useState(false);
 	const box = useRef<HTMLDivElement>(null);
@@ -160,7 +163,17 @@ function LensToolbar() {
 						</ButtonGroup>
 					)}
 				</div>
-				<SidebarSearch />
+				{sole?.subscriptions && !renaming ? (
+					<SubscriptionPill
+						agent={sole.id}
+						count={sole.subscriptions}
+						paused={Boolean(sole.subscriptionsPaused)}
+						disabled={s.pausingSubscriptions.has(sole.id)}
+						onToggle={() => void s.setSubscriptionsPaused(sole.id, !sole.subscriptionsPaused)}
+						className="mx-0.5"
+					/>
+				) : null}
+				<SidebarSearchTrigger />
 				<New />
 				<ViewMenu
 					groups={groupByOptions(lens, s.scope)}
@@ -185,6 +198,7 @@ function LensToolbar() {
 					count={counts}
 					onToggle={(f) => s.toggleLensFilter(f)}
 					layout={lens === "all" ? { options: SIDEBAR_LAYOUTS, value: s.sidebarLayout, onChange: (next) => void s.setSidebarLayout(next) } : undefined}
+					hoverPreviews={lens === "all" && canHover ? { checked: s.hoverPreviews, onChange: (next) => void s.setHoverPreviews(next) } : undefined}
 					atDefault={atDefault}
 					onReset={() => s.resetView()}
 					disabled={empty && unfilteredEmpty && atDefault}
@@ -200,6 +214,12 @@ function AgentActions({ a, close, onEdit }: { a: AgentInfo; close: () => void; o
 	return (
 		<CommandGroup forceMount heading={a.id}>
 			<CommandItem forceMount value="new group" data-agent-action="group" onSelect={() => (close(), void s.newGroup(a.id))}><FolderPlusIcon />New group…</CommandItem>
+			{a.subscriptions ? (
+				<CommandItem forceMount value={a.subscriptionsPaused ? "resume event subscriptions" : "pause event subscriptions"} data-agent-action="subscriptions" onSelect={() => (close(), void s.setSubscriptionsPaused(a.id, !a.subscriptionsPaused))}>
+					{a.subscriptionsPaused ? <PlayIcon /> : <PauseIcon />}
+					{a.subscriptionsPaused ? "Resume event subscriptions" : "Pause event subscriptions"}
+				</CommandItem>
+			) : null}
 			<CommandItem forceMount value="rename" data-agent-action="rename" onSelect={() => onEdit("rename")}><PencilLineIcon />Rename…</CommandItem>
 			<CommandItem forceMount value="color" data-agent-action="color" onSelect={() => onEdit("color")}><PaletteIcon />Avatar…</CommandItem>
 			<CommandItem forceMount value={a.notify === false ? "turn on notifications unmute" : "mute notifications"} data-agent-action="notify" onSelect={() => (close(), void s.notifyAgent(a.id, a.notify === false))}>

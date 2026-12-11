@@ -826,9 +826,9 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 				<dt className="text-muted-foreground">Agent</dt>
 				<dd><button type="button" className="hover:underline" onClick={() => pick({ k: "agent", id: j.agent })}>{j.agent}</button>{j.kind === "subagent" ? ", a sub-agent" : ""}</dd>
 				<dt className="text-muted-foreground">Came from</dt>
-				<dd className="flex items-center gap-1.5"><FromIcon from={j.from} />{fromText(j.from)}{parent ? <> · <button type="button" className="hover:underline" onClick={() => pick({ k: "job", id: parent.id })}>{parent.agent}'s work</button></> : null}</dd>
+				<dd className="flex items-start gap-1.5"><span className="flex h-5 shrink-0 items-center"><FromIcon from={j.from} /></span><span className="min-w-0">{fromText(j.from)}{parent ? <> · <button type="button" className="hover:underline" onClick={() => pick({ k: "job", id: parent.id })}>{parent.agent}'s work</button></> : null}</span></dd>
 				<dt className="text-muted-foreground">Now</dt>
-				<dd className={cn("flex items-center gap-1.5", j.doing === "asking" && "text-warn")}><DoingIcon j={j} />{doingText(j, w)}{j.subject ? <span className="truncate text-muted-foreground">{j.subject}</span> : null}</dd>
+				<dd className={cn("flex items-start gap-1.5", j.doing === "asking" && "text-warn")}><span className="flex h-5 shrink-0 items-center"><DoingIcon j={j} /></span><span className="min-w-0">{doingText(j, w)}{j.subject ? <> <span className="text-muted-foreground">{j.subject}</span></> : null}</span></dd>
 				{j.ask ? <><dt className="text-muted-foreground">Question for you</dt><dd className="flex items-center gap-2"><span className="truncate">{j.ask.summary}</span><Button size="xs" onClick={() => store.ask(j.ask!.id)}>Answer</Button></dd></> : null}
 				<dt className="text-muted-foreground">Mode</dt>
 				<dd>{mode ?? own ?? "?"}{mode && own && mode !== own && stricter(mode, own) ? ` (limited: ${j.agent} works in ${own} by default)` : ""}</dd>

@@ -26,7 +26,7 @@
 import { createCodePlugin } from "@streamdown/code";
 import type { HighlightResult } from "@streamdown/code";
 import { ArrowRightIcon, ChevronRightIcon, FileCodeIcon, PlayIcon } from "lucide-react";
-import { Children, createContext, createElement, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Children, createContext, createElement, Fragment, isValidElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
 import type { GrammarState } from "shiki/core";
@@ -58,7 +58,7 @@ import { api, bytesOf, media } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { mediaKind, store } from "./model.ts";
 import { SHELLS } from "./runnable.ts";
-import { baseName, errText, localAddress, short } from "./text.ts";
+import { baseName, errText, localAddress, short, splitLinks } from "./text.ts";
 import { contextMenu } from "@/components/page-menu";
 import { lightboxActions, onMediaContextMenu } from "./media-menu.ts";
 
@@ -173,6 +173,7 @@ function linkHandlers(url: string, where: Where | undefined) {
 	};
 }
 const FOCUS = "rounded-sm outline-none focus-visible:ring-1 focus-visible:ring-ring";
+const LINK_CLASS = cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2", FOCUS);
 
 async function linkMenu(url: string, where: Where | undefined): Promise<void> {
 	const local = localAddress(url);
@@ -198,7 +199,7 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	if (url.startsWith("#user-content-fnref-")) return null;
 	if (follow && url && !url.startsWith("#user-content-") && follow.can(url)) {
 		const go = (e: React.SyntheticEvent) => (e.preventDefault(), follow.go(url));
-		return <a data-follow={url} role="link" tabIndex={0} className={cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2", FOCUS)} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{children}</a>;
+		return <a data-follow={url} role="link" tabIndex={0} className={LINK_CLASS} onClick={go} onKeyDown={(e) => e.key === "Enter" && go(e)}>{children}</a>;
 	}
 	if (url.startsWith("#")) return <>{children}</>;
 	if (!isWeb(url)) return <span>{url && shown !== url ? <>{children} ({url})</> : children}</span>;
@@ -206,7 +207,7 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 	const on = linkHandlers(url, where);
 	return (
 		<>
-			<a data-href={url} title={url} className={cn("cursor-pointer text-primary underline decoration-primary/40 underline-offset-2", FOCUS)} {...on}>
+			<a data-href={url} title={url} className={LINK_CLASS} {...on}>
 				{children}
 			</a>
 			{/* Beside the link, not inside it: it is the address in plain letters, not more of the link's words.
@@ -216,6 +217,29 @@ function Link({ href, children, node }: React.ComponentProps<"a"> & ExtraProps) 
 					<ArrowRightIcon className="mr-1 inline size-3" aria-hidden />
 					{short(url.replace(/^https?:\/\//, ""), 72)}
 				</span>
+			)}
+		</>
+	);
+}
+
+/**
+ * Plain text with `http(s)://` web addresses made clickable, without parsing Markdown. Used for
+ * the owner's messages so pasted code, `#` comments and `>` lines stay verbatim while links
+ * open and offer the same context menu as links in answers.
+ */
+export function LinkedText({ text, where }: { text: string; where?: Where }) {
+	const segments = useMemo(() => splitLinks(text), [text]);
+	if (segments.length === 1 && !segments[0].href) return <>{text}</>;
+	return (
+		<>
+			{segments.map((seg, i) =>
+				seg.href ? (
+					<a key={i} data-href={seg.href} title={seg.href} className={LINK_CLASS} {...linkHandlers(seg.href, where)}>
+						{seg.text}
+					</a>
+				) : (
+					<Fragment key={i}>{seg.text}</Fragment>
+				),
 			)}
 		</>
 	);
@@ -341,8 +365,10 @@ function Details({ open, children }: React.ComponentProps<"details"> & ExtraProp
 
 function Summary({ children }: React.ComponentProps<"summary"> & ExtraProps) {
 	return (
-		<CollapsibleTrigger className={cn("group flex w-full cursor-pointer items-center gap-1 py-2 text-left font-medium text-muted-foreground select-none hover:text-foreground", FOCUS)}>
-			<ChevronRightIcon className="size-4 shrink-0 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+		<CollapsibleTrigger className={cn("group flex w-full cursor-pointer items-start gap-1 py-2 text-left font-medium text-muted-foreground select-none hover:text-foreground", FOCUS)}>
+			<span className="flex h-[1lh] shrink-0 items-center">
+				<ChevronRightIcon className="size-4 transition-transform group-data-panel-open:rotate-90" aria-hidden />
+			</span>
 			{children}
 		</CollapsibleTrigger>
 	);

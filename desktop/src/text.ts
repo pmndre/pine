@@ -3,6 +3,39 @@ import type { Stats, UndoResult } from "./api.ts";
 
 export const short = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * Strips common Markdown syntax into plain flowing text for short previews (hover cards).
+ * Preserves literal underscores inside identifiers (`foo_bar`) and JSX/generic angle brackets.
+ */
+export function stripMarkdown(text: string): string {
+	// Previews clamp to a few lines; bound input so huge transcripts stay O(1).
+	let s = (text.length > 2000 ? text.slice(0, 2000) : text).replace(/\r\n?/g, "\n");
+	s = s
+		.replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*$/gm, "")
+		.replace(/<\/?(?:details|summary)\b[^>]*>/gi, " ")
+		.replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+		.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+		.replace(/^[ \t]*\[[^\]]+\]:[ \t]+\S+.*$/gm, "")
+		.replace(/``([^`]+)``/g, "$1")
+		.replace(/`([^`\n]+)`/g, "$1")
+		.replace(/^[ \t]*(?:[-*_][ \t]*){3,}$/gm, "")
+		.replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "")
+		.replace(/^[ \t]*\|(.+)\|[ \t]*$/gm, "$1")
+		.replace(/[ \t]+\|[ \t]+/g, " ")
+		.replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+		.replace(/^(?:[ \t]*>[ \t]?)+(?:\[![A-Z]+\][ \t]*)?/gm, "")
+		.replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/gm, "");
+	for (let i = 0; i < 2; i++) {
+		s = s
+			.replace(/(\*\*|__)(?=\S)(.+?)(?<=\S)\1/g, "$2")
+			.replace(/~~(?=\S)(.+?)(?<=\S)~~/g, "$1")
+			.replace(/(?<!\*)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)/g, "$1")
+			.replace(/(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, "$1");
+	}
+	return s.replace(/\\([\\`*_{}[\]()#+\-.!~|>$])/g, "$1").replace(/\s+/g, " ").trim();
+}
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, "");
 /**
  * A line a program printed, added to the lines kept of it. A download's progress comes as a line for every
@@ -192,6 +225,57 @@ export function eventLabel(label: unknown, prompt: string): string {
 	return typeof label === "string" && label.trim() ? label.trim() : "event";
 }
 
+/** Human-readable explanation of what created an ephemeral `_t...` session, from its first task. */
+export function describeEphemeral(task: { kind?: string; prompt?: string; meta?: { label?: string; chain?: string[]; copyOf?: string; unattended?: boolean } }): string {
+	const prompt = task.prompt ?? "";
+	const rawLabel = typeof task.meta?.label === "string" ? task.meta.label.trim() : "";
+
+	if (rawLabel.startsWith("schedule: ")) {
+		const name = rawLabel.slice("schedule: ".length).trim();
+		if (name) return `This session was created by the "${name}" schedule.`;
+	}
+	const schedPrompt = /^\[It is time for your schedule "([^"]+)"/.exec(prompt);
+	if (schedPrompt) return `This session was created by the "${schedPrompt[1]}" schedule.`;
+
+	const subSource = /^\[You are subscribed to the event source "([^"]+)"/.exec(prompt);
+	if (subSource) return `This session was created by the "${subSource[1]}" event source (fresh session per event).`;
+
+	const talkSource = /^\[(?:Your owner|Somebody) wrote this to you through "([^"]+)"/.exec(prompt);
+	if (talkSource) {
+		const src = talkSource[1];
+		const prefix = `${src}: `;
+		const sender = rawLabel.startsWith(prefix) ? rawLabel.slice(prefix.length).trim() : "";
+		return sender ? `This session was created by a message from ${sender} via "${src}".` : `This session was created by a message via "${src}".`;
+	}
+
+	if (task.kind === "event") {
+		const label = eventLabel(rawLabel, prompt);
+		const subLabel = /^([^:]+):\s*source\/.+/.exec(label);
+		if (subLabel) return `This session was created by the "${subLabel[1].trim()}" event source.`;
+		const bareSource = /^source\/([^/@]+)(?:@[^/]+)?(?:\/(.+))?$/.exec(label);
+		if (bareSource) return `This session was created by the "${bareSource[1]}" event source.`;
+		if (label !== "event") return `This session was created by the "${label}" event.`;
+		return "This session was created by an incoming event.";
+	}
+
+	if (task.kind === "delegate") {
+		const from = task.meta?.chain?.at(-1);
+		return from ? `This session was created by a one-off task from ${from}.` : "This session was created by a one-off delegated task.";
+	}
+
+	if (task.kind === "subagent") return "This session was created for a sub-agent run.";
+	if (task.meta?.copyOf) return `This session was created for a background check of "${task.meta.copyOf}".`;
+	if (task.meta?.unattended) return "This session was created for a background run.";
+	return "Ephemeral session created for a one-off run.";
+}
+
+/** Full hover tooltip text for an ephemeral session chip in the sidebar. */
+export function ephemeralTooltip(origin: string | undefined, pinned?: boolean): string {
+	const base = origin || "Ephemeral session created for a one-off run.";
+	const lifecycle = pinned ? "Pinned, so auto-cleanup skips it." : "Moves to Trash automatically under Settings > Storage.";
+	return `${base} ${lifecycle}`;
+}
+
 export function taskSummary(status: string, stats: Stats | undefined, error?: string): string {
 	return [status, ...(stats ? [took(stats.ms), plural(stats.tools.length, "tool call"), `${count(stats.input + (stats.cached ?? 0))}↑ ${count(stats.output)}↓`, speedText(speedOf(stats.timing))] : []), ...(error ? [error] : [])].filter(Boolean).join(" · ");
 }
@@ -344,4 +428,56 @@ export function formatCompactionSummary(summary: string): string {
 		.replace(/\n*<read-files>\s*([\s\S]*?)\s*<\/read-files>/g, (_, body: string) => compactionFileSection("Read files", body))
 		.replace(/\n*<modified-files>\s*([\s\S]*?)\s*<\/modified-files>/g, (_, body: string) => compactionFileSection("Modified files", body))
 		.trim();
+}
+
+const WEB_URL = /https?:\/\/[^\s<>"`]+/gi;
+const TRAILING_URL_PUNCT = /[.,;:!?'")\]}»”’…]/;
+
+export interface LinkSegment {
+	text: string;
+	href?: string;
+}
+
+const countChar = (s: string, ch: string) => {
+	let n = 0;
+	for (let i = 0; i < s.length; i++) if (s[i] === ch) n++;
+	return n;
+};
+
+function isValidWebUrl(url: string): boolean {
+	if (!/^https?:\/\/[^\s/]/i.test(url)) return false;
+	try {
+		const u = new URL(url);
+		return (u.protocol === "http:" || u.protocol === "https:") && u.hostname.length > 0;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Splits plain text into literal runs and `http(s)://` web addresses without parsing Markdown.
+ * Trailing sentence punctuation is left outside the link, while balanced closing brackets inside
+ * the address itself (e.g. Wikipedia `(disambiguation)` or IPv6 `[::1]`) stay part of it.
+ */
+export function splitLinks(text: string): LinkSegment[] {
+	if (!/https?:\/\//i.test(text)) return [{ text }];
+	const out: LinkSegment[] = [];
+	let last = 0;
+	for (const m of text.matchAll(WEB_URL)) {
+		if (m.index > 0 && /[A-Za-z0-9]/.test(text[m.index - 1])) continue;
+		let url = m[0];
+		while (url.length && TRAILING_URL_PUNCT.test(url.at(-1)!)) {
+			const end = url.at(-1)!;
+			if (end === ")" && countChar(url, "(") >= countChar(url, ")")) break;
+			if (end === "]" && countChar(url, "[") >= countChar(url, "]")) break;
+			if (end === "}" && countChar(url, "{") >= countChar(url, "}")) break;
+			url = url.slice(0, -1);
+		}
+		if (!isValidWebUrl(url)) continue;
+		if (m.index > last) out.push({ text: text.slice(last, m.index) });
+		out.push({ text: url, href: url });
+		last = m.index + url.length;
+	}
+	if (last < text.length) out.push({ text: text.slice(last) });
+	return out.length ? out : [{ text }];
 }

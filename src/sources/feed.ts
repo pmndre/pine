@@ -56,6 +56,13 @@ export const type: SourceType = {
 		return {
 			options: { ...o, url: url.href },
 			does: [`read the feed at ${clip(url.href, 160)}${local ? " (an address on your own network or this computer)" : ""} every ${every} and report each new entry${o.match ? ` whose title or text /${o.match}/ finds` : ""}`, ...(o.token ? [`with the token given, sent only to ${url.host}`] : [])],
+			facts: [
+				{ label: "URL", value: clip(url.href, 200), mono: true },
+				{ label: "Schedule", value: `Every ${every}` },
+				...(o.match ? [{ label: "Filter", value: `/${o.match}/`, mono: true }] : []),
+				...(local ? [{ label: "Network", value: "This computer or local network" }] : []),
+				...(o.token ? [{ label: "Auth", value: `Token sent only to ${url.host}` }] : []),
+			],
 			opens: true,
 			tell: "The entries that are in the feed now are the starting point and are not reported; from then on each new one is. The sources tool shows how the last look went.",
 		};

@@ -12,6 +12,8 @@ export interface SourcePlan {
 	options: Record<string, unknown>;
 	/** What it will do, in plain words, for the owner's dialog. */
 	does: string[];
+	/** Structured label/value facts for the approval dialog (falls back to `does` when omitted). */
+	facts?: Array<{ label: string; value: string; mono?: boolean }>;
 	/** It reaches something new (a folder elsewhere, a network connection, a port), so the owner is asked first. */
 	opens: boolean;
 	/** A folder the agent gets read access to along with the source. */

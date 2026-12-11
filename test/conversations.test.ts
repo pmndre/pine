@@ -73,12 +73,12 @@ test("conversations: main lists, reads without tool output, pins, renames and ma
 	assert.deepEqual(tabs(), ["main:main", "main:scratch"]);
 	assert.equal(asked.length, 0);
 
-	// Non-main agents get conversations, read_conversation and ask_conversation (scoped to themselves + delegates), not management tools.
+	// Non-main agents get conversations, read_conversation, start_conversation and ask_conversation (scoped to themselves + delegates), not management tools.
 	await h.pine.agents.run({ agent: "main", session: "tools", prompt: "hello", ...owner });
 	const mine = h.toolsOffered(h.mock.state.requests.at(-1));
 	await h.pine.agents.run({ agent: "helper", session: "tools", prompt: "hello", ...owner });
 	const theirs = h.toolsOffered(h.mock.state.requests.at(-1));
-	for (const name of ["conversations", "read_conversation", "ask_conversation"]) assert.deepEqual([mine.includes(name), theirs.includes(name)], [true, true], name);
+	for (const name of ["conversations", "read_conversation", "start_conversation", "ask_conversation"]) assert.deepEqual([mine.includes(name), theirs.includes(name)], [true, true], name);
 	for (const name of ["set_conversation", "remove_conversation", "rename_group", "remove_group"]) assert.deepEqual([mine.includes(name), theirs.includes(name)], [true, false], name);
 	// helper cannot read main's conversations (main is excluded from default delegates).
 	out = await as("helper")(call("read_conversation", { agent: "main", name: "main" }));
@@ -178,7 +178,7 @@ test("conversations: pine_conversations family and pine_list route to the same b
 	await h.pine.agents.run({ agent: "main", session: "tools", prompt: "hello", ...owner });
 	const declared = h.mock.state.requests.at(-1).body.tools.map((x: any) => x.function);
 	const family = declared.find((f: any) => f.name === "pine_conversations");
-	assert.deepEqual(family.parameters.properties.action.enum, ["read_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"]);
+	assert.deepEqual(family.parameters.properties.action.enum, ["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"]);
 	assert.deepEqual(Object.keys(family.parameters.properties).sort(), ["action", "agent", "before", "files", "group", "last", "message", "name", "pinned", "rename", "tab", "to", "wait"]);
 	assert.equal(declared.at(-1).name, "pine_conversations");
 	assert.ok(declared.find((f: any) => f.name === "pine_list").parameters.properties.what.items.enum.includes("conversations"));
@@ -641,4 +641,162 @@ test("conversations: a ~safe thread is read, closed and removed by its key; othe
 	assert.equal(h.pine.agents.existingKey("thread-other~safe", "helper"), "thread-other_safe");
 	await held("once more");
 	assert.equal(h.pine.agents.conversationKey(key, "helper"), "thread-okapi_safe");
+});
+
+test("start_conversation: non-main and main start persistent conversations without opening tabs, and enforce names/modes/taint/depth", async (t) => {
+	let yes = false;
+	const asked: any[] = [];
+	const h = await harness({
+		pine: { main: "main", limits: { maxDelegationDepth: 2 } },
+		agents: {
+			main: { agent: { mode: "auto" } },
+			dev: { agent: { mode: "auto", delegates: ["ops"] }, files: { "where.txt": "DEV-WORKSPACE\n" } },
+			ops: { agent: { mode: "auto", delegates: [] } },
+			safe: { agent: { mode: "safe", delegates: ["dev"] } },
+		},
+	});
+	t.after(() => h.close());
+	h.pine.bus.subscribe("approval/requested", (e) => {
+		asked.push(e.payload);
+		void h.pine.approvals.decide((e.payload as any).id, yes, "test", false);
+	});
+	const runTools = async (agent: string, session: string, ...tools: Array<{ name: string; args: Record<string, unknown> }>) => {
+		const res = await h.pine.agents.run({ agent, session, prompt: mockMsg([{ tools }]), ...owner });
+		return { res, out: h.toolResults().slice(-tools.length) };
+	};
+	const script = (name: string, steps: any[], text: string) => {
+		h.mock.state.scripts[name] = steps;
+		return `@@REF:${name}@@ ${text}`;
+	};
+
+	// Open a separate folder on dev:main so we can verify start_conversation uses dev's default workspace, not caller's folder.
+	const dirProject = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), ".pine-test-proj-")));
+	t.after(() => fs.rmSync(dirProject, { recursive: true, force: true }));
+	fs.writeFileSync(path.join(dirProject, "where.txt"), "PROJECT-FOLDER\n");
+	await h.pine.agents.setFolder("dev", "main", dirProject);
+	h.pine.agents.saveUiTabs([{ agent: "dev", session: "main" }], 0);
+	const tabs = () => h.pine.agents.uiTabs().tabs.map((x: any) => `${x.agent}:${x.session}`);
+
+	// Non-main agent starts a new persistent conversation of its own: runs in dev's workspace, returns answer, does NOT open a tab.
+	const calcPrompt = script("calcPrompt", [{ tools: [call("read", { path: "where.txt" })] }, { text: "20" }], "Calculate 10 + 10.");
+	let r = await runTools("dev", "main", call("start_conversation", { name: "calc", message: calcPrompt }));
+	assert.match(r.out[0], /\[calc\] 20/);
+	assert.ok(h.toolResult(/DEV-WORKSPACE/), "started conversation runs in target agent's default workspace, not caller's folder");
+	assert.deepEqual(tabs(), ["dev:main"], "start_conversation does not open a UI tab");
+	const calcConv = h.pine.agents.conversations("dev").find((c: any) => c.session === "calc");
+	assert.ok(calcConv && !calcConv.open && !calcConv.pinned && (calcConv.expires ?? 0) > Date.now(), "persisted as a normal unpinned conversation with expiry");
+
+	// Follow up with ask_conversation and inspect with read_conversation.
+	const addPrompt = script("addPrompt", [{ text: "25" }], "Now add 5.");
+	r = await runTools("dev", "main", call("ask_conversation", { name: "calc", message: addPrompt }));
+	assert.match(r.out[0], /\[calc\] 25/);
+	r = await runTools("dev", "main", call("read_conversation", { name: "calc" }));
+	assert.ok(r.out[0].includes("20") && r.out[0].includes("25"));
+
+	// Spaces/emoji names and reserved-prefix names ("thread-...") keep their display name and resolve cleanly.
+	r = await runTools(
+		"dev",
+		"main",
+		call("start_conversation", { name: "Math check 🧮", message: script("emojiStart", [{ text: "OK-EMOJI" }], "Check.") }),
+		call("start_conversation", { name: "thread-notes", message: script("threadPrefixStart", [{ text: "OK-PREFIX" }], "Notes.") }),
+	);
+	assert.match(r.out[0], /\[Math check 🧮\] OK-EMOJI/);
+	assert.match(r.out[1], /\[thread-notes\] OK-PREFIX/);
+	const prefixConv = h.pine.agents.conversations("dev").find((c: any) => c.name === "thread-notes");
+	assert.ok(prefixConv && !prefixConv.session.startsWith("thread-"), "reserved thread- prefix does not collide with delegate thread keys");
+	r = await runTools("dev", "main", call("ask_conversation", { name: "Math check 🧮", message: script("emojiFollow", [{ text: "FOLLOW-EMOJI" }], "Again.") }), call("read_conversation", { name: "thread-notes" }));
+	assert.match(r.out[0], /FOLLOW-EMOJI/);
+	assert.match(r.out[1], /OK-PREFIX/);
+
+	// No conflation: duplicate names, open empty tabs, and reserved names refuse; missing ask_conversation hints start_conversation.
+	h.pine.agents.saveUiTabs([{ agent: "dev", session: "main" }, { agent: "dev", session: "empty-tab" }], 0);
+	r = await runTools(
+		"dev",
+		"main",
+		call("start_conversation", { name: "calc", message: "dup" }),
+		call("start_conversation", { name: "Math check 🧮", message: "dup emoji" }),
+		call("start_conversation", { name: "empty-tab", message: "dup tab" }),
+		call("start_conversation", { name: "main", message: "reserved" }),
+		call("start_conversation", { name: "new", message: "reserved" }),
+		call("start_conversation", { name: "bad~key", message: "tilde" }),
+		call("ask_conversation", { name: "does-not-exist", message: "hi" }),
+	);
+	assert.match(r.out[0], /already has a conversation.*ask_conversation/i);
+	assert.match(r.out[1], /already has a conversation.*ask_conversation/i);
+	assert.match(r.out[2], /already has a conversation.*ask_conversation/i);
+	assert.match(r.out[3], /main/i);
+	assert.match(r.out[4], /reserved/i);
+	assert.match(r.out[5], /~/);
+	assert.match(r.out[6], /no conversation.*start_conversation/i);
+
+	// Cross-agent start_conversation (within delegates) supports files + give_files; same-agent files and unreachable agents refuse.
+	fs.writeFileSync(path.join(dirProject, "brief.txt"), "DEPLOY-BRIEF");
+	fs.writeFileSync(path.join(h.workspace("ops"), "receipt.txt"), "DEPLOY-RECEIPT");
+	const opsStart = script("opsStart", [{ tools: [call("give_files", { files: ["receipt.txt"] })] }, { text: "OPS-STARTED" }], "Start rollout thread.");
+	r = await runTools("dev", "main", call("start_conversation", { agent: "ops", name: "rollout", message: opsStart, files: ["brief.txt"] }));
+	assert.match(r.out.at(-1)!, /\[ops\/rollout\] OPS-STARTED/);
+	assert.match(r.out.at(-1)!, /receipt\.txt/);
+	r = await runTools(
+		"dev",
+		"main",
+		call("start_conversation", { name: "badfiles", message: "hi", files: ["brief.txt"] }),
+		call("start_conversation", { agent: "main", name: "nope", message: "hi" }),
+	);
+	assert.match(r.out[0], /share your workspace/i);
+	assert.match(r.out[1], /cannot reach main/i);
+
+	// Async wait: false creates the conversation and delivers the reply as a follow-up message.
+	await runTools("dev", "main", call("start_conversation", { name: "bg-calc", message: script("bgCalc", [{ text: "BG-42" }], "Async math."), wait: false }));
+	assert.ok(h.toolResult(/Started conversation "bg-calc"/), "async start_conversation returns immediately");
+	await until(() => h.pine.tasks.list({ agent: "dev", session: "main" }).some((x) => x.kind === "notify" && x.prompt.includes("BG-42") && x.status === "done"), 5000, "async start_conversation notify");
+
+	// Mode boundaries: safe agent cannot start a conversation on auto delegate; safe-overridden dev session cannot start an auto dev sibling.
+	r = await runTools("safe", "main", call("start_conversation", { agent: "dev", name: "escape", message: "hi" }));
+	assert.match(r.out[0], /wider than your current safe mode/i);
+	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "escape"), undefined);
+
+	h.pine.agents.setSessionMode("dev", "locked", "safe");
+	r = await runTools("dev", "locked", call("start_conversation", { name: "escape-self", message: "hi" }));
+	assert.match(r.out[0], /wider than your current safe mode/i);
+	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "escape-self"), undefined);
+
+	// Depth limit: maxDelegationDepth=2 stops a chain dev:main -> d1 -> d2 -> d3.
+	const d2Script = script("d2Script", [{ tools: [call("start_conversation", { name: "d3", message: "too deep" })] }, { text: "DEPTH-HIT" }], "Go deeper.");
+	const d1Script = script("d1Script", [{ tools: [call("start_conversation", { name: "d2", message: d2Script })] }, { text: "D1-DONE" }], "Start d2.");
+	r = await runTools("dev", "main", call("start_conversation", { name: "d1", message: d1Script }));
+	assert.match(r.out[0], /D1-DONE/);
+	assert.ok(h.toolResult(/depth limit/i), "nested start_conversation stopped at maxDelegationDepth");
+	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "d3"), undefined);
+
+	// Taint guard:
+	// 1) Clean caller starts a conversation that becomes tainted (reads a ~u session) -> caller becomes tainted on reply.
+	await h.pine.agents.run({ agent: "dev", session: "outside-src", prompt: "outside event", trust: "untrusted" });
+	const taintChild = script("taintChild", [{ tools: [call("read_conversation", { name: "outside-src~u" })] }, { text: "READ-OUTSIDE" }], "Inspect outside-src~u.");
+	r = await runTools("dev", "main", call("start_conversation", { name: "reads-outside", message: taintChild }));
+	assert.match(r.out.at(-1)!, /\[reads-outside\] READ-OUTSIDE/);
+	assert.ok(h.pine.agents.outsideMark("dev", "main"), "caller marked tainted when started conversation becomes tainted");
+
+	// 2) Caller now tainted -> start_conversation asks approval (denial creates nothing; approval creates and marks target tainted).
+	yes = false;
+	asked.length = 0;
+	r = await runTools("dev", "main", call("start_conversation", { name: "blocked-taint", message: "hi" }));
+	assert.equal(asked.length, 1);
+	assert.equal(asked[0].tool, "start_conversation");
+	assert.match(asked[0].why, /outside content/i);
+	assert.match(r.out[0], /not approved/i);
+	assert.equal(h.pine.agents.conversations("dev").find((c: any) => c.session === "blocked-taint"), undefined, "denied call creates nothing");
+
+	yes = true;
+	r = await runTools("dev", "main", call("start_conversation", { name: "allowed-taint", message: script("taintAllow", [{ text: "TAINTED-OK" }], "Go.") }));
+	assert.match(r.out[0], /\[allowed-taint\] TAINTED-OK/);
+	assert.ok(h.pine.agents.outsideMark("dev", "allowed-taint"), "new conversation started by tainted caller is marked tainted");
+
+	// Plan mode refuses start_conversation; pine_conversations family routes start_conversation identically.
+	h.pine.agents.setSessionMode("ops", "planning", "plan");
+	r = await runTools("ops", "planning", call("start_conversation", { name: "in-plan", message: "hi" }));
+	assert.match(r.out[0], /plan mode/i);
+	assert.equal(h.pine.agents.conversations("ops").find((c: any) => c.session === "in-plan"), undefined);
+
+	r = await runTools("ops", "main", call("pine_conversations", { action: "start_conversation", name: "via-family", message: script("famStart", [{ text: "FAM-OK" }], "Hi.") }));
+	assert.match(r.out[0], /\[via-family\] FAM-OK/);
 });

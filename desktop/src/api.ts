@@ -5,6 +5,33 @@ import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
 import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
+
+export interface ReleaseHighlight {
+	prNumber?: number;
+	title: string;
+	description?: string;
+	imageUrl: string;
+	videoUrl?: string;
+	prUrl: string;
+}
+
+export interface ReleaseChange {
+	text: string;
+	kind?: string;
+	prNumber?: number;
+	prUrl?: string;
+}
+
+export interface ReleaseSummary {
+	version: string;
+	tag: string;
+	name: string;
+	publishedAt: string;
+	url: string;
+	highlights: ReleaseHighlight[];
+	changes: ReleaseChange[];
+	totalChanges: number;
+}
 export interface GitPrBrief {
 	/** Pull request number on GitHub. */
 	number: number;
@@ -162,7 +189,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; compact?: boolean; compaction?: CompactionMeta; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -198,6 +225,10 @@ export interface AgentInfo {
 	mode: Mode;
 	thinking: string;
 	delegates: string[];
+	/** Number of enabled event subscriptions reaching this agent (its own plus global ones), when > 0. */
+	subscriptions?: number;
+	/** True while the owner has paused this agent's event subscriptions. */
+	subscriptionsPaused?: boolean;
 	/** Why its model cannot answer, where the daemon can tell: no sign-in, or the stand-in's command is missing. */
 	modelProblem?: string;
 }
@@ -315,6 +346,19 @@ export interface AskedQuestion {
 	when?: number;
 }
 
+export interface ApprovalFact {
+	label: string;
+	value: string;
+	mono?: boolean;
+}
+
+export interface ApprovalDetails {
+	headline: string;
+	facts?: ApprovalFact[];
+	code?: string;
+	more?: { label: string; text: string; mono?: boolean };
+}
+
 export interface Approval {
 	/** What `why` warns of, as values: the list of several requests marks each with them. */
 	critical?: boolean;
@@ -325,6 +369,7 @@ export interface Approval {
 	root?: number;
 	tool: string;
 	summary: string;
+	details?: ApprovalDetails;
 	why: string;
 	/** When an unanswered request counts as no. */
 	expires?: number;
@@ -534,9 +579,9 @@ export interface AgentDetail {
 	read: string[];
 	write: string[];
 	/** What pine removes by itself that this agent sets differently, and the folders of its workspace swept by age. */
-	cleanup?: { conversationDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
+	cleanup?: { conversationDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
 	/** The settings for all agents, which hold where it sets nothing. */
-	defaultCleanup?: { conversationDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
+	defaultCleanup?: { conversationDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
 	holdings: { conversations: string[]; sources: string[]; servers: string[]; schedules: string[]; skills: string[]; designs?: string[]; routes: string[]; files: number; outside: boolean };
 	files: { instructions?: string; soul?: string; tooling?: string; memory?: string; rules?: string };
 }
@@ -559,6 +604,8 @@ export interface TrashEntry {
 	path: string;
 	homePath: string;
 	original: string;
+	kind?: "workspace" | "session";
+	label?: string;
 	folder: boolean;
 	bytes: number;
 	files: number;
@@ -730,6 +777,7 @@ export interface Provider {
 	via?: "oauth" | "api_key";
 	models: number;
 	oauth: boolean;
+	apiKey?: boolean;
 }
 
 /** A program of the Agent Client Protocol the owner installed (src/acp.ts): another company's agent, used as a model. */
@@ -987,7 +1035,7 @@ export const api = {
 	agents: () => get<AgentInfo[]>("/agents"),
 	status: () => get<Status>("/status"),
 	models: () => get<string[]>("/models"),
-	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions`),
+	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
@@ -1181,6 +1229,35 @@ export const api = {
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
+	/** Recent stable GitHub release summaries (newest first, cached on the daemon); falls back to latestRelease on older daemons. */
+	releases: async (fresh = false): Promise<ReleaseSummary[]> => {
+		try {
+			const res = await get<{ releases: ReleaseSummary[] }>(`/releases/list${fresh ? "?fresh=1" : ""}`);
+			if (Array.isArray(res?.releases)) return res.releases;
+		} catch { /* fall back to single latest release */ }
+		const latest = await api.latestRelease(fresh);
+		return latest ? [latest] : [];
+	},
+	/** Lazily enrich one cached release's gist highlight videos by tag (`vX.Y.Z`). */
+	releaseByTag: async (tag: string): Promise<ReleaseSummary | null> => {
+		try {
+			const res = await get<{ release: ReleaseSummary | null }>(`/releases/tag?tag=${e(tag)}`);
+			return res?.release ?? null;
+		} catch {
+			return null;
+		}
+	},
+	/** Latest stable GitHub release summary (cached on the daemon), or null when unavailable/unsupported. */
+	latestRelease: async (fresh = false): Promise<ReleaseSummary | null> => {
+		try {
+			const res = await get<{ release: ReleaseSummary | null }>(`/releases/latest${fresh ? "?fresh=1" : ""}`);
+			return res?.release ?? null;
+		} catch {
+			return null;
+		}
+	},
+	/** Cached release highlight media bytes from an allowlisted GitHub media host. */
+	releaseMedia: (url: string) => get<{ mime: string; base64: string }>(`/releases/media?url=${e(url)}`),
 	/** A daemon media endpoint's bytes and MIME type (the paths `media.*` builds). */
 	mediaBytes: (path: string) => get<{ mime: string; base64: string }>(path),
 	/** The file on disk behind a daemon media path (for "Show in Finder / Explorer / Files"), or undefined when none exists. */
@@ -1226,7 +1303,7 @@ export const api = {
 	settings: () => get<Setting[]>("/settings"),
 	storage: () => get<Storage>("/storage"),
 	trash: () => get<TrashList>("/storage/trash"),
-	restoreTrash: (agent: string, path: string) => post<{ restored: string }>("/storage/trash/restore", { agent, path }),
+	restoreTrash: (agent: string, path: string) => post<{ restored: string; kind?: "workspace" | "session" }>("/storage/trash/restore", { agent, path }),
 	deleteTrash: (agent: string, path: string) => post<{ freed: number }>("/storage/trash/delete", { agent, path }),
 	emptyTrash: (agent?: string) => post<{ freed: number; removed: number }>("/storage/trash/empty", agent ? { agent } : {}),
 	tidy: () => post<Record<string, number | boolean>>("/storage/tidy"),
@@ -1244,6 +1321,7 @@ export const api = {
 	// What it is for is the first paragraph of `instructions` (the daemon's `purposeOf`).
 	createAgent: (body: { id: string; instructions: string; model?: string; tools?: string[] }) => post<{ id: string; workspace: string }>("/agents", body),
 	updateAgent: (agent: string, change: Record<string, unknown>) => post<{ lines: string[]; warnings: string[] }>(`${a(agent)}/update`, change),
+	setSubscriptionsPaused: (agent: string, paused: boolean) => post<{ subscriptions: number; subscriptionsPaused: boolean }>(`${a(agent)}/subscriptions`, { paused }),
 	// Another id for an agent: its own address, with the agent's name once more ("rename" is a conversation's).
 	renameAgent: (agent: string, to: string) => post<{ id: string; routes: string[]; addresses: string[]; problem?: string }>(`${a(agent)}/id`, { agent, to }),
 	eraseAgent: (agent: string, keepFiles: boolean) => post<{ kept?: string; problem?: string }>(`${a(agent)}/erase`, { agent, keepFiles }),
@@ -1313,6 +1391,8 @@ export interface BrowserState {
 	room?: string;
 	/** The browser is the owner's own (Chrome, Brave, Edge with pine's extension): its pages are tabs there, and none is drawn here. */
 	own?: boolean;
+	/** A navigation the owner started is still waiting for the page to commit. */
+	loading?: boolean;
 	/** Why the last thing asked for was not done. */
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first. */

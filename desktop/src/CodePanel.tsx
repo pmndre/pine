@@ -18,6 +18,8 @@ import { SideSheet } from "@/components/side-sheet";
 import { api, type Change, type GitBrief, type GitPrBrief, media, type TranscriptEntry } from "./api.ts";
 import { AgentView } from "./AgentView.tsx";
 import { Editor } from "./Editor.tsx";
+import { Markdown, type Where } from "./markdown.tsx";
+import { isMarkdownFile } from "./markdown-clean.ts";
 import { BoardTab } from "./Board.tsx";
 import { bridge } from "./bridge.ts";
 import { onMediaContextMenu } from "./media-menu.ts";
@@ -378,7 +380,7 @@ export function ChangesGitDetail({ git, repo }: { git: GitBrief; repo?: string }
 }
 
 /** What differs from the last commit, from where a worktree's branch left its base, or from before the owner's last message. */
-function Changes({ tab, range, openFile }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void }) {
+function Changes({ tab, range, openFile, onSinceBase }: { tab: Tab; range: ChangesRange; openFile: (file: string) => void; onSinceBase: () => void }) {
 	const turn = range === "turn";
 	const base = range === "base" ? ("base" as const) : undefined;
 	const list = useLoad(async () => (turn ? { ...(await api.turn(tab.agent, tab.session)), repo: true, branch: undefined as string | undefined, worktree: undefined, since: undefined } : { ...(await api.changes(tab.agent, tab.session, base)), note: undefined as string | undefined, prompt: undefined as string | undefined }), [tab.key, tab.codeTick, range]);
@@ -418,7 +420,7 @@ function Changes({ tab, range, openFile }: { tab: Tab; range: ChangesRange; open
 			{git && (git.pr || (git.stack && git.stack.size > 1)) ? <ChangesGitDetail git={git} repo={repo} /> : null}
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
 				{data.note ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">{data.note}</p> : null}
-				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle></EmptyHeader></Empty>}
+				{data.files.length ? <Listbox aria-label={turn ? "Files the last message changed" : base ? "Files the branch changed" : "Changed files"} className="outline-none" {...LISTBOX} onValueChange={onPick(setFile)}>{data.files.map((c) => <ChangeRow key={c.path} c={c} />)}</Listbox> : <Empty><EmptyHeader><EmptyMedia variant="icon"><CheckIcon /></EmptyMedia><EmptyTitle>{turn ? "The last message changed no files" : data.since ? `Nothing changed since ${shortBase(data.since.base)}` : "Nothing changed since the last commit"}</EmptyTitle>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyDescription>{plural(data.worktree.ahead, "commit")} ahead of {shortBase(data.worktree.base)}.</EmptyDescription> : null}</EmptyHeader>{!turn && !data.since && data.worktree && data.worktree.ahead > 0 ? <EmptyContent><Button variant="outline" size="sm" data-action="since-base" onClick={onSinceBase}>Show since {shortBase(data.worktree.base)}</Button></EmptyContent> : null}</Empty>}
 				{data.more ? <p className="px-3 py-2.5 text-sm text-muted-foreground select-text">… and more.</p> : null}
 			</ScrollContent></ScrollArea>
 		</>
@@ -523,6 +525,8 @@ function Dir({ tab, dir, depth, tick, onLoad, rows }: { tab: Tab; dir: string; d
 	);
 }
 
+export { isMarkdownFile };
+
 /** What a file's text comes with when it is read: how large it is, and why it is not shown or not changed where it is not. */
 export type FileRead = { text?: string; size: number; binary: boolean; truncated: boolean; secret?: true; locked?: "settings" | "pine" };
 
@@ -537,6 +541,8 @@ export interface FileSource {
 	write(file: string, text: string): Promise<unknown>;
 	/** The address a picture, a video or a sound of that place is shown from. */
 	media(file: string): string;
+	/** Conversation context so relative workspace media inside rendered Markdown loads safely. */
+	where?: Where;
 	/** The folder the files lie in, on a computer that can show one in its file manager. */
 	root?: string;
 	/** Download this file when viewing a remote environment (replaces Show in Finder). */
@@ -561,6 +567,7 @@ const conversationFiles = (tab: Tab): FileSource => ({
 	read: (file) => api.file(tab.agent, tab.session, file),
 	write: (file, text) => api.writeFile(tab.agent, tab.session, file, text),
 	media: (file) => media.workspace(tab.agent, file, tab.session),
+	where: { agent: tab.agent, session: tab.session },
 	root: tab.folder ?? tab.workspace,
 	download: (file) => downloadFromView(`/agents/${encodeURIComponent(tab.agent)}/view/download`, { session: tab.session, paths: [file] }, file.slice(file.lastIndexOf("/") + 1)),
 	tick: tab.codeTick,
@@ -582,6 +589,11 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 	const setBase = (base?: string) => edit({ base });
 	const [saving, setSaving] = useState(false);
 	const [downloading, setDownloading] = useState(false);
+	const markdownFile = isMarkdownFile(file);
+	const [mode, setMode] = useState<"preview" | "edit">(markdownFile ? "preview" : "edit");
+	useEffect(() => {
+		setMode(markdownFile ? "preview" : "edit");
+	}, [file, markdownFile]);
 	// By its name a picture, a video or a sound, unless it turned out to be text or to hold a secret.
 	const kind = disk.data && (disk.data.secret || !disk.data.binary) ? undefined : mediaKind(file);
 	const text = disk.data?.text;
@@ -624,6 +636,8 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 		}
 	};
 	const shown = !kind && !disk.error && disk.data && !disk.data.binary && !disk.data.secret;
+	const currentText = dirty ? draft! : (base ?? text ?? "");
+	const previewMarkdown = Boolean(shown && markdownFile && mode === "preview");
 	return (
 		<>
 			<div className={SUB} data-slot="file-view" data-path={file}>
@@ -633,6 +647,12 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 				{disk.data?.truncated ? <Badge variant="secondary">too large to edit</Badge> : null}
 				{locked && shown ? <HoverTooltip><TooltipTrigger render={<Badge variant="secondary" data-locked={locked} />}>read-only</TooltipTrigger><TooltipContent>{LOCKED[locked]}</TooltipContent></HoverTooltip> : null}
 				{kind && disk.data ? <Badge variant="secondary">{size(disk.data.size)}</Badge> : null}
+				{shown && markdownFile ? (
+					<ToggleGroup aria-label="Markdown view" variant="outline" size="sm" value={[mode]} onValueChange={(v) => v[0] && setMode(v[0] as "preview" | "edit")}>
+						<ToggleGroupItem value="preview" data-mode="preview">Preview</ToggleGroupItem>
+						<ToggleGroupItem value="edit" data-mode="edit">{disk.data!.truncated || locked ? "Source" : "Edit"}</ToggleGroupItem>
+					</ToggleGroup>
+				) : null}
 				{root && local ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" onClick={() => void bridge.reveal(`${root}/${file}`)} aria-label={SHOW_IN[store.platform] ?? SHOW_IN.darwin}><ExternalLinkIcon /></Button>} /><TooltipContent>{SHOW_IN[store.platform] ?? SHOW_IN.darwin}</TooltipContent></HoverTooltip> : null}
 				{canDownload ? <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="download" disabled={downloading} onClick={() => void doDownload()} aria-label="Download"><DownloadIcon /></Button>} /><TooltipContent>Download</TooltipContent></HoverTooltip> : null}
 				{!shown || locked ? null : <Button variant={dirty ? "default" : "ghost"} size="xs" data-action="save" disabled={!dirty || saving} onClick={() => void save()}><SaveIcon data-icon="inline-start" />Save</Button>}
@@ -648,9 +668,17 @@ export function FileView({ source, at, file, close }: { source: FileSource; at: 
 			{/* The editor scrolls itself (CodeMirror draws only the lines in view): around it nothing scrolls. */}
 			{kind && source.fill ? (
 				<MediaFile kind={kind} src={source.media(file)} name={file} fill />
+			) : previewMarkdown ? (
+				<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ScrollContent className="flex min-h-full flex-col">
+						<article data-slot="file-markdown" className="mx-auto w-full max-w-3xl px-5 py-4 text-read select-text [&_table]:wrap-break-word [&_table_:is(a,code)]:wrap-break-word">
+							<Markdown text={currentText} where={source.where} />
+						</article>
+					</ScrollContent>
+				</ScrollArea>
 			) : shown ? (
 				<div className="flex min-h-0 flex-1 flex-col">
-					<Editor file={file} text={dirty ? draft! : (base ?? text ?? "")} readOnly={disk.data!.truncated || Boolean(locked)} scrollTop={store.scrollOf(`file:${at}:${file}`)} onScroll={(top) => store.setScroll(`file:${at}:${file}`, top)} onChange={setDraft} onSave={() => void save()} />
+					<Editor file={file} text={currentText} readOnly={disk.data!.truncated || Boolean(locked)} scrollTop={store.scrollOf(`file:${at}:${file}`)} onScroll={(top) => store.setScroll(`file:${at}:${file}`, top)} onChange={setDraft} onSave={() => void save()} />
 				</div>
 			) : (
 			<ScrollArea className="flex min-h-0 min-w-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade"><ScrollContent className="flex min-h-full flex-col">
@@ -908,7 +936,7 @@ function Running({ tab }: { tab: Tab }) {
 /** A worktree's base as the header names it: a branch by its name, a commit by its short sha. */
 const shortBase = (base: string) => (/^[0-9a-f]{40,}$/i.test(base) ? base.slice(0, 7) : base);
 
-const RANGE_LABELS: Record<ChangesRange, string> = { changes: "All changes", base: "Since base", turn: "Last turn" };
+const RANGE_LABELS: Record<ChangesRange, string> = { base: "Since base", changes: "Uncommitted", turn: "Last turn" };
 
 export function CodePanel({ tab }: { tab: Tab }) {
 	useModel(tab);
@@ -941,7 +969,7 @@ export function CodePanel({ tab }: { tab: Tab }) {
 					<ScrollArea className="flex min-w-0 flex-initial flex-col *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 					<ScrollContent className="min-w-fit pb-1.5">
 					{/* Since base and Last turn are ranges of Changes, chosen inside that view: one tab for all three. */}
-					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v as CodeView)}>
+					<Tabs value={view === "turn" || view === "base" ? "changes" : view} onValueChange={(v) => setView(v === "changes" ? store.lastChangesRange : (v as CodeView))}>
 						<TabsList variant="line" activateOnFocus>
 							<TabsTrigger value="changes" data-view="changes">Changes</TabsTrigger>
 							<TabsTrigger value="files" data-view="files">Files</TabsTrigger>
@@ -983,14 +1011,14 @@ export function CodePanel({ tab }: { tab: Tab }) {
 				<AgentView tab={tab} />
 			) : range ? (
 				<>
-					{/* Which changes: all that git knows of in the folder, all the worktree's branch did since its base, or what the owner's last message changed. */}
+					{/* Which changes: all the worktree's branch did since its base, uncommitted work since HEAD, or what the owner's last message changed. */}
 					<div className={SUB}>
 						<ToggleGroup aria-label="Which changes" variant="outline" size="sm" value={[range]} onValueChange={(v) => v[0] && setView(v[0] as CodeView)}>
 							{changeRanges(tab).map((r) => <ToggleGroupItem key={r} value={r} data-range={r}>{RANGE_LABELS[r]}</ToggleGroupItem>)}
 						</ToggleGroup>
 					</div>
 					{/* Keyed by range: a switch starts from the skeleton, never from the last range's rows. */}
-					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} />
+					<Changes key={range} tab={tab} range={range} openFile={(f) => (setFile(f), setView("files"))} onSinceBase={() => setView("base")} />
 				</>
 			) : view === "files" ? (
 				<Files tab={tab} file={openFile} setFile={setFile} />

@@ -7,6 +7,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
+import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
@@ -289,12 +290,23 @@ export class HttpServer {
 				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
 				// What pine has to tell or ask at a start, for every UI the same list (src/notices.ts).
 				if (url.pathname === "/notices") return send(200, { notices: (await this.notices?.open()) ?? [] });
+				// GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
+				if (url.pathname === "/releases/list") return send(200, { releases: await recentReleases(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
+				if (url.pathname === "/releases/tag") return send(200, { release: await releaseByTag(this.cfg.home, q.get("tag") ?? "") });
+				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
+				if (url.pathname === "/releases/media") {
+					const target = q.get("url") ?? "";
+					return sendPicture(await releaseMedia(this.cfg.home, target));
+				}
 				if (url.pathname === "/agents") {
 					// (`modelProblem` only where there is one: why that agent's model cannot answer.)
 					const problems = await this.manager.modelProblems();
 					const mainId = mainAgentId(this.cfg);
 					const onboarded = this.manager.onboarded();
-					return send(200, Object.values(this.cfg.agents).map((a) => ({ id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) })));
+					return send(200, Object.values(this.cfg.agents).map((a) => {
+						const subs = this.sources?.subscriptionSummary(a.id);
+						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(subs?.paused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
+					}));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, await this.manager.availableModels());
@@ -343,7 +355,7 @@ export class HttpServer {
 					};
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
-						if (sub === "sessions") return send(200, this.manager.conversations(needAgent()));
+						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1" }));
 						if (sub === "groups") return send(200, this.manager.groupList(needAgent()));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {
@@ -676,6 +688,13 @@ export class HttpServer {
 				} catch (e) {
 					throw new HttpError(400, errText(e));
 				}
+			}
+			if (parts[0] === "agents" && parts[2] === "subscriptions" && parts.length === 3) {
+				if (!this.sources) throw new HttpError(404, "not found");
+				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				if (typeof body.paused !== "boolean") throw new HttpError(400, "paused (boolean) required");
+				const res = await this.sources.setSubscriptionsPaused(parts[1], body.paused);
+				return send(200, { subscriptions: res.count, subscriptionsPaused: res.paused });
 			}
 			if (parts[0] === "agents" && (parts[2] === "subscribe" || parts[2] === "unsubscribe") && parts.length === 3) {
 				if (!this.sources) throw new HttpError(404, "not found");

@@ -63,6 +63,12 @@ export const type: SourceType = {
 			return {
 				options: { ...o, run },
 				does: [`start this command and keep it running, unattended, with the rights of ${setup.agent}'s shell (the agent's sandbox): ${run}`, `report ${o.match ? `every line it prints in which /${o.match}/ finds something` : "every line it prints"}, at most ${perMinute} a minute`, "start it again whenever it ends"],
+				facts: [
+					{ label: "Command", value: run, mono: true },
+					{ label: "Mode", value: `Continuous (restarts on exit, max ${perMinute}/min)` },
+					{ label: "Watches", value: o.match ? `Lines matching /${o.match}/` : "Every printed line" },
+					{ label: "Rights", value: `${setup.agent}'s shell (sandbox)` },
+				],
 				opens: true,
 				tell: "It runs from now on; what it prints from here on is reported, line by line. The sources tool shows whether it is running.",
 			};
@@ -74,6 +80,12 @@ export const type: SourceType = {
 		return {
 			options: { ...o, run },
 			does: [`run this command every ${every}, unattended, with the rights of ${setup.agent}'s shell (the agent's sandbox): ${run}`, `report when ${o.match ? `what /${o.match}/ finds in what it prints` : "what it prints"} or the exit code changes`],
+			facts: [
+				{ label: "Command", value: run, mono: true },
+				{ label: "Schedule", value: `Every ${every}` },
+				{ label: "Watches", value: o.match ? `Matches for /${o.match}/ or exit code` : "Output or exit code changes" },
+				{ label: "Rights", value: `${setup.agent}'s shell (sandbox)` },
+			],
 			opens: true,
 			tell: "The first run is the starting point and reports nothing; from then on only a change does. The sources tool shows how the last run went.",
 		};

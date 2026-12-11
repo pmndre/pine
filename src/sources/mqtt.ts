@@ -51,7 +51,17 @@ export const type: SourceType = {
 		if (!topics.length) throw new Error(`needs "topics": which MQTT topics to listen to`);
 		if (o.minInterval) parseDuration(o.minInterval);
 		const publish = (Array.isArray(o.publish) ? o.publish : []).map((t: string) => String(t).trim()).filter(Boolean);
-		return { options: { ...o, topics, ...(publish.length ? { publish } : {}) }, does: [`connect to the MQTT broker ${url.host}${o.username ? ` as ${o.username}` : ""} and listen to ${topics.join(", ")}`, ...(publish.length ? [`let the agent send messages to ${publish.join(", ")}, which can switch and control devices`] : []), ...(o.password ? ["with the password given"] : []), ...(o.insecureTls ? ["without checking its certificate"] : [])], opens: true };
+		return {
+			options: { ...o, topics, ...(publish.length ? { publish } : {}) },
+			does: [`connect to the MQTT broker ${url.host}${o.username ? ` as ${o.username}` : ""} and listen to ${topics.join(", ")}`, ...(publish.length ? [`let the agent send messages to ${publish.join(", ")}, which can switch and control devices`] : []), ...(o.password ? ["with the password given"] : []), ...(o.insecureTls ? ["without checking its certificate"] : [])],
+			facts: [
+				{ label: "Broker", value: `${url.host}${o.username ? ` (as ${o.username})` : ""}`, mono: true },
+				{ label: "Topics", value: topics.join(", "), mono: true },
+				...(publish.length ? [{ label: "Publish", value: `${publish.join(", ")} (can control devices)`, mono: true }] : []),
+				...(o.insecureTls ? [{ label: "TLS", value: "Certificate check disabled" }] : []),
+			],
+			opens: true,
+		};
 	},
 };
 

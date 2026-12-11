@@ -579,6 +579,13 @@ function General() {
 							/>
 						</Control>
 					</Field>
+					<Field orientation="horizontal" data-find="hover-previews">
+						<FieldContent>
+							<FieldLabel htmlFor={`${field}-hover-previews`}>Show sidebar previews on hover</FieldLabel>
+							<FieldDescription>When on, hovering a conversation in the sidebar opens a preview card with recent messages and live status. Open chat tabs always show a preview on hover.</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-hover-previews`} checked={s.hoverPreviews} onCheckedChange={(hoverPreviews) => void setPref({ hoverPreviews })} />
+					</Field>
 					{toolCalls ? <SettingRow s={toolCalls} reload={settings.reload} /> : null}
 					<Field orientation="horizontal" data-find="question-cards">
 						<FieldContent>
@@ -1557,7 +1564,7 @@ function StoragePage() {
 	const byKey = new Map(cleanupList.map((x) => [x.key, x]));
 	const pick = (keys: string[]) => keys.map((k) => byKey.get(k)).filter((x): x is Setting => Boolean(x));
 	const workspaceKeys = ["cleanup.tidy", "cleanup.idleDays", "cleanup.designDays", "cleanup.trashDays", "cleanup.reviewDays"];
-	const historyKeys = ["cleanup.conversationDays", "cleanup.runDays", "cleanup.worktreeDays"];
+	const historyKeys = ["cleanup.conversationDays", "cleanup.ephemeralDays", "cleanup.runDays", "cleanup.worktreeDays"];
 	const seen = new Set([...workspaceKeys, ...historyKeys]);
 	const workspaceCleanup = pick(workspaceKeys);
 	const historyCleanup = pick(historyKeys);
@@ -1783,7 +1790,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 							</Field>
 						)
 					) : !state?.done && !error ? (
-						<div className="flex items-center gap-2 text-muted-foreground"><Pulse label="Loading" /> {state?.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
+						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {state?.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
 					{state?.done && !state.error ? (
 						<Alert data-tone="good">
@@ -1804,7 +1811,7 @@ function SignIn({ provider, type, reload }: { provider: string; type?: "api_key"
 /** One provider: whether you are signed in, and the way in (a sign-in in the browser, or an API key). */
 function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 	const name = providerName(p);
-	const about = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? "Sign in with your account or paste an API key" : "Paste an API key to connect");
+	const about = p.signedIn ? `Signed in · ${plural(p.models, "model")}` : providerAbout(p) ?? (p.oauth ? (p.apiKey === false ? "Sign in with your account" : "Sign in with your account or paste an API key") : "Paste an API key to connect");
 	return (
 		<SettingsItem
 			variant="default"
@@ -1824,10 +1831,12 @@ function ProviderRow({ p, reload }: { p: Provider; reload: () => void }) {
 						<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="oauth" reload={reload} /></DialogContent>
 					</Dialog>
 				) : null}
-				<Dialog onOpenChange={(open) => open || reload()}>
-					<DialogTrigger render={<Button variant="outline" size="sm" data-action="api-key" />}>{p.signedIn ? "New API key" : "API key"}</DialogTrigger>
-					<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
-				</Dialog>
+				{p.apiKey !== false ? (
+					<Dialog onOpenChange={(open) => open || reload()}>
+						<DialogTrigger render={<Button variant="outline" size="sm" data-action="api-key" />}>{p.signedIn ? "New API key" : "API key"}</DialogTrigger>
+						<DialogContent showCloseButton={false} className="sm:max-w-xl"><SignIn provider={p.id} type="api_key" reload={reload} /></DialogContent>
+					</Dialog>
+				) : null}
 			</>}
 		/>
 	);
@@ -2212,7 +2221,7 @@ function AcpSignInDialog({ acp }: { acp: AcpPrograms }) {
 							<FieldDescription>After you sign in, the page will show you a code. Paste it here.</FieldDescription>
 						</Field>
 					) : s.step !== "failed" && s.step !== "terminal" ? (
-						<div className="flex items-center gap-2 text-muted-foreground"><Pulse label="Loading" /> {s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
+						<div className="flex items-start gap-2 text-muted-foreground"><Pulse label="Loading" className="translate-y-1.5" /> {s.url ? "Waiting for you to sign in in the browser…" : "Starting…"}</div>
 					) : null}
 				</FieldGroup>
 				<DialogFooter>
@@ -2526,7 +2535,9 @@ function NewDecision({ servers, signedIn, made }: { servers: string[]; signedIn:
 						</Field>
 						<Field orientation="horizontal">
 							<Switch id={`${field}-local`} checked={f.local} onCheckedChange={(local) => setF({ ...f, local })} />
-							<FieldLabel htmlFor={`${field}-local`}>On my network, under a name that does not look local (Tailscale)</FieldLabel>
+							<FieldContent>
+								<FieldLabel htmlFor={`${field}-local`}>On my network, under a name that does not look local (Tailscale)</FieldLabel>
+							</FieldContent>
 						</Field>
 						<Field>
 							<FieldLabel htmlFor={`${field}-key`}>Key</FieldLabel>

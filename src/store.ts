@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { silent } from "./silent.ts";
 import type { AskedQuestion, PineEvent, PublishOptions, Task, TaskStatus, Trust } from "./types.ts";
 import { errText, promptTopic, topicMatches, type Logger } from "./util.ts";
 
@@ -213,7 +214,7 @@ export class Bus {
 		return row ? this.fromRow(row) : undefined;
 	}
 
-	query(q: { topic?: string; after?: number; limit?: number; trace?: number } = {}): PineEvent[] {
+	query(q: { topic?: string; after?: number; limit?: number; trace?: number; allowTopic?: (topic: string) => boolean; allow?: (event: PineEvent) => boolean } = {}): PineEvent[] {
 		if (q.trace !== undefined && (!Number.isSafeInteger(q.trace) || q.trace < 1)) return [];
 		const fallback = q.trace !== undefined ? 1000 : 100;
 		const n = q.limit ?? fallback;
@@ -241,17 +242,19 @@ export class Bus {
 		const tail = `${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY id ${asc ? "ASC" : "DESC"}`;
 		const pattern = q.topic && /[+#]/.test(q.topic) ? q.topic : undefined;
 		let events: PineEvent[];
-		if (!pattern) events = this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
+		if (!pattern && !q.allowTopic && !q.allow) events = this.db.prepare(`${cte}SELECT * FROM events${tail} LIMIT ?`).all(...args, limit).map((r) => this.fromRow(r));
 		else {
 			// No fixed scan window: rows that do not match are skipped, however many there are, and
-			// only their id and topic are read. The payloads of the matches are fetched after.
-			const ids: number[] = [];
+			// only their id and topic are read; payloads are loaded only for matching rows.
+			events = [];
 			for (const r of this.db.prepare(`${cte}SELECT id, topic FROM events${tail}`).iterate(...args) as Iterable<{ id: number; topic: string }>) {
-				if (!topicMatches(pattern, r.topic)) continue;
-				ids.push(r.id);
-				if (ids.length >= limit) break;
+				if (pattern && !topicMatches(pattern, r.topic)) continue;
+				if (q.allowTopic && !q.allowTopic(r.topic)) continue;
+				const e = this.get(r.id);
+				if (!e || (q.allow && !q.allow(e))) continue;
+				events.push(e);
+				if (events.length >= limit) break;
 			}
-			events = ids.flatMap((id) => this.get(id) ?? []);
 		}
 		return asc ? events : events.reverse();
 	}
@@ -544,6 +547,65 @@ export class TaskStore {
 		});
 	}
 
+	/**
+	 * Standalone top-level ephemeral sessions (`_t<id>`, `depth = 0`, no parent) worth showing in a UI:
+	 * currently active (`pending`/`running`), failed, replied with something other than `NO_REPLY`/`SILENT`,
+	 * had an owner prompt, or pinned. Sub-agents, delegated children, and silent `NO_REPLY` checks stay hidden.
+	 */
+	ephemeralSessions(agent: string, pinned: ReadonlySet<string> = new Set()): Array<{ session: string; tasks: number; last: number; finished: number; topic?: string }> {
+		const rows = this.db
+			.prepare(
+				"SELECT session, kind, status, result, created, finished, prompt, meta FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND depth = 0 AND parent IS NULL ORDER BY id ASC",
+			)
+			.all(agent) as Array<{ session: string; kind: string; status: string; result: string | null; created: number; finished: number | null; prompt: string; meta: string | null }>;
+		const bySession = new Map<string, { tasks: number; last: number; finished: number; notable: boolean; topic?: string }>();
+		for (const r of rows) {
+			let entry = bySession.get(r.session);
+			if (!entry) {
+				entry = { tasks: 0, last: 0, finished: 0, notable: pinned.has(r.session) };
+				bySession.set(r.session, entry);
+			}
+			entry.tasks++;
+			if (r.created > entry.last) entry.last = r.created;
+			let meta: { body?: unknown; quotes?: unknown[]; compact?: unknown; restoredAt?: unknown } | undefined;
+			if (r.meta) {
+				try {
+					meta = JSON.parse(r.meta);
+				} catch {}
+			}
+			const endAt = Math.max(r.finished ?? r.created, typeof meta?.restoredAt === "number" ? meta.restoredAt : 0);
+			if (endAt > entry.finished) entry.finished = endAt;
+			if (
+				!entry.notable &&
+				(r.status === "pending" ||
+					r.status === "running" ||
+					r.status === "failed" ||
+					(r.status === "done" && !silent(r.result ?? undefined)) ||
+					r.kind === "prompt")
+			) {
+				entry.notable = true;
+			}
+			if (!entry.topic && r.kind === "prompt" && meta?.compact !== true && meta?.compact !== 1) {
+				const raw = Array.isArray(meta?.quotes) && meta.quotes.length
+					? typeof meta.body === "string" && meta.body.trim()
+						? meta.body
+						: r.prompt
+					: typeof meta?.body === "string"
+						? meta.body
+						: r.prompt;
+				const topic = promptTopic(raw);
+				if (topic) entry.topic = topic;
+			}
+		}
+		const out: Array<{ session: string; tasks: number; last: number; finished: number; topic?: string }> = [];
+		for (const [session, e] of bySession) {
+			if (!e.notable) continue;
+			out.push({ session, tasks: e.tasks, last: e.last, finished: e.finished, ...(e.topic ? { topic: e.topic } : {}) });
+		}
+		out.sort((a, b) => b.last - a.last);
+		return out;
+	}
+
 	/** Delete everything said in these conversations of an agent, with all the work they started (except messages sent into other named conversations). */
 	forget(agent: string, sessions: string[]): number {
 		if (!sessions.length) return 0;
@@ -569,6 +631,45 @@ export class TaskStore {
 	forgetAgent(agent: string): number {
 		const sql = "WITH RECURSIVE gone(id) AS (SELECT id FROM tasks WHERE agent = ? UNION SELECT t.id FROM tasks t JOIN gone g ON t.parent = g.id WHERE t.kind != 'thread') DELETE FROM tasks WHERE id IN (SELECT id FROM gone)";
 		return this.drop(sql, agent);
+	}
+
+	/** Whether an agent has any task in `session`. */
+	hasSession(agent: string, session: string): boolean {
+		return Boolean(this.db.prepare("SELECT 1 FROM tasks WHERE agent = ? AND session = ? LIMIT 1").get(agent, session));
+	}
+
+	/**
+	 * Standalone completed ephemeral sessions (`session = "_t..."`) of an agent whose last activity
+	 * (or restore timestamp) is older than `olderThanMs`, along with all tasks in each session and
+	 * their one-off `_t...` descendants. Skips active, kept (undo/redo), or pinned sessions.
+	 */
+	expiredEphemeral(agent: string, olderThanMs: number, keep: Set<number> = new Set(), pinnedSessions: Set<string> = new Set()): Array<{ session: string; rows: Task[] }> {
+		if (!(olderThanMs > 0)) return [];
+		const cutoff = Date.now() - olderThanMs;
+		const sessions = this.db
+			.prepare(
+				"SELECT DISTINCT session FROM tasks WHERE agent = ? AND session LIKE '\\_t%' ESCAPE '\\' AND (parent IS NULL OR parent NOT IN (SELECT id FROM tasks)) ORDER BY id ASC",
+			)
+			.all(agent) as Array<{ session: string }>;
+		const treeStmt = this.db.prepare(`
+			WITH RECURSIVE tree(id) AS (
+				SELECT id FROM tasks WHERE agent = ? AND session = ?
+				UNION
+				SELECT t.id FROM tasks t JOIN tree g ON t.parent = g.id WHERE t.session LIKE '\\_t%' ESCAPE '\\'
+			)
+			SELECT * FROM tasks WHERE id IN (SELECT id FROM tree) ORDER BY id ASC
+		`);
+		const out: Array<{ session: string; rows: Task[] }> = [];
+		for (const { session } of sessions) {
+			if (pinnedSessions.has(session)) continue;
+			const rows = (treeStmt.all(agent, session) as any[]).map((r) => this.fromRow(r));
+			if (!rows.length) continue;
+			if (rows.some((r) => r.status === "pending" || r.status === "running" || keep.has(r.id))) continue;
+			const last = Math.max(...rows.map((r) => Math.max(r.finished ?? r.created, r.meta?.restoredAt ?? 0)));
+			if (last >= cutoff) continue;
+			out.push({ session, rows });
+		}
+		return out;
 	}
 
 	/**

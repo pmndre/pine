@@ -54,6 +54,8 @@ export interface WindowLayout {
 	code: boolean;
 	/** Which view of the side panel is open ("files", "changes", "terminal", "browser", ...). */
 	codeView?: CodeViewName;
+	/** Last selected range of the Changes view ("base", "changes", "turn"), restored when returning to Changes. */
+	changesRange?: ChangesRangeName;
 	/** Open file path in the Files view, per conversation key ("agent:session") or "home" for the Files tab. */
 	codeFiles?: Record<string, string>;
 	/** Settings tab state (selected section and agent page), when kept. */
@@ -82,6 +84,8 @@ export interface WindowLayout {
 	filtered?: Record<string, string[]>;
 	/** The agents the side bar shows, where it does not show all of them. */
 	shown?: string[];
+	/** When true, pinned conversations appear only in the Pinned zone and are hidden from the list below. */
+	pinnedOnlyHere?: boolean;
 }
 
 /** The sidebar lenses, in tab order ("all" is Agents: the agents and their conversations). Single source of truth for both Electron main and renderer. */
@@ -106,6 +110,13 @@ export const CODE_VIEWS = ["agent", "files", "changes", "base", "turn", "output"
 export type CodeViewName = (typeof CODE_VIEWS)[number];
 
 export const isCodeView = (value: unknown): value is CodeViewName => typeof value === "string" && (CODE_VIEWS as readonly string[]).includes(value);
+
+/** Ranges of the Changes view in the side panel, from broadest to narrowest. */
+export const CHANGES_RANGES = ["base", "changes", "turn"] as const;
+
+export type ChangesRangeName = (typeof CHANGES_RANGES)[number];
+
+export const isChangesRange = (value: unknown): value is ChangesRangeName => typeof value === "string" && (CHANGES_RANGES as readonly string[]).includes(value);
 
 /** Reference to whichever tab is active in a window (chat conversation or non-chat tab). */
 export type ActiveTabRef = WindowTabRef | NonChatTab;
@@ -134,10 +145,10 @@ export function cleanDockItem(raw: unknown): DockItem | undefined {
 }
 
 /** Chrome-only layout preserved as the fallback when reopening after all windows are closed. */
-export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown">;
+export type ChromeLayout = Pick<WindowLayout, "sidebar" | "aside" | "view" | "codeView" | "changesRange" | "order" | "widths" | "folded" | "lens" | "pinned" | "named" | "colored" | "grouped" | "sorted" | "filtered" | "shown" | "pinnedOnlyHere">;
 
 /** Per-environment sidebar configuration kept separately for each pine environment (`host ?? ""`). */
-export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored">;
+export type EnvSidebar = Pick<WindowLayout, "lens" | "shown" | "grouped" | "sorted" | "filtered" | "folded" | "pinned" | "named" | "colored" | "pinnedOnlyHere">;
 
 /** Options for opening a new desktop window via `bridge.newWindow`. */
 export interface NewWindowOptions {
@@ -341,6 +352,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 	const order = cleanOrder(r.order);
 	const dock = cleanSaved(r.dock, cleanDockItem);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const codeFiles = cleanCodeFiles(r.codeFiles);
 	const settings = cleanSettings(r.settings);
 	const scroll = cleanScroll(r.scroll);
@@ -361,6 +373,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		sidebar: r.sidebar !== false,
 		code: r.code === true,
 		...(codeView ? { codeView } : {}),
+		...(changesRange ? { changesRange } : {}),
 		...(codeFiles ? { codeFiles } : {}),
 		...(settings ? { settings } : {}),
 		...(scroll ? { scroll } : {}),
@@ -378,6 +391,7 @@ export function cleanWindowLayout(raw: unknown): WindowLayout | undefined {
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -387,6 +401,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 	const r = raw as Record<string, unknown>;
 	const order = cleanOrder(r.order);
 	const codeView = isCodeView(r.codeView) ? r.codeView : undefined;
+	const changesRange = isChangesRange(r.changesRange) ? r.changesRange : undefined;
 	const lens = isLens(r.lens) ? r.lens : undefined;
 	const pinned = cleanFolded(r.pinned);
 	const named = cleanNamed(r.named);
@@ -400,6 +415,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		aside: r.aside === true,
 		view: r.view === true,
 		...(codeView ? { codeView } : {}),
+		...(changesRange ? { changesRange } : {}),
 		...(order ? { order } : {}),
 		widths: cleanWidths(r.widths),
 		folded: cleanFolded(r.folded),
@@ -411,6 +427,7 @@ export function cleanChromeLayout(raw: unknown): ChromeLayout | undefined {
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -421,6 +438,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		aside: layout.aside,
 		view: layout.view,
 		...(layout.codeView ? { codeView: layout.codeView } : {}),
+		...(layout.changesRange ? { changesRange: layout.changesRange } : {}),
 		...(layout.order ? { order: [...layout.order] } : {}),
 		widths: { ...layout.widths },
 		folded: [...layout.folded],
@@ -432,6 +450,7 @@ export function chromeOf(layout: WindowLayout): ChromeLayout {
 		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([lens, on]) => [lens, [...on]])) } : {}),
 		...(layout.shown ? { shown: [...layout.shown] } : {}),
+		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -447,6 +466,7 @@ export function sidebarOf(layout: Pick<ChromeLayout, keyof EnvSidebar>): EnvSide
 		...(layout.sorted ? { sorted: { ...layout.sorted } } : {}),
 		...(layout.filtered ? { filtered: Object.fromEntries(Object.entries(layout.filtered).map(([key, on]) => [key, [...on]])) } : {}),
 		...(layout.shown?.length ? { shown: [...layout.shown] } : {}),
+		...(layout.pinnedOnlyHere ? { pinnedOnlyHere: true } : {}),
 	};
 }
 
@@ -457,6 +477,7 @@ export function withEnvSidebar(chrome: ChromeLayout, sidebar?: EnvSidebar): Chro
 		aside: chrome.aside,
 		view: chrome.view,
 		...(chrome.codeView ? { codeView: chrome.codeView } : {}),
+		...(chrome.changesRange ? { changesRange: chrome.changesRange } : {}),
 		...(chrome.order ? { order: [...chrome.order] } : {}),
 		widths: { ...chrome.widths },
 		folded: [],
@@ -486,6 +507,7 @@ export function cleanEnvSidebar(raw: unknown): EnvSidebar | undefined {
 		...(sorted ? { sorted } : {}),
 		...(filtered ? { filtered } : {}),
 		...(shown ? { shown } : {}),
+		...(r.pinnedOnlyHere === true ? { pinnedOnlyHere: true } : {}),
 	};
 }
 

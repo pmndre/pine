@@ -84,7 +84,7 @@ Type `/` to open autocomplete; keep typing to filter.
 | Command | Action |
 |---|---|
 | `/help` | List commands and keys |
-| `/skill:<name>` | Run an active skill by name, or `/skill:<pack>:<name>` for an extension pack skill; typing `/skill:` opens colon-scoped autocomplete |
+| `/skill:<name>` | Run an active skill by name, or `/skill:<pack>:<name>` for an extension pack skill; works at the start or inline (multiple per prompt) with colon-scoped `/` autocomplete |
 | `/new [--worktree\|-w] [name]` | New conversation in a new tab; `--worktree` (`-w`) creates it in a worktree of the current conversation's folder |
 | `/agent [id] [session]` | Open a tab with an agent; picker if omitted |
 | `/sessions [name]` | Open one of this agent's conversations; list if omitted |

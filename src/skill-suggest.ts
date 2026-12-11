@@ -67,7 +67,46 @@ export function isSkillInvocation(text: string): boolean {
 
 /** Whether `text` is an unfinished `/skill:` or `/skill:<pack>:` namespace waiting for the next segment. */
 export function isSkillSubmenu(text: string): boolean {
-	return /^\/skill:(?:[^\s]*:)?$/i.test(text.trim());
+	return /^\/skill:(?:[^\s/]*:)?$/i.test(text.trim());
+}
+
+export interface SlashToken {
+	/** Character offset of the leading `/` in `before`. */
+	start: number;
+	/** The matched `/...` token up to the cursor (never contains whitespace or a second `/`). */
+	token: string;
+	/** True when the token starts at index 0 of the entire input (where built-in UI commands are allowed). */
+	atStart: boolean;
+}
+
+/** Whether the end of `before` sits inside an unclosed fenced code block or inline backtick span. */
+export function insideCode(before: string): boolean {
+	let inFence = false;
+	const lines = before.split(/\r?\n/);
+	for (const line of lines) {
+		const trimmed = line.trimStart();
+		if (trimmed.startsWith("```") && !trimmed.slice(3).includes("```")) inFence = !inFence;
+	}
+	if (inFence) return true;
+	const current = lines.at(-1) ?? "";
+	let ticks = 0;
+	for (let i = 0; i < current.length; i++) {
+		if (current[i] === "`") ticks++;
+	}
+	return ticks % 2 === 1;
+}
+
+/**
+ * Find an active `/...` token immediately before the cursor, at start-of-input or after whitespace.
+ * Ignores paths containing a second `/` (e.g. `/Users/foo`), escaped `//`, and text inside code.
+ */
+export function slashTokenAt(before: string): SlashToken | undefined {
+	if (!before || insideCode(before)) return undefined;
+	const m = /(?:^|\s)(\/(?:skill:[^\s/]*|[a-z0-9._-]*))$/i.exec(before);
+	if (!m) return undefined;
+	const token = m[1];
+	const start = before.length - token.length;
+	return { start, token, atStart: start === 0 };
 }
 
 const skillLeaf = (s: SkillEntry): SkillSuggestion => {
@@ -80,11 +119,13 @@ const skillLeaf = (s: SkillEntry): SkillSuggestion => {
 };
 
 /**
- * Compute `/skill:` suggestions for the text before the cursor.
+ * Compute `/skill:` suggestions for the text before the cursor (at start of input or mid-prompt).
  * Returns `undefined` when the cursor is not in a `/skill:` token.
  */
 export function suggestSkills(skills: SkillEntry[], before: string): SkillSuggestion[] | undefined {
-	const m = /^\/skill:([^\s]*)$/i.exec(before);
+	const tok = slashTokenAt(before);
+	if (!tok) return undefined;
+	const m = /^\/skill:([^\s/]*)$/i.exec(tok.token);
 	if (!m) return undefined;
 	const rest = m[1];
 
@@ -374,47 +415,92 @@ function matchHistory(text: string, history?: readonly string[]): GhostSuggestio
 
 /**
  * Compute an inline shadow (ghost) suggestion for the composer:
- *   - On `/` commands and `/skill:` invocations:
- *     1. Prefix suffix of the active popup suggestion while typing the command / skill name.
- *     2. Most recent matching history entry after a space (zsh-autosuggestions style).
- *     3. Token-by-token option completion or remaining shadow hint parsed from `argument-hint`.
+ *   - While a slash/skill popup is open (at start of input or mid-prompt):
+ *     Prefix suffix of the highlighted item, or skill leaf-name suffix for `/<prefix>` shortcuts.
+ *   - On leading `/` commands (single-line) and `/skill:` invocations (any line, including inline):
+ *     1. Most recent matching history entry on single-line `/` prompts (zsh-autosuggestions style).
+ *     2. Token-by-token option completion or remaining shadow hint parsed from `argument-hint`.
  *   - On regular single-line prompts (2+ non-space chars):
  *     Most recent matching prompt from session history (zsh-autosuggestions style).
  */
 export function ghostSuggestion({ text, skills, commands, activeSuggestion, history }: GhostInput): GhostSuggestion | undefined {
-	if (!text || text.includes("\n") || text.startsWith("//")) return undefined;
+	if (!text || text.startsWith("//")) return undefined;
 
-	if (!text.startsWith("/")) {
-		if (text.trim().length < 2) return undefined;
-		return matchHistory(text, history);
-	}
-
-	// While the slash menu is open, keep inline ghost aligned with the highlighted menu item.
+	// While the slash/skill menu is open, keep inline ghost aligned with the highlighted menu item.
 	if (activeSuggestion) {
+		const tok = slashTokenAt(text);
+		if (!tok) return undefined;
 		const full = `/${activeSuggestion.value}`;
-		if (full.toLowerCase().startsWith(text.toLowerCase()) && full.length > text.length) {
+		const lead = text.slice(0, tok.start);
+		const accepted = activeSuggestion.submenu ? `${lead}${full}` : `${lead}${full} `;
+		if (full.toLowerCase().startsWith(tok.token.toLowerCase()) && full.length > tok.token.length) {
 			return {
-				suffix: full.slice(text.length),
-				accept: activeSuggestion.submenu ? full : `${full} `,
+				suffix: full.slice(tok.token.length),
+				accept: accepted,
 				source: "command",
 			};
+		}
+		// Shorthand `/<prefix>` matching a skill's leaf name (e.g. `/code` -> `-review` for `/skill:pack:code-review`).
+		if (!activeSuggestion.submenu && /^skill:/i.test(activeSuggestion.value) && !/^\/skill:/i.test(tok.token) && tok.token.length > 1) {
+			const leaf = activeSuggestion.value.slice(activeSuggestion.value.lastIndexOf(":") + 1);
+			const typed = tok.token.slice(1);
+			if (leaf.toLowerCase().startsWith(typed.toLowerCase()) && leaf.length > typed.length) {
+				return {
+					suffix: leaf.slice(typed.length),
+					accept: accepted,
+					source: "command",
+				};
+			}
 		}
 		return undefined;
 	}
 
-	const spaceIdx = text.search(/\s/);
-	if (spaceIdx < 0) return undefined;
+	const multiLine = text.includes("\n");
+	const currentLine = multiLine ? text.slice(text.lastIndexOf("\n") + 1) : text;
 
-	// History prefix match (newest first), matching zsh-autosuggestions on any `/` or `/skill:` line.
-	const fromHistory = matchHistory(text, history);
-	if (fromHistory) return fromHistory;
+	// History prefix match (newest first) on single-line `/` or `/skill:` prompts after a space.
+	if (!multiLine && text.startsWith("/")) {
+		const spaceIdx = text.search(/\s/);
+		if (spaceIdx >= 0) {
+			const fromHistory = matchHistory(text, history);
+			if (fromHistory) return fromHistory;
+		}
+	}
 
-	const firstToken = text.slice(0, spaceIdx);
-	const rest = text.slice(spaceIdx);
-	const hint = /^\/skill:/i.test(firstToken)
-		? findSkillForInvocation(skills, firstToken)?.argumentHint
-		: commands?.find((c) => c.name.toLowerCase() === firstToken.slice(1).toLowerCase())?.hint;
-	if (!hint) return undefined;
+	// Resolve the active `/skill:` invocation on the current line (outside code), or leading built-in `/` command.
+	let hint: string | undefined;
+	let rest: string | undefined;
+	if (!insideCode(text)) {
+		let lastSkill: { token: string; restStart: number } | undefined;
+		for (const m of currentLine.matchAll(/(?:^|\s)(\/skill:[^\s/]+)(?=\s)/gi)) {
+			const token = m[1];
+			if (token.endsWith(":")) continue;
+			const tokenEnd = m.index! + m[0].length;
+			const linePrefix = currentLine.slice(0, tokenEnd - token.length);
+			let ticks = 0;
+			for (let i = 0; i < linePrefix.length; i++) if (linePrefix[i] === "`") ticks++;
+			if (ticks % 2 === 1) continue;
+			lastSkill = { token, restStart: tokenEnd };
+		}
+		if (lastSkill) {
+			hint = findSkillForInvocation(skills, lastSkill.token)?.argumentHint;
+			rest = currentLine.slice(lastSkill.restStart);
+		} else if (!multiLine && text.startsWith("/")) {
+			const spaceIdx = text.search(/\s/);
+			if (spaceIdx >= 0) {
+				const firstToken = text.slice(0, spaceIdx);
+				if (!/^\/skill:/i.test(firstToken)) {
+					hint = commands?.find((c) => c.name.toLowerCase() === firstToken.slice(1).toLowerCase())?.hint;
+					rest = text.slice(spaceIdx);
+				}
+			}
+		}
+	}
+
+	if (!hint || rest === undefined) {
+		if (!multiLine && !text.startsWith("/") && text.trim().length >= 2) return matchHistory(text, history);
+		return undefined;
+	}
 
 	const parsed = parseArgumentHint(hint);
 	const trailingSpace = /\s$/.test(rest);

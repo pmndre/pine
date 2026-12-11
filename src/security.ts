@@ -122,9 +122,10 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 	const designsDir = realish(agentDesignsDir(agent));
 	// Skills are read, never written, by the agent they are for: its own, its conversations', and those for all agents.
 	const skills = [agentSkillsDir(agent), conversationsDir(agent), globalSkillsDir(cfg), ...cfg.skills, ...agent.skills].map(realish);
-	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
-	const ownedRead = [...new Set([workspace, designsDir, realish(sandboxHome), realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish), ...keepsUser])];
+	// Write access always implies read access, both in path checks and in the OS sandbox.
 	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...keepsUser])];
+	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
+	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
 	return {
 		ownDirs: skillFolders(cfg, agent),
 		workspace,
@@ -833,6 +834,151 @@ export function toolSubject(tool: string, input: any): string {
 	return typeof v === "string" ? v : "";
 }
 
+/** One labeled fact shown in an approval dialog (e.g. URL, interval, scope, path). */
+export interface ApprovalFact {
+	label: string;
+	value: string;
+	/** Monospace value (URL, command, path, pattern, identifier). */
+	mono?: boolean;
+}
+
+/**
+ * Structured view of an approval request so UIs can render a short headline, compact facts, an
+ * optional code/command snippet, and a collapsible section for long secondary payloads (wake-up
+ * notes, skill instructions, schedule tasks, raw tool arguments) instead of one wall of text.
+ */
+export interface ApprovalDetails {
+	/** Short, plain one-line description of what is being approved. */
+	headline: string;
+	/** Key facts the owner needs to decide. */
+	facts?: ApprovalFact[];
+	/** Exact command or short code snippet shown inline in a code block. */
+	code?: string;
+	/** Longer secondary text (note, instructions, task, raw arguments), folded by default. */
+	more?: { label: string; text: string; mono?: boolean };
+}
+
+/** Bounds every string in an `ApprovalDetails` object before it is published or stored. */
+function clipDetails(d?: ApprovalDetails): ApprovalDetails | undefined {
+	if (!d) return undefined;
+	const headline = truncate(String(d.headline ?? "").replace(/\s+/g, " ").trim(), 300);
+	const facts = d.facts
+		?.map((f) => ({ label: truncate(String(f.label ?? "").trim(), 48), value: truncate(String(f.value ?? "").trim(), 400), ...(f.mono ? { mono: true as const } : {}) }))
+		.filter((f) => f.label && f.value)
+		.slice(0, 12);
+	const code = d.code?.trim() ? truncate(d.code, 1500) : undefined;
+	const moreText = d.more?.text?.trim();
+	const more = moreText ? { label: truncate(String(d.more?.label ?? "Details").trim() || "Details", 48), text: truncate(moreText, 4000), ...(d.more?.mono ? { mono: true as const } : {}) } : undefined;
+	if (!headline && !facts?.length && !code && !more) return undefined;
+	return { headline, ...(facts?.length ? { facts } : {}), ...(code ? { code } : {}), ...(more ? { more } : {}) };
+}
+
+const SHORT_FACT_MAX = 140;
+
+/** Put short single-line text into `facts`, or fold longer/multiline text into `more`. */
+export function attachLongText(
+	facts: ApprovalFact[],
+	label: string,
+	text: string | undefined,
+	moreLabel = label,
+	mono = false,
+): ApprovalDetails["more"] | undefined {
+	const clean = text?.trim();
+	if (!clean) return undefined;
+	if (!clean.includes("\n") && clean.length <= SHORT_FACT_MAX) {
+		facts.push({ label, value: clean, ...(mono ? { mono: true } : {}) });
+		return undefined;
+	}
+	return { label: moreLabel, text: clean, ...(mono ? { mono: true } : {}) };
+}
+
+/**
+ * Builds structured `ApprovalDetails` for a gated tool call (bash, file writes/edits, send,
+ * delegate, MCP tools, etc.) so dialogs show readable facts instead of raw `JSON.stringify(input)`.
+ */
+export function toolApprovalDetails(tool: string, input: any, subject?: string): ApprovalDetails {
+	const args = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+	if (tool === "bash") {
+		const cmd = String(args.command ?? subject ?? "");
+		const facts: ApprovalFact[] = [];
+		if (args.background === true) facts.push({ label: "Mode", value: "Background process" });
+		if (typeof args.timeout === "number") facts.push({ label: "Timeout", value: `${args.timeout}s` });
+		return { headline: "Run shell command", ...(facts.length ? { facts } : {}), ...(cmd ? { code: cmd } : {}) };
+	}
+	if (tool === "write" || tool === "edit" || tool === "read") {
+		const target = String(args.path ?? subject ?? "");
+		const verb = tool === "write" ? "Write" : tool === "edit" ? "Edit" : "Read";
+		const facts: ApprovalFact[] = target ? [{ label: "Path", value: target, mono: true }] : [];
+		let more: ApprovalDetails["more"];
+		if (tool === "write" && typeof args.content === "string" && args.content.trim()) {
+			more = { label: "Content", text: truncate(args.content, 2000), mono: true };
+		} else if (tool === "edit" && (args.edits !== undefined || args.oldText !== undefined)) {
+			more = { label: "Edits", text: truncate(JSON.stringify(args.edits ?? { oldText: args.oldText, newText: args.newText }, null, 2), 2000), mono: true };
+		}
+		return { headline: target ? `${verb} ${path.basename(target)}` : `${verb} file`, ...(facts.length ? { facts } : {}), ...(more ? { more } : {}) };
+	}
+	if (tool === "send") {
+		const src = String(args.source ?? subject ?? "");
+		const facts: ApprovalFact[] = src ? [{ label: "Source", value: src, mono: true }] : [];
+		if (typeof args.file === "string" && args.file.trim()) facts.push({ label: "File", value: args.file.trim(), mono: true });
+		let more = typeof args.text === "string" ? attachLongText(facts, "Message", args.text, "Message") : undefined;
+		if (typeof args.data === "string" && args.data.trim()) {
+			const dataMore = attachLongText(facts, "Data", args.data, "Payload", true);
+			if (dataMore && !more) more = dataMore;
+		}
+		return { headline: src ? `Send via "${src}"` : "Send through source", ...(facts.length ? { facts } : {}), ...(more ? { more } : {}) };
+	}
+	if (tool === "delegate") {
+		const who = String(args.agent ?? subject ?? "agent");
+		const facts: ApprovalFact[] = [{ label: "Agent", value: who, mono: true }];
+		if (typeof args.thread === "string" && args.thread.trim()) facts.push({ label: "Thread", value: args.thread.trim(), mono: true });
+		if (Array.isArray(args.files) && args.files.length) facts.push({ label: "Files", value: args.files.map(String).join(", "), mono: true });
+		const more = typeof args.task === "string" ? attachLongText(facts, "Task", args.task, "Task") : undefined;
+		return { headline: `Delegate task to ${who}`, facts, ...(more ? { more } : {}) };
+	}
+	if (tool === "ask_conversation") {
+		const name = String(args.name ?? subject ?? "");
+		const facts: ApprovalFact[] = [];
+		if (typeof args.agent === "string" && args.agent.trim()) facts.push({ label: "Agent", value: args.agent.trim(), mono: true });
+		if (name) facts.push({ label: "Conversation", value: name, mono: true });
+		if (Array.isArray(args.files) && args.files.length) facts.push({ label: "Files", value: args.files.map(String).join(", "), mono: true });
+		const more = typeof args.message === "string" ? attachLongText(facts, "Message", args.message, "Message") : undefined;
+		return { headline: name ? `Message conversation "${name}"` : "Message another conversation", ...(facts.length ? { facts } : {}), ...(more ? { more } : {}) };
+	}
+	if (tool === "download") {
+		const url = String(args.url ?? subject ?? "");
+		const facts: ApprovalFact[] = [];
+		if (url) facts.push({ label: "URL", value: url, mono: true });
+		if (typeof args.path === "string" && args.path.trim()) facts.push({ label: "Save to", value: args.path.trim(), mono: true });
+		return { headline: "Download file from web", ...(facts.length ? { facts } : {}) };
+	}
+	const facts: ApprovalFact[] = [];
+	const longEntries: Array<[string, unknown]> = [];
+	for (const [k, v] of Object.entries(args)) {
+		if (v === undefined || v === null || v === "") continue;
+		if (typeof v === "string") {
+			if (!v.includes("\n") && v.length <= SHORT_FACT_MAX && facts.length < 6) {
+				facts.push({ label: k, value: v, ...(/(url|path|file|cmd|command|id|key|topic|channel|host|port|source|target)/i.test(k) ? { mono: true } : {}) });
+			} else {
+				longEntries.push([k, v]);
+			}
+		} else if (typeof v === "number" || typeof v === "boolean") {
+			if (facts.length < 6) facts.push({ label: k, value: String(v), mono: true });
+		} else {
+			longEntries.push([k, v]);
+		}
+	}
+	let more: ApprovalDetails["more"];
+	if (longEntries.length === 1 && typeof longEntries[0][1] === "string") {
+		const [k, v] = longEntries[0];
+		more = { label: k.charAt(0).toUpperCase() + k.slice(1), text: truncate(v, 2000) };
+	} else if (longEntries.length > 0) {
+		more = { label: "Arguments", text: truncate(JSON.stringify(Object.fromEntries(longEntries), null, 2), 2000), mono: true };
+	}
+	const headline = subject ? `${tool}: ${truncate(subject.replace(/\s+/g, " "), 100)}` : `Run ${tool}`;
+	return { headline, ...(facts.length ? { facts } : {}), ...(more ? { more } : {}) };
+}
+
 export interface ApprovalRequest {
 	id: string;
 	agent: string;
@@ -843,6 +989,8 @@ export interface ApprovalRequest {
 	root?: number;
 	tool: string;
 	summary: string;
+	/** Structured breakdown of `summary` for readable dialogs, cards, TUI, and notifications. */
+	details?: ApprovalDetails;
 	why: string;
 	/** When an unanswered request counts as no. */
 	expires: number;
@@ -898,7 +1046,8 @@ export class Approvals {
 	 * action nobody looked at.
 	 */
 	request(r: Omit<ApprovalRequest, "id" | "expires">, signal?: AbortSignal): Promise<ApprovalDecision> {
-		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), id: crypto.randomBytes(4).toString("hex"), expires: Date.now() + this.timeoutMs };
+		const details = clipDetails(r.details);
+		const req: ApprovalRequest = { ...r, summary: truncate(r.summary, 1500), ...(details ? { details } : {}), id: crypto.randomBytes(4).toString("hex"), expires: Date.now() + this.timeoutMs };
 		return new Promise((resolve) => {
 			const finish = (allow: boolean, by: string, always = false, values?: Record<string, string>) => {
 				const entry = this.open.get(req.id);

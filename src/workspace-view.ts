@@ -212,16 +212,20 @@ export async function worktreeDiffStat(dir: string, base: string, from: string, 
 
 /**
  * The commit a worktree's branch left its base at: the closest merge-base with `HEAD` across the
- * local base branch, its upstream and `origin/<base>`, falling back to `base` and then `from` as
- * given, and to `HEAD` when none is found. What the side bar's line counts and the code panel's
+ * local base branch, its upstream, `origin/<base>` and every remote's default branch (a worktree
+ * attached from a fork's stale branch still counts from where it left the project's), falling back
+ * to `base` and then `from` as given, and to `HEAD` when none is found. What the side bar's line counts and the code panel's
  * "Since base" both measure from.
  */
 export async function branchBase(dir: string, base: string, from: string): Promise<string> {
 	let ref = "HEAD";
-	const branchRefs =
+	const named =
 		base && !base.startsWith("-") && !base.includes("..") && !base.includes("@{")
 			? [`refs/heads/${base}`, `${base}@{upstream}`, `refs/remotes/origin/${base}`]
 			: [];
+	const heads = await git(dir, ["for-each-ref", "--format=%(refname)", "refs/remotes/*/HEAD"]);
+	const defaults = heads.code === 0 ? heads.out.split("\n").filter((line) => /^refs\/remotes\/[^/]+\/HEAD$/.test(line)) : [];
+	const branchRefs = named.length > 0 ? [...named, ...defaults] : [];
 	const bases: string[] = [];
 	if (branchRefs.length > 0) {
 		const results = await Promise.all(branchRefs.map((candidate) => git(dir, ["merge-base", candidate, "HEAD"])));

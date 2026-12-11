@@ -5,6 +5,7 @@ import { Agent, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { Boards } from "./boards.ts";
 import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
+import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
 import { settleModel } from "./owner.ts";
@@ -62,7 +63,7 @@ function controlToken(cfg: PineConfig): string {
 	return token;
 }
 
-export async function startPine(opts: { home?: string; config?: PineConfig; log?: Logger; http?: boolean; logFile?: string } = {}): Promise<Pine> {
+export async function startPine(opts: { home?: string; config?: PineConfig; log?: Logger; http?: boolean; logFile?: string; seedMcp?: boolean } = {}): Promise<Pine> {
 	const cfg = opts.config ?? loadConfig(opts.home);
 	// On a Mac: where git and the like are is looked up once, outside the sandbox, so that no sandboxed call has to (`findTools`). Not waited for.
 	void findTools();
@@ -119,6 +120,15 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	bus.redact = (p) => redactor.deep(p);
 	const state = new State(db, bus);
 	const kv = new Kv(db);
+	// A home from before a bundled MCP server existed (such as `computer`) gets it once on startup.
+	if (opts.seedMcp !== false) {
+		try {
+			const added = seedBundledMcp(cfg, kv);
+			if (added.length) log.info(`added bundled MCP ${added.length === 1 ? "server" : "servers"} to pine.json: ${added.join(", ")}`);
+		} catch (e) {
+			log.warn(`could not add pine's bundled MCP servers to pine.json: ${errText(e)}`);
+		}
+	}
 	// What this start has to tell the owner, beside what is told at every start until it is settled (src/notices.ts).
 	const notices = new Notices(cfg, kv);
 	if (viewNews) notices.views(viewNews);
@@ -169,16 +179,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		const events = bus.prune(window);
 		if (events) log.info(`removed ${events} events older than ${cfg.cleanup.eventDays} days`);
 		tasks.pruneQuestions(window);
-		const oneOff = agents.pruneOneOff(window);
-		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
-		const compacted = compact(db);
-		if (compacted) log.info("the database was compacted");
 		const media = agents.pruneMedia(window);
 		const logRolled = Boolean(opts.logFile && rollLog(opts.logFile, cfg.cleanup.logMb));
 		if (logRolled) log.info(`the log held more than ${cfg.cleanup.logMb} MB: its older half was dropped`);
 		const t = await agents.tidy();
+		const oneOff = agents.pruneOneOff(window);
+		if (oneOff) log.info(`removed ${oneOff} one-off task record${oneOff === 1 ? "" : "s"} older than ${cfg.cleanup.eventDays} days`);
+		const compacted = compact(db);
+		if (compacted) log.info("the database was compacted");
 		const said = [
 			t.conversations && `${t.conversations} conversation${t.conversations === 1 ? "" : "s"} not used for their time`,
+			t.ephemeral && `${t.ephemeral} ephemeral session${t.ephemeral === 1 ? "" : "s"} moved to trash`,
 			t.runs && `what ${t.runs} sub-agent run${t.runs === 1 ? "" : "s"} did step by step`,
 			t.scratch && `${t.scratch} old temp file${t.scratch === 1 ? "" : "s"}`,
 			t.caches && `${Math.round(t.caches / 1024 / 1024)} MB of caches`,

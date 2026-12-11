@@ -69,6 +69,13 @@ export const type: SourceType = {
 		return {
 			options: { ...o, url: url.href },
 			does: [`read the calendar at ${clip(url.href, 160)}${local ? " (an address on your own network or this computer)" : ""} every ${every} and report entries that are added, changed or removed, as far as they begin within ${ahead}`, ...(o.token ? [`with the token given, sent only to ${url.host}`] : [])],
+			facts: [
+				{ label: "URL", value: clip(url.href, 200), mono: true },
+				{ label: "Schedule", value: `Every ${every}` },
+				{ label: "Window", value: `Entries starting within ${ahead}` },
+				...(local ? [{ label: "Network", value: "This computer or local network" }] : []),
+				...(o.token ? [{ label: "Auth", value: `Token sent only to ${url.host}` }] : []),
+			],
 			opens: true,
 			tell: 'The entries that are in the calendar now are the starting point and are not reported; from then on each change is. It does not report that an entry is about to begin: for a reminder before one, add a schedule (add_schedule with "at").',
 		};
