@@ -154,7 +154,6 @@ function Pinned() {
 	const entries = s.pinnedEntries();
 	const drop = usePinDrop();
 	const pinDrag = usePinDragActive();
-	const dropping = drop["data-drop"] !== undefined;
 	if (!entries.length) {
 		if (!pinDrag) return null;
 		return (
@@ -197,9 +196,7 @@ function Pinned() {
 					{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
 					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}
 				</SidebarGroupLabel>
-				{pinDrag ? (
-					!dropping ? <span className="pointer-events-none absolute right-2 text-xs text-faint">Drop to pin</span> : null
-				) : open ? (
+				{open ? (
 					<HoverTooltip>
 						<TooltipTrigger
 							render={
@@ -225,12 +222,6 @@ function Pinned() {
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
 					<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} inPinned />
-					{dropping ? (
-						<div className="mx-1 mt-0.5 flex h-7 items-center justify-center gap-1.5 rounded-md bg-background/50 text-xs font-medium text-foreground">
-							<StarIcon className="size-3.5 shrink-0 text-muted-foreground" />
-							<span>Drop to pin</span>
-						</div>
-					) : null}
 				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
