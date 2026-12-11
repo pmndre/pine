@@ -748,24 +748,25 @@ function ComposerQuestions({ tab }: { tab: Tab }) {
 	const questions = item.asked.filter(Boolean);
 	// Numbered by the turn's whole record, as the thread numbers them: some may be answered already.
 	const turn = tab.items.findLast((it) => it.t === "questions" && it.task === item.task);
-	const seed = tab.questionSeed?.task === item.task ? tab.questionSeed : undefined;
-	const start = seed?.item !== undefined && seed.item >= 0 && seed.item < questions.length ? seed.item : 0;
+	const draft = tab.questionDraft?.task === item.task ? tab.questionDraft : undefined;
+	const start = draft && draft.item >= 0 && draft.item < questions.length ? draft.item : 0;
 	return (
 		<Card size="sm" data-slot="composer-question" className="min-h-0">
 			<ScrollArea className={COMPOSER_QUESTION_CARD_SCROLL}>
 				<ScrollContent>
 					<CardContent>
 						<QuestionsCard
-							key={seed ? `${item.task}:${seed.nonce}` : item.task}
+							key={`${item.task}:${draft?.nonce ?? 0}`}
 							questions={questions}
 							numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
 							from={`${item.agent} asks`}
 							outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-							autoFocus={(seed ? seed.focusCard : keyboardFree()) && Boolean(questions[start]?.options?.length || questions.length > 1)}
-							initialPicked={seed?.picked}
-							initialTyped={seed?.typed}
-							initialItem={seed?.item}
+							autoFocus={(draft?.focusCard !== undefined ? draft.focusCard : keyboardFree()) && Boolean(questions[start]?.options?.length || questions.length > 1)}
+							initialPicked={draft?.picked}
+							initialTyped={draft?.typed}
+							initialItem={draft?.item}
 							fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
+							onDraftChange={(picked, typed, step) => store.setQuestionDraft(tab, item.task, picked, typed, step)}
 							onSend={(text) => void store.answerQuestions(tab, text)}
 						/>
 					</CardContent>

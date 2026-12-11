@@ -12,6 +12,14 @@ export function questionNumbers(all: ReadonlyArray<AskedQuestion | undefined>, s
 	return shown.map((q, i) => all.indexOf(q) + 1 || i + 1);
 }
 
+/** One-line summary of one question's picked option labels and/or custom typed text, or "" when unanswered. */
+export function questionAnswerSummary(q: AskedQuestion, picked?: ReadonlyArray<number>, typed?: string): string {
+	const labels = (picked ?? []).map((n) => q.options?.[n - 1]?.label).filter(Boolean) as string[];
+	const custom = typed?.replace(/\s+/g, " ").trim();
+	if (custom) labels.push(custom);
+	return labels.join(", ");
+}
+
 /**
  * What the questions' card sends, as the owner's message: for a question alone, the label picked (the
  * ticks joined by ", "); for several, one line per question answered, "Q<n>: <answer>", by the number
@@ -25,14 +33,39 @@ export function answerText(
 	numbers?: ReadonlyArray<number>,
 	typed?: ReadonlyArray<string | undefined>,
 ): string {
-	const answers = questions.map((q, i) => {
-		const labels = (picked[i] ?? []).map((n) => q.options?.[n - 1]?.label).filter(Boolean) as string[];
-		const custom = typed?.[i]?.replace(/\s+/g, " ").trim();
-		if (custom) labels.push(custom);
-		return labels.join(", ");
-	});
+	const answers = questions.map((q, i) => questionAnswerSummary(q, picked[i], typed?.[i]));
 	if (questions.length === 1) return answers[0] ?? "";
 	return questions.flatMap((_, i) => (answers[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${answers[i]}`] : [])).join("\n");
+}
+
+/**
+ * Combine in-progress question answers (composer chips) with any free text typed in the composer.
+ * When no question has an answer yet, returns `composerText` unchanged so the composer stays free
+ * to ignore open questions. In a multi-question turn, when `composerText` is non-empty and the
+ * currently visible step `activeItem` is still unanswered, attributes `composerText` to that step.
+ */
+export function composeQuestionReply(
+	questions: ReadonlyArray<AskedQuestion>,
+	picked: ReadonlyArray<ReadonlyArray<number>>,
+	typed: ReadonlyArray<string | undefined>,
+	numbers: ReadonlyArray<number> | undefined,
+	activeItem: number | undefined,
+	composerText: string,
+): string {
+	const extra = composerText.trim();
+	const hasAny = questions.some((q, i) => Boolean(questionAnswerSummary(q, picked[i], typed[i])));
+	if (!hasAny) return extra;
+	const nextTyped = [...typed];
+	let consumed = false;
+	if (extra && questions.length > 1 && activeItem !== undefined && activeItem >= 0 && activeItem < questions.length) {
+		if (!questionAnswerSummary(questions[activeItem], picked[activeItem], typed[activeItem])) {
+			nextTyped[activeItem] = extra;
+			consumed = true;
+		}
+	}
+	const answered = answerText(questions, picked, numbers, nextTyped);
+	if (!extra || consumed) return answered;
+	return answered ? `${answered}\n${extra}` : extra;
 }
 
 /** Result of parsing an owner's reply against a turn's asked questions. */
@@ -46,6 +79,8 @@ export interface ParsedQuestionAnswer {
 	 * (for multi-question turns) per-question `typed` slots, with at least one answer present.
 	 */
 	exact: boolean;
+	/** Any unmatched free-text lines left over after extracting `Q<n>:` answers (multi-question turns). */
+	rest?: string;
 }
 
 /**
@@ -127,17 +162,20 @@ export function parseQuestionAnswer(
 	const picked = questions.map(() => [] as number[]);
 	const typed = questions.map((): string | undefined => undefined);
 	const seen = new Set<number>();
+	const restLines: string[] = [];
 	let allMatched = true;
 	let anyAnswered = false;
 	for (const line of trimmed.split(/\r?\n/)) {
 		const m = /^Q(\d+):\s*(.+)$/.exec(line.trim());
 		if (!m) {
 			allMatched = false;
+			restLines.push(line);
 			continue;
 		}
 		const idx = byNum.get(Number(m[1]));
 		if (idx === undefined || seen.has(idx)) {
 			allMatched = false;
+			restLines.push(line);
 			continue;
 		}
 		seen.add(idx);
@@ -152,7 +190,9 @@ export function parseQuestionAnswer(
 			anyAnswered = true;
 		} else {
 			allMatched = false;
+			restLines.push(line);
 		}
 	}
-	return { picked, typed, exact: allMatched && anyAnswered };
+	const rest = restLines.join("\n").trim();
+	return { picked, typed, exact: allMatched && anyAnswered, ...(rest ? { rest } : {}) };
 }

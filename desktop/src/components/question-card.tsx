@@ -275,7 +275,7 @@ const aboutOf = (q: AskedQuestion, from: string) => [q.header, from].filter(Bool
  * question without options says to answer by typing. With `outside`, a quiet line says that the
  * conversation has read outside content, which the questions may come from.
  */
-export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, onSend }: {
+export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, onDraftChange, onSend }: {
 	questions: AskedQuestion[];
 	/** Each question's number in its turn (`questionNumbers`), which the answer names; by default their order here. */
 	numbers?: number[];
@@ -285,23 +285,48 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 	outside?: boolean;
 	/** Takes the keyboard as it is shown: the arrows then reach the options, and a digit picks. */
 	autoFocus?: boolean;
-	/** Pre-selected 1-based option indices per question (when reopening an answered turn via undo). */
+	/** Pre-selected 1-based option indices per question (when reopening an answered turn via undo or chip sync). */
 	initialPicked?: ReadonlyArray<ReadonlyArray<number>>;
-	/** Pre-filled custom typed answers per question (in multi-question turns reopened via undo). */
+	/** Pre-filled custom typed answers per question (in multi-question turns). */
 	initialTyped?: ReadonlyArray<string | undefined>;
 	/** Zero-based question index to open on (when editing a specific question of a multi-question turn). */
 	initialItem?: number;
 	/** The button that folds the card away, at the top right beside the progress. */
 	fold?: React.ReactNode;
+	/** Called after each option toggle, input edit, skip, or step change so the composer chip tray stays in sync. */
+	onDraftChange?: (picked: number[][], typed: (string | undefined)[], item: number) => void;
 	onSend: (text: string) => void;
 }) {
 	const several = questions.length > 1;
 	const start = initialItem !== undefined && initialItem >= 0 && initialItem < questions.length ? initialItem : 0;
 	const [current, setCurrent] = useState(start);
 	const [answered, setAnswered] = useState<boolean[]>(() => questions.map((_, i) => Boolean(initialPicked?.[i]?.length || initialTyped?.[i]?.trim())));
+	const [syncTick, setSyncTick] = useState(0);
 	const fieldsetRefs = useRef<(HTMLFieldSetElement | null)[]>([]);
 	const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+	const onDraftChangeRef = useRef(onDraftChange);
+	onDraftChangeRef.current = onDraftChange;
 	const id = useId();
+	const readDraft = () => {
+		const picked = questions.map((_, i) =>
+			Array.from(fieldsetRefs.current[i]?.querySelectorAll<HTMLInputElement>('input[data-slot="questionnaire-choice-input"]:checked') ?? [])
+				.map((el) => Number(el.value))
+				.filter((n) => Number.isFinite(n) && n > 0)
+				.sort((a, b) => a - b),
+		);
+		// Only read a step's text input when Questionnaire still holds it as an active answer (`name` present).
+		const typed = questions.map((_, i) => {
+			const el = inputRefs.current[i];
+			return el?.hasAttribute("name") ? el.value.trim() || undefined : undefined;
+		});
+		return { picked, typed };
+	};
+	const bumpDraft = () => setSyncTick((n) => n + 1);
+	useEffect(() => {
+		if (syncTick === 0) return;
+		const { picked, typed } = readDraft();
+		onDraftChangeRef.current?.(picked, typed, current);
+	}, [syncTick, current]);
 	// Only as it is shown: the turn goes on after it asked, and the card is drawn again while the owner types below.
 	const [focusInitial] = useState(autoFocus);
 	useEffect(() => {
@@ -322,20 +347,13 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 			defaultItem={`q${start}`}
 			shortcuts="numbers"
 			className={cn((several || fold) && "relative")}
-			onItemChange={(name) => setCurrent(Number(name.slice(1)) || 0)}
+			onItemChange={(name) => {
+				setCurrent(Number(name.slice(1)) || 0);
+				bumpDraft();
+			}}
 			onSubmit={(e) => {
 				e.preventDefault();
-				const picked = questions.map((_, i) =>
-					Array.from(fieldsetRefs.current[i]?.querySelectorAll<HTMLInputElement>('input[data-slot="questionnaire-choice-input"]:checked') ?? [])
-						.map((el) => Number(el.value))
-						.filter((n) => Number.isFinite(n) && n > 0)
-						.sort((a, b) => a - b),
-				);
-				// Only read a step's text input when Questionnaire still holds it as an active answer (`name` present).
-				const typed = questions.map((_, i) => {
-					const el = inputRefs.current[i];
-					return el?.hasAttribute("name") ? el.value.trim() || undefined : undefined;
-				});
+				const { picked, typed } = readDraft();
 				const text = answerText(questions, picked, numbers, typed);
 				if (text) onSend(text);
 			}}
@@ -361,7 +379,10 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 						name={`q${i}`}
 						multiple={q.multiSelect}
 						aria-labelledby={`${id}-${i}`}
-						onStatusChange={(status) => setAnswered((a) => Object.assign([...a], { [i]: status === "answered" }))}
+						onStatusChange={(status) => {
+							setAnswered((a) => Object.assign([...a], { [i]: status === "answered" }));
+							bumpDraft();
+						}}
 					>
 						<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
 							{q.question}
@@ -374,15 +395,14 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 										key={n}
 										value={String(n + 1)}
 										defaultChecked={initialPicked?.[i]?.includes(n + 1) || undefined}
-										onChange={
-											!q.multiSelect && several
-												? (e) => {
-														// Clear stale visual text in the single-choice custom input once a radio replaces it.
-														const inp = inputRefs.current[i];
-														if (e.target.checked && inp?.value) inp.value = "";
-													}
-												: undefined
-										}
+										onChange={(e) => {
+											// Clear stale visual text in the single-choice custom input once a radio replaces it.
+											if (!q.multiSelect && several && e.target.checked) {
+												const inp = inputRefs.current[i];
+												if (inp?.value) inp.value = "";
+											}
+											bumpDraft();
+										}}
 									>
 										<span className="flex flex-wrap items-center gap-2">
 											<span className="font-medium" data-slot="question-card-label">{o.label}</span>
@@ -402,6 +422,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 									inputRefs.current[i] = el;
 								}}
 								defaultValue={initialTyped?.[i]}
+								onChange={bumpDraft}
 								placeholder={q.options?.length ? "Or type your own answer…" : "Type your answer…"}
 								aria-label={q.options?.length ? `Custom answer for ${questionLabel(num)}` : `Answer for ${questionLabel(num)}`}
 							/>
@@ -424,7 +445,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 							<QuestionnaireNext size="sm" />
 						</>
 					) : null}
-					<QuestionnaireSubmit size="sm" disabled={!answered[current]}>Send</QuestionnaireSubmit>
+					<QuestionnaireSubmit size="sm" disabled={!answered.some(Boolean)}>Send</QuestionnaireSubmit>
 				</QuestionnaireActions>
 			)}
 		</Questionnaire>
