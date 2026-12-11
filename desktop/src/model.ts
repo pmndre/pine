@@ -27,6 +27,9 @@ import * as dock from "./dock.ts";
 import { isWorkingBackground, STANDING_WEIGHT, type Standing } from "./standing.ts";
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
+import { parseQuestionAnswer, questionNumbers } from "./questions.ts";
+
+let questionSeedIds = 0;
 
 /** A running child task (sub-agent or one-off delegated run) shown under its parent conversation in the side bar while it runs. */
 export interface ActiveSubtask {
@@ -404,6 +407,8 @@ export class Tab extends Model {
 	steps?: Of<"steps">;
 	/** The turn whose questions' card the owner folded away (the chevron in the card's corner, `FoldButton`). The page's alone, not kept. */
 	folded?: number;
+	/** Pre-selected options and starting step when reopening a turn's `QuestionsCard` via undo ("Change answer"). */
+	questionSeed?: { task: number; picked: number[][]; item?: number; focusCard: boolean; nonce: number };
 
 	unread = false;
 	startedAt = 0;
@@ -628,7 +633,7 @@ export class Tab extends Model {
 		this.items = [];
 		for (const live of [this.roots, this.running, this.queued, this.answers, this.streamed, this.tools, this.thoughts, this.children, this.approvals]) live.clear();
 		this.awaiting = [];
-		this.work = this.said = this.lastThought = this.steps = this.folded = undefined;
+		this.work = this.said = this.lastThought = this.steps = this.folded = this.questionSeed = undefined;
 		this.thinking = false;
 	}
 }
@@ -6684,6 +6689,7 @@ export class Store extends Model {
 		const sentRefs = references.length ? references.map((r): SentReference => ({ ...r })) : undefined;
 		const text = withQuotes(sent ?? [], typed);
 		const files = alone ? [] : tab.attachments.splice(0);
+		tab.questionSeed = undefined;
 		if (!alone && !draftCleared) {
 			tab.draft = "";
 			tab.touchDraft();
@@ -6829,8 +6835,8 @@ export class Store extends Model {
 		}
 	}
 
-	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it. */
-	async undo(tab: Tab, redo: boolean, to?: number): Promise<void> {
+	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it; `questionIndex`: step to focus when reopening a multi-question card. */
+	async undo(tab: Tab, redo: boolean, to?: number, questionIndex?: number): Promise<void> {
 		if (tab.kind !== "chat") return;
 		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session, to)));
 		if (!r) return;
@@ -6843,14 +6849,33 @@ export class Store extends Model {
 		if (redo) for (const l of said.lines) tab.note(l.text, l.tone ?? "warn");
 		else tab.note(said.head, "muted", { lines: said.lines, more: said.more, kind: "undo", action: r.redo ? { label: "Redo", aria: `Redo ${said.what}`, run: () => void this.undo(tab, true) } : undefined });
 		if (!redo) {
-			tab.draft = r.quotes?.length ? (r.body ?? "") : r.prompt;
-			tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
-			tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
+			const rawDraft = r.quotes?.length ? (r.body ?? "") : r.prompt;
+			const open = this.openQuestions(tab);
+			const turn = open ? tab.items.findLast((it) => it.t === "questions" && it.task === open.task) : undefined;
+			const openAsked = open ? open.asked.filter(Boolean) : [];
+			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
+			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
+			const hasPicked = Boolean(parsed?.picked.some((p) => p.length > 0));
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && this.questionCards);
+			if (open && parsed && (hasPicked || questionIndex !== undefined)) {
+				tab.folded = undefined;
+				tab.questionSeed = { task: open.task, picked: parsed.picked, item: questionIndex, focusCard: cardOnly, nonce: ++questionSeedIds };
+			}
+			if (cardOnly) {
+				// Answer came strictly from card options: keep the composer clean and let the reopened card hold the pre-checked picks.
+				tab.draft = "";
+				tab.quotes = [];
+				tab.references = [];
+			} else {
+				tab.draft = rawDraft;
+				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
+			}
 			tab.replying = undefined;
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
 			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })) });
-			// The text is back to be edited: the input takes the focus, as it does after a click on a message.
-			this.ask_("focus-input");
+			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
+			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
 			tab.draft = "";
@@ -7486,6 +7511,7 @@ export class Store extends Model {
 
 	/** Answer the open questions from their card: an ordinary message of the owner's, which starts the agent's next turn. */
 	async answerQuestions(tab: Tab, text: string): Promise<void> {
+		tab.questionSeed = undefined;
 		await this.submit(tab, text, "steer", true);
 	}
 

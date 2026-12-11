@@ -2,7 +2,7 @@ import { ChevronDownIcon } from "lucide-react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Button } from "@/components/ui/button";
 import type { AskedQuestion } from "../api.ts";
-import { AskedInFull, AskedLines, FoldedQuestionBar, QuestionCard, QuestionsCard, QuestionTrace } from "./question-card.tsx";
+import { AnsweredQuestions, AskedInFull, AskedLines, FoldedQuestionBar, QuestionCard, QuestionsCard, QuestionTrace } from "./question-card.tsx";
 
 // A question put to the owner, and the line it folds into once answered:
 // pine's own (QuestionCard: its setup steps, a sign-in's choice above the composer) and an agent's (QuestionsCard, collapsible above the composer).
@@ -58,6 +58,23 @@ export const AgentAsksSeveral: Story = {
 /** In a conversation that has read outside content: a quiet line says so. */
 export const AgentAsksAfterOutsideContent: Story = {
 	render: () => <QuestionsCard questions={[database]} from="main asks" outside fold={fold} onSend={() => {}} />,
+};
+
+/** Reopened via undo on a specific question: previous picks are pre-checked and focus opens on Q2. */
+export const AgentAsksPreFilled: Story = {
+	render: () => <QuestionsCard questions={[database, colors, name]} from="main asks" initialPicked={[[2], [1, 2], []]} initialItem={1} fold={fold} onSend={() => {}} />,
+};
+
+/** Settled agent questions inline in the thread: every offered option stays visible as a compact chip, with chosen options marked and a Change action to rewind and reopen the card. */
+export const AgentAnsweredInline: Story = {
+	render: () => (
+		<div className="flex flex-col gap-4">
+			<AnsweredQuestions questions={[database]} from="main asks" picked={[[2]]} exact onEdit={() => {}} />
+			<AnsweredQuestions questions={[colors]} from="main asks" picked={[[1, 2]]} exact onEdit={() => {}} />
+			<AnsweredQuestions questions={[name]} from="main asks" picked={[[]]} onEdit={() => {}} />
+			<AnsweredQuestions questions={[database, colors, name]} from="main asks" picked={[[2], [1, 3], []]} exact onEdit={() => {}} />
+		</div>
+	),
 };
 
 /** Folded above the composer: shows the question, topic/count badge, who asks, and the choices or remaining topics so the owner can read the chat without losing sight of what is waiting. */
