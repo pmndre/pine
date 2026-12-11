@@ -8,8 +8,8 @@
 import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
-import { type AgentDetail, type AgentInfo, api, type BackgroundJob, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { bridge, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
+import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type CompactionMeta, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
+import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
 import { cleanEnvSidebar, isCodeView, isNonChatTab, sidebarOf, type ActiveTabRef, type CodeViewName, type DockItem, type EnvSidebar, type NonChatTab } from "../electron/window-layout.ts";
@@ -777,6 +777,7 @@ export class Store extends Model {
 	/** True while reading shared file bytes from the native cache into the destination composer. */
 	applyingShare = false;
 	private lastShareTargets = "";
+	private shareCache?: { id: string; bytes: Map<string, string> };
 	/**
 	 * The pairing the Add a device dialog shows (Browser access, `DevicePairing.tsx`): opened from
 	 * Settings, the menu or the Dock, or by the main process for `pine://pair`. None: the dialog is closed.
@@ -1664,7 +1665,10 @@ export class Store extends Model {
 	 */
 	receiveShare(share: IncomingShare): void {
 		const prev = this.pendingShare;
-		if (prev && prev.id !== share.id) void bridge.clearShare?.(prev.id).catch(() => {});
+		if (prev && prev.id !== share.id) {
+			this.shareCache = undefined;
+			void bridge.clearShare?.(prev.id).catch(() => {});
+		}
 		if (!share.text?.trim() && !share.files?.length) {
 			if (share.skipped?.length) this.flash(share.skipped[0], "bad", 6000);
 			void bridge.clearShare?.(share.id).catch(() => {});
@@ -1673,6 +1677,22 @@ export class Store extends Model {
 		this.pendingShare = share;
 		this.touch();
 		this.tryDirectShare();
+	}
+
+	/** Read one staged file for the active pending share, caching bytes so preview + apply only cross the native bridge once. */
+	async readSharedFile(shareId: string, fileId: string): Promise<string | undefined> {
+		if (this.shareCache?.id === shareId) {
+			const hit = this.shareCache.bytes.get(fileId);
+			if (hit) return hit;
+		}
+		if (typeof bridge.readSharedFile !== "function") return undefined;
+		const got = await bridge.readSharedFile(shareId, fileId).catch(() => undefined);
+		if (!got?.data) return undefined;
+		if (this.pendingShare?.id === shareId) {
+			if (this.shareCache?.id !== shareId) this.shareCache = { id: shareId, bytes: new Map() };
+			this.shareCache.bytes.set(fileId, got.data);
+		}
+		return got.data;
 	}
 
 	/** If a pending share already names a known Direct Share target and the workspace is ready, apply it without prompting. */
@@ -1712,22 +1732,15 @@ export class Store extends Model {
 				}
 				if (f.size > 20 * 1024 * 1024) continue;
 				if (tab.attachments.some((a) => a.name === f.name && a.size === f.size)) continue;
-				if (!bridge.readSharedFile) {
+				const data = await this.readSharedFile(share.id, f.id);
+				if (!data) {
 					readErrors++;
 					continue;
 				}
-				const got = await bridge.readSharedFile(share.id, f.id).catch(() => undefined);
-				if (!got?.data) {
-					readErrors++;
-					continue;
-				}
-				const item: Attachment = { name: f.name, size: f.size, data: got.data };
+				const item: Attachment = { name: f.name, size: f.size, data };
 				if (/^image\/(png|jpeg|gif|webp)$/.test(f.mime) && typeof URL !== "undefined" && typeof Blob !== "undefined") {
 					try {
-						const bin = atob(got.data);
-						const bytes = new Uint8Array(bin.length);
-						for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-						item.preview = URL.createObjectURL(new Blob([bytes], { type: f.mime }));
+						item.preview = URL.createObjectURL(new Blob([bytesOf(data)], { type: f.mime }));
 					} catch {
 						// Preview is optional; the base64 attachment still sends cleanly.
 					}
@@ -1736,6 +1749,7 @@ export class Store extends Model {
 			}
 			tab.touchDraft();
 			this.pendingShare = undefined;
+			this.shareCache = undefined;
 			void bridge.clearShare?.(share.id).catch(() => {});
 			if (overflow) this.flash("At most 10 files per message — extra shared files were skipped.", "warn", 6000);
 			else if (readErrors) this.flash("Some shared files could not be read.", "bad", 6000);
@@ -1750,6 +1764,7 @@ export class Store extends Model {
 	dropShare(): void {
 		const share = this.pendingShare;
 		this.pendingShare = undefined;
+		this.shareCache = undefined;
 		this.applyingShare = false;
 		this.touch();
 		if (share) void bridge.clearShare?.(share.id).catch(() => {});
@@ -1771,15 +1786,7 @@ export class Store extends Model {
 		for (const r of recent.slice(0, 4)) {
 			targets.push({ id: `conv:${r.agent}:${r.session}`, label: r.label, subtitle: r.agent, agent: r.agent, session: r.session, rank: targets.length });
 		}
-		const front = this.agentInFront();
-		const orderedAgents = [...this.agents].sort((a, b) => {
-			if (a.id === front) return -1;
-			if (b.id === front) return 1;
-			if (a.id === "main") return -1;
-			if (b.id === "main") return 1;
-			return a.id.localeCompare(b.id);
-		});
-		for (const a of orderedAgents.slice(0, 4)) {
+		for (const a of orderShareAgents(this.agents, this.agentInFront()).slice(0, 4)) {
 			targets.push({ id: `agent:${a.id}`, label: a.id, agent: a.id, rank: targets.length });
 		}
 		const sig = JSON.stringify(targets);

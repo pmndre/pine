@@ -216,6 +216,17 @@ export interface ShareTarget {
 	rank: number;
 }
 
+/** Order agents for share pickers and Direct Share targets: active first, then `main`, then alphabetical. */
+export function orderShareAgents<T extends { id: string }>(agents: readonly T[], activeAgent?: string): T[] {
+	return [...agents].sort((a, b) => {
+		if (a.id === activeAgent) return -1;
+		if (b.id === activeAgent) return 1;
+		if (a.id === "main") return -1;
+		if (b.id === "main") return 1;
+		return a.id.localeCompare(b.id);
+	});
+}
+
 /**
  * The bridge as the page sees it: the preload script's, or a stand-in of the same shape (the
  * preview's, the mobile app's, the web client's).

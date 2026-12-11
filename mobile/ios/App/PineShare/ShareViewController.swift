@@ -80,14 +80,8 @@ final class ShareViewController: UIViewController {
 				if let text = await loadText(provider: provider), !text.isEmpty, !texts.contains(text) {
 					texts.append(text)
 				}
-			} else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-				await attachFile(provider: provider, type: .movie, dir: shareDir, index: &fileIndex, files: &files, skipped: &skipped)
-			} else if provider.hasItemConformingToTypeIdentifier(UTType.audio.identifier) {
-				await attachFile(provider: provider, type: .audio, dir: shareDir, index: &fileIndex, files: &files, skipped: &skipped)
-			} else if provider.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
-				await attachFile(provider: provider, type: .pdf, dir: shareDir, index: &fileIndex, files: &files, skipped: &skipped)
-			} else if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
-				await attachFile(provider: provider, type: .data, dir: shareDir, index: &fileIndex, files: &files, skipped: &skipped)
+			} else if let type = [UTType.movie, .audio, .pdf, .data].first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) {
+				await attachFile(provider: provider, type: type, dir: shareDir, index: &fileIndex, files: &files, skipped: &skipped)
 			}
 		}
 
@@ -171,16 +165,19 @@ final class ShareViewController: UIViewController {
 		}
 	}
 
-	private func attachImage(provider: NSItemProvider, dir: URL, index: inout Int, files: inout [[String: Any]], skipped: inout [String]) async {
-		if files.count >= Self.maxFiles {
+	private func canAddFile(files: [[String: Any]], skipped: inout [String]) -> Bool {
+		guard files.count < Self.maxFiles else {
 			if !skipped.contains(where: { $0.contains("At most") }) {
 				skipped.append("At most \(Self.maxFiles) files per message — extra shared files were skipped.")
 			}
-			return
+			return false
 		}
-		// Prefer file representation when available so we keep the original bytes and extension.
-		let copied: (URL, String)? = await withCheckedContinuation { cont in
-			provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+		return true
+	}
+
+	private func copyFileRepresentation(provider: NSItemProvider, type: UTType) async -> (URL, String)? {
+		await withCheckedContinuation { cont in
+			provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
 				guard let url else { return cont.resume(returning: nil) }
 				let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
 				do {
@@ -191,7 +188,12 @@ final class ShareViewController: UIViewController {
 				}
 			}
 		}
-		if let (temp, originalName) = copied {
+	}
+
+	private func attachImage(provider: NSItemProvider, dir: URL, index: inout Int, files: inout [[String: Any]], skipped: inout [String]) async {
+		guard canAddFile(files: files, skipped: &skipped) else { return }
+		// Prefer file representation when available so we keep the original bytes and extension.
+		if let (temp, originalName) = await copyFileRepresentation(provider: provider, type: .image) {
 			defer { try? FileManager.default.removeItem(at: temp) }
 			stageFileURL(temp, explicitName: originalName, fallbackMime: "image/png", dir: dir, index: &index, files: &files, skipped: &skipped)
 			return
@@ -212,31 +214,15 @@ final class ShareViewController: UIViewController {
 	}
 
 	private func attachFile(provider: NSItemProvider, type: UTType, dir: URL, index: inout Int, files: inout [[String: Any]], skipped: inout [String]) async {
-		if files.count >= Self.maxFiles {
-			if !skipped.contains(where: { $0.contains("At most") }) {
-				skipped.append("At most \(Self.maxFiles) files per message — extra shared files were skipped.")
-			}
-			return
-		}
-		let copied: (URL, String)? = await withCheckedContinuation { cont in
-			provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
-				guard let url else { return cont.resume(returning: nil) }
-				let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
-				do {
-					try FileManager.default.copyItem(at: url, to: temp)
-					cont.resume(returning: (temp, url.lastPathComponent))
-				} catch {
-					cont.resume(returning: nil)
-				}
-			}
-		}
-		if let (temp, originalName) = copied {
+		guard canAddFile(files: files, skipped: &skipped) else { return }
+		if let (temp, originalName) = await copyFileRepresentation(provider: provider, type: type) {
 			defer { try? FileManager.default.removeItem(at: temp) }
 			stageFileURL(temp, explicitName: originalName, fallbackMime: type.preferredMIMEType, dir: dir, index: &index, files: &files, skipped: &skipped)
 		}
 	}
 
 	private func stageFileURL(_ url: URL, explicitName: String? = nil, fallbackMime: String?, dir: URL, index: inout Int, files: inout [[String: Any]], skipped: inout [String]) {
+		guard canAddFile(files: files, skipped: &skipped) else { return }
 		let accessed = url.startAccessingSecurityScopedResource()
 		defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 		let rawName = explicitName ?? url.lastPathComponent

@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Combobox as ComboboxPrimitive } from "@base-ui/react/combobox";
-import { api, type Notice } from "./api.ts";
+import { api, bytesOf, type Notice } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { CodePanel } from "./CodePanel.tsx";
 import { COMMANDS } from "./commands.ts";
@@ -1525,28 +1525,26 @@ function ShareTargetHost() {
 	const firstImage = share?.files?.find((f) => f.mime.startsWith("image/"));
 	const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined);
 	useEffect(() => {
-		if (!share || !firstImage || typeof bridge.readSharedFile !== "function") {
+		if (!share || !firstImage) {
 			setPreviewUrl(undefined);
 			return;
 		}
 		let cancelled = false;
 		let created: string | undefined;
-		void bridge
-			.readSharedFile(share.id, firstImage.id)
-			.then(({ data }) => {
-				if (cancelled) return;
-				const raw = atob(data);
-				const bytes = new Uint8Array(raw.length);
-				for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-				created = URL.createObjectURL(new Blob([bytes], { type: firstImage.mime }));
+		void s.readSharedFile(share.id, firstImage.id).then((data) => {
+			if (cancelled || !data) return;
+			try {
+				created = URL.createObjectURL(new Blob([bytesOf(data)], { type: firstImage.mime }));
 				setPreviewUrl(created);
-			})
-			.catch(() => {});
+			} catch {
+				// Preview is optional; the share still attaches cleanly.
+			}
+		});
 		return () => {
 			cancelled = true;
 			if (created) URL.revokeObjectURL(created);
 		};
-	}, [share?.id, firstImage?.id, firstImage?.mime]);
+	}, [s, share?.id, firstImage?.id, firstImage?.mime]);
 	if (!share) return null;
 	const active = s.active?.kind === "chat" ? s.active : undefined;
 	const seen = new Set<string>();

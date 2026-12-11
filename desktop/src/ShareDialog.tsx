@@ -15,7 +15,7 @@ import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/comp
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import type { AgentInfo } from "./api.ts";
-import type { IncomingShare, SharedFile } from "./bridge.ts";
+import { orderShareAgents, type IncomingShare, type SharedFile } from "./bridge.ts";
 import { useNamedLine } from "./lists.tsx";
 import { baseName, size } from "./text.ts";
 
@@ -81,6 +81,11 @@ function previewMeta(text: string | undefined, files: SharedFile[]) {
 	return { kind: "text" as const, firstFile: undefined, title: undefined, description: text };
 }
 
+function agentAvatarOf(id: string, agents: Map<string, AgentInfo>) {
+	const info = agents.get(id);
+	return info ? { id: info.id, color: info.color, initials: info.initials, main: info.id === "main" } : { id, main: id === "main" };
+}
+
 export function ShareDialog({ share, agents, conversations, activeAgent, previewUrl, busy, onPick, onCancel }: ShareDialogProps) {
 	const [query, setQuery] = useState("");
 	// On touch screens, keep initial focus on the popup so the soft keyboard does not cover the list.
@@ -88,18 +93,7 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 	const popup = useRef<HTMLDivElement>(null);
 
 	const agentMap = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-
-	const orderedAgents = useMemo(
-		() =>
-			[...agents].sort((a, b) => {
-				if (a.id === activeAgent) return -1;
-				if (b.id === activeAgent) return 1;
-				if (a.id === "main") return -1;
-				if (b.id === "main") return 1;
-				return a.id.localeCompare(b.id);
-			}),
-		[agents, activeAgent],
-	);
+	const orderedAgents = useMemo(() => orderShareAgents(agents, activeAgent), [agents, activeAgent]);
 
 	const current = useMemo(() => conversations.find((c) => c.current), [conversations]);
 	const showCurrent = current && matches(query, current.title, current.agent, current.folder);
@@ -174,7 +168,7 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 						{showCurrent ? (
 							<CommandGroup heading="Current conversation">
 								<CommandItem value={`current:${current.agent}:${current.session}`} data-checked={true} disabled={busy} onSelect={() => onPick({ agent: current.agent, session: current.session })}>
-									<AgentAvatar agent={agentMap.get(current.agent) ?? { id: current.agent, main: current.agent === "main" }} size="xs" />
+									<AgentAvatar agent={agentAvatarOf(current.agent, agentMap)} size="xs" />
 									<span className="max-w-3/5 flex-none truncate">{current.title}</span>
 									<span className="min-w-0 truncate text-xs text-muted-foreground">{current.agent}</span>
 								</CommandItem>
@@ -185,7 +179,7 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 							<CommandGroup heading="New conversation">
 								{shownAgents.map((a) => (
 									<CommandItem key={a.id} value={`new:${a.id}`} disabled={busy} onSelect={() => onPick({ agent: a.id })}>
-										<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials, main: a.id === "main" }} size="xs" />
+										<AgentAvatar agent={agentAvatarOf(a.id, agentMap)} size="xs" />
 										<span className="max-w-3/5 flex-none truncate">{a.id}</span>
 										<span className="min-w-0 truncate text-xs text-muted-foreground">New conversation</span>
 									</CommandItem>
@@ -195,16 +189,13 @@ export function ShareDialog({ share, agents, conversations, activeAgent, preview
 						{shownAgents.length > 0 && shownConversations.length > 0 ? <CommandSeparator /> : null}
 						{shownConversations.length > 0 ? (
 							<CommandGroup heading="Existing conversations">
-								{shownConversations.map((c) => {
-									const info = agentMap.get(c.agent);
-									return (
-										<CommandItem key={`${c.agent}:${c.session}`} value={`conv:${c.agent}:${c.session}`} disabled={busy} onSelect={() => onPick({ agent: c.agent, session: c.session })}>
-											<AgentAvatar agent={info ? { id: info.id, color: info.color, initials: info.initials, main: info.id === "main" } : { id: c.agent, main: c.agent === "main" }} size="xs" />
-											<span className="max-w-3/5 flex-none truncate">{c.title}</span>
-											<span className="min-w-0 truncate text-xs text-muted-foreground">{c.folder ? `${c.agent} · ${baseName(c.folder)}` : c.agent}</span>
-										</CommandItem>
-									);
-								})}
+								{shownConversations.map((c) => (
+									<CommandItem key={`${c.agent}:${c.session}`} value={`conv:${c.agent}:${c.session}`} disabled={busy} onSelect={() => onPick({ agent: c.agent, session: c.session })}>
+										<AgentAvatar agent={agentAvatarOf(c.agent, agentMap)} size="xs" />
+										<span className="max-w-3/5 flex-none truncate">{c.title}</span>
+										<span className="min-w-0 truncate text-xs text-muted-foreground">{c.folder ? `${c.agent} · ${baseName(c.folder)}` : c.agent}</span>
+									</CommandItem>
+								))}
 							</CommandGroup>
 						) : null}
 						<CommandEmpty>No matching agent or conversation.</CommandEmpty>
