@@ -814,9 +814,10 @@ html[data-translucent="true"] [data-slot="pinned-zone"] {
 [data-slot="pinned-zone"] [data-slot="switch-thumb"] {
 	width: 0.5rem;
 	height: 0.5rem;
+	translate: 0 0;
 	background-color: var(--faint);
 }
 [data-slot="pinned-zone"] [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
-	transform: translateX(0.625rem);
+	translate: 0.625rem 0;
 	background-color: var(--foreground);
 }
