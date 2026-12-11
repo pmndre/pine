@@ -138,7 +138,7 @@ function useRevealed(list: RefObject<HTMLDivElement | null>) {
 function PinnedDash() {
 	return (
 		<svg data-slot="pinned-dash" aria-hidden="true">
-			<rect x="0" y="0" width="100%" height="100%" rx="9.5" ry="9.5" />
+			<rect x="0" y="0" width="100%" height="100%" rx="8.5" ry="8.5" />
 		</svg>
 	);
 }
@@ -163,7 +163,7 @@ function Pinned() {
 				data-section="pinned"
 				data-pin-drag=""
 				{...drop}
-				className="mx-1.5 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+				className="mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 			>
 				<PinnedDash />
 				<StarIcon className="size-3.5 shrink-0" />
@@ -181,7 +181,7 @@ function Pinned() {
 			data-state={open ? "open" : "closed"}
 			data-pin-drag={pinDrag ? "" : undefined}
 			{...drop}
-			className="mx-1.5 mt-0.5 mb-2 w-auto p-0.5"
+			className="mt-0.5 mb-2 w-auto p-px"
 		/>
 	);
 	return (
