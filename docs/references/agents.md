@@ -96,7 +96,7 @@ No other files (`IDENTITY.md`, `HEARTBEAT.md`, etc.) are auto-loaded. Instructio
 
 ### Tool families
 
-In owner conversations, pine groups less frequent tools into **families** to cut prompt token overhead. Standalone tools stay top-level: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `download`, `delegate`, `subagent`, `todo`, `question`, `design`, `manual`, `find_tools`, plus the bundled web tools (`mcp__web__search`, `mcp__web__fetch`).
+In owner conversations, pine groups less frequent tools into **families** to cut prompt token overhead. Standalone tools stay top-level: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, `download`, `delegate`, `subagent`, `todo`, `question`, `design`, `open_file`, `manual`, `find_tools`, plus the bundled web tools (`mcp__web__search`, `mcp__web__fetch`).
 
 Each family takes a selector key and that action's arguments. Most families use `action`; `pine_list` uses `what` (accepting a list of names), and any family whose members already take an `action` parameter — including `browser` (because of `browser_tabs`) — uses `tool` (falling back to `call` or `which`).
 
@@ -241,7 +241,7 @@ Moving copies the conversation to the target agent and removes the original. Mov
 
 - **Threads:** omit `thread` for a fresh run (on the conversation's board when in a swarm); pass `thread: "<any text>"` to continue a named thread with that agent.
 - **Async (`wait: false`):** returns immediately; the answer arrives later as a message (also when a daemon restart cut the task off).
-- **Worktrees (`worktree`):** `true` or `"<name>"` (owner conversations with a folder; incompatible with `thread` or `wait: false`) runs in a dedicated sub-task worktree. Worktrees with edits or a moved `HEAD` stay open with no auto-commit (manage via `remove_worktree`); clean newly created ones auto-remove.
+- **Worktrees (`worktree`):** `true` or `"<name>"` (owner conversations with a folder; incompatible with `thread`) runs in a dedicated sub-task worktree. Worktrees with edits or a moved `HEAD` stay open with no auto-commit (manage via `remove_worktree`); clean newly created ones auto-remove. Works with `wait: false` (the answer carries the worktree status, including after a daemon restart).
 - **Mode & taint:** the target runs in the stricter of its mode and the caller's (`manual` < `safe` < `auto` < `bypass`; a tainted `bypass` caller passes `auto`). A `thread` held to a stricter mode runs in `<thread>~<mode>`, which is read/removed like any session and continued only via `delegate` with the same `thread`. After outside content, delegation asks for approval and taints the target.
 - **Roster blurb:** callers see the first non-heading paragraph of the target's `workspace/AGENTS.md` (up to 240 characters; falls back to `description` in `agent.json`).
 

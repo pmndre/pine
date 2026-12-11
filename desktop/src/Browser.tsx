@@ -66,7 +66,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 	const scale = useRef(1);
 	scale.current = state?.scale ?? 1;
 	/** The app could not lay its own browser over the panel (another machine's pine, or another window owns the tab): pictures, then. */
-	const [noPage, setNoPage] = useState(false);
+	const [noPage, setNoPage] = useState<false | "preempted" | "waiting">(false);
 	/** The browser is the app's own, and this bridge lays its page over the panel: the page itself is there, not pictures. */
 	const inApp = state?.open && state.room && bridge?.browserShow && !noPage && !inspecting ? state.room : undefined;
 	const hosted = Boolean(state?.room);
@@ -83,13 +83,19 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		setNoPage(false);
 	}, [tab.agent, tab.session, state?.room, state?.current]);
 
-	// Re-claim the native browser view when this window regains focus after being preempted.
+	// Re-claim the native browser view when this window regains focus after being preempted, or shortly after a slow tab startup.
 	useEffect(() => {
 		if (!noPage || !state?.room) return;
-		return bridge?.onFocus?.((focused: boolean) => {
+		const unsub = bridge?.onFocus?.((focused: boolean) => {
 			if (focused) setNoPage(false);
 		});
-	}, [noPage, state?.room]);
+		if (noPage !== "waiting") return unsub;
+		const timer = window.setTimeout(() => setNoPage(false), 3000);
+		return () => {
+			window.clearTimeout(timer);
+			unsub?.();
+		};
+	}, [noPage, state?.room, state?.loading]);
 	const front = state?.tabs[state.current];
 	/** What the empty view offers: the ports of the conversation's running programs, and what the agent opened that is not one of those. */
 	const running = tab.programs.flatMap((p) => p.ports.map((port) => ({ port, command: p.command })));
@@ -103,6 +109,13 @@ export function BrowserView({ tab }: { tab: Tab }) {
 
 	const hostedRef = useRef(hosted);
 	hostedRef.current = hosted;
+	const opening = busy || Boolean(tab.browserOpening);
+	const openingRef = useRef(opening);
+	openingRef.current = opening;
+	const inAppRef = useRef(Boolean(inApp));
+	inAppRef.current = Boolean(inApp);
+	const drawnRef = useRef(drawn);
+	drawnRef.current = drawn;
 
 	// Where the browser is: asked while this view is open, one request at a time, and nudged after tool calls.
 	useEffect(() => {
@@ -114,8 +127,9 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		setLookError(undefined);
 		const schedule = () => {
 			window.clearTimeout(timer);
-			// (The page in the app's own browser goes elsewhere without a word to this view: its address is asked for more often.)
-			if (!over) timer = window.setTimeout(look, hostedRef.current ? 700 : 1500);
+			// Poll quickly while a link is opening and the native view is not attached yet; once hosted, poll at 700ms.
+			const wait = openingRef.current && !inAppRef.current ? 120 : hostedRef.current ? 700 : 1500;
+			if (!over) timer = window.setTimeout(look, wait);
 		};
 		const look = () => {
 			if (over) return;
@@ -146,8 +160,19 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		};
 	}, [tab.agent, tab.session]);
 
-	// Nudge the poll when the agent finishes a tool call, without cancelling or discarding an in-flight poll.
+	// Wake the poll right away when a link starts opening while the view is idle.
 	useEffect(() => {
+		if (opening && !inAppRef.current) lookNow.current?.();
+	}, [opening, tab.browserOpening]);
+
+	// Apply BrowserState directly from showInBrowser when present, otherwise nudge the poll after agent tool calls.
+	useEffect(() => {
+		if (tab.browserState) {
+			setState(tab.browserState);
+			setLookError(undefined);
+			tab.browserState = undefined;
+			return;
+		}
 		if (tab.codeTick) lookNow.current?.();
 	}, [tab.codeTick]);
 
@@ -178,8 +203,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				// Right after the owner's hand, one picture after another, so that the page is seen answering it.
 				next(performance.now() - lastAct.current < 2000 ? 0 : 120);
 			};
-			// No picture this time (the page is busy, or it was closed): the last one stays, and it is asked again.
-			picture.onerror = () => next(700);
+			// No picture this time (the page is busy, or it was closed): retry quickly until the first frame draws.
+			picture.onerror = () => next(drawnRef.current ? 700 : 250);
 			picture.src = media.browser(tab.agent, tab.session, ++n);
 		};
 		load();
@@ -257,9 +282,14 @@ export function BrowserView({ tab }: { tab: Tab }) {
 		if (!url.trim()) return;
 		setBusy(true);
 		try {
-			took(await api.browserOpen(tab.agent, tab.session, url.trim()));
+			const next = await api.browserOpen(tab.agent, tab.session, url.trim());
+			took(next);
 			setAddress(undefined);
-			canvas.current?.focus();
+			if (next?.open) {
+				line.current?.blur();
+				if (next.room && bridge?.browserFocus) void bridge.browserFocus().catch(() => {});
+				else canvas.current?.focus();
+			}
 		} catch (e) {
 			store.flash(errText(e), "bad");
 		}
@@ -372,7 +402,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						spellCheck={false}
 						placeholder="Enter an address, like example.com or localhost:3000"
 						ref={line}
-						value={address ?? (front?.url === "about:blank" ? "" : (front?.url ?? ""))}
+						value={address ?? tab.browserOpening ?? (front?.url === "about:blank" ? "" : (front?.url ?? ""))}
 						onChange={(e) => setAddress(e.target.value)}
 						onFocus={(e) => e.target.select()}
 						onBlur={() => setAddress(undefined)}
@@ -381,7 +411,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 							if (e.key === "Escape") (setAddress(undefined), e.currentTarget.blur());
 						}}
 					/>
-					{busy ? <InputGroupAddon align="inline-end"><Pulse label="Loading" /></InputGroupAddon> : null}
+					{opening || state?.loading ? <InputGroupAddon align="inline-end"><Pulse label="Loading" /></InputGroupAddon> : null}
 				</InputGroup>
 				<HoverTooltip>
 					<TooltipTrigger
@@ -432,7 +462,7 @@ export function BrowserView({ tab }: { tab: Tab }) {
 				</div>
 			) : null}
 			{inApp ? (
-				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={() => setNoPage(true)} />
+				<HostedPage room={inApp} index={state?.current ?? 0} title={front?.title} refused={(why) => setNoPage(why)} />
 			) : open ? (
 				<ScrollArea ref={room} className="flex min-h-0 min-w-0 flex-1 flex-col bg-accent *:data-[slot=scroll-area-viewport]:scroll-fade">
 					{/* The page keeps its shape: as wide as the panel, and scrolled down to when it is taller than the room. White under
@@ -501,8 +531,8 @@ export function BrowserView({ tab }: { tab: Tab }) {
 						{drawn ? null : <BrowserSkeleton className="absolute inset-0" />}
 					</ScrollContent>
 				</ScrollArea>
-			) : !state ? (
-				lookError ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
+			) : !state || opening ? (
+				lookError && !opening ? <Empty><EmptyHeader><EmptyMedia variant="icon"><EyeIcon /></EmptyMedia><EmptyTitle>Could not reach the browser</EmptyTitle><EmptyDescription>{lookError}</EmptyDescription></EmptyHeader></Empty> : <BrowserSkeleton className="min-h-0 flex-1" />
 			) : own ? (
 				<Empty data-state="own-browser">
 					<EmptyHeader>
@@ -584,9 +614,10 @@ function covered(el: HTMLElement, r: DOMRect): boolean {
  * changes size. While something of the app's own lies over it (a dialog, a menu), the page is taken away and a still
  * picture of it stands in its place, so that what the app shows is seen and can be answered.
  */
-function HostedPage({ room, index, title, refused }: { room: string; index: number; title?: string; refused: () => void }) {
+function HostedPage({ room, index, title, refused }: { room: string; index: number; title?: string; refused: (why: "preempted" | "waiting") => void }) {
 	const place = useRef<HTMLDivElement>(null);
 	const [still, setStill] = useState<string>();
+	const [attached, setAttached] = useState(false);
 	useEffect(() => {
 		const show = bridge!.browserShow!;
 		let over = false;
@@ -595,6 +626,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		let misses = 0;
 		let frame = 0;
 		let timer: number | undefined;
+		setAttached(false);
 		const hide = () => void show(undefined, 0, undefined).catch(() => {});
 		const unsubPreempted = bridge?.onBrowserPreempted?.(() => {
 			if (over) return;
@@ -602,7 +634,7 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 			preempted = true;
 			cancelAnimationFrame(frame);
 			window.clearTimeout(timer);
-			refused();
+			refused("preempted");
 		});
 		const tick = async () => {
 			const el = place.current;
@@ -634,12 +666,12 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 					} else {
 						const shown = await show(room, index, box).catch(() => false);
 						if (over) return preempted ? undefined : hide();
-						if (shown) (setStill(undefined), (misses = 0));
+						if (shown) (setStill(undefined), setAttached(true), (misses = 0));
 						else {
 							// The tab is not there yet (the browser is being moved into the app), or another focused window holds it.
 							last = "";
-							wait = 300;
-							if (++misses > 20) return refused();
+							wait = 80;
+							if (++misses > 75) return refused("waiting");
 						}
 					}
 				}
@@ -658,8 +690,8 @@ function HostedPage({ room, index, title, refused }: { room: string; index: numb
 		};
 	}, [room, index]);
 	return (
-		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white">
-			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : null}
+		<div ref={place} data-slot="browser-page" title={title} className="relative min-h-0 flex-1 bg-white" onMouseDown={() => void bridge?.browserFocus?.().catch(() => {})}>
+			{still ? <img src={still} alt="" className="absolute inset-0 size-full object-cover object-left-top" /> : !attached ? <BrowserSkeleton className="absolute inset-0" /> : null}
 		</div>
 	);
 }

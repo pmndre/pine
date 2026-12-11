@@ -189,7 +189,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -536,7 +536,7 @@ export interface Setting {
 	/** A few words that name it. (A pine older than the app has none: the key stands in.) */
 	title?: string;
 	about: string;
-	kind: "model" | "theme" | "boolean" | "duration" | { one: string[] } | { from: number; to: number };
+	kind: "model" | "theme" | "view" | "boolean" | "duration" | "providers" | { one: string[] } | { from: number; to: number };
 	labels?: Record<string, string>;
 	now: string;
 	live: boolean;
@@ -777,6 +777,9 @@ export interface Provider {
 	via?: "oauth" | "api_key";
 	models: number;
 	oauth: boolean;
+	apiKey?: boolean;
+	/** Kept out of model pickers and listings (`providers.hidden` in pine.json). */
+	hidden?: boolean;
 }
 
 /** A program of the Agent Client Protocol the owner installed (src/acp.ts): another company's agent, used as a model. */
@@ -1033,8 +1036,8 @@ export const api = {
 	post,
 	agents: () => get<AgentInfo[]>("/agents"),
 	status: () => get<Status>("/status"),
-	models: () => get<string[]>("/models"),
-	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions`),
+	models: (opts?: { all?: boolean }) => get<string[]>(opts?.all ? "/models?all=1" : "/models"),
+	sessions: (agent: string) => get<Conversation[]>(`${a(agent)}/sessions?ephemeral=1`),
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
@@ -1228,6 +1231,24 @@ export const api = {
 	turn: (agent: string, session: string) => get<{ task?: number; prompt?: string; root?: string; files: Change[]; more: boolean; note?: string }>(`${a(agent)}/view/turn${s(session)}`),
 	turnDiff: (agent: string, session: string, file: string) => get<{ diff: string; truncated: boolean }>(`${a(agent)}/view/turndiff${s(session)}&path=${e(file)}`),
 	fetchImage: (url: string) => post<{ mime: string; base64: string }>("/images/fetch", { url }),
+	/** Recent stable GitHub release summaries (newest first, cached on the daemon); falls back to latestRelease on older daemons. */
+	releases: async (fresh = false): Promise<ReleaseSummary[]> => {
+		try {
+			const res = await get<{ releases: ReleaseSummary[] }>(`/releases/list${fresh ? "?fresh=1" : ""}`);
+			if (Array.isArray(res?.releases)) return res.releases;
+		} catch { /* fall back to single latest release */ }
+		const latest = await api.latestRelease(fresh);
+		return latest ? [latest] : [];
+	},
+	/** Lazily enrich one cached release's gist highlight videos by tag (`vX.Y.Z`). */
+	releaseByTag: async (tag: string): Promise<ReleaseSummary | null> => {
+		try {
+			const res = await get<{ release: ReleaseSummary | null }>(`/releases/tag?tag=${e(tag)}`);
+			return res?.release ?? null;
+		} catch {
+			return null;
+		}
+	},
 	/** Latest stable GitHub release summary (cached on the daemon), or null when unavailable/unsupported. */
 	latestRelease: async (fresh = false): Promise<ReleaseSummary | null> => {
 		try {
@@ -1335,6 +1356,7 @@ export const api = {
 	limitModel: (name: string, model: string, limit: number | null) => post<{ name: string; model: string; limit?: number; runs: number }>("/models/servers/limit", { name, model, limit }),
 	removeModelServer: (name: string) => post<{ removed: boolean }>("/models/servers/remove", { name }),
 	providers: () => get<Provider[]>("/models/providers"),
+	setProviderHidden: (provider: string, hidden: boolean) => post<{ provider: string; hidden: boolean; providers: string[] }>("/models/providers/hidden", { provider, hidden }),
 	/** The programs of the Agent Client Protocol that are installed. */
 	acp: () => get<AcpPrograms>("/acp"),
 	/** What can be installed: read from the ACP Registry on the web, so only when the owner asks. */
@@ -1372,6 +1394,8 @@ export interface BrowserState {
 	room?: string;
 	/** The browser is the owner's own (Chrome, Brave, Edge with pine's extension): its pages are tabs there, and none is drawn here. */
 	own?: boolean;
+	/** A navigation the owner started is still waiting for the page to commit. */
+	loading?: boolean;
 	/** Why the last thing asked for was not done. */
 	error?: string;
 	/** The addresses the agent opened in this conversation, newest first. */

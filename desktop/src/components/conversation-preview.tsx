@@ -11,6 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCanHover } from "@/components/hover-tooltip";
 import { Pulse } from "@/components/pulse";
+import { StepsPill } from "@/components/steps-capsule";
 import {
 	type ConversationPreviewData,
 	hasPreviewMetadata,
@@ -27,15 +28,18 @@ import { ciDotTone, ciTextTone, prTone } from "../sidebar/git.tsx";
 import { count, shortElapsed, stripMarkdown } from "../text.ts";
 import { useTick } from "../use-load.ts";
 
-/** Shared floating surface for non-interactive conversation preview hovercards (tab/sidebar host & inline chips). */
-export const PREVIEW_POPOVER_CLASS =
-	"pointer-events-none w-[356px] overflow-hidden rounded-lg p-0 text-sm text-popover-foreground outline-hidden " +
+/** Shared frosted translucent overlay surface (backdrop blur + subtle ring/shadow, opaque fallback). */
+export const FROSTED_POPOVER_SURFACE =
 	"bg-popover dark:[--popover:var(--raised)] dark:[--card:var(--surface)] " +
 	"supports-[backdrop-filter:blur(1px)]:bg-popover/84 supports-[backdrop-filter:blur(1px)]:dark:bg-popover/80 " +
 	"supports-[backdrop-filter:blur(1px)]:backdrop-blur-md supports-[backdrop-filter:blur(1px)]:backdrop-saturate-140 " +
 	"shadow-[0_18px_44px_-8px_rgb(0_0_0/0.22),0_6px_16px_-4px_rgb(0_0_0/0.12),0_0_0_1px_color-mix(in_srgb,var(--foreground)_14%,transparent)] " +
 	"dark:shadow-[0_16px_36px_-6px_rgb(0_0_0/0.72),0_4px_12px_-2px_rgb(0_0_0/0.48),0_0_0_1px_color-mix(in_srgb,var(--foreground)_20%,transparent)] " +
 	"[[data-translucent=true]_&]:[--card:var(--surface)] [[data-translucent=true]_&]:[--muted:var(--sunk)]";
+
+/** Shared floating surface for non-interactive conversation preview hovercards (tab/sidebar host & inline chips). */
+export const PREVIEW_POPOVER_CLASS =
+	`pointer-events-none w-[356px] overflow-hidden rounded-lg p-0 text-sm text-popover-foreground outline-hidden ${FROSTED_POPOVER_SURFACE}`;
 
 export interface ConversationPreviewProps {
 	data?: ConversationPreviewData;
@@ -76,7 +80,7 @@ function prIcon(state: NonNullable<PreviewMetadata["pr"]>["state"]) {
 	return GitPullRequestIcon;
 }
 
-function PreviewMessageRow({ message, timeLabel }: { message: PreviewMessage; timeLabel?: string }) {
+function PreviewMessageRow({ message, timeLabel, first }: { message: PreviewMessage; timeLabel?: string; first?: boolean }) {
 	const timeFooter =
 		timeLabel && message.at !== undefined ? (
 			<MessageFooter className={cn("text-[11px] font-normal", message.role === "assistant" && "px-0")}>
@@ -105,7 +109,7 @@ function PreviewMessageRow({ message, timeLabel }: { message: PreviewMessage; ti
 					) : null}
 					{message.text ? (
 						<Bubble align="end" variant="muted" className="max-w-[86%]">
-							<BubbleContent className="text-xs">
+							<BubbleContent className={cn(!first && "text-xs")}>
 								<p className="line-clamp-3 break-words">{message.text}</p>
 							</BubbleContent>
 						</Bubble>
@@ -118,7 +122,7 @@ function PreviewMessageRow({ message, timeLabel }: { message: PreviewMessage; ti
 	return (
 		<Message align="start" data-preview-role="assistant">
 			<MessageContent className="gap-1">
-				<p className="line-clamp-3 break-words text-xs leading-relaxed text-popover-foreground/90">{stripMarkdown(message.text)}</p>
+				<p className={cn("line-clamp-3 break-words leading-relaxed text-popover-foreground/90", first ? "text-sm" : "text-xs")}>{stripMarkdown(message.text)}</p>
 				{timeFooter}
 			</MessageContent>
 		</Message>
@@ -240,6 +244,8 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 	useTick(60_000, hasTimestamps);
 	const timestamps = slice ? previewTimestamps(slice, now) : undefined;
 	const hasMessages = Boolean(slice && (slice.head || slice.tail.length));
+	const steps = !loading && data?.steps?.length ? data.steps : undefined;
+	const liveSteps = Boolean(data?.runningStep || sortedAttention.some((a) => a.kind === "running"));
 
 	return (
 		<div data-slot="conversation-preview" className={cn("flex flex-col text-popover-foreground", className)}>
@@ -264,17 +270,17 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 					<Message align="start"><MessageContent className="gap-1.5"><Skeleton className="h-3 w-[92%] bg-foreground/10" /><Skeleton className="h-3 w-[74%] bg-foreground/10" /></MessageContent></Message>
 					<Message align="end"><MessageContent><Skeleton className="h-7 w-[48%] rounded-xl bg-foreground/10" /></MessageContent></Message>
 				</div>
-			) : !hasMessages && !frontAttention ? (
+			) : !hasMessages && !frontAttention && !steps ? (
 				<div data-slot="preview-empty" className="px-3.5 py-3.5 text-xs text-muted-foreground">
 					{data?.missing ? "Conversation unavailable" : "No messages yet"}
 				</div>
 			) : (
 				<>
 					{hasMessages ? (
-						<div data-slot="preview-messages" className={cn("flex flex-col gap-2.5 px-3 pt-2.5", frontAttention ? "pb-2" : "pb-2.5")}>
+						<div data-slot="preview-messages" className={cn("flex flex-col gap-2.5 px-3 pt-2.5", steps || frontAttention ? "pb-2" : "pb-2.5")}>
 							{slice?.head ? (
 								<>
-									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} />
+									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} first />
 									{slice.hiddenCount > 0 ? (
 										<Marker variant="separator" className="text-[10px]">
 											<MarkerContent className="tabular-nums">
@@ -284,14 +290,20 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 									) : null}
 								</>
 							) : null}
-							{slice?.tail.map((msg) => (
-								<PreviewMessageRow key={msg.id} message={msg} timeLabel={timestamps?.get(msg.id)} />
+							{slice?.tail.map((msg, i) => (
+								<PreviewMessageRow key={msg.id} message={msg} timeLabel={timestamps?.get(msg.id)} first={!slice.head && i === 0} />
 							))}
 						</div>
 					) : null}
 
+					{steps ? (
+						<div data-slot="preview-steps" className={cn("px-3", frontAttention ? "pb-1.5" : "pb-2.5", hasMessages ? "pt-0.5" : "pt-2.5")}>
+							<StepsPill items={steps} live={liveSteps} className="w-full" />
+						</div>
+					) : null}
+
 					{frontAttention ? (
-						<div data-slot="preview-attention" className={cn("flex flex-col px-3 pb-2.5", hasMessages ? "pt-0.5" : "pt-2.5")}>
+						<div data-slot="preview-attention" className={cn("flex flex-col px-3 pb-2.5", hasMessages || steps ? "pt-0.5" : "pt-2.5")}>
 							<AttentionCard item={frontAttention} restCount={restCount} now={now} />
 							{restCount > 0 ? (
 								<div aria-hidden="true" className="mx-2 h-1.5 rounded-b-md border-x border-b border-border/60 bg-card/70" />

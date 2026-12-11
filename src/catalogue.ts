@@ -32,7 +32,7 @@ import type { McpServerConfig } from "./config.ts";
 export const FIND_TOOLS = "find_tools";
 
 /** Tools that stay declared by themselves: what almost every conversation uses. */
-export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "manual", "download", FIND_TOOLS];
+export const DECLARED = ["read", "bash", "edit", "write", "grep", "find", "ls", "delegate", "subagent", "todo", "question", "design", "open_file", "manual", "download", FIND_TOOLS];
 /** Of pine's bundled MCP servers, those whose tools stay declared by themselves (by the `pine` name of the server). */
 export const DECLARED_SERVERS = ["web"];
 
@@ -131,7 +131,7 @@ const BRIEF: Record<string, string> = {
 	set_notifications: "check or toggle your own Pine background/unfocused notifications (OS alerts and terminal bell when you finish, fail, or need input). Omit enabled to check; set false if you are an autonomous/background agent with your own notification channel (Telegram, Slack, email, webhook) or silent event/schedule work; keep true (default) for interactive chats. Does not silence unread dots, dialogs, or external channels",
 	storage: "how much disk space pine uses and where, per agent, with what pine removes by itself and after how long; and worktrees nobody works in",
 	settings: "pine's settings with what is in force: the answer to how pine is set up",
-	set_setting: "change one of pine's settings; key as settings lists it, e.g. defaults.model, defaults.bashTimeoutSec, cleanup.conversationDays",
+	set_setting: "change one of pine's settings; key as settings lists it, e.g. defaults.model, providers.hidden, defaults.bashTimeoutSec, cleanup.conversationDays",
 	routes: "pine's routes: rules for what happens when an event arrives. What agents subscribe to is not here (that is sources)",
 	add_route: 'add a rule for arriving events, only for what a subscription or a schedule cannot do: run a script on each event with no model (run_command, the fast way to react), write shared state from an event (set), publish another event, wake an agent only when a condition holds (when). For an agent to react to a source, add_source or subscribe with "agent" instead. An agent that is not the main one makes routes on what is its own to hear: its sources, shared state it may read, its own tasks (agent/<its id>/done, /failed), its schedules (timer/<name>@<its id>), boards, pine/started, and topics its owner listed; such a route acts within that agent',
 	remove_route: "remove a route",
@@ -409,6 +409,7 @@ const SHORT: Record<string, string> = {
 	todo: "Keep a short list of the steps of a task that has several. Send the whole list each time: at the start, when a step begins (in_progress, one at a time) and when one is done. Your owner sees it. An empty list clears it.",
 	question: "Ask your owner one question you cannot go on without. Offer two to six options when you can, each a short label with a line on what it means, the one you recommend first; multiSelect when several may be picked. One question per call. It returns at once: then end your turn unless you can go on without the answer, which comes as your owner's next message. Not for permission: that is asked by itself.",
 	design: 'Open, inspect, or export artboards in the Design pane (agents/<id>/designs/<workspace>/), where HTML and image frames sit on one infinite canvas. Actions: "open" (open/create workspace, focus/add file or files, optional preset), "status" (active workspace, frames, selected element HTML/styles/lines, pinned annotations), "list", "export" (format "pdf" or "png", optional workspace/file/scale), "clear_pins", "close".',
+	open_file: "Open an existing file inside the current folder (or workspace) in pine's side-panel file viewer (Markdown files open rendered as formatted preview with an Edit toggle). Call this after writing a detailed plan, design, spec, or report to a .md file so your owner can read it directly.",
 	manual: 'Search pine\'s manual: tools, event sources and types, schedules, routes, decision models, MCP servers, browser/Chrome, skills, extensions, ACP, agents, boards/swarms, design, views, cleanup, config keys, security/modes/sandbox, Pine app, TUI, mobile, web, CLI, and control API. "search": short plain-word queries; "read": part ids in full. Search first, then read the matching part.',
 };
 
@@ -503,7 +504,7 @@ export function shortTool(name: string, description: string, parameters: any): {
 }
 
 /** The order tools are declared in: see shortDeclarations. */
-const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", FIND_TOOLS];
+const FIRST = ["read", "bash", "edit", "write", "grep", "find", "ls", "download", "manual", "question", "todo", "design", "open_file", FIND_TOOLS];
 const LAST = ["pine_list", "pine_other", "pine_mcp", "pine_skills", "pine_extensions", "pine_sources", "pine_schedules", "pine_board", "subagent", "delegate", "pine_agents", "pine_settings", "pine_conversations"];
 
 /**

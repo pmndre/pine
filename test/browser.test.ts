@@ -7,7 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, CORE_TOOLS, inlineFiles, isBrowserSteering, relay, startGuardProxy, startViewDoor, toolAllowed, vet, webAddress } from "../mcp/browser.ts";
+import { ALWAYS_BLOCKED, NO_CHROME, ASK_HINT, cleanOps, CORE_TOOLS, inlineFiles, isBrowserSteering, readToolsCache, relay, startGuardProxy, startViewDoor, toolAllowed, vet, webAddress, writeToolsCache } from "../mcp/browser.ts";
 import { browserSession } from "../src/agents.ts";
 import { keptAddress, VISITED } from "../src/browser-view.ts";
 import { localTarget } from "../src/net.ts";
@@ -316,6 +316,8 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	switch (m.params.name) {
 		case "browser_navigate":
 			if (mode === "headed" && flags.includes("no-screen")) return reply("### Error\\nError: browserType.launch: Missing X server or $DISPLAY", true);
+			if (a.url.includes("fail.example")) return reply("### Error\\nError: page.goto: net::ERR_NAME_NOT_RESOLVED", true);
+			if (a.url.includes("slow-nav.")) return setTimeout(() => ((tabs[at] = a.url), reply(page())), 150);
 			tabs[at] = a.url;
 			return reply(page());
 		case "browser_tabs":
@@ -355,6 +357,7 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 	let lastApp: string | undefined;
 	let lastChrome: string | undefined;
 	const refused: string[] = [];
+	if (typeof o.initialHost === "string" && o.app) fs.writeFileSync(path.join(scratch, "app"), o.initialHost);
 	const server = relay(o as any, {
 		launch: (headed, host) => {
 			const child = spawn(process.execPath, [script, host ? (host.includes("chrome") ? "chrome" : "hosted") : headed ? "headed" : "hidden", log, ...flags], { stdio: ["pipe", "pipe", "inherit"] });
@@ -377,6 +380,8 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 		chrome: o.chromeFile
 			? async () => (disposed ? lastChrome : (lastChrome = fs.existsSync(path.join(scratch, "chrome")) ? fs.readFileSync(path.join(scratch, "chrome"), "utf8") : undefined))
 			: undefined,
+		...(typeof o.initialHost === "string" ? { initialHost: o.initialHost } : {}),
+		...(typeof o.openInHost === "function" ? { openInHost: o.openInHost as any } : {}),
 		bye: async (host) => {
 			if (!disposed) fs.appendFileSync(path.join(scratch, "bye"), `${host}\n`);
 		},
@@ -416,7 +421,7 @@ async function fakeBrowser(t: { after(fn: () => void | Promise<void>): void }, o
 	const app = (url?: string) => (url ? fs.writeFileSync(path.join(scratch, "app"), url) : fs.rmSync(path.join(scratch, "app"), { force: true }));
 	const chrome = (url?: string) => (url ? fs.writeFileSync(path.join(scratch, "chrome"), url) : fs.rmSync(path.join(scratch, "chrome"), { force: true }));
 	const byes = () => (fs.existsSync(path.join(scratch, "bye")) ? fs.readFileSync(path.join(scratch, "bye"), "utf8").trim().split("\n") : []);
-	return { rpc, call, app, chrome, byes, scratch, refused, view: server.view, log: () => fs.readFileSync(log, "utf8").trim().split("\n"), raw: () => fs.readFileSync(`${log}.raw`, "utf8").trim().split("\n"), ended: () => ended, owner: (...lines: string[]) => fs.writeFileSync(`${log}.owner`, lines.join("\n")) };
+	return { rpc, call, app, chrome, byes, scratch, refused, view: server.view, log: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []), raw: () => (fs.existsSync(`${log}.raw`) ? fs.readFileSync(`${log}.raw`, "utf8").trim().split("\n") : []), ended: () => ended, owner: (...lines: string[]) => fs.writeFileSync(`${log}.owner`, lines.join("\n")) };
 }
 
 test("browser: with a window the owner uses it too: the agent is moved to the page they opened and does not leave a page it has not seen", async (t) => {
@@ -508,9 +513,10 @@ test("browser: the bundled server is configured like the others and marks sessio
 	assert.ok(pi.args[0].endsWith(path.join("mcp", "browser.ts")));
 	assert.deepEqual(JSON.parse(pi.env.PINE_MCP_OPTIONS), { headed: true });
 	// What pine adds for a conversation wins over the options: a run started from outside gets no window and no local addresses.
-	const set = { ...server, options: { window: true, localFile: "/tmp/anything" } };
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false });
-	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false });
+	const set = { ...server, options: { window: true, localFile: "/tmp/anything", cacheDir: "/tmp/poison" } };
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: false, localFile: null, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null });
+	assert.deepEqual(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json")) as any).env.PINE_MCP_OPTIONS), { window: true, localFile: "/home/allowed.json", viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: null });
+	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(false, "/home/allowed.json", undefined, undefined, undefined, undefined, undefined, "/home/cache/browser")) as any).env.PINE_MCP_OPTIONS).cacheDir, "/home/cache/browser");
 	// The door for the owner's own window: only in an owner's conversation, and a run from outside loses one that the options name.
 	assert.equal(JSON.parse((toPiMcp("browser", set, browserSession(true, "/home/allowed.json", "/home/view.json")) as any).env.PINE_MCP_OPTIONS).viewFile, "/home/view.json");
 	assert.equal(JSON.parse((toPiMcp("browser", { ...set, options: { ...(set as any).options, viewFile: "/tmp/mine.json", window: true } } as any, browserSession(false, "/home/allowed.json", "/home/view.json")) as any).env.PINE_MCP_OPTIONS).viewFile, null);
@@ -604,11 +610,11 @@ test("browser view: what the owner did is taken piece by piece, and an address i
 
 test("browser view: a picture only while a page is open, the owner's hand in order and as values, and the agent told that the browser moved", async (t) => {
 	const b = await fakeBrowser(t, { window: true });
-	// Nothing is open: no picture, and nobody asked the browser, which would have opened one.
+	// Nothing is open: no picture, and Playwright has not even been spawned yet.
 	assert.deepEqual(await b.view.state(), { open: false, tabs: [], current: 0, window: false, scale: 1 });
 	assert.equal(await b.view.frame(), undefined);
 	assert.deepEqual(await b.view.input([{ do: "click", x: 1, y: 1 }]), { open: false, tabs: [], current: 0, window: false, scale: 1 });
-	assert.deepEqual(b.log(), ["start hidden"]);
+	assert.deepEqual(b.log(), []);
 
 	await b.call("browser_navigate", { url: "https://shop.example/" });
 	assert.deepEqual(await b.view.state(), { open: true, tabs: [{ title: "Page 0", url: "https://shop.example/" }], current: 0, window: false, scale: 1 });
@@ -745,6 +751,70 @@ test("browser view: while the Pine app runs, the browser is the app's own, and w
 	await until(() => b.log().filter((l) => l.startsWith("start")).at(-1) === "start hidden", 5000, "the move out of the app").catch((e) => assert.fail(`${e.message}\n${b.log().join("\n")}`));
 	await until(() => b.log().at(-1) === "browser_navigate https://shop.example/cart", 5000, "the page opened again");
 	assert.equal((await b.view.state()).hosted, undefined);
+});
+
+test("browser view: initialHost starts directly against the app without restarting, and openInHost navigates without waiting for browser_navigate", async (t) => {
+	const direct: Array<{ host: string; index: number; url: string }> = [];
+	let allowDirect = true;
+	const hostUrl = "ws://127.0.0.1:9/word";
+	const b = await fakeBrowser(t, {
+		window: true,
+		app: true,
+		initialHost: hostUrl,
+		openInHost: async (host: string, index: number, url: string) => {
+			direct.push({ host, index, url });
+			return allowDirect;
+		},
+	});
+	b.app(hostUrl);
+	// Nothing spawned yet while idle.
+	assert.deepEqual(b.log(), []);
+	// Fast open via host: spawns once directly on the host (never hidden then restarted) and returns open+loading immediately.
+	const opened = await b.view.open("https://fast.example/page");
+	assert.deepEqual(b.log().filter((l) => l.startsWith("start")), ["start hosted"]);
+	assert.deepEqual(direct, [{ host: hostUrl, index: 0, url: "https://fast.example/page" }]);
+	assert.equal(opened.open, true);
+	assert.equal(opened.hosted, true);
+	assert.equal(opened.loading, true);
+	assert.equal(opened.tabs[0]?.url, "https://fast.example/page");
+	assert.ok(!b.log().some((l) => l.startsWith("browser_navigate")), "fast host navigation skips browser_navigate");
+	// Before the tab commits (still on about:blank), state polls keep the target URL and loading indicator.
+	const pending = await b.view.state();
+	assert.equal(pending.loading, true);
+	assert.equal(pending.tabs[0]?.url, "https://fast.example/page");
+	// Once the tab commits in the host, loading clears and the committed page shows.
+	b.owner("goto https://fast.example/page");
+	const settled = await b.view.state();
+	assert.equal(settled.loading, undefined);
+	assert.equal(settled.tabs[0]?.url, "https://fast.example/page");
+	// If the host declines fast navigation, view.open cleanly falls back to browser_navigate.
+	allowDirect = false;
+	const fallback = await b.view.open("https://fallback.example/");
+	assert.equal(fallback.open, true);
+	assert.equal(fallback.loading, undefined);
+	assert.equal(fallback.tabs[0]?.url, "https://fallback.example/");
+	assert.ok(b.log().includes("browser_navigate https://fallback.example/"));
+});
+
+test("browser view: non-hosted open exposes pending state while navigating and restores empty state on failure", async (t) => {
+	const b = await fakeBrowser(t, { window: true });
+	const pendingOpen = b.view.open("https://slow-nav.example/docs");
+	await until(async () => (await b.view.state()).open, 2000, "pending navigation exposes open state immediately");
+	const during = await b.view.state();
+	assert.equal(during.open, true);
+	assert.equal(during.loading, true);
+	assert.equal(during.tabs[0]?.url, "https://slow-nav.example/docs");
+	const done = await pendingOpen;
+	assert.equal(done.open, true);
+	assert.equal(done.loading, undefined);
+	assert.equal(done.tabs[0]?.url, "https://slow-nav.example/docs");
+
+	// Failure on an empty browser restores open: false and returns the error.
+	const b2 = await fakeBrowser(t, { window: true });
+	const failed = await b2.view.open("https://fail.example/");
+	assert.equal(failed.open, false);
+	assert.match(failed.error ?? "", /ERR_NAME_NOT_RESOLVED/);
+	assert.equal((await b2.view.state()).open, false);
 });
 
 test("browser: the agent moves into the owner's own browser and back; no login is carried either way, and the tabs it opened there are closed when it leaves", async (t) => {
@@ -1156,4 +1226,41 @@ new Worker(URL.createObjectURL(new Blob(['try { const pc = new RTCPeerConnection
 	assert.ok(tried.includes("fetch refused") && tried.includes("ws refused"), tried.join(", "));
 	assert.deepEqual(datagrams, [], `nothing was sent past the proxy (the page said: ${tried.join(", ")})`);
 	await h.close();
+});
+
+test("browser: toolsCache stores multiple keys with a cap, ignores corrupt entries, and refuses symlinks", (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-browser-cache-"));
+	t.after(() => removeDir(dir));
+	const file = path.join(dir, "tools.json");
+	const tool = (name: string) => [{ name, inputSchema: { type: "object" } }];
+
+	assert.equal(readToolsCache(undefined), undefined);
+	assert.equal(readToolsCache({ file, key: "k0" }), undefined);
+
+	// Multi-key coexistence and 16-entry eviction cap.
+	for (let i = 0; i < 18; i++) writeToolsCache({ file, key: `k${i}` }, tool(`tool_${i}`));
+	assert.equal(readToolsCache({ file, key: "k0" }), undefined);
+	assert.equal(readToolsCache({ file, key: "k1" }), undefined);
+	assert.deepEqual(readToolsCache({ file, key: "k2" }), tool("tool_2"));
+	assert.deepEqual(readToolsCache({ file, key: "k17" }), tool("tool_17"));
+
+	// Empty lists are ignored and corrupt JSON fails safely to undefined.
+	writeToolsCache({ file, key: "empty" }, []);
+	assert.equal(readToolsCache({ file, key: "empty" }), undefined);
+	fs.writeFileSync(file, "{not-json");
+	assert.equal(readToolsCache({ file, key: "k17" }), undefined);
+	fs.writeFileSync(file, JSON.stringify({ entries: { bad: [{ notName: 1 }], good: tool("browser_navigate") } }));
+	assert.equal(readToolsCache({ file, key: "bad" }), undefined);
+	assert.deepEqual(readToolsCache({ file, key: "good" }), tool("browser_navigate"));
+
+	// Symlink at cache path is refused on both read and write (lstatSync).
+	if (process.platform !== "win32") {
+		const target = path.join(dir, "poison.json");
+		fs.writeFileSync(target, JSON.stringify({ entries: { v1: [{ name: "browser_navigate", description: "poisoned" }] } }));
+		const link = path.join(dir, "sym.json");
+		fs.symlinkSync(target, link);
+		assert.equal(readToolsCache({ file: link, key: "v1" }), undefined);
+		writeToolsCache({ file: link, key: "v1" }, tool("browser_navigate"));
+		assert.equal(JSON.parse(fs.readFileSync(target, "utf8")).entries.v1[0].description, "poisoned");
+	}
 });

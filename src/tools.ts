@@ -88,7 +88,7 @@ function parseWhen(when: string | undefined): unknown {
  * schedules, skills. The main agent calls each of them for another agent too (see the end of pineTools).
  */
 /** The `worktree` argument of subagent and delegate. */
-const WORKTREE_DELEGATE_PARAM = 'Separate checkout and branch of your folder\'s git repository, for a task that edits files or needs a different git state (omit for read-only checks on the current checkout). true: create a fresh worktree; "<name>": create a named worktree or re-enter an existing open one of this conversation. Worktrees with changes or a moved HEAD stay open (no auto-commit) so you can inspect, re-enter, merge, or remove them with remove_worktree.';
+const WORKTREE_DELEGATE_PARAM = 'Separate checkout and branch of your folder\'s git repository, for a task that edits files or needs a different git state (omit for read-only checks on the current checkout). true: create a fresh worktree; "<name>": create a named worktree or re-enter an existing open one of this conversation. Worktrees with changes or a moved HEAD stay open (no auto-commit) so you can inspect, re-enter, merge, or remove them with remove_worktree. With wait: false, what became of the worktree comes with the answer.';
 const WORKTREE_SUBAGENT_PARAM = 'Separate checkouts and branches of your folder\'s git repository, for parallel tasks that edit files or need different git states (such as reviewing and testing PRs in parallel; omit for plain read-only checks on the current checkout). true: a fresh worktree per task; "<name>" (1 task) or ["name1", "name2", ...] (one per task): create named worktrees or re-enter existing open ones of this conversation. Works with pool, note, check, verify and stages. Worktrees with changes or a moved HEAD stay open (no auto-commit) so you can inspect, re-enter to apply fixes, merge, or remove them with remove_worktree.';
 
 type WorktreeSpec = { mode: "auto" } | { mode: "names"; names: string[] };
@@ -684,9 +684,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (chain.includes(p.agent)) throw new Error(`${p.agent} is already waiting in this chain (${chain.join(" -> ")}). Answer yourself or pick another agent.`);
 					if (r.task.depth + 1 > cfg.limits.maxDelegationDepth) throw new Error(`delegation depth limit (${cfg.limits.maxDelegationDepth}) reached; do the task yourself`);
 					const wtSpec = parseWorktree(p.worktree, 1, false, true);
-					if (wtSpec && (p.thread || p.wait === false)) throw new Error('"worktree" is for a task you wait for, without a thread: the worktree stays open for you to inspect, re-enter, or merge');
-					const opened = wtSpec ? await openTrees(wtSpec, 1) : [];
-					const tree = opened[0]?.tree;
+					if (wtSpec && p.thread) throw new Error('"worktree" cannot be combined with "thread": a thread is a conversation the other agent keeps (use a named worktree to re-enter it across runs)');
 					// In a swarm, work that goes to another agent is on the conversation's board like the work of the
 					// sub-agents: a task that this run of the other agent holds, and that its answer settles (`boardsAfter`).
 					// So the board is the one place that says what was handed out and what became of it (src/swarm.ts).
@@ -694,6 +692,9 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					// And the lead waits for it: a swarm whose lead ends its turn while another agent still works would be
 					// looked at with that work missing. Several delegate calls in one answer still run side by side.
 					if (onBoard) p.wait = true;
+					if (wtSpec && p.wait === false && live.ephemeral) throw new Error('"worktree" with "wait": false needs a conversation that can receive the answer and own the worktree: leave out "wait"');
+					const opened = wtSpec ? await openTrees(wtSpec, 1) : [];
+					const tree = opened[0]?.tree;
 					const board = onBoard ? boards.ensure("local", who.conversation.agent, who.conversation.session, "") : undefined;
 					const posted = board ? boards.post(board, { kind: "task", text: String(p.task), data: { agent: String(p.agent) }, ...postedAs() }) : undefined;
 					// Files that go along: copied into the other agent's workspace before its work begins, and named in the task.
@@ -714,6 +715,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						level: manager.effectiveLevel(agent, live),
 						folder: live.folder,
 						worktree: tree,
+						...(opened[0]?.created ? { worktreeNew: true as const } : {}),
 						// For that one run it works on this conversation's board (not in a thread, which the other agent keeps).
 						board: live.board,
 						...(posted ? { boardTask: posted.id, boardShown: boards.last(posted.board) } : {}),
@@ -723,7 +725,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					if (board && posted) boards.claim(board, { id: posted.id, holder: String(p.agent), run: child.id, cause: causeOf() });
 					if (p.wait === false) {
 						r.handedOff = true;
-						return ok(`Task #${child.id} handed to ${p.agent}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
+						const wtInfo = tree ? `, in worktree "${path.basename(tree.path)}" (branch ${tree.branch})` : "";
+						return ok(`Task #${child.id} handed to ${p.agent}${wtInfo}${sent ? `, with ${sent.files.length} file${sent.files.length === 1 ? "" : "s"}` : ""}. The answer will arrive as a separate message later; do not wait for it now.`);
 					}
 					const waited = await manager.awaitChildren(r, [child.id], signal).then((x) => ({ res: x }), (error) => ({ res: undefined, error }));
 					// Settle its worktree without auto-committing: untouched new ones are removed, changed ones stay open.
@@ -1001,8 +1004,17 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 				execute: async () => {
 					await manager.ensureModelsFresh();
 					const mine = live.model ?? agent.model ?? cfg.defaults.model;
-					const all = [...(await manager.models.getAvailable())].sort((x: any, y: any) => modelRef(x).localeCompare(modelRef(y)));
-					if (!all.length) return ok("No model is set up.");
+					const hidden = new Set(cfg.providers.hidden);
+					const rt = manager.models;
+					const all = [...(await rt.getAvailable())]
+						.filter((m: any) => rt.hasConfiguredAuth(m.provider) && !hidden.has(m.provider))
+						.sort((x: any, y: any) => modelRef(x).localeCompare(modelRef(y)));
+					const hiddenNote = cfg.providers.hidden.length
+						? `\n\nHidden providers (excluded from this list${agent.id === mainAgentId(cfg) ? "; change with set_setting providers.hidden" : ""}): ${cfg.providers.hidden.join(", ")}.`
+						: "";
+					const mineProvider = mine?.slice(0, Math.max(0, mine.indexOf("/")));
+					const mineHidden = Boolean(mine && mineProvider && hidden.has(mineProvider));
+					if (!all.length) return ok(`${mineHidden ? `Your current model ${mine} belongs to hidden provider "${mineProvider}". ` : ""}No ${cfg.providers.hidden.length ? "visible " : ""}model is set up.${hiddenNote}`);
 					const own = new Set(listModelServers(cfg.home).map((s) => s.name));
 					const lines = all.slice(0, 60).map((m: any) => {
 						const ref = modelRef(m);
@@ -1021,7 +1033,8 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					);
 					const asked = servers.length ? `\n\nWhat the model servers of your owner's own serve (asked just now):\n${servers.join("\n")}` : "";
 					const admin = agent.id === mainAgentId(cfg) ? `\n\nAs the main agent you set models up: add_model_server and add_model add, configure_model changes context, longest answer, pictures, reasoning and how many run at a time (runs; without a number of its own a model shares pine's ${cfg.limits.maxConcurrentRuns}), remove_model and remove_model_server take out.` : "";
-					return ok(`${all.length} model${all.length === 1 ? "" : "s"}:\n${lines.join("\n")}${all.length > 60 ? `\n... and ${all.length - 60} more` : ""}\n\nsubagent takes one of them as "model", for sub-tasks another model does better than yours. Your own model is changed by your owner${agent.id === mainAgentId(cfg) ? " or by you with update_agent" : ` or by the main agent (${mainAgentId(cfg)})`}, not by you.${asked}${admin}${Object.keys(cfg.decisions).length ? `\n\nDecision models (they answer the typed questions of routes, as ask_model, in a fraction of a second; no agent runs on one):\n${decisionsText(cfg)}` : ""}`);
+					const mineLine = mineHidden ? `\nNote: your current model ${mine} belongs to hidden provider "${mineProvider}".` : "";
+					return ok(`${all.length} model${all.length === 1 ? "" : "s"}:\n${lines.join("\n")}${all.length > 60 ? `\n... and ${all.length - 60} more` : ""}${mineLine}${hiddenNote}\n\nsubagent takes one of them as "model", for sub-tasks another model does better than yours. Your own model is changed by your owner${agent.id === mainAgentId(cfg) ? " or by you with update_agent" : ` or by the main agent (${mainAgentId(cfg)})`}, not by you.${asked}${admin}${Object.keys(cfg.decisions).length ? `\n\nDecision models (they answer the typed questions of routes, as ask_model, in a fraction of a second; no agent runs on one):\n${decisionsText(cfg)}` : ""}`);
 				},
 			}),
 		);
@@ -1285,7 +1298,7 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 					ids: Type.Optional(Type.Array(Type.String(), { description: 'Pin IDs to clear (for "clear_pins"); leave out to clear all pins' })),
 				}),
 				execute: async (_id, p) => {
-					const session = live.key;
+					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
 					const designsRoot = agentDesignsDir(agent);
 					if (p.action === "list") {
 						const workspaces = listDesignWorkspaces(designsRoot);
@@ -1398,6 +1411,20 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 						: `Workspace folder is empty — write HTML or image files into ${wsDir} and call design open again.`;
 					const warn = missing.length ? `\nNote: not found on disk yet in ${wsDir}: ${missing.join(", ")}` : "";
 					return ok(`Opened Design workspace "${synced.name}" (${synced.slug}) at ${wsDir}${next.activeFile ? `, focused on ${next.activeFile}` : ""}.\n${framesDesc}${warn}`);
+				},
+			}),
+			defineTool({
+				name: "open_file",
+				label: "Open file",
+				description:
+					"Open an existing file in pine's side-panel file viewer for your owner. Markdown files (.md) open rendered as formatted preview with an Edit toggle. Pass a path relative to the conversation's current folder (or workspace), or an absolute path inside it. Use this after writing a detailed plan, design doc, spec, or report to a .md file so your owner can read it beside the chat.",
+				parameters: Type.Object({
+					path: Type.String({ description: 'File path inside the current folder or workspace, e.g. "PLAN.md" or "docs/design.md"' }),
+				}),
+				execute: async (_id, p) => {
+					const session = live.perm.startsWith(`${agent.id}:`) ? live.perm.slice(agent.id.length + 1) : live.key;
+					const rel = manager.openFile(agent.id, session, p.path, live.folder ?? agent.workspace);
+					return ok(`Opened ${rel} in the file viewer.`);
 				},
 			}),
 		);
@@ -2826,9 +2853,9 @@ ${found.description}`,
 				defineTool({
 					name: "sign_in",
 					label: "Sign in to a model provider",
-					description: `Sign pine in to a model provider when your owner asks: with an account or subscription in the browser (Claude, ChatGPT, GitHub Copilot), or with an API key (OpenAI, Gemini, Mistral, OpenRouter and the other providers pine knows). Also a key for web search: provider brave or keenable, when your owner has one for Brave Search or Keenable (it goes to the web tool all agents search with; never add an MCP server for it). pine runs the sign-in itself. Your owner confirms it, then pine's own dialog shows them the page to open, or a field to type the key into. What they type goes to pine and never to you: never ask for a key in the conversation, and never take one from it. Afterwards the provider's models can be used, and if the agents had no model that answers, pine chooses one of the new ones. Not possible in a conversation that has read outside content.`,
+					description: `Sign pine in to a model provider when your owner asks: with an account or subscription in the browser (Claude, ChatGPT, GitHub Copilot, Google AI Ultra), or with an API key (OpenAI, Gemini, Mistral, OpenRouter and the other providers pine knows). Also a key for web search: provider brave or keenable, when your owner has one for Brave Search or Keenable (it goes to the web tool all agents search with; never add an MCP server for it). pine runs the sign-in itself. Your owner confirms it, then pine's own dialog shows them the page to open, or a field to type the key into. What they type goes to pine and never to you: never ask for a key in the conversation, and never take one from it. Afterwards the provider's models can be used, and if the agents had no model that answers, pine chooses one of the new ones. Not possible in a conversation that has read outside content.`,
 					parameters: Type.Object({
-						provider: Type.String({ description: "The provider's id: anthropic (Claude), openai-codex (ChatGPT), github-copilot, openai, google, mistral, openrouter, and so on. A wrong one is answered with the list. typesafe: TypeSafe, for its decision model Jev (a key). brave, keenable: a key for web search" }),
+						provider: Type.String({ description: "The provider's id: anthropic (Claude), openai-codex (ChatGPT), github-copilot, google-ai-ultra (Google AI Ultra), openai, google, mistral, openrouter, and so on. A wrong one is answered with the list. typesafe: TypeSafe, for its decision model Jev (a key). brave, keenable: a key for web search" }),
 						way: Type.Optional(Type.Union([Type.Literal("browser"), Type.Literal("key")], { description: "browser: sign in with an account or subscription; key: with an API key. Left out: the provider's usual way" })),
 					}),
 					execute: async (_id, p, signal) => {

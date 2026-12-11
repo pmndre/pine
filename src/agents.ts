@@ -64,6 +64,7 @@ import { type GitBrief, type GitPrBrief, gitBrief, homePath, uncommittedDiffStat
 import { clearGhTokenCache, computeStacks, fetchRepoPrs, repoGitHubSlug, resolveGitHubToken } from "./github.ts";
 import { type AllowedState, branchFile, onBranchEntries, ownerMessage, readAllowed, redoMessage, sessionFile, standingBefore, textOf, Turns, type TurnView, type UndoHost, undoMessage, type UndoResult, undoTo } from "./undo.ts";
 import { maybeSilent, silent } from "./silent.ts";
+import { createReplyStreamFilter, fallbackReplySuggestion, splitReplySuggestion } from "./reply-suggest.ts";
 import { ACP_PREFIX, AcpHost, type Conversation as AcpConversation, cannotRun as acpCannotRun, stopText as acpStopText } from "./acp.ts";
 import { classify, LOOK_TOOLS, pineOwn, pineOwnRefusal, PLAN_REFUSAL, SETUP_TOOLS } from "./actions.ts";
 import { type Quota, Quotas } from "./quota.ts";
@@ -84,10 +85,10 @@ export const NO_MODEL = "No model yet: sign in to a provider (Settings > Models 
  * say. Only an owner's conversation has local addresses the owner allowed, and only there may the
  * browser be put on the owner's screen.
  */
-export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean): Record<string, unknown> =>
+export const browserSession = (owner: boolean, localFile: string, viewFile?: string, hostFile?: string, room?: string, chromeFile?: string, chrome?: boolean, cacheDir?: string): Record<string, unknown> =>
 	owner
-		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome) }
-		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false };
+		? { localFile, window: true, viewFile: viewFile ?? null, hostFile: viewFile && hostFile ? hostFile : null, room: viewFile && (hostFile || chromeFile) ? (room ?? null) : null, chromeFile: viewFile && chromeFile ? chromeFile : null, chrome: Boolean(viewFile && chromeFile && chrome), cacheDir: cacheDir ?? null }
+		: { localFile: null, window: false, viewFile: null, hostFile: null, room: null, chromeFile: null, chrome: false, cacheDir: cacheDir ?? null };
 
 export const subtaskReport = (res: TaskResult[], left: string[] = []): string => res.map((x, i) => `## Sub-task ${i + 1}: ${x.status}\n${x.status === "done" ? x.text : (x.error ?? "")}${left[i] ? `\n\n${left[i]}` : ""}`).join("\n\n");
 
@@ -181,7 +182,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 
 <working>
 - Answer directly when you can. Call tools now instead of promising ("I will"), then give the result. Stop once the request is done — no unrequested follow-ups or checks.
-- Be warm, plain, and concise (unless SOUL.md or AGENTS.md says otherwise). Answer simple questions in 1–2 sentences without filler, headings, or recaps. Show file paths clearly.
+- Be warm, plain, and concise (unless SOUL.md or AGENTS.md says otherwise). Keep chat replies short by default — 1–2 sentences for simple questions, and under ~10–15 lines even for plans, designs, or explanations unless your owner asks for full detail in chat. No filler or recaps. Show file paths clearly.
 - Use read/edit/write for files (edit: exact unique non-overlapping matches, all changes to one file in one call; write: new files or full rewrites) and web tools (not curl) for web lookups.
 - Workspace instruction files you maintain (create when needed; changes apply ${ownerTurn ? "via <pine-note> on later turns" : "on the next turn"}):
   - AGENTS.md: purpose and standing workflow rules.
@@ -189,7 +190,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
   - TOOLS.md: your own tool defaults and setup notes (overrides shared TOOLS.md).
   - MEMORY.md: brief cross-conversation facts, decisions, preferences; write right away and prune or move details to other files as it grows.
 - ${ownerFiles}
-- Show workspace images, video, or audio with ![caption](path) once (no plain link beside it; never play audio via shell). Download web/remote media first; do not re-embed images already returned by a tool. Fold long text in <details><summary>label</summary>...</details>.
+- For long plans, designs, specs, or detailed breakdowns, write the full Markdown document to a .md file in the current folder${ownerTurn ? ", open it with open_file," : ""} and send only a brief summary and its path in chat. Show workspace images, video, or audio with ![caption](path) once (no plain link beside it; never play audio via shell). Download web/remote media first; do not re-embed images already returned by a tool. Fold short optional snippets in <details><summary>label</summary>...</details>.
 </working>
 
 <limits>
@@ -506,6 +507,8 @@ export interface SubmitOptions {
 	level?: Level;
 	/** A worktree made for this task alone (`worktree` of subagent and delegate), which it works in instead of a folder. */
 	worktree?: worktrees.Worktree;
+	/** See TaskMeta.worktreeNew. */
+	worktreeNew?: true;
 	/** See TaskMeta.board and TaskMeta.boardTask. */
 	board?: string;
 	boardTask?: number;
@@ -753,6 +756,8 @@ export class AgentManager {
 	private doingsCache = new Map<string, { mtimeMs: number; size: number; entries: Array<{ at: number; text: string }> }>();
 	/** The worktrees of tasks whose call is committing and removing them right now (`finishTaskWorktree`). */
 	private gathering = new Set<string>();
+	/** Worktrees of tasks handed on without waiting that pine is settling right now (`settleForAsker`): a stop waits for them. */
+	private settling = new Set<Promise<void>>();
 	/** Set by pine.ts. Routes of pine.json that are added or removed while the daemon runs go through it. */
 	router?: Router;
 	/** Set by the daemon once the scheduler exists. */
@@ -1006,7 +1011,7 @@ export class AgentManager {
 	 * while it runs). While that holds, browser_show opens no window: the owner is looking already.
 	 */
 	browserEmbedded(host?: unknown): void {
-		this.embedUntil = Date.now() + 90_000;
+		this.embedUntil = Date.now() + 120_000;
 		if (host !== undefined) this.views.host(host, this.embedUntil);
 	}
 
@@ -1060,6 +1065,9 @@ export class AgentManager {
 		if (key !== "main" && !fs.existsSync(path.join(agent.dir, "sessions", key))) return false;
 		// An agent without the bundled browser has none to start, and its session is not started to find that out.
 		if (!Object.values(effectiveMcp(this.cfg, agent, key)).some((server) => server.pine === "browser")) return false;
+		// If an idle session is still cached after its browser MCP server exited, recycle it so the browser restarts.
+		const existing = this.lives.get(perm);
+		if (existing && !existing.current && !this.views.has(perm)) await this.dispose(existing);
 		try {
 			const live = await this.live(agent, { id: 0, agent: agentId, session: key, kind: "notify", meta: { trust: "owner" } } as Task);
 			if (!live.current) this.armIdle(live);
@@ -1067,7 +1075,7 @@ export class AgentManager {
 			this.log.warn(`the browser of ${perm} could not be started for the owner`, errText(e));
 			return false;
 		}
-		for (let i = 0; i < 80 && !this.views.has(perm); i++) await sleep(100);
+		for (let i = 0; i < 320 && !this.views.has(perm); i++) await sleep(25);
 		return this.views.has(perm);
 	}
 
@@ -1373,9 +1381,9 @@ export class AgentManager {
 	async sessionModelInfo(agentId: string, session: string): Promise<{ model?: string; override?: string; modelProblem?: string }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
-		const available = new Set(await this.availableModels());
 		const override = this.sessionModel(agentId, session);
 		const model = override ?? agent.model ?? this.cfg.defaults.model;
+		const available = new Set(await this.availableModels({ includeHidden: true }));
 		const problem = this.modelProblem(model, available);
 		return { ...(model ? { model } : {}), ...(override ? { override } : {}), ...(problem ? { modelProblem: problem } : {}) };
 	}
@@ -1527,10 +1535,21 @@ export class AgentManager {
 		return model;
 	}
 
-	/** Models that have credentials (or need none), as "provider/id". */
-	async availableModels(): Promise<string[]> {
+	/** Models that have credentials (or need none), as "provider/id". Excludes hidden providers unless `includeHidden` is true. */
+	async availableModels(opts?: { includeHidden?: boolean }): Promise<string[]> {
 		await this.ensureModelsFresh();
-		return [...(await this.modelRuntime.getAvailable())].map((m: any) => `${m.provider}/${m.id}`).sort();
+		const rt = this.modelRuntime;
+		const hidden = opts?.includeHidden ? undefined : new Set(this.cfg.providers.hidden);
+		return [...(await rt.getAvailable())]
+			.filter((m: any) => rt.hasConfiguredAuth(m.provider) && (!hidden || !hidden.has(m.provider)))
+			.map((m: any) => `${m.provider}/${m.id}`)
+			.sort();
+	}
+
+	/** All known chat models across every provider (including signed-out and hidden), as "provider/id". */
+	async catalogModels(): Promise<string[]> {
+		await this.ensureModelsFresh();
+		return [...this.modelRuntime.getModels()].map((m: any) => `${m.provider}/${m.id}`).sort();
 	}
 
 	/**
@@ -1540,7 +1559,7 @@ export class AgentManager {
 	 * the first message fails, and says where a model is chosen.
 	 */
 	async modelProblems(): Promise<Record<string, string>> {
-		const available = new Set(await this.availableModels());
+		const available = new Set(await this.availableModels({ includeHidden: true }));
 		const claude = onPath("claude");
 		const problems: Record<string, string> = {};
 		for (const agent of Object.values(this.cfg.agents)) {
@@ -1559,13 +1578,15 @@ export class AgentManager {
 				? `${ref} is not a model pine knows.`
 				: !available.has(ref)
 					? `${ref} needs a sign-in to ${provider} or a key for it, and there is none.`
-					: provider.startsWith(ACP_PREFIX) && acpCannotRun()
-						? `${ref} is an ACP program, and ${acpCannotRun()}.`
-						: provider.startsWith(ACP_PREFIX) && this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]?.signIn
-							? `${ref} needs a sign-in (${this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]!.signIn}).`
-							: provider === "dev" && !(claude === undefined ? onPath("claude") : claude)
-						? `${ref} is Claude through the "claude" command of Claude Code, and this computer has no such command.`
-						: undefined;
+					: this.cfg.providers.hidden.includes(provider)
+						? `${ref} belongs to ${provider}, which is hidden.`
+						: provider.startsWith(ACP_PREFIX) && acpCannotRun()
+							? `${ref} is an ACP program, and ${acpCannotRun()}.`
+							: provider.startsWith(ACP_PREFIX) && this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]?.signIn
+								? `${ref} needs a sign-in (${this.acp.installed.harnesses[provider.slice(ACP_PREFIX.length)]!.signIn}).`
+								: provider === "dev" && !(claude === undefined ? onPath("claude") : claude)
+									? `${ref} is Claude through the "claude" command of Claude Code, and this computer has no such command.`
+									: undefined;
 	}
 
 	/** Whether this pine has moved past initial onboarding (at least one owner prompt answered). */
@@ -1895,6 +1916,7 @@ export class AgentManager {
 				// Only for a run of its own: a conversation the other agent keeps would keep the folder too.
 				folder: ephemeral && trust === "owner" ? o.folder : undefined,
 				worktree: ephemeral && trust === "owner" ? o.worktree : undefined,
+				worktreeNew: ephemeral && trust === "owner" && o.worktree ? o.worktreeNew : undefined,
 				// The board of the conversation that handed this on, for a run of its own; what that run starts works on it too.
 				board: ephemeral && trust === "owner" ? (o.board ?? o.parent?.meta.board) : undefined,
 				boardTask: ephemeral ? o.boardTask : undefined,
@@ -2199,7 +2221,10 @@ export class AgentManager {
 			} else if (m.role === "assistant" && Array.isArray(m.content)) {
 				for (const part of m.content) {
 					if (part.type === "thinking" && part.thinking) entries.push({ kind: "thinking", text: truncate(String(part.thinking), 4000) });
-					else if (part.type === "text" && part.text && !silent(String(part.text))) entries.push({ kind: "text", text: truncate(String(part.text), 20_000) });
+					else if (part.type === "text" && part.text) {
+						const cleaned = splitReplySuggestion(String(part.text)).text;
+						if (cleaned && !silent(cleaned)) entries.push({ kind: "text", text: truncate(cleaned, 20_000) });
+					}
 					else if (part.type === "toolCall") {
 						const entry: TranscriptEntry = { kind: "tool", tool: String(part.name), subject: toolSubject(String(part.name), part.arguments ?? {}) };
 						calls.set(String(part.id), entry);
@@ -2915,11 +2940,13 @@ export class AgentManager {
 			const st = await worktrees.taskState(tree);
 			if (st.gone) {
 				this.kv.set(treeKey("task-worktree", tree.path), null);
+				this.kv.set(treeKey("orphan", tree.path), null);
 				return { removed: true, text: `The worktree ${tree.path} is no longer on disk.` };
 			}
 			if (o.created && !st.moved && st.dirtyFiles.length === 0) {
 				await worktrees.remove(tree);
 				this.kv.set(treeKey("task-worktree", tree.path), null);
+				this.kv.set(treeKey("orphan", tree.path), null);
 				return { removed: true, text: "It changed no file in the worktree (worktree removed)." };
 			}
 			const handle = path.basename(tree.path);
@@ -3201,17 +3228,19 @@ export class AgentManager {
 	 * and is said to.
 	 */
 	private async dropWorktree(agentId: string, key: string): Promise<string | undefined> {
-		const settle = async (tree: worktrees.Worktree): Promise<string | undefined> => {
-			try {
-				const s = await worktrees.status(tree);
-				const st = await worktrees.taskState(tree);
-				const cleanMerged = st.gone || (st.dirtyFiles.length === 0 && s.merged && (!st.moved || st.headBranch === tree.branch));
-				if (cleanMerged) {
-					await worktrees.remove(tree);
-					return undefined;
+		const settle = async (tree: worktrees.Worktree, busy = false): Promise<string | undefined> => {
+			if (!busy) {
+				try {
+					const s = await worktrees.status(tree);
+					const st = await worktrees.taskState(tree);
+					const cleanMerged = st.gone || (st.dirtyFiles.length === 0 && s.merged && (!st.moved || st.headBranch === tree.branch));
+					if (cleanMerged) {
+						await worktrees.remove(tree);
+						return undefined;
+					}
+				} catch (e) {
+					this.log.warn(`the worktree ${tree.path} could not be looked at: ${errText(e)}`);
 				}
-			} catch (e) {
-				this.log.warn(`the worktree ${tree.path} could not be looked at: ${errText(e)}`);
 			}
 			// It is nobody's now, and noted as that: the tidying removes it once its work is merged, and
 			// folds it after cleanup.worktreeDays where the owner set that (`tidyWorktrees`).
@@ -3230,9 +3259,10 @@ export class AgentManager {
 		}
 		for (const r of this.taskWorktreeRecords()) {
 			if (r.tree.owner?.agent !== agentId || r.tree.owner?.session !== key) continue;
+			const busy = this.isTaskWorktreeBusy(r.tree.path);
 			this.kv.set(r.key, null);
 			this.gitCache = undefined;
-			const left = await settle(r.tree);
+			const left = await settle(r.tree, busy);
 			if (!kept && left) kept = left;
 		}
 		return kept;
@@ -3575,6 +3605,7 @@ export class AgentManager {
 
 	/** The session keys a conversation's name stands for: its own and the one outside content is handled in. */
 	private keysOf(agentId: string, session: string): string[] {
+		if (/^_t\d+$/.test(session)) return [session];
 		if (session.endsWith("~u")) return [`${this.kept(agentId, session.slice(0, -2)) ?? sessionKey(session.slice(0, -2))}~u`];
 		const key = this.kept(agentId, session) ?? sessionKey(session);
 		return [key, `${key}~u`];
@@ -3630,7 +3661,7 @@ export class AgentManager {
 	 * An agent's conversations: pinned ones first, then the most recently used. `expires` is when
 	 * one is removed by itself if nothing more is said in it; one without it stays.
 	 */
-	conversations(agentId: string): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; group?: string; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
+	conversations(agentId: string, opts?: { ephemeral?: boolean }): Array<{ session: string; name?: string; topic?: string; tasks: number; last: number; pinned: boolean; open: boolean; working: boolean; outside?: string; expires?: number; folder?: string; repo?: boolean; model?: string; thinking?: string; mode?: Mode; group?: string; branch?: { from: string; at?: number }; worktree?: { branch: string; base: string; path: string; repo: string } }> {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		const pinned = new Set(this.pinned());
@@ -3753,6 +3784,34 @@ export class AgentManager {
 		// A branch whose conversation is gone is a conversation like any other.
 		const names = new Set(list.map((s) => s.session));
 		for (const s of list) if (s.branch && !names.has(s.branch.from)) s.branch = undefined;
+		if (opts?.ephemeral) {
+			const ephDays = cleanupOf(this.cfg, agent).ephemeralDays;
+			const pinnedEphemeral = new Set(
+				[...pinned].filter((k) => k.startsWith(`${agentId}:_t`)).map((k) => k.slice(agentId.length + 1)),
+			);
+			for (const s of this.tasks.ephemeralSessions(agentId, pinnedEphemeral)) {
+				const isPinned = pinned.has(`${agentId}:${s.session}`);
+				const isOpen = open.has(s.session);
+				const working = workingSessions.has(s.session);
+				const stays = isPinned || !(ephDays > 0);
+				list.push({
+					session: s.session,
+					tasks: s.tasks,
+					last: s.last,
+					...(s.topic ? { topic: s.topic } : {}),
+					pinned: isPinned,
+					open: isOpen,
+					working,
+					outside: outsideFor(s.session),
+					expires: stays ? undefined : s.finished + ephDays * 86_400_000,
+					folder: undefined,
+					branch: undefined,
+					worktree: undefined,
+				});
+			}
+			const byLast = (a: { last: number }, b: { last: number }) => b.last - a.last;
+			return [...list.filter((s) => s.pinned).sort(byLast), ...list.filter((s) => !s.pinned).sort(byLast)];
+		}
 		return [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)];
 	}
 
@@ -4097,6 +4156,7 @@ export class AgentManager {
 	settingChanged(key: string): void {
 		this.limiter.setMax(this.cfg.limits.maxConcurrentRuns);
 		this.bus.publish("pine/settings", { key }, { persist: false, source: "pine" });
+		if (key === "providers.hidden") this.bus.publish("pine/models", {}, { persist: false, source: "pine" });
 	}
 
 	/** Tell running UIs that an agent's configuration changed so they refresh their agent list immediately. */
@@ -4960,8 +5020,8 @@ export class AgentManager {
 				this.kv.set(o.key, null);
 				continue;
 			}
-			// The owner may have opened it for another conversation by hand: then it is somebody's again, and left alone.
-			if (this.usedAsFolder(o.tree.path) || [...this.lives.values()].some((l) => l.folder && isInside(o.tree.path, l.folder))) continue;
+			// A running/pending task may still work here, or the owner may have opened it for another conversation by hand: leave it alone.
+			if (waiting.has(realish(o.tree.path)) || this.usedAsFolder(o.tree.path) || [...this.lives.values()].some((l) => l.folder && isInside(o.tree.path, l.folder))) continue;
 			try {
 				const s = await worktrees.status(o.tree);
 				if (s.gone || (s.merged && !s.dirty)) {
@@ -5800,7 +5860,7 @@ export class AgentManager {
 			void r.live?.session.abort().catch(() => {});
 		}
 		let grace: NodeJS.Timeout | undefined;
-		await Promise.race([Promise.allSettled([...this.lanes.values(), this.tidying]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
+		await Promise.race([Promise.allSettled([...this.lanes.values(), this.tidying, ...this.settling]), new Promise((r) => (grace = setTimeout(r, 5000)))]);
 		clearTimeout(grace);
 		await Promise.allSettled([...this.lives.values()].map((l) => this.dispose(l)));
 		this.openWords.clear();
@@ -5929,6 +5989,7 @@ export class AgentManager {
 			let pendingText = "";
 			/** Whether the answer being written has been shown yet: until then it may still be NO_REPLY, which is shown nowhere. */
 			let spoke = false;
+			const replyFilter = createReplyStreamFilter();
 			let pendingThought = "";
 			let thoughtAt = 0;
 			// A model call, split at its first token: before it the server reads the prompt, after it it writes.
@@ -5942,10 +6003,20 @@ export class AgentManager {
 				// What the model thought comes before what it then said.
 				if (pendingThought) this.publishLive(task, `agent/${agent.id}/thinking`, { ...ids, text: pendingThought }, live_);
 				pendingThought = "";
-				if (ended && !spoke && silent(pendingText)) pendingText = "";
+				if (ended && !spoke) {
+					const { text: cleaned } = splitReplySuggestion(pendingText);
+					if (silent(cleaned)) {
+						pendingText = "";
+						replyFilter.reset();
+					}
+				}
 				if (pendingText && (spoke || ended || !maybeSilent(pendingText))) {
-					this.publishLive(task, `agent/${agent.id}/delta`, { ...ids, text: pendingText }, live_);
+					replyFilter.push(pendingText);
 					pendingText = "";
+				}
+				const chunk = replyFilter.take(ended);
+				if (chunk.emit) {
+					this.publishLive(task, `agent/${agent.id}/delta`, { ...ids, text: chunk.emit }, live_);
 					spoke = true;
 				}
 				if (ended) {
@@ -6044,8 +6115,9 @@ export class AgentManager {
 						}
 					}
 					flush(true);
+					const stepInput = (e.message.usage?.input ?? 0) + (e.message.usage?.cacheWrite ?? 0);
 					if (e.message.usage) {
-						stats.input += e.message.usage.input ?? 0;
+						stats.input += stepInput;
 						stats.output += e.message.usage.output ?? 0;
 						stats.cached = (stats.cached ?? 0) + (e.message.usage.cacheRead ?? 0);
 						if (e.message.usage.reasoning) stats.reasoning = (stats.reasoning ?? 0) + e.message.usage.reasoning;
@@ -6064,7 +6136,7 @@ export class AgentManager {
 					// span the final step after the last tool result, so skip per-step speed rather than skewing it.
 					const took = this.isAcp(live!) && (stats.tools.length > 0 || stats.turns > 0)
 						? { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 }
-						: callTiming(e.message.usage?.input ?? 0, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
+						: callTiming(stepInput, e.message.usage?.output ?? 0, callAt, firstAt, Date.now());
 					callAt = 0;
 					const sum = (stats.timing ??= { readTokens: 0, readMs: 0, writeTokens: 0, writeMs: 0 });
 					for (const k of ["readTokens", "readMs", "writeTokens", "writeMs"] as const) sum[k] += took[k];
@@ -6188,7 +6260,7 @@ export class AgentManager {
 			} finally {
 				clearStreamWatch();
 				clearTimeout(timer);
-				flush();
+				flush(true);
 				unsubscribe();
 			}
 			const last = [...live.session.messages].reverse().find((m: any) => m.role === "assistant") as any;
@@ -6199,6 +6271,12 @@ export class AgentManager {
 			else if (!last) (status = "failed"), (error = "the model returned nothing");
 			else if (last.stopReason === "error" || last.stopReason === "aborted") (status = "failed"), (error = last.errorMessage ?? last.stopReason);
 			else text = live.session.getLastAssistantText() ?? "";
+			let extractedSuggestion: string | undefined;
+			if (status === "done" && !compacted) {
+				const split = splitReplySuggestion(text);
+				text = split.text;
+				extractedSuggestion = split.suggestion;
+			}
 			const acpNoticeOnly = this.isAcp(live) ? this.acp.takeNoticeOnly(piSessionId(live.session)) : undefined;
 			const settledBoard = task.meta.boardTask !== undefined && !this.boards.heldBy(task.id).some((item) => item.id === task.meta.boardTask);
 			if (status === "done" && !compacted && !task.meta.asked?.length && !ctx.handedOff && !settledBoard && owesAnswer(task, stats.tools.length) && (!text.trim() || Boolean(acpNoticeOnly))) {
@@ -6207,6 +6285,10 @@ export class AgentManager {
 					? acpStopText(acpNoticeOnly.harness, acpNoticeOnly.name, "error", acpNoticeOnly.afterRefusal ? "it gave no answer after its own tool call was refused." : "it gave no answer.")
 					: "gave no answer";
 				text = "";
+			}
+			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
+				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
+				if (nextReply) task.meta.suggestedReply = nextReply;
 			}
 		} catch (e) {
 			status = ctx.cancelled ? "cancelled" : "failed";
@@ -6509,10 +6591,39 @@ export class AgentManager {
 		}
 	}
 
+	/**
+	 * The worktree of a task handed on without waiting is settled by pine, nobody waits to do it: untouched
+	 * new ones are removed, changed ones stay open, and what became of it goes with the answer (`TaskMeta.worktreeNote`).
+	 * Until then its asker stays untold, so a stop in between leaves it to `notifiesLeft` after the start.
+	 * A cancelled task is settled too, but its note goes nowhere: its asker is not told (`tellAsker`).
+	 */
+	private settleForAsker(task: Task, tree: worktrees.Worktree): void {
+		const p: Promise<void> = this.settleTaskWorktree(tree, { created: Boolean(task.meta.worktreeNew) })
+			.then(
+				(r) => r.text,
+				(e) => `The worktree ${tree.path} could not be looked at (${errText(e)}). What the task did is on the branch ${tree.branch} or in that folder.`,
+			)
+			.then((worktreeNote) => {
+				const told = !this.stopping && task.meta.notify ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
+				const meta = { ...task.meta, worktreeNote, notify: told };
+				this.tasks.update(task.id, { meta });
+				if (!this.stopping) this.tellAsker({ ...task, meta });
+			})
+			.catch((e) => this.log.warn(`the answer of task #${task.id} could not be passed on`, errText(e)))
+			.finally(() => this.settling.delete(p));
+		this.settling.add(p);
+	}
+
 	/** Tasks handed on without waiting that ended while pine stopped: their asker is told now (`TaskMeta.notify`). */
 	private notifiesLeft(): void {
 		for (const t of this.tasks.untoldNotifies()) {
 			if (!t.meta.notify?.untold) continue;
+			// Its worktree was not settled yet (the stop came first): that is done now, then the asker is told.
+			// (Unless that is under way already: a run the last start left running was just ended, and is settled by `finish`.)
+			if (t.meta.worktree && t.meta.worktreeNote === undefined) {
+				if (!this.gathering.has(realish(t.meta.worktree.path))) this.settleForAsker(t, t.meta.worktree);
+				continue;
+			}
 			const { untold: _, ...notify } = t.meta.notify;
 			const meta = { ...t.meta, notify };
 			this.tasks.update(t.id, { meta });
@@ -6537,7 +6648,7 @@ export class AgentManager {
 				level: parsed.level,
 				kind: "notify",
 				// (With the files it gave back, which lie in the asker's workspace by now: `TaskMeta.handed`.)
-				prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}`,
+				prompt: `${head}\n${status === "done" ? text : `It failed: ${error ?? status}`}${task.meta.handed?.length ? `\n\n${handedText(task.agent, task.meta.handed, "answer")}` : ""}${task.meta.worktreeNote ? `\n\n${task.meta.worktreeNote}` : ""}`,
 				shown: status === "done" ? text : `It failed: ${error ?? status}`,
 				label: noteLabel,
 				trust: task.meta.trust,
@@ -6553,11 +6664,13 @@ export class AgentManager {
 		// A sub-agent or a handed-on task nobody waits for that pine's stop ends was not taken back by anybody: after the
 		// start its asker is told it was cut off (`batchesLeft`, `notifiesLeft`), where a cancelled one would be passed over in silence.
 		if (this.stopping && status === "cancelled" && (task.meta.batch || task.meta.notify)) [status, error] = ["failed", INTERRUPTED];
-		// Its asker is told after the start, when the outside-content mark of this run is no longer held in memory: keep it on
-		// batch/notify tasks only (writing `meta.tainted` onto top-level owner prompts would affect `ANSWERED_BY_MESSAGE`).
-		const tainted = this.stopping && (task.meta.batch || task.meta.notify) ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
+		// A worktree of its own that pine settles first, then tells the asker (`settleForAsker`).
+		const settle = !this.stopping && task.meta.notify && task.meta.worktreeNote === undefined ? task.meta.worktree : undefined;
+		// Its asker may be told after the start (pine stops now, or before its worktree is settled), when the outside-content mark of
+		// this run is no longer held in memory: keep it on batch/notify tasks only (writing `meta.tainted` onto top-level owner prompts would affect `ANSWERED_BY_MESSAGE`).
+		const tainted = (this.stopping && (task.meta.batch || task.meta.notify)) || settle ? (this.taints.get(task.id) ?? task.meta.tainted) : undefined;
 		// Told now, unless pine stops: then `notifiesLeft` tells it after the start.
-		const notify = !this.stopping && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
+		const notify = !this.stopping && !settle && task.meta.notify?.untold ? { agent: task.meta.notify.agent, session: task.meta.notify.session } : task.meta.notify;
 		const meta = { ...task.meta, stats, notify, ...(tainted ? { tainted } : {}) };
 		this.tasks.update(task.id, { status, finished: Date.now(), result: text, error, meta });
 		const done: Task = { ...task, status, result: text, error, meta };
@@ -6571,13 +6684,14 @@ export class AgentManager {
 		}
 		this.log.info(`task #${task.id} ${task.agent}/${task.session} ${status}${error ? `: ${error}` : ""}${stats ? ` (${stats.ms} ms, ${stats.turns} turns, ${stats.tools.length} tool calls, ${stats.input} tokens read${stats.cached ? ` + ${stats.cached} from cache` : ""}${speedText(speedOf(stats.timing)) ? `, ${speedText(speedOf(stats.timing))}` : ""})` : ""}`);
 		this.liveTurns.delete(task.id);
-		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}) }, { source, cause, hop: true });
+		const ev = this.bus.publish(`agent/${task.agent}/${status === "done" ? "done" : "failed"}`, { task: task.id, agent: task.agent, session: task.session, root: task.meta.root ?? task.id, parent: task.parent, depth: task.depth, kind: task.kind, status, text: truncate(text, 4000), error, stats, ...(task.meta.compact ? { compact: true } : {}), ...(task.meta.compaction ? { compaction: task.meta.compaction } : {}), ...(task.meta.suggestedReply ? { suggestedReply: task.meta.suggestedReply } : {}) }, { source, cause, hop: true });
 		if (task.depth > 0) this.recordLive(task, ev);
 		if (task.reply && status !== "cancelled" && !(status === "done" && silent(text))) {
 			const body = status === "done" ? text || "(no answer)" : `${task.agent} could not finish: ${error ?? status}`;
 			this.bus.publish(task.reply.topic, { ...(task.reply.payload ?? {}), text: body, agent: task.agent, task: task.id, ...(status !== "done" ? { failed: true } : {}) }, { source, cause, hop: true });
 		}
-		if (!this.stopping) this.tellAsker(done);
+		if (settle) this.settleForAsker(done, settle);
+		else if (!this.stopping) this.tellAsker(done);
 		try {
 			this.batchAfter(done);
 		} catch (e) {
@@ -7099,7 +7213,7 @@ export class AgentManager {
 					settingsManager.applyOverrides(agent.settings as any);
 				};
 			}
-			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust));
+			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust), this.cfg.defaults.replySuggestions && trust === "owner" && !live.leaf && !ephemeral);
 			const services = await createAgentSessionServices({
 				cwd: o.cwd,
 				agentDir: agent.dir,
@@ -7553,6 +7667,30 @@ export class AgentManager {
 		return next;
 	}
 
+	/** Opens an existing file inside the conversation's folder (or workspace) in the owner's side-panel file viewer via `pine/file`. */
+	openFile(agentId: string, session: string, rawPath: string, rootDir?: string): string {
+		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		const key = sessionKey(session);
+		const raw = typeof rawPath === "string" ? rawPath.trim() : "";
+		if (!raw || raw.includes("\0")) throw new Error("give a valid file path inside the current folder");
+		const rawRoot = rootDir ?? this.viewRoot(agentId, key);
+		if (!rawRoot) throw new Error(`unknown agent "${agentId}"`);
+		const root = realish(rawRoot);
+		const candidate = path.isAbsolute(raw) ? raw : path.resolve(root, raw);
+		const target = realish(candidate);
+		if (!isInside(root, target)) throw new Error(`path must be inside ${root}`);
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(target);
+		} catch {
+			throw new Error(`file not found in ${root}: ${raw}`);
+		}
+		if (!stat.isFile()) throw new Error(`not a file: ${raw}`);
+		const rel = path.relative(root, target).split(path.sep).join("/");
+		this.bus.publish("pine/file", { agent: agentId, session: key, file: rel }, { persist: false, source: `agent:${agentId}` });
+		return rel;
+	}
+
 	/** Forget what a conversation was granted. */
 	private dropGrants(perm: string): void {
 		if (this.todos(perm).length) this.kv.set(`todos:${perm}`, []);
@@ -7994,7 +8132,7 @@ export class AgentManager {
 				// The browser of an owner's conversation learns which local addresses the owner allowed there,
 				// and may be put on the owner's screen. A run started from outside gets neither, whatever the options say.
 				// App control: the profile holds this server only where the session may have it; here it learns where its helper is kept.
-				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm)) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
+				const extra = server.pine === "commands" ? { cwd: roots.cwd, sandbox: jail?.("restricted"), env: shellEnv(agent, roots, {}) } : server.pine === "browser" ? browserSession(live.trust === "owner", this.localFile(live.perm), profile.leaf ? undefined : this.views.file(live.perm), this.views.hostFile, live.perm, chromeFile(this.cfg.dataDir), this.inChrome(live.perm), path.join(this.cfg.dataDir, "cache", "browser")) : server.pine === "computer" ? (this.computerFor(agent, live.trust, server, live.cap, this.permKey(agent.id, live)) ?? {}) : server.pine === "web" ? searchOptions(this.cfg, server) : {};
 				pi.registerMcpServer(name, toPiMcp(name, server, extra));
 			}
 
@@ -8139,10 +8277,10 @@ export class AgentManager {
 					this.finishPrefixWarm(live, true);
 					// The slot held this conversation and the server kept nothing of it: the server was started anew, and
 					// its other slots are as empty as this one was.
-					if (live.slot && live.slot.held >= 2048 && (u.input ?? 0) > 0 && !(u.cacheRead ?? 0)) this.slots.lost(live.slot.server, live.slot.slot);
+					if (live.slot && live.slot.held >= 2048 && (u.input ?? 0) + (u.cacheWrite ?? 0) > 0 && !(u.cacheRead ?? 0)) this.slots.lost(live.slot.server, live.slot.slot);
 					// A request that went out without a slot: how much the server holds of it now, to find its slot by later.
-					if (!live.slot) live.loose = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0);
-					this.giveSlot(live, (u.input ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0));
+					if (!live.slot) live.loose = (u.input ?? 0) + (u.cacheWrite ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0);
+					this.giveSlot(live, (u.input ?? 0) + (u.cacheWrite ?? 0) + (u.cacheRead ?? 0) + (u.output ?? 0));
 				});
 				pi.on("agent_end", () => {
 					this.finishPrefixWarm(live, false);
@@ -8362,7 +8500,10 @@ export class AgentManager {
 				const browser = server !== undefined && profile.mcp[server]?.pine === "browser" ? ((profile.mcp[server].options ?? {}) as { allowHosts?: string[]; denyHosts?: string[]; allowPrivate?: boolean }) : undefined;
 				// The agent wants the owner to see the browser. Where a window of the owner's own shows it already
 				// (the Pine app), the browser's server is told so, and opens no second one.
-				if (browser && tool.endsWith("__browser_show") && live.trust === "owner" && !profile.leaf) await this.views.embed(live.perm, Date.now() < this.embedUntil);
+				if (browser && tool.endsWith("__browser_show") && live.trust === "owner") {
+					if (profile.leaf && Date.now() < this.embedUntil) return { block: true, reason: "The Pine app is running; sub-agents do not open a separate browser window." };
+					if (!profile.leaf) await this.views.embed(live.perm, Date.now() < this.embedUntil);
+				}
 				const local = browser && !browser.allowPrivate && live.trust === "owner" ? localTarget(input.url) : undefined;
 				if (local && !listed(browser!.denyHosts, local.host) && (!browser!.allowHosts?.length || listed(browser!.allowHosts, local.host)) && !this.grants.get(sessionId)?.local.includes(local.key)) {
 					if (cfg.http && local.port === cfg.http.port) return { block: true, reason: `${local.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
@@ -8523,7 +8664,7 @@ export class AgentManager {
 	 * the system prompt is the very beginning: one changing word here would make a local model
 	 * read the whole conversation again on every turn. What changes goes into contextNote().
 	 */
-	private contextBlock(agent: AgentConfig, profile: Profile, download: boolean, families = false): string {
+	private contextBlock(agent: AgentConfig, profile: Profile, download: boolean, families = false, suggestReply = false): string {
 		const lines = ["<pine>", `You are the agent "${agent.id}"${agent.description ? ` (${agent.description})` : ""}.`];
 		const servers = Object.keys(profile.mcp);
 		if (servers.length && families) lines.push(`MCP servers: ${servers.map((n) => serverLine(n, profile.mcp[n], true)).join(", ")}.`);
@@ -8537,8 +8678,11 @@ export class AgentManager {
 		lines.push(
 			"<pine-note> blocks come from the daemon (not the message author) and state current time, mode, reach, agents, shared state, and taint. The latest note wins; do not mention it.",
 			'Reply with exactly "NO_REPLY" if a message needs no answer.',
-			"</pine>",
 		);
+		if (suggestReply) {
+			lines.push("When an obvious next reply from your owner follows, end with `<pine-next>short reply</pine-next>` (their language/voice, plain text, no /command).");
+		}
+		lines.push("</pine>");
 		return lines.join("\n");
 	}
 

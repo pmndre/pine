@@ -112,8 +112,9 @@ for you across connected machines.
 ### Sidebar lenses
 
 One compact toolbar row below the title bar holds the **lens dropdown** joined with the **agent
-picker** (`ButtonGroup`), followed by a **search popover** (`🔍`), the lens's primary `+` action,
-and the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
+picker** (`ButtonGroup`), followed by a **search button** (`🔍`) that opens an inline search field
+below the toolbar (with an `×` button to clear and remove it), the lens's primary `+` action, and
+the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
 filters persist per window separately for All agents and each single agent):
 
 | Lens | Contents | Group by | Filters | Primary action |
@@ -214,7 +215,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 |---|---|
 | Input bar (`+`, stash, mic, Send/Stop) | `+` / drop / paste attaches up to 10 files (20 MB each; click chip to insert `@name`; dropping a folder opens it locally). Shows `outside content` + **Trust thread** once tainted (clears taint on owner threads without resetting; unavailable on `~u` threads). |
 | Permanent footer bar (left) | **Folder** (`Agent workspace`, known folders, `Browse…`, `Copy path`, `Show in Finder`/`Explorer`/`Files`, `Open terminal`) and, in a Git repo, checkout mode (`Local` or `Worktree` with `Branch from` before sending; `Copy branch`, `Copy repository path`, worktree actions, or `Move into a worktree` once active). |
-| Permanent footer bar (right) | `ModelEffortPicker` (searchable model list, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
+| Permanent footer bar (right) | `ModelEffortPicker` (searchable list of signed-in, non-hidden models with a **Show all providers** toggle, flagged in-use hidden/signed-out models, segmented reasoning effort, **Connect a model**) and **Mode** menu (`auto`, `plan`, `safe`, `manual`, `bypass`; `⇧⇥` cycles when empty; includes **Trust thread** when tainted). |
 | **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, conversation references, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
 | **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer (`↩` or typing stops; `esc` discards). Uses this computer's microphone even on remote pines. |
 | **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files and conversations. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
@@ -278,7 +279,7 @@ agent steps show at the top. Tabs appear in this order:
 | Tab | Contents |
 |---|---|
 | `Changes` | **Since base** (worktrees only, default: everything the branch changed since its base, committed or not), **Uncommitted** (git diff since HEAD), and **Last turn** diff with **Undo**. |
-| `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), and code editor. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
+| `Files` | Directory tree, filename/full-text search (respects `.gitignore`, skips `node_modules`), rendered Markdown preview (`.md`/`.markdown`/`.mdx`, with Preview/Edit toggle), and code editor. Agents can open files directly here via `open_file`. Git-modified files are color-coded; workspace instruction files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `MEMORY.md`) appear grey and cannot be deleted, cut, or renamed. |
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
@@ -295,9 +296,7 @@ agent steps show at the top. Tabs appear in this order:
 - **Remote downloads**: On remote environments and the web client, **Download…** saves a single
   file directly, or packs a folder or multi-file selection into a `.zip` archive (up to `100 MB` /
   `2,000` files). Secret files are never downloadable.
-- **Editor & Home Files**: Syntax highlighting, line numbers, `⌘F`, auto-reloads on external edits
-  (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the
-  daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
+- **Editor, Markdown preview & Home Files**: Markdown files (`.md`, `.markdown`, `.mdx`) open rendered as formatted preview by default, with a **Preview / Edit** (or **Source**) toggle in the file bar. Code editor provides syntax highlighting, line numbers, `⌘F`, and auto-reloads on external edits (warns if unsaved). Binary files and files over 2 MB are read-only. Writes run through the daemon's folder-scoped OS sandbox. **Files** (`☰ > Files`) opens `~/.pine`: editable for
   workspaces, `themes`, `views`, `skills`, and instruction files; read-only for `pine.json`,
   `agent.json`, and `data/`; locked (never shown) for `.env`, `auth.json`, `models.json`, keys, and
   tokens.
@@ -361,8 +360,8 @@ skills, sources, schedules, routes, and machines.
 
 | Group | Page | What you configure |
 |---|---|---|
-| Core | `General` | **Appearance & conversations**: theme, window blur/backdrop & background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, default worktree for repos, `ui.toolCalls`. **App & pine**: updates, daemon status/restart, Keep pine running, `pine` CLI link, home folder, Worth a look (`pine check`). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. |
-| Core | `Models` | **Providers**: missing-model alerts, `defaults.model`, browser OAuth subscriptions, API keys, local model servers (incl. Pinecone) with per-model concurrency (`limits.models`). **ACP**: install/sign-in/refresh/remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
+| Core | `General` | **Appearance & conversations**: theme, window blur/backdrop & background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), notifications, question cards, default worktree for repos, `ui.toolCalls`, `defaults.replySuggestions` (Tab-acceptable ghost follow-up replies in the composer). **App & pine**: updates, daemon status/restart, Keep pine running, `pine` CLI link, home folder, Worth a look (`pine check`). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. |
+| Core | `Models` | **Providers**: missing-model alerts, `defaults.model`, browser OAuth subscriptions, API keys, Hide/Show per provider (`providers.hidden`), local model servers (incl. Pinecone) with per-model concurrency (`limits.models`). **ACP**: install/sign-in/refresh/remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
 | Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |

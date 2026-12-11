@@ -76,6 +76,7 @@ Most `defaults.*`, `limits.*`, `cleanup.*`, `security.*`, and `ui.*` settings ch
 | `defaults.judge` | unset | Goal-mode judge model (`provider/model-id`); unset uses the agent's model ([agents.md](agents.md)). |
 | `defaults.checker` | unset | Swarm answer-checker model (`provider/model-id`); unset uses the agent's model. `/swarm` fails if missing ([boards.md](boards.md)). |
 | `defaults.introduce` | `true` | Each agent introduces itself once in its first reply to you ([agents.md](agents.md)). |
+| `defaults.replySuggestions` | `true` | Agents append a short predicted follow-up reply (`<pine-next>`) at the end of owner-facing answers (no extra model turn), shown as Tab-acceptable ghost text in the composer. |
 | `defaults.browser` | `pine` | `"chrome"` uses your Chrome, Brave, or Edge with pine's extension in owner conversations ([mcp.md](mcp.md)). |
 | `defaults.search` | unset | Default search engine: `brave`, `keenable`, `duckduckgo`. Unset: `brave` if `BRAVE_API_KEY` set, else `keenable` if `KEENABLE_API_KEY` set, else `duckduckgo` ([mcp.md](mcp.md)). |
 | `defaults.standardSkills` | `true` | Load read-only skills from `~/.agents/skills` and from `.agents/skills` and `.claude/skills` inside an opened project folder. Overridden per agent by `standardSkills`. |
@@ -145,6 +146,7 @@ Legacy aliases read when the matching `cleanup.*` key is unset: `limits.conversa
 | `ui.theme` | `pmndre` | Pine app theme: filename in `themes/` without `.json` (max 2 MB; [desktop.md](desktop.md)). |
 | `ui.view` | `overview` | Pine app panel view: filename in `views/` without `.ts` or `.js` (`.ts` wins over `.js`, max 1 MB), or `"off"` to hide the panel. Falls back to first valid view if `overview` is absent ([views.md](views.md)). |
 | `ui.toolCalls` | `standard` | Live tool-call display in TUI, Pine app, and web client: `compact` (summary only), `standard` (summary + last 6), `extended` (summary + all). Folds to one line after the turn ([tui.md](tui.md)). |
+| `providers.hidden` | `[]` | Provider ids (for example `["openrouter"]`) kept out of model pickers, `/model`, `pine model list`, and the `models` tool, even when signed in or set via an environment variable. Survives sign-out and re-sign-in; in-use models stay visible and flagged via `modelProblem`. |
 
 ### HTTP, tools, and automation
 

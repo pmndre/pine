@@ -89,6 +89,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `defaults.judge` | Model for `/goal` judge (unset: agent's own) |
 | `defaults.checker` | Model for `/swarm` answer checker (unset: agent's own) |
 | `defaults.introduce` | Boolean; agents introduce themselves on first reply |
+| `defaults.replySuggestions` | Boolean; show agent-suggested follow-up replies as Tab-acceptable ghost text in the composer (default `true`) |
 | `defaults.browser` | `pine` (isolated built-in) or `chrome` (owner's Chrome/Brave/Edge via extension) *(warns)* ([mcp.md](mcp.md)) |
 | `defaults.search` | Default web search: `brave`, `keenable`, `duckduckgo` (unset: keyed Brave -> keyed Keenable -> DuckDuckGo) ([mcp.md](mcp.md)) |
 | `defaults.standardSkills` | Boolean; load read-only skills from `~/.agents/skills` and opened-folder `.agents/skills` / `.claude/skills` (default `true`) |
@@ -119,6 +120,7 @@ Main agent only; changes roll back if pine's config loader rejects them.
 | `ui.theme` | Pine app theme name from `themes/` |
 | `ui.view` | Pine app side-panel view name from `views/`, or `off` |
 | `ui.toolCalls` | Live tool-call display: `compact`, `standard`, or `extended` |
+| `providers.hidden` | Comma-separated provider ids kept out of model pickers, `/model`, `pine model list`, and `models` (or `none`) |
 
 ## Model servers and models
 
@@ -251,6 +253,7 @@ Built-in tools (`read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`) are selec
 | `question` | Owner chats only | `question`, [`header` ≤12 chars], [`options`: 2–6 `{label, description?}`], [`choices`], [`multiSelect`]. Returns immediately (`Asked as Q1`); owner replies next turn. Works in `plan`; unavailable in sub-agents, untrusted runs, `delegate`, or `session: "new"` |
 | `todo` | Owner runs | `items` (≤30 `{text, status: pending \| in_progress \| done}`). Sent whole; reminds after 6 tool calls without update; drops stale lists after the next owner turn |
 | `design` | Owner runs | `action` (`open` \| `status` \| `list` \| `export` \| `clear_pins` \| `close`), [`workspace`], [`file`], [`files`], [`preset`], [`format`], [`scale`], [`ids`]. Controls the Design pane under `agents/<id>/designs/` ([design.md](design.md)) |
+| `open_file` | Owner runs | `path` (relative to the conversation folder/workspace, or an absolute path inside it). Opens an existing file in the Code panel's **Files** tab; Markdown files open rendered as formatted preview with an **Edit** toggle |
 | `stop_program` | Any with `bash` | [`id`]. Lists or stops daemon-tracked background/left-running commands ([coding.md](coding.md)) |
 | `remove_worktree` | Any | [`name`], [`keepBranch`]. Lists or removes open sub-task worktrees owned by this conversation; never removes the conversation's own worktree ([coding.md](coding.md)) |
 | `request_access` | Sandboxed owner runs | [`path`], [`write`], [`network`], `reason`. Requests temporary path or shell network access for this conversation ([security.md](security.md)) |

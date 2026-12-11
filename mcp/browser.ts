@@ -86,6 +86,11 @@ interface BrowserOptions {
 	chromeFile?: string;
 	/** Set by pine with chromeFile: this conversation's browser is the owner's own whenever that one is there. */
 	chrome?: boolean;
+	/**
+	 * Set by pine, not by the owner: a folder in pine's home for caching Playwright's `tools/list`
+	 * so idle sessions never spawn `@playwright/mcp` until a browser tool is called. Agents cannot write there.
+	 */
+	cacheDir?: string | null;
 	browser?: string;
 	executablePath?: string;
 	caps?: string;
@@ -389,6 +394,8 @@ export interface ViewState {
 	 * the owner sees and uses them. No picture is taken of them and nothing is done in them from a UI of pine's.
 	 */
 	own?: boolean;
+	/** A navigation the owner started is still waiting for the page to commit. */
+	loading?: boolean;
 	/** Why the last thing the owner asked for was not done. */
 	error?: string;
 }
@@ -678,9 +685,74 @@ export interface BrowserServer {
 	host?(): Promise<string | undefined>;
 	/** Where the owner's own browser is now, if it runs with pine's extension (chromeFile, and its host answers). */
 	chrome?(): Promise<string | undefined>;
+	/** Initial host already known at startup, so the first Playwright server starts directly against it without a restart. */
+	initialHost?: string;
+	/** Whether `initialHost` is the owner's own browser (`chrome`) rather than the Pine app's browser. */
+	initialChrome?: boolean;
+	/** Fast owner-initiated navigation directly on a tab of the Pine app's browser host (returns false to fall back to browser_navigate). */
+	openInHost?(host: string, index: number, url: string): Promise<boolean>;
 	/** Tells the owner's own browser at `host` that the agent is done there: the tabs pine opened are closed, the owner's stay. */
 	bye?(host: string): Promise<void>;
+	/** Optional cache file and key for Playwright's `tools/list` so idle sessions never spawn `@playwright/mcp` until a browser tool is called. */
+	toolsCache?: ToolsCache;
 }
+
+export interface ToolsCache {
+	file: string;
+	key: string;
+}
+
+const isToolList = (v: unknown): v is any[] => Array.isArray(v) && v.length > 0 && v.every((t: any) => t && typeof t.name === "string");
+
+function readToolsCacheMap(file: string): Record<string, any[]> {
+	try {
+		if (!fs.lstatSync(file).isFile()) return Object.create(null);
+		const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+		const raw = parsed && typeof parsed === "object" && parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries) ? parsed.entries : undefined;
+		const entries: Record<string, any[]> = Object.create(null);
+		if (!raw) return entries;
+		for (const [k, v] of Object.entries(raw)) {
+			if (isToolList(v)) entries[k] = v;
+		}
+		return entries;
+	} catch {
+		return Object.create(null);
+	}
+}
+
+export function readToolsCache(cache: ToolsCache | undefined): any[] | undefined {
+	if (!cache) return undefined;
+	const entries = readToolsCacheMap(cache.file);
+	return Object.hasOwn(entries, cache.key) ? entries[cache.key] : undefined;
+}
+
+export function writeToolsCache(cache: ToolsCache | undefined, tools: any[]): void {
+	if (!cache || !isToolList(tools)) return;
+	let tmp: string | undefined;
+	try {
+		fs.mkdirSync(path.dirname(cache.file), { recursive: true, mode: 0o700 });
+		try {
+			if (fs.lstatSync(cache.file).isSymbolicLink()) return;
+		} catch {}
+		const entries = readToolsCacheMap(cache.file);
+		delete entries[cache.key];
+		entries[cache.key] = tools;
+		const keys = Object.keys(entries);
+		for (const old of keys.slice(0, Math.max(0, keys.length - 16))) delete entries[old];
+		tmp = `${cache.file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+		fs.writeFileSync(tmp, JSON.stringify({ entries }), { mode: 0o600 });
+		fs.renameSync(tmp, cache.file);
+		tmp = undefined;
+	} catch {
+		if (tmp) {
+			try {
+				fs.rmSync(tmp, { force: true });
+			} catch {}
+		}
+	}
+}
+
+const MCP_PROTOCOL_VERSIONS = new Set(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]);
 
 /**
  * Pixels for one point of a page while the owner's own window may show the browser: the picture is
@@ -697,12 +769,14 @@ const KEYS = /^[\x20-\x7e]{1,40}$/;
  * are refused, calls run one after another, and the browser is restarted when its window is to
  * appear or to go. Returns what takes the client's lines.
  */
-export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string): void; close(): void; child(): ChildProcess; view: BrowserView } {
+export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string): void; close(): void; child(): ChildProcess | undefined; view: BrowserView } {
 	let headed = !!o.headed;
 	/** The Pine app's own browser this one is now (io.host), while the app runs: a page in its window, which the owner uses too. */
-	let hosted: string | undefined;
+	let hosted: string | undefined = io.initialHost;
 	/** `hosted` is the owner's own browser (io.chrome), not the app's: a tab group there, with the owner's logins. */
-	let inChrome = false;
+	let inChrome = Boolean(io.initialHost && io.initialChrome);
+	/** Pending owner navigation waiting for the page to commit, so polls keep showing the target URL and loading indicator. */
+	let navigating: { tab: number; url: string; from?: string; until: number } | undefined;
 	/** The browser is to be the owner's own whenever that one is there (the owner's setting, browser_to_chrome). */
 	let wantChrome = o.chrome === true;
 	/** The owner's own window shows this browser (the Pine app): browser_show opens no other. */
@@ -718,7 +792,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** The client's first message, said again to a browser that is started later. */
 	let hello: any;
 	const retired = new Set<ChildProcess>();
-	const own = new Map<string, (msg: any) => void>();
+	const own = new Map<string, { child: ChildProcess; resolve: (msg: any) => void }>();
 	let ownIds = 0;
 	/** The tabs as the agent last saw them, while the browser has a window. */
 	let seen: Tabs | undefined;
@@ -727,26 +801,111 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	// otherwise the second navigation would abort the first.
 	const waiting: any[] = [];
 	let inFlight: any;
+	let closing = false;
+	let recentExits: number[] = [];
+	let child: ChildProcess | undefined;
+	let starting: { promise: Promise<ChildProcess>; token: { cancelled: boolean } } | undefined;
+
+	const failOwn = (forChild?: ChildProcess, message = "the browser ended") => {
+		for (const entry of [...own.values()]) {
+			if (!forChild || entry.child === forChild) entry.resolve({ error: { message } });
+		}
+	};
+	const resetState = () => {
+		headed = !!o.headed;
+		page = undefined;
+		lastTabs = undefined;
+		seen = undefined;
+		shared = false;
+		glowShown = false;
+		maskedGlow = false;
+		navigating = undefined;
+	};
+	const retireChild = (target = child): void => {
+		if (!target) return;
+		if (child === target) child = undefined;
+		retired.add(target);
+		failOwn(target);
+		try {
+			target.stdin?.end();
+			target.kill();
+		} catch {}
+	};
+	const filterTools = (raw: any[]) => [...raw.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
 
 	const start = (): ChildProcess => {
 		const c = io.launch(headed, hosted);
 		c.on("exit", () => {
+			failOwn(c);
 			if (retired.delete(c)) return;
-			for (const answer of own.values()) answer({ error: { message: "the browser ended" } });
-			io.ended();
+			if (child === c) child = undefined;
+			if (closing || !hello) return io.ended();
+			const now = Date.now();
+			recentExits = recentExits.filter((t) => now - t < 10_000);
+			recentExits.push(now);
+			if (recentExits.length >= 5) return io.ended();
+			// Keep this MCP server (and its view door) alive when Playwright or the app host drops:
+			// clear state immediately and let the next tool call or view.open() lazily spawn a fresh child.
+			resetState();
+			if (inFlight && !inFlight.job && !starting && !isWindowTool(String(inFlight.params?.name)) && !isChromeTool(String(inFlight.params?.name))) {
+				const dropped = inFlight;
+				inFlight = undefined;
+				io.send({ jsonrpc: "2.0", id: dropped.id, result: { content: [{ type: "text", text: "The browser restarted unexpectedly. Try that step again." }], isError: true } });
+			}
+			next();
 		});
 		onLines(c.stdout!, (line) => fromBrowser(c, line));
 		return c;
 	};
-	let child = start();
-	const write = (msg: unknown) => child.stdin!.write(`${JSON.stringify(msg)}\n`);
+	const write = (msg: unknown) => {
+		if (child?.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(`${JSON.stringify(msg)}\n`);
+	};
+	const boot = async (refreshHost: boolean, token?: { cancelled: boolean }): Promise<ChildProcess> => {
+		if (closing || token?.cancelled) throw new Error("the browser is closing");
+		if (refreshHost && (io.host || io.chrome)) {
+			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
+			const want = chrome ?? (await io.host?.().catch(() => undefined));
+			if (closing || token?.cancelled) throw new Error("the browser is closing");
+			hosted = want;
+			inChrome = chrome !== undefined && want !== undefined;
+		}
+		const c = start();
+		child = c;
+		try {
+			if (hello) {
+				const init = await ask("initialize", hello.params, 15_000);
+				if (init?.error) throw new Error(String(init.error.message ?? "initialize failed"));
+				if (closing || token?.cancelled || child !== c) throw new Error("the browser ended");
+				write({ jsonrpc: "2.0", method: "notifications/initialized" });
+			}
+			return c;
+		} catch (e) {
+			if (child === c) retireChild(c);
+			throw e;
+		}
+	};
+	const ensureChild = (refreshHost = true): Promise<ChildProcess> => {
+		if (starting) return starting.promise;
+		if (child) return Promise.resolve(child);
+		if (closing) return Promise.reject(new Error("the browser is closing"));
+		const token = { cancelled: false };
+		const promise = boot(refreshHost, token).finally(() => {
+			if (starting?.promise === promise) starting = undefined;
+		});
+		starting = { promise, token };
+		return promise;
+	};
 
 	/** A request of this server's own; the answer does not go to the client. */
 	const ask = (method: string, params: unknown, ms = 30_000) =>
 		new Promise<any>((resolve) => {
+			const target = child;
+			if (!target?.stdin || target.stdin.destroyed || !target.stdin.writable) {
+				return resolve({ error: { message: "the browser is not running" } });
+			}
 			const id = `pine-${++ownIds}`;
-			const timer = setTimeout(() => own.get(id)?.({ error: { message: "the browser did not answer" } }), ms);
-			own.set(id, (msg) => (clearTimeout(timer), own.delete(id), resolve(msg)));
+			const timer = setTimeout(() => own.get(id)?.resolve({ error: { message: "the browser did not answer" } }), ms);
+			own.set(id, { child: target, resolve: (msg) => (clearTimeout(timer), own.delete(id), resolve(msg)) });
 			write({ jsonrpc: "2.0", id, method, params });
 		});
 	const textOf = (msg: any) => (msg.result?.content ?? []).filter((p: any) => p.type === "text").map((p: any) => String(p.text)).join("\n") || String(msg.error?.message ?? "");
@@ -775,42 +934,55 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	 * instead, so it never leaves or changes a page it has not seen.
 	 */
 	const guarded = async (msg: any) => {
-		const now = seen ? await tabsNow() : undefined;
-		const front = now && seen ? changedTab(seen, now) : undefined;
-		const dispatch = async (payload: any) => {
-			if (headed && !hosted) {
-				if (isBrowserSteering(msg.params) && page !== undefined && msg.params?.name !== "browser_navigate") await paintGlow(GLOW_MS, null);
-				else if (msg.params?.name === "browser_take_screenshot" && glowShown) {
-					await paintGlow(null, true);
-					maskedGlow = true;
+		const startedChild = child;
+		try {
+			const now = seen ? await tabsNow(10_000) : undefined;
+			if (inFlight !== msg || child !== startedChild) return;
+			const front = now && seen ? changedTab(seen, now) : undefined;
+			const dispatch = async (payload: any) => {
+				if (headed && !hosted) {
+					if (isBrowserSteering(msg.params) && page !== undefined && msg.params?.name !== "browser_navigate") await paintGlow(GLOW_MS, null);
+					else if (msg.params?.name === "browser_take_screenshot" && glowShown) {
+						await paintGlow(null, true);
+						maskedGlow = true;
+					}
 				}
+				if (inFlight !== msg || child !== startedChild) return;
+				write(payload);
+			};
+			if (!now || front === undefined) return void (await dispatch(msg));
+			if (front !== now.current) await call("browser_tabs", { action: "select", index: front }, 10_000);
+			if (inFlight !== msg || child !== startedChild) return;
+			const tab = now.tabs[front];
+			const where = `${tab.title || "a page"} (${tab.url})`;
+			if (looksOnly(msg.params)) {
+				// The note is this server's own and stays here: Playwright's server answers only a message
+				// that is exactly a request, and one with a field more it drops without a word.
+				msg.notice = `The browser has changed since you last looked (your owner uses this window too). You are now on: ${where}.`;
+				return void (await dispatch({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: msg.params }));
 			}
-			write(payload);
-		};
-		if (!now || front === undefined) return void (await dispatch(msg));
-		if (front !== now.current) await call("browser_tabs", { action: "select", index: front });
-		const tab = now.tabs[front];
-		const where = `${tab.title || "a page"} (${tab.url})`;
-		if (looksOnly(msg.params)) {
-			// The note is this server's own and stays here: Playwright's server answers only a message
-			// that is exactly a request, and one with a field more it drops without a word.
-			msg.notice = `The browser has changed since you last looked (your owner uses this window too). You are now on: ${where}.`;
-			return void (await dispatch({ jsonrpc: msg.jsonrpc, id: msg.id, method: msg.method, params: msg.params }));
-		}
-		const snap = await call("browser_snapshot", {});
-		seen = await tabsNow();
-		answered({
-			jsonrpc: "2.0",
-			id: msg.id,
-			result: {
-				content: [
-					{
-						type: "text",
-						text: `Not done: the browser is not where you left it. Your owner uses the same window and has probably opened this page: ${where}.\nIf what your owner asked for can be done on this page or this site, do it here. For anything else open a new tab (browser_tabs with action "new") instead of leaving their page. This is the page now:\n\n${snap.text}`,
+			const snap = await call("browser_snapshot", {}, 15_000);
+			if (inFlight !== msg || child !== startedChild) return;
+			seen = await tabsNow(10_000);
+			if (inFlight !== msg || child !== startedChild) return;
+			answered(
+				{
+					jsonrpc: "2.0",
+					id: msg.id,
+					result: {
+						content: [
+							{
+								type: "text",
+								text: `Not done: the browser is not where you left it. Your owner uses the same window and has probably opened this page: ${where}.\nIf what your owner asked for can be done on this page or this site, do it here. For anything else open a new tab (browser_tabs with action "new") instead of leaving their page. This is the page now:\n\n${snap.text}`,
+							},
+						],
 					},
-				],
-			},
-		});
+				},
+				msg,
+			);
+		} catch (e) {
+			answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: e instanceof Error ? e.message : String(e) }], isError: true } }, msg);
+		}
 	};
 	const next = () => {
 		if (inFlight !== undefined || !waiting.length) return;
@@ -821,8 +993,22 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (inFlight.job) return void inFlight.job();
 		if (isWindowTool(String(inFlight.params?.name))) return void turn(inFlight);
 		if (isChromeTool(String(inFlight.params?.name))) return void place(inFlight);
-		if (headed || hosted || shared) return void guarded(inFlight);
-		write(inFlight);
+		const current = inFlight;
+		if (!child && !starting && current.params?.name === "browser_close") {
+			if (inChrome && hosted) void io.bye?.(hosted).catch(() => {});
+			return void answered({ jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text: "No open page." }] } }, current);
+		}
+		const run = () => {
+			if (inFlight !== current) return;
+			if (headed || hosted || shared) return void guarded(current);
+			write(current);
+		};
+		if (!child || starting) {
+			return void ensureChild()
+				.then(run)
+				.catch((e) => answered({ jsonrpc: "2.0", id: current.id, result: { content: [{ type: "text", text: `The browser could not start: ${e instanceof Error ? e.message : String(e)}` }], isError: true } }, current));
+		}
+		run();
 	};
 	/** The local addresses a page reached for by itself and was refused, that the agent has not been told yet: each once, a few at a time. */
 	const told = new Set<string>();
@@ -859,7 +1045,8 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			});
 			next();
 		});
-	const answered = (msg: unknown) => {
+	const answered = (msg: unknown, expected?: any) => {
+		if (expected !== undefined && inFlight !== expected) return;
 		io.send(msg);
 		inFlight = undefined;
 		next();
@@ -868,26 +1055,33 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** Ends the browser and starts it again, with a window or without, or as the app's (`host`). */
 	const restart = async (window: boolean, host: string | undefined) => {
 		const old = child;
-		const gone = new Promise((r) => old.once("exit", r));
-		retired.add(old);
-		await ask("tools/call", { name: "browser_close", arguments: {} }, 5000);
-		old.kill();
-		await gone;
+		if (old) {
+			const gone = new Promise<void>((r) => {
+				if (old.exitCode !== null || old.signalCode !== null) return r();
+				old.once("exit", () => r());
+			});
+			retired.add(old);
+			await ask("tools/call", { name: "browser_close", arguments: {} }, 5000);
+			if (child === old) child = undefined;
+			failOwn(old);
+			try {
+				old.stdin?.end();
+				old.kill();
+			} catch {}
+			await gone;
+		}
 		headed = window;
 		hosted = host;
 		glowShown = false;
 		maskedGlow = false;
-		child = start();
-		if (hello) {
-			await ask("initialize", hello.params);
-			write({ jsonrpc: "2.0", method: "notifications/initialized" });
-		}
+		navigating = undefined;
+		await boot(false);
 	};
 
 	/** browser_show and browser_hide. The login goes along in a file that exists only for the restart. */
 	const turn = async (msg: any) => {
 		const show = msg.params.name === "browser_show";
-		const say = (text: string, isError = false) => answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } });
+		const say = (text: string, isError = false) => answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } }, msg);
 		// The browser is a tab group in the owner's own browser: that is where they see it.
 		if (inChrome) {
 			if (!show) return say("The browser has no window of pine's. It is a tab group in your owner's own browser; browser_to_pine moves it back to pine's own browser.");
@@ -955,15 +1149,16 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				if (url) page = url === "about:blank" ? undefined : url;
 			}
 		}
-		if (mine) return mine(msg);
-		if (listIds.delete(msg.id) && Array.isArray(msg.result?.tools)) msg.result.tools = [...msg.result.tools.filter((t: any) => toolAllowed(t.name, o)), ...[...WINDOW_TOOLS, ...CHROME_TOOLS].filter((t) => toolAllowed(t.name, o))];
+		if (mine) return mine.resolve(msg);
+		if (listIds.delete(msg.id) && Array.isArray(msg.result?.tools)) msg.result.tools = filterTools(msg.result.tools);
 		// A page that is still loading its fonts makes a screenshot give up after five seconds. Once more does it.
 		if (current?.params?.name === "browser_take_screenshot" && msg.result?.isError && !current.again && /Timeout/.test(textOf(msg))) {
 			current.again = true;
 			return void write({ jsonrpc: current.jsonrpc, id: current.id, method: current.method, params: current.params });
 		}
 		const closed = current?.params?.name === "browser_close" && !msg.result?.isError;
-		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false));
+		if (closed) ((page = undefined), (lastTabs = undefined), (glowShown = false), (maskedGlow = false), (navigating = undefined));
+		else if (current) navigating = undefined;
 		if (closed && inChrome && hosted) void io.bye?.(hosted).catch(() => {});
 		for (const part of msg.result?.content ?? []) if (part.type === "text" && typeof part.text === "string") part.text = inlineFiles(part.text, io.scratch);
 		if (msg.result?.content && io.refused.length && msg.result.isError) msg.result.content.push({ type: "text", text: `pine: the browser was refused ${io.refused.at(-1)}` });
@@ -980,18 +1175,25 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		if (!current) return io.send(msg);
 		// What the tabs are after the agent's own call is what it has seen. (A closed browser is not asked: asking would open it again.)
 		// Without a window the agent has now seen what the owner's hand left: nothing is compared again until it moves.
-		if ((!headed && !hosted) || closed) return (seen = undefined), (shared = false), answered(msg);
-		void tabsNow().then(async (tabs) => {
-			if (headed && !hosted) {
-				if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
-				else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
-			}
-			// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
-			// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
-			const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
-			if (!unseen) seen = tabs;
-			answered(msg);
-		});
+		if ((!headed && !hosted) || closed) {
+			seen = undefined;
+			shared = false;
+			if (closed && !waiting.length) retireChild();
+			return answered(msg, current);
+		}
+		void tabsNow(10_000)
+			.then(async (tabs) => {
+				if (headed && !hosted) {
+					if (maskedGlow) ((maskedGlow = false), await paintGlow(null, false));
+					else if (!msg.result?.isError && isBrowserSteering(current.params) && page !== undefined) await paintGlow(GLOW_MS, null);
+				}
+				// A tab that came or changed while the agent only looked was not its doing, and it was not told (the owner's
+				// hand, between this server's look before the call and the call): what it has seen stays, and its next call is told.
+				const unseen = looksOnly(current.params) && !current.notice && seen !== undefined && tabs !== undefined && changedTab(seen, tabs) !== undefined;
+				if (!unseen) seen = tabs;
+			})
+			.catch(() => {})
+			.finally(() => answered(msg, current));
 	};
 
 	// ---- the owner's own window ------------------------------------------------------------------
@@ -1004,17 +1206,28 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 		scale: headed || hosted ? 1 : (io.scale ?? 1),
 		...(hosted && !inChrome ? { hosted: true } : {}),
 		...(inChrome ? { own: true } : {}),
+		...(navigating && Date.now() < navigating.until ? { loading: true } : {}),
 		...(error ? { error: shown(error, 300) } : {}),
 	});
 	/** Where the browser is, without waking one that has no page: asking a closed browser would open it. */
 	const where = async (error?: string, followNew = false): Promise<ViewState> => {
 		const prev = lastTabs;
-		let tabs = page === undefined ? undefined : await tabsNow(10_000);
+		let tabs = page === undefined || !child ? undefined : await tabsNow(10_000);
 		// A link opened in a new tab by the owner (target="_blank") does not move Playwright's active tab on its own:
 		// bring the new tab to the front so the panel shows it instead of staying on the old page.
 		if (followNew && prev && tabs && tabs.tabs.length > prev.tabs.length && tabs.current === prev.current) {
 			await call("browser_tabs", { action: "select", index: tabs.tabs.length - 1 }, 10_000);
 			tabs = (await tabsNow(10_000)) ?? tabs;
+		}
+		if (navigating) {
+			const cur = tabs?.tabs[navigating.tab];
+			const still = Date.now() < navigating.until && tabs?.current === navigating.tab && cur !== undefined && (cur.url === "about:blank" || (navigating.from !== undefined && cur.url === navigating.from));
+			if (still && tabs) {
+				tabs = { current: tabs.current, tabs: tabs.tabs.map((t, i) => (i === navigating!.tab ? { title: "", url: navigating!.url } : t)) };
+				lastTabs = tabs;
+			} else {
+				navigating = undefined;
+			}
 		}
 		if (page === undefined) lastTabs = undefined;
 		const front = tabs?.tabs[tabs.current];
@@ -1033,7 +1246,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	const view: BrowserView = {
 		embed: (on) => void (embedded = on),
 		state: () => {
-			if (page === undefined) return Promise.resolve(pack(undefined));
+			if (page === undefined || !child) return Promise.resolve(pack(undefined));
 			if (stating) return stating;
 			// Never queue periodic polls behind an in-flight call or restart, and coalesce concurrent polls into one:
 			// otherwise slow navigations cause polling backlogs in waiting[] that starve the UI and agent alike.
@@ -1047,7 +1260,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			(framing ??= (async () => {
 				// Not of the owner's own browser: they look at that page itself, and a picture taken of it several times
 				// a second makes it flash in front of them (the browser lays the page out anew for each one).
-				if (inChrome || page === undefined || (inFlight !== undefined && ends(inFlight))) return undefined;
+				if (!child || starting || inChrome || page === undefined || (inFlight !== undefined && ends(inFlight))) return undefined;
 				// In the device's pixels: the browser draws io.scale of them for a point (VIEW_SCALE). With a window,
 				// in the page's points, which ViewState.scale says.
 				const msg = await ask("tools/call", { name: "browser_take_screenshot", arguments: { type: "jpeg", filename: shot, scale: headed || hosted ? "css" : "device" } }, 10_000);
@@ -1067,7 +1280,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 				// The app's own browser has the panel's size already: nothing is laid out for a picture.
 				const ops = cleanOps(given).filter((op) => !(hosted && op.do === "size"));
 				// In their own browser the owner's hand is on the page itself: none comes through a UI of pine's.
-				if (inChrome || page === undefined || !ops.length) return where();
+				if (!child || inChrome || page === undefined || !ops.length) return where();
 				// Looking is not touching: the pointer over the page, the wheel and the size of the room leave the agent's page where it was.
 				if (ops.some((op) => !["move", "wheel", "size"].includes(op.do))) await touch();
 				let error: string | undefined;
@@ -1099,14 +1312,15 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					else if (op.do === "text") for (const c of op.text) await tool("browser_press_key", { key: c });
 					else if (op.do === "wheel") await tool("browser_mouse_wheel", { deltaX: op.dx, deltaY: op.dy });
 					else if (op.do === "move") await tool("browser_mouse_move_xy", { x: op.x, y: op.y });
-					else if (op.do === "newtab") await tool("browser_tabs", { action: "new" });
+					else if (op.do === "newtab") ((navigating = undefined), await tool("browser_tabs", { action: "new" }));
 					else if (op.do === "closetab" && ((await tabsNow())?.tabs.length ?? 0) <= 1) {
 						// The last tab is emptied and not closed: a browser without a tab would open one again by
 						// itself. The browser stays up with its logins, and there is no page any more.
 						const before = error;
+						navigating = undefined;
 						await tool("browser_navigate", { url: "about:blank" }, 20_000);
 						if (error === before) ((page = undefined), (lastTabs = undefined));
-					} else await tool("browser_tabs", { action: op.do === "tab" ? "select" : "close", index: op.index });
+					} else ((navigating = undefined), await tool("browser_tabs", { action: op.do === "tab" ? "select" : "close", index: op.index }));
 				}
 				await done();
 				return where(error, !ops.some((op) => op.do === "tab" || op.do === "newtab" || op.do === "closetab"));
@@ -1115,14 +1329,50 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			between(async () => {
 				const url = webAddress(address);
 				if (!url) return where("That is no web address.");
+				try {
+					await ensureChild();
+				} catch (e) {
+					return pack(undefined, `The browser could not start: ${e instanceof Error ? e.message : String(e)}`);
+				}
 				await touch();
+				// In the Pine app's hosted browser, start loading directly on the tab's WebContentsView once
+				// Playwright has ensured the tab exists — skipping Playwright's 5s load wait and full ARIA snapshot.
+				if (hosted && !inChrome && io.openInHost) {
+					let tabs = await tabsNow(10_000);
+					if (!tabs?.tabs.length) {
+						await call("browser_tabs", { action: "new" }, 10_000);
+						tabs = await tabsNow(10_000);
+					}
+					const index = tabs?.current ?? 0;
+					const prevUrl = tabs?.tabs[index]?.url;
+					if (tabs?.tabs.length && (await io.openInHost(hosted, index, url).catch(() => false))) {
+						page = url;
+						navigating = { tab: index, url, from: prevUrl && prevUrl !== url ? prevUrl : undefined, until: Date.now() + 15_000 };
+						lastTabs = { current: index, tabs: tabs.tabs.map((t, i) => (i === index ? { title: "", url } : t)) };
+						return pack(lastTabs);
+					}
+				}
+				// Expose the pending page right away so the panel mounts the live browser view (or starts taking
+				// frames) while Playwright navigates, instead of staying on the empty view until load settles.
+				const had = page;
+				const prevTabs = lastTabs;
+				page = url;
+				lastTabs = prevTabs?.tabs.length
+					? { current: prevTabs.current, tabs: prevTabs.tabs.map((t, i) => (i === prevTabs.current ? { title: "", url } : t)) }
+					: { tabs: [{ title: "", url }], current: 0 };
+				navigating = { tab: lastTabs.current, url, until: Date.now() + 60_000 };
 				const msg = await ask("tools/call", { name: "browser_navigate", arguments: { url } }, 60_000);
+				navigating = undefined;
 				const error = failure(msg);
+				if (error) {
+					page = had;
+					lastTabs = prevTabs;
+				}
 				return where(error && io.refused.length ? `the browser was refused ${io.refused.at(-1)}` : error);
 			}),
 		inspect: (rawX, rawY) =>
 			between(async () => {
-				if (inChrome || page === undefined) return undefined;
+				if (!child || inChrome || page === undefined) return undefined;
 				const x = typeof rawX === "number" && Number.isFinite(rawX) ? Math.min(20_000, Math.max(0, Math.round(rawX))) : undefined;
 				const y = typeof rawY === "number" && Number.isFinite(rawY) ? Math.min(20_000, Math.max(0, Math.round(rawY))) : undefined;
 				if (x === undefined || y === undefined) return undefined;
@@ -1149,7 +1399,7 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	 * keeps its logins to itself and takes none: nothing is carried into it or out of it.
 	 */
 	const moveNow = async (host: string | undefined, toChrome: boolean) => {
-		if (host === hosted) return;
+		if (host === hosted && inChrome === (toChrome && host !== undefined) && child) return;
 		const at = page;
 		const carry = !inChrome && !(toChrome && host !== undefined);
 		const left = inChrome ? hosted : undefined;
@@ -1169,9 +1419,13 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 					: undefined;
 			// In the owner's browser the page gets a tab of its own: the tabs that are in the group are theirs.
 			if (safeAt !== undefined && inChrome) await ask("tools/call", { name: "browser_tabs", arguments: { action: "new" } }, 20_000);
-			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) page = safeAt;
-			// A host's browser is the owner's too: from now on the agent is told when it was moved there.
-			seen = host && page !== undefined ? await tabsNow() : undefined;
+			if (safeAt !== undefined && !failure(await ask("tools/call", { name: "browser_navigate", arguments: { url: safeAt } }, 60_000))) {
+				// A host's browser is the owner's too: populate lastTabs/seen before flipping `open` to true.
+				seen = host ? await tabsNow() : undefined;
+				page = safeAt;
+			} else {
+				seen = undefined;
+			}
 			shared = false;
 		} finally {
 			fs.rmSync(state, { force: true });
@@ -1183,18 +1437,29 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	/** browser_to_chrome and browser_to_pine: the agent moves its browser, because the owner asked or a site refused. */
 	const place = async (msg: any) => {
 		const to = msg.params.name === "browser_to_chrome";
-		const say = (text: string, isError = false) => answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } });
+		const say = (text: string, isError = false) => answered({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } }, msg);
 		try {
 			if (!to) {
 				wantChrome = false;
 				if (!inChrome) return say("The browser is pine's own already.");
-				await moveNow(await io.host?.(), false);
+				const nextHost = await io.host?.();
+				if (!child && page === undefined) {
+					const left = hosted;
+					hosted = nextHost;
+					inChrome = false;
+					if (left) await io.bye?.(left).catch(() => {});
+					seen = undefined;
+					shared = false;
+				} else {
+					await moveNow(nextHost, false);
+				}
 				return say(`The browser is pine's own again. The tabs you opened in your owner's browser are closed; theirs stay open, and you no longer see them.${page === undefined ? "" : ` You are on ${page} again, without your owner's logins.`}`);
 			}
 			const at = await io.chrome?.();
 			if (!at) return say(NO_CHROME, true);
 			wantChrome = true;
-			if (!inChrome) await moveNow(at, true);
+			if (!inChrome || hosted !== at) await moveNow(at, true);
+			else await ensureChild(false);
 			// Without a page there is no tab, and without a tab no group for the owner to drag one into.
 			if (page === undefined && !(await tabsNow().catch(() => undefined))?.tabs.length) await call("browser_navigate", { url: "about:blank" });
 			const tabs = await tabsNow();
@@ -1212,32 +1477,107 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 	if (io.host || io.chrome) {
 		let moving = false;
 		const look = async () => {
-			if (moving) return;
-			const chrome = wantChrome ? await io.chrome?.() : undefined;
-			const want = chrome ?? (await io.host?.());
+			if (moving || closing) return;
+			const chrome = wantChrome ? await io.chrome?.().catch(() => undefined) : undefined;
+			const want = chrome ?? (await io.host?.().catch(() => undefined));
 			if (want === hosted) return;
+			if (!child && !starting) {
+				hosted = want;
+				inChrome = chrome !== undefined && want !== undefined;
+				return;
+			}
 			moving = true;
 			await move(want, chrome !== undefined).catch(() => {});
 			moving = false;
 		};
-		void look();
+		if (io.initialHost === undefined) void look();
 		setInterval(() => void look(), 2000).unref();
 	}
 
 	return {
 		view,
 		child: () => child,
-		close: () => child.stdin!.end(),
+		close: () => {
+			closing = true;
+			if (starting) {
+				starting.token.cancelled = true;
+				starting = undefined;
+			}
+			if (child) child.stdin?.end();
+			else io.ended();
+		},
 		line(line: string) {
 			if (!line.trim()) return;
 			let msg: any;
 			try {
 				msg = JSON.parse(line);
 			} catch {
-				return void child.stdin!.write(`${line}\n`);
+				return void (child?.stdin && !child.stdin.destroyed && child.stdin.writable && child.stdin.write(`${line}\n`));
 			}
-			if (msg.method === "initialize") hello = msg;
-			if (msg.method === "tools/list") listIds.add(msg.id);
+			if (msg.method === "initialize") {
+				hello = msg;
+				if (!child && !starting) {
+					const reqVer = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : undefined;
+					return io.send({
+						jsonrpc: "2.0",
+						id: msg.id,
+						result: { protocolVersion: reqVer && MCP_PROTOCOL_VERSIONS.has(reqVer) ? reqVer : "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "pine-browser", version: "1.0.0" } },
+					});
+				}
+			}
+			if (msg.method === "notifications/initialized" && !child && !starting) return;
+			if (msg.method === "ping" && !child && !starting) return io.send({ jsonrpc: "2.0", id: msg.id, result: {} });
+			if (msg.method === "tools/list") {
+				if (!child || starting) {
+					const cached = readToolsCache(io.toolsCache);
+					if (cached) return io.send({ jsonrpc: "2.0", id: msg.id, result: { tools: filterTools(cached) } });
+					void between(async () => {
+						const again = readToolsCache(io.toolsCache);
+						if (again) return io.send({ jsonrpc: "2.0", id: msg.id, result: { tools: filterTools(again) } });
+						const hadChild = Boolean(child);
+						try {
+							await ensureChild();
+							const res = await ask("tools/list", msg.params ?? {});
+							if (res?.error) {
+								if (!hadChild && page === undefined && !waiting.length) retireChild();
+								return io.send({ jsonrpc: "2.0", id: msg.id, error: res.error });
+							}
+							const raw = Array.isArray(res?.result?.tools) ? res.result.tools : [];
+							writeToolsCache(io.toolsCache, raw);
+							io.send({ jsonrpc: "2.0", id: msg.id, result: { ...(res?.result ?? {}), tools: filterTools(raw) } });
+							if (io.toolsCache && !hadChild && page === undefined && !waiting.length) retireChild();
+						} catch (e) {
+							if (!hadChild && page === undefined && !waiting.length) retireChild();
+							io.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } });
+						}
+					});
+					return;
+				}
+				listIds.add(msg.id);
+			}
+			if (msg.method === "notifications/cancelled" && msg.params?.requestId !== undefined) {
+				const reqId = msg.params.requestId;
+				const queued = waiting.findIndex((w) => !w.job && w.id === reqId);
+				if (queued >= 0) return void waiting.splice(queued, 1);
+				if (inFlight && !inFlight.job && inFlight.id === reqId) {
+					const cancelled = inFlight;
+					const stuckChild = child;
+					if (stuckChild) write(msg);
+					// If Playwright ignores cancellation and stays wedged, retire the child so subsequent calls are not starved.
+					setTimeout(() => {
+						if (inFlight !== cancelled || closing) return;
+						inFlight = undefined;
+						if (starting) {
+							starting.token.cancelled = true;
+							starting = undefined;
+						}
+						resetState();
+						retireChild(stuckChild ?? child);
+						next();
+					}, 2500).unref();
+					return;
+				}
+			}
 			if (msg.method === "tools/call" && !toolAllowed(String(msg.params?.name), o)) {
 				return io.send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `The tool ${msg.params?.name} is not available.` }], isError: true } });
 			}
@@ -1264,6 +1604,18 @@ export function relay(o: BrowserOptions, io: BrowserServer): { line(line: string
 			if (msg.method === "tools/call" && msg.id !== undefined) {
 				waiting.push(msg);
 				return next();
+			}
+			if (!child || starting) {
+				if (msg.id === undefined) return;
+				void between(async () => {
+					try {
+						await ensureChild();
+						write(msg);
+					} catch (e) {
+						io.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: e instanceof Error ? e.message : String(e) } });
+					}
+				});
+				return;
 			}
 			write(msg);
 		},
@@ -1335,10 +1687,22 @@ if (import.meta.main) {
 	let door: { close(): void } | undefined;
 	const stop = () => {
 		door?.close();
-		server.child().kill();
+		server.child()?.kill();
 		fs.rmSync(scratch, { recursive: true, force: true });
 		process.exit(0);
 	};
+	let pwVersion = "unknown";
+	try {
+		pwVersion = String(JSON.parse(fs.readFileSync(path.join(path.dirname(cli), "package.json"), "utf8")).version ?? "unknown");
+	} catch {}
+	const toolsCache =
+		typeof o.cacheDir === "string" && o.cacheDir.trim()
+			? { file: path.join(o.cacheDir, "tools.json"), key: JSON.stringify({ v: pwVersion, caps, images: o.images !== false, extraArgs: o.extraArgs ?? [] }) }
+			: undefined;
+	const hostFn = o.hostFile && o.room && o.window && o.viewFile ? () => appBrowser(o.hostFile!) : undefined;
+	const chromeFn = o.chromeFile && o.room && o.window && o.viewFile ? () => appBrowser(o.chromeFile!) : undefined;
+	const initialChrome = o.chrome === true && chromeFn ? await chromeFn() : undefined;
+	const initialHost = initialChrome ?? (hostFn ? await hostFn() : undefined);
 	const server = relay(o, {
 		launch: (headed, host) => spawn(process.execPath, args(headed, host), { cwd: scratch, stdio: ["pipe", "pipe", "inherit"] }),
 		send: (msg) => process.stdout.write(`${JSON.stringify(msg)}\n`),
@@ -1346,8 +1710,23 @@ if (import.meta.main) {
 		refused: proxy.refused,
 		ended: () => stop(),
 		scale,
-		host: o.hostFile && o.room && o.window && o.viewFile ? () => appBrowser(o.hostFile!) : undefined,
-		chrome: o.chromeFile && o.room && o.window && o.viewFile ? () => appBrowser(o.chromeFile!) : undefined,
+		toolsCache,
+		host: hostFn,
+		chrome: chromeFn,
+		initialHost,
+		initialChrome: initialChrome !== undefined,
+		openInHost: o.room
+			? async (host, index, url) => {
+					const res = await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/open`, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ index, url }),
+						redirect: "error",
+						signal: AbortSignal.timeout(5_000),
+					});
+					return res.ok;
+				}
+			: undefined,
 		bye: async (host) => void (await fetch(`${host.replace(/^ws:/, "http:")}/${encodeURIComponent(o.room!)}/bye`, { method: "POST", redirect: "error", signal: AbortSignal.timeout(10_000) })),
 	});
 	process.on("SIGTERM", stop);

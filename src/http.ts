@@ -7,7 +7,7 @@ import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acp
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
-import { latestRelease, releaseMedia } from "./releases.ts";
+import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
 import type { Notices } from "./notices.ts";
 import type { AgentManager } from "./agents.ts";
 import { mainAgentId, type PineConfig, purposeOf, RESERVED_TOPICS } from "./config.ts";
@@ -290,7 +290,9 @@ export class HttpServer {
 				if (url.pathname === "/chrome") return send(200, chromeState(this.cfg));
 				// What pine has to tell or ask at a start, for every UI the same list (src/notices.ts).
 				if (url.pathname === "/notices") return send(200, { notices: (await this.notices?.open()) ?? [] });
-				// Latest GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
+				// GitHub release highlights & cached reel thumbnails for the 0-tab What's new section.
+				if (url.pathname === "/releases/list") return send(200, { releases: await recentReleases(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
+				if (url.pathname === "/releases/tag") return send(200, { release: await releaseByTag(this.cfg.home, q.get("tag") ?? "") });
 				if (url.pathname === "/releases/latest") return send(200, { release: await latestRelease(this.cfg.home, { fresh: q.get("fresh") === "1" }) });
 				if (url.pathname === "/releases/media") {
 					const target = q.get("url") ?? "";
@@ -307,7 +309,7 @@ export class HttpServer {
 					}));
 				}
 				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
-				if (url.pathname === "/models") return send(200, await this.manager.availableModels());
+				if (url.pathname === "/models") return send(200, q.get("all") === "1" ? await this.manager.catalogModels() : await this.manager.availableModels());
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {
 					const running = new Set(this.manager.acp.running());
@@ -353,7 +355,7 @@ export class HttpServer {
 					};
 					if (parts.length === 3) {
 						if (sub === "sources") return send(200, this.sources?.available(needAgent(), session) ?? []);
-						if (sub === "sessions") return send(200, this.manager.conversations(needAgent()));
+						if (sub === "sessions") return send(200, this.manager.conversations(needAgent(), { ephemeral: q.get("ephemeral") === "1" }));
 						if (sub === "groups") return send(200, this.manager.groupList(needAgent()));
 						if (sub === "open") return send(200, await this.manager.openConversation(needAgent(), session));
 						if (sub === "folder") {

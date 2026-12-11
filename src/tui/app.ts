@@ -2993,8 +2993,13 @@ export class PineTui {
 		const t = this.active;
 		if (t.kind !== "chat") return;
 		const info = this.agents.find((a) => a.id === t.agent)!;
-		const models = (await this.client.models()).map((m) => ({ value: m, label: m }));
-		await this.pickSetting("Model", t.model, info.model, models, this.modelOf(t), async (_t, model) => this.run(`model ${model}`));
+		const available = await this.client.models();
+		const current = this.modelOf(t);
+		const models = [
+			...(current && !available.includes(current) ? [{ value: current, label: current, description: !t.model && info.modelProblem ? info.modelProblem : "hidden or unavailable" }] : []),
+			...available.map((m) => ({ value: m, label: m })),
+		];
+		await this.pickSetting("Model", t.model, info.model, models, current, async (_t, model) => this.run(`model ${model}`));
 	}
 
 	private async pickReasoning(): Promise<void> {
@@ -3848,6 +3853,14 @@ export class PineTui {
 		if (e.topic === "pine/agents") return void this.client.agents().then((a) => (this.agents = a)).catch(() => {});
 		// Something changed on a board: the pane reads it again while it shows the boards.
 		if (e.topic === "pine/board") return void (this.codeOpen && this.code.view === "board" && this.code.touch());
+		// Agent opened a file in the side pane (`open_file` tool).
+		if (e.topic === "pine/file") {
+			if (typeof p.file === "string" && p.file && this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session) {
+				this.showCode(true);
+				this.code.showFile(p.file);
+			}
+			return;
+		}
 		if (ns !== "agent") return;
 		if (kind === "goal" || kind === "swarm") return this.loopEvent(kind, p);
 
