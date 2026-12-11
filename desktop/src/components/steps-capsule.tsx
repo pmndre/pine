@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ChevronDownIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ListChecksIcon } from "lucide-react";
-import { type ComponentProps, type RefObject, useRef, useState } from "react";
+import { type ComponentProps, type CSSProperties, type RefObject, useEffect, useRef, useState } from "react";
 import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { useCanHover } from "@/components/hover-tooltip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
@@ -20,15 +20,82 @@ export interface StepsCapsuleProps {
 	items: readonly StepItem[];
 	/** Whether the conversation is actively working (animates the in-progress indicator). */
 	live: boolean;
-	/** Optional container whose right edge the popover aligns flush with (e.g. the right header group). */
+	/** Optional container whose right edge and span bound the popover (e.g. the right header group). */
 	alignTo?: RefObject<HTMLElement | null>;
 	/** Opens the popover initially (Storybook). */
 	defaultOpen?: boolean;
 }
 
+export interface StepsPillProps {
+	items: readonly StepItem[];
+	/** Whether the conversation is actively working (animates the in-progress indicator). */
+	live: boolean;
+	className?: string;
+}
+
 const STEPPED_PULSE = "[animation:pulse_2s_steps(4,jump-none)_infinite] motion-reduce:animate-none";
 const STEPS_LIST_CLASS = cn(SCROLL_LIST_CLASS, "*:data-[slot=scroll-area-viewport]:max-h-72");
 const PROGRESS_STYLE = "**:data-[slot=progress-track]:bg-foreground/15 **:data-[slot=progress-indicator]:rounded-full";
+
+function summarizeSteps(items: readonly StepItem[], live: boolean) {
+	const total = items.length;
+	const done = items.filter((t) => t.status === "done").length;
+	const pct = total ? Math.round((done / total) * 100) : 0;
+	const allDone = total > 0 && done === total;
+	const active = items.find((t) => t.status === "in_progress");
+	const summaryItem = active ?? items.find((t) => t.status !== "done");
+	const doing = (t: StepItem) => t.status === "in_progress" && live;
+	const running = items.some(doing);
+	const label = allDone
+		? `Steps: all ${total} done`
+		: summaryItem
+			? `Steps: ${done} of ${total} done — ${summaryItem.text}`
+			: `Steps: ${done} of ${total} done`;
+	return { total, done, pct, allDone, active, summaryItem, doing, running, label };
+}
+
+/**
+ * Read-only rounded steps capsule (no popover or chevron) for non-interactive surfaces such as
+ * `ConversationPreview`. Mirrors `StepsCapsule`'s visual grammar: status icon, count badge,
+ * truncated current step, and mini progress track.
+ */
+export function StepsPill({ items, live, className }: StepsPillProps) {
+	if (!items.length) return null;
+	const { total, done, pct, allDone, active, summaryItem, running, label } = summarizeSteps(items, live);
+
+	return (
+		<div
+			data-slot="steps-pill"
+			data-state={running ? "running" : allDone ? "done" : "idle"}
+			aria-label={label}
+			className={cn(
+				"flex h-7 min-w-0 items-center gap-1.5 overflow-hidden rounded-full border border-border bg-background/80 px-2.5 text-xs text-foreground",
+				className,
+			)}
+		>
+			{allDone ? (
+				<CircleCheckIcon className="size-3.5 shrink-0 text-primary" />
+			) : active ? (
+				<CircleDotIcon className={cn("size-3.5 shrink-0 text-primary", running && STEPPED_PULSE)} />
+			) : (
+				<ListChecksIcon className="size-3.5 shrink-0 text-muted-foreground" />
+			)}
+			<Badge
+				variant="secondary"
+				className={cn(
+					"h-[18px] shrink-0 px-1.5 text-[10px] tabular-nums",
+					allDone || active ? "bg-primary/15 text-primary" : "text-muted-foreground",
+				)}
+			>
+				{done}/{total}
+			</Badge>
+			<span className={cn("min-w-0 flex-1 truncate", allDone ? "text-muted-foreground" : "text-foreground")}>
+				{allDone ? "All steps done" : summaryItem?.text}
+			</span>
+			<Progress value={pct} aria-hidden className={cn("w-6 shrink-0", PROGRESS_STYLE)} />
+		</div>
+	);
+}
 
 /**
  * Compact rounded capsule inside `ConvHead` showing the conversation's step progress (`done/total`,
@@ -41,25 +108,32 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(defaultOpen);
 	const [pinned, setPinned] = useState(defaultOpen);
+	const [groupWidth, setGroupWidth] = useState<number>();
+
+	const syncGroupWidth = () => {
+		const triggerEl = triggerRef.current;
+		const groupEl = alignTo?.current;
+		if (!triggerEl || !groupEl) return;
+		const span = Math.round(groupEl.getBoundingClientRect().right - triggerEl.getBoundingClientRect().left);
+		if (span > 0) setGroupWidth(span);
+	};
+
+	useEffect(() => {
+		if (!open) return;
+		syncGroupWidth();
+		const groupEl = alignTo?.current;
+		if (!groupEl || typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(syncGroupWidth);
+		ro.observe(groupEl);
+		return () => ro.disconnect();
+	}, [open, alignTo]);
 
 	if (!items.length) return null;
 
-	const total = items.length;
-	const done = items.filter((t) => t.status === "done").length;
-	const pct = Math.round((done / total) * 100);
-	const allDone = done === total;
-	const active = items.find((t) => t.status === "in_progress");
-	const summaryItem = active ?? items.find((t) => t.status !== "done");
-	const doing = (t: StepItem) => t.status === "in_progress" && live;
-	const running = items.some(doing);
-
-	const label = allDone
-		? `Steps: all ${total} done`
-		: summaryItem
-			? `Steps: ${done} of ${total} done — ${summaryItem.text}`
-			: `Steps: ${done} of ${total} done`;
+	const { total, done, pct, allDone, active, summaryItem, doing, running, label } = summarizeSteps(items, live);
 
 	const onOpenChange: NonNullable<ComponentProps<typeof Popover>["onOpenChange"]> = (next, details) => {
+		if (next) syncGroupWidth();
 		if (details.reason === "trigger-press") {
 			if (!pinned) {
 				setPinned(true);
@@ -129,7 +203,7 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 					<Badge
 						variant="secondary"
 						className={cn(
-							"px-1.5 tabular-nums",
+							"h-[18px] px-1.5 text-[11px] tabular-nums",
 							active ? "bg-primary/15 text-primary" : "text-muted-foreground",
 						)}
 					>
@@ -150,21 +224,22 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 				align="end"
 				alignOffset={alignOffset}
 				data-steps-card=""
+				style={groupWidth ? ({ "--steps-group-width": `${groupWidth}px` } as CSSProperties) : undefined}
 				className={cn(
-					"ring-0 flex w-fit min-w-[min(18rem,calc(100vw-1rem))] max-w-[min(32rem,calc(100vw-1rem))] flex-col gap-3 p-3",
+					"ring-0 flex w-[min(max(var(--steps-group-width,22rem),18rem),calc(100vw-1rem))] flex-col gap-2.5 p-3 text-xs",
 					FROSTED_POPOVER_SURFACE,
 				)}
 			>
 				<Progress value={pct} className={cn("gap-2", PROGRESS_STYLE)}>
-					<ProgressLabel className="inline-flex items-center gap-2">
-						<ListChecksIcon className={cn("size-4 shrink-0", active ? "text-primary" : "text-muted-foreground")} />
+					<ProgressLabel className="inline-flex items-center gap-2 text-xs">
+						<ListChecksIcon className={cn("size-3.5 shrink-0", active ? "text-primary" : "text-muted-foreground")} />
 						Steps
 					</ProgressLabel>
-					<ProgressValue>{() => `${done} of ${total} done`}</ProgressValue>
+					<ProgressValue className="text-xs">{() => `${done} of ${total} done`}</ProgressValue>
 				</Progress>
 				<ScrollArea className={STEPS_LIST_CLASS}>
 					<ScrollContent>
-						<Trace>
+						<Trace className="gap-1.5">
 							{items.map((t, i) => {
 								const activeStep = t.status === "in_progress";
 								const activeLive = doing(t);
@@ -172,9 +247,12 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 									<TraceLine
 										key={i}
 										status={activeLive ? "running" : t.status === "done" ? undefined : "pending"}
-										className={cn(activeStep && "opacity-100 text-foreground font-medium")}
+										className={cn(
+											"text-xs leading-snug",
+											activeStep && "opacity-100 text-foreground font-medium",
+										)}
 									>
-										<TraceIcon className={cn(activeStep && "text-primary")}>
+										<TraceIcon className={cn("size-3.5 [&_svg:not([class*='size-'])]:size-3.5", activeStep && "text-primary")}>
 											{t.status === "done" ? (
 												<CircleCheckIcon />
 											) : activeStep ? (

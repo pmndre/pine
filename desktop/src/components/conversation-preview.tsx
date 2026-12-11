@@ -11,6 +11,7 @@ import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCanHover } from "@/components/hover-tooltip";
 import { Pulse } from "@/components/pulse";
+import { StepsPill } from "@/components/steps-capsule";
 import {
 	type ConversationPreviewData,
 	hasPreviewMetadata,
@@ -243,6 +244,8 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 	useTick(60_000, hasTimestamps);
 	const timestamps = slice ? previewTimestamps(slice, now) : undefined;
 	const hasMessages = Boolean(slice && (slice.head || slice.tail.length));
+	const steps = !loading && data?.steps?.length ? data.steps : undefined;
+	const liveSteps = Boolean(data?.runningStep || sortedAttention.some((a) => a.kind === "running"));
 
 	return (
 		<div data-slot="conversation-preview" className={cn("flex flex-col text-popover-foreground", className)}>
@@ -267,14 +270,14 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 					<Message align="start"><MessageContent className="gap-1.5"><Skeleton className="h-3 w-[92%] bg-foreground/10" /><Skeleton className="h-3 w-[74%] bg-foreground/10" /></MessageContent></Message>
 					<Message align="end"><MessageContent><Skeleton className="h-7 w-[48%] rounded-xl bg-foreground/10" /></MessageContent></Message>
 				</div>
-			) : !hasMessages && !frontAttention ? (
+			) : !hasMessages && !frontAttention && !steps ? (
 				<div data-slot="preview-empty" className="px-3.5 py-3.5 text-xs text-muted-foreground">
 					{data?.missing ? "Conversation unavailable" : "No messages yet"}
 				</div>
 			) : (
 				<>
 					{hasMessages ? (
-						<div data-slot="preview-messages" className={cn("flex flex-col gap-2.5 px-3 pt-2.5", frontAttention ? "pb-2" : "pb-2.5")}>
+						<div data-slot="preview-messages" className={cn("flex flex-col gap-2.5 px-3 pt-2.5", steps || frontAttention ? "pb-2" : "pb-2.5")}>
 							{slice?.head ? (
 								<>
 									<PreviewMessageRow message={slice.head} timeLabel={timestamps?.get(slice.head.id)} first />
@@ -293,8 +296,14 @@ export function ConversationPreview({ data, attention, metadata, header, classNa
 						</div>
 					) : null}
 
+					{steps ? (
+						<div data-slot="preview-steps" className={cn("px-3", frontAttention ? "pb-1.5" : "pb-2.5", hasMessages ? "pt-0.5" : "pt-2.5")}>
+							<StepsPill items={steps} live={liveSteps} className="w-full" />
+						</div>
+					) : null}
+
 					{frontAttention ? (
-						<div data-slot="preview-attention" className={cn("flex flex-col px-3 pb-2.5", hasMessages ? "pt-0.5" : "pt-2.5")}>
+						<div data-slot="preview-attention" className={cn("flex flex-col px-3 pb-2.5", hasMessages || steps ? "pt-0.5" : "pt-2.5")}>
 							<AttentionCard item={frontAttention} restCount={restCount} now={now} />
 							{restCount > 0 ? (
 								<div aria-hidden="true" className="mx-2 h-1.5 rounded-b-md border-x border-b border-border/60 bg-card/70" />
