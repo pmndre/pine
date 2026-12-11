@@ -101,39 +101,29 @@ function matchOptions(q: AskedQuestion, raw: string, allowTail = false): { picke
 	// Try longer labels first so a label that itself contains ", " is never split prematurely.
 	const order = options.map((o, i) => ({ label: o.label, num: i + 1 })).sort((a, b) => b.label.length - a.label.length);
 	const used = new Set<number>();
-	const walkExact = (rest: string): number[] | undefined => {
-		for (const item of order) {
-			if (used.has(item.num) || !item.label) continue;
-			if (rest === item.label) return [item.num];
-			if (rest.startsWith(`${item.label}, `)) {
-				used.add(item.num);
-				const tail = walkExact(rest.slice(item.label.length + 2));
-				used.delete(item.num);
-				if (tail) return [item.num, ...tail];
-			}
-		}
-		return undefined;
-	};
-	const exact = walkExact(value);
-	if (exact) return { picked: exact.sort((a, b) => a - b) };
-	if (!allowTail) return undefined;
-	// Match as many leading option labels as possible; treat whatever follows ", " as the custom input.
-	let best: { picked: number[]; tail: string } | undefined;
-	const walkPrefix = (rest: string, acc: number[]) => {
-		if (acc.length > 0 && rest && (!best || acc.length > best.picked.length)) {
-			best = { picked: [...acc].sort((a, b) => a - b), tail: rest };
+	let exact: number[] | undefined;
+	let bestPrefix: { picked: number[]; tail: string } | undefined;
+	const walk = (rest: string, acc: number[]) => {
+		if (exact) return;
+		if (allowTail && acc.length > 0 && rest && (!bestPrefix || acc.length > bestPrefix.picked.length)) {
+			bestPrefix = { picked: [...acc].sort((a, b) => a - b), tail: rest };
 		}
 		for (const item of order) {
 			if (used.has(item.num) || !item.label) continue;
+			if (rest === item.label) {
+				exact = [...acc, item.num].sort((a, b) => a - b);
+				return;
+			}
 			if (rest.startsWith(`${item.label}, `)) {
 				used.add(item.num);
-				walkPrefix(rest.slice(item.label.length + 2), [...acc, item.num]);
+				walk(rest.slice(item.label.length + 2), [...acc, item.num]);
 				used.delete(item.num);
+				if (exact) return;
 			}
 		}
 	};
-	walkPrefix(value, []);
-	return best;
+	walk(value, []);
+	return exact ? { picked: exact } : bestPrefix;
 }
 
 /**

@@ -578,13 +578,18 @@ function AnsweredChoiceChip({
 	recommended?: boolean;
 	dimmed?: boolean;
 }) {
-	const className = cn(
-		"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug select-text",
-		chosen ? "border-primary/40 bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
-		dimmed && !chosen && "opacity-70",
-	);
-	const body = (
-		<>
+	const chip = (
+		<span
+			role="listitem"
+			data-slot="answered-choice"
+			data-checked={chosen ? "" : undefined}
+			data-recommended={recommended ? "" : undefined}
+			className={cn(
+				"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug select-text",
+				chosen ? "border-primary/40 bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
+				dimmed && !chosen && "opacity-70",
+			)}
+		>
 			<span
 				aria-hidden="true"
 				className={cn(
@@ -593,42 +598,39 @@ function AnsweredChoiceChip({
 					chosen ? "border-primary bg-primary text-primary-foreground" : "border-input",
 				)}
 			>
-				{chosen ? (
-					multiple ? (
-						<CheckIcon className="size-2.5 stroke-[2.75]" />
-					) : (
-						<span className="size-1.5 rounded-full bg-primary-foreground" />
-					)
-				) : null}
+				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-primary-foreground" />) : null}
 			</span>
 			<span>{option.label}</span>
-		</>
+		</span>
 	);
-	const tip = option.description
-		? recommended
-			? `${option.description} · recommended`
-			: option.description
-		: recommended
-			? "Recommended"
-			: undefined;
-	if (!tip) {
-		return (
-			<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className}>
-				{body}
-			</span>
-		);
-	}
+	const tip = option.description ? (recommended ? `${option.description} · recommended` : option.description) : recommended ? "Recommended" : undefined;
+	if (!tip) return chip;
 	return (
 		<HoverTooltip>
-			<TooltipTrigger
-				render={
-					<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className} />
-				}
-			>
-				{body}
-			</TooltipTrigger>
+			<TooltipTrigger render={chip} />
 			<TooltipContent>{tip}</TooltipContent>
 		</HoverTooltip>
+	);
+}
+
+function AnsweredChoiceList({ question, chosen, custom }: { question: AskedQuestion; chosen: ReadonlyArray<number>; custom?: string }) {
+	if (!question.options?.length && !custom) return null;
+	return (
+		<div className="flex flex-wrap gap-1.5" role="list">
+			{question.options?.map((o, n) => (
+				<AnsweredChoiceChip key={n} option={o} chosen={chosen.includes(n + 1)} multiple={question.multiSelect} recommended={n === 0 && !question.multiSelect} dimmed={chosen.length === 0} />
+			))}
+			{custom ? (
+				<span
+					role="listitem"
+					data-slot="answered-custom"
+					className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-primary/40 bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
+				>
+					<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+					<span className="whitespace-pre-wrap break-words">{custom}</span>
+				</span>
+			) : null}
+		</div>
 	);
 }
 
@@ -716,20 +718,7 @@ export function AnsweredQuestions({
 							</div>
 							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
 						</div>
-						{q.options?.length ? (
-							<div className="flex flex-wrap gap-1.5" role="list">
-								{q.options.map((o, n) => (
-									<AnsweredChoiceChip
-										key={n}
-										option={o}
-										chosen={chosen.includes(n + 1)}
-										multiple={q.multiSelect}
-										recommended={n === 0 && !q.multiSelect}
-										dimmed={chosen.length === 0}
-									/>
-								))}
-							</div>
-						) : null}
+						<AnsweredChoiceList question={q} chosen={chosen} custom={typed?.[0]?.trim() || undefined} />
 					</ItemContent>
 				</Item>
 			</ItemGroup>
@@ -786,30 +775,7 @@ export function AnsweredQuestions({
 										) : null}
 									</div>
 								</div>
-								{q.options?.length || custom ? (
-									<div className="flex flex-wrap gap-1.5" role="list">
-										{q.options?.map((o, n) => (
-											<AnsweredChoiceChip
-												key={n}
-												option={o}
-												chosen={chosen.includes(n + 1)}
-												multiple={q.multiSelect}
-												recommended={n === 0 && !q.multiSelect}
-												dimmed={chosen.length === 0}
-											/>
-										))}
-										{custom ? (
-											<span
-												role="listitem"
-												data-slot="answered-custom"
-												className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-primary/40 bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
-											>
-												<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
-												<span className="whitespace-pre-wrap break-words">{custom}</span>
-											</span>
-										) : null}
-									</div>
-								) : null}
+								<AnsweredChoiceList question={q} chosen={chosen} custom={custom} />
 							</ItemContent>
 						</Item>
 					</div>
