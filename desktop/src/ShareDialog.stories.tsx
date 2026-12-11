@@ -37,8 +37,15 @@ export const TextAndLink: StoryObj<typeof ShareDialog> = {
 	},
 };
 
+const SAMPLE_PREVIEW =
+	"data:image/svg+xml;utf8," +
+	encodeURIComponent(
+		'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#1e293b"/><circle cx="24" cy="24" r="8" fill="#38bdf8"/><path d="M8 54 L26 34 L40 46 L50 38 L58 54 Z" fill="#10b981"/></svg>',
+	);
+
 export const Screenshot: StoryObj<typeof ShareDialog> = {
 	args: {
+		previewUrl: SAMPLE_PREVIEW,
 		share: {
 			id: "share-2",
 			files: [{ id: "f0", name: "Screenshot_20261211-151547.png", mime: "image/png", size: 842_120 }],

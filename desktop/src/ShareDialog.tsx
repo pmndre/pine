@@ -1,7 +1,9 @@
 // Destination picker for content shared into Pine from another app on mobile (Android ACTION_SEND /
-// iOS Share Extension). Shows a compact preview of what arrived (text and/or files) and lets the
-// owner route it to the current conversation, a new conversation with any agent, or an existing
-// conversation. Takes all data as props so stories need no bridge.
+// iOS Share Extension). Shows a compact preview of what arrived (text, link, local image thumbnail,
+// or files — never fetching remote URLs) and lets the owner route it to the current conversation,
+// a new conversation with any agent, or an existing conversation. Takes all data as props so
+// stories need no bridge.
+import { FileTextIcon, Link2Icon } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "usehooks-ts";
 import { AgentAvatar } from "@/components/agent-avatar";
@@ -9,11 +11,11 @@ import { fileIconOf } from "@/components/file-icon";
 import { Badge } from "@/components/ui/badge";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Item, ItemContent, ItemDescription } from "@/components/ui/item";
+import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Separator } from "@/components/ui/separator";
 import { Spinner } from "@/components/ui/spinner";
 import type { AgentInfo } from "./api.ts";
-import type { IncomingShare } from "./bridge.ts";
+import type { IncomingShare, SharedFile } from "./bridge.ts";
 import { useNamedLine } from "./lists.tsx";
 import { baseName, size } from "./text.ts";
 
@@ -31,6 +33,8 @@ export interface ShareDialogProps {
 	agents: AgentInfo[];
 	conversations: ShareConversationOption[];
 	activeAgent?: string;
+	/** Local `blob:` URL preview for the first shared image (never fetched from the network). */
+	previewUrl?: string;
 	busy?: boolean;
 	onPick: (dest: { agent: string; session?: string }) => void;
 	onCancel: () => void;
@@ -43,7 +47,41 @@ function matches(query: string, ...fields: (string | undefined)[]): boolean {
 	return needle.split(/\s+/).every((word) => haystack.includes(word));
 }
 
-export function ShareDialog({ share, agents, conversations, activeAgent, busy, onPick, onCancel }: ShareDialogProps) {
+/** Extracts the first `http(s)` URL and its host from shared text, without touching the network. */
+function firstLink(text: string): { url: string; host: string; rest: string } | undefined {
+	const match = text.match(/https?:\/\/[^\s<>()]+/i);
+	if (!match) return undefined;
+	const url = match[0].replace(/[.,;:!?)]+$/, "");
+	try {
+		const host = new URL(url).hostname.replace(/^www\./i, "");
+		const rest = text.replace(match[0], "").replace(/\s+/g, " ").trim();
+		return { url, host, rest };
+	} catch {
+		return undefined;
+	}
+}
+
+function previewMeta(text: string | undefined, files: SharedFile[]) {
+	const firstImage = files.find((f) => f.mime.startsWith("image/"));
+	const firstFile = firstImage ?? files[0];
+	const link = text ? firstLink(text) : undefined;
+	if (firstFile) {
+		const title = files.length === 1 ? firstFile.name : `${files.length} files`;
+		const detail = text ?? (files.length === 1 && firstFile.size > 0 ? size(firstFile.size) : undefined);
+		return { kind: firstImage ? ("image" as const) : ("file" as const), firstFile, title, description: detail };
+	}
+	if (link) {
+		return {
+			kind: "link" as const,
+			firstFile: undefined,
+			title: link.rest || link.host,
+			description: link.rest ? link.url : link.url.replace(/^https?:\/\//i, ""),
+		};
+	}
+	return { kind: "text" as const, firstFile: undefined, title: undefined, description: text };
+}
+
+export function ShareDialog({ share, agents, conversations, activeAgent, previewUrl, busy, onPick, onCancel }: ShareDialogProps) {
 	const [query, setQuery] = useState("");
 	// On touch screens, keep initial focus on the popup so the soft keyboard does not cover the list.
 	const touch = useMediaQuery("(pointer: coarse)");
@@ -83,6 +121,8 @@ export function ShareDialog({ share, agents, conversations, activeAgent, busy, o
 	const files = share.files ?? [];
 	const skipped = share.skipped ?? [];
 	const text = share.text?.trim();
+	const preview = useMemo(() => previewMeta(text, files), [text, files]);
+	const FileIcon = preview.firstFile ? fileIconOf(preview.firstFile.name) : undefined;
 
 	return (
 		<Dialog open onOpenChange={(open) => open || busy || onCancel()}>
@@ -94,17 +134,27 @@ export function ShareDialog({ share, agents, conversations, activeAgent, busy, o
 					</DialogTitle>
 					<DialogDescription>Choose a conversation or start a new one with an agent.</DialogDescription>
 					{text || files.length > 0 || skipped.length > 0 ? (
-						<Item variant="muted" size="xs" data-slot="share-preview">
+						<Item variant="muted" size="sm" data-slot="share-preview">
+							{preview.kind === "image" && previewUrl ? (
+								<ItemMedia variant="image">
+									<img src={previewUrl} alt={preview.firstFile?.name ?? "Shared image"} />
+								</ItemMedia>
+							) : (
+								<ItemMedia variant="icon">
+									{preview.kind === "link" ? <Link2Icon /> : FileIcon ? <FileIcon /> : <FileTextIcon />}
+								</ItemMedia>
+							)}
 							<ItemContent>
-								{text ? <ItemDescription className="line-clamp-2 break-words">{text}</ItemDescription> : null}
-								{files.length > 0 ? (
+								{preview.title ? <ItemTitle>{preview.title}</ItemTitle> : null}
+								{preview.description ? <ItemDescription className="line-clamp-2 break-words">{preview.description}</ItemDescription> : null}
+								{files.length > 1 ? (
 									<div className="flex flex-wrap gap-1.5">
 										{files.slice(0, 4).map((f) => {
 											const Icon = fileIconOf(f.name);
 											return (
 												<Badge key={f.id} variant="secondary" className="max-w-full">
 													<Icon data-icon="inline-start" />
-													<span className="max-w-40 truncate">{f.name}</span>
+													<span className="max-w-32 truncate">{f.name}</span>
 													{f.size > 0 ? <span className="text-muted-foreground">{size(f.size)}</span> : null}
 												</Badge>
 											);

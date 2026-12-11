@@ -1522,6 +1522,31 @@ const keepWidth = (layout: Layout, panel: keyof typeof PANEL_WIDTH_KEYS, key: st
 function ShareTargetHost() {
 	const s = useModel(store);
 	const share = s.pendingShare;
+	const firstImage = share?.files?.find((f) => f.mime.startsWith("image/"));
+	const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined);
+	useEffect(() => {
+		if (!share || !firstImage || typeof bridge.readSharedFile !== "function") {
+			setPreviewUrl(undefined);
+			return;
+		}
+		let cancelled = false;
+		let created: string | undefined;
+		void bridge
+			.readSharedFile(share.id, firstImage.id)
+			.then(({ data }) => {
+				if (cancelled) return;
+				const raw = atob(data);
+				const bytes = new Uint8Array(raw.length);
+				for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+				created = URL.createObjectURL(new Blob([bytes], { type: firstImage.mime }));
+				setPreviewUrl(created);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+			if (created) URL.revokeObjectURL(created);
+		};
+	}, [share?.id, firstImage?.id, firstImage?.mime]);
 	if (!share) return null;
 	const active = s.active?.kind === "chat" ? s.active : undefined;
 	const seen = new Set<string>();
@@ -1560,6 +1585,7 @@ function ShareTargetHost() {
 			agents={s.agents}
 			conversations={conversations}
 			activeAgent={s.agentInFront()}
+			previewUrl={previewUrl}
 			busy={s.applyingShare}
 			onPick={(dest) => void s.applyShare(dest)}
 			onCancel={() => s.dropShare()}

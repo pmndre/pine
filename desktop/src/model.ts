@@ -1780,7 +1780,7 @@ export class Store extends Model {
 			return a.id.localeCompare(b.id);
 		});
 		for (const a of orderedAgents.slice(0, 4)) {
-			targets.push({ id: `agent:${a.id}`, label: a.id, subtitle: "New conversation", agent: a.id, rank: targets.length });
+			targets.push({ id: `agent:${a.id}`, label: a.id, agent: a.id, rank: targets.length });
 		}
 		const sig = JSON.stringify(targets);
 		if (sig === this.lastShareTargets) return;
