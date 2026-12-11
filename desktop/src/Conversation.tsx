@@ -1715,7 +1715,6 @@ function ConvHead({
 	const leadButton = Boolean(!group && !ancestors.length && chat && titleKnown && firstPrompt);
 	const pinned = chat && store.pins.has(tab.key);
 	const stepItems = tab.steps?.items;
-	const rightGroupRef = useRef<HTMLDivElement>(null);
 	return (
 		<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className={cn("@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 text-xs", leadButton ? "pl-2" : "pl-4")}>
 			<Breadcrumb className="min-w-0 flex-1">
@@ -1761,8 +1760,8 @@ function ConvHead({
 					</BreadcrumbItem>
 				</BreadcrumbList>
 			</Breadcrumb>
-			<div ref={rightGroupRef} className="flex shrink-0 items-center gap-1">
-				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} alignTo={rightGroupRef} /> : null}
+			<div className="flex shrink-0 items-center gap-1">
+				{stepItems?.length ? <StepsCapsule items={stepItems} live={store.isWorking(tab)} /> : null}
 				{chat ? <BookmarkList bookmarks={tab.bookmarks} onOpen={(b) => store.showBookmark(tab.key, b)} onRemove={(b) => void store.removeBookmark(tab, b.id)} /> : null}
 				{tab.context !== undefined || tab.cost !== undefined ? <ContextUsage tab={tab} /> : null}
 			</div>

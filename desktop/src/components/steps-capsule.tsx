@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ChevronDownIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ListChecksIcon } from "lucide-react";
-import { type ComponentProps, type CSSProperties, type RefObject, useEffect, useRef, useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { useCanHover } from "@/components/hover-tooltip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
@@ -20,8 +20,6 @@ export interface StepsCapsuleProps {
 	items: readonly StepItem[];
 	/** Whether the conversation is actively working (animates the in-progress indicator). */
 	live: boolean;
-	/** Optional container whose right edge and span bound the popover (e.g. the right header group). */
-	alignTo?: RefObject<HTMLElement | null>;
 	/** Opens the popover initially (Storybook). */
 	defaultOpen?: boolean;
 }
@@ -103,51 +101,16 @@ export function StepsPill({ items, live, className }: StepsPillProps) {
  * popover; clicking latches it open until dismissed (outside click, Escape, or a second click).
  * On touch screens a tap toggles the same popover.
  */
-export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: StepsCapsuleProps) {
+export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleProps) {
 	const canHover = useCanHover();
-	const triggerRef = useRef<HTMLButtonElement>(null);
 	const [open, setOpen] = useState(defaultOpen);
 	const [pinned, setPinned] = useState(defaultOpen);
-	const [layout, setLayout] = useState<{
-		triggerWidth: number;
-		groupWidth: number;
-		headWidth?: number;
-		narrow: boolean;
-	}>();
-
-	const syncLayout = () => {
-		const triggerEl = triggerRef.current;
-		const groupEl = alignTo?.current;
-		if (!triggerEl || !groupEl) return;
-		const triggerRect = triggerEl.getBoundingClientRect();
-		const groupRect = groupEl.getBoundingClientRect();
-		const headRect = groupEl.parentElement?.getBoundingClientRect();
-		const triggerWidth = Math.round(triggerRect.width);
-		const groupWidth = Math.round(groupRect.right - triggerRect.left);
-		const headWidth = headRect ? Math.round(headRect.width - 16) : undefined;
-		// Matches ConvHead's `@lg` (32rem = 512px) breakpoint where the capsule hides its title text.
-		const narrow = headRect ? headRect.width < 512 : false;
-		if (groupWidth > 0) setLayout({ triggerWidth, groupWidth, headWidth, narrow });
-	};
-
-	useEffect(() => {
-		if (!open) return;
-		syncLayout();
-		const groupEl = alignTo?.current;
-		const headEl = groupEl?.parentElement;
-		if (!groupEl || typeof ResizeObserver === "undefined") return;
-		const ro = new ResizeObserver(syncLayout);
-		ro.observe(groupEl);
-		if (headEl) ro.observe(headEl);
-		return () => ro.disconnect();
-	}, [open, alignTo]);
 
 	if (!items.length) return null;
 
 	const { total, done, pct, allDone, active, summaryItem, doing, running, label } = summarizeSteps(items, live);
 
 	const onOpenChange: NonNullable<ComponentProps<typeof Popover>["onOpenChange"]> = (next, details) => {
-		if (next) syncLayout();
 		if (details.reason === "trigger-press") {
 			if (!pinned) {
 				setPinned(true);
@@ -167,20 +130,8 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 		setOpen(next);
 	};
 
-	const alignEnd = Boolean(layout?.narrow || (layout ? layout.groupWidth < 288 : allDone));
-
-	const alignOffset = () => {
-		if (!alignEnd) return 0;
-		const triggerEl = triggerRef.current;
-		const groupEl = alignTo?.current;
-		if (!triggerEl || !groupEl) return 0;
-		// Negative alignmentAxis shifts `align="end"` rightward to sit flush with the group's right edge.
-		return Math.min(0, Math.round(triggerEl.getBoundingClientRect().right - groupEl.getBoundingClientRect().right));
-	};
-
 	const trigger = (
 		<Button
-			ref={triggerRef}
 			variant={allDone && !pinned ? "ghost" : "outline"}
 			size="sm"
 			data-slot="steps-capsule"
@@ -189,7 +140,7 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 			aria-label={label}
 			title={summaryItem?.text ?? label}
 			className={cn(
-				"shrink-0 rounded-full pr-2.5 pl-[11px] font-normal",
+				"shrink-0 rounded-full font-normal",
 				allDone
 					? "text-muted-foreground"
 					: "max-w-52 gap-1.5 overflow-hidden bg-background shadow-xs hover:bg-muted/50 dark:bg-background dark:hover:bg-muted/50 @xl:max-w-72 @2xl:max-w-92",
@@ -234,31 +185,13 @@ export function StepsCapsule({ items, live, alignTo, defaultOpen = false }: Step
 		</Button>
 	);
 
-	const popoverStyle = layout
-		? ({
-				"--steps-trigger-width": `${layout.triggerWidth}px`,
-				"--steps-group-width": `${layout.groupWidth}px`,
-				...(layout.headWidth ? { "--steps-head-width": `${layout.headWidth}px` } : {}),
-			} as CSSProperties)
-		: undefined;
-
 	return (
 		<Popover open={open} onOpenChange={onOpenChange}>
 			<PopoverTrigger openOnHover={canHover && !pinned} delay={180} closeDelay={150} render={trigger} />
 			<PopoverContent
-				align={alignEnd ? "end" : "start"}
-				alignOffset={alignOffset}
+				align="end"
 				data-steps-card=""
-				style={popoverStyle}
-				className={cn(
-					"ring-0 flex flex-col gap-2.5 p-3 text-xs",
-					layout?.narrow
-						? "w-[min(var(--steps-head-width,calc(100vw-1rem)),calc(100vw-1rem))]"
-						: alignEnd
-							? "w-[min(18rem,calc(100vw-1rem))]"
-							: "w-fit min-w-[max(var(--steps-trigger-width,18rem),18rem)] max-w-[min(max(var(--steps-group-width,22rem),18rem),calc(100vw-1rem))]",
-					FROSTED_POPOVER_SURFACE,
-				)}
+				className={cn("ring-0 w-[calc(100vw-1rem)] p-3 text-xs sm:w-88", FROSTED_POPOVER_SURFACE)}
 			>
 				<Progress value={pct} className={cn("gap-2", PROGRESS_STYLE)}>
 					<ProgressLabel className="inline-flex items-center gap-2 text-xs">
