@@ -15,23 +15,35 @@ export function questionNumbers(all: ReadonlyArray<AskedQuestion | undefined>, s
 /**
  * What the questions' card sends, as the owner's message: for a question alone, the label picked (the
  * ticks joined by ", "); for several, one line per question answered, "Q<n>: <answer>", by the number
- * the agent was told for it (`numbers`, by default their order here). A question skipped, or one
- * without options, adds nothing. `picked` holds the numbers of the options picked for each question,
- * counted from 1.
+ * the agent was told for it (`numbers`, by default their order here). A question skipped adds nothing.
+ * `picked` holds the 1-based option indices picked for each question; `typed` holds any custom text
+ * typed in that step's input (in multi-question turns).
  */
-export function answerText(questions: ReadonlyArray<AskedQuestion>, picked: ReadonlyArray<ReadonlyArray<number>>, numbers?: ReadonlyArray<number>): string {
-	const answers = questions.map((q, i) => (picked[i] ?? []).map((n) => q.options?.[n - 1]?.label).filter(Boolean).join(", "));
+export function answerText(
+	questions: ReadonlyArray<AskedQuestion>,
+	picked: ReadonlyArray<ReadonlyArray<number>>,
+	numbers?: ReadonlyArray<number>,
+	typed?: ReadonlyArray<string | undefined>,
+): string {
+	const answers = questions.map((q, i) => {
+		const labels = (picked[i] ?? []).map((n) => q.options?.[n - 1]?.label).filter(Boolean) as string[];
+		const custom = typed?.[i]?.replace(/\s+/g, " ").trim();
+		if (custom) labels.push(custom);
+		return labels.join(", ");
+	});
 	if (questions.length === 1) return answers[0] ?? "";
 	return questions.flatMap((_, i) => (answers[i] ? [`${questionLabel(numbers?.[i] ?? i + 1)}: ${answers[i]}`] : [])).join("\n");
 }
 
 /** Result of parsing an owner's reply against a turn's asked questions. */
 export interface ParsedQuestionAnswer {
-	/** 1-based option indices picked for each question, in ascending order (empty when skipped or unmatched). */
+	/** 1-based option indices picked for each question, in ascending order (empty when skipped or custom-only). */
 	picked: number[][];
+	/** Custom typed answer per question (in multi-question `Q<n>: ...` answers). */
+	typed: (string | undefined)[];
 	/**
-	 * True when every line of the reply matched offered option labels with no extra free text,
-	 * and at least one option was picked (so the reply carries nothing beyond the checked chips).
+	 * True when every line of the reply is fully represented by the card's `picked` options and
+	 * (for multi-question turns) per-question `typed` slots, with at least one answer present.
 	 */
 	exact: boolean;
 }
@@ -39,64 +51,84 @@ export interface ParsedQuestionAnswer {
 /**
  * Match a single question's answer text against its offered option labels.
  * For `multiSelect`, matches comma-space separated labels greedily (longest label first) so labels
- * containing ", " are still recognized cleanly.
+ * containing ", " are still recognized cleanly; when `allowTail` is true, also returns any trailing
+ * custom typed text after matched option labels.
  */
-function matchOptions(q: AskedQuestion, raw: string): number[] | undefined {
+function matchOptions(q: AskedQuestion, raw: string, allowTail = false): { picked: number[]; tail?: string } | undefined {
 	const options = q.options;
 	if (!options?.length) return undefined;
 	const value = raw.trim();
 	if (!value) return undefined;
 	if (!q.multiSelect) {
 		const idx = options.findIndex((o) => o.label === value);
-		return idx >= 0 ? [idx + 1] : undefined;
+		return idx >= 0 ? { picked: [idx + 1] } : undefined;
 	}
 	// Try longer labels first so a label that itself contains ", " is never split prematurely.
 	const order = options.map((o, i) => ({ label: o.label, num: i + 1 })).sort((a, b) => b.label.length - a.label.length);
 	const used = new Set<number>();
-	const walk = (rest: string): number[] | undefined => {
+	const walkExact = (rest: string): number[] | undefined => {
 		for (const item of order) {
 			if (used.has(item.num) || !item.label) continue;
 			if (rest === item.label) return [item.num];
 			if (rest.startsWith(`${item.label}, `)) {
 				used.add(item.num);
-				const tail = walk(rest.slice(item.label.length + 2));
+				const tail = walkExact(rest.slice(item.label.length + 2));
 				used.delete(item.num);
 				if (tail) return [item.num, ...tail];
 			}
 		}
 		return undefined;
 	};
-	const found = walk(value);
-	return found ? found.sort((a, b) => a - b) : undefined;
+	const exact = walkExact(value);
+	if (exact) return { picked: exact.sort((a, b) => a - b) };
+	if (!allowTail) return undefined;
+	// Match as many leading option labels as possible; treat whatever follows ", " as the custom input.
+	let best: { picked: number[]; tail: string } | undefined;
+	const walkPrefix = (rest: string, acc: number[]) => {
+		if (acc.length > 0 && rest && (!best || acc.length > best.picked.length)) {
+			best = { picked: [...acc].sort((a, b) => a - b), tail: rest };
+		}
+		for (const item of order) {
+			if (used.has(item.num) || !item.label) continue;
+			if (rest.startsWith(`${item.label}, `)) {
+				used.add(item.num);
+				walkPrefix(rest.slice(item.label.length + 2), [...acc, item.num]);
+				used.delete(item.num);
+			}
+		}
+	};
+	walkPrefix(value, []);
+	return best;
 }
 
 /**
- * Inverse of `answerText`: parse an owner's reply back into 1-based option picks per question.
- * Returns `exact: true` only when the entire reply is explained by the matched option picks (no free
- * text, no unmatched lines, at least one option matched).
+ * Inverse of `answerText`: parse an owner's reply back into 1-based option picks and per-question
+ * typed text. Returns `exact: true` only when the entire reply is explained by the card (no extra
+ * unmatched lines, and for single-question turns, strictly option labels so free-text bubbles stay).
  */
 export function parseQuestionAnswer(
 	questions: ReadonlyArray<AskedQuestion>,
 	text: string,
 	numbers?: ReadonlyArray<number>,
 ): ParsedQuestionAnswer {
-	const empty: ParsedQuestionAnswer = { picked: questions.map(() => []), exact: false };
+	const empty: ParsedQuestionAnswer = { picked: questions.map(() => []), typed: questions.map(() => undefined), exact: false };
 	const trimmed = text.trim();
 	if (!trimmed || !questions.length) return empty;
 	if (questions.length === 1) {
 		const q = questions[0];
 		const num = numbers?.[0] ?? 1;
 		const prefix = `${questionLabel(num)}:`;
-		let nums = matchOptions(q, trimmed);
-		if (!nums && trimmed.startsWith(prefix)) nums = matchOptions(q, trimmed.slice(prefix.length).trim());
-		return nums?.length ? { picked: [nums], exact: true } : empty;
+		let matched = matchOptions(q, trimmed);
+		if (!matched && trimmed.startsWith(prefix)) matched = matchOptions(q, trimmed.slice(prefix.length).trim());
+		return matched?.picked.length ? { picked: [matched.picked], typed: [undefined], exact: true } : empty;
 	}
 	const byNum = new Map<number, number>();
 	for (let i = 0; i < questions.length; i++) byNum.set(numbers?.[i] ?? i + 1, i);
 	const picked = questions.map(() => [] as number[]);
+	const typed = questions.map((): string | undefined => undefined);
 	const seen = new Set<number>();
 	let allMatched = true;
-	let anyMatched = false;
+	let anyAnswered = false;
 	for (const line of trimmed.split(/\r?\n/)) {
 		const m = /^Q(\d+):\s*(.+)$/.exec(line.trim());
 		if (!m) {
@@ -109,13 +141,18 @@ export function parseQuestionAnswer(
 			continue;
 		}
 		seen.add(idx);
-		const nums = matchOptions(questions[idx], m[2]);
-		if (nums?.length) {
-			picked[idx] = nums;
-			anyMatched = true;
+		const value = m[2].trim();
+		const matched = matchOptions(questions[idx], value, true);
+		if (matched?.picked.length) {
+			picked[idx] = matched.picked;
+			if (matched.tail) typed[idx] = matched.tail;
+			anyAnswered = true;
+		} else if (value) {
+			typed[idx] = value;
+			anyAnswered = true;
 		} else {
 			allMatched = false;
 		}
 	}
-	return { picked, exact: allMatched && anyMatched };
+	return { picked, typed, exact: allMatched && anyAnswered };
 }

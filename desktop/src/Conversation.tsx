@@ -25,7 +25,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { Item as ItemCard, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from "@/components/ui/item";
-import { AnsweredQuestions, AskedInFull, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
+import { AnsweredQuestions, AskedLines, COMPOSER_QUESTION_CARD_SCROLL, ComposerCardSlot, FoldedQuestionBar, QuestionCard, QuestionCardHost, questionNumbers, QuestionsCard, QuestionTrace } from "@/components/question-card";
 import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
@@ -670,8 +670,11 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			numbers={numbers}
 			from={`${item.agent} asks`}
 			picked={parsed?.picked}
+			typed={parsed?.typed}
 			exact={parsed?.exact}
-			onEdit={task !== undefined ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
+			disabled={tab.busy}
+			onApply={task !== undefined && absorbed ? (text) => store.replaceQuestionAnswer(tab, task, text) : undefined}
+			onEdit={task !== undefined && !absorbed ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
 			editTip={editTip}
 		/>
 	);
@@ -722,7 +725,20 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 	return (
 		<>
 			{answered.length > 0 && <AnsweredQuestions data-item="questions" data-state="closed" {...quote} questions={answered} numbers={questionNumbers(item.asked, answered)} from={`${item.agent} asks`} />}
-			{state === "folded" ? <AskedInFull data-item="questions" data-state={state} {...quote} questions={asking} numbers={questionNumbers(item.asked, asking)} from={`${item.agent} asks`} /> : lines(asking, state)}
+			{state === "folded" ? (
+				<AnsweredQuestions
+					data-item="questions"
+					data-state={state}
+					{...quote}
+					questions={asking}
+					numbers={questionNumbers(item.asked, asking)}
+					from={`${item.agent} asks`}
+					onSend={(text) => store.answerQuestions(tab, text)}
+					onExpand={store.questionCards ? () => store.foldQuestions(tab, false) : undefined}
+				/>
+			) : (
+				lines(asking, state)
+			)}
 		</>
 	);
 }
@@ -760,8 +776,9 @@ function ComposerQuestions({ tab }: { tab: Tab }) {
 							numbers={questionNumbers(turn?.t === "questions" ? turn.asked : item.asked, questions)}
 							from={`${item.agent} asks`}
 							outside={store.taints.has(`${tab.agent}:${tab.session}`)}
-							autoFocus={(seed ? seed.focusCard : keyboardFree()) && Boolean(questions[start]?.options?.length)}
+							autoFocus={(seed ? seed.focusCard : keyboardFree()) && Boolean(questions[start]?.options?.length || questions.length > 1)}
 							initialPicked={seed?.picked}
+							initialTyped={seed?.typed}
 							initialItem={seed?.item}
 							fold={<FoldButton label={`Hide ${item.agent}'s ${questions.length > 1 ? "questions" : "question"}`} onClick={() => store.foldQuestions(tab, true)} />}
 							onSend={(text) => void store.answerQuestions(tab, text)}

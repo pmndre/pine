@@ -1,9 +1,10 @@
-import { CheckIcon, ChevronUpIcon, EyeIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, MessageCircleQuestionIcon, PencilIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import {
 	Questionnaire,
@@ -12,6 +13,7 @@ import {
 	QuestionnaireChoiceDescription,
 	QuestionnaireChoices,
 	QuestionnaireDescription,
+	QuestionnaireInput,
 	QuestionnaireItem,
 	QuestionnaireNext,
 	QuestionnairePrevious,
@@ -274,7 +276,7 @@ const aboutOf = (q: AskedQuestion, from: string) => [q.header, from].filter(Bool
  * question without options says to answer by typing. With `outside`, a quiet line says that the
  * conversation has read outside content, which the questions may come from.
  */
-export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialItem, fold, onSend }: {
+export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, onSend }: {
 	questions: AskedQuestion[];
 	/** Each question's number in its turn (`questionNumbers`), which the answer names; by default their order here. */
 	numbers?: number[];
@@ -286,6 +288,8 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 	autoFocus?: boolean;
 	/** Pre-selected 1-based option indices per question (when reopening an answered turn via undo). */
 	initialPicked?: ReadonlyArray<ReadonlyArray<number>>;
+	/** Pre-filled custom typed answers per question (in multi-question turns reopened via undo). */
+	initialTyped?: ReadonlyArray<string | undefined>;
 	/** Zero-based question index to open on (when editing a specific question of a multi-question turn). */
 	initialItem?: number;
 	/** The button that folds the card away, at the top right beside the progress. */
@@ -295,15 +299,24 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 	const several = questions.length > 1;
 	const start = initialItem !== undefined && initialItem >= 0 && initialItem < questions.length ? initialItem : 0;
 	const [current, setCurrent] = useState(start);
-	const [answered, setAnswered] = useState<boolean[]>(() => questions.map((_, i) => Boolean(initialPicked?.[i]?.length)));
-	const initialRef = useRef<HTMLFieldSetElement>(null);
+	const [answered, setAnswered] = useState<boolean[]>(() => questions.map((_, i) => Boolean(initialPicked?.[i]?.length || initialTyped?.[i]?.trim())));
+	const fieldsetRefs = useRef<(HTMLFieldSetElement | null)[]>([]);
+	const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 	const id = useId();
 	// Only as it is shown: the turn goes on after it asked, and the card is drawn again while the owner types below.
 	const [focusInitial] = useState(autoFocus);
 	useEffect(() => {
+		if (!focusInitial) return;
 		// Without scrolling: in a short pane the card's slot would otherwise start scrolled, its top cut and faded.
-		if (focusInitial) initialRef.current?.focus({ preventScroll: true });
-	}, [focusInitial]);
+		const startInput = inputRefs.current[start];
+		if (startInput && (!questions[start]?.options?.length || initialTyped?.[start])) {
+			startInput.focus({ preventScroll: true });
+			const end = startInput.value.length;
+			startInput.setSelectionRange(end, end);
+			return;
+		}
+		fieldsetRefs.current[start]?.focus({ preventScroll: true });
+	}, [focusInitial, start]);
 	const lone = !several && !questions[0]?.options?.length;
 	return (
 		<Questionnaire
@@ -313,8 +326,18 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 			onItemChange={(name) => setCurrent(Number(name.slice(1)) || 0)}
 			onSubmit={(e) => {
 				e.preventDefault();
-				const form = new FormData(e.currentTarget);
-				const text = answerText(questions, questions.map((_, i) => form.getAll(`q${i}`).map(Number).sort((a, b) => a - b)), numbers);
+				const picked = questions.map((_, i) =>
+					Array.from(fieldsetRefs.current[i]?.querySelectorAll<HTMLInputElement>('input[data-slot="questionnaire-choice-input"]:checked') ?? [])
+						.map((el) => Number(el.value))
+						.filter((n) => Number.isFinite(n) && n > 0)
+						.sort((a, b) => a - b),
+				);
+				// Only read a step's text input when Questionnaire still holds it as an active answer (`name` present).
+				const typed = questions.map((_, i) => {
+					const el = inputRefs.current[i];
+					return el?.hasAttribute("name") ? el.value.trim() || undefined : undefined;
+				});
+				const text = answerText(questions, picked, numbers, typed);
 				if (text) onSend(text);
 			}}
 		>
@@ -328,30 +351,65 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 					{fold}
 				</div>
 			) : null}
-			{questions.map((q, i) => (
-				<QuestionnaireItem key={i} ref={i === start ? initialRef : undefined} name={`q${i}`} multiple={q.multiSelect} aria-labelledby={`${id}-${i}`} onStatusChange={(status) => setAnswered((a) => Object.assign([...a], { [i]: status === "answered" }))}>
-					<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
-						{q.question}
-					</QuestionnaireTitle>
-					<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
-					{q.options?.length ? (
-						<QuestionnaireChoices>
-							{q.options.map((o, n) => (
-								<QuestionnaireChoice key={n} value={String(n + 1)} defaultChecked={initialPicked?.[i]?.includes(n + 1) || undefined}>
-									<span className="flex flex-wrap items-center gap-2">
-										<span className="font-medium" data-slot="question-card-label">{o.label}</span>
-										{/* The agent puts the option it would pick first: one option, so not on a question with several answers. */}
-										{n === 0 && !q.multiSelect ? <Badge variant="secondary">recommended</Badge> : null}
-									</span>
-									{o.description ? <QuestionnaireChoiceDescription>{o.description}</QuestionnaireChoiceDescription> : null}
-								</QuestionnaireChoice>
-							))}
-						</QuestionnaireChoices>
-					) : (
-						<QuestionnaireDescription>Answer it by typing in the box below.</QuestionnaireDescription>
-					)}
-				</QuestionnaireItem>
-			))}
+			{questions.map((q, i) => {
+				const num = numbers?.[i] ?? i + 1;
+				return (
+					<QuestionnaireItem
+						key={i}
+						ref={(el) => {
+							fieldsetRefs.current[i] = el;
+						}}
+						name={`q${i}`}
+						multiple={q.multiSelect}
+						aria-labelledby={`${id}-${i}`}
+						onStatusChange={(status) => setAnswered((a) => Object.assign([...a], { [i]: status === "answered" }))}
+					>
+						<QuestionnaireTitle id={`${id}-${i}`} className={cn("whitespace-pre-wrap select-text", several && "pe-12", fold && (several ? "pe-20" : "pe-8"))}>
+							{q.question}
+						</QuestionnaireTitle>
+						<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
+						{q.options?.length ? (
+							<QuestionnaireChoices>
+								{q.options.map((o, n) => (
+									<QuestionnaireChoice
+										key={n}
+										value={String(n + 1)}
+										defaultChecked={initialPicked?.[i]?.includes(n + 1) || undefined}
+										onChange={
+											!q.multiSelect && several
+												? (e) => {
+														// Clear stale visual text in the single-choice custom input once a radio replaces it.
+														const inp = inputRefs.current[i];
+														if (e.target.checked && inp?.value) inp.value = "";
+													}
+												: undefined
+										}
+									>
+										<span className="flex flex-wrap items-center gap-2">
+											<span className="font-medium" data-slot="question-card-label">{o.label}</span>
+											{/* The agent puts the option it would pick first: one option, so not on a question with several answers. */}
+											{n === 0 && !q.multiSelect ? <Badge variant="secondary">recommended</Badge> : null}
+										</span>
+										{o.description ? <QuestionnaireChoiceDescription>{o.description}</QuestionnaireChoiceDescription> : null}
+									</QuestionnaireChoice>
+								))}
+							</QuestionnaireChoices>
+						) : !several ? (
+							<QuestionnaireDescription>Answer it by typing in the box below.</QuestionnaireDescription>
+						) : null}
+						{several ? (
+							<QuestionnaireInput
+								ref={(el) => {
+									inputRefs.current[i] = el;
+								}}
+								defaultValue={initialTyped?.[i]}
+								placeholder={q.options?.length ? "Or type your own answer…" : "Type your answer…"}
+								aria-label={q.options?.length ? `Custom answer for ${questionLabel(num)}` : `Answer for ${questionLabel(num)}`}
+							/>
+						) : null}
+					</QuestionnaireItem>
+				);
+			})}
 			{outside ? (
 				<p data-slot="questions-outside" className="flex items-center gap-1.5 text-muted-foreground">
 					<EyeIcon className="size-4 shrink-0" />
@@ -453,57 +511,34 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
 	);
 }
 
-/**
- * A turn's open questions in full, read only, in the conversation while their card is folded away
- * or turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
- * `AskedLines` numbers it), its few words and who asks, and its options with what each means.
- */
-export function AskedInFull({ questions, numbers, from, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string }) {
-	return (
-		<ItemGroup {...props}>
-			{questions.map((q, i) => (
-				<Item key={i} variant="outline" size="sm" data-question-number={numbers?.[i] ?? i + 1}>
-					<ItemMedia variant="icon"><MessageCircleQuestionIcon /></ItemMedia>
-					<ItemContent>
-						<ItemTitle className="whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
-						<ItemDescription>{aboutOf(q, from)}</ItemDescription>
-						{q.options?.length ? (
-							<ol className="flex flex-col gap-1 select-text">
-								{q.options.map((o, n) => (
-									<li key={n} data-recommended={n === 0 && !q.multiSelect ? "" : undefined}>
-										<span className="font-medium">{n + 1}. {o.label}</span>
-										{/* As on the card: the option the agent would pick comes first, for a question with one answer. */}
-										{n === 0 && !q.multiSelect ? <> <Badge variant="secondary">recommended</Badge></> : null}
-										{o.description ? <span className="text-muted-foreground"> · {o.description}</span> : null}
-									</li>
-								))}
-							</ol>
-						) : null}
-					</ItemContent>
-				</Item>
-			))}
-		</ItemGroup>
-	);
-}
-
-/** One option chip in an answered inline question card: mirrors `QuestionnaireChoice`'s radio dot vs checkbox check. */
+/** One option chip in an inline question card: mirrors `QuestionnaireChoice`'s radio dot vs checkbox check, and turns interactive when pending or editing. */
 function AnsweredChoiceChip({
 	option,
 	chosen,
 	multiple,
 	recommended,
 	dimmed,
+	disabled,
+	buttonRef,
+	onToggle,
 }: {
 	option: { label: string; description?: string };
 	chosen: boolean;
 	multiple?: boolean;
 	recommended?: boolean;
 	dimmed?: boolean;
+	disabled?: boolean;
+	buttonRef?: React.Ref<HTMLButtonElement>;
+	onToggle?: () => void;
 }) {
+	const interactive = Boolean(onToggle);
 	const className = cn(
-		"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug select-text",
+		"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug transition-colors",
+		interactive
+			? "cursor-pointer select-none outline-none hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+			: "select-text",
 		chosen ? "border-primary/40 bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
-		dimmed && !chosen && "opacity-70",
+		!interactive && dimmed && !chosen && "opacity-70",
 	);
 	const body = (
 		<>
@@ -533,22 +568,30 @@ function AnsweredChoiceChip({
 		: recommended
 			? "Recommended"
 			: undefined;
-	if (!tip) {
-		return (
-			<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className}>
-				{body}
-			</span>
-		);
-	}
+	const trigger = interactive ? (
+		<button
+			ref={buttonRef}
+			type="button"
+			role={multiple ? "checkbox" : "radio"}
+			aria-checked={chosen}
+			disabled={disabled}
+			data-slot="answered-choice"
+			data-checked={chosen ? "" : undefined}
+			data-recommended={recommended ? "" : undefined}
+			className={className}
+			onClick={onToggle}
+		>
+			{body}
+		</button>
+	) : (
+		<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className}>
+			{body}
+		</span>
+	);
+	if (!tip) return trigger;
 	return (
 		<HoverTooltip>
-			<TooltipTrigger
-				render={
-					<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className} />
-				}
-			>
-				{body}
-			</TooltipTrigger>
+			<TooltipTrigger render={trigger} />
 			<TooltipContent>{tip}</TooltipContent>
 		</HoverTooltip>
 	);
@@ -558,18 +601,22 @@ function ChangeAnswerButton({
 	label,
 	aria,
 	tip,
+	inline,
+	disabled,
 	className,
 	onClick,
 }: {
 	label: string;
 	aria: string;
 	tip?: React.ReactNode;
+	inline?: boolean;
+	disabled?: boolean;
 	className?: string;
 	onClick: () => void;
 }) {
 	const button = (
-		<Button variant="ghost" size="xs" data-action="change-answer" aria-label={aria} className={cn("shrink-0 text-muted-foreground hover:text-foreground", className)} onClick={onClick}>
-			<Undo2Icon data-icon="inline-start" />
+		<Button variant="ghost" size="xs" data-action="change-answer" aria-label={aria} disabled={disabled} className={cn("shrink-0 text-muted-foreground hover:text-foreground", className)} onClick={onClick}>
+			{inline ? <PencilIcon data-icon="inline-start" /> : <Undo2Icon data-icon="inline-start" />}
 			{label}
 		</Button>
 	);
@@ -583,18 +630,29 @@ function ChangeAnswerButton({
 }
 
 /**
- * A turn's settled questions inline in the conversation: keeps every offered option visible as a
- * compact read-only chip (radio dot for single choice, checkbox check for `multiSelect`, option
- * description on hover) so the owner never loses sight of what was offered, and offers a `Change`
- * action that rewinds the answer turn and reopens `QuestionsCard` pre-filled.
+ * A turn's questions inline in the conversation: handles both unanswered questions (when the
+ * composer card is folded or turned off in Settings) and settled questions (once answered). Keeps
+ * every offered option visible as a compact chip (radio dot for single choice, checkbox check for
+ * `multiSelect`, option description on hover) so there is zero layout jump across the lifecycle:
+ * - `onSend`: interactive pending state (chips + per-row input for multi-question turns + `Send`,
+ *   and optional `Open` to expand the docked `QuestionsCard`).
+ * - `onApply`: settled absorbed state; clicking `Change` enters inline editing (`Cancel` / `Apply`)
+ *   without rewinding until `Apply`.
+ * - `onEdit`: fallback settled state (open / free-text / attachments); clicking `Change` rewinds to
+ *   the composer / `QuestionsCard`.
  */
 export function AnsweredQuestions({
 	questions,
 	numbers,
 	from,
 	picked,
+	typed,
 	exact,
+	disabled,
+	onSend,
+	onExpand,
 	onEdit,
+	onApply,
 	editTip,
 	className,
 	...props
@@ -605,22 +663,170 @@ export function AnsweredQuestions({
 	from: string;
 	/** 1-based option indices picked per question (`parseQuestionAnswer`). */
 	picked?: ReadonlyArray<ReadonlyArray<number>>;
-	/** True when the owner's reply matched card options (unpicked questions in a multi-question turn were skipped). */
+	/** Custom typed answers per question (in multi-question `Q<n>: ...` replies). */
+	typed?: ReadonlyArray<string | undefined>;
+	/** True when the owner's reply matched the card's structure (unanswered questions in a series were skipped). */
 	exact?: boolean;
-	/** Rewind to before the answer and reopen `QuestionsCard` (optionally focused on question index `i`). */
+	/** Disable changing/applying while a turn is running. */
+	disabled?: boolean;
+	/** Pending inline mode: submit an answer directly from the thread card (folded or `questionCards: false`). */
+	onSend?: (text: string) => void | Promise<void>;
+	/** Re-open the docked `QuestionsCard` above the composer (shown beside `Send` when folded). */
+	onExpand?: () => void;
+	/** Fallback edit: rewind to before the answer and reopen `QuestionsCard` / composer (optionally focused on `questionIndex`). */
 	onEdit?: (questionIndex?: number) => void;
-	/** Tooltip content explaining that changing rewinds this answer and everything after it. */
+	/** Inline edit apply: rewind to before the answer and immediately send the updated answer text in place. */
+	onApply?: (text: string) => void | Promise<boolean | void>;
+	/** Tooltip content explaining that applying/changing rewinds this answer and everything after it. */
 	editTip?: React.ReactNode;
 }) {
+	const pending = Boolean(onSend);
+	const [editing, setEditing] = useState(false);
+	const [applying, setApplying] = useState(false);
+	const [draftPicked, setDraftPicked] = useState<number[][]>(() => questions.map((_, i) => [...(picked?.[i] ?? [])]));
+	const [draftTyped, setDraftTyped] = useState<string[]>(() => questions.map((_, i) => typed?.[i] ?? ""));
+	const [focusRow, setFocusRow] = useState<number | undefined>(undefined);
+	const editInputRefs = useRef<(HTMLInputElement | null)[]>([]);
+	const editChipRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+	useEffect(() => {
+		if (!editing || focusRow === undefined) return;
+		const inp = editInputRefs.current[focusRow];
+		if (inp && (!questions[focusRow]?.options?.length || draftTyped[focusRow])) {
+			inp.focus({ preventScroll: true });
+			const end = inp.value.length;
+			inp.setSelectionRange(end, end);
+			return;
+		}
+		editChipRefs.current[focusRow]?.focus({ preventScroll: true });
+	}, [editing, focusRow]);
+
 	if (!questions.length) return null;
+
+	const interactive = pending || editing;
+	const canEdit = !pending && Boolean(onApply || onEdit);
+	const currentText = answerText(questions, picked ?? [], numbers, typed);
+	const nextText = interactive ? answerText(questions, draftPicked, numbers, draftTyped) : "";
+	const canSubmit = pending ? nextText.length > 0 && !applying : editing && nextText.length > 0 && nextText !== currentText && !applying && !disabled;
+
+	const startEdit = (row?: number) => {
+		if (!onApply) {
+			onEdit?.(row);
+			return;
+		}
+		setDraftPicked(questions.map((_, i) => [...(picked?.[i] ?? [])]));
+		setDraftTyped(questions.map((_, i) => typed?.[i] ?? ""));
+		setFocusRow(row);
+		setEditing(true);
+	};
+
+	const cancel = () => {
+		if (applying) return;
+		setEditing(false);
+		setFocusRow(undefined);
+	};
+
+	const submit = async () => {
+		if (!canSubmit) return;
+		setApplying(true);
+		try {
+			if (onSend) {
+				await onSend(nextText);
+			} else if (onApply) {
+				const res = await onApply(nextText);
+				if (res !== false) {
+					setEditing(false);
+					setFocusRow(undefined);
+				}
+			}
+		} finally {
+			setApplying(false);
+		}
+	};
+
+	const toggleOption = (qi: number, optNum: number) => {
+		const q = questions[qi];
+		setDraftPicked((prev) => {
+			const next = questions.map((_, idx) => [...(prev[idx] ?? [])]);
+			const row = next[qi];
+			if (q.multiSelect) {
+				next[qi] = row.includes(optNum) ? row.filter((n) => n !== optNum) : [...row, optNum].sort((a, b) => a - b);
+			} else if (row.includes(optNum)) {
+				// Allow unchecking an active radio in pending or multi-question mode so the question can be left skipped.
+				next[qi] = pending || questions.length > 1 ? [] : row;
+			} else {
+				next[qi] = [optNum];
+			}
+			return next;
+		});
+		if (!q.multiSelect) {
+			setDraftTyped((prev) => questions.map((_, idx) => (idx === qi ? "" : (prev[idx] ?? ""))));
+		}
+	};
+
+	const updateTyped = (qi: number, value: string) => {
+		setDraftTyped((prev) => questions.map((_, idx) => (idx === qi ? value : (prev[idx] ?? ""))));
+		if (!questions[qi].multiSelect && value.trim()) {
+			setDraftPicked((prev) => questions.map((_, idx) => (idx === qi ? [] : [...(prev[idx] ?? [])])));
+		}
+	};
+
+	const onCardKeyDown = (e: React.KeyboardEvent) => {
+		if (!editing || e.nativeEvent.isComposing) return;
+		if (e.key === "Escape") {
+			e.preventDefault();
+			cancel();
+		}
+	};
+
+	const pendingControls = (showSend: boolean) => (
+		<div className="flex shrink-0 items-center gap-1.5">
+			{onExpand ? (
+				<Button variant="ghost" size="xs" data-action="open-question-card" disabled={applying} onClick={onExpand}>
+					Open
+				</Button>
+			) : null}
+			{showSend ? (
+				<Button variant="default" size="xs" data-action="send-inline-answer" disabled={!canSubmit} onClick={() => void submit()}>
+					Send
+				</Button>
+			) : null}
+		</div>
+	);
+
+	const editControls = (
+		<div className="flex shrink-0 items-center gap-1.5">
+			<Button variant="ghost" size="xs" data-action="cancel-edit" disabled={applying} onClick={cancel}>
+				Cancel
+			</Button>
+			{editTip ? (
+				<HoverTooltip>
+					<TooltipTrigger
+						render={
+							<Button variant="default" size="xs" data-action="apply-edit" disabled={!canSubmit} onClick={() => void submit()}>
+								Apply
+							</Button>
+						}
+					/>
+					{editTip}
+				</HoverTooltip>
+			) : (
+				<Button variant="default" size="xs" data-action="apply-edit" disabled={!canSubmit} onClick={() => void submit()}>
+					Apply
+				</Button>
+			)}
+		</div>
+	);
+
 	if (questions.length === 1) {
 		const q = questions[0];
 		const num = numbers?.[0] ?? 1;
-		const chosen = picked?.[0] ?? [];
-		const sub = [aboutOf(q, from), q.multiSelect ? "multi-select" : !q.options?.length ? "open question" : ""].filter(Boolean).join(" · ");
+		const chosen = interactive ? (draftPicked[0] ?? []) : (picked?.[0] ?? []);
+		const hasOptions = Boolean(q.options?.length);
+		const sub = [aboutOf(q, from), q.multiSelect ? "multi-select" : !hasOptions ? (pending ? "answer by typing below" : "open question") : ""].filter(Boolean).join(" · ");
 		return (
-			<ItemGroup {...props} className={className}>
-				<Item variant="outline" size="sm" className="items-start bg-card" data-question-number={num}>
+			<ItemGroup {...props} data-editing={editing ? "" : undefined} className={className} onKeyDown={onCardKeyDown}>
+				<Item variant="outline" size="sm" className={cn("items-start bg-card", interactive && "border-primary/40")} data-question-number={num}>
 					<ItemMedia variant="icon" className="mt-0.5 text-muted-foreground">
 						<MessageCircleQuestionIcon />
 					</ItemMedia>
@@ -628,26 +834,54 @@ export function AnsweredQuestions({
 						<div className="flex items-start justify-between gap-2">
 							<div className="flex min-w-0 flex-col gap-0.5">
 								<ItemTitle className="line-clamp-none whitespace-pre-wrap select-text">
-									<span className="text-muted-foreground tabular-nums">{questionLabel(num)}</span>
+									<span className="me-1.5 text-muted-foreground tabular-nums">{questionLabel(num)}</span>
 									<span>{q.question}</span>
 								</ItemTitle>
 								{sub ? <ItemDescription className="line-clamp-1">{sub}</ItemDescription> : null}
 							</div>
-							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
+							{pending ? (
+								hasOptions || onExpand ? pendingControls(hasOptions) : null
+							) : editing ? (
+								editControls
+							) : canEdit ? (
+								<ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={onApply ? undefined : editTip} inline={Boolean(onApply)} disabled={disabled} onClick={() => startEdit(0)} />
+							) : null}
 						</div>
-						{q.options?.length ? (
-							<div className="flex flex-wrap gap-1.5" role="list">
-								{q.options.map((o, n) => (
+						{hasOptions ? (
+							<div className="flex flex-wrap gap-1.5" role={interactive ? (q.multiSelect ? "group" : "radiogroup") : "list"}>
+								{q.options!.map((o, n) => (
 									<AnsweredChoiceChip
 										key={n}
 										option={o}
 										chosen={chosen.includes(n + 1)}
 										multiple={q.multiSelect}
 										recommended={n === 0 && !q.multiSelect}
-										dimmed={chosen.length === 0}
+										dimmed={!pending && chosen.length === 0}
+										disabled={applying}
+										buttonRef={interactive && n === 0 ? (el) => { editChipRefs.current[0] = el; } : undefined}
+										onToggle={interactive ? () => toggleOption(0, n + 1) : undefined}
 									/>
 								))}
 							</div>
+						) : null}
+						{editing ? (
+							<Input
+								ref={(el) => {
+									editInputRefs.current[0] = el;
+								}}
+								value={draftTyped[0] ?? ""}
+								disabled={applying}
+								placeholder={hasOptions ? "Or type your own answer…" : "Type your answer…"}
+								aria-label={hasOptions ? `Custom answer for ${questionLabel(num)}` : `Answer for ${questionLabel(num)}`}
+								className="h-7 text-xs md:text-xs"
+								onChange={(e) => updateTyped(0, e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" && !e.nativeEvent.isComposing && canSubmit) {
+										e.preventDefault();
+										void submit();
+									}
+								}}
+							/>
 						) : null}
 					</ItemContent>
 				</Item>
@@ -655,7 +889,7 @@ export function AnsweredQuestions({
 		);
 	}
 	return (
-		<ItemGroup {...props} className={cn("gap-0 overflow-hidden rounded-lg border bg-card", className)}>
+		<ItemGroup {...props} data-editing={editing ? "" : undefined} className={cn("gap-0 overflow-hidden rounded-lg border bg-card", interactive && "border-primary/40", className)} onKeyDown={onCardKeyDown}>
 			<Item size="xs" variant="muted" className="rounded-none border-0 border-b">
 				<ItemMedia variant="icon" className="text-muted-foreground">
 					<MessageCircleQuestionIcon />
@@ -665,16 +899,21 @@ export function AnsweredQuestions({
 						<span className="font-medium text-foreground">{questions.length} questions</span> · {from}
 					</ItemDescription>
 				</ItemContent>
-				{onEdit ? (
+				{pending ? (
+					<ItemActions>{pendingControls(true)}</ItemActions>
+				) : editing ? (
+					<ItemActions>{editControls}</ItemActions>
+				) : canEdit ? (
 					<ItemActions>
-						<ChangeAnswerButton label="Change answers" aria="Change answers" tip={editTip} onClick={() => onEdit(undefined)} />
+						<ChangeAnswerButton label="Change answers" aria="Change answers" tip={onApply ? undefined : editTip} inline={Boolean(onApply)} disabled={disabled} onClick={() => startEdit(undefined)} />
 					</ItemActions>
 				) : null}
 			</Item>
 			{questions.map((q, i) => {
 				const num = numbers?.[i] ?? i + 1;
-				const chosen = picked?.[i] ?? [];
-				const skipped = Boolean(exact && chosen.length === 0);
+				const chosen = interactive ? (draftPicked[i] ?? []) : (picked?.[i] ?? []);
+				const custom = interactive ? (draftTyped[i]?.trim() || undefined) : (typed?.[i]?.trim() || undefined);
+				const skipped = Boolean(!pending && (editing || exact) && chosen.length === 0 && !custom);
 				return (
 					<div key={i} className="flex flex-col">
 						{i > 0 ? <ItemSeparator className="my-0" /> : null}
@@ -682,7 +921,7 @@ export function AnsweredQuestions({
 							<ItemContent className="min-w-0 gap-1.5">
 								<div className="flex items-start justify-between gap-2">
 									<ItemTitle className="line-clamp-none whitespace-pre-wrap select-text">
-										<span className="text-muted-foreground tabular-nums">{questionLabel(num)}</span>
+										<span className="me-1.5 text-muted-foreground tabular-nums">{questionLabel(num)}</span>
 										<span>{q.question}</span>
 									</ItemTitle>
 									<div className="flex shrink-0 items-center gap-1.5">
@@ -693,30 +932,64 @@ export function AnsweredQuestions({
 										) : q.header ? (
 											<Badge variant="secondary">{q.header}</Badge>
 										) : null}
-										{onEdit ? (
+										{!interactive && canEdit ? (
 											<ChangeAnswerButton
 												label={`Change ${questionLabel(num)}`}
 												aria={`Change answer to ${questionLabel(num)}`}
-												tip={editTip}
+												tip={onApply ? undefined : editTip}
+												inline={Boolean(onApply)}
+												disabled={disabled}
 												className="opacity-0 transition-opacity group-focus-within/qrow:opacity-100 group-hover/qrow:opacity-100 [@media(hover:none)]:opacity-100"
-												onClick={() => onEdit(i)}
+												onClick={() => startEdit(i)}
 											/>
 										) : null}
 									</div>
 								</div>
-								{q.options?.length ? (
-									<div className="flex flex-wrap gap-1.5" role="list">
-										{q.options.map((o, n) => (
+								{q.options?.length || (!interactive && custom) ? (
+									<div className="flex flex-wrap gap-1.5" role={interactive ? (q.multiSelect ? "group" : "radiogroup") : "list"}>
+										{q.options?.map((o, n) => (
 											<AnsweredChoiceChip
 												key={n}
 												option={o}
 												chosen={chosen.includes(n + 1)}
 												multiple={q.multiSelect}
 												recommended={n === 0 && !q.multiSelect}
-												dimmed={chosen.length === 0}
+												dimmed={!pending && chosen.length === 0}
+												disabled={applying}
+												buttonRef={interactive && n === 0 ? (el) => { editChipRefs.current[i] = el; } : undefined}
+												onToggle={interactive ? () => toggleOption(i, n + 1) : undefined}
 											/>
 										))}
+										{!interactive && custom ? (
+											<span
+												role="listitem"
+												data-slot="answered-custom"
+												className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-primary/40 bg-muted px-2 py-0.5 text-xs font-medium leading-snug text-foreground select-text"
+											>
+												<CornerDownRightIcon aria-hidden="true" className="size-3 shrink-0 text-primary" />
+												<span className="whitespace-pre-wrap break-words">{custom}</span>
+											</span>
+										) : null}
 									</div>
+								) : null}
+								{interactive ? (
+									<Input
+										ref={(el) => {
+											editInputRefs.current[i] = el;
+										}}
+										value={draftTyped[i] ?? ""}
+										disabled={applying}
+										placeholder={q.options?.length ? "Or type your own answer…" : "Type your answer…"}
+										aria-label={q.options?.length ? `Custom answer for ${questionLabel(num)}` : `Answer for ${questionLabel(num)}`}
+										className="h-7 text-xs md:text-xs"
+										onChange={(e) => updateTyped(i, e.target.value)}
+										onKeyDown={(e) => {
+											if (e.key === "Enter" && !e.nativeEvent.isComposing && canSubmit) {
+												e.preventDefault();
+												void submit();
+											}
+										}}
+									/>
 								) : null}
 							</ItemContent>
 						</Item>
