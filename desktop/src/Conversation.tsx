@@ -611,6 +611,7 @@ export function resolveQuestionAnswers(
 		const all = item.asked.filter(Boolean);
 		if (!all.length) continue;
 		let answerIdx = -1;
+		let absorbableGap = true;
 		for (let j = i + 1; j < items.length; j++) {
 			const next = items[j];
 			if (next.t === "user") {
@@ -619,13 +620,21 @@ export function resolveQuestionAnswers(
 			}
 			if (next.t === "questions") break;
 			if (next.t === "answer" && next.task !== item.task) break;
+			if (
+				next.t !== "note" &&
+				next.t !== "work" &&
+				!(next.t === "answer" && next.task === item.task) &&
+				!(next.t === "steps" && next.task === item.task)
+			) {
+				absorbableGap = false;
+			}
 		}
 		if (answerIdx < 0) continue;
 		const answer = items[answerIdx] as Extract<Item, { t: "user" }>;
 		const parsed = parseQuestionAnswer(all, answer.text, questionNumbers(item.asked, all));
 		const queued = answer.waits !== undefined || (tab && answer.task !== undefined && tab.queued.has(answer.task));
 		const absorbed =
-			answerIdx === i + 1 &&
+			absorbableGap &&
 			parsed.exact &&
 			!answer.files?.length &&
 			!answer.images?.length &&
@@ -643,8 +652,9 @@ export function resolveQuestionAnswers(
  * A turn's questions in the conversation, by the rule of open questions (`openQuestions`): one line
  * each while their card above the composer shows them; in full, read only, while the owner folded the
  * card away or turned it off (Settings > General); inline with option chips and a Change action once
- * closed. Pure option replies immediately following the questions are absorbed into the card (with
- * their `OwnerActions` attached below) so the chosen answer is not duplicated in a separate bubble.
+ * closed. Pure question replies following the questions (even after same-turn closing text or notes)
+ * are absorbed into the card (with their `OwnerActions` attached below) so the chosen answer is not
+ * duplicated in a separate bubble.
  */
 function Questions({ item, tab, open, answer, absorbed, last }: {
 	item: Extract<Item, { t: "questions" }>;
@@ -2036,8 +2046,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const [slot] = useState(() => new ComposerCardSlot());
 	// The wavy line before the owner's last message, always shown, so that taking it back is in view without a
 	// hover; any earlier message is gone back to from its own actions.
-	const checkpoint = chat && !tab.busy ? ownerAnchor : -1;
 	const checkpointIsAnswer = owner >= 0 && absorbedInto.has(owner);
+	const checkpoint = chat && !tab.busy ? (checkpointIsAnswer && ownerAnchor < owner - 1 ? owner : ownerAnchor) : -1;
 	// Only chunk massive transcripts (200+ items) when opening at the bottom; typical threads render in one pass with zero prepend shift.
 	const wantAll = hasPendingJump || savedScroll > 0;
 	const [shownCount, setShownCount] = useState(() => (wantAll || tab.items.length <= 200 ? Infinity : 120));
@@ -2053,7 +2063,12 @@ export function Conversation({ tab }: { tab: Tab }) {
 	}, [loaded, shownCount, tab.items.length]);
 	const rawStart = shownCount >= tab.items.length ? 0 : Math.max(0, tab.items.length - shownCount);
 	// Never split an absorbed user reply from the questions card it fused into.
-	const visibleStart = rawStart > 0 && absorbedInto.has(rawStart) ? rawStart - 1 : rawStart;
+	let visibleStart = rawStart;
+	if (visibleStart > 0) {
+		for (const [ansIdx, qIdx] of absorbedInto) {
+			if (ansIdx >= visibleStart && qIdx < visibleStart) visibleStart = qIdx;
+		}
+	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
 	const [jumpPromptId, setJumpPromptId] = useState<number | undefined>();
@@ -2122,7 +2137,13 @@ export function Conversation({ tab }: { tab: Tab }) {
 								) : (
 									visibleItems.map((item, idx) => {
 										const i = visibleStart + idx;
-										if (absorbedInto.has(i)) return null;
+										if (absorbedInto.has(i)) {
+											return i === checkpoint ? (
+												<ChatScrollItem key={item.id}>
+													<Checkpoint tab={tab} answer={checkpointIsAnswer} />
+												</ChatScrollItem>
+											) : null;
+										}
 										const isLive = (item.t === "answer" && item.live) || (item.t === "work" && !item.done);
 										const openQ = item.t === "questions" && item.task === openQTask;
 										const match = item.t === "questions" ? qAnswers.get(item.id) : undefined;
