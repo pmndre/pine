@@ -1,10 +1,9 @@
-import { CheckIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, MessageCircleQuestionIcon, PencilIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import {
 	Questionnaire,
@@ -511,34 +510,24 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
 	);
 }
 
-/** One option chip in an inline question card: mirrors `QuestionnaireChoice`'s radio dot vs checkbox check, and turns interactive when pending or editing. */
+/** One option chip in an inline question card: mirrors `QuestionnaireChoice`'s radio dot vs checkbox check. */
 function AnsweredChoiceChip({
 	option,
 	chosen,
 	multiple,
 	recommended,
 	dimmed,
-	disabled,
-	buttonRef,
-	onToggle,
 }: {
 	option: { label: string; description?: string };
 	chosen: boolean;
 	multiple?: boolean;
 	recommended?: boolean;
 	dimmed?: boolean;
-	disabled?: boolean;
-	buttonRef?: React.Ref<HTMLButtonElement>;
-	onToggle?: () => void;
 }) {
-	const interactive = Boolean(onToggle);
 	const className = cn(
-		"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug transition-colors",
-		interactive
-			? "cursor-pointer select-none outline-none hover:bg-muted/60 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
-			: "select-text",
+		"inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs leading-snug select-text",
 		chosen ? "border-primary/40 bg-muted font-medium text-foreground" : "border-input bg-transparent text-muted-foreground",
-		!interactive && dimmed && !chosen && "opacity-70",
+		dimmed && !chosen && "opacity-70",
 	);
 	const body = (
 		<>
@@ -568,30 +557,22 @@ function AnsweredChoiceChip({
 		: recommended
 			? "Recommended"
 			: undefined;
-	const trigger = interactive ? (
-		<button
-			ref={buttonRef}
-			type="button"
-			role={multiple ? "checkbox" : "radio"}
-			aria-checked={chosen}
-			disabled={disabled}
-			data-slot="answered-choice"
-			data-checked={chosen ? "" : undefined}
-			data-recommended={recommended ? "" : undefined}
-			className={className}
-			onClick={onToggle}
-		>
-			{body}
-		</button>
-	) : (
-		<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className}>
-			{body}
-		</span>
-	);
-	if (!tip) return trigger;
+	if (!tip) {
+		return (
+			<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className}>
+				{body}
+			</span>
+		);
+	}
 	return (
 		<HoverTooltip>
-			<TooltipTrigger render={trigger} />
+			<TooltipTrigger
+				render={
+					<span role="listitem" data-slot="answered-choice" data-checked={chosen ? "" : undefined} data-recommended={recommended ? "" : undefined} className={className} />
+				}
+			>
+				{body}
+			</TooltipTrigger>
 			<TooltipContent>{tip}</TooltipContent>
 		</HoverTooltip>
 	);
@@ -601,22 +582,18 @@ function ChangeAnswerButton({
 	label,
 	aria,
 	tip,
-	inline,
-	disabled,
 	className,
 	onClick,
 }: {
 	label: string;
 	aria: string;
 	tip?: React.ReactNode;
-	inline?: boolean;
-	disabled?: boolean;
 	className?: string;
 	onClick: () => void;
 }) {
 	const button = (
-		<Button variant="ghost" size="xs" data-action="change-answer" aria-label={aria} disabled={disabled} className={cn("shrink-0 text-muted-foreground hover:text-foreground", className)} onClick={onClick}>
-			{inline ? <PencilIcon data-icon="inline-start" /> : <Undo2Icon data-icon="inline-start" />}
+		<Button variant="ghost" size="xs" data-action="change-answer" aria-label={aria} className={cn("shrink-0 text-muted-foreground hover:text-foreground", className)} onClick={onClick}>
+			<Undo2Icon data-icon="inline-start" />
 			{label}
 		</Button>
 	);
@@ -630,16 +607,12 @@ function ChangeAnswerButton({
 }
 
 /**
- * A turn's questions inline in the conversation: handles both unanswered questions (when the
- * composer card is folded or turned off in Settings) and settled questions (once answered). Keeps
- * every offered option visible as a compact chip (radio dot for single choice, checkbox check for
- * `multiSelect`, option description on hover) so there is zero layout jump across the lifecycle:
- * - `onSend`: interactive pending state (chips + per-row input for multi-question turns + `Send`,
- *   and optional `Open` to expand the docked `QuestionsCard`).
- * - `onApply`: settled absorbed state; clicking `Change` enters inline editing (`Cancel` / `Apply`)
- *   without rewinding until `Apply`.
- * - `onEdit`: fallback settled state (open / free-text / attachments); clicking `Change` rewinds to
- *   the composer / `QuestionsCard`.
+ * A turn's questions inline in the conversation, read-only: used both while open questions are
+ * folded (or `questionCards` is off in Settings) and once settled. Keeps every offered option
+ * visible as a compact chip (radio dot for single choice, checkbox check for `multiSelect`,
+ * description on hover) so the card never jumps between folded and answered; `QuestionsCard`
+ * above the composer remains the single interactive form (`Open` unfolds it, `Change` rewinds
+ * and reopens it pre-filled).
  */
 export function AnsweredQuestions({
 	questions,
@@ -648,11 +621,9 @@ export function AnsweredQuestions({
 	picked,
 	typed,
 	exact,
-	disabled,
-	onSend,
+	pending,
 	onExpand,
 	onEdit,
-	onApply,
 	editTip,
 	className,
 	...props
@@ -667,166 +638,29 @@ export function AnsweredQuestions({
 	typed?: ReadonlyArray<string | undefined>;
 	/** True when the owner's reply matched the card's structure (unanswered questions in a series were skipped). */
 	exact?: boolean;
-	/** Disable changing/applying while a turn is running. */
-	disabled?: boolean;
-	/** Pending inline mode: submit an answer directly from the thread card (folded or `questionCards: false`). */
-	onSend?: (text: string) => void | Promise<void>;
-	/** Re-open the docked `QuestionsCard` above the composer (shown beside `Send` when folded). */
+	/** True while questions are still waiting for an answer (folded or `questionCards: false`). */
+	pending?: boolean;
+	/** Re-open the docked `QuestionsCard` above the composer (shown when folded). */
 	onExpand?: () => void;
-	/** Fallback edit: rewind to before the answer and reopen `QuestionsCard` / composer (optionally focused on `questionIndex`). */
+	/** Rewind to before the answer and reopen `QuestionsCard` pre-filled (optionally focused on `questionIndex`). */
 	onEdit?: (questionIndex?: number) => void;
-	/** Inline edit apply: rewind to before the answer and immediately send the updated answer text in place. */
-	onApply?: (text: string) => void | Promise<boolean | void>;
-	/** Tooltip content explaining that applying/changing rewinds this answer and everything after it. */
+	/** Tooltip content explaining that changing rewinds this answer and everything after it. */
 	editTip?: React.ReactNode;
 }) {
-	const pending = Boolean(onSend);
-	const [editing, setEditing] = useState(false);
-	const [applying, setApplying] = useState(false);
-	const [draftPicked, setDraftPicked] = useState<number[][]>(() => questions.map((_, i) => [...(picked?.[i] ?? [])]));
-	const [draftTyped, setDraftTyped] = useState<string[]>(() => questions.map((_, i) => typed?.[i] ?? ""));
-	const [focusRow, setFocusRow] = useState<number | undefined>(undefined);
-	const editInputRefs = useRef<(HTMLInputElement | null)[]>([]);
-	const editChipRefs = useRef<(HTMLButtonElement | null)[]>([]);
-
-	useEffect(() => {
-		if (!editing || focusRow === undefined) return;
-		const inp = editInputRefs.current[focusRow];
-		if (inp && (!questions[focusRow]?.options?.length || draftTyped[focusRow])) {
-			inp.focus({ preventScroll: true });
-			const end = inp.value.length;
-			inp.setSelectionRange(end, end);
-			return;
-		}
-		editChipRefs.current[focusRow]?.focus({ preventScroll: true });
-	}, [editing, focusRow]);
-
 	if (!questions.length) return null;
-
-	const interactive = pending || editing;
-	const canEdit = !pending && Boolean(onApply || onEdit);
-	const currentText = answerText(questions, picked ?? [], numbers, typed);
-	const nextText = interactive ? answerText(questions, draftPicked, numbers, draftTyped) : "";
-	const canSubmit = pending ? nextText.length > 0 && !applying : editing && nextText.length > 0 && nextText !== currentText && !applying && !disabled;
-
-	const startEdit = (row?: number) => {
-		if (!onApply) {
-			onEdit?.(row);
-			return;
-		}
-		setDraftPicked(questions.map((_, i) => [...(picked?.[i] ?? [])]));
-		setDraftTyped(questions.map((_, i) => typed?.[i] ?? ""));
-		setFocusRow(row);
-		setEditing(true);
-	};
-
-	const cancel = () => {
-		if (applying) return;
-		setEditing(false);
-		setFocusRow(undefined);
-	};
-
-	const submit = async () => {
-		if (!canSubmit) return;
-		setApplying(true);
-		try {
-			if (onSend) {
-				await onSend(nextText);
-			} else if (onApply) {
-				const res = await onApply(nextText);
-				if (res !== false) {
-					setEditing(false);
-					setFocusRow(undefined);
-				}
-			}
-		} finally {
-			setApplying(false);
-		}
-	};
-
-	const toggleOption = (qi: number, optNum: number) => {
-		const q = questions[qi];
-		setDraftPicked((prev) => {
-			const next = questions.map((_, idx) => [...(prev[idx] ?? [])]);
-			const row = next[qi];
-			if (q.multiSelect) {
-				next[qi] = row.includes(optNum) ? row.filter((n) => n !== optNum) : [...row, optNum].sort((a, b) => a - b);
-			} else if (row.includes(optNum)) {
-				// Allow unchecking an active radio in pending or multi-question mode so the question can be left skipped.
-				next[qi] = pending || questions.length > 1 ? [] : row;
-			} else {
-				next[qi] = [optNum];
-			}
-			return next;
-		});
-		if (!q.multiSelect) {
-			setDraftTyped((prev) => questions.map((_, idx) => (idx === qi ? "" : (prev[idx] ?? ""))));
-		}
-	};
-
-	const updateTyped = (qi: number, value: string) => {
-		setDraftTyped((prev) => questions.map((_, idx) => (idx === qi ? value : (prev[idx] ?? ""))));
-		if (!questions[qi].multiSelect && value.trim()) {
-			setDraftPicked((prev) => questions.map((_, idx) => (idx === qi ? [] : [...(prev[idx] ?? [])])));
-		}
-	};
-
-	const onCardKeyDown = (e: React.KeyboardEvent) => {
-		if (!editing || e.nativeEvent.isComposing) return;
-		if (e.key === "Escape") {
-			e.preventDefault();
-			cancel();
-		}
-	};
-
-	const pendingControls = (showSend: boolean) => (
-		<div className="flex shrink-0 items-center gap-1.5">
-			{onExpand ? (
-				<Button variant="ghost" size="xs" data-action="open-question-card" disabled={applying} onClick={onExpand}>
-					Open
-				</Button>
-			) : null}
-			{showSend ? (
-				<Button variant="default" size="xs" data-action="send-inline-answer" disabled={!canSubmit} onClick={() => void submit()}>
-					Send
-				</Button>
-			) : null}
-		</div>
-	);
-
-	const editControls = (
-		<div className="flex shrink-0 items-center gap-1.5">
-			<Button variant="ghost" size="xs" data-action="cancel-edit" disabled={applying} onClick={cancel}>
-				Cancel
-			</Button>
-			{editTip ? (
-				<HoverTooltip>
-					<TooltipTrigger
-						render={
-							<Button variant="default" size="xs" data-action="apply-edit" disabled={!canSubmit} onClick={() => void submit()}>
-								Apply
-							</Button>
-						}
-					/>
-					{editTip}
-				</HoverTooltip>
-			) : (
-				<Button variant="default" size="xs" data-action="apply-edit" disabled={!canSubmit} onClick={() => void submit()}>
-					Apply
-				</Button>
-			)}
-		</div>
-	);
-
+	const openButton = onExpand ? (
+		<Button variant="ghost" size="xs" data-action="open-question-card" className="shrink-0 text-muted-foreground hover:text-foreground" onClick={onExpand}>
+			Open
+		</Button>
+	) : null;
 	if (questions.length === 1) {
 		const q = questions[0];
 		const num = numbers?.[0] ?? 1;
-		const chosen = interactive ? (draftPicked[0] ?? []) : (picked?.[0] ?? []);
-		const hasOptions = Boolean(q.options?.length);
-		const sub = [aboutOf(q, from), q.multiSelect ? "multi-select" : !hasOptions ? (pending ? "answer by typing below" : "open question") : ""].filter(Boolean).join(" · ");
+		const chosen = picked?.[0] ?? [];
+		const sub = [aboutOf(q, from), q.multiSelect ? "multi-select" : !q.options?.length ? (pending ? "answer by typing below" : "open question") : ""].filter(Boolean).join(" · ");
 		return (
-			<ItemGroup {...props} data-editing={editing ? "" : undefined} className={className} onKeyDown={onCardKeyDown}>
-				<Item variant="outline" size="sm" className={cn("items-start bg-card", interactive && "border-primary/40")} data-question-number={num}>
+			<ItemGroup {...props} className={className}>
+				<Item variant="outline" size="sm" className="items-start bg-card" data-question-number={num}>
 					<ItemMedia variant="icon" className="mt-0.5 text-muted-foreground">
 						<MessageCircleQuestionIcon />
 					</ItemMedia>
@@ -839,17 +673,11 @@ export function AnsweredQuestions({
 								</ItemTitle>
 								{sub ? <ItemDescription className="line-clamp-1">{sub}</ItemDescription> : null}
 							</div>
-							{pending ? (
-								hasOptions || onExpand ? pendingControls(hasOptions) : null
-							) : editing ? (
-								editControls
-							) : canEdit ? (
-								<ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={onApply ? undefined : editTip} inline={Boolean(onApply)} disabled={disabled} onClick={() => startEdit(0)} />
-							) : null}
+							{openButton ?? (onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null)}
 						</div>
-						{hasOptions ? (
-							<div className="flex flex-wrap gap-1.5" role={interactive ? (q.multiSelect ? "group" : "radiogroup") : "list"}>
-								{q.options!.map((o, n) => (
+						{q.options?.length ? (
+							<div className="flex flex-wrap gap-1.5" role="list">
+								{q.options.map((o, n) => (
 									<AnsweredChoiceChip
 										key={n}
 										option={o}
@@ -857,31 +685,9 @@ export function AnsweredQuestions({
 										multiple={q.multiSelect}
 										recommended={n === 0 && !q.multiSelect}
 										dimmed={!pending && chosen.length === 0}
-										disabled={applying}
-										buttonRef={interactive && n === 0 ? (el) => { editChipRefs.current[0] = el; } : undefined}
-										onToggle={interactive ? () => toggleOption(0, n + 1) : undefined}
 									/>
 								))}
 							</div>
-						) : null}
-						{editing ? (
-							<Input
-								ref={(el) => {
-									editInputRefs.current[0] = el;
-								}}
-								value={draftTyped[0] ?? ""}
-								disabled={applying}
-								placeholder={hasOptions ? "Or type your own answer…" : "Type your answer…"}
-								aria-label={hasOptions ? `Custom answer for ${questionLabel(num)}` : `Answer for ${questionLabel(num)}`}
-								className="h-7 text-xs md:text-xs"
-								onChange={(e) => updateTyped(0, e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter" && !e.nativeEvent.isComposing && canSubmit) {
-										e.preventDefault();
-										void submit();
-									}
-								}}
-							/>
 						) : null}
 					</ItemContent>
 				</Item>
@@ -889,7 +695,7 @@ export function AnsweredQuestions({
 		);
 	}
 	return (
-		<ItemGroup {...props} data-editing={editing ? "" : undefined} className={cn("gap-0 overflow-hidden rounded-lg border bg-card", interactive && "border-primary/40", className)} onKeyDown={onCardKeyDown}>
+		<ItemGroup {...props} className={cn("gap-0 overflow-hidden rounded-lg border bg-card", className)}>
 			<Item size="xs" variant="muted" className="rounded-none border-0 border-b">
 				<ItemMedia variant="icon" className="text-muted-foreground">
 					<MessageCircleQuestionIcon />
@@ -899,21 +705,19 @@ export function AnsweredQuestions({
 						<span className="font-medium text-foreground">{questions.length} questions</span> · {from}
 					</ItemDescription>
 				</ItemContent>
-				{pending ? (
-					<ItemActions>{pendingControls(true)}</ItemActions>
-				) : editing ? (
-					<ItemActions>{editControls}</ItemActions>
-				) : canEdit ? (
+				{openButton ? (
+					<ItemActions>{openButton}</ItemActions>
+				) : onEdit ? (
 					<ItemActions>
-						<ChangeAnswerButton label="Change answers" aria="Change answers" tip={onApply ? undefined : editTip} inline={Boolean(onApply)} disabled={disabled} onClick={() => startEdit(undefined)} />
+						<ChangeAnswerButton label="Change answers" aria="Change answers" tip={editTip} onClick={() => onEdit(undefined)} />
 					</ItemActions>
 				) : null}
 			</Item>
 			{questions.map((q, i) => {
 				const num = numbers?.[i] ?? i + 1;
-				const chosen = interactive ? (draftPicked[i] ?? []) : (picked?.[i] ?? []);
-				const custom = interactive ? (draftTyped[i]?.trim() || undefined) : (typed?.[i]?.trim() || undefined);
-				const skipped = Boolean(!pending && (editing || exact) && chosen.length === 0 && !custom);
+				const chosen = picked?.[i] ?? [];
+				const custom = typed?.[i]?.trim() || undefined;
+				const skipped = Boolean(!pending && exact && chosen.length === 0 && !custom);
 				return (
 					<div key={i} className="flex flex-col">
 						{i > 0 ? <ItemSeparator className="my-0" /> : null}
@@ -932,21 +736,19 @@ export function AnsweredQuestions({
 										) : q.header ? (
 											<Badge variant="secondary">{q.header}</Badge>
 										) : null}
-										{!interactive && canEdit ? (
+										{onEdit ? (
 											<ChangeAnswerButton
 												label={`Change ${questionLabel(num)}`}
 												aria={`Change answer to ${questionLabel(num)}`}
-												tip={onApply ? undefined : editTip}
-												inline={Boolean(onApply)}
-												disabled={disabled}
+												tip={editTip}
 												className="opacity-0 transition-opacity group-focus-within/qrow:opacity-100 group-hover/qrow:opacity-100 [@media(hover:none)]:opacity-100"
-												onClick={() => startEdit(i)}
+												onClick={() => onEdit(i)}
 											/>
 										) : null}
 									</div>
 								</div>
-								{q.options?.length || (!interactive && custom) ? (
-									<div className="flex flex-wrap gap-1.5" role={interactive ? (q.multiSelect ? "group" : "radiogroup") : "list"}>
+								{q.options?.length || custom ? (
+									<div className="flex flex-wrap gap-1.5" role="list">
 										{q.options?.map((o, n) => (
 											<AnsweredChoiceChip
 												key={n}
@@ -955,12 +757,9 @@ export function AnsweredQuestions({
 												multiple={q.multiSelect}
 												recommended={n === 0 && !q.multiSelect}
 												dimmed={!pending && chosen.length === 0}
-												disabled={applying}
-												buttonRef={interactive && n === 0 ? (el) => { editChipRefs.current[i] = el; } : undefined}
-												onToggle={interactive ? () => toggleOption(i, n + 1) : undefined}
 											/>
 										))}
-										{!interactive && custom ? (
+										{custom ? (
 											<span
 												role="listitem"
 												data-slot="answered-custom"
@@ -971,25 +770,6 @@ export function AnsweredQuestions({
 											</span>
 										) : null}
 									</div>
-								) : null}
-								{interactive ? (
-									<Input
-										ref={(el) => {
-											editInputRefs.current[i] = el;
-										}}
-										value={draftTyped[i] ?? ""}
-										disabled={applying}
-										placeholder={q.options?.length ? "Or type your own answer…" : "Type your answer…"}
-										aria-label={q.options?.length ? `Custom answer for ${questionLabel(num)}` : `Answer for ${questionLabel(num)}`}
-										className="h-7 text-xs md:text-xs"
-										onChange={(e) => updateTyped(i, e.target.value)}
-										onKeyDown={(e) => {
-											if (e.key === "Enter" && !e.nativeEvent.isComposing && canSubmit) {
-												e.preventDefault();
-												void submit();
-											}
-										}}
-									/>
 								) : null}
 							</ItemContent>
 						</Item>

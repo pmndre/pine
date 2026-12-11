@@ -672,9 +672,7 @@ function Questions({ item, tab, open, answer, absorbed, last }: {
 			picked={parsed?.picked}
 			typed={parsed?.typed}
 			exact={parsed?.exact}
-			disabled={tab.busy}
-			onApply={task !== undefined && absorbed ? (text) => store.replaceQuestionAnswer(tab, task, text) : undefined}
-			onEdit={task !== undefined && !absorbed ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
+			onEdit={task !== undefined ? (questionIndex) => void store.undo(tab, false, task, questionIndex) : undefined}
 			editTip={editTip}
 		/>
 	);
@@ -733,7 +731,7 @@ function LiveQuestions({ item, tab }: { item: Extract<Item, { t: "questions" }>;
 					questions={asking}
 					numbers={questionNumbers(item.asked, asking)}
 					from={`${item.agent} asks`}
-					onSend={(text) => store.answerQuestions(tab, text)}
+					pending
 					onExpand={store.questionCards ? () => store.foldQuestions(tab, false) : undefined}
 				/>
 			) : (

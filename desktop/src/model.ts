@@ -6837,54 +6837,45 @@ export class Store extends Model {
 
 	/** Take back the owner's last message, or bring one back; `to`: go back to before that message of theirs, taking back every later one with it; `questionIndex`: step to focus when reopening a multi-question card. */
 	async undo(tab: Tab, redo: boolean, to?: number, questionIndex?: number): Promise<void> {
-		await this.rewind(tab, redo, to, questionIndex, false);
-	}
-
-	private async rewind(tab: Tab, redo: boolean, to?: number, questionIndex?: number, replacing = false): Promise<boolean> {
-		if (tab.kind !== "chat") return false;
+		if (tab.kind !== "chat") return;
 		const r = await this.attempt(() => (redo ? api.redo(tab.agent, tab.session) : api.undo(tab.agent, tab.session, to)));
-		if (!r) return false;
+		if (!r) return;
 		tab.clear();
 		const history = (await api.history(tab.agent, tab.session).catch(() => [] as Task[])).filter((t) => isConversationTurn(t)).reverse();
 		for (const t of history) (this.past(tab, t), tab.roots.add(t.id));
 		const said = undoLines(r, redo);
 		// A redo puts the conversation back as it was, which says it by itself: only what it could not do is said
 		// (a warning). An undo says that it went back, with the way forward again beside it.
-		if (redo || replacing) {
-			for (const l of said.lines) if (!replacing || l.tone === "warn") tab.note(l.text, l.tone ?? "warn");
-		} else {
-			tab.note(said.head, "muted", { lines: said.lines, more: said.more, kind: "undo", action: r.redo ? { label: "Redo", aria: `Redo ${said.what}`, run: () => void this.undo(tab, true) } : undefined });
-		}
+		if (redo) for (const l of said.lines) tab.note(l.text, l.tone ?? "warn");
+		else tab.note(said.head, "muted", { lines: said.lines, more: said.more, kind: "undo", action: r.redo ? { label: "Redo", aria: `Redo ${said.what}`, run: () => void this.undo(tab, true) } : undefined });
 		if (!redo) {
-			if (!replacing) {
-				const rawDraft = r.quotes?.length ? (r.body ?? "") : r.prompt;
-				const open = this.openQuestions(tab);
-				const turn = open ? tab.items.findLast((it) => it.t === "questions" && it.task === open.task) : undefined;
-				const openAsked = open ? open.asked.filter(Boolean) : [];
-				const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
-				const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
-				const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
-				const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && this.questionCards);
-				if (open && parsed && (hasCardAnswer || questionIndex !== undefined)) {
-					tab.folded = undefined;
-					tab.questionSeed = { task: open.task, picked: parsed.picked, typed: parsed.typed, item: questionIndex, focusCard: cardOnly, nonce: ++questionSeedIds };
-				}
-				if (cardOnly) {
-					// Answer came strictly from card options: keep the composer clean and let the reopened card hold the pre-checked picks.
-					tab.draft = "";
-					tab.quotes = [];
-					tab.references = [];
-				} else {
-					tab.draft = rawDraft;
-					tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
-					tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
-				}
-				// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
-				if (!cardOnly) this.ask_("focus-input");
+			const rawDraft = r.quotes?.length ? (r.body ?? "") : r.prompt;
+			const open = this.openQuestions(tab);
+			const turn = open ? tab.items.findLast((it) => it.t === "questions" && it.task === open.task) : undefined;
+			const openAsked = open ? open.asked.filter(Boolean) : [];
+			const openNums = open ? questionNumbers(turn?.t === "questions" ? turn.asked : open.asked, openAsked) : [];
+			const parsed = openAsked.length ? parseQuestionAnswer(openAsked, rawDraft, openNums) : undefined;
+			const hasCardAnswer = Boolean(parsed?.picked.some((p) => p.length > 0) || parsed?.typed.some(Boolean));
+			const cardOnly = Boolean(open && parsed?.exact && !r.quotes?.length && !r.references?.length && this.questionCards);
+			if (open && parsed && (hasCardAnswer || questionIndex !== undefined)) {
+				tab.folded = undefined;
+				tab.questionSeed = { task: open.task, picked: parsed.picked, typed: parsed.typed, item: questionIndex, focusCard: cardOnly, nonce: ++questionSeedIds };
+			}
+			if (cardOnly) {
+				// Answer came strictly from card options: keep the composer clean and let the reopened card hold the pre-checked picks.
+				tab.draft = "";
+				tab.quotes = [];
+				tab.references = [];
+			} else {
+				tab.draft = rawDraft;
+				tab.quotes = (r.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) }));
+				tab.references = (r.references ?? []).map((ref) => ({ ...ref }));
 			}
 			tab.replying = undefined;
 			// Later messages that had not started went with it, and nothing brings them back: they wait as stashes, newest first as stashes are.
 			for (const w of r.withdrawn ?? []) tab.stashes.unshift({ id: ++stashIds, at: Date.now(), draft: w.quotes?.length ? (w.body ?? "") : w.prompt, attachments: [], quotes: (w.quotes ?? []).map((q) => ({ id: quoteId(), text: q.text, tab: tab.key, source: q.source, ...(q.reply ? { reply: q.reply } : {}) })), references: (w.references ?? []).map((ref) => ({ ...ref })) });
+			// Focus the composer only when the owner has text to edit there; pure card answers focus the reopened QuestionsCard instead.
+			if (!cardOnly) this.ask_("focus-input");
 		} else if (tab.draft === (r.quotes?.length ? (r.body ?? "") : r.prompt)) {
 			// The message is in the conversation again: what its undo put into the input goes, unless it was edited.
 			tab.draft = "";
@@ -6892,18 +6883,8 @@ export class Store extends Model {
 			tab.references = [];
 		}
 		tab.codeTick++;
-		if (!replacing) tab.touch();
+		tab.touch();
 		void this.refreshTaints();
-		return true;
-	}
-
-	/** Rewind to before an answered question turn and immediately send the updated answer in place without flashing `QuestionsCard`. */
-	async replaceQuestionAnswer(tab: Tab, task: number, text: string): Promise<boolean> {
-		if (tab.kind !== "chat" || tab.busy || !text.trim()) return false;
-		const ok = await this.rewind(tab, false, task, undefined, true);
-		if (!ok) return false;
-		await this.answerQuestions(tab, text);
-		return true;
 	}
 
 	/** Go on in a new conversation from message `at` of this one, or from all of it; this one stays as it is. */

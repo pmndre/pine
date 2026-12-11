@@ -65,14 +65,14 @@ export const AgentAsksPreFilled: Story = {
 	render: () => <QuestionsCard questions={[database, colors, name]} from="main asks" initialPicked={[[2], [1, 2], []]} initialTyped={[undefined, undefined, "pine-v2"]} initialItem={1} fold={fold} onSend={() => {}} />,
 };
 
-/** Settled agent questions inline in the thread: every offered option stays visible as a compact chip, with inline editing via Change -> Apply / Cancel. */
+/** Settled agent questions inline in the thread: every offered option stays visible as a compact chip, with chosen options marked and Change rewinding to reopen the card pre-filled. */
 export const AgentAnsweredInline: Story = {
 	render: () => (
 		<div className="flex flex-col gap-4">
-			<AnsweredQuestions questions={[database]} from="main asks" picked={[[2]]} exact onApply={() => {}} />
-			<AnsweredQuestions questions={[colors]} from="main asks" picked={[[1, 2]]} exact onApply={() => {}} />
+			<AnsweredQuestions questions={[database]} from="main asks" picked={[[2]]} exact onEdit={() => {}} />
+			<AnsweredQuestions questions={[colors]} from="main asks" picked={[[1, 2]]} exact onEdit={() => {}} />
 			<AnsweredQuestions questions={[name]} from="main asks" picked={[[]]} onEdit={() => {}} />
-			<AnsweredQuestions questions={[database, colors, name]} from="main asks" picked={[[2], [], []]} typed={[undefined, "amber", "pine-v2"]} exact onApply={() => {}} />
+			<AnsweredQuestions questions={[database, colors, name]} from="main asks" picked={[[2], [], []]} typed={[undefined, "amber", "pine-v2"]} exact onEdit={() => {}} />
 		</div>
 	),
 };
@@ -88,12 +88,12 @@ export const Folded: Story = {
 	),
 };
 
-/** An agent's questions in the thread, numbered in their turn ("Q1 · ..."): compact trace lines while the docked card is open, and the unified inline interactive card when folded or turned off. */
+/** An agent's questions in the thread, numbered in their turn ("Q1 · ..."): compact trace lines while the docked card is open, and the read-only inline card when folded or turned off. */
 export const AgentAskedInThread: Story = {
 	render: () => (
 		<div className="flex flex-col gap-4">
 			<AskedLines questions={[database]} />
-			<AnsweredQuestions questions={[colors, name]} numbers={[2, 3]} from="main asks" onSend={() => {}} onExpand={() => {}} />
+			<AnsweredQuestions questions={[colors, name]} numbers={[2, 3]} from="main asks" pending onExpand={() => {}} />
 		</div>
 	),
 };
