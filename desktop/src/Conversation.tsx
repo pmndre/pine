@@ -938,7 +938,7 @@ function ComposerChoice({ tab }: { tab: Tab }) {
 }
 
 /** The agent's list of steps (its todo tool, Plan): how far it is, and each step. */
-export function Steps({ items, live }: { items: Array<{ text: string; status: string }>; live: boolean }) {
+function Steps({ items, live }: { items: Array<{ text: string; status: string }>; live: boolean }) {
 	const done = items.filter((t) => t.status === "done").length;
 	// A step in work that nobody works on (the turn was stopped, pine was restarted) is drawn still, not running.
 	const doing = (t: { status: string }) => t.status === "in_progress" && live;
@@ -1686,18 +1686,10 @@ function above(tab: Tab): Array<{ key: string; label: string; known: boolean; ti
 
 /**
  * What a conversation is, in one line at its top, as a path from general to specific: its group (if
- * any), what it branched from, and which conversation or task it is; plus bookmarks and context
- * usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
+ * any), what it branched from, and which conversation or task it is; plus steps, bookmarks, and
+ * context usage on the right. Whose it is, its tab says; where it works, the composer footer bar says.
  */
-function ConvHead({
-	tab,
-	firstPrompt,
-	onJumpToFirstPrompt,
-}: {
-	tab: Tab;
-	firstPrompt?: Extract<Item, { t: "user" }>;
-	onJumpToFirstPrompt?: () => void;
-}) {
+function ConvHead({ tab, firstPrompt, onJumpToFirstPrompt }: { tab: Tab; firstPrompt?: Extract<Item, { t: "user" }>; onJumpToFirstPrompt?: () => void }) {
 	useModel(store);
 	useModel(tab);
 	const chat = tab.kind === "chat";
