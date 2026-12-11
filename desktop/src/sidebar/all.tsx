@@ -163,7 +163,7 @@ function Pinned() {
 				data-section="pinned"
 				data-pin-drag=""
 				{...drop}
-				className="mx-1 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-3 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+				className="mx-1.5 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 			>
 				<PinnedDash />
 				<StarIcon className="size-3.5 shrink-0" />
@@ -181,29 +181,29 @@ function Pinned() {
 			data-state={open ? "open" : "closed"}
 			data-pin-drag={pinDrag ? "" : undefined}
 			{...drop}
-			className="mx-1 mt-0.5 mb-2 w-auto p-1 data-[state=open]:pb-1.5"
+			className="mx-1.5 mt-0.5 mb-2 w-auto p-0.5"
 		/>
 	);
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection("pinned")} render={container}>
 			{pinDrag ? <PinnedDash /> : null}
-			<div className="flex items-center gap-1">
+			<div className="relative flex items-center">
 				<SidebarGroupLabel
 					render={<CollapsibleTrigger />}
-					className="min-w-0 flex-1 gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+					className="w-full gap-1.5 text-left hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
 				>
 					<StarIcon className="text-faint" />
 					<span>Pinned</span>
 					{open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />}
-					{mark ? <StatusMark standing={mark} className="ml-auto" /> : null}
+					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}
 				</SidebarGroupLabel>
 				{pinDrag ? (
-					!dropping ? <span className="shrink-0 pr-2 text-xs text-faint">Drop to pin</span> : null
+					!dropping ? <span className="pointer-events-none absolute right-2 text-xs text-faint">Drop to pin</span> : null
 				) : open ? (
 					<HoverTooltip>
 						<TooltipTrigger
 							render={
-								<label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-faint transition-colors hover:text-muted-foreground has-data-checked:text-muted-foreground" />
+								<label className="absolute right-1.5 flex cursor-pointer items-center gap-1.5 rounded-sm px-1 py-0.5 text-xs text-faint transition-colors hover:text-muted-foreground has-data-checked:text-muted-foreground" />
 							}
 						>
 							<span>Only here</span>
@@ -223,7 +223,7 @@ function Pinned() {
 				) : null}
 			</div>
 			<CollapsibleContent>
-				<SidebarGroupContent className="flex flex-col gap-1">
+				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
 					<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} />
 					{dropping ? (
 						<div className="mx-1 mt-0.5 flex h-7 items-center justify-center gap-1.5 rounded-md bg-background/50 text-xs font-medium text-foreground">
