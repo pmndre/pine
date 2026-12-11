@@ -465,7 +465,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])),
 		...tab.inputs,
 	];
-	const replyCandidate = !tab.busy && !tab.draftSetup?.loop && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
+	const replyCandidate = store.replySuggestions && !tab.busy && !tab.draftSetup?.loop && !questionChips.length && !(card?.type || card?.secret) ? tab.suggestedReply : undefined;
 	const ghost =
 		atEnd && voice === "off" && !card?.secret && dismissedFor !== text && kind !== "file"
 			? ghostSuggestion({

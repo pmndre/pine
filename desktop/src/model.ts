@@ -780,6 +780,8 @@ export class Store extends Model {
 	theme = "pmndre";
 	/** How a running turn's tool calls show (`ui.toolCalls`, `workShown`). */
 	toolCalls: ToolCallsMode = "standard";
+	/** Whether ghost follow-up reply suggestions are enabled (`defaults.replySuggestions`). */
+	replySuggestions = true;
 	platform = "darwin";
 	/** Whether there is a "this computer" whose pine the app can use: not under a bridge that only reaches other machines (`AppState.local`). */
 	local = true;
@@ -2384,10 +2386,14 @@ export class Store extends Model {
 	}
 
 	async refreshToolCalls(): Promise<void> {
-		const now = (await api.settings().catch(() => [])).find((s) => s.key === "ui.toolCalls")?.now;
+		const list = await api.settings().catch(() => []);
+		const now = list.find((s) => s.key === "ui.toolCalls")?.now;
 		const mode = now === "compact" || now === "extended" ? now : "standard";
-		if (mode === this.toolCalls) return;
+		const replyNow = list.find((s) => s.key === "defaults.replySuggestions")?.now;
+		const replySuggestions = replyNow !== "false";
+		if (mode === this.toolCalls && replySuggestions === this.replySuggestions) return;
 		this.toolCalls = mode;
+		this.replySuggestions = replySuggestions;
 		this.touch();
 	}
 
@@ -8817,7 +8823,7 @@ export class Store extends Model {
 		}
 		if (e.topic === "pine/git-remote") return void this.refreshGit();
 		if (e.topic === "pine/skills") return void (this.briefDetails.clear(), this.checkSkills(), this.refreshSkills());
-		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
+		if (e.topic === "pine/settings") return void (p.key === "ui.theme" ? this.refreshThemes() : p.key === "ui.view" ? this.refreshViews() : p.key === "ui.toolCalls" || p.key === "defaults.replySuggestions" ? this.refreshToolCalls() : p.key === "defaults.model" && this.refreshAgents());
 		if (e.topic === "pine/agents") return void this.refreshAgents();
 		if (ns !== "agent") return;
 		if (kind === "goal") return (WORK.touch(), this.goalEvent(p));

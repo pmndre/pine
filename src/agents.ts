@@ -6268,7 +6268,7 @@ export class AgentManager {
 					: "gave no answer";
 				text = "";
 			}
-			if (status === "done" && !compacted && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
+			if (status === "done" && !compacted && this.cfg.defaults.replySuggestions && task.kind === "prompt" && live.trust === "owner" && !live.leaf && !live.ephemeral && !task.meta.unattended) {
 				const nextReply = (!silent(text) ? extractedSuggestion : undefined) ?? fallbackReplySuggestion({ asked: task.meta.asked });
 				if (nextReply) task.meta.suggestedReply = nextReply;
 			}
@@ -7195,7 +7195,7 @@ export class AgentManager {
 					settingsManager.applyOverrides(agent.settings as any);
 				};
 			}
-			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust), trust === "owner" && !live.leaf && !ephemeral);
+			const fixed = this.contextBlock(agent, profile, trust === "owner", short(trust), this.cfg.defaults.replySuggestions && trust === "owner" && !live.leaf && !ephemeral);
 			const services = await createAgentSessionServices({
 				cwd: o.cwd,
 				agentDir: agent.dir,
@@ -8659,7 +8659,7 @@ export class AgentManager {
 			'Reply with exactly "NO_REPLY" if a message needs no answer.',
 		);
 		if (suggestReply) {
-			lines.push("When a clear follow-up from your owner follows naturally, end your final answer with one line `<pine-next>...</pine-next>` containing the short reply they are most likely to send next (in their language, from their point of view, plain text, never a /command; omit when none or on NO_REPLY).");
+			lines.push("When an obvious next reply from your owner follows, end with `<pine-next>short reply</pine-next>` (their language/voice, plain text, no /command).");
 		}
 		lines.push("</pine>");
 		return lines.join("\n");
