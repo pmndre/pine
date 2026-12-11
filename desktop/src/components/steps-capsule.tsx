@@ -189,7 +189,6 @@ export function StepsCapsule({ items, live, defaultOpen = false }: StepsCapsuleP
 		<Popover open={open} onOpenChange={onOpenChange}>
 			<PopoverTrigger openOnHover={canHover && !pinned} delay={180} closeDelay={150} render={trigger} />
 			<PopoverContent
-				align="end"
 				data-steps-card=""
 				className={cn("ring-0 w-[max(var(--anchor-width),22rem)] max-w-[calc(100vw-1rem)] p-3 text-xs", FROSTED_POPOVER_SURFACE)}
 			>
