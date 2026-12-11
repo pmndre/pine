@@ -101,9 +101,13 @@ const mock = await startMock({
 	},
 });
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-reel-home-")));
-const projectsDir = `${home}-projects`;
+// Synthetic HOME so Pine's tilde() renders clean ~/code/acme/... paths everywhere (including input placeholders).
+const fakeHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pine-reel-fakehome-")));
+const home = path.join(fakeHome, ".pine");
+const projectsDir = path.join(fakeHome, "code", "acme");
 const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-reel-cft-"));
+fs.mkdirSync(home, { recursive: true });
+fs.mkdirSync(projectsDir, { recursive: true });
 
 const makeRepo = (name: string) => {
 	const dir = path.join(projectsDir, name);
@@ -177,8 +181,9 @@ let browserProc: ReturnType<typeof spawn> | undefined;
 let ws: WebSocket | undefined;
 
 try {
+	const childEnv = { ...process.env, HOME: fakeHome };
 	service = await connect(
-		{ argv: [process.execPath, path.join(REPO, "bin", "pine.js")], env: { ...process.env }, from: "pr-reel" },
+		{ argv: [process.execPath, path.join(REPO, "bin", "pine.js")], env: childEnv, from: "pr-reel" },
 		{ home, keep: false },
 	);
 
@@ -214,7 +219,7 @@ try {
 
 	previewProc = spawn(process.execPath, [path.join(REPO, "desktop", "scripts", "preview.ts"), "--home", home], {
 		cwd: path.join(REPO, "desktop"),
-		env: { ...process.env, PORT: String(PREVIEW_PORT) },
+		env: { ...childEnv, PORT: String(PREVIEW_PORT) },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
 	await new Promise<void>((resolve, reject) => {
@@ -302,6 +307,31 @@ try {
 	});
 	await sleep(200);
 
+	// Hard anti-leak check across visible text AND all <input>/<textarea> placeholder/value attributes.
+	const assertNoLeaks = async (label: string) => {
+		const res = await cdp("Runtime.evaluate", {
+			expression: `(() => {
+				const leakRe = /pine-reel-|\\/var\\/folders|\\/private\\/var\\/folders|\\/tmp\\//i;
+				const bodyText = document.body.innerText || "";
+				const bodyLeak = leakRe.test(bodyText);
+				const hasWelcome = /Welcome to pine!/i.test(bodyText);
+				const fieldLeaks = [];
+				for (const el of document.querySelectorAll("input, textarea")) {
+					const ph = el.getAttribute("placeholder") || "";
+					const val = el.value || "";
+					if (leakRe.test(ph)) fieldLeaks.push({ attr: "placeholder", text: ph });
+					if (leakRe.test(val)) fieldLeaks.push({ attr: "value", text: val });
+				}
+				return { ok: !bodyLeak && !hasWelcome && fieldLeaks.length === 0, bodyLeak, hasWelcome, fieldLeaks };
+			})()`,
+			returnByValue: true,
+		});
+		const info = res.result?.value;
+		if (!info?.ok) throw new Error(`Leak check failed [${label}]: ${JSON.stringify(info)}`);
+	};
+
+	await assertNoLeaks("pre-capture");
+
 	const capturePng = async () => {
 		const { data } = await cdp("Page.captureScreenshot", { format: "png" });
 		return Buffer.from(data, "base64");
@@ -344,6 +374,7 @@ try {
 		await type("run the full test suite", 2);
 		await hold(30);
 	});
+	await assertNoLeaks("post-capture");
 } finally {
 	try {
 		ws?.close();
@@ -357,7 +388,7 @@ try {
 	} catch {}
 	await service?.stop?.().catch(() => {});
 	await mock.close?.().catch(() => {});
-	for (const d of [profileDir, home, projectsDir]) {
+	for (const d of [profileDir, fakeHome]) {
 		fs.rmSync(d, { recursive: true, force: true });
 	}
 }
