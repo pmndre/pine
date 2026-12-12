@@ -1011,34 +1011,18 @@ export class AcpHost {
 		// The results the program waits for answer its calls. What else came is said along with them.
 		const hadHeld = sess.held.size > 0;
 		if (hadHeld) {
-			const steerImages = this.shouldSteerMcpImages(sess);
 			const held = [...sess.held.values()];
-			const answers = held.map((h) => {
-				const r = results.get(h.id) ?? { content: [{ type: "text" as const, text: "This call got no result." }], isError: true };
-				results.delete(h.id);
-				return { h, r };
-			});
-			const steerBlocks: AcpBlock[] = [];
-			if (steerImages) {
-				for (const { h, r } of answers) {
-					const imgs = r.content.filter((b) => b.type === "image");
-					if (!imgs.length) continue;
-					const text = r.content.filter((b) => b.type !== "image");
-					const note = `[pine] ${imgs.length === 1 ? "The image" : `${imgs.length} images`} returned by ${h.name} ${imgs.length === 1 ? "is" : "are"} attached in the concurrent message right after this tool result.`;
-					r.content = [...text, { type: "text", text: note }];
-					steerBlocks.push(...prefixBlocks(`[pine] Image${imgs.length === 1 ? "" : "s"} returned by ${h.name}:`, imgs));
-				}
-			}
-			const hasSteeredImages = words.some((b) => b.type === "image");
-			if (steerImages && words.length && (hasSteeredImages || steerBlocks.length)) {
-				steerBlocks.push(...prefixBlocks("[Written to you while this ran:]", this.blocks(sess.proc, words)));
-				answers.at(-1)?.r.content.push({ type: "text", text: "\n\n[Written to you while this ran: see the concurrent message right after this tool result.]" });
-			} else if (words.length) {
-				const steered = prefixBlocks("\n\n[Written to you while this ran:]", this.blocks(sess.proc, words));
-				answers.at(-1)?.r.content.push(...steered);
-			}
+			const planned = planHeldAnswers(
+				held.map((h) => {
+					const result = results.get(h.id) ?? { content: [{ type: "text" as const, text: "This call got no result." }], isError: true };
+					results.delete(h.id);
+					return { name: h.name, result };
+				}),
+				words,
+				{ supportsImages: sess.proc.caps?.agentCapabilities?.promptCapabilities?.image === true, steerImages: this.shouldSteerMcpImages(sess) },
+			);
 			words.length = 0;
-			if (steerBlocks.length) {
+			if (planned.steerBlocks.length) {
 				// Antigravity offloads MCP tool-result images to `.system_generated/steps/<N>/media_%d.<ext>` where
 				// its disabled built-in `view_file` cannot read them, while images in `session/prompt` pass straight
 				// to the model. Send a concurrent steering prompt BEFORE releasing the held MCP call(s) and wait
@@ -1046,11 +1030,11 @@ export class AcpHost {
 				const prevSeq = sess.seq;
 				const prevDone = sess.promptDone;
 				sess.superseded.add(prevSeq);
-				this.prompt(sess, this.blocks(sess.proc, steerBlocks));
+				this.prompt(sess, this.blocks(sess.proc, planned.steerBlocks));
 				if (prevDone) await waitBrief(prevDone, 250, options?.signal);
 			}
 			if (!options?.signal?.aborted) {
-				for (const { h, r } of answers) this.answer(sess, h, r);
+				held.forEach((h, i) => this.answer(sess, h, planned.answers[i]));
 			}
 		}
 		// Results of calls that were answered already (the program's patience) go in a message of pine's.
@@ -1132,8 +1116,7 @@ export class AcpHost {
 
 	/** Pictures only where the program reads them. */
 	private blocks(proc: Proc, blocks: AcpBlock[]): AcpBlock[] {
-		const images = proc.caps?.agentCapabilities?.promptCapabilities?.image === true;
-		return blocks.map((b) => (b.type === "image" && !images ? { type: "text", text: "[a picture was left out: this program does not read pictures]" } : b));
+		return filterImageBlocks(blocks, proc.caps?.agentCapabilities?.promptCapabilities?.image === true);
 	}
 
 	/**
@@ -2164,6 +2147,11 @@ export function systemDelta(was: string | undefined, now: string): string | unde
 	return `[pine] Updated session instructions.\nNo longer holds:\n${removed}\nNow holds:\n${added}`;
 }
 
+/** Replace image blocks with a fallback notice when the harness cannot read images. */
+export function filterImageBlocks(blocks: AcpBlock[], supportsImages: boolean): AcpBlock[] {
+	return blocks.map((b) => (b.type === "image" && !supportsImages ? { type: "text", text: "[a picture was left out: this program does not read pictures]" } : b));
+}
+
 /** Prefix content blocks with a heading while preserving image blocks in order. */
 export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 	const out: AcpBlock[] = [{ type: "text", text: prefix }];
@@ -2178,6 +2166,41 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 		}
 	}
 	return out;
+}
+
+/**
+ * Prepare MCP responses for held tool calls and optional concurrent steering blocks.
+ * When `steerImages` is true (Antigravity, which offloads external MCP images to disk),
+ * image blocks from tool results and steered messages are moved into `steerBlocks` for
+ * delivery via a concurrent `session/prompt`.
+ */
+export function planHeldAnswers(
+	held: ReadonlyArray<{ name: string; result: McpResult }>,
+	words: readonly AcpBlock[],
+	opts: { supportsImages: boolean; steerImages: boolean },
+): { answers: McpResult[]; steerBlocks: AcpBlock[] } {
+	const answers = held.map(({ result }) => ({ ...result, content: [...result.content] }));
+	const steerBlocks: AcpBlock[] = [];
+	if (opts.steerImages) {
+		held.forEach(({ name }, i) => {
+			const r = answers[i];
+			const imgs = r.content.filter((b) => b.type === "image");
+			if (!imgs.length) return;
+			const text = r.content.filter((b) => b.type !== "image");
+			const note = `[pine] ${imgs.length === 1 ? "The image" : `${imgs.length} images`} returned by ${name} ${imgs.length === 1 ? "is" : "are"} attached in the concurrent message right after this tool result.`;
+			r.content = [...text, { type: "text", text: note }];
+			steerBlocks.push(...prefixBlocks(`[pine] Image${imgs.length === 1 ? "" : "s"} returned by ${name}:`, imgs));
+		});
+	}
+	const steeredWords = filterImageBlocks([...words], opts.supportsImages);
+	const hasSteeredImages = steeredWords.some((b) => b.type === "image");
+	if (opts.steerImages && steeredWords.length && (hasSteeredImages || steerBlocks.length)) {
+		steerBlocks.push(...prefixBlocks("[Written to you while this ran:]", steeredWords));
+		answers.at(-1)?.content.push({ type: "text", text: "\n\n[Written to you while this ran: see the concurrent message right after this tool result.]" });
+	} else if (steeredWords.length) {
+		answers.at(-1)?.content.push(...prefixBlocks("\n\n[Written to you while this ran:]", steeredWords));
+	}
+	return { answers, steerBlocks };
 }
 
 /** Wait for a promise up to `ms` milliseconds (or until `signal` aborts), never rejecting. */

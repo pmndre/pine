@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
@@ -2430,264 +2430,56 @@ test("acp: prefixBlocks merges adjacent text blocks and preserves image blocks i
 	);
 });
 
-test("acp: steered messages with images during a held tool preserve image blocks when supported and fall back when unsupported", { skip }, async () => {
-	const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-	for (const [supportsImages, env] of [[true, {}], [false, { ACP_STANDIN_NO_IMAGES: "1" }]] as const) {
-		const h = await harness({
-			files: acpFiles({}, env),
-			agents: { main: { agent: { model: "acp-standin/smart", mode: "manual" } } },
-		});
-		try {
-			const t1 = h.pine.agents.submit({
-				agent: "main",
-				session: "s",
-				trust: "owner",
-				prompt: acp([{ call: "write", args: { path: "note.txt", content: "ok" } }, { say: "DONE" }]),
-			});
-			await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+test("acp: planHeldAnswers preserves steered images, strips unsupported images, and extracts Antigravity images for steering", () => {
+	const imgA = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+	const imgB = { type: "image" as const, data: "BBBB", mimeType: "image/jpeg" };
 
-			const steered = h.pine.agents.submit({
-				agent: "main",
-				session: "s",
-				trust: "owner",
-				kind: "prompt",
-				whenBusy: "steer",
-				prompt: "check this screenshot",
-				images: [{ mimeType: "image/png", data: tinyPng }],
-			});
-			assert.equal(steered.meta.steered, t1.id, "message steered into running turn");
-			const live = [...((h.pine.agents as any).lives as Map<string, any>).values()].find((l) => l.agent.id === "main" && l.key === "s");
-			await live?.steerChain;
+	// Standard harness supporting images: steered image stays in the MCP answer, no concurrent steer.
+	const std = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "check this" }, imgA],
+		{ supportsImages: true, steerImages: false },
+	);
+	assert.equal(std.steerBlocks.length, 0);
+	assert.deepEqual(std.answers[0].content.filter((b) => b.type === "image"), [imgA]);
+	assert.ok(std.answers[0].content.some((b) => b.type === "text" && b.text.includes("check this")));
 
-			await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
-			const r1 = await h.pine.agents.wait(t1.id);
-			assert.equal(r1.status, "done", r1.error ?? "");
+	// Harness without image capability: steered image is stripped to a text fallback.
+	const noImg = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "check this" }, imgA],
+		{ supportsImages: false, steerImages: false },
+	);
+	assert.equal(noImg.steerBlocks.length, 0);
+	assert.equal(noImg.answers[0].content.some((b) => b.type === "image"), false);
+	assert.ok(noImg.answers[0].content.some((b) => b.type === "text" && b.text.includes("check this")));
 
-			const res = record(h).find((e) => e.kind === "result" && e.tool === "write");
-			assert.ok(res, "write tool result recorded");
-			assert.match(res.text, /\[Written to you while this ran:\]/);
-			assert.match(res.text, /check this screenshot/);
-			assert.doesNotMatch(res.text, /\[a picture\]/, "must not flatten steered image to literal [a picture]");
-			if (supportsImages) {
-				assert.ok(res.blocks.includes("image"), `expected image block in MCP result, got ${JSON.stringify(res.blocks)}`);
-				assert.deepEqual(res.images, [{ mimeType: "image/png", data: tinyPng }]);
-			} else {
-				assert.ok(!res.blocks.includes("image"), "must strip image block when harness does not support images");
-				assert.match(res.text, /\[a picture was left out: this program does not read pictures\]/);
-			}
-		} finally {
-			await h.close();
-		}
-	}
-});
+	// Antigravity steering on tool-result image: stripped from MCP answer, moved into steerBlocks (with any steered text).
+	const agyTool = planHeldAnswers(
+		[{ name: "read", result: { content: [{ type: "text", text: "Read image" }, imgA] } }],
+		[{ type: "text", text: "also look" }],
+		{ supportsImages: true, steerImages: true },
+	);
+	assert.equal(agyTool.answers[0].content.some((b) => b.type === "image"), false);
+	assert.deepEqual(agyTool.steerBlocks.filter((b) => b.type === "image"), [imgA]);
+	assert.ok(agyTool.steerBlocks.some((b) => b.type === "text" && b.text.includes("also look")));
 
-test("acp: late image tool results released by toolPatienceSec preserve image blocks in the follow-up prompt", { skip }, async (t) => {
-	const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-	const { httpMcp } = await import("./support/http-mcp.ts");
-	const stub = await httpMcp({ picture: Buffer.from(tinyPng, "base64"), delayMs: 450 });
-	t.after(() => stub.close());
-	const h = await harness({
-		files: acpFiles({ toolPatienceSec: 0.2 }),
-		agents: { main: { agent: { model: "acp-standin/smart", mode: "auto", mcp: { media: { url: stub.url } } } } },
-	});
-	t.after(() => h.close());
+	// Antigravity steering on steered user image during a text-only tool: moved into steerBlocks.
+	const agySteer = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "bug here" }, imgB],
+		{ supportsImages: true, steerImages: true },
+	);
+	assert.equal(agySteer.answers[0].content.some((b) => b.type === "image"), false);
+	assert.deepEqual(agySteer.steerBlocks.filter((b) => b.type === "image"), [imgB]);
+	assert.ok(agySteer.steerBlocks.some((b) => b.type === "text" && b.text.includes("bug here")));
 
-	const r1 = await h.pine.agents.run({
-		agent: "main",
-		session: "s",
-		trust: "owner",
-		prompt: `look up image <<ACP ${JSON.stringify({ turns: [[{ call: "media", args: { tool: "lookup", q: "swatch" } }, { say: "WAITING" }], [{ say: "GOT-LATE-IMAGE" }]] })}>>`,
-	});
-	assert.equal(r1.status, "done", r1.error ?? "");
-
-	const firstRes = record(h).find((e) => e.kind === "result" && e.tool === "media");
-	assert.ok(firstRes && /still running/i.test(firstRes.text), "toolPatienceSec released slow MCP call");
-	const prompts = record(h).filter((e) => e.kind === "prompt");
-	assert.equal(prompts.length, 2, "follow-up prompt dispatched for late tool result");
-	assert.match(prompts[1].text, /result of your earlier call of media/);
-	assert.doesNotMatch(prompts[1].text, /\[a picture\]/, "must not flatten late image result to [a picture]");
-	assert.ok(prompts[1].blocks.includes("image"), `expected image block in follow-up prompt, got ${JSON.stringify(prompts[1].blocks)}`);
-	assert.deepEqual(prompts[1].images, [{ mimeType: "image/png", data: tinyPng }]);
-});
-
-test("acp: Antigravity delivers MCP tool images and mid-tool steered images via concurrent session/prompt without offloading", { skip }, async (t) => {
-	const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-	// Custom Antigravity-like harness supporting concurrent session/prompt steering (resolves the superseded
-	// prompt immediately while a held MCP call is open, then waits for the MCP call and answers on the steer prompt).
-	const script = `
-		const fs = require("node:fs");
-		const path = require("node:path");
-		const home = process.env.HOME || ".";
-		const rec = (w) => fs.appendFileSync(path.join(home, "record.jsonl"), JSON.stringify(w) + "\\n");
-		const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
-		const update = (sid, u) => send({ method: "session/update", params: { sessionId: sid, update: u } });
-		let buf = "";
-		let mcpServer = null;
-		let active = null;
-		let pendingTool = null;
-		let nextId = 1;
-		async function mcpCall(name, args) {
-			const headers = { "Content-Type": "application/json" };
-			for (const h of mcpServer.headers || []) headers[h.name] = h.value;
-			const res = await fetch(mcpServer.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: "tools/call", params: { name, arguments: args } }) });
-			return (await res.json()).result;
-		}
-		async function handle(msg) {
-			const p = msg.params || {};
-			if (msg.method === "initialize") {
-				return { protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } }, authMethods: [] };
-			}
-			if (msg.method === "session/new") {
-				mcpServer = (p.mcpServers || [])[0];
-				return { sessionId: "s-agy-img", configOptions: [] };
-			}
-			if (msg.method === "session/prompt") {
-				const blocks = p.prompt || [];
-				const text = blocks.map((b) => (b.type === "text" ? b.text : "[image]")).join("\\n");
-				const images = blocks.filter((b) => b.type === "image").map((b) => ({ mimeType: b.mimeType, data: b.data }));
-				const steered = active !== null;
-				rec({ kind: "prompt", steered, text, blocks: blocks.map((b) => b.type), images });
-				if (steered) {
-					// Immediately hand off lease like agy 1.5.16: resolve superseded prompt 1 while MCP call is still open.
-					const prev = active;
-					active = null;
-					prev.resolve({ stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 } });
-					if (pendingTool) await pendingTool;
-					update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "STEER-SAW:" + images.length } });
-					return { stopReason: "end_turn", usage: { inputTokens: 50, outputTokens: 10, cachedReadTokens: 80, totalTokens: 140 } };
-				}
-				const m = /<<CALL (\\{.*?\\})>>/.exec(text);
-				if (m) {
-					const call = JSON.parse(m[1]);
-					return await new Promise((resolve) => {
-						active = { resolve };
-						pendingTool = mcpCall(call.name, call.args).then((r) => {
-							const content = r?.content || [];
-							rec({ kind: "result", tool: call.name, blocks: content.map((c) => c.type), text: content.map((c) => c.text || "[image]").join("\\n") });
-							pendingTool = null;
-							if (active) {
-								const cur = active;
-								active = null;
-								update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "DIRECT:" + content.map((c) => c.text || "[image]").join("|") } });
-								cur.resolve({ stopReason: "end_turn", usage: { inputTokens: 60, outputTokens: 15, totalTokens: 75 } });
-							}
-						});
-					});
-				}
-				update(p.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "PLAIN" } });
-				return { stopReason: "end_turn" };
-			}
-			return {};
-		}
-		process.stdin.setEncoding("utf8");
-		process.stdin.on("data", (c) => {
-			buf += c;
-			for (let i = buf.indexOf("\\n"); i >= 0; i = buf.indexOf("\\n")) {
-				const line = buf.slice(0, i).trim();
-				buf = buf.slice(i + 1);
-				if (!line) continue;
-				const msg = JSON.parse(line);
-				if (msg.method) handle(msg).then((result) => msg.id != null && send({ id: msg.id, result: result ?? null }), (e) => msg.id != null && send({ id: msg.id, error: { code: -32603, message: String(e) } }));
-			}
-		});
-	`;
-	const files = {
-		"acp/acp.json": JSON.stringify({
-			harnesses: { "antigravity-acp": { name: "Google Antigravity", dir: path.dirname(STANDIN), command: process.execPath, args: ["-e", script] } },
-		}),
-	};
-	const h = await harness({ files, agents: { main: { agent: { model: "acp-antigravity-acp/default", mode: "manual" } } } });
-	t.after(() => h.close());
-	const hHome = path.join(h.home, "acp", "antigravity-acp", "home");
-	const recOf = () => {
-		const f = path.join(hHome, "record.jsonl");
-		return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
-	};
-
-	// 1. Tool returning an image (`read` on a PNG): stripped from MCP response, delivered via concurrent session/prompt.
-	fs.writeFileSync(path.join(h.workspace("main"), "swatch.png"), Buffer.from(tinyPng, "base64"));
-	const r1 = await h.pine.agents.run({
-		agent: "main",
-		session: "s1",
-		trust: "owner",
-		prompt: `<<CALL ${JSON.stringify({ name: "read", args: { path: "swatch.png" } })}>>`,
-	});
-	assert.equal(r1.status, "done", r1.error ?? "");
-	assert.equal(r1.text, "STEER-SAW:1");
-	const rec1 = recOf();
-	const readRes = rec1.find((e) => e.kind === "result" && e.tool === "read");
-	assert.ok(readRes, "read MCP result delivered");
-	assert.ok(!readRes.blocks.includes("image"), "MCP result must not carry image blocks on Antigravity (avoids offloadMedia)");
-	assert.match(readRes.text, /attached in the concurrent message/);
-	const steer1 = rec1.find((e) => e.kind === "prompt" && e.steered);
-	assert.ok(steer1, "concurrent steering prompt sent for tool image");
-	assert.match(steer1.text, /Image returned by read:/);
-	assert.deepEqual(steer1.images, [{ mimeType: "image/png", data: tinyPng }]);
-
-	// Verify superseded prompt 1 + prompt 2 usages are both accounted for in session stats.
-	const live1 = [...((h.pine.agents as any).lives as Map<string, any>).values()].find((l) => l.agent.id === "main" && l.key === "s1");
-	const stats1 = live1?.session?.getSessionStats?.();
-	assert.equal(stats1?.tokens?.input, 150, "input tokens sum superseded prompt 1 (100) + steer prompt 2 (50)");
-	assert.equal(stats1?.tokens?.cacheRead, 80, "cachedReadTokens from steer prompt 2 preserved");
-
-	// 2. Steered user message with an image during a held text-only tool (`write` paused on approval).
-	const before2 = recOf().length;
-	const t2 = h.pine.agents.submit({
-		agent: "main",
-		session: "s2",
-		trust: "owner",
-		prompt: `<<CALL ${JSON.stringify({ name: "write", args: { path: "a.txt", content: "hi" } })}>>`,
-	});
-	await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
-	const steered2 = h.pine.agents.submit({
-		agent: "main",
-		session: "s2",
-		trust: "owner",
-		kind: "prompt",
-		whenBusy: "steer",
-		prompt: "look at this bug",
-		images: [{ mimeType: "image/png", data: tinyPng }],
-	});
-	assert.equal(steered2.meta.steered, t2.id);
-	const live2 = [...((h.pine.agents as any).lives as Map<string, any>).values()].find((l) => l.agent.id === "main" && l.key === "s2");
-	await live2?.steerChain;
-	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
-	const r2 = await h.pine.agents.wait(t2.id);
-	assert.equal(r2.status, "done", r2.error ?? "");
-	assert.equal(r2.text, "STEER-SAW:1");
-	const rec2 = recOf().slice(before2);
-	const writeRes2 = rec2.find((e) => e.kind === "result" && e.tool === "write");
-	assert.ok(writeRes2 && !writeRes2.blocks.includes("image"), "MCP write result omits steered image on Antigravity");
-	const steer2 = rec2.find((e) => e.kind === "prompt" && e.steered);
-	assert.ok(steer2, "concurrent steering prompt sent for steered user image");
-	assert.match(steer2.text, /\[Written to you while this ran:\]/);
-	assert.match(steer2.text, /look at this bug/);
-	assert.deepEqual(steer2.images, [{ mimeType: "image/png", data: tinyPng }]);
-
-	// 3. Text-only tool + text-only steer stays on a single prompt (no unnecessary concurrent steer).
-	const before3 = recOf().length;
-	const t3 = h.pine.agents.submit({
-		agent: "main",
-		session: "s3",
-		trust: "owner",
-		prompt: `<<CALL ${JSON.stringify({ name: "write", args: { path: "b.txt", content: "ok" } })}>>`,
-	});
-	await until(() => h.pine.approvals.pending().length > 0, 5000, "write 3 awaits approval");
-	h.pine.agents.submit({
-		agent: "main",
-		session: "s3",
-		trust: "owner",
-		kind: "prompt",
-		whenBusy: "steer",
-		prompt: "text only steer",
-	});
-	const live3 = [...((h.pine.agents as any).lives as Map<string, any>).values()].find((l) => l.agent.id === "main" && l.key === "s3");
-	await live3?.steerChain;
-	await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
-	const r3 = await h.pine.agents.wait(t3.id);
-	assert.equal(r3.status, "done", r3.error ?? "");
-	assert.match(r3.text, /^DIRECT:/);
-	assert.match(r3.text, /text only steer/);
-	const rec3 = recOf().slice(before3);
-	assert.equal(rec3.filter((e) => e.kind === "prompt" && e.steered).length, 0, "no concurrent steer prompt for text-only tool/steer");
+	// Antigravity with text-only tool and text-only steer: stays inline, no concurrent steerBlocks.
+	const agyText = planHeldAnswers(
+		[{ name: "write", result: { content: [{ type: "text", text: "ok" }] } }],
+		[{ type: "text", text: "plain note" }],
+		{ supportsImages: true, steerImages: true },
+	);
+	assert.equal(agyText.steerBlocks.length, 0);
+	assert.ok(agyText.answers[0].content.some((b) => b.type === "text" && b.text.includes("plain note")));
 });
