@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { cannotRun, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
@@ -2412,4 +2412,100 @@ test("acp: archive downloads run through undici's fetch with publicOnlyAgent and
 	const h = await harness({ agents: { main: {} } });
 	t.after(() => h.close());
 	await assert.rejects(() => acpInstall(h.pine.cfg, "antigravity-acp"), /private address/i, "must reach publicOnlyAgent via undici fetch, not fail with a dispatcher mismatch");
+});
+
+test("acp: prefixBlocks merges adjacent text blocks and preserves image blocks in order", () => {
+	const img = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+	assert.deepEqual(
+		prefixBlocks("[head]", [{ type: "text", text: "line 1" }, { type: "text", text: "line 2" }]),
+		[{ type: "text", text: "[head]\nline 1\nline 2" }],
+	);
+	assert.deepEqual(
+		prefixBlocks("[head]", [{ type: "text", text: "before" }, img, { type: "text", text: "after" }]),
+		[{ type: "text", text: "[head]\nbefore" }, img, { type: "text", text: "after" }],
+	);
+	assert.deepEqual(
+		prefixBlocks("[head]", [{ type: "text", text: "" }, img]),
+		[{ type: "text", text: "[head]" }, img],
+	);
+});
+
+test("acp: steered messages with images during a held tool preserve image blocks when supported and fall back when unsupported", { skip }, async () => {
+	const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+	for (const [supportsImages, env] of [[true, {}], [false, { ACP_STANDIN_NO_IMAGES: "1" }]] as const) {
+		const h = await harness({
+			files: acpFiles({}, env),
+			agents: { main: { agent: { model: "acp-standin/smart", mode: "manual" } } },
+		});
+		try {
+			const t1 = h.pine.agents.submit({
+				agent: "main",
+				session: "s",
+				trust: "owner",
+				prompt: acp([{ call: "write", args: { path: "note.txt", content: "ok" } }, { say: "DONE" }]),
+			});
+			await until(() => h.pine.approvals.pending().length > 0, 5000, "write awaits approval");
+
+			const steered = h.pine.agents.submit({
+				agent: "main",
+				session: "s",
+				trust: "owner",
+				kind: "prompt",
+				whenBusy: "steer",
+				prompt: "check this screenshot",
+				images: [{ mimeType: "image/png", data: tinyPng }],
+			});
+			assert.equal(steered.meta.steered, t1.id, "message steered into running turn");
+			const live = [...((h.pine.agents as any).lives as Map<string, any>).values()].find((l) => l.agent.id === "main" && l.key === "s");
+			await live?.steerChain;
+
+			await h.pine.approvals.decide(h.pine.approvals.pending()[0].id, true, "test");
+			const r1 = await h.pine.agents.wait(t1.id);
+			assert.equal(r1.status, "done", r1.error ?? "");
+
+			const res = record(h).find((e) => e.kind === "result" && e.tool === "write");
+			assert.ok(res, "write tool result recorded");
+			assert.match(res.text, /\[Written to you while this ran:\]/);
+			assert.match(res.text, /check this screenshot/);
+			assert.doesNotMatch(res.text, /\[a picture\]/, "must not flatten steered image to literal [a picture]");
+			if (supportsImages) {
+				assert.ok(res.blocks.includes("image"), `expected image block in MCP result, got ${JSON.stringify(res.blocks)}`);
+				assert.deepEqual(res.images, [{ mimeType: "image/png", data: tinyPng }]);
+			} else {
+				assert.ok(!res.blocks.includes("image"), "must strip image block when harness does not support images");
+				assert.match(res.text, /\[a picture was left out: this program does not read pictures\]/);
+			}
+		} finally {
+			await h.close();
+		}
+	}
+});
+
+test("acp: late image tool results released by toolPatienceSec preserve image blocks in the follow-up prompt", { skip }, async (t) => {
+	const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+	const { httpMcp } = await import("./support/http-mcp.ts");
+	const stub = await httpMcp({ picture: Buffer.from(tinyPng, "base64"), delayMs: 450 });
+	t.after(() => stub.close());
+	const h = await harness({
+		files: acpFiles({ toolPatienceSec: 0.2 }),
+		agents: { main: { agent: { model: "acp-standin/smart", mode: "auto", mcp: { media: { url: stub.url } } } } },
+	});
+	t.after(() => h.close());
+
+	const r1 = await h.pine.agents.run({
+		agent: "main",
+		session: "s",
+		trust: "owner",
+		prompt: `look up image <<ACP ${JSON.stringify({ turns: [[{ call: "media", args: { tool: "lookup", q: "swatch" } }, { say: "WAITING" }], [{ say: "GOT-LATE-IMAGE" }]] })}>>`,
+	});
+	assert.equal(r1.status, "done", r1.error ?? "");
+
+	const firstRes = record(h).find((e) => e.kind === "result" && e.tool === "media");
+	assert.ok(firstRes && /still running/i.test(firstRes.text), "toolPatienceSec released slow MCP call");
+	const prompts = record(h).filter((e) => e.kind === "prompt");
+	assert.equal(prompts.length, 2, "follow-up prompt dispatched for late tool result");
+	assert.match(prompts[1].text, /result of your earlier call of media/);
+	assert.doesNotMatch(prompts[1].text, /\[a picture\]/, "must not flatten late image result to [a picture]");
+	assert.ok(prompts[1].blocks.includes("image"), `expected image block in follow-up prompt, got ${JSON.stringify(prompts[1].blocks)}`);
+	assert.deepEqual(prompts[1].images, [{ mimeType: "image/png", data: tinyPng }]);
 });

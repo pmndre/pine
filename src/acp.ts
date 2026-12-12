@@ -302,8 +302,10 @@ interface Held {
 	done?: boolean;
 }
 
+type AcpBlock = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
 interface McpResult {
-	content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+	content: AcpBlock[];
 	isError?: boolean;
 }
 
@@ -439,9 +441,9 @@ interface Sess {
 	/** Calls answered before their result was there (the program's patience): their results go in a message. */
 	released: Map<string, string>;
 	/** What goes with the next prompt: results that came late, what the owner wrote while a call ran. */
-	late: string[];
+	late: AcpBlock[];
 	/** Prompt blocks queued while a previous prompt was still settling (cancelled or finishing after a patience release). */
-	pending: any[];
+	pending: AcpBlock[];
 	/** Snapshot to restore if the next queued prompt fails before being heard. */
 	pendingUndo?: { seen: number; print: string; systemText?: string; systemPrint?: string };
 	/** The number of the last prompt sent, and whether it still runs. */
@@ -975,7 +977,7 @@ export class AcpHost {
 	}
 
 	/** pine's prompt as the first words of the first prompt, where the program takes none for a session. */
-	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean): any[] {
+	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean): AcpBlock[] {
 		if (!first || promptMode(proc)) return [];
 		const text = systemText(context.messages);
 		return text ? [{ type: "text", text: `<instructions from the owner of this session>\n${text}\n</instructions from the owner of this session>` }] : [];
@@ -997,7 +999,7 @@ export class AcpHost {
 		const fresh = msgs.slice(Math.max(sess.seen, lastAnswer + 1));
 		const first = sess.seen === 0;
 		const results = new Map<string, McpResult>();
-		const words: any[] = [];
+		const words: AcpBlock[] = [];
 		for (const m of fresh) {
 			if (m.role === "toolResult") results.set(m.toolCallId, resultOf(m));
 			else if (m.role === "user") words.push(...userBlocks(m));
@@ -1005,12 +1007,12 @@ export class AcpHost {
 		// The results the program waits for answer its calls. What else came is said along with them.
 		const hadHeld = sess.held.size > 0;
 		if (hadHeld) {
-			const said = words.length ? `\n\n[Written to you while this ran:]\n${words.map((b) => (b.type === "text" ? b.text : "[a picture]")).join("\n")}` : "";
+			const steered = words.length ? prefixBlocks("\n\n[Written to you while this ran:]", this.blocks(sess.proc, words)) : [];
 			const held = [...sess.held.values()];
 			held.forEach((h, i) => {
 				const r = results.get(h.id) ?? { content: [{ type: "text" as const, text: "This call got no result." }], isError: true };
 				results.delete(h.id);
-				if (i === held.length - 1 && said) r.content.push({ type: "text", text: said });
+				if (i === held.length - 1 && steered.length) r.content.push(...steered);
 				this.answer(sess, h, r);
 			});
 			words.length = 0;
@@ -1021,7 +1023,7 @@ export class AcpHost {
 			if (!name) continue;
 			sess.released.delete(callId);
 			results.delete(callId);
-			sess.late.push(`[pine] The result of your earlier call of ${name} (${r.isError ? "it failed" : "it is done"}):\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}`);
+			sess.late.push(...prefixBlocks(`[pine] The result of your earlier call of ${name} (${r.isError ? "it failed" : "it is done"}):`, r.content));
 		}
 		this.log.debug(`ACP ${sess.harness}: a step of ${sess.conv.key}: ${fresh.map((m) => m.role).join(", ") || "nothing new"}; ${sess.held.size} held, ${sess.prompting ? "prompting" : "idle"}`);
 		const before = first ? msgs.slice(0, Math.max(0, msgs.length - fresh.length)) : [];
@@ -1037,8 +1039,8 @@ export class AcpHost {
 		sess.seen = msgs.length;
 		sess.print = printOf(msgs);
 		this.note(sess);
-		const extraBlocks = (): any[] => {
-			const blocks = [...this.systemFallback(sess.proc, context, first)];
+		const extraBlocks = (): AcpBlock[] => {
+			const blocks: AcpBlock[] = [...this.systemFallback(sess.proc, context, first)];
 			if (sysUpdate) blocks.push({ type: "text", text: sysUpdate });
 			if (before.length) {
 				const canRecall = sess.tools.some((t) => t.name === "read_conversation" || t.name === "pine_conversations");
@@ -1046,8 +1048,8 @@ export class AcpHost {
 				const recall = canRecall && sep >= 0 ? sess.conv.key.slice(sep + 1) : undefined;
 				blocks.push({ type: "text", text: `[pine] You are taking up a conversation that began before this session. What was said, and which tools were called (their results are not repeated; call one again if you need what it returned):\n\n${transcript(before, budget, recall)}\n\n[pine] What follows is new.` });
 			}
-			for (const [, r] of results) blocks.push({ type: "text", text: `[pine] A result of a tool call of yours:\n${r.content.map((c) => (c.type === "text" ? c.text : "[a picture]")).join("\n")}` });
-			blocks.push(...sess.late.map((text) => ({ type: "text", text })), ...words);
+			for (const [, r] of results) blocks.push(...prefixBlocks("[pine] A result of a tool call of yours:", r.content));
+			blocks.push(...sess.late, ...words);
 			sess.late = [];
 			return blocks;
 		};
@@ -1080,7 +1082,7 @@ export class AcpHost {
 
 	/** Start the next prompt from queued pending blocks / late tool results, if any. */
 	private dispatchPending(sess: Sess): boolean {
-		const blocks = [...sess.pending, ...sess.late.map((text) => ({ type: "text", text }))];
+		const blocks = [...sess.pending, ...sess.late];
 		if (!blocks.length) return false;
 		sess.pending = [];
 		sess.late = [];
@@ -1093,7 +1095,7 @@ export class AcpHost {
 	}
 
 	/** Pictures only where the program reads them. */
-	private blocks(proc: Proc, blocks: any[]): any[] {
+	private blocks(proc: Proc, blocks: AcpBlock[]): AcpBlock[] {
 		const images = proc.caps?.agentCapabilities?.promptCapabilities?.image === true;
 		return blocks.map((b) => (b.type === "image" && !images ? { type: "text", text: "[a picture was left out: this program does not read pictures]" } : b));
 	}
@@ -2114,10 +2116,26 @@ export function systemDelta(was: string | undefined, now: string): string | unde
 	return `[pine] Updated session instructions.\nNo longer holds:\n${removed}\nNow holds:\n${added}`;
 }
 
-function userBlocks(m: Message): any[] {
+/** Prefix content blocks with a heading while preserving image blocks in order. */
+export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
+	const out: AcpBlock[] = [{ type: "text", text: prefix }];
+	for (const b of items) {
+		if (b.type === "text") {
+			if (!b.text) continue;
+			const prev = out.at(-1);
+			if (prev?.type === "text") prev.text += `\n${b.text}`;
+			else out.push({ type: "text", text: b.text });
+		} else {
+			out.push(b);
+		}
+	}
+	return out;
+}
+
+function userBlocks(m: Message): AcpBlock[] {
 	if (m.role !== "user") return [];
 	if (typeof m.content === "string") return m.content ? [{ type: "text", text: m.content }] : [];
-	return m.content.map((c: any) => (c.type === "image" ? { type: "image", data: c.data, mimeType: c.mimeType } : { type: "text", text: String(c.text ?? "") }));
+	return m.content.map((c: any) => (c.type === "image" ? { type: "image", data: String(c.data), mimeType: String(c.mimeType) } : { type: "text", text: String(c.text ?? "") }));
 }
 
 function resultOf(m: Message): McpResult {

@@ -97,7 +97,13 @@ const textOf = (r) => (r?.content ?? []).map((c) => (c.type === "text" ? c.text 
 
 async function turn(sess, params) {
 	const text = (params.prompt ?? []).map((b) => (b.type === "text" ? b.text : `[${b.type}]`)).join("\n");
-	record({ kind: "prompt", session: sess.id, text, blocks: params.prompt.map((b) => b.type) });
+	record({
+		kind: "prompt",
+		session: sess.id,
+		text,
+		blocks: params.prompt.map((b) => b.type),
+		images: params.prompt.filter((b) => b.type === "image").map((b) => ({ mimeType: b.mimeType, data: b.data })),
+	});
 	const all = [...text.matchAll(/<<ACP (\{[\s\S]*?\})>>/g)];
 	const script = all.length ? JSON.parse(all.at(-1)[1]) : { steps: [{ say: `echo: ${text.replace(/<pine-note>[\s\S]*?<\/pine-note>\s*/g, "").trim()}` }] };
 	const turnIndex = sess.turns ?? 0;
@@ -146,7 +152,17 @@ async function turn(sess, params) {
 					}
 				}),
 			);
-			for (const [i, r] of results.entries()) record({ kind: "result", tool: calls[i].call, text: textOf(r), isError: r?.isError === true });
+			for (const [i, r] of results.entries()) {
+				const content = r?.content ?? [];
+				record({
+					kind: "result",
+					tool: calls[i].call,
+					text: textOf(r),
+					blocks: content.map((c) => c.type),
+					images: content.filter((c) => c.type === "image").map((c) => ({ mimeType: c.mimeType, data: c.data })),
+					isError: r?.isError === true,
+				});
+			}
 			last = results.map(textOf).join("\n");
 		}
 		if (step.native) {
@@ -214,7 +230,7 @@ async function handle(msg) {
 				protocolVersion: 1,
 				// As Claude Agent says it: the modes of a system prompt it takes. Its sign-in in a terminal only for a client that runs one.
 				// With ACP_STANDIN_AGY_SYSTEM=1 as Antigravity says it too: it takes a prompt after its own in `_meta`.
-				agentCapabilities: { loadSession: false, promptCapabilities: { image: true }, mcpCapabilities: { http }, sessionCapabilities: { ...(process.env.ACP_STANDIN_NO_SYSTEM === "1" ? {} : { systemPrompt: { mode: { override: {} } } }), ...(process.env.ACP_STANDIN_NO_RESUME === "1" ? {} : { resume: {} }), ...(process.env.ACP_STANDIN_NO_CLOSE === "1" ? {} : { close: {} }) }, ...(process.env.ACP_STANDIN_AGY_SYSTEM === "1" ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
+				agentCapabilities: { loadSession: false, promptCapabilities: { image: process.env.ACP_STANDIN_NO_IMAGES !== "1" }, mcpCapabilities: { http }, sessionCapabilities: { ...(process.env.ACP_STANDIN_NO_SYSTEM === "1" ? {} : { systemPrompt: { mode: { override: {} } } }), ...(process.env.ACP_STANDIN_NO_RESUME === "1" ? {} : { resume: {} }), ...(process.env.ACP_STANDIN_NO_CLOSE === "1" ? {} : { close: {} }) }, ...(process.env.ACP_STANDIN_AGY_SYSTEM === "1" ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}) },
 				authMethods: [{ id: "standin", name: "Sign in", type: "agent" }, ...(p.clientCapabilities?.auth?.terminal ? [{ id: "standin-terminal", name: "Sign in in a terminal", type: "terminal", args: ["--login"] }] : [])],
 			};
 		case "session/new": {
