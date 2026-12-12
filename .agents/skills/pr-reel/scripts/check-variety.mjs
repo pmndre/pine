@@ -24,8 +24,14 @@ const META_KEYS = new Set([
 	"postedAt",
 	"url",
 	"gist",
+	"gistId",
+	"gistRev",
+	"gistUrl",
 	"mp4",
+	"mp4Url",
 	"gif",
+	"gifUrl",
+	"engine",
 	"posts",
 	"metrics",
 	"notes",
@@ -42,10 +48,14 @@ const META_KEYS = new Set([
 ]);
 
 // Default cooldown windows (in number of prior reels).
-// Any parameter NOT listed here automatically gets DEFAULT_COOLDOWN.
+// Studio/backdrop keys default to 0 so all reels share one cohesive background across a release;
+// any other parameter NOT listed here automatically gets DEFAULT_COOLDOWN.
 const DEFAULT_COOLDOWN = 3;
 const DEFAULT_COOLDOWNS = {
-	look: 6,
+	look: 0,
+	surface: 0,
+	lighting: 0,
+	backdrop: 0,
 	device: 4,
 	theme: 4,
 	brand: 2,
@@ -55,7 +65,8 @@ const DEFAULT_COOLDOWNS = {
 
 // Low-cardinality parameters use max consecutive streak instead of a long value ban.
 const STREAK_LIMITS = {
-	polarity: { default: 2 },
+	// Dark themes are preferred by default; only cap consecutive light themes.
+	polarity: { light: 2, dark: Infinity, default: 2 },
 	// Never run two 2D reels back-to-back, but never force a multi-pane 3D showcase into 2D.
 	mode: { "2d": 1, "3d": Infinity, default: 2 },
 };
