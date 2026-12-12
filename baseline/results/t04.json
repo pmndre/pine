@@ -136,7 +136,7 @@
         }
       }
     ],
-    "ms": 101
+    "ms": 96
   },
   {
     "id": "C2",
@@ -195,7 +195,7 @@
         }
       }
     ],
-    "ms": 24
+    "ms": 23
   },
   {
     "id": "C3",
@@ -206,7 +206,7 @@
         "label": "two 500s then ok",
         "value": {
           "requests": 3,
-          "ms": 439,
+          "ms": 326,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms",
@@ -229,7 +229,7 @@
         "label": "429 then ok",
         "value": {
           "requests": 2,
-          "ms": 105,
+          "ms": 113,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms"
@@ -250,7 +250,7 @@
         "label": "503 loading model then ok",
         "value": {
           "requests": 2,
-          "ms": 393,
+          "ms": 502,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms"
@@ -271,7 +271,7 @@
         "label": "400 bad request (not transient)",
         "value": {
           "requests": 1,
-          "ms": 4,
+          "ms": 2,
           "promptThrew": false,
           "retries": [],
           "agentEnds": [
@@ -289,7 +289,7 @@
         "label": "five 500s (retries exhausted)",
         "value": {
           "requests": 4,
-          "ms": 1100,
+          "ms": 992,
           "promptThrew": false,
           "retries": [
             "#1/3 in 50ms",
@@ -311,7 +311,7 @@
         }
       }
     ],
-    "ms": 2058
+    "ms": 1950
   },
   {
     "id": "C4",
@@ -321,13 +321,13 @@
       {
         "label": "server down",
         "value": {
-          "ms": 164,
+          "ms": 157,
           "promptThrew": false,
           "retries": 2,
           "last": {
             "role": "assistant",
             "stopReason": "error",
-            "error": "Connection error.: connect ECONNREFUSED 127.0.0.1:50715"
+            "error": "Connection error.: connect ECONNREFUSED 127.0.0.1:52029"
           }
         }
       },
@@ -346,7 +346,7 @@
         "value": "300000 (5 min) per docs/settings.md"
       }
     ],
-    "ms": 8196
+    "ms": 8173
   },
   {
     "id": "C5",
@@ -355,7 +355,7 @@
     "findings": [
       {
         "label": "default session file",
-        "value": "<PI_CODING_AGENT_DIR>/sessions/--private-var-folders-p_-7h2d2cr50rzbcy7cntnrpsyr0000gn-T-pi-baseline-ZfmJfJ-persist-repo--/2026-12-10T22-31-33-714Z_01a26215-5052-778d-a331-c7a50f5202b8.jsonl"
+        "value": "<PI_CODING_AGENT_DIR>/sessions/--private-var-folders-p_-7h2d2cr50rzbcy7cntnrpsyr0000gn-T-pi-baseline-N7tWk3-persist-repo--/2026-12-12T21-00-28-803Z_01a26c0e-a503-71e0-9b4e-55a7b6a1d435.jsonl"
       },
       {
         "label": "createAgentSession({agentDir}) decides session location",
@@ -391,7 +391,7 @@
         "value": true
       }
     ],
-    "ms": 38
+    "ms": 34
   },
   {
     "id": "C6",
@@ -468,9 +468,9 @@
       },
       {
         "label": "replaced prompt text",
-        "value": "You are gonzo, a legal aid agent. REPLACED-MARK\n\n<addendum>\nAPPENDED-MARK current house mode: away\n</addendum>\n\n<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-ZfmJfJ/sysprompt/repo/AGENTS.md\">\nMARK-AGENTS\n\n</project_instructions>\n</project_context>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the ta"
+        "value": "You are gonzo, a legal aid agent. REPLACED-MARK\n\n<addendum>\nAPPENDED-MARK current house mode: away\n</addendum>\n\n<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-N7tWk3/sysprompt/repo/AGENTS.md\">\nMARK-AGENTS\n\n</project_instructions>\n</project_context>\n\n<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the ta"
       }
     ],
-    "ms": 11
+    "ms": 10
   }
 ]
