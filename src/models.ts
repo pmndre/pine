@@ -319,7 +319,17 @@ function detectPingOnDisk(dir: string): { home: string; state?: { url: string; p
 	const raw = read(() => JSON.parse(fs.readFileSync(path.join(dir, "state.json"), "utf8")), undefined);
 	const fromUrl = loopbackPingUrl(raw?.url);
 	const fromParts = !fromUrl && typeof raw?.host === "string" && typeof raw?.port === "number" ? loopbackPingUrl(`http://${raw.host}:${raw.port}`) : undefined;
-	return { home: dir, ...(fromUrl ?? fromParts ? { state: fromUrl ?? fromParts } : {}) };
+	// Ping clears state.json on shutdown. Its next bind address lives in config.json.
+	if (fromUrl || fromParts) return { home: dir, state: fromUrl ?? fromParts };
+	const config = read(() => JSON.parse(fs.readFileSync(path.join(dir, "config.json"), "utf8")), undefined);
+	if (config?.host === undefined && config?.port === undefined) return { home: dir };
+	const port = config.port ?? PING_DEFAULT_PORT;
+	const host = config?.host ?? "127.0.0.1";
+	if (!Number.isInteger(port) || port < 1 || port > 65535) return { home: dir };
+	// Translate wildcard binds to local connections, as Ping does in connectHostForBind.
+	const local = host === "0.0.0.0" ? "127.0.0.1" : ["::", "[::]", "::1"].includes(host) ? "[::1]" : host;
+	if (!["127.0.0.1", "localhost", "[::1]"].includes(local)) return { home: dir };
+	return { home: dir, state: loopbackPingUrl(`http://${local}:${port}`) };
 }
 
 /** Estimate Ping's default context window for a variant when Ping is read offline from disk. */
