@@ -21,7 +21,7 @@ Sandbox rules do not change (`safe`/`manual` keep home and network closed; `auto
 | Drag a folder onto the terminal | Sets the active conversation's folder (dropping a file attaches it) |
 | Pine app header | Opens or switches the folder ([desktop.md](desktop.md)) |
 
-Only you can open a folder (no agent tool). pine refuses folders that are, contain, or lie inside pine's home (including `~`), pine's own code, or another agent's workspace, and blocks changes while busy or in a worktree. For a permanent project folder, set `workspace` in `agent.json` ([agents.md](agents.md#workspaces)).
+Only you can open a folder (no agent tool). Outside `bypass` mode, pine refuses folders that are, contain, or lie inside pine's home (including `~`), pine's own code, or another agent's workspace, and blocks changes while busy or in a worktree. In `bypass` mode, any existing folder (including pine's own code and `~/.pine`) can be opened; folders overlapping pine's snapshot store skip undo snapshots. For a permanent project folder, set `workspace` in `agent.json` ([agents.md](agents.md#workspaces)).
 
 ## A worktree for a conversation
 

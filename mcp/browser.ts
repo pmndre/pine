@@ -43,7 +43,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { onLines, options } from "./lib.ts";
-import { hostMatches, hostPort, isLocalName, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
+import { hostMatches, hostPort, isLocalName, isMetadataHost, isPrivateAddress, localTarget, normalizeHost } from "../src/net.ts";
 
 interface BrowserOptions {
 	headed?: boolean;
@@ -183,11 +183,11 @@ export async function vet(host: string, o: GuardOptions, port?: number): Promise
 	const name = normalizeHost(host);
 	if (hostMatches(o.denyHosts, name)) throw new Error(`${name} is on the deny list`);
 	if (o.allowHosts?.length && !hostMatches(o.allowHosts, name)) throw new Error(`${name} is not on the allow list`);
-	if (!o.allowPrivate && (isLocalName(name) || (net.isIP(name) && isPrivateAddress(name)))) {
+	if (!o.allowPrivate && (isLocalName(name) || isMetadataHost(name) || (net.isIP(name) && isPrivateAddress(name)))) {
 		// Only a host that is local by its own name can be allowed: a name that has to be looked up
 		// could point somewhere else tomorrow.
 		if (port !== undefined && allowedLocal(o).includes(hostPort(name, port))) return name;
-		throw new Error(`${name} is a ${isLocalName(name) ? "local name" : "private address"}`);
+		throw new Error(`${name} is a ${net.isIP(name) ? "private address" : "local name"}`);
 	}
 	const addrs = net.isIP(name) ? [{ address: name }] : await dns.promises.lookup(name, { all: true });
 	if (!addrs.length) throw new Error(`${name} does not resolve`);

@@ -7,11 +7,14 @@ For contributors. The short summary of these 18 rules lives in [AGENTS.md](../..
 Agents write only
 to their workspace, their sandbox home and temp. Extensions, `agent.json` and
 `pine.json` live elsewhere in pine's home, which the sandbox closes: in `safe` and `manual`
-mode, and in every run started from outside. In `auto` and `bypass` mode there is no
+mode, and in every run started from outside. In `auto` mode there is no
 sandbox (rule 2), and pine's home and code are kept from the agent by `checkPath` for the
 file tools and by `pineOwn` in `src/actions.ts` for the shell. `pineOwn` reads the command
 line: it is a net, said to be one in the manual, and not a wall. Do not widen what those
-two let through. Agents change
+two let through outside `bypass`. In `bypass` mode, owner conversations run without path,
+folder, `pineOwn`, or permission-dialog restrictions (only prompts that collect secret
+`inputs` or interactive answers from the owner still run); untrusted `~u` runs stay locked
+in `safe` mode. Agents change
 configuration only through the setup tools in `src/tools.ts`. There are four things an
 agent can be given, each with the same three scopes (a conversation, the agent, all agents):
 events (`add_source`, `remove_source`, `subscribe`, `unsubscribe`), MCP servers
@@ -69,16 +72,15 @@ agent. Whatever is added to pine that is kept by agent goes into `eraseAgent` to
 `renameAgent` beside it, which is the same list the other way round: what one takes away, the
 other moves (`rename_agent`, the control API and `pine agent rename` alike). Each change is
 a few named values that are checked one by one, never text into a file; the configuration is
-read back through `loadConfig` and the file put back if it does not load. Setup and admin
-confirmations follow three tiers in `src/tools.ts`: routine setup and admin calls run silently
+read back through `loadConfig` and the file put back if it does not load. Setup and admin confirmations follow three tiers in `src/tools.ts`: routine setup and admin calls run silently
 in `auto` and `bypass` (`routineAsks()` confirms only in sandboxed `safe` and `manual` modes);
-host code, trust elevation, and risky defaults confirm outside `bypass` (local-command
+high-impact actions confirm outside `bypass` (local-command
 `add_mcp_server`, `add_route` with `run_command` or `trust: "owner"`, `add_source` with `own`,
-widening `set_setting` via `checked.wider`, `update_agent` setting `mode: "bypass"`, and
-`cleanup` with `trashDays: 0`); and mandatory confirmations ask in every mode including
-`bypass` (secret `inputs` dialogs, `sign_in`/`sign_out`/`sign_in_mcp_server`,
-`add_extension`/`update_extension`/`remove_extension`, `add_source_type`/`remove_source_type`,
-`remove_agent`, shortening `cleanup` retention, and shared `board_remove`). Untrusted `~u` runs
+widening `set_setting` via `checked.wider`, `update_agent` setting `mode: "bypass"`,
+`cleanup` with `trashDays: 0` or shortening retention, `add_extension`/`update_extension`/`remove_extension`,
+`add_source_type`/`remove_source_type`, `remove_agent`, `sign_out`, and shared `board_remove`);
+and input-collection dialogs ask in every mode including `bypass` (secret `inputs` dialogs and
+interactive `sign_in` prompts that need owner credentials/answers). Untrusted `~u` runs
 never get setup or admin tools registered (rule 4). A new setting gets an entry in `SETTINGS`
 with what a value has to be, never a way to write a key by name. For another agent the main
 agent uses the tools that agent has itself (`FOR_ANY_AGENT`, the end of `pineTools`): the call
@@ -241,8 +243,8 @@ gate decides by ordered permission rules, Hard Red Lines, and mode. A new tool g
 there, not a check of its own somewhere else: one that only reads goes into `LOOK_TOOLS`. No
 model judges a call: pine has no reviewer, and none is to be added.
 Persistent ordered rules (`src/permissions.ts`, `permissions` in `pine.json` then `agent.json`,
-last match wins) run at the gate (`matchPermission`): `deny` blocks in every mode including
-`bypass`; `allow` skips prompting; `ask` pauses outside `bypass` unless already remembered in
+last match wins) run at the gate (`matchPermission`): `bypass` skips all permission rules and
+prompts; outside `bypass`, `deny` blocks, `allow` skips prompting, and `ask` pauses unless already remembered in
 the conversation. Approval requests that can be saved permanently carry `req.persist`
 (`PersistOffer`), so "Always allow" (`persist: true`) writes `{ action, target, effect: "allow" }`
 to `agent.json`.
@@ -256,9 +258,9 @@ host code, trust elevation, destructive actions). `delegate`, `ask_conversation`
 (guarded by each source's own allowlists), `AGENTS.md`/memory edits, added MCP servers, and
 routine setup/admin tools run silently in `auto`. `safe` mode OS-sandboxes to the workspace and
 prompts when reaching outside or changing non-local setup; `manual` mode OS-sandboxes and
-prompts on every mutating, outbound, or setup action; `bypass` skips interactive prompts while
-still blocking Pine's home/code/port, cloud metadata IPs, and explicit `deny` rules, and still
-requiring secret `inputs` dialogs, `remove_agent`, and host-code installs.
+prompts on every mutating, outbound, or setup action; `bypass` skips all permission dialogs and
+path/folder/rule/browser-local blocks, prompting only when it needs owner answers or secret
+`inputs` tokens.
 A `send` through a source whose type reaches the owner and nobody else (`toOwner`, Telegram) is
 class `tell`, not `send`: a message to the owner is not information leaving, and an agent that
 watches something has to be able to say what it saw with nobody there. Do not make `tell` ask
@@ -361,12 +363,12 @@ A type that reads what people write (mail, slack, matrix, discord, zulip) is a w
 `talks`, never `toOwner`, never `owner` in its plan. A sender line can be forged, and a
 channel reaches other people. What it sends goes only where the owner listed (`sendTo`).
 A new type is a program inside the daemon: `add_source_type` is the main agent's alone (never
-registered for untrusted `~u` runs), asks the owner in every mode including `bypass`, and runs
+registered for untrusted `~u` runs), asks the owner outside `bypass`, and runs
 the copy pine took, not the agent's file. Keep all three.
 An extension (`src/extensions.ts`) is a program inside the daemon in the same way, and
 `add_extension`, `update_extension` and `remove_extension` keep the same three: the main
-agent's alone (never registered for untrusted `~u` runs), put to the owner in every mode
-including `bypass` with what `propose` found (the pinned version; that it is a program), and
+agent's alone (never registered for untrusted `~u` runs), put to the owner outside `bypass`
+with what `propose` found (the pinned version; that it is a program), and
 what runs is what pine installed into its own home (`<home>/packages`, `agents/<id>/packages`),
 which no agent writes. A file an agent names has to lie in its workspace and is copied as files,
 a link in it refused. A source is `npm:`, a git address on `https` or a path, checked to be
@@ -459,15 +461,16 @@ the browser would send it to every address the page loads from. It cannot go beh
 `helperArgv()`, which has no network: like the browser server, what contains it is
 Chromium's own sandbox and the proxy.
 The browser has one exception, and it is the owner's: when an agent itself opens an address
-that is local by its own name (`localTarget` in `src/net.ts`), link-local and cloud metadata
+that is local by its own name (`localTarget` in `src/net.ts`), outside `bypass` link-local and cloud metadata
 addresses (`isMetadataHost`: `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
 `metadata.google.internal`, `metadata.goog`, `metadata`, `instance-data`) and pine's control
-port are hard-blocked in every mode including `bypass`. Next, ordered `permissions` rules for
-`("browser:local", local.key)` run (`deny` blocks in every mode, `allow` passes silently, `ask`
+port are hard-blocked. Next, ordered `permissions` rules for
+`("browser:local", local.key)` run (outside `bypass`, `deny` blocks, `allow` passes silently, `ask`
 prompts even for loopback). Loopback hosts (`127.0.0.1`, `localhost`, `::1`, via
 `isLoopbackHost`) auto-allow in `auto` mode unless an `ask` or `deny` rule says otherwise; LAN
 and other private hosts ask once per `host:port` per conversation (with `persist` to save a
-`browser:local` rule) unless allowed by `permissions` or `bypass`. Once allowed,
+`browser:local` rule) unless allowed by `permissions` or `bypass`. In `bypass`, all local targets
+auto-allow without blocking or prompting. Once allowed,
 `AgentManager.allowLocal` writes the host and port into pine's home, where the guard reads it
 and no agent can write. Nothing a page reaches by itself is asked about, a run started from
 outside (`~u`) cannot ask, and a name that needs a lookup cannot be allowed.

@@ -25,7 +25,7 @@ Installs serialize one at a time. Each extension targets all agents (`scope: "gl
 
 ## Tools and security rules
 
-Only the **main agent** has extension tools (`pine_extensions` family for mutations; `extensions` in `pine_list`). Mutation tools (`add_extension`, `update_extension`, `remove_extension`) are omitted for sub-agents and untrusted runs, have action class `setup`, require owner confirmation in **every** mode (including `auto`/`bypass`), and are **refused in any tainted conversation** (clear taint with `/untaint` / "Trust thread", use a fresh conversation, or use Settings > Extensions).
+Only the **main agent** has extension tools (`pine_extensions` family for mutations; `extensions` in `pine_list`). Mutation tools (`add_extension`, `update_extension`, `remove_extension`) are omitted for sub-agents and untrusted runs, have action class `setup`, and require owner confirmation outside `bypass` mode.
 
 | Tool | Parameters | Behaviour |
 |---|---|---|

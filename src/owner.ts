@@ -903,11 +903,14 @@ export class OwnerApi {
 				if (typeof body.path !== "string" || typeof body.text !== "string") throw new Refusal(400, "path and text required: the file, from the top of the folder, and what it is to hold");
 				if (Buffer.byteLength(body.text, "utf8") > MAX_EDIT) throw new Refusal(413, `that is too much for one file here (at most ${MAX_EDIT} bytes)`);
 			} else if (!["folder", "file", "rename", "copy", "move", "delete"].includes(String(body.op))) throw new Refusal(400, 'op: "folder", "file", "rename", "copy", "move" or "delete"');
-			// A conversation works in a folder of the owner's or in its agent's workspace. Neither is
-			// pine's home or pine's code, nor holds them: where one would be, nothing is changed.
+			// A conversation works in a folder of the owner's or in its agent's workspace. Outside bypass,
+			// neither is pine's home or pine's code, nor holds them: where one would be, nothing is changed.
 			const base = realish(root);
-			for (const own of [realish(cfg.home), realish(PINE_ROOT)]) if (base === own || isInside(base, own)) throw new Refusal(403, "pine's own files are not changed through a conversation's folder");
-			if (isInside(realish(PINE_ROOT), base)) throw new Refusal(403, "pine's own code is not changed through a conversation's folder");
+			const bypass = manager.sessionLevel(cfg.agents[parts[1]], str(body.session) ?? "main") === "bypass";
+			if (!bypass) {
+				for (const own of [realish(cfg.home), realish(PINE_ROOT)]) if (base === own || isInside(base, own)) throw new Refusal(403, "pine's own files are not changed through a conversation's folder");
+				if (isInside(realish(PINE_ROOT), base)) throw new Refusal(403, "pine's own code is not changed through a conversation's folder");
+			}
 			if (parts[3] === "write") return conflict(writeText(root, body.path as string, body.text as string));
 			// In the agent's workspace its own files stay where they are; they are edited, not deleted, moved or renamed.
 			const own = base === realish(cfg.agents[parts[1]].workspace) ? WORKSPACE_FILES : [];
