@@ -1,0 +1,1041 @@
+import {
+	ArrowUpRightIcon,
+	BellIcon,
+	CheckIcon,
+	ChevronRightIcon,
+	FolderIcon,
+	KeyRoundIcon,
+	MessageCircleQuestionIcon,
+	ShieldAlertIcon,
+	XIcon,
+} from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { cn } from "cn";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { Kbd } from "@/components/ui/kbd";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Separator } from "@/components/ui/separator";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { HoverTooltip } from "@/components/hover-tooltip";
+import { ScrollContent } from "@/components/scroll-content";
+import { SideSheet } from "@/components/side-sheet";
+import type { Approval, KeptQuestion } from "./api.ts";
+import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
+import { approvalHeadline } from "./approval-view.ts";
+import {
+	type AttentionFilter,
+	type AttentionGroup,
+	type AttentionGroupBy,
+	type AttentionItem,
+	groupAttentionItems,
+	matchesAttentionFilter,
+} from "./attention.ts";
+import { store, useModel } from "./model.ts";
+import { oneLine, shortcut } from "./text.ts";
+
+/** How long after a new permission arrives before bulk Allow unlocks so an in-flight click cannot approve it. */
+const SETTLE_MS = 500;
+/** Maximum floating toast cards shown at once in the bottom-right stack. */
+const MAX_TOASTS = 3;
+
+/** Remaining minutes/seconds before an unanswered approval times out. */
+function expiresText(expires?: number): string | undefined {
+	if (!expires || expires <= 0) return undefined;
+	const secs = Math.max(0, Math.round((expires - Date.now()) / 1000));
+	if (secs < 60) return `${secs}s left`;
+	const mins = Math.ceil(secs / 60);
+	return `${mins}m left`;
+}
+
+/** Shared explanation of why pine asks and what each yes covers. */
+function WhyLines({ req }: { req: Approval }) {
+	return (
+		<div className="flex flex-col gap-1 text-xs text-muted-foreground">
+			<Why req={req} />
+		</div>
+	);
+}
+
+/**
+ * Full provenance breadcrumb shown on every toast and drawer item:
+ * Agent avatar + name › Group › Folder (branch) › Session ↗
+ */
+function ProvenanceLine({
+	item,
+	hideAgent = false,
+	hideGroup = false,
+	hideFolder = false,
+	onJump,
+}: {
+	item: AttentionItem;
+	hideAgent?: boolean;
+	hideGroup?: boolean;
+	hideFolder?: boolean;
+	onJump?: () => void;
+}) {
+	const s = useModel(store);
+	const agentInfo = s.agent(item.avatarAgent);
+	const parts: React.ReactNode[] = [];
+	const push = (node: React.ReactNode, key: string) => {
+		if (parts.length) parts.push(<span key={`sep-${key}`} className="text-faint" aria-hidden="true">›</span>);
+		parts.push(<span key={key} className="inline-flex min-w-0 items-center gap-1">{node}</span>);
+	};
+
+	if (!hideAgent) {
+		push(
+			<>
+				<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
+				<span className="truncate font-medium text-foreground">{item.agent}</span>
+			</>,
+			"agent",
+		);
+	}
+	if (!hideGroup && item.group) {
+		push(<span className="truncate text-muted-foreground">{item.group}</span>, "group");
+	}
+	if (!hideFolder && item.folderLabel) {
+		push(
+			<>
+				<FolderIcon className="size-3 shrink-0 text-muted-foreground" />
+				<span className="truncate font-mono text-xs text-foreground/90" title={item.folder}>
+					{item.folderLabel}
+					{item.branch ? <span className="text-faint"> ({item.branch})</span> : null}
+				</span>
+			</>,
+			"folder",
+		);
+	} else if (hideFolder && item.branch) {
+		push(<span className="truncate font-mono text-xs text-faint">{item.branch}</span>, "branch");
+	}
+	if (item.sessionTitle) {
+		push(
+			onJump ? (
+				<button
+					type="button"
+					data-action="jump-session"
+					className="inline-flex min-w-0 items-center gap-0.5 truncate text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+					title={`Open ${item.avatarAgent} · ${item.sessionTitle}`}
+					onClick={(e) => {
+						e.stopPropagation();
+						onJump();
+					}}
+				>
+					<span className="truncate">{item.sessionTitle}</span>
+					<ArrowUpRightIcon className="size-3 shrink-0" />
+				</button>
+			) : (
+				<span className="truncate text-muted-foreground">{item.sessionTitle}</span>
+			),
+			"session",
+		);
+	}
+
+	return <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">{parts}</div>;
+}
+
+/** Inline secret/token input form used inside both toasts and drawer cards. */
+function TokenBody({ req, onDone }: { req: Approval; onDone?: () => void }) {
+	const fields = req.inputs ?? [];
+	const [values, setValues] = useState<Record<string, string>>({});
+	const [tried, setTried] = useState(false);
+	const [sending, setSending] = useState(false);
+	const prefix = useId();
+	const firstRef = useRef<HTMLInputElement>(null);
+	const missing = (name: string) => tried && !values[name]?.trim();
+
+	const submit = async () => {
+		if (sending) return;
+		setTried(true);
+		const empty = fields.find((f) => !values[f.name]?.trim());
+		if (empty) {
+			document.getElementById(`${prefix}-${empty.name}`)?.focus();
+			return;
+		}
+		setSending(true);
+		try {
+			await store.decide(req.id, true, false, Object.fromEntries(fields.map((f) => [f.name, values[f.name].trim()])));
+			onDone?.();
+		} finally {
+			setSending(false);
+		}
+	};
+
+	return (
+		<div className="flex flex-col gap-3">
+			<ApprovalBody req={req} />
+			<div className="text-xs text-muted-foreground">{req.why}</div>
+			<FieldGroup className="gap-3">
+				{fields.map((f, i) => {
+					const [name, about] = labelParts(f.label ?? f.name);
+					const id = `${prefix}-${f.name}`;
+					return (
+						<Field key={f.name} data-invalid={missing(f.name) || undefined}>
+							<FieldLabel htmlFor={id}>
+								{name}
+								{fields.length > 1 ? <span className="text-faint"> · {i + 1} of {fields.length}</span> : null}
+							</FieldLabel>
+							{about ? <FieldDescription>{about}</FieldDescription> : null}
+							<Input
+								id={id}
+								ref={i === 0 ? firstRef : undefined}
+								aria-invalid={missing(f.name) || undefined}
+								type={f.secret !== false ? "password" : "text"}
+								autoComplete="off"
+								spellCheck={false}
+								value={values[f.name] ?? ""}
+								onChange={(e) => setValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
+								onKeyDown={(e) => e.key === "Enter" && void submit()}
+							/>
+							{i === fields.length - 1 ? (
+								<FieldDescription>
+									{fields.some((x) => x.secret !== false)
+										? "What you type stays hidden. It is saved in pine's .env file and never reaches the agent or the model."
+										: "pine cannot allow this without it."}
+								</FieldDescription>
+							) : null}
+						</Field>
+					);
+				})}
+			</FieldGroup>
+			<div className="flex items-center justify-end gap-2">
+				<Button size="sm" variant="destructive" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
+					Deny
+				</Button>
+				<Button size="sm" data-action="allow" disabled={sending} onClick={() => void submit()}>
+					Save and allow
+				</Button>
+			</div>
+		</div>
+	);
+}
+
+/** Inline sign-in choice card body (`Approval.choices`). */
+function ChoiceBody({ req }: { req: Approval }) {
+	const choices = req.choices ?? [];
+	const [picked, setPicked] = useState<number>(1);
+	const [sending, setSending] = useState(false);
+
+	const send = async () => {
+		if (sending || !choices.length) return;
+		setSending(true);
+		try {
+			await store.answer(req, [picked]);
+		} finally {
+			setSending(false);
+		}
+	};
+
+	return (
+		<div className="flex flex-col gap-3">
+			<div className="text-sm font-medium text-foreground">{req.summary}</div>
+			{req.why ? <div className="text-xs text-muted-foreground">{req.why}</div> : null}
+			<div className="flex flex-col gap-1.5" role="radiogroup" aria-label={req.summary}>
+				{choices.map((label, i) => {
+					const num = i + 1;
+					const on = picked === num;
+					return (
+						<Button
+							key={label}
+							type="button"
+							variant={on ? "secondary" : "outline"}
+							size="sm"
+							role="radio"
+							aria-checked={on}
+							className="h-auto justify-start gap-2 py-2 text-left whitespace-normal"
+							onClick={() => setPicked(num)}
+						>
+							<span className={cn("grid size-4 shrink-0 place-items-center rounded-full border", on ? "border-primary bg-primary text-primary-foreground" : "border-input")}>
+								{on ? <CheckIcon className="size-2.5" /> : null}
+							</span>
+							<span className="min-w-0 flex-1">{label}</span>
+						</Button>
+					);
+				})}
+			</div>
+			<div className="flex items-center justify-end gap-2">
+				<Button size="sm" variant="ghost" data-action="deny" disabled={sending} onClick={() => void store.decide(req.id, false)}>
+					Cancel
+				</Button>
+				<Button size="sm" data-action="allow" disabled={sending} onClick={() => void send()}>
+					Continue
+				</Button>
+			</div>
+		</div>
+	);
+}
+
+/** Formats multi-question answers consistently with `QuestionsCard` (`Q1: ...\nQ2: ...`). */
+function formatTurnAnswers(questions: KeptQuestion[], answers: string[]): string {
+	if (questions.length === 1) return answers[0]?.trim() ?? "";
+	return questions
+		.map((q, i) => {
+			const a = answers[i]?.trim();
+			return a ? `Q${q.at + 1}: ${a}` : "";
+		})
+		.filter(Boolean)
+		.join("\n");
+}
+
+/** Inline multi-question / single-question answering body usable from both toasts and the drawer. */
+function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; task: number; questions: KeptQuestion[] } }) {
+	const { questions } = turn;
+	const [step, setStep] = useState(0);
+	const [picked, setPicked] = useState<number[][]>(() => questions.map((q) => (q.options?.length && !q.multiSelect ? [0] : [])));
+	const [typed, setTyped] = useState<string[]>(() => questions.map(() => ""));
+	const [sending, setSending] = useState(false);
+
+	const idx = Math.min(step, Math.max(0, questions.length - 1));
+	const q = questions[idx];
+	if (!q) return null;
+
+	const sel = picked[idx] ?? [];
+	const custom = typed[idx] ?? "";
+	const toggleOption = (optIdx: number) => {
+		setPicked((prev) => {
+			const next = [...prev];
+			const cur = next[idx] ?? [];
+			if (q.multiSelect) {
+				next[idx] = cur.includes(optIdx) ? cur.filter((x) => x !== optIdx) : [...cur, optIdx].sort((a, b) => a - b);
+			} else {
+				next[idx] = [optIdx];
+			}
+			return next;
+		});
+		if (!q.multiSelect) {
+			setTyped((prev) => {
+				const next = [...prev];
+				next[idx] = "";
+				return next;
+			});
+		}
+	};
+
+	const setCustomText = (value: string) => {
+		setTyped((prev) => {
+			const next = [...prev];
+			next[idx] = value;
+			return next;
+		});
+		if (value.trim() && !q.multiSelect) {
+			setPicked((prev) => {
+				const next = [...prev];
+				next[idx] = [];
+				return next;
+			});
+		}
+	};
+
+	const resolvedPerQuestion = questions.map((item, i) => {
+		const own = typed[i]?.trim();
+		const labels = (picked[i] ?? []).map((o) => item.options?.[o]?.label).filter((x): x is string => Boolean(x));
+		if (item.multiSelect) return [...labels, ...(own ? [own] : [])].join(", ");
+		return own || labels[0] || "";
+	});
+	const combined = formatTurnAnswers(questions, resolvedPerQuestion);
+	const isLast = idx >= questions.length - 1;
+
+	const send = async () => {
+		if (sending || !combined) return;
+		setSending(true);
+		try {
+			await store.answerAttentionQuestion(turn, combined);
+		} finally {
+			setSending(false);
+		}
+	};
+
+	return (
+		<div className="flex flex-col gap-2.5">
+			<div className="flex items-center gap-2">
+				{q.header ? <Badge variant="secondary">{q.header}</Badge> : null}
+				{questions.length > 1 ? <span className="text-xs text-muted-foreground tabular-nums">Question {idx + 1} of {questions.length}</span> : null}
+				{q.multiSelect ? <span className="text-xs text-faint">Pick any</span> : null}
+			</div>
+			<div className="text-sm font-medium text-foreground">{q.question}</div>
+			{q.options?.length ? (
+				<div className="flex flex-col gap-1.5">
+					{q.options.map((opt, oIdx) => {
+						const on = sel.includes(oIdx);
+						return (
+							<Button
+								key={`${opt.label}-${oIdx}`}
+								type="button"
+								variant={on ? "secondary" : "outline"}
+								size="sm"
+								className="h-auto flex-col items-start gap-0.5 py-2 text-left whitespace-normal"
+								onClick={() => toggleOption(oIdx)}
+							>
+								<span className="flex w-full items-center gap-2">
+									<span className={cn("grid size-3.5 shrink-0 place-items-center border", q.multiSelect ? "rounded-[4px]" : "rounded-full", on ? "border-primary bg-primary text-primary-foreground" : "border-input")}>
+										{on ? <CheckIcon className="size-2.5" /> : null}
+									</span>
+									<span className="font-medium text-foreground">{opt.label}</span>
+									{oIdx === 0 && !q.multiSelect ? <Badge variant="secondary" className="ml-auto">Recommended</Badge> : null}
+								</span>
+								{opt.description ? <span className="pl-5.5 text-xs font-normal text-muted-foreground">{opt.description}</span> : null}
+							</Button>
+						);
+					})}
+				</div>
+			) : null}
+			<Input
+				placeholder={q.options?.length ? "Or type your own answer…" : "Type your answer…"}
+				value={custom}
+				onChange={(e) => setCustomText(e.target.value)}
+				onKeyDown={(e) => {
+					if (e.key !== "Enter") return;
+					e.preventDefault();
+					if (!isLast) setStep(idx + 1);
+					else void send();
+				}}
+			/>
+			<div className="flex items-center gap-2">
+				{questions.length > 1 && idx > 0 ? (
+					<Button size="sm" variant="ghost" onClick={() => setStep(idx - 1)}>Back</Button>
+				) : null}
+				<Button size="sm" variant="ghost" data-action="dismiss-question" disabled={sending} onClick={() => void store.dismissAttentionQuestion(turn)}>
+					No answer
+				</Button>
+				<span className="flex-1" />
+				{!isLast ? (
+					<Button size="sm" onClick={() => setStep(idx + 1)}>Next</Button>
+				) : (
+					<Button size="sm" data-action="send-answer" disabled={sending || !combined} onClick={() => void send()}>
+						Send answer
+					</Button>
+				)}
+			</div>
+		</div>
+	);
+}
+
+// ---- Top-bar trigger -------------------------------------------------------------------------
+
+/**
+ * Compact top-bar pill (`BellIcon` + waiting count) reachable from every tab and window layout.
+ * Opens or closes the docked Attention drawer (`⇧⌘N`).
+ */
+export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
+	const s = useModel(store);
+	const count = s.attentionCount();
+	const open = s.attentionOpen;
+	const label = count > 0 ? `Needs you (${count})` : "Attention";
+	return (
+		<HoverTooltip>
+			<TooltipTrigger
+				render={
+					<Button
+						variant={open ? "secondary" : count > 0 ? "outline" : "ghost"}
+						size={count > 0 ? "sm" : "icon-sm"}
+						data-slot="attention-trigger"
+						data-count={count}
+						data-open={open || undefined}
+						aria-label={label}
+						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
+						onClick={() => s.toggleAttention()}
+					/>
+				}
+			>
+				<BellIcon data-icon={count > 0 ? "inline-start" : undefined} className={cn(count > 0 && !open && "text-destructive")} />
+				{count > 0 ? (
+					<>
+						<span className="hidden sm:inline">Needs you</span>
+						<Badge variant={open ? "secondary" : "destructive"} className="tabular-nums">{count}</Badge>
+					</>
+				) : null}
+			</TooltipTrigger>
+			<TooltipContent side="bottom">
+				{label}
+				<Kbd>{shortcut("⇧⌘N")}</Kbd>
+			</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+// ---- Non-blocking floating toast stack -------------------------------------------------------
+
+function AttentionToastCard({ item }: { item: AttentionItem }) {
+	const [expanded, setExpanded] = useState(item.kind === "token" || item.kind === "question" || item.kind === "choice");
+	const req = item.req;
+	const jump = item.session ? () => void store.openAttentionSource(item.avatarAgent, item.session) : undefined;
+
+	return (
+		<Card
+			size="sm"
+			data-slot="attention-toast"
+			data-key={item.key}
+			data-kind={item.kind}
+			className={cn("shadow-lg", item.guarded && "ring-destructive/45")}
+		>
+			<CardHeader className="gap-1.5">
+				<ProvenanceLine item={item} onJump={jump} />
+				<div className="flex flex-wrap items-center gap-1.5">
+					{item.kind === "perm" && req ? <Badge variant="secondary">{req.tool}</Badge> : null}
+					{item.kind === "token" && req ? (
+						<Badge variant="secondary">
+							<KeyRoundIcon data-icon="inline-start" />
+							token · {req.tool}
+						</Badge>
+					) : null}
+					{item.kind === "choice" ? (
+						<Badge variant="secondary">
+							<MessageCircleQuestionIcon data-icon="inline-start" />
+							sign-in choice
+						</Badge>
+					) : null}
+					{item.kind === "question" ? (
+						<Badge variant="secondary">
+							<MessageCircleQuestionIcon data-icon="inline-start" />
+							question{item.turn && item.turn.questions.length > 1 ? ` (${item.turn.questions.length})` : ""}
+						</Badge>
+					) : null}
+					{req?.critical ? <Badge variant="destructive">critical</Badge> : null}
+					{req?.tainted ? <Badge variant="destructive">external origin</Badge> : null}
+					{req?.holds ? <Badge variant="secondary">for {req.holds}</Badge> : null}
+				</div>
+				<CardAction className="flex items-center gap-0.5">
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<Button
+									variant="ghost"
+									size="icon-xs"
+									aria-label="Snooze notification"
+									data-action="snooze"
+									onClick={() => store.snoozeToast(item.key)}
+								/>
+							}
+						>
+							<XIcon />
+						</TooltipTrigger>
+						<TooltipContent side="left">Hide toast (stays in Attention)</TooltipContent>
+					</HoverTooltip>
+				</CardAction>
+			</CardHeader>
+
+			<CardContent className="flex flex-col gap-2.5">
+				{item.kind === "perm" && req ? (
+					<>
+						<ApprovalBody req={req} />
+						{expanded ? <WhyLines req={req} /> : null}
+					</>
+				) : item.kind === "token" && req ? (
+					<TokenBody req={req} />
+				) : item.kind === "choice" && req ? (
+					<ChoiceBody req={req} />
+				) : item.turn ? (
+					<QuestionTurnBody turn={item.turn} />
+				) : null}
+			</CardContent>
+
+			{item.kind === "perm" && req ? (
+				<CardFooter className="flex-wrap gap-1.5">
+					<Button size="xs" variant="ghost" onClick={() => setExpanded((v) => !v)}>
+						{expanded ? "Less" : "Why?"}
+					</Button>
+					<span className="flex-1" />
+					<Button size="xs" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
+						Deny
+					</Button>
+					{req.remember ? (
+						<Button size="xs" variant="outline" data-action="always" onClick={() => void store.decide(req.id, true, true)}>
+							Always here
+						</Button>
+					) : null}
+					{req.persist ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Button size="xs" variant="outline" data-action="persist" onClick={() => void store.decide(req.id, true, false, undefined, false, true)} />
+								}
+							>
+								Always allow
+							</TooltipTrigger>
+							<TooltipContent side="top">Save rule for {req.persist.label}</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					<Button size="xs" data-action="allow" onClick={() => void store.decide(req.id, true)}>
+						{req.holds ? "Allow" : "Allow once"}
+					</Button>
+				</CardFooter>
+			) : null}
+		</Card>
+	);
+}
+
+/**
+ * Non-blocking floating notification stack anchored at the bottom-right of the workspace.
+ * Stays out of the way of the composer and automatically hides while the Attention drawer is open.
+ */
+export function AttentionToasts() {
+	const s = useModel(store);
+	if (s.attentionOpen) return null;
+	const unSnoozed = s.toastItems();
+	const total = s.attentionCount();
+	if (!unSnoozed.length) return null;
+	const shown = unSnoozed.slice(0, MAX_TOASTS);
+	const more = Math.max(0, total - shown.length);
+
+	return (
+		<aside
+			data-slot="attention-toasts"
+			aria-label="Incoming requests"
+			className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2"
+		>
+			{shown.map((item) => (
+				<div key={item.key} className="pointer-events-auto">
+					<AttentionToastCard item={item} />
+				</div>
+			))}
+			{more > 0 ? (
+				<div className="pointer-events-auto">
+					<Card size="sm" className="shadow-lg">
+						<CardContent className="flex items-center justify-between gap-2">
+							<span className="text-xs text-muted-foreground">
+								<strong className="font-medium text-foreground">+{more} more</strong> waiting in Attention
+							</span>
+							<Button size="xs" variant="outline" data-action="open-attention" onClick={() => s.openAttention()}>
+								Open Attention <Kbd>{shortcut("⇧⌘N")}</Kbd>
+							</Button>
+						</CardContent>
+					</Card>
+				</div>
+			) : null}
+		</aside>
+	);
+}
+
+// ---- Docked Attention Drawer -----------------------------------------------------------------
+
+function DrawerRow({
+	item,
+	groupBy,
+	checked,
+	onToggleCheck,
+	defaultOpen,
+}: {
+	item: AttentionItem;
+	groupBy: AttentionGroupBy;
+	checked: boolean;
+	onToggleCheck: (id: string, next: boolean) => void;
+	defaultOpen: boolean;
+}) {
+	const [open, setOpen] = useState(defaultOpen);
+	const req = item.req;
+	const jump = item.session ? () => void store.openAttentionSource(item.avatarAgent, item.session) : undefined;
+	const left = expiresText(req?.expires);
+
+	useEffect(() => {
+		if (defaultOpen) setOpen(true);
+	}, [defaultOpen]);
+
+	return (
+		<Collapsible open={open} onOpenChange={setOpen} role="listitem" data-attention-item={item.key} data-kind={item.kind}>
+			<Item variant="outline" size="sm" className={cn("flex-col items-stretch gap-2", item.guarded && "border-destructive/45")}>
+				<div className="flex items-start gap-2">
+					<div className="flex pt-0.5">
+						{item.kind === "perm" && req ? (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<span className="inline-flex">
+											<Checkbox
+												aria-label={`Select ${req.tool} from ${item.agent}`}
+												checked={checked}
+												onCheckedChange={(v) => onToggleCheck(req.id, v === true)}
+											/>
+										</span>
+									}
+								/>
+								<TooltipContent side="left">
+									{item.guarded ? "Flagged — excluded from default bulk Allow; tick manually to include" : "Include in bulk Allow/Deny"}
+								</TooltipContent>
+							</HoverTooltip>
+						) : item.kind === "token" ? (
+							<ItemMedia variant="icon" className="size-5">
+								<KeyRoundIcon className="size-3.5 text-warn" />
+							</ItemMedia>
+						) : (
+							<ItemMedia variant="icon" className="size-5">
+								<MessageCircleQuestionIcon className="size-3.5 text-info" />
+							</ItemMedia>
+						)}
+					</div>
+
+					<CollapsibleTrigger
+						render={
+							<button
+								type="button"
+								className="group/row flex min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+							/>
+						}
+					>
+						<ProvenanceLine
+							item={item}
+							hideAgent={groupBy === "agent"}
+							hideGroup={groupBy === "group"}
+							hideFolder={groupBy === "folder"}
+							onJump={jump}
+						/>
+						<ItemTitle className="flex-wrap">
+							<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+							{item.kind === "perm" && req ? <Badge variant="secondary">{req.tool}</Badge> : null}
+							{item.kind === "token" && req ? <Badge variant="secondary">token · {req.tool}</Badge> : null}
+							{item.kind === "choice" ? <Badge variant="secondary">sign-in choice</Badge> : null}
+							{item.kind === "question" ? (
+								<Badge variant="secondary">
+									question{item.turn && item.turn.questions.length > 1 ? ` · ${item.turn.questions.length}` : ""}
+								</Badge>
+							) : null}
+							{req?.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+							{req?.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
+							{req?.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
+						</ItemTitle>
+						{!open ? (
+							<ItemDescription className="truncate font-mono text-xs">
+								{req ? oneLine(approvalHeadline(req)) : item.turn?.questions[0]?.question}
+							</ItemDescription>
+						) : null}
+					</CollapsibleTrigger>
+
+					{item.kind === "perm" && req && !open ? (
+						<ItemActions className="shrink-0">
+							<Button size="xs" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
+								Deny
+							</Button>
+							<Button size="xs" variant="outline" data-action="allow" onClick={() => void store.decide(req.id, true)}>
+								Allow
+							</Button>
+						</ItemActions>
+					) : null}
+				</div>
+
+				<CollapsibleContent className="flex flex-col gap-2.5 pl-6 select-text">
+					{item.kind === "perm" && req ? (
+						<>
+							<ApprovalBody req={req} />
+							{item.guarded ? (
+								<Alert variant="destructive">
+									<ShieldAlertIcon />
+									<AlertDescription>
+										Held out of group “Allow” by default. Confirm individually or tick the checkbox to include it.
+									</AlertDescription>
+								</Alert>
+							) : null}
+							<WhyLines req={req} />
+							<ItemFooter className="flex-wrap items-center justify-end gap-2">
+								{left ? <span className="mr-auto text-xs text-faint tabular-nums">{left}</span> : null}
+								<Button size="sm" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
+									Deny
+								</Button>
+								{req.remember ? (
+									<Button size="sm" variant="outline" data-action="always" onClick={() => void store.decide(req.id, true, true)}>
+										Always here
+									</Button>
+								) : null}
+								{req.persist ? (
+									<HoverTooltip>
+										<TooltipTrigger
+											render={
+												<Button size="sm" variant="outline" data-action="persist" onClick={() => void store.decide(req.id, true, false, undefined, false, true)} />
+											}
+										>
+											Always allow
+										</TooltipTrigger>
+										<TooltipContent side="top">Save rule for {req.persist.label}</TooltipContent>
+									</HoverTooltip>
+								) : null}
+								<Button size="sm" data-action="allow" onClick={() => void store.decide(req.id, true)}>
+									{req.holds ? "Allow" : "Allow once"}
+								</Button>
+							</ItemFooter>
+						</>
+					) : item.kind === "token" && req ? (
+						<TokenBody req={req} />
+					) : item.kind === "choice" && req ? (
+						<ChoiceBody req={req} />
+					) : item.turn ? (
+						<QuestionTurnBody turn={item.turn} />
+					) : null}
+				</CollapsibleContent>
+			</Item>
+		</Collapsible>
+	);
+}
+
+function DrawerGroupSection({
+	group,
+	settled,
+	sending,
+	focusKey,
+	selected,
+	onToggleCheck,
+	onBulkGroup,
+}: {
+	group: AttentionGroup;
+	settled: boolean;
+	sending: boolean;
+	focusKey?: string;
+	selected: Set<string>;
+	onToggleCheck: (id: string, next: boolean) => void;
+	onBulkGroup: (ids: string[], allow: boolean) => void;
+}) {
+	const s = useModel(store);
+	const agentInfo = group.agent ? s.agent(group.agent) : undefined;
+	return (
+		<section className="flex flex-col gap-2" data-attention-group={group.key}>
+			<div className="flex items-center gap-2 px-0.5">
+				<div className="flex min-w-0 items-center gap-1.5">
+					{group.by === "agent" && group.agent ? (
+						<AgentAvatar agent={{ id: group.agent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
+					) : group.by === "folder" ? (
+						<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+					) : null}
+					<span className={cn("truncate text-xs font-medium text-foreground", group.by === "folder" && "font-mono")} title={group.folder ?? group.label}>
+						{group.label}
+					</span>
+					<span className="text-xs text-faint tabular-nums">{group.items.length}</span>
+					{group.guardedCount > 0 ? (
+						<span className="text-xs text-destructive">· {group.guardedCount} flagged held out</span>
+					) : null}
+				</div>
+				{group.safeIds.length > 0 ? (
+					<div className="ml-auto flex shrink-0 items-center gap-1">
+						<Button
+							size="xs"
+							variant="destructive"
+							data-action="group-deny"
+							disabled={sending}
+							onClick={() => onBulkGroup(group.safeIds, false)}
+						>
+							Deny {group.safeIds.length}
+						</Button>
+						<Button
+							size="xs"
+							variant="outline"
+							data-action="group-allow"
+							disabled={sending || !settled}
+							onClick={() => onBulkGroup(group.safeIds, true)}
+						>
+							Allow {group.safeIds.length}
+						</Button>
+					</div>
+				) : null}
+			</div>
+			<ItemGroup className="gap-2">
+				{group.items.map((item) => (
+					<DrawerRow
+						key={item.key}
+						item={item}
+						groupBy={group.by}
+						checked={item.req ? selected.has(item.req.id) : false}
+						onToggleCheck={onToggleCheck}
+						defaultOpen={item.key === focusKey || item.kind === "token" || item.kind === "question" || item.kind === "choice"}
+					/>
+				))}
+			</ItemGroup>
+		</section>
+	);
+}
+
+/**
+ * Unified Attention drawer: shows every waiting permission, token dialog, sign-in choice, and
+ * questionnaire across all agents, grouped by Agent, Folder, or Conversation Group, with safe
+ * group-level and selection-level Allow/Deny for yes/no permissions.
+ */
+export function AttentionDrawer() {
+	const s = useModel(store);
+	const allItems = s.attentionItems();
+	const visible = useMemo(() => allItems.filter((it) => matchesAttentionFilter(it, s.attentionFilter)), [allItems, s.attentionFilter]);
+	const groups = useMemo(() => groupAttentionItems(visible, s.attentionGroupBy), [visible, s.attentionGroupBy]);
+
+	// Track explicit user checkbox overrides (`id -> checked`). Unflagged permissions default to checked;
+	// flagged (`critical` / `tainted`) default to unchecked so they cannot be rubber-stamped accidentally.
+	const [overrides, setOverrides] = useState<Map<string, boolean>>(() => new Map());
+	const selected = useMemo(() => {
+		const set = new Set<string>();
+		for (const item of visible) {
+			if (item.kind !== "perm" || !item.req) continue;
+			const picked = overrides.has(item.req.id) ? overrides.get(item.req.id)! : !item.guarded;
+			if (picked) set.add(item.req.id);
+		}
+		return set;
+	}, [visible, overrides]);
+
+	// 500ms settle guard whenever a new plain permission arrives so an in-flight bulk Allow click cannot sweep it in.
+	const permSignature = allItems
+		.filter((it) => it.kind === "perm" && it.req)
+		.map((it) => it.req!.id)
+		.join(",");
+	const [settledSig, setSettledSig] = useState<string>(permSignature);
+	const settled = settledSig === permSignature;
+	useEffect(() => {
+		if (!permSignature) return setSettledSig("");
+		const timer = window.setTimeout(() => setSettledSig(permSignature), SETTLE_MS);
+		return () => window.clearTimeout(timer);
+	}, [permSignature]);
+
+	const [sending, setSending] = useState(false);
+	const runBulk = (ids: string[], allow: boolean) => {
+		if (sending || !ids.length || (allow && !settled)) return;
+		setSending(true);
+		void s.decideMany(ids, allow).finally(() => setSending(false));
+	};
+
+	const toggleCheck = (id: string, next: boolean) => {
+		setOverrides((prev) => {
+			const copy = new Map(prev);
+			copy.set(id, next);
+			return copy;
+		});
+	};
+
+	if (!s.attentionOpen) return null;
+
+	const permCount = allItems.filter((x) => x.kind === "perm").length;
+	const tokenCount = allItems.filter((x) => x.kind === "token").length;
+	const questionCount = allItems.filter((x) => x.kind === "question" || x.kind === "choice").length;
+	const selectedIds = [...selected];
+	const heldOutCount = visible.filter((x) => x.kind === "perm" && x.req && x.guarded && !selected.has(x.req.id)).length;
+
+	const bar = (
+		<>
+			<BellIcon className="size-4 shrink-0 text-muted-foreground" />
+			<span className="font-medium text-foreground">Attention</span>
+			{allItems.length > 0 ? <Badge variant="secondary" className="tabular-nums">{allItems.length}</Badge> : null}
+			<span className="flex-1" />
+			<HoverTooltip>
+				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Close Attention" onClick={() => s.closeAttention()} />}>
+					<XIcon />
+				</TooltipTrigger>
+				<TooltipContent side="bottom">Close Attention<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
+			</HoverTooltip>
+		</>
+	);
+
+	const drawer = (
+		<SideSheet slot="attention-drawer" title="Attention" sheet={s.sheets} bar={bar} onClose={() => s.closeAttention()}>
+			<div className="flex flex-col gap-2 border-b border-line-soft px-3 py-2.5">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<ToggleGroup
+						variant="outline"
+						size="sm"
+						spacing={0}
+						value={[s.attentionGroupBy]}
+						onValueChange={(next) => {
+							const v = next[0] as AttentionGroupBy | undefined;
+							if (v) s.setAttentionGroupBy(v);
+						}}
+						aria-label="Group requests by"
+					>
+						<ToggleGroupItem value="agent">Agent</ToggleGroupItem>
+						<ToggleGroupItem value="folder">Folder</ToggleGroupItem>
+						<ToggleGroupItem value="group">Group</ToggleGroupItem>
+					</ToggleGroup>
+
+					<ToggleGroup
+						size="sm"
+						spacing={1}
+						value={[s.attentionFilter]}
+						onValueChange={(next) => {
+							const v = next[0] as AttentionFilter | undefined;
+							if (v) s.setAttentionFilter(v);
+						}}
+						aria-label="Filter request type"
+					>
+						<ToggleGroupItem value="all">All</ToggleGroupItem>
+						{permCount > 0 ? <ToggleGroupItem value="perm">Permissions ({permCount})</ToggleGroupItem> : null}
+						{tokenCount > 0 ? <ToggleGroupItem value="token">Tokens ({tokenCount})</ToggleGroupItem> : null}
+						{questionCount > 0 ? <ToggleGroupItem value="question">Questions ({questionCount})</ToggleGroupItem> : null}
+					</ToggleGroup>
+				</div>
+			</div>
+
+			<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollContent className="flex flex-col gap-4 p-3">
+					{groups.length ? (
+						groups.map((g) => (
+							<DrawerGroupSection
+								key={g.key}
+								group={g}
+								settled={settled}
+								sending={sending}
+								focusKey={s.attentionFocus}
+								selected={selected}
+								onToggleCheck={toggleCheck}
+								onBulkGroup={runBulk}
+							/>
+						))
+					) : (
+						<Empty className="py-12">
+							<EmptyHeader>
+								<EmptyMedia variant="icon"><BellIcon /></EmptyMedia>
+								<EmptyTitle>Nothing waiting</EmptyTitle>
+								<EmptyDescription>
+									{allItems.length > 0
+										? "No items match this filter. Switch back to All to see the rest."
+										: "Permissions, token requests, and agent questionnaires from every agent appear here."}
+								</EmptyDescription>
+							</EmptyHeader>
+						</Empty>
+					)}
+				</ScrollContent>
+			</ScrollArea>
+
+			{permCount > 0 ? (
+				<>
+					<Separator />
+					<div className="flex items-center gap-2 px-3 py-2.5" data-slot="attention-bulk-footer">
+						<div className="min-w-0 flex-1">
+							<div className="truncate text-xs font-medium text-foreground">
+								{selectedIds.length
+									? `${selectedIds.length} permission${selectedIds.length === 1 ? "" : "s"} selected`
+									: "No permissions selected"}
+							</div>
+							<div className="truncate text-xs text-muted-foreground">
+								{heldOutCount > 0 ? `${heldOutCount} flagged held out · ` : ""}
+								{!settled ? "Allow unlocks in a moment…" : "Tokens & questions answered individually"}
+							</div>
+						</div>
+						<Button
+							size="sm"
+							variant="destructive"
+							data-action="bulk-deny"
+							disabled={sending || !selectedIds.length}
+							onClick={() => runBulk(selectedIds, false)}
+						>
+							Deny{selectedIds.length ? ` ${selectedIds.length}` : ""}
+						</Button>
+						<Button
+							size="sm"
+							data-action="bulk-allow"
+							disabled={sending || !settled || !selectedIds.length}
+							onClick={() => runBulk(selectedIds, true)}
+						>
+							Allow{selectedIds.length ? ` ${selectedIds.length}` : ""}
+						</Button>
+					</div>
+				</>
+			) : null}
+		</SideSheet>
+	);
+
+	if (s.sheets) return drawer;
+	return (
+		<div className="flex w-[28rem] max-w-[44vw] flex-none flex-col pr-1.5 pb-1.5">
+			<div className="h-12 flex-none [-webkit-app-region:drag]" />
+			<div className="flex min-h-0 flex-1">{drawer}</div>
+		</div>
+	);
+}
