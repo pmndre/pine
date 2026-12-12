@@ -1,6 +1,7 @@
 import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
+import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
@@ -172,6 +173,7 @@ function Pinned() {
 	}
 	const searching = s.isSearching();
 	const open = searching || s.sectionOpen("pinned");
+	const showAgent = !s.soleAgent();
 	const mark = sectionStanding(s.entriesStanding(entries), open);
 	const container = (
 		<SidebarGroup
@@ -200,7 +202,12 @@ function Pinned() {
 					<HoverTooltip>
 						<TooltipTrigger
 							render={
-								<label className="absolute right-1.5 flex cursor-pointer items-center gap-1.5 rounded-sm px-1 py-0.5 text-xs text-faint transition-colors hover:text-muted-foreground has-data-checked:text-muted-foreground" />
+								<label
+									className={cn(
+										"absolute right-1 flex cursor-pointer items-center gap-1.5 rounded-sm py-0.5 pl-1 text-xs text-faint transition-colors hover:text-muted-foreground has-data-checked:text-muted-foreground",
+										showAgent ? "pr-0.5" : "pr-1",
+									)}
+								/>
 							}
 						>
 							<span>Only here</span>
@@ -221,7 +228,7 @@ function Pinned() {
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
-					<EntryRows label="Pinned conversations" entries={entries} showAgent={!s.soleAgent()} inPinned />
+					<EntryRows label="Pinned conversations" entries={entries} showAgent={showAgent} inPinned />
 				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
