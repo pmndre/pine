@@ -54,7 +54,9 @@ All frames of the active workspace render together on one pan/zoom canvas.
 - **Live editing & shortcuts**: click any static or JS-rendered element to inspect selector, source
   lines, attributes, and computed styles. Drag any of the 8 resize handles on an element or image
   frame to resize. `Delete`/`Backspace` deletes and `⌘D`/`Ctrl+D` duplicates a selected static
-  element; `Esc` clears selection; per-frame Undo/Redo sits in the toolbar.
+  element; `Esc` clears selection. Per-frame Undo/Redo sits in the toolbar: with the canvas
+  focused, `⌘Z`/`Ctrl+Z` undoes and `⇧⌘Z`/`⌘Y` (`Ctrl+Shift+Z`/`Ctrl+Y`) redoes the focused frame's
+  last edit.
 - **Inspector tabs** (resizable panel on the right, or below when narrow):
   - **Style**: focused frame label, size preset, and `W×H`, plus element **Content & Attributes**
     (`class`, `src`, `alt`, `href`, `target`, `placeholder`, `type`), **Layout & Spacing**,

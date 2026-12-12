@@ -1428,7 +1428,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 		});
 	}, [canvasEl, applyWheel, zoomByFactor, panBy]);
 
-	// Space-pan (ref-based, zero React re-renders) + keyboard shortcuts (Delete, Duplicate, Escape).
+	// Space-pan (ref-based, zero React re-renders) + keyboard shortcuts (Undo, Redo, Delete, Duplicate, Escape).
 	useEffect(() => {
 		const isEditable = (t: EventTarget | null) => {
 			if (!(t instanceof HTMLElement)) return false;
@@ -1445,7 +1445,16 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			const insideDesign = canvasRef.current && (e.target === canvasRef.current || canvasRef.current.contains(e.target as Node));
 			if (!insideDesign) return;
 			const sel = selectionRef.current;
-			if (e.key === "Escape" && sel) {
+			const mod = (e.metaKey || e.ctrlKey) && !e.altKey;
+			const key = e.key.toLowerCase();
+			if (mod && key === "z") {
+				e.preventDefault();
+				if (e.shiftKey) redo();
+				else undo();
+			} else if (mod && !e.shiftKey && key === "y") {
+				e.preventDefault();
+				redo();
+			} else if (e.key === "Escape" && sel) {
 				clearSelection();
 			} else if ((e.key === "Backspace" || e.key === "Delete") && sel?.nodeId && sel.nodeId !== IMAGE_NODE_ID && !sel.nodeId.startsWith("dyn")) {
 				e.preventDefault();
@@ -1475,7 +1484,7 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 			window.removeEventListener("keyup", onKeyUp);
 			window.removeEventListener("blur", onBlur);
 		};
-	}, [applyPatch, clearSelection, syncShieldState]);
+	}, [applyPatch, clearSelection, redo, syncShieldState, undo]);
 
 	// Convert screen pointer coords to world coords & find which frame (if any) was hit.
 	const hitTestCanvas = useCallback((clientX: number, clientY: number) => {

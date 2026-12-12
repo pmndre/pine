@@ -38,6 +38,7 @@ import {
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -46,6 +47,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { DesignFrameLayout, DesignPreset, DesignWorkspaceInfo } from "../../../src/design.ts";
+import { shortcut } from "../text.ts";
 import type { ToolMode } from "./types.ts";
 
 export interface DesignToolbarProps {
@@ -366,11 +368,11 @@ export const DesignToolbar = memo(function DesignToolbar({
 					<ButtonGroup>
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Undo" disabled={!canUndo} onClick={onUndo} />}><Undo2Icon /></TooltipTrigger>
-							<TooltipContent>Undo edit</TooltipContent>
+							<TooltipContent>Undo edit<Kbd>{shortcut("⌘Z")}</Kbd></TooltipContent>
 						</HoverTooltip>
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Redo" disabled={!canRedo} onClick={onRedo} />}><Redo2Icon /></TooltipTrigger>
-							<TooltipContent>Redo edit</TooltipContent>
+							<TooltipContent>Redo edit<Kbd>{shortcut("⇧⌘Z")}</Kbd></TooltipContent>
 						</HoverTooltip>
 					</ButtonGroup>
 
