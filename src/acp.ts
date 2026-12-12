@@ -1004,10 +1004,17 @@ export class AcpHost {
 	/** One step: hand the program what is new since the last one, and pass on what it says until it calls a tool or ends its turn. */
 	private async step(sess: Sess, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		if (sess.pi) this.noticeOnly.delete(sess.pi);
+		if (options?.signal?.aborted) {
+			this.cancel(sess);
+			msg.stopReason = "aborted";
+			msg.errorMessage = "Request was aborted";
+			out.push({ type: "error", reason: "aborted", error: { ...msg } });
+			out.end({ ...msg });
+			return;
+		}
 		const msgs = nonSystem(context.messages);
-		const lastAnswer = msgs.findLastIndex((m) => m.role === "assistant");
-		const fresh = msgs.slice(Math.max(sess.seen, lastAnswer + 1));
 		const first = sess.seen === 0;
+		const fresh = freshSlice(msgs, sess.seen);
 		const results = new Map<string, McpResult>();
 		const words: AcpBlock[] = [];
 		for (const m of fresh) {
@@ -1103,7 +1110,7 @@ export class AcpHost {
 				sess.undo = undo;
 			}
 		}
-		await this.consume(sess, options, msg, out);
+		await this.consume(sess, options, msg, out, hadHeld);
 	}
 
 	/** Start the next prompt from queued pending blocks / late tool results, if any. */
@@ -1183,7 +1190,7 @@ export class AcpHost {
 	}
 
 	/** Pass on what the program says until the step ends: at a call of pine's tools (`toolUse`), or with its turn. */
-	private async consume(sess: Sess, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
+	private async consume(sess: Sess, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream, hadHeld = false): Promise<void> {
 		const signal = options?.signal;
 		const content = msg.content as any[];
 		out.push({ type: "start", partial: { ...msg } });
@@ -1220,7 +1227,15 @@ export class AcpHost {
 			close();
 			const stopped = { content: [{ type: "text" as const, text: "Stopped by the owner." }], isError: true };
 			for (const h of calls) this.release(sess, h, stopped);
+			// If this prompt was aborted before the harness produced any output or tool calls (for example,
+			// `sendNow` interrupting right as a steered user message entered the session), roll `sess.seen`
+			// back so the follow-up turn still delivers the interrupted user message instead of dropping it.
+			const restore = !hadModelText && !calls.length && !hadHeld ? (sess.pendingUndo ?? sess.undo) : undefined;
 			this.cancel(sess);
+			if (restore) {
+				Object.assign(sess, restore);
+				this.note(sess);
+			}
 			msg.stopReason = "aborted";
 			msg.errorMessage = "Request was aborted";
 			out.push({ type: "error", reason: "aborted", error: { ...msg } });
@@ -2053,6 +2068,26 @@ export function sanitizeAcpSchema(schema: unknown): unknown {
 }
 
 const nonSystem = (messages: Message[]) => messages.filter((m) => m.role !== "system");
+
+/**
+ * Slice the messages not yet delivered to an ACP session:
+ * - On a fresh session (`seen === 0`), everything after the last assistant message goes as live input while
+ *   earlier messages are replayed via `transcript(before)`.
+ * - On an active session (`seen > 0`), unseen `user` messages from `seen` onward are always kept even if an
+ *   empty/aborted assistant turn (`lastAnswer`) sits after them (e.g. a steered message delivered right as
+ *   `sendNow` aborts), while `toolResult` messages are only taken after `lastAnswer` so aborted tool results
+ *   from an already-cancelled turn are never re-sent as live results.
+ */
+export function freshSlice(msgs: readonly Message[], seen: number): Message[] {
+	const lastAnswer = msgs.findLastIndex((m) => m.role === "assistant");
+	if (seen <= 0) return msgs.slice(lastAnswer + 1);
+	const out: Message[] = [];
+	for (let i = seen; i < msgs.length; i++) {
+		const m = msgs[i];
+		if (m.role === "user" || (m.role === "toolResult" && i > lastAnswer)) out.push(m);
+	}
+	return out;
+}
 
 /** The roles and times of messages: what changes when a conversation is taken back or branched, and nothing else. */
 function printOf(msgs: Message[]): string {
