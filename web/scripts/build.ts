@@ -24,11 +24,12 @@ writeFileSync(
 	<head>
 		<meta charset="utf-8" />
 		<meta http-equiv="Content-Security-Policy" content="${csp}" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
 		<meta name="color-scheme" content="light dark" />
 		<title>Pine</title>
 		<style>
 			html, body { margin: 0; height: 100%; background: #1b1e28; color: #e4e6ee; font: 16px system-ui, sans-serif; }
+			body { box-sizing: border-box; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 			iframe { display: block; border: 0; width: 100%; height: 100%; }
 			.unsupported { max-width: 32rem; margin: 20vh auto; padding: 0 16px; line-height: 1.5; }
 			.choice { position: fixed; inset: 0; overflow: auto; box-sizing: border-box; padding: 20vh max(16px, calc(50% - 16rem)) 16px; background: #1b1e28; line-height: 1.5; }

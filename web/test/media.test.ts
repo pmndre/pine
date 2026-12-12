@@ -42,6 +42,11 @@ async function ready() {
 	});
 	serve(bridge, w.top, () => w.frame);
 	const page = frameBridge(w.parentOfFrame, w.frame);
+	// The event stream uses one of the URLs the media rejection test checks.
+	// Wait for that real request before taking a baseline of daemon traffic.
+	const connected = new Promise<void>((resolve) => page.onConnection((up) => {
+		if (up) resolve();
+	}));
 	const states: ServiceState[] = [];
 	page.onService((s: ServiceState) => states.push(s));
 	const becomes = async (match: (s: ServiceState) => boolean) => {
@@ -59,6 +64,7 @@ async function ready() {
 	const asked = await becomes((s) => s.status === "error");
 	await page.trustHostKey!("me@box.example", (asked as { fingerprint: string }).fingerprint);
 	await becomes((s) => s.status === "ready");
+	await connected;
 	return { page, opened, saved, downloaded, stop: () => bridge.stop() };
 }
 

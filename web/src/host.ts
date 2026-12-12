@@ -74,7 +74,7 @@ export type WebBridgeDeps = {
 	hidden?: () => boolean;
 	/** How long a wake-up liveness probe (`/health`) may wait before treating the connection as dead; none: 8 seconds. */
 	probeMs?: number;
-	/** Minimum interval between wake-up liveness probes when no hidden→visible transition occurred; none: 5 seconds. */
+	/** Minimum interval between ordinary focus probes; none: 5 seconds. */
 	probeCooldownMs?: number;
 	/** Minimum time hidden before an in-flight dial is treated as stale and replaced on wake; none: 5 seconds. */
 	staleDialMs?: number;
@@ -758,7 +758,7 @@ export function webBridge(deps: WebBridgeDeps) {
 		 * - When visible, replace an in-flight dial that spanned prolonged sleep, probe live
 		 *   connections for half-open sockets, and nudge any waiting backoff loop.
 		 */
-		wake() {
+		wake(reason?: "online" | "restore") {
 			if (deps.hidden?.()) {
 				if (hiddenAt === undefined) hiddenAt = now();
 				wakeNudge();
@@ -775,7 +775,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			}
 			const held = current;
 			const probeCooldownMs = deps.probeCooldownMs ?? PROBE_COOLDOWN_MS;
-			if (held?.daemon && probing !== held && (fromSleep || !connected || t - lastProbeAt >= probeCooldownMs)) {
+			if (held?.daemon && probing !== held && (reason || fromSleep || !connected || t - lastProbeAt >= probeCooldownMs)) {
 				probing = held;
 				lastProbeAt = t;
 				void callDaemon(held.daemon, "GET", "/health", undefined, deps.probeMs ?? PROBE_MS)
