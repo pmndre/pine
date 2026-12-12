@@ -22,6 +22,7 @@ The official service at `https://pine-main.drcmda.workers.dev` hosts the web cli
 | Touch input | On touch screens, `Enter` inserts a new line; tap **Send** (or press `Cmd/Ctrl+Enter`) to send |
 | Links & media | Links open in a new tab with `noopener,noreferrer` and full URL shown; images, video (with fullscreen), and audio play as in the desktop app |
 | Not available | Local daemon, integrated terminal, voice dictation, local folder picker, and starting/updating pine |
+| Offline launch | After the first successful load, browsers with service workers can show a **Try again** screen when the launch page is unreachable. The worker stores no messages, pairing data or app responses. Using agents requires a connection |
 
 If a connected pine has no model, **Onboarding** opens against that machine ([desktop.md](desktop.md#onboarding-getting-started)).
 
