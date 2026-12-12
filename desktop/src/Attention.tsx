@@ -46,7 +46,7 @@ import { oneLine, shortcut } from "./text.ts";
 /** How long after a new permission arrives before bulk Allow unlocks so an in-flight click cannot approve it. */
 const SETTLE_MS = 500;
 /** Maximum floating toast cards shown at once in the bottom-right stack. */
-const MAX_TOASTS = 3;
+const MAX_TOASTS = 2;
 
 /** Remaining minutes/seconds before an unanswered approval times out. */
 function expiresText(expires?: number): string | undefined {
@@ -539,7 +539,7 @@ export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 // ---- Non-blocking floating toast stack -------------------------------------------------------
 
 function AttentionToastCard({ item }: { item: AttentionItem }) {
-	const [expanded, setExpanded] = useState(item.kind === "token" || item.kind === "question" || item.kind === "choice");
+	const [expanded, setExpanded] = useState(false);
 	const req = item.req;
 	const jump = item.session ? () => void store.openAttentionSource(item.avatarAgent, item.session) : undefined;
 
@@ -549,7 +549,7 @@ function AttentionToastCard({ item }: { item: AttentionItem }) {
 			data-slot="attention-toast"
 			data-key={item.key}
 			data-kind={item.kind}
-			className={cn("shadow-lg", item.guarded && "ring-destructive/45")}
+			className={cn("bg-popover text-popover-foreground shadow-lg", item.guarded && "ring-destructive/45")}
 		>
 			<CardHeader className="gap-1.5">
 				<ProvenanceLine item={item} onJump={jump} />
@@ -578,6 +578,11 @@ function AttentionToastCard({ item }: { item: AttentionItem }) {
 					{req?.holds ? <Badge variant="secondary">for {req.holds}</Badge> : null}
 				</div>
 				<CardAction className="flex items-center gap-0.5">
+					{expanded && item.kind !== "perm" ? (
+						<Button size="xs" variant="ghost" onClick={() => setExpanded(false)}>
+							Less
+						</Button>
+					) : null}
 					<HoverTooltip>
 						<TooltipTrigger
 							render={
@@ -598,30 +603,40 @@ function AttentionToastCard({ item }: { item: AttentionItem }) {
 			</CardHeader>
 
 			<CardContent className="flex flex-col gap-2.5">
-				{item.kind === "perm" && req ? (
-					<>
+				{!expanded ? (
+					<div className={cn("line-clamp-2 text-xs text-foreground/90", req && "font-mono")}>
+						{itemPreview(item)}
+					</div>
+				) : item.kind === "perm" && req ? (
+					<div className="flex max-h-56 flex-col gap-2.5 overflow-y-auto pr-0.5">
 						<ApprovalBody req={req} />
-						{expanded ? <WhyLines req={req} /> : null}
-					</>
+						<WhyLines req={req} />
+					</div>
 				) : item.kind === "token" && req ? (
-					<TokenBody req={req} />
+					<div className="max-h-72 overflow-y-auto pr-0.5">
+						<TokenBody req={req} />
+					</div>
 				) : item.kind === "choice" && req ? (
-					<ChoiceBody req={req} />
+					<div className="max-h-72 overflow-y-auto pr-0.5">
+						<ChoiceBody req={req} />
+					</div>
 				) : item.turn ? (
-					<QuestionTurnBody turn={item.turn} />
+					<div className="max-h-72 overflow-y-auto pr-0.5">
+						<QuestionTurnBody turn={item.turn} />
+					</div>
 				) : null}
 			</CardContent>
 
 			{item.kind === "perm" && req ? (
 				<CardFooter className="flex-wrap gap-1.5">
 					<Button size="xs" variant="ghost" onClick={() => setExpanded((v) => !v)}>
-						{expanded ? "Less" : "Why?"}
+						{expanded ? "Less" : "Details"}
 					</Button>
 					<span className="flex-1" />
 					<Button size="xs" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
 						Deny
 					</Button>
-					{req.remember ? (
+					{expanded && req.remember ? (
 						<Button size="xs" variant="outline" data-action="always" onClick={() => void store.decide(req.id, true, true)}>
 							Always here
 						</Button>
@@ -642,6 +657,38 @@ function AttentionToastCard({ item }: { item: AttentionItem }) {
 						{req.holds ? "Allow" : "Allow once"}
 					</Button>
 				</CardFooter>
+			) : !expanded ? (
+				<CardFooter className="flex-wrap gap-1.5">
+					<span className="flex-1" />
+					{item.kind === "token" && req ? (
+						<>
+							<Button size="xs" variant="destructive" data-action="deny" onClick={() => void store.decide(req.id, false)}>
+								Deny
+							</Button>
+							<Button size="xs" data-action="expand-toast" onClick={() => setExpanded(true)}>
+								Enter token
+							</Button>
+						</>
+					) : item.kind === "choice" && req ? (
+						<>
+							<Button size="xs" variant="ghost" data-action="deny" onClick={() => void store.decide(req.id, false)}>
+								Cancel
+							</Button>
+							<Button size="xs" data-action="expand-toast" onClick={() => setExpanded(true)}>
+								Choose
+							</Button>
+						</>
+					) : item.turn ? (
+						<>
+							<Button size="xs" variant="ghost" data-action="dismiss-question" onClick={() => void store.dismissAttentionQuestion(item.turn!)}>
+								No answer
+							</Button>
+							<Button size="xs" data-action="expand-toast" onClick={() => setExpanded(true)}>
+								Answer
+							</Button>
+						</>
+					) : null}
+				</CardFooter>
 			) : null}
 		</Card>
 	);
@@ -649,7 +696,8 @@ function AttentionToastCard({ item }: { item: AttentionItem }) {
 
 /**
  * Non-blocking floating notification stack anchored at the bottom-right of the workspace.
- * Stays out of the way of the composer and automatically hides while the Attention drawer is open.
+ * Clamped below the title bar (`max-h-[calc(100vh-4rem)]`) so stacked or expanded cards can never
+ * cover top-bar controls or clip off-screen, and automatically hides while the Attention drawer is open.
  */
 export function AttentionToasts() {
 	const s = useModel(store);
@@ -664,16 +712,16 @@ export function AttentionToasts() {
 		<aside
 			data-slot="attention-toasts"
 			aria-label="Incoming requests"
-			className="pointer-events-none fixed right-4 bottom-4 z-30 flex w-96 max-w-[calc(100vw-2rem)] flex-col gap-2"
+			className="pointer-events-none fixed right-2 bottom-2 z-30 flex max-h-[calc(100vh-4rem)] w-[25rem] max-w-[calc(100vw-1rem)] flex-col gap-2 overflow-y-auto p-2"
 		>
 			{shown.map((item) => (
-				<div key={item.key} className="pointer-events-auto">
+				<div key={item.key} className="pointer-events-auto shrink-0">
 					<AttentionToastCard item={item} />
 				</div>
 			))}
 			{more > 0 ? (
-				<div className="pointer-events-auto">
-					<Card size="sm" className="shadow-lg">
+				<div className="pointer-events-auto shrink-0">
+					<Card size="sm" className="bg-popover text-popover-foreground shadow-lg">
 						<CardContent className="flex items-center justify-between gap-2">
 							<span className="text-xs text-muted-foreground">
 								<strong className="font-medium text-foreground">+{more} more</strong> waiting in Attention

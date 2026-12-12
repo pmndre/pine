@@ -160,7 +160,7 @@ type Story = StoryObj<typeof meta>;
 /** Docked Attention drawer showing permissions, critical hold-out, token input, and a questionnaire grouped across agents. */
 export const DrawerMixed: Story = { args: { open: true } };
 
-/** Live non-blocking toast stack when the drawer is closed (max 3 + overflow summary card). */
+/** Live non-blocking toast stack when the drawer is closed (max 2 compact cards + overflow summary card). */
 export const ToastsLive: Story = { args: { open: false } };
 
 /** Empty Attention drawer when nothing is waiting across any agent. */
