@@ -14,7 +14,7 @@
         ]
       }
     ],
-    "ms": 79
+    "ms": 74
   },
   {
     "id": "M0b",
@@ -38,7 +38,7 @@
     "findings": [
       {
         "label": "first prompt ms (includes server connect)",
-        "value": 44
+        "value": 46
       },
       {
         "label": "tools declared",
@@ -81,10 +81,10 @@
       },
       {
         "label": "60 KB result tail",
-        "value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\n[Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-mcp-749bff404edb8467.txt (read it with offset/limit)]"
+        "value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n\n[Full output: /var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-mcp-ca432940fee10860.txt (read it with offset/limit)]"
       }
     ],
-    "ms": 51
+    "ms": 53
   },
   {
     "id": "M2",
@@ -118,7 +118,7 @@
         "value": "Script completed\nWall time 0.1 seconds\nOutput:\n\n{\"echo\":\"echo(test): from script\",\"who\":\"test\"}"
       }
     ],
-    "ms": 4003
+    "ms": 1059
   },
   {
     "id": "M3",
@@ -175,7 +175,7 @@
         "value": "echo(test): after search"
       }
     ],
-    "ms": 824
+    "ms": 922
   },
   {
     "id": "M4",
@@ -186,8 +186,8 @@
         "label": "session gonzo sees",
         "value": {
           "label": "gonzo",
-          "pid": 40301,
-          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-m74bYA/mcp4/gonzo",
+          "pid": 7646,
+          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-5a9YvW/mcp4/gonzo",
           "secret": "secret-gonzo",
           "cwdIsSessionCwd": true
         }
@@ -196,8 +196,8 @@
         "label": "session kevin sees",
         "value": {
           "label": "kevin",
-          "pid": 40302,
-          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-m74bYA/mcp4/kevin",
+          "pid": 7647,
+          "cwd": "/private/var/folders/p_/7h2d2cr50rzbcy7cntnrpsyr0000gn/T/pi-baseline-5a9YvW/mcp4/kevin",
           "secret": "secret-kevin",
           "cwdIsSessionCwd": true
         }
@@ -218,7 +218,7 @@
         "value": true
       }
     ],
-    "ms": 3058
+    "ms": 3063
   },
   {
     "id": "M5",
@@ -243,7 +243,7 @@
         ]
       }
     ],
-    "ms": 100
+    "ms": 586
   },
   {
     "id": "M6",
@@ -274,7 +274,7 @@
         "value": "Bearer tok-123"
       }
     ],
-    "ms": 15
+    "ms": 13
   },
   {
     "id": "M7",
@@ -283,7 +283,7 @@
     "findings": [
       {
         "label": "first prompt ms",
-        "value": 3045
+        "value": 3047
       },
       {
         "label": "mcp tools declared on first prompt",
@@ -297,7 +297,7 @@
         "value": "ECHO[first prompt]"
       }
     ],
-    "ms": 3051
+    "ms": 3053
   },
   {
     "id": "M8",
@@ -317,6 +317,6 @@
         "value": "Script completed\nWall time 0.0 seconds\nOutput:\n\nblocked: destructive MCP tool blocked"
       }
     ],
-    "ms": 943
+    "ms": 1401
   }
 ]
