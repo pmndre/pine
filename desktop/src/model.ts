@@ -8394,6 +8394,54 @@ export class Store extends Model {
 		for (const key of [...this.attentionToasts.keys()]) this.closeAttentionToast(key);
 	}
 
+	/** Jump to the conversation holding a pending approval (opening its tab if needed), falling back to Attention if it has no conversation. */
+	private async reviewAttentionApproval(req: Approval): Promise<void> {
+		const existing = this.tabFor(req);
+		if (existing) {
+			this.activate(existing);
+			this.ask(req.id);
+			return;
+		}
+		const prov = this.attentionProvenance(req.agent, req.session, req);
+		let session = prov.session;
+		if (!session && req.root !== undefined) {
+			const task = await this.attempt(() => api.taskRecord(req.root!));
+			if (task?.session) session = task.session.replace(/~u$/, "");
+		}
+		if (session && this.agent(prov.avatarAgent)) {
+			await this.openAttentionSource(prov.avatarAgent, session);
+			const opened = this.tabFor(req) ?? this.tabs.find((t) => t.kind === "chat" && t.agent === prov.avatarAgent && t.session === session);
+			if (opened) {
+				if (!opened.approvals.has(req.id) && this.allApprovals.has(req.id)) this.takeAsk(opened, req, false);
+				this.ask(req.id);
+				return;
+			}
+		}
+		this.openAttention(`a:${req.id}`);
+	}
+
+	/** Jump to the conversation holding an open questionnaire (opening its tab if needed) and unfold its question card. */
+	private async reviewAttentionQuestion(agent: string, session: string): Promise<void> {
+		const plain = session.replace(/~u$/, "");
+		const existing = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === plain);
+		if (existing) {
+			this.activate(existing);
+		} else if (this.agent(agent)) {
+			await this.openAttentionSource(agent, plain);
+		} else {
+			this.openAttention();
+			return;
+		}
+		const target = this.tabs.find((t) => t.kind === "chat" && t.agent === agent && t.session === plain);
+		if (target) {
+			target.dockFolded = false;
+			target.folded = undefined;
+			target.dockOpen = "questions";
+			target.touch();
+			this.touch();
+		}
+	}
+
 	/**
 	 * Pop a transient stock toast when another (non-visible) session triggers a permission, secret/token
 	 * prompt, or sign-in choice. Suppressed when the item's own conversation is already visible on screen
@@ -8421,7 +8469,7 @@ export class Store extends Model {
 				children: "Review",
 				onClick: () => {
 					this.closeAttentionToast(key);
-					this.openAttention(key);
+					void this.reviewAttentionApproval(req);
 				},
 			},
 			onClose: () => {
@@ -8453,7 +8501,7 @@ export class Store extends Model {
 				children: "Review",
 				onClick: () => {
 					this.closeAttentionToast(key);
-					this.openAttention(key);
+					void this.reviewAttentionQuestion(agent, session);
 				},
 			},
 			onClose: () => {
