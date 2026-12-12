@@ -144,11 +144,14 @@ export function shortAgo(ts: number, now = Date.now()): string {
 	return `${Math.floor(d / 365)}y`;
 }
 
-/** Elapsed time of a running turn in a narrow side-bar row: "0:08", "1:24", then "1h 02m". */
+/** Elapsed time of a running turn in a narrow side-bar row: "0:08", "1:24", "1h 02m", "2d 4h", then "30d". */
 export function shortElapsed(started: number, now = Date.now()): string {
 	const s = Math.max(0, Math.floor((now - started) / 1000));
 	if (s < 3600) return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-	return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+	if (s < 86_400) return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+	const d = Math.floor(s / 86_400);
+	if (d < 30) return `${d}d ${Math.floor((s % 86_400) / 3600)}h`;
+	return `${d}d`;
 }
 
 /** A task's spot in the waiting line for a model slot: "#1 in line" or "#2 of 3 in line". */

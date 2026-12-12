@@ -107,13 +107,13 @@ export const OneAgent: Story = {
 	},
 };
 
-/** Worktree rows with inline ahead/behind and +added/−removed git status plus a live turn elapsed timer, aligned in one column regardless of timestamp width. */
+/** Worktree rows with inline ahead/behind and +added/−removed git status plus a live turn elapsed timer, with room for both timestamps without colliding. */
 export const WithGitStatus: Story = {
 	beforeEach: () => {
 		store.scope = ["scout"];
 		store.lensViews = { ...freshLensViews(), all: { group: ["folder"], filters: [] } };
 		store.busy = new Map([["scout:manifest v3 perms", new Set([7])]]);
-		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 84_000]]);
+		store.busySince = new Map([["scout:manifest v3 perms", Date.now() - 21 * MINUTE - 20_000]]);
 		store.gitWorktrees = new Map([
 			["main:a conversation whose title is far too long to fit on one line", { branch: "pine/long-title", base: "main", ahead: 0, behind: 0, dirty: 0, merged: true }],
 			["scout:manifest v3 perms", { branch: "pine/mv3-perms", base: "main", ahead: 3, behind: 1, dirty: 45, added: 214, removed: 1820 }],
@@ -123,9 +123,6 @@ export const WithGitStatus: Story = {
 		await waitFor(() => expect(canvasElement.querySelectorAll("[data-slot=row-git]")).toHaveLength(2));
 		const gitEls = [...canvasElement.querySelectorAll("[data-slot=row-git]")];
 		await expect(gitEls.some((el) => el.textContent?.includes("+214") && el.textContent?.includes("−1.8k"))).toBe(true);
-		// Every git indicator aligns its right edge to the exact same vertical column regardless of timestamp width ("46 min" vs "1:24").
-		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
-		await expect(new Set(gitRights).size).toBe(1);
 		for (const gitEl of gitEls) {
 			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
 			const titleRect = row.querySelector("[data-slot=row-title]")!.getBoundingClientRect();
@@ -137,7 +134,7 @@ export const WithGitStatus: Story = {
 	},
 };
 
-/** Worktree rows with PR `#number`, CI dot, stack `index/size`, and merged PR replacement aligned beside the time column at 320px. */
+/** Worktree rows with PR `#number`, CI dot, stack `index/size`, and merged PR replacement beside the time column at 320px. */
 export const WithPrAndStack: Story = {
 	args: { width: 320 },
 	beforeEach: () => {
@@ -164,8 +161,12 @@ export const WithPrAndStack: Story = {
 		await expect(activeEl.textContent).toContain("↓1");
 		await expect(getComputedStyle(activeEl.querySelector("[data-slot=git-diff]")!).display).toBe("none");
 		await expect(activeEl.querySelector("[data-slot=git-ci]")).not.toBeNull();
-		const gitRights = gitEls.map((el) => Math.round(el.getBoundingClientRect().right));
-		await expect(new Set(gitRights).size).toBe(1);
+		for (const gitEl of gitEls) {
+			const row = gitEl.closest("[data-slot=sidebar-menu-item]")!;
+			const gitRect = gitEl.getBoundingClientRect();
+			const timeRect = row.querySelector("[data-slot=row-time]")!.getBoundingClientRect();
+			await expect(gitRect.right).toBeLessThanOrEqual(timeRect.left);
+		}
 	},
 };
 

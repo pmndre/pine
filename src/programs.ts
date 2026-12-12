@@ -315,6 +315,7 @@ export class Programs {
 	/** Those of them that an earlier daemon started: this one is not their parent and has to look. */
 	private adopted = new Set<string>();
 	private telling = new Map<string, NodeJS.Timeout>();
+	private probing = new Map<string, NodeJS.Timeout>();
 	private looking?: NodeJS.Timeout;
 	private closed = false;
 	private count = 0;
@@ -381,7 +382,50 @@ export class Programs {
 		this.jobs.delete(job.token);
 		this.jobPorts.delete(job.token);
 		this.adopted.delete(job.token);
+		this.clearProbe(job.token);
 		for (const kind of ["json", "exit"] as const) fs.rmSync(this.record(job.token, kind), { force: true });
+	}
+
+	private clearProbe(token: string): void {
+		const timer = this.probing.get(token);
+		if (!timer) return;
+		clearTimeout(timer);
+		this.probing.delete(token);
+	}
+
+	/** Populates `jobPorts` for running background jobs from a process snapshot so parked servers stay quiet without waiting for `list()`. */
+	private inspectJobPorts(jobs: Background[], snap: Snapshot): void {
+		const groups = jobs.map((job) => ({ job, rows: snap.rows.filter((r) => r.group === job.id) })).filter((g) => g.rows.length > 0);
+		if (!groups.length) return;
+		const pids = groups.flatMap((g) => g.rows.map((r) => r.pid));
+		const ports = snap.ports ? filterPorts(snap.ports, pids) : listening(pids);
+		const changed = new Set<string>();
+		for (const { job, rows } of groups) {
+			const found = [...new Set(rows.flatMap((r) => ports.get(r.pid) ?? []))].sort((a, b) => a - b);
+			const hadPorts = (this.jobPorts.get(job.token)?.length ?? 0) > 0;
+			const hasPorts = found.length > 0;
+			this.jobPorts.set(job.token, found);
+			if (hasPorts) this.clearProbe(job.token);
+			if (hadPorts !== hasPorts) changed.add(job.conversation);
+		}
+		for (const conversation of changed) this.onChange?.(conversation);
+	}
+
+	/** Briefly probes a newly started background command so a dev server that binds a port after startup goes quiet even when its tab is closed. */
+	private schedulePortProbe(job: Background, delays = [2000, 6000]): void {
+		this.clearProbe(job.token);
+		if (this.closed || !delays.length) return;
+		const [delay, ...rest] = delays;
+		const timer = setTimeout(() => {
+			this.probing.delete(job.token);
+			if (this.closed || job.ended || job.stopped || this.jobs.get(job.token) !== job) return;
+			if ((this.jobPorts.get(job.token)?.length ?? 0) > 0) return;
+			const snap = this.snapshot(new Set([job.id]));
+			if (snap) this.inspectJobPorts([job], snap);
+			if (!(this.jobPorts.get(job.token)?.length ?? 0) && rest.length) this.schedulePortProbe(job, rest);
+		}, delay);
+		timer.unref?.();
+		this.probing.set(job.token, timer);
 	}
 
 	/**
@@ -405,6 +449,7 @@ export class Programs {
 		fs.appendFileSync(this.file(o.conversation), `${child.pid}\n`);
 		child.once("exit", (code, signal) => this.settle(job, { code: code ?? undefined, signal: signal ?? undefined, seconds: Math.round((Date.now() - job.started) / 1000) }));
 		this.onChange?.(o.conversation);
+		this.schedulePortProbe(job);
 		return job;
 	}
 
@@ -437,6 +482,7 @@ export class Programs {
 		// A daemon that has stopped notes nothing more: the next one finds the exit code its shell wrote.
 		if (this.closed || job.ended || this.jobs.get(job.token) !== job) return;
 		this.adopted.delete(job.token);
+		this.clearProbe(job.token);
 		job.ended = ended;
 		// What the agent stopped itself, the tool has told it. A conversation that was reset is told nothing.
 		if (job.stopped === "agent" || job.stopped === "reset") {
@@ -509,6 +555,10 @@ export class Programs {
 			if (leader?.group === job.id && leader.command.includes(job.token)) this.adopted.add(job.token);
 			this.look(job);
 		}
+		if (snap && this.adopted.size) {
+			const surviving = [...this.adopted].map((t) => this.jobs.get(t)).filter((j): j is Background => Boolean(j && !j.ended && !j.stopped));
+			if (surviving.length) this.inspectJobPorts(surviving, snap);
+		}
 		if (this.adopted.size && !this.closed) {
 			this.looking = setInterval(() => {
 				for (const token of [...this.adopted]) this.look(this.jobs.get(token)!);
@@ -560,6 +610,8 @@ export class Programs {
 		this.closed = true;
 		for (const timer of this.telling.values()) clearTimeout(timer);
 		this.telling.clear();
+		for (const timer of this.probing.values()) clearTimeout(timer);
+		this.probing.clear();
 		clearInterval(this.looking);
 	}
 
@@ -641,6 +693,7 @@ export class Programs {
 				const hadPorts = (this.jobPorts.get(job.token)?.length ?? 0) > 0;
 				const hasPorts = program.ports.length > 0;
 				this.jobPorts.set(job.token, program.ports);
+				if (hasPorts) this.clearProbe(job.token);
 				if (hadPorts !== hasPorts) portsChanged = true;
 			}
 			// A background command is named by what the agent ran, and the shell that waits for it is not counted.

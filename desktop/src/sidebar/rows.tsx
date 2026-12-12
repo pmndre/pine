@@ -291,7 +291,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 				isActive={on}
 				data-subtask={sub.task}
 				onClick={() => setOpenMobile(false)}
-				className="relative pr-14"
+				className={cn("relative", elapsed && elapsed.length > 5 ? "pr-18" : "pr-14")}
 				render={<ListboxItem value={subtaskKey(sub.task)} label={title} title={tip} />}
 			>
 				<span data-slot="row-slot" className={rowSlot(wide && depth === 0)}><StatusMark standing="working" /></span>
@@ -402,10 +402,14 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	const git = c.worktree ? s.worktreeGit(agent, c.session) : undefined;
 	const showGit = hasGitCounts(git);
 	const gitSummary = git ? gitTitle(git, "worktree") : "";
-	const pad = elapsed?.includes("h")
-		? showAgent
-			? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
-			: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
+	const pad = elapsed
+		? elapsed.length > 5
+			? showAgent
+				? "pr-24 group-has-data-[sidebar=menu-action]/menu-item:pr-24"
+				: "pr-18 group-has-data-[sidebar=menu-action]/menu-item:pr-18"
+			: showAgent
+				? "pr-20 group-has-data-[sidebar=menu-action]/menu-item:pr-20"
+				: "pr-14 group-has-data-[sidebar=menu-action]/menu-item:pr-14"
 		: time
 			? showAgent
 				? "pr-16 group-has-data-[sidebar=menu-action]/menu-item:pr-16"
