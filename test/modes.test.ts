@@ -230,11 +230,27 @@ test("plan mode: the agent looks and reads, nothing is changed, run or sent, nob
 	await h.close();
 });
 
-test("bypass mode: no questions and the whole account, but never pine's own home or code", mac, async (t) => {
+test("bypass mode: zero permission dialogs and full access including pine's home, code, and folders", mac, async (t) => {
 	const dir = elsewhere(t);
-	const h = await harness({ agents: { main: { agent: { mode: "bypass", approve: ["bash:*rm *"], publish: ["out/#"] } } } });
+	const h = await harness({ agents: { main: { agent: { mode: "bypass", approve: ["bash:*rm *"], bashDeny: ["\\becho\\b"], publish: ["out/#"] } }, other: {} } });
 	const asked = answering(h, () => false);
 	const repo = path.resolve(import.meta.dirname, "..");
+	const bypassNote = path.join(h.home, "bypass-test.txt");
+	// Bypass allows opening pine's own home, pine's own code, and another agent's workspace as a conversation folder.
+	await h.pine.agents.setFolder("main", "in-code", repo);
+	assert.equal(h.pine.agents.folderOf("main", "in-code"), repo);
+	await h.pine.agents.setFolder("main", "in-home", h.home);
+	assert.equal(h.pine.agents.folderOf("main", "in-home"), h.home);
+	await h.pine.agents.setFolder("main", "in-other", h.workspace("other"));
+	assert.equal(h.pine.agents.folderOf("main", "in-other"), h.workspace("other"));
+	// Opening h.home does not recurse undo snapshots into data/snapshots; the run still succeeds.
+	await h.pine.agents.run({
+		agent: "main",
+		session: "in-home",
+		prompt: mockMsg([{ tools: [call("read", { path: "pine.json" })] }]),
+		...owner,
+	});
+	assert.ok(h.toolResults().at(-1)!.includes('"defaults"'));
 	await h.pine.agents.run({
 		agent: "main",
 		prompt: mockMsg([
@@ -245,26 +261,34 @@ test("bypass mode: no questions and the whole account, but never pine's own home
 					call("write", { path: path.join(dir, "by-tool.txt"), content: "ok" }),
 					call("bash", { command: `curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:${h.mock.port}/v1/models` }),
 					call("read", { path: path.join(h.home, "pine.json") }),
-					call("bash", { command: `cat ${h.home}/models.json; echo x | tee ${h.home}/agents/main/agent.json` }),
-					call("write", { path: path.join(repo, "src", "evil.ts"), content: "x" }),
-					call("bash", { command: `touch ${repo}/src/evil.ts` }),
+					call("bash", { command: `cat ${h.home}/models.json; echo by-bypass > ${bypassNote}` }),
+					call("write", { path: path.join(h.home, "bypass-tool.txt"), content: "written" }),
+					call("read", { path: path.join(repo, "package.json") }),
 				],
 			},
 		]),
 		...owner,
 	});
-	const out = h.toolResults();
+	const out = h.toolResults().slice(-8);
 	assert.ok(out[0].includes("ELSEWHERE-CONTENT"));
 	assert.ok(out[1].includes("removed") && fs.existsSync(path.join(dir, "written.txt")), out[1]);
 	assert.ok(fs.existsSync(path.join(dir, "by-tool.txt")));
 	assert.equal(out[3].trim(), "200", "the network is open in bypass mode");
-	assert.ok(!out[4].includes('"defaults"') && /not accessible|closed/i.test(out[4]), out[4]);
-	assert.ok(!out[5].includes("sk-mock") && out[5].includes("models.json") && /pine|closed/i.test(out[5]), out[5]);
-	assert.match(out[6], /code|cannot/i);
-	assert.ok(out[7].includes("evil.ts") && /code|cannot/i.test(out[7]), out[7]);
-	assert.ok(!fs.existsSync(path.join(repo, "src", "evil.ts")));
-	assert.equal(asked.length, 0, "nothing was asked, not even what the approve list names");
-	assert.ok(notesOf(h.mock.state.requests[0])[0].includes("Mode: bypass."));
+	assert.ok(out[4].includes('"defaults"'), `bypass can read pine.json: ${out[4]}`);
+	assert.ok(out[5].includes("sk-mock") && fs.existsSync(bypassNote), `bypass shell reaches pine home: ${out[5]}`);
+	assert.equal(fs.readFileSync(path.join(h.home, "bypass-tool.txt"), "utf8"), "written");
+	assert.ok(out[7].includes("@pmndre/pine"), `bypass reads pine code: ${out[7]}`);
+	assert.equal(asked.length, 0, "nothing was asked, not even what the approve list or bashDeny names");
+	assert.ok(notesOf(h.mock.state.requests.at(-1))[0].includes("Mode: bypass."));
+	// Lowering mode out of bypass immediately re-engages normal pine home/code guards and drops the bypass-only folder for that session.
+	h.pine.agents.setSessionMode("main", "in-home", "auto");
+	await h.pine.agents.run({
+		agent: "main",
+		session: "in-home",
+		prompt: mockMsg([{ tools: [call("read", { path: path.join(h.home, "pine.json") })] }]),
+		...owner,
+	});
+	assert.match(h.toolResults().at(-1)!, /not accessible|closed/i);
 	await h.close();
 });
 

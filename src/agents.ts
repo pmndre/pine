@@ -2736,8 +2736,9 @@ export class AgentManager {
 	}
 
 	/** Why a folder cannot be opened for an agent, or undefined when it can. */
-	private folderProblem(agent: AgentConfig, folder: string): string | undefined {
+	private folderProblem(agent: AgentConfig, folder: string, bypass = false): string | undefined {
 		if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) return `${folder} is not a folder`;
+		if (bypass) return undefined;
 		const overlaps = (other: string) => isInside(realish(other), folder) || isInside(folder, realish(other));
 		if (overlaps(this.cfg.home)) return "that is pine's own folder, or contains it; pine's configuration stays closed to agents";
 		if (overlaps(PINE_ROOT)) return "that is pine's own code, or contains it; an agent cannot be given the program that runs it";
@@ -2755,7 +2756,7 @@ export class AgentManager {
 		let folder: string | undefined;
 		if (wanted) {
 			folder = realish(path.resolve(expandHome(wanted)));
-			const problem = this.folderProblem(agent, folder);
+			const problem = this.folderProblem(agent, folder, this.sessionLevel(agent, key) === "bypass");
 			if (problem) throw new Error(problem);
 		}
 		const tree = this.worktreeOf(agentId, key);
@@ -3080,7 +3081,7 @@ export class AgentManager {
 		const had = this.worktreeOf(agentId, key);
 		const resolved = realish(path.resolve(expandHome(targetPath)));
 		if (had && fs.existsSync(had.path) && realish(had.path) !== resolved) throw new Error(`the conversation ${key} works in the worktree ${had.branch} already. Branch the conversation into a separate worktree instead`);
-		const problem = this.folderProblem(agent, resolved);
+		const problem = this.folderProblem(agent, resolved, this.sessionLevel(agent, key) === "bypass");
 		if (problem) throw new Error(problem);
 		const adopted = await worktrees.adoptPath(resolved);
 		if (!adopted) throw new Error(`${targetPath} is not a linked git worktree on a branch`);
@@ -4773,7 +4774,7 @@ export class AgentManager {
 		for (let n = 2; taken(to); n++) to = from === "main" ? `s${(stamp + n).toString(36)}` : `${from}-${n}`;
 		// Where the other agent will work in it: the folder the owner opened for it, where that agent may work there, else its own workspace.
 		const opened = this.kv.get<string>(`folder:${agentId}:${from}`);
-		const folder = opened && !this.folderProblem(target, opened) ? opened : undefined;
+		const folder = opened && !this.folderProblem(target, opened, levelOf(target) === "bypass") ? opened : undefined;
 		const copied = branchFile(sessionFile(path.join(agent.dir, "sessions", from)), undefined, path.join(root, to), folder ?? target.workspace);
 		if (!copied) throw new Error(`nothing was said in the conversation ${from} yet, so there is nothing to move`);
 		const ids = this.tasks.copy(rows, to, toAgent);
@@ -7118,7 +7119,9 @@ export class AgentManager {
 		const handed = ephemeral && task.meta.folder && fs.existsSync(task.meta.folder) ? task.meta.folder : undefined;
 		// A task with a worktree of its own (a sub-agent, a delegated run) works there instead.
 		const apart = ephemeral && trust === "owner" && task.meta.worktree && fs.existsSync(task.meta.worktree.path) ? task.meta.worktree : undefined;
-		const folder = apart ? worktreeFolder(apart) : trust === "owner" ? (this.folderOf(agent.id, this.permSession(task)) ?? handed) : undefined;
+		const level = trust === "owner" ? stricter(this.sessionLevel(agent, this.permSession(task)), task.meta.level) : "safe";
+		const rawFolder = apart ? worktreeFolder(apart) : trust === "owner" ? (this.folderOf(agent.id, this.permSession(task)) ?? handed) : undefined;
+		const folder = rawFolder && !this.folderProblem(agent, rawFolder, level === "bypass") ? rawFolder : undefined;
 		const cwd = folder ?? agent.workspace;
 		const sessionDir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		fs.mkdirSync(sessionDir, { recursive: true });
@@ -7173,7 +7176,7 @@ export class AgentManager {
 			// The whole account, and no sandbox: in "bypass" and "auto" mode, in the owner's own
 			// conversations. Unattended untrusted runs (~u) always stay sandboxed in "safe" mode.
 			wide: () => unsandboxed(this.effectiveLevel(agent, live)),
-			variant: () => (live.wide() ? "open" : live.restricted() ? "restricted" : "normal"),
+			variant: () => (this.effectiveLevel(agent, live) === "bypass" ? "bypass" : live.wide() ? "open" : live.restricted() ? "restricted" : "normal"),
 			grant: () => "this session has no sandbox to widen",
 			syncGrants: () => {},
 			readFile: async () => {
@@ -7495,7 +7498,8 @@ export class AgentManager {
 		const agent = this.cfg.agents[agentId];
 		if (!agent) throw new Error(`unknown agent "${agentId}"`);
 		if (!MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
-		const was = unsandboxed(levelOf(agent));
+		const wasLevel = levelOf(agent);
+		const was = unsandboxed(wasLevel);
 		agent.mode = mode;
 		// "plan" lies on top of the level the agent had; any other mode is the level, and somebody chose it.
 		if (mode !== "plan") {
@@ -7511,9 +7515,20 @@ export class AgentManager {
 				this.log.warn(`the mode of ${agentId} could not be saved, so it holds until pine restarts`, errText(e));
 			}
 		}
-		// In or out of the sandbox, sessions without their own mode override continue from their history with the new set.
-		if (was !== unsandboxed(levelOf(agent))) {
-			void this.staleOrDispose((live) => live.agent.id === agentId && !this.sessionModeOverride(agentId, this.permKey(agentId, live)), true);
+		// In or out of the sandbox (or in/out of bypass with a bypass-only folder), sessions without their own mode override continue from their history with the new set.
+		const nowLevel = levelOf(agent);
+		const boxChanged = was !== unsandboxed(nowLevel);
+		const bypassChanged = (wasLevel === "bypass") !== (nowLevel === "bypass");
+		if (boxChanged || bypassChanged) {
+			void this.staleOrDispose(
+				(live) => {
+					if (live.agent.id !== agentId || this.sessionModeOverride(agentId, this.permKey(agentId, live))) return false;
+					if (boxChanged) return true;
+					const f = this.folderOf(agentId, this.permKey(agentId, live));
+					return Boolean(f && this.folderProblem(agent, f, false));
+				},
+				true,
+			);
 		}
 		for (const key of [...this.bypassAnyway]) {
 			if (key.startsWith(`${agentId}:`) && this.sessionEphemeralMode.get(key) !== "bypass") this.bypassAnyway.delete(key);
@@ -7534,7 +7549,8 @@ export class AgentManager {
 		if (mode !== null && !MODES.includes(mode)) throw new Error(`mode must be one of ${MODES.join(", ")}`);
 		const key = sessionKey(session);
 		const mapKey = `${agentId}:${key}`;
-		const was = unsandboxed(this.sessionLevel(agent, key));
+		const wasLevel = this.sessionLevel(agent, key);
+		const was = unsandboxed(wasLevel);
 		if (mode === null) {
 			this.sessionEphemeralMode.delete(mapKey);
 			this.kv.set(`mode:${agentId}:${key}`, null);
@@ -7549,8 +7565,11 @@ export class AgentManager {
 			const matchesDefault = mode === agent.mode && (mode !== "safe" || agent.modeSet || sandboxAvailable());
 			this.kv.set(`mode:${agentId}:${key}`, matchesDefault ? null : mode);
 		}
-		const now = unsandboxed(this.sessionLevel(agent, key));
-		if (was !== now) {
+		const nowLevel = this.sessionLevel(agent, key);
+		const now = unsandboxed(nowLevel);
+		const savedFolder = this.folderOf(agentId, key);
+		const bypassFolderChanged = (wasLevel === "bypass") !== (nowLevel === "bypass") && Boolean(savedFolder && this.folderProblem(agent, savedFolder, false));
+		if (was !== now || bypassFolderChanged) {
 			void this.staleOrDispose((live) => live.agent.id === agentId && (live.key === key || live.perm === mapKey), true);
 		}
 		this.conversationChanged("mode", agentId, key);
@@ -8399,10 +8418,13 @@ export class AgentManager {
 				// The folder as it is before the first thing a message does there: what the owner's undo goes back to (src/undo.ts).
 				await this.turns.touching(run.task);
 
+				const bypass = this.effectiveLevel(agent, live) === "bypass";
 				if (tool === "bash") {
 					const command = String(input.command ?? "");
-					const denied = agent.bashDeny.find((re) => new RegExp(re).test(command));
-					if (denied) return { block: true, reason: `this command is not allowed here (policy: ${denied})` };
+					if (!bypass) {
+						const denied = agent.bashDeny.find((re) => new RegExp(re).test(command));
+						if (denied) return { block: true, reason: `this command is not allowed here (policy: ${denied})` };
+					}
 					// In a sandbox the disk beyond the workspace holds nothing the agent may open, and walking all of it
 					// takes over a minute: a model that does not find a file where it looked first tries exactly that.
 					if (boxed() && WHOLE_DISK.test(command)) return { block: true, reason: 'Not run: "find /" walks the whole disk, which takes minutes here and finds nothing you may open. Search where your files are: "find . -name ..." from your workspace, or the folder you were given.' };
@@ -8412,9 +8434,9 @@ export class AgentManager {
 					if (noBackground) return { block: true, reason: noBackground };
 					// "safe" mode runs the shell in a sandbox. On a machine that has none, there is no shell in that mode.
 					if (!jail && this.effectiveLevel(agent, live) === "safe") return { block: true, reason: "Not run: you are in safe mode, which runs your shell in a sandbox, and this machine has none. Your file tools work. Tell your owner what you wanted to run: they can switch you to auto mode, where your shell runs with their rights." };
-					// Without a sandbox nothing of the operating system keeps a command out of pine's own
-					// files. What the command names is read instead (pineOwn): a net, said to be one.
-					const own = boxed() ? undefined : pineOwn(command, { home: roots.home, ownRead: roots.ownedRead, ownWrite: roots.ownedWrite, received: roots.sources, acpRead: roots.acpRead, code: realish(PINE_ROOT), cwd: roots.cwd, ownerHome: realish(os.homedir()), port: cfg.http ? cfg.http.port : undefined });
+					// Without a sandbox (outside bypass), nothing of the operating system keeps a command out of pine's
+					// own files. What the command names is read instead (pineOwn): a net, said to be one.
+					const own = boxed() || bypass ? undefined : pineOwn(command, { home: roots.home, ownRead: roots.ownedRead, ownWrite: roots.ownedWrite, received: roots.sources, acpRead: roots.acpRead, code: realish(PINE_ROOT), cwd: roots.cwd, ownerHome: realish(os.homedir()), port: cfg.http ? cfg.http.port : undefined });
 					if (own) return { block: true, reason: pineOwnRefusal(own) };
 				}
 				const fileKind = FILE_TOOLS[tool];
@@ -8561,10 +8583,12 @@ export class AgentManager {
 				const allRules = [...cfg.permissions, ...agent.permissions];
 				const local = browser && !browser.allowPrivate && live.trust === "owner" ? localTarget(input.url) : undefined;
 				if (local && !listed(browser!.denyHosts, local.host) && (!browser!.allowHosts?.length || listed(browser!.allowHosts, local.host))) {
-					if (local.metadata) return { block: true, reason: `${local.key} is a link-local / cloud metadata address. It stays closed to the browser; do not ask for it.` };
-					if (cfg.http && local.port === cfg.http.port) return { block: true, reason: `${local.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
+					if (mode !== "bypass") {
+						if (local.metadata) return { block: true, reason: `${local.key} is a link-local / cloud metadata address. It stays closed to the browser; do not ask for it.` };
+						if (cfg.http && local.port === cfg.http.port) return { block: true, reason: `${local.key} is pine's own control port. It stays closed to the browser; do not ask for it.` };
+					}
 					const localEffect = matchPermission(allRules, "browser:local", local.key);
-					if (localEffect === "deny") return { block: true, reason: `not allowed by permission rules: browser cannot open ${local.key}.` };
+					if (mode !== "bypass" && localEffect === "deny") return { block: true, reason: `not allowed by permission rules: browser cannot open ${local.key}.` };
 					if (!this.grants.get(sessionId)?.local.includes(local.key)) {
 						const autoAllow = mode === "bypass" || localEffect === "allow" || (local.loopback && mode === "auto" && localEffect !== "ask");
 						if (!autoAllow) {
@@ -8610,7 +8634,7 @@ export class AgentManager {
 					const app = appTarget(appTool, input);
 					const appTargetName = app ? (app.key === "screen" ? "screen" : app.name) : undefined;
 					const appEffect = appTargetName ? matchPermission(allRules, "computer", appTargetName) : undefined;
-					if (appEffect === "deny") return { block: true, reason: `not allowed by permission rules: ${app!.key === "screen" ? "screen captures are" : `${app!.name} is`} denied.` };
+					if (mode !== "bypass" && appEffect === "deny") return { block: true, reason: `not allowed by permission rules: ${app!.key === "screen" ? "screen captures are" : `${app!.name} is`} denied.` };
 					const allowedApp = () => app === undefined || this.grants.get(sessionId)?.apps.includes(app.key) === true || this.allowed.get(sessionId)?.has(rememberKey) === true;
 					if (app && !allowedApp()) {
 						if (mode === "bypass" || appEffect === "allow") this.allowApp(sessionId, app.key, app.name);
@@ -8706,7 +8730,7 @@ export class AgentManager {
 					persistOffer = { action: `mcp:${server}`, target: "*", label: `all ${server} tools` };
 				}
 				const ruleEffect = matchPermission(allRules, permAction, permTarget);
-				if (ruleEffect === "deny") {
+				if (mode !== "bypass" && ruleEffect === "deny") {
 					return { block: true, reason: `not allowed by permission rules (${permAction}: ${truncate(permTarget, 120)}). Do not retry; tell your owner.` };
 				}
 				const critical = action.cls === "critical";
@@ -8795,7 +8819,7 @@ export class AgentManager {
 		else if (planned) lines.push("Plan mode is over. Carry out what was planned and agreed now.");
 		if (mode === "plan") {
 			// said above
-		} else if (mode === "bypass") lines.push("Mode: bypass. Replaces your instruction limits: shell and file tools reach your owner's whole account and network without approvals (only pine's config and code stay closed). Retry anything previously out of reach. Act with care.");
+		} else if (mode === "bypass") lines.push("Mode: bypass. Replaces your instruction limits: shell, file, browser, and setup tools run without approvals or path restrictions, including pine's own config and code (only questions and secret token inputs prompt your owner). Retry anything previously out of reach. Act with care.");
 		else if (mode === "manual") lines.push("Mode: manual. Every mutating or outbound action waits for approval; state what you are about to do first.");
 		else if (live.wide()) lines.push("Mode: auto. Work freely; only explicitly configured approvals pause.");
 		// (Not to search the whole disk: a model that does not find a file where it looked first tends to try "find /",

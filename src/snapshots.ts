@@ -124,6 +124,8 @@ export class Snapshots {
 	}
 
 	private async place(root: string): Promise<Place> {
+		const store = realish(this.dir);
+		if (isInside(root, store) || isInside(store, root)) throw new Error(`${root} overlaps pine's snapshot store`);
 		const known = this.places.get(root);
 		if (known && Date.now() - known.at < 10_000 && fs.existsSync(path.join(known.dir, "HEAD"))) return known;
 		const dir = placeOf(this.dir, root);

@@ -7047,7 +7047,6 @@ export class Store extends Model {
 		let attachedMode = false;
 
 		const rollback = async () => {
-			if (attachedMode) await api.setMode(tab.agent, null, tab.session).catch(() => {});
 			if (attachedReasoning) await api.setThinking(tab.agent, null, tab.session).catch(() => {});
 			if (attachedModel) await api.setModel(tab.agent, null, tab.session).catch(() => {});
 			if (attachedGroup) {
@@ -7063,6 +7062,7 @@ export class Store extends Model {
 				this.bumpOwnFolder(key, 1);
 				await api.setFolder(tab.agent, tab.session, null).catch(() => this.bumpOwnFolder(key, -1));
 			}
+			if (attachedMode) await api.setMode(tab.agent, null, tab.session).catch(() => {});
 			tab.folder = setup.folder;
 			tab.repo = setup.repo;
 			tab.draftSetup = setup;
@@ -7075,6 +7075,17 @@ export class Store extends Model {
 		};
 
 		try {
+			// Apply mode before folder so bypass drafts can open pine's own code or home folder.
+			if (tab.mode) {
+				const gen = this.propState("mode", tab.agent, tab.session);
+				const write = ++gen.write;
+				const res = await api.setMode(tab.agent, tab.mode, tab.session);
+				attachedMode = true;
+				if (gen.write === write) {
+					gen.follow++;
+					tab.mode = res.override;
+				}
+			}
 			if (setup.folder) {
 				this.bumpOwnFolder(key, 1);
 				try {
@@ -7124,16 +7135,6 @@ export class Store extends Model {
 				if (gen.write === write) {
 					gen.follow++;
 					tab.reasoning = res.override;
-				}
-			}
-			if (tab.mode) {
-				const gen = this.propState("mode", tab.agent, tab.session);
-				const write = ++gen.write;
-				const res = await api.setMode(tab.agent, tab.mode, tab.session);
-				attachedMode = true;
-				if (gen.write === write) {
-					gen.follow++;
-					tab.mode = res.override;
 				}
 			}
 		} catch (e) {

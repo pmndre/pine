@@ -16,7 +16,7 @@ import { addServer, findServer, mcpEnvName, piMcp, removeServer, splitCommand, v
 import { addDecision, checkDecision, decisionsText, removeDecision, signInTypesafe, signOutTypesafe, TYPESAFE, usersOf, whereIs } from "./decisions.ts";
 import { login, logout, type Prompter } from "./login.ts";
 import { setEnv } from "./env-file.ts";
-import { type ApprovalDetails, type ApprovalFact, type ApprovalRequest, attachLongText, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
+import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, attachLongText, isInside, levelOf, type QuestionOption, realish, skillFolders } from "./security.ts";
 import { isKeyed, SEARCH, searchLine, signInSearch, signOutSearch } from "./search.ts";
 import { type Part, pineManual, showRead, showSearch } from "./manual.ts";
 import { addModelServer, checkServerName, listModelServers, lookAt, modelServerUsers, removeModelServer, type ServerModel, servedBy, serverUrl, setDefaultLimits } from "./models.ts";
@@ -1505,10 +1505,12 @@ export function pineTools(manager: AgentManager, agent: AgentConfig, live: Live,
 	};
 	/** Ask the owner. They see `summary` and `why` and say yes or no. */
 	/** Put something to the owner. With `inputs` they also type values that must not pass through a model, which come back in the decision. */
-	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean }>, details?: ApprovalDetails) => {
+	const confirm = (tool: string, summary: string, why: string, signal: AbortSignal | undefined, inputs?: Array<{ name: string; label: string; secret?: boolean }>, details?: ApprovalDetails): Promise<ApprovalDecision> => {
 		const r = run();
 		// A sub-agent never waits for the owner (the gate in coreExtension says the same).
 		if (profile.leaf) throw new Error(SUBAGENT_CANNOT_ASK);
+		// Bypass mode has zero permission dialogs — only dialogs collecting secrets/tokens from the owner.
+		if (live.mode() === "bypass" && !inputs?.length) return Promise.resolve({ allow: true, by: "bypass" });
 		return manager.askApproval(agent, live, r, { agent: asker, task: r.task.id, root: r.task.meta.root ?? r.task.id, tool, summary, ...(details ? { details } : {}), why, tainted: Boolean(live.tainted), ...(inputs?.length ? { inputs } : {}) }, signal);
 	};
 	/** Ask the owner when `ask` holds, throwing `refused(by)` if they decline. Returns whether they were asked. */

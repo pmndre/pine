@@ -163,18 +163,19 @@ export function received(cfg: PineConfig, roots: Roots, dirs: string[]): string[
  * How far a call reaches.
  * normal:     the agent's own folders, inside the sandbox ("safe" and "manual").
  * restricted: the same, and its instruction files are read-only (the run has handled outside content).
- * open:       no sandbox: the whole user account ("auto" and "bypass", in a conversation of the
- *             owner's). pine's home and pine's own code stay closed, by the checks in this file
- *             and in actions.ts, not by the operating system.
+ * open:       no sandbox: the whole user account ("auto", in a conversation of the owner's).
+ *             pine's home and pine's own code stay closed, by the checks in this file and in
+ *             actions.ts, not by the operating system.
  * open-restricted: the same reach, in a conversation that has read outside content. Writing
  *             agent instruction files or git hooks and configuration asks the owner through the gate.
+ * bypass:     no sandbox and no path restrictions ("bypass", in an owner conversation).
  */
-export type SandboxVariant = "normal" | "restricted" | "open" | "open-restricted";
-export const isOpen = (v: SandboxVariant | boolean): v is "open" | "open-restricted" => v === "open" || v === "open-restricted";
+export type SandboxVariant = "normal" | "restricted" | "open" | "open-restricted" | "bypass";
+export const isOpen = (v: SandboxVariant | boolean): v is "open" | "open-restricted" | "bypass" => v === "open" || v === "open-restricted" || v === "bypass";
 /** The two variants a sandbox is made for. `true` is "restricted", `false` "normal". */
 export type Boxed = "normal" | "restricted" | boolean;
 
-/** pine's own program files. Never writable by an agent, in any mode. */
+/** pine's own program files. Never writable by an agent outside bypass mode. */
 const PINE_CODE = realish(PINE_ROOT);
 
 /** Why a file tool may not touch `target`, or undefined when it may. */
@@ -197,6 +198,7 @@ export const BETWEEN_AGENTS =
 	'Agents never open each other\'s files. To get files from that agent, hand it a task with delegate that says which files you need: it gives you copies with give_files, and the answer says where they are. To give it files of yours, name them in "files" of delegate.';
 
 export function checkPath(roots: Roots, kind: "read" | "write", given: string, cwd: string, variant: SandboxVariant | boolean): string | undefined {
+	if (variant === "bypass") return undefined;
 	const target = tilde(given);
 	const p = realish(path.isAbsolute(target) ? target : path.join(cwd, target));
 	// The file tools take a relative path from where they start (`roots.cwd`), whatever `cwd` says.

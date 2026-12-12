@@ -184,12 +184,12 @@ boundaries.**
    Recipient/topic checks live in the source type itself (never prompts/routes/`send`). Watchers
    (`mail`, `slack`, `matrix`, `discord`, `zulip`) are never `talks`/`toOwner`; `read_source` checks
    listening scope; `add_source_type` and `extensions` (`test/extensions.test.ts`) are
-   main-agent-only, confirmed in every mode, and run daemon-owned copies.
+   main-agent-only, confirmed outside `bypass`, and run daemon-owned copies.
 8. **Web access never reaches the local network** ([Rule 8](docs/dev/invariants.md#rule-8-web-access-never-reaches-the-local-network)).
-   `publicOnlyAgent`, browser guard proxy + `ALWAYS_BLOCKED` + `NO_WAY_AROUND`; cloud metadata IPs
-   (`isMetadataHost`) and pine's control port are hard-blocked in every mode (even `bypass`);
+   `publicOnlyAgent`, browser guard proxy + `ALWAYS_BLOCKED` + `NO_WAY_AROUND`; outside `bypass`,
+   cloud metadata IPs (`isMetadataHost`) and pine's control port are hard-blocked;
    loopback auto-allows in `auto`/`bypass` and LAN targets require owner approval or a
-   `browser:local` rule. Embedded desktop browser tabs, view door, `http` `render`, and Chrome
+   `browser:local` rule (skipped in `bypass`). Embedded desktop browser tabs, view door, `http` `render`, and Chrome
    extension (`test/chrome.test.ts`) preserve isolation and owner-hand guards.
 9. **The terminal UI shows where a link goes** ([Rule 9](docs/dev/invariants.md#rule-9-the-terminal-ui-shows-where-a-link-goes)).
    Keep markdown hyperlinks off so link URLs print visibly; `Linked` only linkifies printed `http(s)`.
@@ -293,7 +293,7 @@ for existing harness stand-ins and test-only env vars.
 - **Voice (`src/tui/voice.ts`)**: on-device only, control-char cleaned, never auto-sent.
 - **UI links & media**: never auto-fetch URLs from answers; serve only intended media endpoints.
 - **Sources**: only `emit`, never run agents directly; watchers pass structured fields (`RouteConfig.whole`), only `talks` arrives as bare text.
-- **Gate order**: lives solely in `coreExtension` (`src/agents.ts`) — `bash` pre-checks (`pineOwn`, `bashDeny`, timeout) -> plan mode -> sandbox/path/browser/computer gates -> `matchPermission()` (`deny` -> `bypass` -> `allow`) -> `approve` list -> `ask` -> Hard Red Lines (`critical`) -> read-only / remembered "always" -> `manual`.
+- **Gate order**: lives solely in `coreExtension` (`src/agents.ts`) — `bash` pre-checks (outside `bypass`: `bashDeny`, `pineOwn`; timeout) -> plan mode -> sandbox/path/browser/computer gates (skipped/auto-allowed in `bypass`) -> `bypass` passes -> `matchPermission()` (`deny` -> `allow`) -> `approve` list -> `ask` -> Hard Red Lines (`critical`) -> read-only / remembered "always" -> `manual`.
 - **Docs in step**: update `docs/references/` with behaviour changes, and register new reference files in `docs/SKILL.md` and `README.md`.
 
 ## Agent skills
