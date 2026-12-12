@@ -9,6 +9,8 @@ The official service at `https://pine-main.drcmda.workers.dev` hosts the web cli
 
 ## Using it
 
+On HTTPS deployments, use **Install Pine** in a supported browser or **Share → Add to Home Screen** on iPhone and iPad. Launching the icon opens the deployment without a pairing code. If the standalone app has separate site data, pair it once from its own window.
+
 | Topic | Detail |
 |---|---|
 | Supported browsers | Chrome 137+, Firefox 130+, or Safari 17+ (WebCrypto Ed25519 required; unsupported browsers are told so) |
