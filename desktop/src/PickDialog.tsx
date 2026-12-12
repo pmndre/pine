@@ -79,7 +79,7 @@ export function PickDialog({ p }: { p: Picker }) {
 				<DialogTitle>{p.title}</DialogTitle>
 				<DialogDescription>{description}</DialogDescription>
 			</DialogHeader>
-			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className="top-1/3 translate-y-0 overflow-hidden rounded-xl! p-0 sm:max-w-xl">
+			<DialogContent ref={popup} initialFocus={initialFocus} showCloseButton={false} className="top-1/3 translate-y-0 overflow-hidden rounded-4xl! p-0 sm:max-w-xl">
 				{list}
 			</DialogContent>
 		</Dialog>

@@ -179,11 +179,11 @@ page or a picture keeps its own colours.
 
 **One menu look everywhere.** Every menu — dropdowns, right-click context menus (drawn by the page
 in `src/components/page-menu.tsx`, never native OS popups), selects, comboboxes, and searchable
-command pickers — shares the same comfortable spacing (`p-1.5` outer frame, `px-2.5 py-1.5` items
-with `gap-2`, `my-1.5` separators) and the same theme colors (`--popover` surface, neutral gray
-`--accent` highlight, keeping semantic colors such as `--destructive` only where an action calls
-for them). This is enforced on menu `data-slot`s in `src/index.css` so stock `components/ui/` stays
-untouched.
+command pickers — shares `base-luma`'s comfortable spacing (`p-1.5` outer frame, `rounded-3xl`
+popovers, `rounded-2xl` `px-3 py-2` items with `gap-2.5`, `my-1.5` separators) and the same theme
+colors (`--popover` surface, neutral gray `--accent` highlight, keeping semantic colors such as
+`--destructive` only where an action calls for them). The remaining gaps in `Select` and `Command`
+are aligned on menu `data-slot`s in `src/index.css` so stock `components/ui/` stays untouched.
 
 ## A control means one thing
 

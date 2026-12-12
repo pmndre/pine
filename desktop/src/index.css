@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
 
 /* Streamdown draws answers with utilities of its own, which Tailwind finds only where it is told to look. */
 @source "../node_modules/streamdown/dist/*.js";
@@ -116,10 +117,11 @@
 	}
 }
 
-/* The system's own fonts. Static, so that they are on the root for script too: the code editor and the terminal
-   (CodePanel.tsx, Terminal.tsx) read them there, where Tailwind cannot see a utility that uses them. */
+/* Self-hosted Inter Variable (base-luma preset) with system fallbacks. Static, so that they are on the root for
+   script too: the code editor and the terminal (CodePanel.tsx, Terminal.tsx) read them there, where Tailwind
+   cannot see a utility that uses them. */
 @theme static {
-	--font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+	--font-sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
 	--font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
@@ -280,7 +282,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	}
 	/* The page is an app's window: it never scrolls as a whole, and its text is not picked up like a document's. */
 	body {
-		@apply overflow-hidden bg-background text-foreground antialiased select-none cursor-default;
+		@apply overflow-hidden antialiased select-none cursor-default bg-background text-foreground;
 	}
 	/* When a native backdrop material is active, the window's material shows through the page. */
 	html[data-translucent="true"] body {
@@ -311,7 +313,7 @@ html[data-translucent="true"] [data-slot="avatar-group"] {
 	[data-base-ui-portal] > [role="presentation"][data-base-ui-inert] {
 		z-index: 50;
 	}
-	/* Command inside a PopoverContent inherits the popover's rounded-lg corners instead of command.tsx's rounded-xl!. */
+	/* Command inside a PopoverContent inherits the popover's rounded-3xl corners instead of command.tsx's rounded-4xl. */
 	[data-slot="popover-content"] > [data-slot="command"] {
 		border-radius: inherit !important;
 	}
@@ -601,17 +603,13 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 	color: var(--section-ink);
 }
 
-/* Unified menus: comfortable spacing and one gray highlight (`--accent`) across every menu kind
-   (dropdowns, right-click context menus, selects, comboboxes, and searchable command pickers).
-   Destructive items keep `--destructive` and its soft highlight tint. Outside any layer so it wins
-   over stock shadcn utilities in `components/ui/` without modifying `ui/`. */
+/* Unified menus: base-luma already gives dropdowns, context menus, selects, and comboboxes matching
+   p-1.5 frames, rounded-3xl popovers, and rounded-2xl px-3 py-2 gap-2.5 items. Here we align the
+   remaining differences in Select (outer listbox padding vs group padding) and Command (outer p-1.5,
+   gap-2.5, neutral --accent highlight, and destructive tint) so all five menu kinds look identical.
+   Outside any layer so it wins over stock shadcn utilities in `components/ui/` without modifying `ui/`. */
 :is(
-	[data-slot="dropdown-menu-content"],
-	[data-slot="dropdown-menu-sub-content"],
-	[data-slot="context-menu-content"],
-	[data-slot="context-menu-sub-content"],
 	[data-slot="select-content"] > [role="listbox"],
-	[data-slot="combobox-list"]:not([data-empty]),
 	[data-slot="command"]
 ) {
 	padding: 0.375rem;
@@ -623,78 +621,11 @@ button[data-slot="badge"][data-variant="outline"]:hover {
 [data-slot="command-group"] + [data-slot="command-group"] {
 	margin-top: 0.375rem;
 }
-[data-slot="combobox-content"] > [data-slot="input-group"] {
-	margin: 0.375rem 0.375rem 0;
-}
 [data-slot="command-input-wrapper"] {
 	padding: 0 0 0.375rem;
 }
-:is(
-	[data-slot="dropdown-menu-item"],
-	[data-slot="dropdown-menu-sub-trigger"],
-	[data-slot="context-menu-item"],
-	[data-slot="context-menu-sub-trigger"],
-	[data-slot="command-item"]
-) {
-	padding: 0.375rem 0.625rem;
-	gap: 0.5rem;
-	border-radius: var(--radius-md);
-}
-:is(
-	[data-slot="dropdown-menu-checkbox-item"],
-	[data-slot="dropdown-menu-radio-item"],
-	[data-slot="context-menu-checkbox-item"],
-	[data-slot="context-menu-radio-item"],
-	[data-slot="select-item"],
-	[data-slot="combobox-item"]
-) {
-	padding-block: 0.375rem;
-	padding-inline-start: 0.625rem;
-	padding-inline-end: 2.25rem;
-	gap: 0.5rem;
-	border-radius: var(--radius-md);
-}
-:is(
-	[data-slot="dropdown-menu-item"],
-	[data-slot="dropdown-menu-sub-trigger"],
-	[data-slot="dropdown-menu-checkbox-item"],
-	[data-slot="dropdown-menu-radio-item"],
-	[data-slot="dropdown-menu-label"],
-	[data-slot="context-menu-item"],
-	[data-slot="context-menu-sub-trigger"],
-	[data-slot="context-menu-checkbox-item"],
-	[data-slot="context-menu-radio-item"],
-	[data-slot="context-menu-label"]
-)[data-inset="true"] {
-	padding-inline-start: 2rem;
-}
-:is(
-	[data-slot="dropdown-menu-checkbox-item-indicator"],
-	[data-slot="dropdown-menu-radio-item-indicator"],
-	[data-slot="context-menu-checkbox-item"] > span.absolute,
-	[data-slot="context-menu-radio-item"] > span.absolute,
-	[data-slot="select-item"] > span.absolute,
-	[data-slot="combobox-item"] > span.absolute
-) {
-	right: 0.625rem;
-}
-:is(
-	[data-slot="dropdown-menu-label"],
-	[data-slot="context-menu-label"],
-	[data-slot="select-label"],
-	[data-slot="combobox-label"],
-	[data-slot="command-group"] [cmdk-group-heading]
-) {
-	padding: 0.375rem 0.625rem;
-}
-:is(
-	[data-slot="dropdown-menu-separator"],
-	[data-slot="context-menu-separator"],
-	[data-slot="select-separator"],
-	[data-slot="combobox-separator"]
-) {
-	margin-inline: -0.375rem;
-	margin-block: 0.375rem;
+[data-slot="command-item"] {
+	gap: 0.625rem;
 }
 [data-slot="command-separator"] {
 	margin-inline: 0;
