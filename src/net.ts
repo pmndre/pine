@@ -92,12 +92,16 @@ export function publicOnlyAgent(timeoutMs: number, allowPrivate = false): Agent 
 			return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
 		});
 	// Node's net.connect skips `lookup` when given an IP literal, so wrap the connector and check literals here too.
+	// undici's Client forwards `opts.allowH2 = false` to custom connectors when a request must use HTTP/1.1 (e.g. a
+	// WebSocket upgrade fallback from HTTP/2 or an explicit allowH2: false dispatch), while buildConnector locks ALPN
+	// at construction time. Keep an HTTP/1.1-only connector so those requests do not negotiate h2.
 	const baseConnect = buildConnector({ lookup } as any);
+	const http1Connect = buildConnector({ lookup, allowH2: false } as any);
 	return new Agent({
 		connect: (opts: any, cb: any) => {
 			const host = String(opts?.hostname ?? "").replace(/^\[|\]$/g, "");
 			if (!allowPrivate && net.isIP(host) !== 0 && isPrivateAddress(host)) return cb(new Error(`${opts.hostname} is a private address`), null);
-			return baseConnect(opts, cb);
+			return (opts?.allowH2 === false ? http1Connect : baseConnect)(opts, cb);
 		},
 		headersTimeout: timeoutMs,
 		bodyTimeout: timeoutMs,
