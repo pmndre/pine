@@ -9,7 +9,7 @@ import type { ToolCallsMode } from "./work-runs.ts";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "@/components/ui/toast";
 import { type AgentDetail, type AgentInfo, api, bytesOf, type BackgroundJob, type BrowserState, type CompactionMeta, type KeptQuestion, type Notice, type Approval, type AskedQuestion, type Conversation, type CostUse, type GitBrief, type GitPrBrief, type GitStackBrief, type GoalInfo, type RepoBranches, type SwarmInfo, type GroupList, media, type WorktreeInfo, type WorktreeMade, type WorktreeNudge, type BoardBrief, type PineEvent, type Program, type QueuedTask, type Quota, type Skill, type Stats, type Task, type Todo, type TranscriptEntry } from "./api.ts";
-import { approvalKind, type AttentionFilter, type AttentionGroupBy, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval } from "./attention.ts";
+import { approvalKind, type AttentionFilter, type AttentionItem, type AttentionProvenance, folderLabelOf, isYesNoApproval } from "./attention.ts";
 import { bridge, orderShareAgents, type AppState, type ChromeLayout, type IncomingShare, type NotifyOptions, type Prefs, type ServiceState, type ShareTarget, type SidebarLayout, type Update, type WindowAppearance, type WindowAppearanceSupport, type WindowDraft, type WindowLayout, type WindowTabRef, type WindowWidths } from "./bridge.ts";
 import { formatApprovalNotification, formatDoneNotification, formatQuestionNotification } from "../electron/notifications.ts";
 import { cleanAppearance, isTranslucentMaterial } from "../electron/window-appearance.ts";
@@ -982,7 +982,6 @@ export class Store extends Model {
 	attentionOpen = false;
 	/** Key (`a:<id>` or `q:<agent>:<session>:<task>`) to expand and scroll into view inside the Attention drawer. */
 	attentionFocus?: string;
-	attentionGroupBy: AttentionGroupBy = "agent";
 	attentionFilter: AttentionFilter = "all";
 	/** Every open approval across all agents and conversations, even ones without an open tab. */
 	allApprovals = new Map<string, { req: Approval; at: number }>();
@@ -8380,12 +8379,6 @@ export class Store extends Model {
 	toggleAttention(): void {
 		if (this.attentionOpen) this.closeAttention();
 		else this.openAttention();
-	}
-
-	setAttentionGroupBy(by: AttentionGroupBy): void {
-		if (this.attentionGroupBy === by) return;
-		this.attentionGroupBy = by;
-		this.touch();
 	}
 
 	setAttentionFilter(filter: AttentionFilter): void {

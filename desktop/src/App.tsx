@@ -940,7 +940,7 @@ function GroupBar({ g, sides, column }: { g: dock.Group; sides: dock.Sides; colu
 		<header
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && "pr-window-controls")}
+			className={cn("flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !s.attentionOpen && "pr-window-controls")}
 		>
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" noDrag /> : null}

@@ -19,12 +19,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Input } from "@/components/ui/input";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
+import { Item, ItemActions, ItemDescription, ItemFooter, ItemGroup, ItemMedia, ItemTitle } from "@/components/ui/item";
 import { Kbd } from "@/components/ui/kbd";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -35,11 +36,9 @@ import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
 import {
 	type AttentionFilter,
-	type AttentionGroup,
-	type AttentionGroupBy,
 	type AttentionItem,
-	groupAttentionItems,
 	matchesAttentionFilter,
+	summarizeAttention,
 } from "./attention.ts";
 import { store, useModel } from "./model.ts";
 import { oneLine, shortcut } from "./text.ts";
@@ -67,21 +66,21 @@ function WhyLines({ req }: { req: Approval }) {
 	);
 }
 
+/** Single-line preview for collapsed drawer rows and the trigger hover overview. */
+function itemPreview(item: AttentionItem): string {
+	if (item.req) return oneLine(approvalHeadline(item.req));
+	return oneLine(item.turn?.questions[0]?.question ?? "Waiting for your answer");
+}
+
 /**
- * Full provenance breadcrumb shown on every toast and drawer item:
+ * Full provenance breadcrumb shown consistently on every toast and drawer item:
  * Agent avatar + name › Group › Folder (branch) › Session ↗
  */
 function ProvenanceLine({
 	item,
-	hideAgent = false,
-	hideGroup = false,
-	hideFolder = false,
 	onJump,
 }: {
 	item: AttentionItem;
-	hideAgent?: boolean;
-	hideGroup?: boolean;
-	hideFolder?: boolean;
 	onJump?: () => void;
 }) {
 	const s = useModel(store);
@@ -92,19 +91,17 @@ function ProvenanceLine({
 		parts.push(<span key={key} className="inline-flex min-w-0 items-center gap-1">{node}</span>);
 	};
 
-	if (!hideAgent) {
-		push(
-			<>
-				<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
-				<span className="truncate font-medium text-foreground">{item.agent}</span>
-			</>,
-			"agent",
-		);
+	push(
+		<>
+			<AgentAvatar agent={{ id: item.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
+			<span className="truncate font-medium text-foreground">{item.agent}</span>
+		</>,
+		"agent",
+	);
+	if (item.group) {
+		push(<span className="truncate text-muted-foreground" title={`Group: ${item.group}`}>{item.group}</span>, "group");
 	}
-	if (!hideGroup && item.group) {
-		push(<span className="truncate text-muted-foreground">{item.group}</span>, "group");
-	}
-	if (!hideFolder && item.folderLabel) {
+	if (item.folderLabel) {
 		push(
 			<>
 				<FolderIcon className="size-3 shrink-0 text-muted-foreground" />
@@ -115,8 +112,6 @@ function ProvenanceLine({
 			</>,
 			"folder",
 		);
-	} else if (hideFolder && item.branch) {
-		push(<span className="truncate font-mono text-xs text-faint">{item.branch}</span>, "branch");
 	}
 	if (item.sessionTitle) {
 		push(
@@ -424,42 +419,120 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 
 /**
  * Compact top-bar pill (`BellIcon` + waiting count) reachable from every tab and window layout.
- * Opens or closes the docked Attention drawer (`⇧⌘N`).
+ * Hidden while the Attention drawer is open. Hovering opens an overview card (matching `ContextUsage`)
+ * with counts by type and a per-agent breakdown; clicking opens the docked Attention drawer (`⇧⌘N`).
  */
 export function AttentionTrigger({ noDrag }: { noDrag?: boolean }) {
 	const s = useModel(store);
-	const count = s.attentionCount();
-	const open = s.attentionOpen;
+	if (s.attentionOpen) return null;
+	const items = s.attentionItems();
+	const summary = summarizeAttention(items);
+	const count = summary.total;
 	const label = count > 0 ? `Needs you (${count})` : "Attention";
+	const previewAgents = summary.byAgent.slice(0, 5);
+	const extraAgents = Math.max(0, summary.byAgent.length - previewAgents.length);
+
 	return (
-		<HoverTooltip>
-			<TooltipTrigger
+		<HoverCard>
+			<HoverCardTrigger
+				delay={10}
+				closeDelay={100}
 				render={
 					<Button
-						variant={open ? "secondary" : count > 0 ? "outline" : "ghost"}
+						variant={count > 0 ? "outline" : "ghost"}
 						size={count > 0 ? "sm" : "icon-sm"}
 						data-slot="attention-trigger"
 						data-count={count}
-						data-open={open || undefined}
 						aria-label={label}
 						className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]")}
-						onClick={() => s.toggleAttention()}
+						onClick={() => s.openAttention()}
 					/>
 				}
 			>
-				<BellIcon data-icon={count > 0 ? "inline-start" : undefined} className={cn(count > 0 && !open && "text-destructive")} />
+				<BellIcon data-icon={count > 0 ? "inline-start" : undefined} className={cn(count > 0 && "text-destructive")} />
 				{count > 0 ? (
 					<>
 						<span className="hidden sm:inline">Needs you</span>
-						<Badge variant={open ? "secondary" : "destructive"} className="tabular-nums">{count}</Badge>
+						<Badge variant="destructive" className="tabular-nums">{count}</Badge>
 					</>
 				) : null}
-			</TooltipTrigger>
-			<TooltipContent side="bottom">
-				{label}
-				<Kbd>{shortcut("⇧⌘N")}</Kbd>
-			</TooltipContent>
-		</HoverTooltip>
+			</HoverCardTrigger>
+			<HoverCardContent align="end" className="flex w-80 flex-col gap-2.5">
+				<div className="flex items-center gap-2">
+					<BellIcon className={cn("size-3.5 shrink-0", count > 0 ? "text-destructive" : "text-muted-foreground")} />
+					<span className="text-xs font-medium text-foreground">Attention</span>
+					{count > 0 ? <Badge variant="destructive" className="h-4 px-1.5 text-[11px] tabular-nums">{count}</Badge> : null}
+					<Kbd className="ml-auto">{shortcut("⇧⌘N")}</Kbd>
+				</div>
+				{count === 0 ? (
+					<p className="text-xs text-muted-foreground">
+						Nothing waiting. Approvals, token prompts, and questions from all agents show up here.
+					</p>
+				) : (
+					<>
+						<dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs tabular-nums">
+							{summary.permCount > 0 ? (
+								<>
+									<dt className="text-muted-foreground">Permissions</dt>
+									<dd className="text-right text-foreground">
+										{summary.permCount}
+										{summary.guardedPermIds.length > 0 ? (
+											<span className="text-destructive"> · {summary.guardedPermIds.length} flagged</span>
+										) : null}
+									</dd>
+								</>
+							) : null}
+							{summary.tokenCount > 0 ? (
+								<>
+									<dt className="text-muted-foreground">Tokens</dt>
+									<dd className="text-right text-foreground">{summary.tokenCount}</dd>
+								</>
+							) : null}
+							{summary.questionCount > 0 ? (
+								<>
+									<dt className="text-muted-foreground">Questions</dt>
+									<dd className="text-right text-foreground">{summary.questionCount}</dd>
+								</>
+							) : null}
+						</dl>
+						<Separator />
+						<div className="flex flex-col gap-1">
+							{previewAgents.map((entry) => {
+								const agentInfo = s.agent(entry.avatarAgent);
+								const contextHint = [entry.groups[0], entry.folders[0]].filter(Boolean).join(" · ");
+								return (
+									<button
+										key={entry.agent}
+										type="button"
+										className="-mx-1.5 flex flex-col gap-0.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent"
+										onClick={() => s.openAttention(entry.sample.key)}
+									>
+										<div className="flex items-center gap-1.5 text-xs">
+											<AgentAvatar
+												agent={{ id: entry.avatarAgent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }}
+												size="xs"
+											/>
+											<span className="truncate font-medium text-foreground">{entry.agent}</span>
+											{contextHint ? <span className="truncate text-muted-foreground">· {contextHint}</span> : null}
+											<span className="ml-auto shrink-0 text-muted-foreground tabular-nums">{entry.count}</span>
+										</div>
+										<div className="truncate pl-5 font-mono text-xs text-muted-foreground">
+											{itemPreview(entry.sample)}
+										</div>
+									</button>
+								);
+							})}
+							{extraAgents > 0 ? (
+								<div className="px-0.5 text-xs text-muted-foreground">
+									+{extraAgents} more agent{extraAgents === 1 ? "" : "s"} waiting
+								</div>
+							) : null}
+						</div>
+						<p className="text-xs text-muted-foreground">Click to open Attention.</p>
+					</>
+				)}
+			</HoverCardContent>
+		</HoverCard>
 	);
 }
 
@@ -620,13 +693,11 @@ export function AttentionToasts() {
 
 function DrawerRow({
 	item,
-	groupBy,
 	checked,
 	onToggleCheck,
 	defaultOpen,
 }: {
 	item: AttentionItem;
-	groupBy: AttentionGroupBy;
 	checked: boolean;
 	onToggleCheck: (id: string, next: boolean) => void;
 	defaultOpen: boolean;
@@ -659,7 +730,7 @@ function DrawerRow({
 									}
 								/>
 								<TooltipContent side="left">
-									{item.guarded ? "Flagged — excluded from default bulk Allow; tick manually to include" : "Include in bulk Allow/Deny"}
+									{item.guarded ? "Flagged: skipped by Select all. Tick to include." : "Include in bulk Allow/Deny"}
 								</TooltipContent>
 							</HoverTooltip>
 						) : item.kind === "token" ? (
@@ -673,41 +744,37 @@ function DrawerRow({
 						)}
 					</div>
 
-					<CollapsibleTrigger
-						render={
-							<button
-								type="button"
-								className="group/row flex min-w-0 flex-1 flex-col gap-1 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
-							/>
-						}
-					>
-						<ProvenanceLine
-							item={item}
-							hideAgent={groupBy === "agent"}
-							hideGroup={groupBy === "group"}
-							hideFolder={groupBy === "folder"}
-							onJump={jump}
-						/>
-						<ItemTitle className="flex-wrap">
-							<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-							{item.kind === "perm" && req ? <Badge variant="secondary">{req.tool}</Badge> : null}
-							{item.kind === "token" && req ? <Badge variant="secondary">token · {req.tool}</Badge> : null}
-							{item.kind === "choice" ? <Badge variant="secondary">sign-in choice</Badge> : null}
-							{item.kind === "question" ? (
-								<Badge variant="secondary">
-									question{item.turn && item.turn.questions.length > 1 ? ` · ${item.turn.questions.length}` : ""}
-								</Badge>
+					<div className="flex min-w-0 flex-1 flex-col gap-1">
+						<ProvenanceLine item={item} onJump={jump} />
+						<CollapsibleTrigger
+							render={
+								<button
+									type="button"
+									className="group/row flex min-w-0 flex-col gap-1 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+								/>
+							}
+						>
+							<ItemTitle className="flex-wrap">
+								<ChevronRightIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+								{item.kind === "perm" && req ? <Badge variant="secondary">{req.tool}</Badge> : null}
+								{item.kind === "token" && req ? <Badge variant="secondary">token · {req.tool}</Badge> : null}
+								{item.kind === "choice" ? <Badge variant="secondary">sign-in choice</Badge> : null}
+								{item.kind === "question" ? (
+									<Badge variant="secondary">
+										question{item.turn && item.turn.questions.length > 1 ? ` · ${item.turn.questions.length}` : ""}
+									</Badge>
+								) : null}
+								{req?.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
+								{req?.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
+								{req?.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
+							</ItemTitle>
+							{!open ? (
+								<ItemDescription className="truncate font-mono text-xs">
+									{itemPreview(item)}
+								</ItemDescription>
 							) : null}
-							{req?.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
-							{req?.tainted ? <Badge variant="destructive" data-mark="tainted">external origin</Badge> : null}
-							{req?.holds ? <Badge variant="secondary" data-mark="holds">for {req.holds}</Badge> : null}
-						</ItemTitle>
-						{!open ? (
-							<ItemDescription className="truncate font-mono text-xs">
-								{req ? oneLine(approvalHeadline(req)) : item.turn?.questions[0]?.question}
-							</ItemDescription>
-						) : null}
-					</CollapsibleTrigger>
+						</CollapsibleTrigger>
+					</div>
 
 					{item.kind === "perm" && req && !open ? (
 						<ItemActions className="shrink-0">
@@ -729,7 +796,7 @@ function DrawerRow({
 								<Alert variant="destructive">
 									<ShieldAlertIcon />
 									<AlertDescription>
-										Held out of group “Allow” by default. Confirm individually or tick the checkbox to include it.
+										Held out of Select all by default. Confirm individually or tick the checkbox to include it.
 									</AlertDescription>
 								</Alert>
 							) : null}
@@ -774,91 +841,18 @@ function DrawerRow({
 	);
 }
 
-function DrawerGroupSection({
-	group,
-	settled,
-	sending,
-	focusKey,
-	selected,
-	onToggleCheck,
-	onBulkGroup,
-}: {
-	group: AttentionGroup;
-	settled: boolean;
-	sending: boolean;
-	focusKey?: string;
-	selected: Set<string>;
-	onToggleCheck: (id: string, next: boolean) => void;
-	onBulkGroup: (ids: string[], allow: boolean) => void;
-}) {
-	const s = useModel(store);
-	const agentInfo = group.agent ? s.agent(group.agent) : undefined;
-	return (
-		<section className="flex flex-col gap-2" data-attention-group={group.key}>
-			<div className="flex items-center gap-2 px-0.5">
-				<div className="flex min-w-0 items-center gap-1.5">
-					{group.by === "agent" && group.agent ? (
-						<AgentAvatar agent={{ id: group.agent, color: agentInfo?.color, initials: agentInfo?.initials, main: agentInfo?.main }} size="xs" />
-					) : group.by === "folder" ? (
-						<FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-					) : null}
-					<span className={cn("truncate text-xs font-medium text-foreground", group.by === "folder" && "font-mono")} title={group.folder ?? group.label}>
-						{group.label}
-					</span>
-					<span className="text-xs text-faint tabular-nums">{group.items.length}</span>
-					{group.guardedCount > 0 ? (
-						<span className="text-xs text-destructive">· {group.guardedCount} flagged held out</span>
-					) : null}
-				</div>
-				{group.safeIds.length > 0 ? (
-					<div className="ml-auto flex shrink-0 items-center gap-1">
-						<Button
-							size="xs"
-							variant="destructive"
-							data-action="group-deny"
-							disabled={sending}
-							onClick={() => onBulkGroup(group.safeIds, false)}
-						>
-							Deny {group.safeIds.length}
-						</Button>
-						<Button
-							size="xs"
-							variant="outline"
-							data-action="group-allow"
-							disabled={sending || !settled}
-							onClick={() => onBulkGroup(group.safeIds, true)}
-						>
-							Allow {group.safeIds.length}
-						</Button>
-					</div>
-				) : null}
-			</div>
-			<ItemGroup className="gap-2">
-				{group.items.map((item) => (
-					<DrawerRow
-						key={item.key}
-						item={item}
-						groupBy={group.by}
-						checked={item.req ? selected.has(item.req.id) : false}
-						onToggleCheck={onToggleCheck}
-						defaultOpen={item.key === focusKey || item.kind === "token" || item.kind === "question" || item.kind === "choice"}
-					/>
-				))}
-			</ItemGroup>
-		</section>
-	);
-}
-
 /**
  * Unified Attention drawer: shows every waiting permission, token dialog, sign-in choice, and
- * questionnaire across all agents, grouped by Agent, Folder, or Conversation Group, with safe
- * group-level and selection-level Allow/Deny for yes/no permissions.
+ * questionnaire across all agents in one universal format (agent, group, folder/branch, session),
+ * with type filter tabs and Select All / Deselect All bulk triage for yes/no permissions.
  */
 export function AttentionDrawer() {
 	const s = useModel(store);
 	const allItems = s.attentionItems();
+	const allSummary = useMemo(() => summarizeAttention(allItems), [allItems]);
 	const visible = useMemo(() => allItems.filter((it) => matchesAttentionFilter(it, s.attentionFilter)), [allItems, s.attentionFilter]);
-	const groups = useMemo(() => groupAttentionItems(visible, s.attentionGroupBy), [visible, s.attentionGroupBy]);
+	const visibleSummary = useMemo(() => summarizeAttention(visible), [visible]);
+	const selectAllId = useId();
 
 	// Track explicit user checkbox overrides (`id -> checked`). Unflagged permissions default to checked;
 	// flagged (`critical` / `tainted`) default to unchecked so they cannot be rubber-stamped accidentally.
@@ -874,10 +868,7 @@ export function AttentionDrawer() {
 	}, [visible, overrides]);
 
 	// 500ms settle guard whenever a new plain permission arrives so an in-flight bulk Allow click cannot sweep it in.
-	const permSignature = allItems
-		.filter((it) => it.kind === "perm" && it.req)
-		.map((it) => it.req!.id)
-		.join(",");
+	const permSignature = allSummary.allPermIds.join(",");
 	const [settledSig, setSettledSig] = useState<string>(permSignature);
 	const settled = settledSig === permSignature;
 	useEffect(() => {
@@ -901,22 +892,50 @@ export function AttentionDrawer() {
 		});
 	};
 
+	const selectAllSafe = () => {
+		setOverrides((prev) => {
+			const copy = new Map(prev);
+			for (const id of visibleSummary.safePermIds) copy.set(id, true);
+			return copy;
+		});
+	};
+
+	const deselectAllVisible = () => {
+		setOverrides((prev) => {
+			const copy = new Map(prev);
+			for (const id of visibleSummary.allPermIds) copy.set(id, false);
+			return copy;
+		});
+	};
+
 	if (!s.attentionOpen) return null;
 
-	const permCount = allItems.filter((x) => x.kind === "perm").length;
-	const tokenCount = allItems.filter((x) => x.kind === "token").length;
-	const questionCount = allItems.filter((x) => x.kind === "question" || x.kind === "choice").length;
 	const selectedIds = [...selected];
-	const heldOutCount = visible.filter((x) => x.kind === "perm" && x.req && x.guarded && !selected.has(x.req.id)).length;
+	const selectedSafeCount = visibleSummary.safePermIds.filter((id) => selected.has(id)).length;
+	const allSafeSelected = visibleSummary.safePermIds.length > 0 && selectedSafeCount === visibleSummary.safePermIds.length;
+	const heldOutCount = visibleSummary.guardedPermIds.filter((id) => !selected.has(id)).length;
+	const showFilterBar =
+		allSummary.total > 0 ||
+		s.attentionFilter !== "all";
 
 	const bar = (
 		<>
 			<BellIcon className="size-4 shrink-0 text-muted-foreground" />
 			<span className="font-medium text-foreground">Attention</span>
-			{allItems.length > 0 ? <Badge variant="secondary" className="tabular-nums">{allItems.length}</Badge> : null}
+			{allSummary.total > 0 ? <Badge variant="secondary" className="tabular-nums">{allSummary.total}</Badge> : null}
 			<span className="flex-1" />
 			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" aria-label="Close Attention" onClick={() => s.closeAttention()} />}>
+				<TooltipTrigger
+					render={
+						<Button
+							variant="ghost"
+							size="icon-xs"
+							className="[-webkit-app-region:no-drag]"
+							aria-label="Close Attention"
+							onClick={() => s.closeAttention()}
+						/>
+					}
+				>
 					<XIcon />
 				</TooltipTrigger>
 				<TooltipContent side="bottom">Close Attention<Kbd>{shortcut("⇧⌘N")}</Kbd></TooltipContent>
@@ -925,58 +944,96 @@ export function AttentionDrawer() {
 	);
 
 	const drawer = (
-		<SideSheet slot="attention-drawer" title="Attention" sheet={s.sheets} bar={bar} onClose={() => s.closeAttention()}>
-			<div className="flex flex-col gap-2 border-b border-line-soft px-3 py-2.5">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<ToggleGroup
-						variant="outline"
-						size="sm"
-						spacing={0}
-						value={[s.attentionGroupBy]}
-						onValueChange={(next) => {
-							const v = next[0] as AttentionGroupBy | undefined;
-							if (v) s.setAttentionGroupBy(v);
-						}}
-						aria-label="Group requests by"
-					>
-						<ToggleGroupItem value="agent">Agent</ToggleGroupItem>
-						<ToggleGroupItem value="folder">Folder</ToggleGroupItem>
-						<ToggleGroupItem value="group">Group</ToggleGroupItem>
-					</ToggleGroup>
-
-					<ToggleGroup
-						size="sm"
-						spacing={1}
-						value={[s.attentionFilter]}
-						onValueChange={(next) => {
-							const v = next[0] as AttentionFilter | undefined;
-							if (v) s.setAttentionFilter(v);
-						}}
-						aria-label="Filter request type"
-					>
-						<ToggleGroupItem value="all">All</ToggleGroupItem>
-						{permCount > 0 ? <ToggleGroupItem value="perm">Permissions ({permCount})</ToggleGroupItem> : null}
-						{tokenCount > 0 ? <ToggleGroupItem value="token">Tokens ({tokenCount})</ToggleGroupItem> : null}
-						{questionCount > 0 ? <ToggleGroupItem value="question">Questions ({questionCount})</ToggleGroupItem> : null}
-					</ToggleGroup>
+		<SideSheet
+			slot="attention-drawer"
+			title="Attention"
+			sheet={s.sheets}
+			bar={bar}
+			barClassName={!s.sheets ? cn("[-webkit-app-region:drag]", s.platform !== "darwin" && "pr-window-controls") : undefined}
+			onClose={() => s.closeAttention()}
+		>
+			{showFilterBar ? (
+				<div className="flex flex-none items-center overflow-x-auto border-b border-line-soft px-3 pt-1.5 pb-1">
+					<Tabs value={s.attentionFilter} onValueChange={(v) => v && s.setAttentionFilter(v as AttentionFilter)}>
+						<TabsList variant="line" aria-label="Filter request type" className="h-8 justify-start gap-1 px-0">
+							<TabsTrigger value="all" className="flex-none px-2 text-xs">
+								All
+								{allSummary.total > 0 ? <Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.total}</Badge> : null}
+							</TabsTrigger>
+							{allSummary.permCount > 0 || s.attentionFilter === "perm" ? (
+								<TabsTrigger value="perm" className="flex-none px-2 text-xs">
+									Permissions
+									<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.permCount}</Badge>
+								</TabsTrigger>
+							) : null}
+							{allSummary.tokenCount > 0 || s.attentionFilter === "token" ? (
+								<TabsTrigger value="token" className="flex-none px-2 text-xs">
+									Tokens
+									<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.tokenCount}</Badge>
+								</TabsTrigger>
+							) : null}
+							{allSummary.questionCount > 0 || s.attentionFilter === "question" ? (
+								<TabsTrigger value="question" className="flex-none px-2 text-xs">
+									Questions
+									<Badge variant="secondary" className="h-4 px-1.5 text-[11px] tabular-nums">{allSummary.questionCount}</Badge>
+								</TabsTrigger>
+							) : null}
+						</TabsList>
+					</Tabs>
 				</div>
-			</div>
+			) : null}
+
+			{visibleSummary.allPermIds.length > 0 ? (
+				<div className="flex flex-none items-center gap-2 border-b border-line-soft px-3 py-1.5" data-slot="attention-select-bar">
+					<Checkbox
+						id={selectAllId}
+						aria-label={allSafeSelected ? "Deselect all permissions" : "Select all safe permissions"}
+						checked={allSafeSelected}
+						disabled={visibleSummary.safePermIds.length === 0 && selectedIds.length === 0}
+						onCheckedChange={(checked) => {
+							if (checked === true && visibleSummary.safePermIds.length > 0) selectAllSafe();
+							else deselectAllVisible();
+						}}
+					/>
+					<label htmlFor={selectAllId} className="min-w-0 flex-1 cursor-pointer truncate text-xs text-muted-foreground tabular-nums">
+						{visibleSummary.safePermIds.length === 0 && selectedIds.length === 0 ? (
+							<span>{visibleSummary.guardedPermIds.length} flagged · tick individually</span>
+						) : (
+							<>
+								<span className="font-medium text-foreground">{selectedIds.length}</span> of {visibleSummary.allPermIds.length} selected
+								{heldOutCount > 0 ? <span className="text-destructive"> · {heldOutCount} flagged held out</span> : null}
+							</>
+						)}
+					</label>
+					<div className="flex shrink-0 items-center gap-1">
+						{visibleSummary.safePermIds.length > 0 && !allSafeSelected ? (
+							<Button size="xs" variant="ghost" data-action="select-all" onClick={selectAllSafe}>
+								Select all
+							</Button>
+						) : null}
+						{selectedIds.length > 0 ? (
+							<Button size="xs" variant="ghost" data-action="deselect-all" onClick={deselectAllVisible}>
+								Deselect all
+							</Button>
+						) : null}
+					</div>
+				</div>
+			) : null}
 
 			<ScrollArea className="flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
-				<ScrollContent className="flex flex-col gap-4 p-3">
-					{groups.length ? (
-						groups.map((g) => (
-							<DrawerGroupSection
-								key={g.key}
-								group={g}
-								settled={settled}
-								sending={sending}
-								focusKey={s.attentionFocus}
-								selected={selected}
-								onToggleCheck={toggleCheck}
-								onBulkGroup={runBulk}
-							/>
-						))
+				<ScrollContent className="flex flex-col gap-2 p-3">
+					{visible.length ? (
+						<ItemGroup className="gap-2">
+							{visible.map((item) => (
+								<DrawerRow
+									key={item.key}
+									item={item}
+									checked={item.req ? selected.has(item.req.id) : false}
+									onToggleCheck={toggleCheck}
+									defaultOpen={item.key === s.attentionFocus || item.kind === "token" || item.kind === "question" || item.kind === "choice"}
+								/>
+							))}
+						</ItemGroup>
 					) : (
 						<Empty className="py-12">
 							<EmptyHeader>
@@ -993,7 +1050,7 @@ export function AttentionDrawer() {
 				</ScrollContent>
 			</ScrollArea>
 
-			{permCount > 0 ? (
+			{visibleSummary.allPermIds.length > 0 ? (
 				<>
 					<Separator />
 					<div className="flex items-center gap-2 px-3 py-2.5" data-slot="attention-bulk-footer">
@@ -1033,9 +1090,8 @@ export function AttentionDrawer() {
 
 	if (s.sheets) return drawer;
 	return (
-		<div className="flex w-[28rem] max-w-[44vw] flex-none flex-col pr-1.5 pb-1.5">
-			<div className="h-12 flex-none [-webkit-app-region:drag]" />
-			<div className="flex min-h-0 flex-1">{drawer}</div>
+		<div className="flex w-[28rem] max-w-[44vw] flex-none py-1.5 pr-1.5">
+			{drawer}
 		</div>
 	);
 }

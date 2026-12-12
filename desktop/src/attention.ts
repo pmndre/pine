@@ -1,6 +1,5 @@
 import type { Approval, KeptQuestion } from "./api.ts";
 
-export type AttentionGroupBy = "agent" | "folder" | "group";
 export type AttentionFilter = "all" | "perm" | "token" | "question";
 export type AttentionKind = "perm" | "token" | "choice" | "question";
 
@@ -32,21 +31,32 @@ export interface AttentionItem extends AttentionProvenance {
 	turn?: { agent: string; session: string; task: number; questions: KeptQuestion[] };
 }
 
-export interface AttentionGroup {
-	key: string;
-	label: string;
-	by: AttentionGroupBy;
-	/** Agent id when `by === "agent"`. */
-	agent?: string;
-	/** Full folder path when `by === "folder"`. */
-	folder?: string;
-	items: AttentionItem[];
-	/** Approval ids of plain, unguarded yes/no permissions in this group (safe for group Allow/Deny). */
-	safeIds: string[];
-	/** Approval ids of ALL plain yes/no permissions in this group (including critical/tainted). */
+export interface AttentionAgentSummary {
+	agent: string;
+	avatarAgent: string;
+	count: number;
+	permCount: number;
+	tokenCount: number;
+	questionCount: number;
+	folders: string[];
+	groups: string[];
+	/** Oldest waiting item for this agent, used for hover preview and quick jump. */
+	sample: AttentionItem;
+}
+
+export interface AttentionSummary {
+	total: number;
+	permCount: number;
+	tokenCount: number;
+	questionCount: number;
+	/** Approval ids of plain, unguarded yes/no permissions (safe for Select All / bulk Allow). */
+	safePermIds: string[];
+	/** Approval ids of flagged (`critical` / `tainted`) permissions held out of Select All. */
+	guardedPermIds: string[];
+	/** Approval ids of all plain yes/no permissions in item order. */
 	allPermIds: string[];
-	/** Number of critical/tainted permissions held out of `safeIds`. */
-	guardedCount: number;
+	/** Waiting counts and provenance grouped by agent (first-seen order) for the trigger hover overview. */
+	byAgent: AttentionAgentSummary[];
 }
 
 /** Whether an approval is a plain yes/no permission (no secret inputs and no sign-in choices). */
@@ -75,7 +85,7 @@ export function folderLabelOf(dir?: string): string | undefined {
 	return parts[parts.length - 1] || clean;
 }
 
-/** Filter predicate matching AttentionFilter pills (`choice` groups under `question`). */
+/** Filter predicate matching AttentionFilter tabs (`choice` buckets with `question`). */
 export function matchesAttentionFilter(item: AttentionItem, filter: AttentionFilter): boolean {
 	if (filter === "all") return true;
 	if (filter === "perm") return item.kind === "perm";
@@ -84,35 +94,63 @@ export function matchesAttentionFilter(item: AttentionItem, filter: AttentionFil
 }
 
 /**
- * Slices waiting attention items by Agent, Folder, or Conversation Group, preserving first-seen
- * group order and computing safe bulk-action ids for each group.
+ * Summarizes waiting attention items across counts, safe vs guarded permission ids, and per-agent
+ * breakdown (preserving first-seen order).
  */
-export function groupAttentionItems(items: AttentionItem[], by: AttentionGroupBy): AttentionGroup[] {
-	const groups = new Map<string, AttentionGroup>();
+export function summarizeAttention(items: AttentionItem[]): AttentionSummary {
+	let permCount = 0;
+	let tokenCount = 0;
+	let questionCount = 0;
+	const safePermIds: string[] = [];
+	const guardedPermIds: string[] = [];
+	const allPermIds: string[] = [];
+	const agents = new Map<string, AttentionAgentSummary>();
+
 	for (const item of items) {
-		const key = by === "agent" ? item.agent : by === "folder" ? (item.folder || "__no_folder__") : (item.group || "__ungrouped__");
-		let g = groups.get(key);
-		if (!g) {
-			const label = by === "agent" ? item.agent : by === "folder" ? (item.folderLabel || "No folder") : (item.group || "Ungrouped");
-			g = {
-				key,
-				label,
-				by,
-				agent: by === "agent" ? item.avatarAgent : undefined,
-				folder: by === "folder" ? item.folder : undefined,
-				items: [],
-				safeIds: [],
-				allPermIds: [],
-				guardedCount: 0,
+		if (item.kind === "perm") {
+			permCount++;
+			if (item.req) {
+				allPermIds.push(item.req.id);
+				if (item.guarded) guardedPermIds.push(item.req.id);
+				else safePermIds.push(item.req.id);
+			}
+		} else if (item.kind === "token") {
+			tokenCount++;
+		} else {
+			questionCount++;
+		}
+
+		let entry = agents.get(item.agent);
+		if (!entry) {
+			entry = {
+				agent: item.agent,
+				avatarAgent: item.avatarAgent,
+				count: 0,
+				permCount: 0,
+				tokenCount: 0,
+				questionCount: 0,
+				folders: [],
+				groups: [],
+				sample: item,
 			};
-			groups.set(key, g);
+			agents.set(item.agent, entry);
 		}
-		g.items.push(item);
-		if (item.kind === "perm" && item.req) {
-			g.allPermIds.push(item.req.id);
-			if (item.guarded) g.guardedCount++;
-			else g.safeIds.push(item.req.id);
-		}
+		entry.count++;
+		if (item.kind === "perm") entry.permCount++;
+		else if (item.kind === "token") entry.tokenCount++;
+		else entry.questionCount++;
+		if (item.folderLabel && !entry.folders.includes(item.folderLabel)) entry.folders.push(item.folderLabel);
+		if (item.group && !entry.groups.includes(item.group)) entry.groups.push(item.group);
 	}
-	return [...groups.values()];
+
+	return {
+		total: items.length,
+		permCount,
+		tokenCount,
+		questionCount,
+		safePermIds,
+		guardedPermIds,
+		allPermIds,
+		byAgent: [...agents.values()],
+	};
 }

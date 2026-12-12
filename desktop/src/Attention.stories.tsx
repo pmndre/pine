@@ -124,7 +124,6 @@ function seed(open: boolean, empty: boolean) {
 	store.snoozedToasts = new Set();
 	store.attentionOpen = open;
 	store.attentionFocus = undefined;
-	store.attentionGroupBy = "agent";
 	store.attentionFilter = "all";
 }
 
@@ -150,8 +149,8 @@ const meta = {
 	component: Frame,
 	parameters: { layout: "fullscreen" },
 	beforeEach: () => {
-		const { agents, conversations, allApprovals, allQuestions, snoozedToasts, attentionOpen, attentionFocus, attentionGroupBy, attentionFilter } = store;
-		return () => void Object.assign(store, { agents, conversations, allApprovals, allQuestions, snoozedToasts, attentionOpen, attentionFocus, attentionGroupBy, attentionFilter });
+		const { agents, conversations, allApprovals, allQuestions, snoozedToasts, attentionOpen, attentionFocus, attentionFilter } = store;
+		return () => void Object.assign(store, { agents, conversations, allApprovals, allQuestions, snoozedToasts, attentionOpen, attentionFocus, attentionFilter });
 	},
 } satisfies Meta<typeof Frame>;
 export default meta;

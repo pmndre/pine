@@ -10,10 +10,10 @@ import {
 	approvalKind,
 	type AttentionItem,
 	folderLabelOf,
-	groupAttentionItems,
 	isBulkSafeApproval,
 	isYesNoApproval,
 	matchesAttentionFilter,
+	summarizeAttention,
 } from "../src/attention.ts";
 
 const call = (name: string, args: Record<string, unknown>) => ({ name, args });
@@ -128,7 +128,7 @@ test("matchesAttentionFilter buckets choices with questions and isolates permiss
 	assert.equal(matchesAttentionFilter(question, "perm"), false);
 });
 
-test("groupAttentionItems slices the same queue by agent, folder, or conversation group and computes safeIds vs guardedCount", () => {
+test("summarizeAttention computes type counts, safe vs guarded permission ids, and per-agent provenance summaries", () => {
 	const items: AttentionItem[] = [
 		makeApprovalItem(baseApproval({ id: "a1", agent: "dev", group: "pine-v2", folder: "/repo/pine", branch: "next" }), 100),
 		makeApprovalItem(baseApproval({ id: "a2", agent: "dev", group: "pine-v2", folder: "/repo/pine", branch: "next", critical: true }), 200),
@@ -136,23 +136,18 @@ test("groupAttentionItems slices the same queue by agent, folder, or conversatio
 		makeQuestionItem({ id: 7, agent: "design", session: "s1", created: 400 }, { folder: undefined, group: undefined }),
 	];
 
-	const byAgent = groupAttentionItems(items, "agent");
-	assert.deepEqual(byAgent.map((g) => g.label), ["dev", "scout", "design"]);
-	assert.deepEqual(byAgent[0].safeIds, ["a1"]);
-	assert.deepEqual(byAgent[0].allPermIds, ["a1", "a2"]);
-	assert.equal(byAgent[0].guardedCount, 1);
-	assert.deepEqual(byAgent[1].safeIds, []);
-	assert.deepEqual(byAgent[2].safeIds, []);
-
-	const byFolder = groupAttentionItems(items, "folder");
-	assert.deepEqual(byFolder.map((g) => g.label), ["pine", "ops", "No folder"]);
-	assert.equal(byFolder[0].items.length, 2);
-	assert.equal(byFolder[2].items[0].kind, "question");
-
-	const byGroup = groupAttentionItems(items, "group");
-	assert.deepEqual(byGroup.map((g) => g.label), ["pine-v2", "ops", "Ungrouped"]);
-	assert.deepEqual(byGroup[0].safeIds, ["a1"]);
-	assert.equal(byGroup[0].guardedCount, 1);
+	const summary = summarizeAttention(items);
+	assert.equal(summary.total, 4);
+	assert.equal(summary.permCount, 2);
+	assert.equal(summary.tokenCount, 1);
+	assert.equal(summary.questionCount, 1);
+	assert.deepEqual(summary.safePermIds, ["a1"]);
+	assert.deepEqual(summary.guardedPermIds, ["a2"]);
+	assert.deepEqual(summary.allPermIds, ["a1", "a2"]);
+	assert.deepEqual(summary.byAgent.map((a) => [a.agent, a.count]), [["dev", 2], ["scout", 1], ["design", 1]]);
+	assert.deepEqual(summary.byAgent[0].folders, ["pine"]);
+	assert.deepEqual(summary.byAgent[0].groups, ["pine-v2"]);
+	assert.equal(summary.byAgent[0].sample.key, "a:a1");
 });
 
 test("multi-agent Attention daemon bridge: provenance, grouped yes/no bulk decisions, token guard, persist rule, and background questionnaires", async (t) => {
@@ -242,12 +237,12 @@ test("multi-agent Attention daemon bridge: provenance, grouped yes/no bulk decis
 	assert.equal(badAllow.ok, false);
 	assert.equal(badAllow.status, 400);
 
-	// Group across agents/folders and bulk-allow only safeIds (main + dev).
+	// Summarize across agents/folders and bulk-allow only safePermIds (main + dev).
 	const items = approvals.map((r, i) => makeApprovalItem(r, i + 1));
-	const safeIds = groupAttentionItems(items, "agent").flatMap((g) => g.safeIds);
-	assert.deepEqual(new Set(safeIds), new Set([mainReq.id, devReq.id]));
+	const { safePermIds } = summarizeAttention(items);
+	assert.deepEqual(new Set(safePermIds), new Set([mainReq.id, devReq.id]));
 
-	await Promise.all(safeIds.map((id) => callDaemon(daemon, "POST", `/approvals/${id}`, { allow: true })));
+	await Promise.all(safePermIds.map((id) => callDaemon(daemon, "POST", `/approvals/${id}`, { allow: true })));
 	assert.equal((await mainRun).text, "main done");
 	assert.equal((await devRun).text, "dev done");
 
