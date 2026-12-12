@@ -11,6 +11,7 @@ const dist = path.join(here, "dist");
 const version = JSON.parse(readFileSync(path.join(here, "..", "package.json"), "utf8")).version as string;
 
 await vite({ configFile: path.join(here, "vite.config.ts"), logLevel: "warn" });
+writeFileSync(path.join(dist, "offline.js"), readFileSync(path.join(here, "scripts", "offline.js")));
 
 const script = await bundle(path.join(here, "src", "bridge-main.ts"), { define: { __PINE_WEB_VERSION__: JSON.stringify(version) }, minify: true });
 writeFileSync(path.join(dist, "bridge.js"), script);

@@ -104,6 +104,8 @@ async function main() {
 	});
 	frame.src = "page/";
 	document.body.append(frame);
+	// Launch still works when workers are unsupported or disabled.
+	if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./offline.js").catch(() => {});
 }
 
 void main();
