@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import { lookAround, pingDiskModels } from "../src/models.ts";
 import { harness } from "./support/harness.ts";
 
 // What the owner is offered as "a model on this computer" (`GET /models/local`, src/models.ts
@@ -57,4 +61,42 @@ test("the usual local ports are asked what they serve, Pinecone known by its MCP
 
 	process.env.PINE_LOCAL_PORTS = `8080=${nobody}`;
 	assert.deepEqual((await ask()).found, []);
+});
+
+test("Ping discovery and offline connections honor the configured port after shutdown", async (t) => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pine-ping-"));
+	t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+	for (const key of ["PINE_LOCAL_PORTS", "PINE_PING_HOME"]) {
+		const previous = process.env[key];
+		t.after(() => {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+		});
+	}
+	process.env.PINE_PING_HOME = home;
+	process.env.PINE_LOCAL_PORTS = "none";
+	const dir = path.join(home, "models", "inkling-2-mini");
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(path.join(dir, ".ping-verified.json"), JSON.stringify({ files: { model: "verified" } }));
+	const port = await listen(t, (_req, res) => res.writeHead(404).end());
+	const url = `http://127.0.0.1:${port}/v1`;
+	const config = (value: unknown) => fs.writeFileSync(path.join(home, "config.json"), JSON.stringify(value));
+	config({ port });
+	assert.equal((await lookAround(undefined))[0]?.url, url);
+	assert.equal(pingDiskModels(url)?.models[0]?.id, "inkling-2-mini");
+
+	const live = await listen(t, models(["live"]));
+	config({ host: "127.0.0.1", port: live });
+	assert.deepEqual((await lookAround(undefined))[0]?.models, ["live"]);
+	for (const host of ["0.0.0.0", "::", "::1"]) {
+		config({ host, port });
+		assert.equal((await lookAround(undefined))[0]?.url, host === "0.0.0.0" ? url : `http://[::1]:${port}/v1`);
+	}
+	config({ port: String(live) });
+	assert.equal(pingDiskModels(`http://127.0.0.1:${live}/v1`), undefined);
+	config({ host: "example.invalid", port: live });
+	assert.equal(pingDiskModels(`http://127.0.0.1:${live}/v1`), undefined);
+	fs.writeFileSync(path.join(home, "state.json"), JSON.stringify({ url: `http://127.0.0.1:${live}` }));
+	config({ port });
+	assert.deepEqual((await lookAround(undefined))[0]?.models, ["live"]);
 });
