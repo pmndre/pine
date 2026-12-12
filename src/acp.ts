@@ -796,10 +796,10 @@ export class AcpHost {
 	/** A request without a conversation (a summary, the judge of a goal): a session of its own, no tools, one prompt, closed after. */
 	private async once(id: string, model: Model<any>, context: TranscriptContext, options: SimpleStreamOptions | undefined, msg: AssistantMessage, out: AssistantMessageEventStream): Promise<void> {
 		const proc = await this.proc(id);
-		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context) });
+		const created: any = await proc.rpc.request("session/new", { cwd: realish(harnessHome(this.cfg.home, id)), mcpServers: [], ...this.openParams(proc, context, false) });
 		const sess = this.newSess(id, proc, created, "", { agent: "", key: "", cwd: "", taint: () => {} });
 		await this.choose(sess, model, options);
-		const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true), { type: "text", text: transcript(nonSystem(context.messages)) }]);
+		const blocks = this.blocks(proc, [...this.systemFallback(proc, context, true, false), { type: "text", text: transcript(nonSystem(context.messages)) }]);
 		this.prompt(sess, blocks);
 		try {
 			await this.consume(sess, options, msg, out);
@@ -971,20 +971,26 @@ export class AcpHost {
 	}
 
 	/** What opens a session: `PLAIN`, and pine's prompt where the program takes one (ACP's `systemPrompt` first, else Antigravity's `_meta`). */
-	private openParams(proc: Proc, context: TranscriptContext): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> }; _meta: Record<string, unknown> } {
+	private openParams(proc: Proc, context: TranscriptContext, hasTools = true): { systemPrompt?: { mode: string; content: Array<{ type: "text"; text: string }> }; _meta: Record<string, unknown> } {
 		const text = systemText(context.messages);
 		const mode = promptMode(proc);
 		if (!text || !mode) return { ...PLAIN };
 		if (acpPromptMode(proc)) return { systemPrompt: { mode, content: [{ type: "text", text }] }, ...PLAIN };
+		// Native Antigravity CLI ignores `_meta.antigravity.enabledTools: []` and keeps its own built-in tools
+		// declared alongside `mcp_pine_*`. Tell the model directly to use only pine's tools (or none in toolless
+		// helper runs) so it does not waste turns calling built-ins blocked by our PreToolUse hook.
+		const suffix = hasTools ? ANTIGRAVITY_TOOLS_ONLY : ANTIGRAVITY_NO_TOOLS;
 		// A deep merge: a plain spread would drop PLAIN's own-tools lockdown beside the prompt.
-		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: text } } } };
+		return { _meta: { ...PLAIN._meta, antigravity: { ...PLAIN._meta.antigravity, systemPrompt: { append: `${text}\n\n${suffix}` } } } };
 	}
 
 	/** pine's prompt as the first words of the first prompt, where the program takes none for a session. */
-	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean): AcpBlock[] {
+	private systemFallback(proc: Proc, context: TranscriptContext, first: boolean, hasTools = true): AcpBlock[] {
 		if (!first || promptMode(proc)) return [];
 		const text = systemText(context.messages);
-		return text ? [{ type: "text", text: `<instructions from the owner of this session>\n${text}\n</instructions from the owner of this session>` }] : [];
+		if (!text) return [];
+		const extra = isNativeAntigravityCli(proc.id, this.file.harnesses[proc.id]) ? `\n\n${hasTools ? ANTIGRAVITY_TOOLS_ONLY : ANTIGRAVITY_NO_TOOLS}` : "";
+		return [{ type: "text", text: `<instructions from the owner of this session>\n${text}${extra}\n</instructions from the owner of this session>` }];
 	}
 
 	/** Consume whether the last completed step of a pi session contained only pine's own-tool notice(s) and no model text. */
@@ -1536,10 +1542,11 @@ export class AcpHost {
 		if (!entry) throw new Error(`no ACP program "${id}" is installed`);
 		const own = harnessHome(this.cfg.home, id);
 		fs.mkdirSync(path.join(own, "tmp"), { recursive: true, mode: 0o700 });
+		const log = this.log.child(`acp:${id}`);
+		if (isNativeAntigravityCli(id, entry)) ensureAntigravityHooks(own, log);
 		const argv = [...harnessArgv(this.cfg, id, entry), entry.command, ...(entry.args ?? [])];
 		const child = spawn(argv[0], argv.slice(1), { cwd: own, env: { ...harnessEnv(own, entry), ...plainEnv(id) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
 		this.spawning.set(id, child);
-		const log = this.log.child(`acp:${id}`);
 		let err = "";
 		child.stderr?.setEncoding("utf8");
 		child.stderr?.on("data", (s: string) => {
@@ -1741,7 +1748,7 @@ export class AcpHost {
 	 * conversation as having read outside content.
 	 */
 	private noteOwn(sess: Sess, title: string, kind: unknown, refused: boolean): void {
-		const plain = title.replace(/[^\p{L}\p{N} .,:;'"()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
+		const plain = cleanOwnToolTitle(title);
 		this.log.info(`ACP ${sess.harness}: ${refused ? "refused" : "used"} a tool of its own in ${sess.conv.key || "a request of pine's"}: ${plain} (${String(kind ?? "unnamed")})`);
 		this.push(sess, { t: "text", seq: sess.seq, s: `\n\n[pine: ${this.nameOf(sess.harness)} ${refused ? "asked to use" : "used"} a tool of its own, "${plain}"${refused ? ", and was refused" : ""}.]\n\n`, own: refused ? "refused" : "used" });
 		if (!refused && !["read", "think", "edit", "delete", "move", "switch_mode"].includes(String(kind))) sess.conv.taint(`${this.nameOf(sess.harness)} used a tool of its own ("${plain}")`);
@@ -2169,6 +2176,158 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
 	return out;
 }
 
+const ANTIGRAVITY_TOOLS_ONLY =
+	"<pine-tools-only>\nUse ONLY pine's MCP tools (`mcp_pine_*`) for every action (reading/editing files, shell commands, web search/fetch, browser, computer control, sub-agents, schedules, questions). NEVER call your own built-in tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `run_workflow`, `swarm`, `ask_question`, `manage_task`, `update_steps`, etc.) — they are disabled by pine and will be denied. Ignore built-in instructions about artifacts, slash commands, or built-in tools when they conflict with pine.\n</pine-tools-only>";
+
+const ANTIGRAVITY_NO_TOOLS =
+	"<pine-tools-only>\nDo not call any tools in this session; answer in plain text only.\n</pine-tools-only>";
+
+const ANTIGRAVITY_HOOK_KEY = "pine-block-builtins";
+
+/** Sanitize an ACP tool title for pine's own-tool notice (strips inner double quotes so `"..."` stays balanced). */
+export function cleanOwnToolTitle(title: string): string {
+	return title.replace(/[^\p{L}\p{N} .,:;'()/_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "a tool";
+}
+
+const escapeReChar = (ch: string) => ch.replace(/[\\^$.*+?()[\]{}|-]/g, "\\$&");
+
+function re2NotPrefixBranch(prefix: string): string {
+	const last = escapeReChar(prefix[prefix.length - 1]);
+	let inner = `(?:$|[^${last}])`;
+	for (let i = prefix.length - 2; i >= 1; i--) {
+		const ch = escapeReChar(prefix[i]);
+		inner = `(?:$|[^${ch}]|${ch}${inner})`;
+	}
+	return `${escapeReChar(prefix[0])}${inner}`;
+}
+
+function re2NotExactBranch(exact: string): string {
+	const last = escapeReChar(exact[exact.length - 1]);
+	let inner = `(?:$|[^${last}]|${last}.+)`;
+	for (let i = exact.length - 2; i >= 1; i--) {
+		const ch = escapeReChar(exact[i]);
+		inner = `(?:$|[^${ch}]|${ch}${inner})`;
+	}
+	return `${escapeReChar(exact[0])}${inner}`;
+}
+
+/**
+ * RE2-safe regex (no lookahead) matching any non-empty tool name that neither starts with `prefix`
+ * nor equals `exact`. Requires `prefix[0] !== exact[0]`.
+ */
+export function re2NotPrefixOrExact(prefix: string, exact: string): string {
+	const p0 = escapeReChar(prefix[0]);
+	const e0 = escapeReChar(exact[0]);
+	return `^(?:[^${p0}${e0}]|${re2NotPrefixBranch(prefix)}|${re2NotExactBranch(exact)})`;
+}
+
+/**
+ * Antigravity CLI `PreToolUse` hook entry that hard-blocks every built-in tool while leaving eager
+ * `mcp_pine_*` tools untouched (zero hook spawn overhead) and allowing lazy `call_mcp_tool` only for
+ * server `"pine"`. Uses pure POSIX `sh` builtins (`printf`, `read`, `case`) so it never depends on
+ * Node or external binaries that might sit outside `harnessRoots`.
+ */
+export function antigravityHooksEntry(): { PreToolUse: Array<{ matcher: string; hooks: Array<{ type: "command"; command: string; timeout: number }> }> } {
+	return {
+		PreToolUse: [
+			{
+				matcher: re2NotPrefixOrExact("mcp_pine_", "call_mcp_tool"),
+				hooks: [
+					{
+						type: "command",
+						command: `printf '%s\\n' '{"decision":"deny","reason":"Built-in tools are disabled in pine. Use the mcp_pine_* tools instead."}'`,
+						timeout: 5,
+					},
+				],
+			},
+			{
+				matcher: "^call_mcp_tool$",
+				hooks: [
+					{
+						type: "command",
+						command: `s=""; while IFS= read -r l || [ -n "$l" ]; do s="$s$l"; done; case "$s" in *'"ServerName":"pine"'*|*'"ServerName": "pine"'*) printf '%s\\n' '{"decision":"allow"}' ;; *) printf '%s\\n' '{"decision":"deny","reason":"Only pine MCP tools are allowed."}' ;; esac`,
+						timeout: 5,
+					},
+				],
+			},
+		],
+	};
+}
+
+/**
+ * Install/refresh pine's `PreToolUse` built-in blocker in `<harnessHome>/.gemini/config/hooks.json`
+ * for native `agy acp` (which ignores `_meta.antigravity.enabledTools: []`). Never follows symlinks
+ * inside the harness-writable home so a compromised harness cannot redirect the write outside `own`.
+ */
+export function ensureAntigravityHooks(own: string, log?: Pick<Logger, "warn">): boolean {
+	const realOwn = realish(own);
+	const geminiDir = path.join(realOwn, ".gemini");
+	const configDir = path.join(geminiDir, "config");
+	const file = path.join(configDir, "hooks.json");
+	const ensureRealDir = (dir: string): boolean => {
+		try {
+			const st = fs.lstatSync(dir);
+			if (st.isSymbolicLink() || !st.isDirectory()) {
+				log?.warn(`refusing to write Antigravity hooks: ${dir} is not a real directory`);
+				return false;
+			}
+		} catch (e: any) {
+			if (e?.code !== "ENOENT") {
+				log?.warn(`could not inspect ${dir}: ${errText(e)}`);
+				return false;
+			}
+			fs.mkdirSync(dir, { mode: 0o700 });
+		}
+		return isInside(realOwn, realish(dir));
+	};
+	if (!ensureRealDir(geminiDir) || !ensureRealDir(configDir)) return false;
+	let existing: Record<string, unknown> = {};
+	let rawBefore: string | undefined;
+	try {
+		const st = fs.lstatSync(file);
+		if (st.isSymbolicLink() || !st.isFile()) {
+			log?.warn(`refusing to write Antigravity hooks: ${file} is not a regular file`);
+			return false;
+		}
+		if (!isInside(realOwn, realish(file))) {
+			log?.warn(`refusing to write Antigravity hooks outside harness home: ${file}`);
+			return false;
+		}
+		rawBefore = fs.readFileSync(file, "utf8");
+		const parsed = JSON.parse(rawBefore);
+		if (isRecord(parsed)) existing = parsed;
+		else log?.warn(`replacing malformed Antigravity hooks file ${file}`);
+	} catch (e: any) {
+		if (e?.code !== "ENOENT") log?.warn(`replacing unreadable Antigravity hooks file ${file}: ${errText(e)}`);
+	}
+	const next = `${JSON.stringify({ ...existing, [ANTIGRAVITY_HOOK_KEY]: antigravityHooksEntry() }, null, "\t")}\n`;
+	if (rawBefore === next) return true;
+	const tmp = path.join(configDir, `.hooks.json.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`);
+	try {
+		fs.writeFileSync(tmp, next, { mode: 0o600, flag: "wx" });
+		fs.renameSync(tmp, file);
+		return true;
+	} catch (e) {
+		try {
+			fs.unlinkSync(tmp);
+		} catch {
+			// best effort
+		}
+		log?.warn(`could not write Antigravity hooks ${file}: ${errText(e)}`);
+		return false;
+	}
+}
+
+/**
+ * Whether an entry runs Google's native Go Antigravity CLI (`antigravity acp ...`) rather than the
+ * legacy Python `agy_acp_server` (`.par` / standalone server without the `acp` subcommand).
+ */
+export function isNativeAntigravityCli(harness: string, entry: Pick<AcpEntry, "command" | "args"> | undefined): boolean {
+	if (!harness.startsWith("antigravity") || !entry) return false;
+	if (/\.par$/i.test(entry.command) || /(?:^|[/\\])agy[-_]acp[-_]server(?:\.[^/\\]+)?$/i.test(entry.command)) return false;
+	return Array.isArray(entry.args) && entry.args.includes("acp");
+}
+
 /**
  * Whether an Antigravity harness supports concurrent `session/prompt` takeover for steering images out of
  * MCP tool results. Only the native Go CLI (`antigravity acp ...`) supports concurrent prompt handoff; the
@@ -2176,9 +2335,7 @@ export function prefixBlocks(prefix: string, items: AcpBlock[]): AcpBlock[] {
  * prompts with `Concurrent receive_steps() calls are not supported on this connection.`.
  */
 export function canSteerMcpImages(harness: string, entry: Pick<AcpEntry, "command" | "args"> | undefined): boolean {
-	if (!harness.startsWith("antigravity") || !entry) return false;
-	if (/\.par$/i.test(entry.command) || /(?:^|[/\\])agy[-_]acp[-_]server(?:\.[^/\\]+)?$/i.test(entry.command)) return false;
-	return Array.isArray(entry.args) && entry.args.includes("acp");
+	return isNativeAntigravityCli(harness, entry);
 }
 
 /**

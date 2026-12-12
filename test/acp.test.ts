@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { cannotRun, canSteerMcpImages, DEFAULT_REPLAY_CHARS, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
+import { antigravityHooksEntry, cannotRun, canSteerMcpImages, cleanOwnToolTitle, DEFAULT_REPLAY_CHARS, ensureAntigravityHooks, harnessExecutorError, harnessRoots, MAX_REPLAY_CHARS, pickEffort, planHeldAnswers, prefixBlocks, promptUsageOf, re2NotPrefixOrExact, readAcp, replayChars, resolveToolDeclarations, sanitizeAcpSchema, stopText, systemDelta, toolsPrint, transcript, windowOf } from "../src/acp.ts";
 import { install as acpInstall, platformKey } from "../src/acp-install.ts";
 import { pineOwn } from "../src/actions.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
@@ -2498,4 +2498,94 @@ test("acp: canSteerMcpImages enables concurrent steering only for native Antigra
 	assert.equal(canSteerMcpImages("antigravity-acp", { command: "C:\\acp\\agy_acp_server.exe", args: ["acp"] }), false);
 	assert.equal(canSteerMcpImages("antigravity-acp", undefined), false);
 	assert.equal(canSteerMcpImages("claude-acp", { command: "/opt/acp/claude-acp/claude", args: ["acp"] }), false);
+});
+
+test("acp: Antigravity PreToolUse hook matcher blocks built-ins while skipping mcp_pine_* and isolating call_mcp_tool", () => {
+	const entry = antigravityHooksEntry();
+	const denyRe = new RegExp(entry.PreToolUse[0].matcher);
+	const lazyRe = new RegExp(entry.PreToolUse[1].matcher);
+	assert.equal(entry.PreToolUse[0].matcher, re2NotPrefixOrExact("mcp_pine_", "call_mcp_tool"));
+	assert.equal(entry.PreToolUse[0].matcher.includes("(?!"), false, "matcher must be RE2-compatible (no lookahead)");
+
+	for (const tool of ["mcp_pine_read", "mcp_pine_bash", "mcp_pine_mcp__web__search", "mcp_pine_a"]) {
+		assert.equal(denyRe.test(tool), false, `deny matcher must skip ${tool}`);
+		assert.equal(lazyRe.test(tool), false, `lazy matcher must skip ${tool}`);
+	}
+	assert.equal(denyRe.test("call_mcp_tool"), false, "call_mcp_tool is handled by the dedicated rule");
+	assert.equal(lazyRe.test("call_mcp_tool"), true);
+
+	for (const builtin of [
+		"search_web",
+		"read_file",
+		"write_file",
+		"edit_file",
+		"run_command",
+		"manage_task",
+		"manage_subagents",
+		"schedule",
+		"swarm",
+		"invoke_subagent",
+		"define_subagent",
+		"send_message",
+		"run_workflow",
+		"ask_question",
+		"update_steps",
+		"mcp_other_tool",
+		"mcp_pine",
+		"call_mcp_tool_extra",
+		"call_mcp",
+	]) {
+		assert.equal(denyRe.test(builtin), true, `deny matcher must match ${builtin}`);
+		assert.equal(lazyRe.test(builtin), false, `lazy matcher must not match ${builtin}`);
+	}
+});
+
+test("acp: ensureAntigravityHooks merges hooks.json safely and refuses symlink escapes", (t) => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pine-agy-hooks-"));
+	t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+	const own = path.join(root, "home");
+	const outside = path.join(root, "outside");
+	fs.mkdirSync(own, { recursive: true });
+	fs.mkdirSync(outside, { recursive: true });
+
+	// Fresh home: creates .gemini/config/hooks.json with pine-block-builtins.
+	assert.equal(ensureAntigravityHooks(own), true);
+	const file = path.join(own, ".gemini", "config", "hooks.json");
+	const initial = JSON.parse(fs.readFileSync(file, "utf8"));
+	assert.deepEqual(initial["pine-block-builtins"], antigravityHooksEntry());
+
+	// Preserves unrelated hook keys and stays idempotent.
+	fs.writeFileSync(file, JSON.stringify({ other: { Stop: [] }, "pine-block-builtins": { stale: true } }));
+	assert.equal(ensureAntigravityHooks(own), true);
+	const merged = JSON.parse(fs.readFileSync(file, "utf8"));
+	assert.deepEqual(merged.other, { Stop: [] });
+	assert.deepEqual(merged["pine-block-builtins"], antigravityHooksEntry());
+
+	// Malformed JSON is replaced cleanly so Antigravity's strict loader does not drop the hook.
+	fs.writeFileSync(file, "{not-json");
+	assert.equal(ensureAntigravityHooks(own), true);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8"))["pine-block-builtins"], antigravityHooksEntry());
+
+	// Security invariant: symlink at hooks.json or parent dir is refused without touching target.
+	const target = path.join(outside, "victim.json");
+	fs.writeFileSync(target, "ORIGINAL");
+	fs.rmSync(file);
+	let linked = false;
+	try {
+		fs.symlinkSync(target, file);
+		linked = true;
+	} catch {
+		// Windows without symlink privilege
+	}
+	if (linked) {
+		assert.equal(ensureAntigravityHooks(own), false);
+		assert.equal(fs.readFileSync(target, "utf8"), "ORIGINAL");
+	}
+});
+
+test("acp: cleanOwnToolTitle strips inner double quotes so own-tool notices stay balanced", () => {
+	assert.equal(cleanOwnToolTitle('"" "pote " ai OR llm OR local model OR agent" on Web'), "pote ai OR llm OR local model OR agent on Web");
+	assert.equal(cleanOwnToolTitle('"\\"site:github.com \\"pote\\" llm\\" on Web"'), "site:github.com pote llm on Web");
+	assert.equal(cleanOwnToolTitle("Fetch example.com"), "Fetch example.com");
+	assert.equal(cleanOwnToolTitle("   "), "a tool");
 });

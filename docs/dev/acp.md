@@ -114,10 +114,18 @@ Found on Google Antigravity 1.5.2 (`agy_acp_server.par`):
   read-only for that session alone. Installing the native CLI via `pine acp add antigravity-acp --local <path>` passes
   `acp --process-per-session --app-data-dir antigravity-acp` by default so it shares `.gemini/antigravity-acp/` with the
   legacy `.par`.
-- Its own tools (`run_command`, `view_file`, `edit_file`, `search_web`, `finish` and the others) are turned off by
-  `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist; empty is none), and
-  `eagerMcpServers: ["pine"]` declares pine's tools to the model rather than behind its `call_mcp_tool`. Both are
-  in `PLAIN`.
+- Its own tools (`run_command`, `view_file`, `edit_file`, `search_web`, `finish` and the others) are turned off on
+  the legacy `.par` server by `_meta.antigravity.enabledTools: []` on `session/new` and `session/resume` (an allowlist;
+  empty is none), and `eagerMcpServers: ["pine"]` declares pine's tools to the model rather than behind its
+  `call_mcp_tool`. Both are in `PLAIN`.
+- Native `agy acp` (1.5.25+) honors `eagerMcpServers: ["pine"]` but ignores `enabledTools: []` and
+  `disableBuiltInTools: true`, leaving its built-in tools (`search_web`, `read_file`, `run_command`, `swarm`,
+  `schedule`, etc.) declared alongside `mcp_pine_*`, and runs several of them (including `search_web`) without sending
+  `session/request_permission`. On startup (`isNativeAntigravityCli`), pine installs a managed `PreToolUse` hook
+  (`pine-block-builtins`) into `<harnessHome>/.gemini/config/hooks.json` (after symlink checks) whose RE2 matcher skips
+  `mcp_pine_*` with zero overhead, allows lazy `call_mcp_tool` only for server `pine`, and returns `{"decision":"deny"}`
+  for every other tool via pure POSIX `sh` builtins. Pine also appends a short tools-only rule to Antigravity's
+  appended system prompt (`openParams` / `systemFallback`) so the model doesn't waste turns calling blocked built-ins.
 - It lists no `sessionCapabilities.systemPrompt`. The native CLI (1.5.26) lists
   `agentCapabilities._meta.antigravity.systemPrompt.append` instead: pine then hands its prompt in
   `_meta.antigravity.systemPrompt.append` (beside `PLAIN`) on `session/new` and `session/resume`, where the model
