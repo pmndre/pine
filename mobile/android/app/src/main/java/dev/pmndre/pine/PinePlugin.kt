@@ -13,6 +13,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
@@ -61,6 +63,8 @@ class PinePlugin : Plugin() {
 	private lateinit var device: DeviceKey
 	// Calls wait for the network: never on Capacitor's own thread, which every other call waits behind.
 	private val work = Executors.newCachedThreadPool()
+	private var connectivity: ConnectivityManager? = null
+	private var networkCallback: ConnectivityManager.NetworkCallback? = null
 	// The system bars' color and whether the page's theme is dark: pmndre's (index.css) until the page says.
 	private var barColor = Color.parseColor("#1b1e28")
 	private var barsDark = true
@@ -92,6 +96,21 @@ class PinePlugin : Plugin() {
 			override fun connection(up: Boolean) = notifyListeners("connection", JSObject().put("connected", up))
 		})
 		browser = NearbyBrowser(context) { list -> notifyListeners("nearby", JSObject().put("computers", list.getJSONArray("computers"))) }
+		// When Wi-Fi, cellular, or VPN returns while the app is open, check/reconnect at once instead of waiting out backoff.
+		val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+		if (cm != null) {
+			val cb = object : ConnectivityManager.NetworkCallback() {
+				override fun onAvailable(network: Network) {
+					if (!resumed || !::pines.isInitialized) return
+					work.execute { runCatching { pines.check() } }
+				}
+			}
+			runCatching {
+				cm.registerDefaultNetworkCallback(cb)
+				connectivity = cm
+				networkCallback = cb
+			}
+		}
 		work.execute { IncomingShare.pruneStale(context.cacheDir) }
 		harden(bridge)
 		// Posted: Capacitor's SystemBars paints the window's own background when it loads, before this runs.
@@ -434,6 +453,9 @@ class PinePlugin : Plugin() {
 	override fun handleOnDestroy() {
 		resumed = false
 		focusRound++
+		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
+		networkCallback = null
+		connectivity = null
 		if (::browser.isInitialized) browser.close()
 		if (::pines.isInitialized) work.execute { pines.close() }
 		work.shutdown()

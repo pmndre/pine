@@ -491,13 +491,17 @@ function MachineButton() {
 		state.status !== "ready"
 			? reached
 				? state.status === "error"
-					? `cannot reach ${reached}`
+					? s.reconnectingInPlace
+						? `${reached} offline`
+						: `cannot reach ${reached}`
 					: `connecting to ${reached}`
 				: "starting"
 			: joining
 				? `connecting to ${reached}`
 				: !s.connected
-					? "pine is not responding"
+					? reached
+						? `reconnecting to ${reached}…`
+						: "pine is not responding"
 					: `pine${state.version ? ` ${state.version}` : ""} · ${on ?? (state.started ? "started here" : "attached")}`;
 	const about =
 		state.status === "ready"
@@ -523,7 +527,7 @@ function MachineButton() {
 		>
 			<DropdownMenuTrigger render={<SidebarMenuButton data-slot="service-status" data-origin={state.status !== "ready" ? undefined : state.host && !localHome ? "remote" : state.started ? "started" : "attached"} title={[text, about].filter(Boolean).join("\n")} aria-label={`The pine this app uses: ${text}. Switch to another`} className="@container/machine" />}>
 				{/* The dot stands in the place of the icons in the rows above it: its middle under theirs, and what is written beside it under their names. */}
-				<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" || joining ? "bg-warn" : s.connected ? "bg-primary" : "bg-destructive")} /></span>
+				<span className="grid size-4 flex-none place-items-center"><span className={cn(DOT, state.status === "error" ? "bg-destructive" : state.status !== "ready" || joining ? "bg-warn" : s.connected ? "bg-primary" : reached ? "bg-warn" : "bg-destructive")} /></span>
 				<span className="min-w-0 flex-1 truncate">
 					{fine ? (
 						<>
@@ -583,6 +587,69 @@ function ConnectingPill() {
 			</DropdownMenuTrigger>
 			<MachineMenuContent side="bottom" align="start" close={() => setOpen(false)} />
 		</DropdownMenu>
+	);
+}
+
+/**
+ * Non-blocking connection status pill anchored below the top tab bar when an open workspace loses
+ * its connection (after a brief grace period) or briefly confirms that it has reconnected after catch-up.
+ */
+function ConnectionBanner() {
+	const s = useModel(store);
+	const [open, setOpen] = useState(false);
+	const notice = s.connectionNotice;
+	if (!notice) return null;
+	const { phase, label, detail } = notice;
+	const dot = phase === "restored" ? "bg-primary" : phase === "offline" ? "bg-destructive" : "bg-warn";
+	const title =
+		phase === "restored"
+			? label
+				? `Reconnected to ${label}`
+				: "Connection restored"
+			: label
+				? `Waiting for ${label}`
+				: "Waiting for connection";
+	const sub = phase === "reconnecting" ? "Reconnecting…" : phase === "offline" ? (detail ?? "Host unreachable · retrying automatically") : undefined;
+	return (
+		<div role="status" aria-live="polite" className="pointer-events-none absolute inset-x-3 top-14 z-20 flex justify-center">
+			<div
+				data-slot="connection-banner"
+				data-phase={phase}
+				className={cn(
+					"pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border bg-popover/95 px-3 py-1.5 text-xs text-popover-foreground shadow-md backdrop-blur-md",
+					phase === "offline" ? "border-destructive/40" : phase === "reconnecting" ? "border-warn/40" : "border-primary/40",
+				)}
+			>
+				<span className={cn(DOT, dot)} />
+				<div className="flex min-w-0 items-center gap-2">
+					<span className="shrink-0 font-medium">{title}</span>
+					{sub ? <span className="min-w-0 truncate text-muted-foreground">{sub}</span> : null}
+				</div>
+				{phase !== "restored" ? (
+					<div className="flex shrink-0 items-center gap-1">
+						<Button variant="outline" size="xs" data-action="retry-connection" onClick={() => void s.retryConnection()}>
+							<RotateCwIcon data-icon="inline-start" />
+							Retry
+						</Button>
+						<DropdownMenu
+							open={open}
+							onOpenChange={(next) => {
+								setOpen(next);
+								if (next) void s.refreshLocalDaemons();
+							}}
+						>
+							<DropdownMenuTrigger
+								render={<Button variant="ghost" size="xs" className="hidden sm:inline-flex" aria-label="Switch machine" />}
+							>
+								Switch
+								<ChevronsUpDownIcon data-icon="inline-end" className="text-faint" />
+							</DropdownMenuTrigger>
+							<MachineMenuContent side="bottom" align="end" close={() => setOpen(false)} />
+						</DropdownMenu>
+					</div>
+				) : null}
+			</div>
+		</div>
 	);
 }
 
@@ -1364,8 +1431,9 @@ function DockArea({ column }: { column: boolean }) {
 		</div>
 	);
 	return (
-		<div ref={measure} className="flex min-h-0 min-w-0 flex-1">
+		<div ref={measure} className="relative flex min-h-0 min-w-0 flex-1">
 			{content}
+			<ConnectionBanner />
 			<AttentionDrawer sheet={overlay} />
 		</div>
 	);
@@ -1715,7 +1783,7 @@ export function App() {
 		window.addEventListener("drop", stop);
 		return () => (window.removeEventListener("dragover", stop), window.removeEventListener("drop", stop));
 	}, []);
-	const ready = s.service.status === "ready" && s.agents.length > 0 && s.opened;
+	const ready = (s.service.status === "ready" || s.reconnectingInPlace) && s.agents.length > 0 && s.opened;
 	const showWorkspace = ready || s.connecting;
 	const tab = s.active;
 	const tabLabel = !ready || !tab ? undefined : tab.kind === "events" ? "Events" : tab.kind === "settings" ? "Settings" : tab.kind === "manual" ? "Manual" : tab.kind === "files" ? "Files" : tab.kind === "task" ? `${tab.agent} #${tab.task}` : !s.hasTitle(tab.agent, tab.session) ? tab.agent : `${tab.agent} · ${s.titleKnown(tab.agent, tab.session) ? s.titleOf(tab.agent, tab.session) : tab.session}`;
