@@ -1095,6 +1095,11 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const tools = now("tools");
 	const delegates = now("delegates");
 	const all = delegates.includes("*");
+	const reads = now("readConversations") ?? [];
+	const readsAll = d.main || reads.includes("*");
+	const inWildcard = (agent: string) => d.wildcardDelegates?.includes(agent) ?? !store.agent(agent)?.main;
+	const explicitDelegates = delegates.filter((agent) => agent !== "*" && !inWildcard(agent));
+	const hasExceptions = others.some((agent) => !store.agent(agent)?.main && !inWildcard(agent));
 	const toggle = (list: string[], value: string, on: boolean) => (on ? [...list.filter((x) => x !== value), value] : list.filter((x) => x !== value));
 	// The list as it was is no change: typed back to what it was, there is nothing to save.
 	const listen = (text: string) => {
@@ -1159,7 +1164,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	);
 	const overviewDirty = "model" in change || "thinking" in change || "mode" in change || "scroll" in change || "notify" in change || "subagentWait" in change || "standardSkills" in change;
 	const instructionsDirty = dirtyFiles.length > 0;
-	const permissionsDirty = "network" in change || "tools" in change || "delegates" in change || "listen" in change || "allowWhenTainted" in change || "unattendedApproval" in change || "read" in change || "write" in change || "forget" in change;
+	const permissionsDirty = "network" in change || "tools" in change || "readConversations" in change || "delegates" in change || "listen" in change || "allowWhenTainted" in change || "unattendedApproval" in change || "read" in change || "write" in change || "forget" in change;
 	const cleanupDirty = "cleanup" in change;
 	return (
 		<Page
@@ -1335,6 +1340,25 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 								<FieldDescription>Pick which built-in tools this agent can use. If you turn off bash, edit, and write, it can only look at files and can't change anything.</FieldDescription>
 								<CheckList label="Built-in tools" items={d.allTools.map((t) => ({ value: t, label: <span className="font-mono">{t}</span>, about: TOOL_ABOUT[t], checked: tools.includes(t) }))} onToggle={(t, on) => put("tools", toggle(tools, t, on))} />
 							</FieldSet>
+							<FieldSet data-find="agent-read-conversations">
+								<FieldLegend variant="label">Can read conversations from</FieldLegend>
+								<FieldDescription>
+									{d.main ? "The main agent can always read every conversation." : "Choose extra agents whose conversations this agent can read without messaging them. It already has access to its own conversations and those of its delegates."}
+								</FieldDescription>
+								{d.readConversations === undefined ? <FieldDescription>Update the daemon to manage conversation access.</FieldDescription> : (
+									<CheckList
+										label="Can read conversations from"
+										items={[
+											{ value: "*", label: "All agents", about: "Includes the main agent and future agents", checked: readsAll, disabled: d.main },
+											...others.map((o) => {
+												const delegated = delegates.includes(o) || (all && inWildcard(o));
+												return { value: o, label: o, about: delegated && !readsAll ? "Included through delegation" : undefined, checked: readsAll || delegated || reads.includes(o), disabled: readsAll || (delegated && !reads.includes(o)) };
+											}),
+										]}
+										onToggle={(v, on) => put("readConversations", v === "*" ? (on ? ["*"] : []) : toggle(reads, v, on))}
+									/>
+								)}
+							</FieldSet>
 							<FieldSet data-find="agent-delegates">
 								<FieldLegend variant="label">Can delegate to</FieldLegend>
 								<FieldDescription>Other agents this one can hand tasks off to. Any handed-off task runs in whichever of the two agents has the stricter safety mode.</FieldDescription>
@@ -1342,19 +1366,25 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 									<CheckList
 										label="Can delegate to"
 										items={[
-											{ value: "*", label: d.main ? "All other agents" : "All agents except the main one", checked: all },
-											// "*" is every agent but the main one: the main agent stays a choice of its own.
+											{ value: "*", label: hasExceptions ? "All agents that don’t require explicit selection" : d.main ? "All other agents" : "All agents except the main one", checked: all },
 											...others.map((o) => {
-												const covered = all && !store.agent(o)?.main;
-												return { value: o, label: o, checked: covered || delegates.includes(o), disabled: covered };
+												const covered = all && inWildcard(o);
+												return { value: o, label: o, about: !inWildcard(o) ? "Select explicitly to allow delegation" : undefined, checked: covered || delegates.includes(o), disabled: covered };
 											}),
 										]}
-										onToggle={(v, on) => put("delegates", v === "*" ? (on ? ["*"] : []) : toggle(delegates, v, on))}
+										onToggle={(v, on) => put("delegates", v === "*" ? (on ? ["*", ...explicitDelegates] : explicitDelegates) : toggle(delegates, v, on))}
 									/>
 								) : (
 									<FieldDescription>You haven't created any other agents yet.</FieldDescription>
 								)}
 							</FieldSet>
+							<Field orientation="responsive" data-find="agent-write-user-profile">
+								<FieldContent className="min-w-0">
+									<FieldTitle>Shared profile (USER.md)</FieldTitle>
+									<FieldDescription>Every agent reads this file. In Safe and Manual modes, other agents need your approval to edit it. You can approve one edit or remember your choice for this conversation.</FieldDescription>
+								</FieldContent>
+								<Badge variant="secondary">{d.main ? "Read and write" : d.profileApproval === undefined ? "Not reported" : d.profileApproval && tools.some((t) => t === "write" || t === "edit") ? "Ask first" : "Read only"}</Badge>
+							</Field>
 						</SettingsRows>
 					</Section>
 					<Section

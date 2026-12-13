@@ -208,7 +208,8 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `delegates` | `["*"]` | Agents it may delegate to (`*` = all except main; name main explicitly to include it; `[]` hides `delegate`). Runs at the stricter of caller and callee mode. |
+| `readConversations` | unset | Extra agent IDs whose conversations this agent can list and read without delegation. Set in agent.json, e.g. `["main", "research"]`. Use `["*"]` for all agents including main and future agents, or select agents in Permissions. Even `[]` excludes this reader from wildcard delegation to protect its history. |
+| `delegates` | `["*"]` | Agents it may delegate to (`*` excludes main and agents with `readConversations`. Name them explicitly to include them. `[]` hides `delegate`). Runs at the stricter of caller and callee mode. |
 | `subagents` | enabled (`maxParallel`: `limits.maxSubagents`, `mcp`: `true`, `wait`: `defaults.subagentWait`) | `true` for defaults, `false` to disable, or `{ "enabled"?, "maxParallel"?, "tools"?, "mcp"?, "wait"? }`. `maxParallel` accepts any positive integer, including a value from `"${NAME}"`. `tools` restricts which tools sub-agents can use; `mcp: false` excludes MCP servers; `wait` (`agent`, `always`, `never`) overrides `defaults.subagentWait`. |
 | `publish` | `[]` | Topic patterns allowed for `publish_event` (`+` single level, trailing `#` only; empty hides tool). |
 | `listen` | `[]` | Non-pine topic patterns (owner topics, `hook/<name>`) this agent's own routes may hear. Rejects `#`, `+`, or prefixes `approval`, `agent`, `pine`, `state`, `timer`, `board`, `question`, `source`, `out` ([events.md](events.md)). |

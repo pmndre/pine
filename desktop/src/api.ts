@@ -600,6 +600,10 @@ export interface AgentDetail {
 	tools: string[];
 	allTools: string[];
 	delegates: string[];
+	/** Older daemons do not report profile grants, conversation grants or wildcard coverage. */
+	readConversations?: string[];
+	profileApproval?: boolean;
+	wildcardDelegates?: string[];
 	/** The topics of the owner's own events that routes of the agent's own may listen to. */
 	listen: string[];
 	/** Topic patterns the agent's `publish_event` tool may publish on. */

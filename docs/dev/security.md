@@ -34,7 +34,10 @@ Every tool call passes the `tool_call` handler, in this order:
    taint, this check stays inactive there; untrusted `~u` runs cannot write own files because the
    `restricted` sandbox closes them.
 4. File tools: `checkPath`; where the path is outside what the conversation has and `canAsk()`,
-   `seek` asks the owner (`outsidePath`, `grantPath`).
+   `seek` asks the owner (`outsidePath`, `grantPath`). With askAccess, a non-main agent
+   can request a write or edit to the exact home USER.md in a sandboxed owner turn.
+   Step 8 checks a separate `profile:USER.md` grant. Only the approved call gets
+   `profileWriteRoots`, with USER.md as the sole writable file.
 5. Shell in a sandbox (`!isOpen(live.variant())`): `named()` (`reaches` in `src/access.ts`) asks
    before the command; a `~` that means the owner's home is refused with the path written out.
 6. Browser local addresses (`localTarget` in `src/net.ts`, `allowLocal`):
@@ -56,6 +59,7 @@ Every tool call passes the `tool_call` handler, in this order:
    - `mode === "bypass"`: passes unconditionally (skips `deny`, `approve`, `ask`, `critical`, `manual`).
    - Otherwise, in order:
      1. `ruleEffect === "deny"`: blocks.
+        For a shared profile edit, require separate conversation approval before considering any allow rule. Never offer persistence.
      2. `ruleEffect === "allow"`: passes.
      3. `agent.approve` match or MCP server `"approve": "always"`: asks every time (no `remember`
         or `persist`).

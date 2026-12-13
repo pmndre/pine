@@ -1,0 +1,47 @@
+{
+  "mode": "safe",
+  "unattendedApproval": "ask",
+  "readConversations": [
+    "*"
+  ],
+  "globalMcp": false,
+  "untrusted": false,
+  "subagents": false,
+  "color": "#9078e0",
+  "tools": [
+    "read",
+    "edit",
+    "write",
+    "grep",
+    "find",
+    "ls"
+  ],
+  "delegates": [],
+  "schedules": [
+    {
+      "name": "assimilation",
+      "cron": "0 0 * * *",
+      "task": "Review new messages from the conversations you may read. Update USER.md with confirmed, durable facts and preferences useful to all agents. Record only processing checkpoints in your own MEMORY.md."
+    },
+    {
+      "name": "consolidation",
+      "cron": "20 0 * * *",
+      "task": "Review USER.md for errors, duplicates and stale facts. Preserve corrections and unrelated owner text. Make the smallest necessary edit."
+    },
+    {
+      "name": "anticipation",
+      "cron": "0 1 * * *",
+      "task": "Consider upcoming needs using USER.md. Report useful suggestions in your reply. Do not store predictions or drafts."
+    },
+    {
+      "name": "prioritisation",
+      "cron": "20 1 * * 3,6",
+      "task": "Review USER.md for relevance and brevity. Keep durable facts and preferences. Remove superseded entries only when supported by clear evidence."
+    },
+    {
+      "name": "reflection",
+      "cron": "40 0 * * 1,3,5",
+      "task": "Check whether the owner has corrected any remembered facts. Update USER.md when the correction is clear. Keep hypotheses out of the profile."
+    }
+  ]
+}

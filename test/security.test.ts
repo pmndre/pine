@@ -6,12 +6,42 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { checkAgentChange } from "../src/admin.ts";
-import { loadConfig, PINE_ROOT } from "../src/config.ts";
+import { type AgentConfig, type PineConfig, conversationTargets, delegateTargets, loadConfig, PINE_ROOT } from "../src/config.ts";
 import { bwrapArgs } from "../src/sandbox-linux.ts";
-import { Approvals, audit, checkPath, globMatch, matchesToolPattern, outsidePath, realish, rootsFor, sandboxAvailable, sandboxKind, sandboxProfile, shellRefuses } from "../src/security.ts";
+import { Approvals, audit, checkPath, globMatch, matchesToolPattern, outsidePath, realish, rootsFor, sandboxAvailable, sandboxKind, sandboxProfile, shellRefuses, profileWriteRoots, type Roots } from "../src/security.ts";
 import { Bus, openDb } from "../src/store.ts";
 import { createLogger } from "../src/util.ts";
 import { assertPrivate, harness, MCP_STUB, mockMsg, notesOf, refused, sleep, textOf, toolRefused, until } from "./support/harness.ts";
+
+test("read grants do not grant messaging or expose a reader through wildcard delegation", () => {
+	const main = { id: "main", delegates: ["*"] } as AgentConfig;
+	const reader = { id: "reader", delegates: [] as string[], readConversations: ["main"] } as AgentConfig;
+	const helper = { id: "helper", delegates: ["*"] } as AgentConfig;
+	const agents: Record<string, AgentConfig> = { main, reader, helper };
+	const cfg = { main: "main", agents } as PineConfig;
+	assert.deepEqual(conversationTargets(cfg, reader, "read"), [reader, main]);
+	assert.deepEqual(conversationTargets(cfg, reader, "message"), [reader]);
+	assert.deepEqual(delegateTargets(cfg, reader), []);
+	assert.deepEqual(conversationTargets(cfg, helper, "read"), [helper]);
+	reader.readConversations = ["*"];
+	assert.deepEqual(conversationTargets(cfg, reader, "read"), [reader, main, helper]);
+	assert.deepEqual(conversationTargets(cfg, reader, "message"), [reader]);
+	assert.deepEqual(delegateTargets(cfg, reader), []);
+	reader.readConversations = [];
+	assert.deepEqual(conversationTargets(cfg, reader, "read"), [reader]);
+	assert.deepEqual(delegateTargets(cfg, helper), []);
+	helper.delegates.push("reader");
+	assert.deepEqual(delegateTargets(cfg, helper), [reader]);
+});
+
+test("an approved profile edit can write only USER.md and leaves session access unchanged", () => {
+	const roots = { home: "home", read: [], ownedRead: [], write: ["workspace"], ownedWrite: ["workspace"] } as unknown as Roots;
+	const scoped = profileWriteRoots(roots);
+	assert.deepEqual(scoped.ownedWrite, [path.join("home", "USER.md")]);
+	assert.deepEqual(scoped.write, scoped.ownedWrite);
+	assert.deepEqual(roots.ownedWrite, ["workspace"]);
+	assert.deepEqual(roots.write, ["workspace"]);
+});
 
 const owner = { trust: "owner" as const };
 const bash = (...commands: string[]) => mockMsg([{ tools: commands.map((command) => ({ name: "bash", args: { command } })) }]);

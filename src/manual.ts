@@ -71,6 +71,8 @@ const SYNONYMS: string[][] = [
 	["search", "google", "googling", "lookup", "engine", "websearch", "serp", "duckduckgo", "keenable", "brave"],
 	["approve", "approval", "permission", "confirm", "consent", "ask", "allow", "deny", "dialog", "prompt", "question"],
 	["sandbox", "isolation", "confine", "restrict", "jail", "permission", "access", "bubblewrap", "bwrap", "seccomp", "apparmor"],
+	["profile", "USER.md", "owner facts"],
+	["readConversations", "readonly", "transcripts"],
 	["conversation", "session", "tab", "chat", "thread", "sibling"],
 	// Referencing another conversation in a message without pasting its transcript.
 	["references", "reference", "referencing", "mention", "link", "pointer", "chip"],

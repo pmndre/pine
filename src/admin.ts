@@ -59,8 +59,10 @@ export interface AgentChange {
 	/** A mode, or "default" to inherit defaults.mode. */
 	mode?: string;
 	tools?: string[];
-	/** Agents it may hand work to; "*" is every agent but the main one. */
+	/** Agents it may hand work to; "*" excludes the main agent and agents with readConversations. */
 	delegates?: string[];
+	/** Owner-only extra transcript access. Never accepted by update_agent. */
+	readConversations?: string[];
 	network?: boolean;
 	/** Folders outside its workspace it may read from now on. */
 	read?: string[];
@@ -183,9 +185,19 @@ export function checkAgentChange(cfg: PineConfig, agent: AgentConfig, change: Ag
 		lines.push(`built-in tools: ${(agent.tools ?? AGENT_TOOLS).join(", ")} -> ${change.tools.join(", ") || "none"}`);
 		steps.push((raw) => (raw.tools = change.tools));
 	}
+	if (change.readConversations !== undefined) {
+		const ids = change.readConversations;
+		if (agent.id === mainAgentId(cfg)) throw new Error("The main agent already reads all conversations.");
+		if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string" || (id !== "*" && (id === agent.id || !Object.hasOwn(cfg.agents, id))))) {
+			throw new Error('Choose other agents or "*" for all conversations.');
+		}
+		const readers = ids.includes("*") ? ["*"] : [...new Set(ids)];
+		lines.push(`extra conversation access: ${readers.join(", ") || "none"}`);
+		steps.push((raw) => (raw.readConversations = readers));
+	}
 	if (change.delegates !== undefined) {
 		const unknown = change.delegates.filter((d) => d !== "*" && (!cfg.agents[d] || d === agent.id));
-		if (unknown.length) throw new Error(`"delegates" names ${unknown.join(", ")}, which ${unknown.length === 1 ? "is" : "are"} not another agent. Agents: ${Object.keys(cfg.agents).filter((id) => id !== agent.id).join(", ") || "none"}; "*" is every agent but the main one`);
+		if (unknown.length) throw new Error(`"delegates" names ${unknown.join(", ")}, which ${unknown.length === 1 ? "is" : "are"} not another agent. Agents: ${Object.keys(cfg.agents).filter((id) => id !== agent.id).join(", ") || "none"}; "*" excludes the main agent and agents with readConversations`);
 		lines.push(`may hand work to: ${delegatesText(cfg, agent)} -> ${delegatesText(cfg, { ...agent, delegates: change.delegates })}`);
 		steps.push((raw) => (raw.delegates = change.delegates));
 	}
@@ -483,22 +495,25 @@ export function applyAgentChange(cfg: PineConfig, agent: AgentConfig, checked: {
 }
 
 /** The parts of the configuration that name an agent and stand in the way of removing it, or are corrected when it goes. */
-export function namedBy(cfg: PineConfig, id: string): { routes: string[]; delegators: string[]; sources: string[]; servers: string[] } {
+export function namedBy(cfg: PineConfig, id: string): { routes: string[]; delegators: string[]; readers: string[]; sources: string[]; servers: string[] } {
 	return {
 		routes: cfg.routes.filter((r) => r.agent === id || r.of === id || r.run?.agent === id).map((r) => r.name),
+		readers: Object.values(cfg.agents).filter((a) => a.readConversations?.includes(id)).map((a) => a.id),
 		delegators: Object.values(cfg.agents).filter((a) => a.id !== id && a.delegates.includes(id)).map((a) => a.id),
 		sources: Object.entries(cfg.sources).filter(([, s]) => s.agents?.includes(id)).map(([name]) => name),
 		servers: Object.entries(cfg.mcp).filter(([, s]) => s.agents?.includes(id)).map(([name]) => name),
 	};
 }
 
-/** Take an agent's name out of the lists that name it: other agents' delegates, and the sources and servers of all agents that are only for some. */
+/** Take an agent's name out of the lists that name it: other agents' delegates and read grants, and the sources and servers of all agents that are only for some. */
 export function unname(cfg: PineConfig, id: string): void {
 	const named = namedBy(cfg, id);
-	for (const other of named.delegators) {
+	for (const other of new Set([...named.delegators, ...named.readers])) {
 		const a = cfg.agents[other];
+		a.readConversations = a.readConversations?.filter((d) => d !== id);
 		a.delegates = a.delegates.filter((d) => d !== id);
 		editJson(path.join(a.dir, "agent.json"), (raw) => {
+			if (Array.isArray(raw.readConversations)) raw.readConversations = raw.readConversations.filter((d: unknown) => d !== id);
 			if (Array.isArray(raw.delegates)) raw.delegates = raw.delegates.filter((d: unknown) => d !== id);
 		});
 	}
@@ -712,11 +727,14 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 	for (const entry of [...Object.values(cfg.sources), ...Object.values(cfg.mcp)]) if (entry.agents?.includes(from)) entry.agents = entry.agents.map((a) => (a === from ? to : a));
 	cfg.main = keepMain;
-	// Whom the others may hand work to.
-	for (const other of namedBy(cfg, from).delegators) {
+	// Keep both kinds of agent reference attached to the same agent.
+	const named = namedBy(cfg, from);
+	for (const other of new Set([...named.delegators, ...named.readers])) {
 		const a = cfg.agents[other];
+		a.readConversations = a.readConversations?.map((d) => (d === from ? to : d));
 		a.delegates = a.delegates.map((d) => (d === from ? to : d));
 		editJson(path.join(a.dir, "agent.json"), (raw) => {
+			if (Array.isArray(raw.readConversations)) raw.readConversations = raw.readConversations.map((d: unknown) => (d === from ? to : d));
 			if (Array.isArray(raw.delegates)) raw.delegates = raw.delegates.map((d: unknown) => (d === from ? to : d));
 		});
 	}

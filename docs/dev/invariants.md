@@ -58,7 +58,10 @@ removals across every agent `set_conversation`, `remove_conversation`, `rename_g
 control API has for the owner's own hand (`pinSession`, `renameSession`, `removeSession`,
 `setGroup`, `renameGroup`, `removeGroup`), never a second road. Every agent (in owner
 conversations, not sub-agents) has `conversations`, `read_conversation`, `start_conversation` and
-`ask_conversation` scoped to itself and its `delegates` (`whoseVisible`; all agents for `main`).
+`ask_conversation` scoped to itself and its `delegates` (all agents for `main`).
+Only listing and reading include explicit `readConversations` grants (`conversationTargets`).
+The owner can select individual agents or `["*"]` for all, including main.
+Wildcard delegation excludes readers even after their list is emptied, since their history can still contain private transcripts.
 `start_conversation` creates a new persistent conversation with its first message without opening
 a UI tab and refuses existing or reserved names; both `start_conversation` and `ask_conversation`
 enforce mode boundaries, depth limits and two-way taint.
@@ -94,7 +97,9 @@ configuration: `AGENTS.md`, `SOUL.md`, `TOOLS.md` and `MEMORY.md` at the top of 
 (`WORKSPACE_FILES`; the main agent replaces another agent's with `update_agent`), and for
 the main agent the files for all agents in pine's home (`AGENTS.md`, `TOOLS.md`, `USER.md`:
 `SHARED_FILES` in `src/config.ts`), the only files there an agent may write, and text for
-every agent's prompt. A new file of that kind goes into that list and nowhere else. Owner
+every agent's prompt. In sandboxed owner turns, another agent may ask to edit USER.md.
+Only the approved write or edit gets a separate sandbox with that file writable.
+A profile grant never expands shell access. A new file of that kind goes into that list and nowhere else. Owner
 conversations write them directly in `auto`, `safe`, and `bypass` (and with approval in `manual`);
 once written, nothing checks the prose, as the manual notes under "What is not solved". Runs
 started from outside (`~u`, `trust === "untrusted"`) are always restricted and never write them

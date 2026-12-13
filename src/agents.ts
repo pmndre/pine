@@ -24,7 +24,7 @@ import { Limiter, type Slot } from "./limiter.ts";
 import { authEntries, modelKeys, modelRuntime, providerConfigs } from "./models.ts";
 import { families, NOT_A_SUBAGENTS, SUBAGENT_CANNOT_ASK, serverLine } from "./catalogue.ts";
 import { type Occupant, type Page, SlotBook } from "./slots.ts";
-import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
+import { type ApprovalDecision, type ApprovalDetails, type ApprovalFact, type ApprovalRequest, type Approvals, BETWEEN_AGENTS, checkPath, denialTools, gitForWindows, globMatch, grantable, grantPath, isInside, isOpen, isOwn, levelOf, matchesToolPattern, outsidePath, ownFileOf, ownKind, profileWriteRoots, realish, received, type Roots, bin, rootsFor, SANDBOX_BIN, sandboxArgv, sandboxAvailable, sandboxGuard, type SandboxVariant, shellEnv, shellRefuses, shq, skillFolders, tilde, toolApprovalDetails, toolSubject } from "./security.ts";
 import { openInBrowser, webLink } from "./open-link.ts";
 import { type AgentChange, applyAgentChange, checkAgentChange, checkAgentId, countFiles, eraseAgent, renameAgent } from "./admin.ts";
 import { createAgent, type NewAgent } from "./agent-admin.ts";
@@ -165,7 +165,7 @@ function basePrompt(cfg: PineConfig, agent: AgentConfig, trust: Trust = "owner")
 
 	const ownerFiles = isMain
 		? `Shared files for all agents (you keep these): ${rules} (behaviour), ${tools} (tool defaults/setup), ${user} (owner facts). When your owner states a tool default or preference ("default to...", "always use...", "from now on..."), write it into ${tools} right away (don't test the tool unless asked). Write to your workspace TOOLS.md only when it is for you alone; for another agent alone, use update_agent (tooling). Put rules for everyone in shared AGENTS.md and your own in workspace AGENTS.md.`
-		: `Shared files (read-only; kept by ${mainId}): ${rules}, ${tools}, ${user}. Your workspace AGENTS.md and TOOLS.md add to or override them; tell your owner to ask ${mainId} for all-agent changes.`;
+		: `Shared files (${ownerTurn && cfg.security.askAccess ? "" : "read-only; "}kept by ${mainId}): ${rules}, ${tools}, ${user}. Your workspace AGENTS.md and TOOLS.md add to or override them. ${ownerTurn && cfg.security.askAccess ? `In Safe or Manual mode you can use edit or write on ${user} for shared owner facts with your owner's approval.` : `Ask ${mainId} for shared changes.`}`;
 
 	const reach = ownerTurn
 		? "Tool reach (sandbox vs full account) is stated in <pine-note>; pine's config and code are always closed."
@@ -565,8 +565,8 @@ export interface RunContext {
 	interrupted?: boolean;
 	/** What the owner said no to in this run (`wantKey`), so the same run does not ask again until the owner speaks again. */
 	refused?: Set<string>;
-	/** The owner said no to changing the agent's own memory, instructions or skills in this run; cleared when the run ends or the owner steers in. */
-	ownRefused?: boolean;
+	/** Why own-file writes stopped for this turn. An unattended block never asked the owner. */
+	ownRefused?: "owner" | "unattended";
 	/** The run handed work off asynchronously (`wait: false` on delegate, subagent, or ask_conversation). */
 	handedOff?: boolean;
 }
@@ -2149,7 +2149,7 @@ export class AgentManager {
 		if (t.meta.trust === "owner" && t.meta.steered !== undefined) {
 			const active = this.running.get(t.meta.steered);
 			if (active) {
-				active.ownRefused = false;
+				active.ownRefused = undefined;
 				active.refused?.clear();
 			}
 		}
@@ -4407,7 +4407,7 @@ export class AgentManager {
 				this.kv.set(key, kept?.files ? { files: kept.files } : null);
 			}
 		}
-		await this.refreshSessions(change.delegates ? undefined : [agentId]);
+		await this.refreshSessions(change.delegates || change.readConversations ? undefined : [agentId]);
 		if (change.standardSkills !== undefined) this.lookAtSkills();
 		this.agentsChanged(agentId);
 		this.log.info(`agent ${agentId} updated: ${checked.lines.join("; ")}`);
@@ -8381,11 +8381,34 @@ export class AgentManager {
 				});
 			}
 
+			// pi passes the same validated arguments to tool_call and execute. A one-time
+			// approval belongs to that call alone, never to concurrent tools or the shell.
+			const profileWrites = new WeakMap<object, Roots>();
 			if (jail) {
 				// The same for the file tools: every read and write goes through the sandbox, so the
 				// operating system, not a path check in this process, decides what they can reach.
 				const sandboxFs = { cwd: roots.cwd, prefix: () => jail(), env: () => shellEnv(agent, roots, {}, live.wide()), guard: () => sandboxGuard(roots, live.variant()) };
-				for (const tool of sandboxedFileTools(sandboxFs, profile.tools)) pi.registerTool(tool);
+				for (const tool of sandboxedFileTools(sandboxFs, profile.tools)) {
+					if (tool.name !== "write" && tool.name !== "edit") {
+						pi.registerTool(tool);
+						continue;
+					}
+					pi.registerTool({
+						...tool,
+						execute: (id: string, args: object, ...rest: unknown[]) => {
+							const scoped = profileWrites.get(args);
+							if (!scoped) return tool.execute(id, args, ...rest);
+							profileWrites.delete(args);
+							const file = path.join(scoped.home, "USER.md");
+							const prefix = () => {
+								if (!fs.lstatSync(file).isFile()) throw new Error("USER.md must be a regular file.");
+								return sandboxArgv(cfg, agent, scoped, "normal");
+							};
+							const [writer] = sandboxedFileTools({ cwd: scoped.cwd, prefix, env: sandboxFs.env }, [tool.name]);
+							return writer.execute(id, { ...args, path: file }, ...rest);
+						},
+					});
+				}
 			} else if (process.platform === "win32" && gitForWindows()) {
 				// Windows has no sandbox. pi's grep and find need ripgrep and fd, which it fetches and
 				// which may not be had; the grep and find of Git for Windows are there with its bash.
@@ -8595,7 +8618,9 @@ export class AgentManager {
 						const kind = file ? ownKind(roots, realish(file)) : "instructions";
 						const name = kind === "skills" ? path.relative(roots.workspace, realish(file)) || path.basename(file) : path.basename(file);
 						const what = kind === "skills" ? `${name} is one of your own skills` : `${name} is your own memory or instructions`;
-						const refusal = (by: string) => `Not done: ${what}, which every later conversation reads, and this conversation has read content from outside. Your owner has not let it change them (${by}). Do not retry and do not look for another way: go on without it, or tell your owner what you wanted to write and why.`;
+						const refusal = (by: string) => run.ownRefused === "unattended"
+							? `Pine blocked the change to ${name} without asking your owner. This conversation read outside content and background approvals are set to deny. Do not retry. Tell your owner what you wanted to change and why.`
+							: `Not done: ${what}, which every later conversation reads, and this conversation has read content from outside. Your owner has not let it change them (${by}). Do not retry and do not look for another way: go on without it, or tell your owner what you wanted to write and why.`;
 						if (run.ownRefused) return { block: true, reason: refusal("they said no in this turn") };
 						if (lone) return { block: true, reason: `Not done: ${what}, and this conversation has read content from outside, so changing them needs your owner's yes. ${SUBAGENT_CANNOT_ASK}` };
 						let by = "nobody answered";
@@ -8630,7 +8655,7 @@ export class AgentManager {
 							by = decision.by;
 							if (decision.allow) allowOwn();
 							else if (!["timeout", "aborted", "shutdown"].includes(decision.by)) {
-								run.ownRefused = true;
+								run.ownRefused = decision.by === "unattended" ? "unattended" : "owner";
 								this.log.info(`conversation ${live.perm} has read outside content and was refused changing the agent's own memory, instructions and skills for this turn`);
 							}
 						});
@@ -8639,9 +8664,16 @@ export class AgentManager {
 						if (mine) answeredManual = true;
 					}
 				}
+				let profileWrite: Roots | undefined;
 				if (fileKind) {
 					const target = typeof input.path === "string" && input.path ? input.path : ".";
-					const check = () => checkPath(roots, fileKind, target, roots.cwd, live.variant());
+					// An approval may cover the exact shared profile, never a symlink, a
+					// download, a sub-agent, an outside run or a grant on its parent folder.
+					if (fileKind === "write" && boxed() && cfg.security.askAccess && live.trust === "owner" && !lone && agent.id !== mainAgentId(cfg)
+						&& tilde(target) === path.join(cfg.home, "USER.md") && realish(tilde(target)) === path.join(roots.home, "USER.md")) {
+						profileWrite = profileWriteRoots(roots);
+					}
+					const check = () => checkPath(profileWrite ?? roots, fileKind, target, roots.cwd, profileWrite ? "normal" : live.variant());
 					let why = check();
 					// Outside what the agent was given, and nothing else stands against it: the owner is asked, here.
 					const beyond = why && canAsk() ? outsidePath(roots, fileKind, target, roots.cwd, live.variant()) : undefined;
@@ -8846,14 +8878,19 @@ export class AgentManager {
 				if (mode !== "bypass" && ruleEffect === "deny") {
 					return { block: true, reason: `not allowed by permission rules (${permAction}: ${truncate(permTarget, 120)}). Do not retry; tell your owner.` };
 				}
-				const critical = action.cls === "critical";
+				const critical = !!profileWrite || action.cls === "critical";
 				// A yes to one kind of critical action holds for that kind, not for the whole shell.
-				const rememberAs = critical ? `critical:${action.note ?? tool}` : rememberKey;
+				const rememberAs = profileWrite ? "profile:USER.md" : critical ? `critical:${action.note ?? tool}` : rememberKey;
 				const yes = this.allowed.get(sessionId)?.has(rememberAs) === true;
 				let why: string | undefined;
-				let remember: string | undefined = critical ? `what ${action.note ?? "is critical"}` : server ? `all ${server} tools` : tool;
+				let remember: string | undefined = profileWrite ? "edits to USER.md" : critical ? `what ${action.note ?? "is critical"}` : server ? `all ${server} tools` : tool;
 				let persist: PersistOffer | undefined = persistOffer;
-				if (mode === "bypass") why = undefined;
+				if (profileWrite) {
+					// General write permissions never grant access to the shared profile.
+					persist = undefined;
+					if (matchesToolPattern(agent.approve, tool, subject)) remember = undefined;
+					if (!yes || !remember) why = `Allow ${agent.id} to update USER.md? Every agent reads this profile. ${remember ? "Always here allows further profile edits in this conversation." : "This approval covers one edit."}`;
+				} else if (mode === "bypass") why = undefined;
 				else if (ruleEffect === "allow") why = undefined;
 				else if (matchesToolPattern(agent.approve, tool, subject) || serverRule === "always") {
 					why = "this action always needs your approval";
@@ -8872,10 +8909,11 @@ export class AgentManager {
 					if (decision.persist && persist) {
 						this.addPermissionRule(agent.id, { action: persist.action, target: persist.target, effect: "allow" });
 					}
-					if (decision.always || decision.persist) {
+					if ((decision.always && remember) || (decision.persist && persist)) {
 						this.rememberAllowed(sessionId, rememberAs, "tainted", !decision.persist);
 					}
 				}
+				if (profileWrite) profileWrites.set(input, profileWrite);
 				return undefined;
 			});
 		};

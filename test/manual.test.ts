@@ -43,6 +43,8 @@ test("manual: search finds stable landmark chapters, supports reading, paginatio
 		["acp claude code gemini", /^acp($|#)/],
 		["opencode model", /^acp($|#)/],
 		["delegate subagent", /^agents($|#)/],
+		["edit the shared owner profile", /^(agents#shared-files-for-all-agents|security#.*\/user.md)$/],
+		["read only access to another agent’s conversations", /^(agents#talking-to-another-conversation|configuration#.*\/readconversations)$/],
 		["talk to another thread", /^agents#talking-to-another-conversation$/],
 		["ask another conversation", /^agents#talking-to-another-conversation$/],
 		["reference another conversation chip", /^(agents|desktop|api)($|#)/],

@@ -468,8 +468,10 @@ export interface AgentConfig {
 	ownStandardSkills?: boolean;
 	/** Extra instruction files loaded into the system prompt, besides AGENTS.md in the agent dir and the workspace. */
 	context: string[];
-	/** Agents this one may hand tasks to. "*" means every other agent. */
+	/** Agents this one may hand tasks to. "*" excludes main and agents with extra conversation access. */
 	delegates: string[];
+	/** Additional conversations in owner turns. "*" includes every agent, even main. */
+	readConversations?: string[];
 	subagents: { enabled: boolean; maxParallel: number; tools?: string[]; mcp: boolean; wait: SubagentWait; ownWait?: SubagentWait };
 	/** Topics the publish_event tool may publish to. */
 	publish: string[];
@@ -740,6 +742,7 @@ function loadMcp(raw: unknown, where: string, problems: string[]): Record<string
 function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems: string[]): AgentConfig {
 	const where = `agents/${id}/agent.json`;
 	noPlugins(raw.plugins, `${where}: plugins`, problems);
+	if (raw.readConversations !== undefined && (!Array.isArray(raw.readConversations) || raw.readConversations.some((id: unknown) => typeof id !== "string"))) problems.push(`${where}: readConversations must be a list of agent ids`);
 	const workspace = raw.workspace ? resolvePath(raw.workspace, dir) : path.join(dir, "workspace");
 	if (!raw.workspace) fs.mkdirSync(workspace, { recursive: true });
 	else if (!fs.existsSync(workspace)) problems.push(`${where}: workspace ${workspace} does not exist`);
@@ -789,6 +792,7 @@ function loadAgent(id: string, dir: string, raw: any, cfg: PineConfig, problems:
 		ownStandardSkills: typeof raw.standardSkills === "boolean" ? raw.standardSkills : undefined,
 		context: paths(raw.context, dir),
 		delegates: strings(raw.delegates, ["*"]),
+		readConversations: raw.readConversations === undefined ? undefined : strings(raw.readConversations, []),
 		subagents: { enabled: sub.enabled ?? true, maxParallel, tools: sub.tools, mcp: sub.mcp ?? true, wait: sub.wait ?? cfg.defaults.subagentWait, ...(sub.wait !== undefined ? { ownWait: sub.wait } : {}) },
 		publish: strings(raw.publish, []).filter((t) => {
 			const wrong = publishProblem(t);
@@ -1174,6 +1178,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		if (!a.modeSet) a.mode = plain;
 		a.level = a.mode === "plan" || !MODES.includes(a.mode) ? plain : a.mode;
 		if (!MODES.includes(a.mode)) problems.push(`agents/${a.id}/agent.json: mode must be one of ${MODES.join(", ")} (got "${a.mode}")`);
+		for (const id of a.readConversations ?? []) if (id !== "*" && (id === a.id || !Object.hasOwn(cfg.agents, id))) problems.push(`agents/${a.id}/agent.json: readConversations must name another agent, got "${id}"`);
 		for (const t of a.delegates) if (t !== "*" && !cfg.agents[t]) problems.push(`agents/${a.id}/agent.json: delegates names unknown agent "${t}"`);
 		if (Array.isArray(a.globalMcp)) for (const n of a.globalMcp) if (!Object.hasOwn(cfg.mcp, n)) problems.push(`agents/${a.id}/agent.json: globalMcp names unknown server "${n}"`);
 		for (const p of [...a.extensions, ...a.skills, ...a.context]) if (!fs.existsSync(p)) problems.push(`agents/${a.id}/agent.json: ${p} does not exist`);
@@ -1465,15 +1470,29 @@ export function delegatesText(cfg: PineConfig, a: AgentConfig): string {
 	const named = a.delegates.filter((d) => d !== "*");
 	if (!a.delegates.includes("*")) return named.join(", ") || "nobody";
 	const all = a.id === main ? "all other agents" : `all agents except the main one (${main})`;
-	return `${all} ("*")${named.length ? `, and ${named.join(", ")}` : ""}`;
+	const except = Object.values(cfg.agents).filter((x) => x.id !== main && x.id !== a.id && x.readConversations && !named.includes(x.id));
+	return `${all}${except.length ? `, excluding ${except.map((x) => x.id).join(", ")}` : ""} ("*")${named.length ? `, and ${named.join(", ")}` : ""}`;
 }
 
 /**
- * Agents `from` may delegate to. "*" is every other agent but the main one: the administrator
- * takes work from the owner, and from another agent only where that agent's list names it.
+ * Calling a privileged reader or reading its conversations can expose its sources indirectly.
+ * Even an empty list keeps past transcripts private after the last grant is removed.
  */
 export function delegateTargets(cfg: PineConfig, from: AgentConfig): AgentConfig[] {
 	const all = from.delegates.includes("*");
 	const main = mainAgentId(cfg);
-	return Object.values(cfg.agents).filter((a) => a.id !== from.id && (from.delegates.includes(a.id) || (all && a.id !== main)));
+	return Object.values(cfg.agents).filter((a) => a.id !== from.id && (from.delegates.includes(a.id) || (all && a.id !== main && !a.readConversations)));
+}
+
+/** Only the owner conversation tools use this scope. Messaging never inherits read grants. */
+export function conversationTargets(cfg: PineConfig, agent: AgentConfig, action: "read" | "message"): AgentConfig[] {
+	if (agent.id === mainAgentId(cfg) || (action === "read" && agent.readConversations?.includes("*"))) return [agent, ...Object.values(cfg.agents).filter((a) => a.id !== agent.id)];
+	const targets = [agent, ...delegateTargets(cfg, agent)];
+	if (action === "read") {
+		for (const id of agent.readConversations ?? []) {
+			const other = cfg.agents[id];
+			if (other && !targets.includes(other)) targets.push(other);
+		}
+	}
+	return targets;
 }

@@ -71,7 +71,7 @@ export interface Roots {
 	fixed?: string[];
 	/**
 	 * The files in pine's home that are in every agent's prompt (AGENTS.md, TOOLS.md, USER.md: what
-	 * holds for all agents). Only the main agent may write them.
+	 * holds for all agents). Only main has standing write access.
 	 */
 	shared: string[];
 	/**
@@ -117,14 +117,14 @@ export function rootsFor(cfg: PineConfig, agent: AgentConfig): Roots {
 	const home = realish(cfg.home);
 	const tmp = agent.sandbox.sharedTmp ? [...new Set([realish(os.tmpdir()), "/private/tmp"])] : [];
 	// pine's manual is readable by every agent, so it can explain how its owner changes the setup.
-	// The files of pine's home that an agent may touch: what holds for all agents, and only for the main agent.
+	// Keep the profile inside the same approval and sandbox rules as the other shared files.
 	const shared = sharedFiles(cfg).map((f) => path.join(home, path.basename(f)));
-	const keepsUser = agent.id === mainAgentId(cfg) ? shared : [];
+	const sharedWrite = agent.id === mainAgentId(cfg) ? shared : [];
 	const designsDir = realish(agentDesignsDir(agent));
 	// Skills are read, never written, by the agent they are for: its own, its conversations', and those for all agents.
 	const skills = [agentSkillsDir(agent), conversationsDir(agent), globalSkillsDir(cfg), ...cfg.skills, ...agent.skills].map(realish);
 	// Write access always implies read access, both in path checks and in the OS sandbox.
-	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...keepsUser])];
+	const ownedWrite = [...new Set([workspace, designsDir, realish(sandboxHome), ...agent.sandbox.write.map(realish), ...sharedWrite])];
 	// And pine's `open` for the sandbox (SANDBOX_BIN), which hands a web address to the owner's browser through pine.
 	const ownedRead = [...new Set([...ownedWrite, realish(path.join(PINE_ROOT, "docs")), SANDBOX_BIN, ...skills, ...agent.sandbox.read.map(realish)])];
 	return {
@@ -343,7 +343,13 @@ export function isOwnFile(roots: Roots, p: string): boolean {
 	return roots.shared.some((s) => samePath(s, p)) || (samePath(path.dirname(p), roots.workspace) && named(WORKSPACE_FILES, path.basename(p)));
 }
 
-/** The files an agent keeps itself: its memory and instructions at the top of its workspace, and for the main agent what holds for all agents. */
+/** A separate file-tool sandbox for one profile edit. Never expand the live session's roots. */
+export function profileWriteRoots(roots: Roots): Roots {
+	const file = path.join(roots.home, "USER.md");
+	return { ...roots, read: [...roots.read, file], ownedRead: [...roots.ownedRead, file], ownedWrite: [file], write: [file] };
+}
+
+/** The workspace and shared instruction files this agent keeps. */
 export function ownFiles(roots: Roots): string[] {
 	return [...WORKSPACE_FILES.map((f) => path.join(roots.workspace, f)), ...roots.shared.filter((f) => roots.ownedWrite.some((w) => samePath(w, f)))];
 }

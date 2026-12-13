@@ -10,7 +10,7 @@ pine (PI neural engine) is a single-process daemon that hosts pi agent sessions 
 Core facts:
 
 1. **Home directory (`~/.pine`)**: `pine.json` (daemon config, sources, routes, schedules, global MCP), `models.json` (local/custom model servers), `auth.json` (provider OAuth/keys), `acp.json` (ACP harnesses), `.env` (secrets), shared prompt files (`AGENTS.md`, `TOOLS.md`, `USER.md`), `agents/<id>/` (`agent.json`, `workspace/`, `designs/`, `skills/`, `packages/`), `data/` (`pine.db`, logs, snapshots, sessions), plus `skills/`, `packages/`, `acp/`, `views/`, `themes/`, `sources/`, and `sandbox/`.
-2. **Per-agent instructions**: Each agent keeps `AGENTS.md`, `SOUL.md`, `TOOLS.md`, and `MEMORY.md` in `agents/<id>/workspace/`. Only the main agent edits pine's home-level `AGENTS.md`, `TOOLS.md`, and `USER.md` ([references/agents.md](references/agents.md)).
+2. **Per-agent instructions**: Each agent keeps `AGENTS.md`, `SOUL.md`, `TOOLS.md`, and `MEMORY.md` in `agents/<id>/workspace/`. The main agent edits the shared files. Other agents can ask to edit `USER.md` alone ([references/agents.md](references/agents.md)).
 3. **Origin decides trust**: Owner messages run with the agent's full tools. Outside content runs in a restricted `untrusted` session (`~u`) or marks the current session as tainted so outbound actions ask the owner first ([references/security.md](references/security.md)).
 
 ## Which file to read

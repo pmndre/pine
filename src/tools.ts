@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
+import { type AgentConfig, agentDesignsDir, CLEANUP_KEYS, cleanupOf, type Cleanup, conversationTargets, sweepFolder, TIDY, delegatesText, effectiveMcp, EVERYDAY_TYPES, mainAgentId, type McpServerConfig, ownBoardEvent, ownListens, ownText, PINE_ROOT, purposeOf, RESERVED_TOPICS, SOURCE_TYPES, stricter, unsandboxed } from "./config.ts";
 import { checkNewAgent, createAgent } from "./agent-admin.ts";
 import { addRoute, AGENT_TOOLS, type AgentChange, applyAgentChange, applySetting, checkAgentChange, checkAgentId, checkRoute, checkSetting, CLEANUP_TITLES, cleanupValue, clearBrokenMainModel, dropRoute, namedBy, planModelAdd, planModelChange, planModelRemove, routesText, SETTINGS, settingsText, settleModel } from "./admin.ts";
 import { type AgentManager, type Live, parseSessionKey, type Profile, type ReviewEntry, reviewTask, subtaskReport, THINKING_LEVELS } from "./agents.ts";
@@ -3035,7 +3035,7 @@ ${found.description}`,
 						thinking: Type.Optional(Type.String({ description: "How much it reasons: off, minimal, low, medium, high, xhigh, max" })),
 						mode: Type.Optional(Type.String({ description: "auto (no sandbox: the agent's shell and file tools reach your owner's whole account and the network), safe (in the sandbox: the agent's own folders), manual (in the sandbox, each action waits for your owner), bypass (no sandbox, nothing waits), plan (nothing is done), or default" })),
 						tools: Type.Optional(Type.String({ description: `The agent's built-in tools, all of them, separated by commas, from: ${AGENT_TOOLS.join(", ")}` })),
-						delegates: Type.Optional(Type.String({ description: 'The agents it may hand work to, all of them, separated by commas. "*" is every agent but you, the main one' })),
+						delegates: Type.Optional(Type.String({ description: 'The agents it may hand work to, all of them, separated by commas. "*" excludes the main agent and agents with readConversations' })),
 						network: Type.Optional(Type.Boolean({ description: "Whether the agent's shell may use the network" })),
 						read: Type.Optional(Type.Array(Type.String(), { description: "Folders outside the agent's workspace that it may read from now on, each as a full path" })),
 						write: Type.Optional(Type.Array(Type.String(), { description: "Folders outside the agent's workspace that it may read and change from now on, each as a full path" })),
@@ -3082,7 +3082,8 @@ ${found.description}`,
 						checkAgentId(cfg, to);
 						const has = manager.holdings(target.id);
 						if (has.working) throw new Error(`${target.id} is working; rename it when it is done`);
-						const named = [...cfg.routes.filter((x) => x.agent === target.id).map((x) => `the route ${x.name}`), ...namedBy(cfg, target.id).delegators.map((a) => `${a}'s list of whom it hands work to`)];
+						const refs = namedBy(cfg, target.id);
+						const named = [...cfg.routes.filter((x) => x.agent === target.id).map((x) => `the route ${x.name}`), ...refs.readers.map((a) => `${a}'s readConversations`), ...refs.delegators.map((a) => `${a}'s list of whom it hands work to`)];
 						const asked = await confirmIf(routineAsks(), "rename_agent", `rename the agent "${target.id}" to "${to}"\nIts folder, conversations, sources, schedules and skills move with it${named.length ? `, and these follow: ${named.join("; ")}` : ""}.`, "this gives an agent another id everywhere in pine", signal, (by) => `not renamed (${by}). Do not retry; tell your owner what you proposed.`);
 						const done = await manager.renameAgent(target.id, to);
 						return ok(`${asked ? "Your owner confirmed it. " : ""}The agent ${target.id} is called ${to} now, and everything that named it follows.${done.addresses.length ? ` Tell your owner the webhook address${done.addresses.length === 1 ? " is" : "es are"} now ${done.addresses.join(", ")}, for whoever calls ${done.addresses.length === 1 ? "it" : "them"}.` : ""}${done.problem ? ` WARNING, tell your owner: the configuration does not load now (${done.problem}).` : ""} The agent's instructions are as they were: if they name it by the old id, change them with update_agent.`);
@@ -3313,13 +3314,8 @@ ${found.description}`,
 		// its own conversations and those of agents it may delegate to. The main agent sees all agents
 		// and can also pin, open/close tabs, rename, group and remove conversations.
 		// What was said in a conversation that holds outside content is outside content where it is read.
-		const reachableAgents = (): AgentConfig[] =>
-			isMain
-				? [cfg.agents[mainId], ...Object.values(cfg.agents).filter((a) => a.id !== mainId)]
-				: [agent, ...manager.delegatesOf(agent, live.trust).map((id) => cfg.agents[id]).filter((a): a is AgentConfig => Boolean(a))];
-		const whoseVisible = (v: unknown): AgentConfig => {
+		const whoseVisible = (v: unknown, allowed = conversationTargets(cfg, agent, "message")): AgentConfig => {
 			const id = typeof v === "string" && v.trim() ? v.trim() : agent.id;
-			const allowed = reachableAgents();
 			const a = allowed.find((x) => x.id === id);
 			if (a) return a;
 			if (!cfg.agents[id]) throw new Error(`there is no agent "${id}". Available: ${allowed.map((x) => x.id).join(", ")}`);
@@ -3403,11 +3399,12 @@ ${found.description}`,
 			defineTool({
 				name: "conversations",
 				label: "Conversations",
-				description: 'List the conversations you can reach — your own, and those of agents you may hand work to (for the main agent, all agents): for each whether it is pinned, in a group, open in a tab on your owner\'s screen or working, its folder or worktree if any, how much was said in it, when it was last used and when it is removed by itself; and each agent\'s groups. With "agent": only that agent\'s. Use it when your owner asks which conversations, chats, sessions, tabs or groups there are, and before you read, ask, change or remove one.',
+				description: 'List the conversations you can read, including read-only agents: for each whether it is pinned, in a group, open in a tab on your owner\'s screen or working, its folder or worktree if any, how much was said in it, when it was last used and when it is removed by itself; and each agent\'s groups. With "agent": only that agent\'s. Use it when your owner asks which conversations, chats, sessions, tabs or groups there are, and before you read, ask, change or remove one.',
 				parameters: Type.Object({ agent: Type.Optional(Type.String({ description: "Only this agent's conversations. Leave out for all agents you can reach" })) }),
 				execute: async (_id, p) => {
 					const mine = here();
-					const which = typeof p.agent === "string" && p.agent.trim() ? [whoseVisible(p.agent)] : reachableAgents();
+					const allowed = conversationTargets(cfg, agent, "read");
+					const which = typeof p.agent === "string" && p.agent.trim() ? [whoseVisible(p.agent, allowed)] : allowed;
 					let count = 0;
 					const blocks = which.map((a) => {
 						const list = manager.conversations(a.id);
@@ -3446,7 +3443,7 @@ ${found.description}`,
 			defineTool({
 				name: "read_conversation",
 				label: "Read conversation",
-				description: 'Read what was said in a conversation — another conversation of your own, of an agent you may hand work to (for the main agent, any agent), or one your owner referenced in this conversation: the messages it was given and the answers, numbered, the newest last. Of the tools an answer used you see which and on what, not what they returned. "last": how many, counted from the end (default 10). "before": a number, to read what stands before it. Use it when your owner asks what was said or done in another conversation or tab, or when you only want to peek without waking it. If that conversation has read outside content, yours counts as having read it too from then on.',
+				description: 'Read what was said in a conversation — one you can list, or one your owner referenced in this conversation: the messages it was given and the answers, numbered, the newest last. Of the tools an answer used you see which and on what, not what they returned. "last": how many, counted from the end (default 10). "before": a number, to read what stands before it. Use it when your owner asks what was said or done in another conversation or tab, or when you only want to peek without waking it. If that conversation has read outside content, yours counts as having read it too from then on.',
 				parameters: Type.Object({
 					name: Type.String({ description: "The conversation's name, as the conversations list has it" }),
 					agent: Type.Optional(Type.String({ description: "The agent whose conversation it is. Leave out for your own" })),
@@ -3456,7 +3453,7 @@ ${found.description}`,
 				execute: async (_id, p) => {
 					run();
 					const targetId = typeof p.agent === "string" && p.agent.trim() ? p.agent.trim() : agent.id;
-					const allowed = reachableAgents();
+					const allowed = conversationTargets(cfg, agent, "read");
 					let a = allowed.find((x) => x.id === targetId);
 					let key: string;
 					if (a) {

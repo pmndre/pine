@@ -74,7 +74,7 @@ const GROUPS: Array<[id: string, name: string, about: string, tools: string[]]> 
 	[
 		"conversations",
 		"pine_conversations",
-		"Other conversations — yours and those of agents you may hand work to (for the main agent, all agents): read what was said, start a new persistent conversation with its first message, send a message to an existing conversation and get its answer back, or (main agent) manage tabs, pins, renames, groups and removals. Which there are, pine_list says (conversations).",
+		"Read conversations you can list. For your own agent and delegates (all agents for main), start a new persistent conversation with its first message, send a message to an existing conversation and get its answer back, or (main agent) manage tabs, pins, renames, groups and removals. Which there are, pine_list says (conversations).",
 		["read_conversation", "start_conversation", "ask_conversation", "set_conversation", "remove_conversation", "rename_group", "remove_group"],
 	],
 ];
@@ -158,7 +158,7 @@ const BRIEF: Record<string, string> = {
 	state_get: "read shared state (facts agents and devices keep)",
 	state_set: "store a fact in shared state",
 	events: "read recent events from pine's event log (optional topic wildcard, after id, trace id, limit up to 200); untrusted events mark your conversation as having read outside content",
-	conversations: "the conversations you can reach (yours and agents you may hand work to; for main, every agent): which are pinned, in a group, open in a tab or working, their folder/worktree, and when each was last used; and each agent's groups",
+	conversations: "the conversations you can read, including read-only agents: which are pinned, in a group, open in a tab or working, their folder/worktree, and when each was last used; and each agent's groups",
 	read_conversation: "what was said in a conversation, the newest last; of tools only which were used, not what they returned. One that has read outside content marks yours too",
 	start_conversation: "start a new persistent conversation (yours or an agent you may hand work to) with its first message and get its answer back; fails if that name already exists (use ask_conversation for existing ones, subagent for throwaway copies, delegate for one-off tasks to another agent). Does not open a tab",
 	ask_conversation: "send a message to an existing conversation (another of yours or of an agent you may hand work to) so it runs there with its own history and folder and brings its answer back; use start_conversation to start a new one, read_conversation to only peek, delegate for a fresh one-off task to another agent",
@@ -244,7 +244,7 @@ const ARG_HINT: Record<string, string> = {
 	"update_agent.tooling": "the whole new text of the agent's own TOOLS.md: defaults and preferences for tools for this agent alone, on top of the TOOLS.md for all agents",
 	"update_agent.model": 'provider/model, or "default"',
 	"update_agent.tools": "all of the agent's built-in tools, separated by commas",
-	"update_agent.delegates": 'the agents it may hand work to, separated by commas; "*" is all',
+	"update_agent.delegates": 'the agents it may hand work to, separated by commas; "*" excludes main and agents with readConversations',
 	"update_agent.read": "folders outside the agent's workspace it may read, full paths",
 	"update_agent.write": "folders outside the agent's workspace it may change, full paths",
 	"update_agent.forget": "folders to take away from it again",

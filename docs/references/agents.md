@@ -44,7 +44,7 @@ After a conversation reads outside content, pine asks you once in `safe` and `ma
 
 ### Shared files for all agents
 
-Three files in pine's home apply to every agent; only you and the main agent edit them. An agent's own `AGENTS.md` and `TOOLS.md` load after the global ones and win on conflicts.
+Three files in pine's home apply to every agent. You and the main agent can edit them. In Safe or Manual mode with `security.askAccess` enabled, other agents can ask to edit the shared owner profile `USER.md`. Approve one edit or allow further profile edits in this conversation. All agents receive these edits, so keep private details and instructions out. An agent's own `AGENTS.md` and `TOOLS.md` load after the global ones and win on conflicts.
 
 | File | Scope | What goes in it |
 |---|---|---|
@@ -52,7 +52,7 @@ Three files in pine's home apply to every agent; only you and the main agent edi
 | `TOOLS.md` (pine home) | All agents | Shared tool defaults and setup notes ("Search with ripgrep.") |
 | `USER.md` (pine home) | All agents | Facts about you (name, role, preferences) |
 
-When you tell the main agent a preference: a general tool default goes into global `TOOLS.md` ("for you alone" -> its own `workspace/TOOLS.md`; "for agent X" -> `update_agent`); behaviour "for all agents" goes into global `AGENTS.md`, otherwise its own `workspace/AGENTS.md`. Other agents always write into their own workspace files.
+When you tell the main agent a preference: a general tool default goes into global `TOOLS.md` ("for you alone" -> its own `workspace/TOOLS.md`; "for agent X" -> `update_agent`); behaviour "for all agents" goes into global `AGENTS.md`, otherwise its own `workspace/AGENTS.md`. Other agents keep behaviour and tool preferences in their own workspace files.
 
 ## Workspaces
 
@@ -236,7 +236,7 @@ Moving copies the conversation to the target agent and removes the original. Mov
 | Tool / Key | Default / Notes |
 |---|---|
 | `delegate` | `delegate(agent, task, wait?, thread?, worktree?, files?)` — sends a self-contained task to another agent. Multiple calls in one turn run in parallel. |
-| `delegates` | `["*"]` in `agent.json`: all agents except the `main` agent (for `main`, all other agents). Name `main` explicitly to allow delegating to it; `[]` removes `delegate`. |
+| `delegates` | `["*"]` in `agent.json`: all agents except `main` and agents with `readConversations`. Name these agents explicitly to delegate to them. `[]` removes `delegate`. |
 | `limits.maxDelegationDepth` | `3` — maximum call chain depth. Agents already waiting up the chain cannot be called again. |
 
 - **Threads:** omit `thread` for a fresh run (on the conversation's board when in a swarm); pass `thread: "<any text>"` to continue a named thread with that agent.
@@ -259,6 +259,10 @@ Limits: max **20 files** per call, **20 MB** per file, **60 MB** total; files on
 ## Talking to another conversation
 
 Owner conversations (not sub-agents or untrusted runs) can inspect, start, or message conversations of the same agent or any agent in `delegates` (all agents for `main`).
+
+For read-only access to another agent's conversations, set `"delegates": [], "readConversations": ["research"]` in the reader’s agent.json and restart Pine, or use **Permissions → Can read conversations from**. Choose **All agents** (`["*"]`) to include main and any agents added later. This adds listing and reading only. Existing delegation rights still apply. The reader can see every conversation of each named agent, including previous messages.
+
+Choose who can reach the reader carefully. An explicit delegate can see its conversations, which may contain private summaries. Keep `"readConversations": []` when revoking the last grant so wildcard delegates still cannot reach that history.
 
 | Tool | Family | Purpose |
 |---|---|---|
