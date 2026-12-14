@@ -12,6 +12,8 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
 const TEST_DIRS = ["test", "desktop/test", "web/test", "web/relay/test", "mobile/test"];
 const TEST_FILE_RE = /\.(?:[cm]?[jt]s|tsx)$/;
+const SCRATCH_PATH_RE = /(?:^|\/)\.scratch(?:\/|$)/;
+const STRAY_TEST_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const MAX_LINES = 500;
 const TSX_SCRAPE_EXEMPT = new Set(["desktop/test/renderer-security.test.ts"]);
 
@@ -419,7 +421,7 @@ function checkFile({ file, hunk, beforeContent, afterContent, mode, allowNewTest
 				file,
 				line: entry.line,
 				rule: "no-browser",
-				message: "Browser, Electron, Chromium, and Playwright are forbidden in tests (TESTS.md).",
+				message: "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).",
 			});
 		}
 
@@ -437,7 +439,7 @@ function checkFile({ file, hunk, beforeContent, afterContent, mode, allowNewTest
 				file,
 				line: entry.line,
 				rule: "no-timers",
-				message: "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in tests — inject a clock or pure state transition instead (TESTS.md).",
+				message: "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).",
 			});
 		}
 
@@ -517,10 +519,10 @@ function checkFile({ file, hunk, beforeContent, afterContent, mode, allowNewTest
 					file,
 					line: addedTestLines[0],
 					rule: "no-new-tests",
-					message: `Added ${netNew} new test(s) outside Tier 1 (TESTS.md: "No New Tests by Default"). Remove unsolicited tests, put security invariants in a Tier 1 file, or opt in via PR label "allow-new-tests" / ALLOW_NEW_TESTS=1 / --allow-new-tests.`,
+					message: `Added ${netNew} new test(s) outside Tier 1 (TESTS.md: "No New Tests by Default"). For local verification, write throwaway tests in .scratch/ (gitignored) and delete them when done; otherwise move security invariants to a Tier 1 file or opt in via PR label "allow-new-tests" / ALLOW_NEW_TESTS=1 / --allow-new-tests.`,
 				});
 			} else if (mode === "staged" && !allowNewTests) {
-				notes.push(`${file}:${addedTestLines[0]}: +${netNew} new test(s) outside Tier 1 — CI requires PR label "allow-new-tests" unless moved to Tier 1.`);
+				notes.push(`${file}:${addedTestLines[0]}: +${netNew} new test(s) outside Tier 1 — keep throwaway verification tests in .scratch/ (untracked, deleted when done), or add PR label "allow-new-tests" in CI.`);
 			}
 		}
 	}
@@ -571,25 +573,50 @@ function main() {
 	}
 
 	let diffText = "";
+	let changedNamesText = "";
 	let baseRef = "HEAD";
 	if (mode === "staged") {
+		changedNamesText = git(["diff", "--cached", "--name-only", "--diff-filter=ACMR"]) ?? "";
 		diffText = git(["diff", "--cached", "--unified=0", "--no-color", "--diff-filter=ACMR", "--", ...TEST_DIRS]) ?? "";
 	} else {
 		const mergeBase = git(["merge-base", base, "HEAD"], { allowFail: true })?.trim();
 		baseRef = mergeBase || base;
+		changedNamesText = git(["diff", "--name-only", "--diff-filter=ACMR", baseRef, "HEAD"]) ?? "";
 		diffText = git(["diff", "--unified=0", "--no-color", "--diff-filter=ACMR", baseRef, "HEAD", "--", ...TEST_DIRS]) ?? "";
 	}
 
+	const allErrors = [];
+	const allWarnings = [];
+	const allNotes = [];
+
+	// Block force-added .scratch/ files and stray *.test.* / *.spec.* files outside TEST_DIRS.
+	for (const rawName of changedNamesText.split(/\r?\n/)) {
+		const name = toPosix(rawName.trim());
+		if (!name) continue;
+		if (SCRATCH_PATH_RE.test(name)) {
+			allErrors.push({
+				file: name,
+				line: 1,
+				rule: "no-scratch-committed",
+				message: "Throwaway files under .scratch/ must never be committed or pushed — run them locally and delete them when done (TESTS.md).",
+			});
+		} else if (STRAY_TEST_RE.test(name) && !isCheckedTestFile(name)) {
+			allErrors.push({
+				file: name,
+				line: 1,
+				rule: "no-stray-tests",
+				message: "Test file outside official test directories — put throwaway verification tests in .scratch/ (gitignored) and delete them when done (TESTS.md).",
+			});
+		}
+	}
+
 	const hunks = parseUnifiedDiff(diffText);
-	if (hunks.size === 0) {
+	if (hunks.size === 0 && allErrors.length === 0) {
 		process.exitCode = 0;
 		return;
 	}
 
 	const tier1 = loadTier1Files();
-	const allErrors = [];
-	const allWarnings = [];
-	const allNotes = [];
 
 	for (const [file, hunk] of hunks) {
 		const afterRef = mode === "staged" ? `:0:${file}` : `HEAD:${file}`;

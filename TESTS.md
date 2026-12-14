@@ -18,9 +18,12 @@ at all than brittle or flaky tests:
 
 - **Default to zero new tests.** Verify your changes by running the existing suite (`npm run check`,
   `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Reproducing bugs without polluting the suite:** never apply a blind fix, and never commit an
-  unsolicited repro test. Reproduce locally with a throwaway scratch script (under `.scratch/` or
-  temp dir), verify red -> green, and delete it before committing.
+- **Throwaway verification in `.scratch/` (encouraged, never committed):** never apply a blind fix,
+  and never commit an unsolicited test. Agents are free to write throwaway verification tests of
+  **any kind** under `.scratch/` (unit, integration, timing, browser/E2E, repros — e.g.
+  `node --test .scratch/verify-*.ts`) to prove their implementation works (red -> green), then
+  **trash/delete those throwaway files when done**. `.scratch/` is gitignored and mechanically
+  blocked from being committed or pushed (keep any `.scratch/<feature>/` specs/tickets untouched).
 - **When a test IS explicitly requested (or required for a security invariant):** write very few,
   focused **pure unit tests** only — calling deterministic functions directly with no daemon, no
   subprocess, no UI, and no network. Assert **observable behaviour** (state transitions, edge cases,
@@ -131,6 +134,6 @@ assert.match(bannerText, /^Are you sure you want to let main run this command\?$
 `scripts/check-tests.mjs` enforces the rules above on added lines in `test/`, `desktop/test/`,
 `web/test/`, `web/relay/test/`, and `mobile/test/`:
 
-- **CI (`.github/workflows/test.yml` `test-policy`)**: runs `node scripts/check-tests.mjs --diff origin/<base>` on every PR. Blocks forbidden patterns (Playwright/Chromium/Electron, timers/races/polling/`fs.watch`, unguarded `/bin/sh`, `.tsx` source scraping outside `desktop/test/renderer-security.test.ts`, recursive `fs.rmSync` without `maxRetries`, files newly grown past 500 lines) and blocks new `test(` declarations outside Tier 1 (`test:rules` + `desktop/test/renderer-security.test.ts`) unless the PR carries the `allow-new-tests` label.
+- **CI (`.github/workflows/test.yml` `test-policy`)**: runs `node scripts/check-tests.mjs --diff origin/<base>` on every PR. Blocks forbidden patterns (Playwright/Chromium/Electron, timers/races/polling/`fs.watch`, unguarded `/bin/sh`, `.tsx` source scraping outside `desktop/test/renderer-security.test.ts`, recursive `fs.rmSync` without `maxRetries`, files newly grown past 500 lines), blocks committed `.scratch/` files or stray `*.test.*`/`*.spec.*` files outside the official test directories, and blocks new `test(` declarations outside Tier 1 (`test:rules` + `desktop/test/renderer-security.test.ts`) unless the PR carries the `allow-new-tests` label.
 - **Local check**: `npm run check:tests` (pass `-- --allow-new-tests` or `ALLOW_NEW_TESTS=1` when opting in locally).
 - **Pre-commit hook (`.githooks/pre-commit`)**: runs `node scripts/check-tests.mjs --staged` when test files are staged (instant exit otherwise). Enabled automatically via `npm install` (`prepare`), or manually with `git config core.hooksPath .githooks`.
