@@ -337,6 +337,108 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 }
 
 /** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
+/** Shared attachments/quotes/text renderer reused by `OwnerTurn` and `StickyUserOverlay`. */
+function OwnerTurnDetails({
+	text,
+	files,
+	images,
+	references,
+	onOpenReference,
+	quotes,
+	onQuote,
+	where,
+	compact,
+}: {
+	text?: string;
+	files?: string[];
+	images?: OwnerImage[];
+	references?: SentReference[];
+	onOpenReference?: (ref: SentReference) => void;
+	quotes?: SentQuote[];
+	onQuote?: (quote: SentQuote) => void;
+	where?: Where;
+	compact?: boolean;
+}) {
+	const body = text ?? "";
+	const imageSize = compact ? "xs" : undefined;
+	const quotesNode = quotes?.length ? (
+		quotes.some((q) => q.reply?.trim()) ? (
+			<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
+				{quotes.map((q, i) => (
+					<div key={i} data-slot="quote-with-reply" className="flex min-w-0 flex-col items-start gap-1">
+						<QuoteChip text={q.text} className="bg-background whitespace-normal" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
+						{q.reply?.trim() ? (
+							<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
+								<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
+								<span className="min-w-0 break-words">
+									<LinkedText text={q.reply.trim()} where={where} />
+								</span>
+							</div>
+						) : null}
+					</div>
+				))}
+			</div>
+		) : (
+			<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", body.trim() && "mb-2")}>
+				{quotes.map((q, i) => (
+					<QuoteChip key={i} text={q.text} className="bg-background" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
+				))}
+			</div>
+		)
+	) : null;
+
+	return (
+		<>
+			{images?.length === 1 && !compact ? (
+				<ImageAttachment src={images[0].url} alt={images[0].name} />
+			) : images?.length ? (
+				<AttachmentGroup className="max-w-full">
+					{images.map((img, i) => (
+						<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} size={imageSize} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{files?.length === 1 && !compact ? (
+				<FileAttachment name={files[0]} />
+			) : files?.length ? (
+				<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
+					{files.map((f) => (
+						<FileAttachment key={f} name={f} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{references?.length ? (
+				<AttachmentGroup
+					className={cn("max-w-full snap-none focus-within:mask-none", !compact && "justify-end-safe")}
+					role="group"
+					aria-label="Referenced conversations"
+					onFocus={(event) => event.target.closest("[data-slot=conversation-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+				>
+					{references.map((ref) => (
+						<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
+					))}
+				</AttachmentGroup>
+			) : null}
+			{body.trim() || quotesNode ? (
+				compact ? (
+					<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
+						{quotesNode}
+						{body.trim() ? <LinkedText text={body} where={where} /> : null}
+					</div>
+				) : (
+					<Bubble align="end" variant="muted">
+						<BubbleContent className="whitespace-pre-wrap select-text">
+							{quotesNode}
+							<LinkedText text={body} where={where} />
+						</BubbleContent>
+					</Bubble>
+				)
+			) : null}
+		</>
+	);
+}
+
+/** One message the owner sent: a muted bubble on the right, with whatever files, pictures, or conversation references went with it. */
 export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
@@ -346,72 +448,11 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 				</MessageContent>
 			</Message>
 		);
-	const body = text ?? "";
 	return (
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				{images?.length === 1 ? (
-					<ImageAttachment src={images[0].url} alt={images[0].name} />
-				) : images?.length ? (
-					<AttachmentGroup className="max-w-full">
-						{images.map((img, i) => (
-							<ImageAttachment key={`${img.url}:${i}`} src={img.url} alt={img.name} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{files?.length === 1 ? (
-					<FileAttachment name={files[0]} />
-				) : files?.length ? (
-					<AttachmentGroup className="max-w-full" tabIndex={0} role="group" aria-label="Attached files">
-						{files.map((f) => (
-							<FileAttachment key={f} name={f} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{references?.length ? (
-					<AttachmentGroup
-						className="max-w-full snap-none justify-end-safe focus-within:mask-none"
-						role="group"
-						aria-label="Referenced conversations"
-						onFocus={(event) => event.target.closest("[data-slot=conversation-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
-					>
-						{references.map((ref) => (
-							<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
-						))}
-					</AttachmentGroup>
-				) : null}
-				{/* Files or references sent without a word: no empty bubble under them. */}
-				{body.trim() || quotes?.length ? (
-					<Bubble align="end" variant="muted">
-						<BubbleContent className="whitespace-pre-wrap select-text">
-							{quotes?.length && quotes.some((q) => q.reply?.trim()) ? (
-								<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
-									{quotes.map((q, i) => (
-										<div key={i} data-slot="quote-with-reply" className="flex min-w-0 flex-col items-start gap-1">
-											<QuoteChip text={q.text} className="bg-background whitespace-normal" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
-											{q.reply?.trim() ? (
-												<div data-slot="quote-reply-text" className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2">
-													<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-													<span className="min-w-0 break-words">
-														<LinkedText text={q.reply.trim()} where={where} />
-													</span>
-												</div>
-											) : null}
-										</div>
-									))}
-								</div>
-							) : quotes?.length ? (
-								<div className={cn("flex flex-wrap gap-1.5 whitespace-normal", body.trim() && "mb-2")}>
-									{quotes.map((q, i) => (
-										<QuoteChip key={i} text={q.text} className="bg-background" onOpen={onQuote && q.source ? () => onQuote(q) : undefined} />
-									))}
-								</div>
-							) : null}
-							<LinkedText text={body} where={where} />
-						</BubbleContent>
-					</Bubble>
-				) : null}
+				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
 					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
@@ -1908,19 +1949,32 @@ function StickyUserOverlay({
 		const el = root.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
 		if (el) flash(el);
 	};
+	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
+	const onQuote = tab.kind === "chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
+				key={anchorId}
 				text={item.text}
 				images={item.images}
 				files={item.files}
 				references={item.references}
 				quotes={item.quotes}
 				status={status}
-				where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }}
-				renderReference={(ref) => <SentReferenceChip reference={ref} onOpen={(r) => void store.openTab(r.agent, r.session)} />}
-				renderImage={(img) => <ImageAttachment src={img.url} alt={img.name} size="xs" />}
-				onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined}
+				where={where}
+				details={
+					<OwnerTurnDetails
+						compact
+						text={item.text}
+						files={item.files}
+						images={item.images}
+						references={item.references}
+						onOpenReference={(r) => void store.openTab(r.agent, r.session)}
+						quotes={item.quotes}
+						onQuote={onQuote}
+						where={where}
+					/>
+				}
 				onJump={onJump}
 			/>
 		</LightboxGroupProvider>
