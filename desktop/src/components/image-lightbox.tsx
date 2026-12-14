@@ -114,6 +114,8 @@ export interface LightboxDialogProps {
 	onAttach?: (file: File) => Promise<void>;
 	/** Optional batch handler to attach several annotated PNG images from a slideshow in one step. */
 	onAttachMany?: (files: File[]) => Promise<void>;
+	/** `"attach"` adds the PNG as a new composer attachment; `"replace"` saves annotations back onto an existing attachment (shown only when annotated). */
+	attachMode?: "attach" | "replace";
 }
 
 const STAGE_PAD = 12;
@@ -245,6 +247,7 @@ export function LightboxDialog({
 	onCopy,
 	onAttach,
 	onAttachMany,
+	attachMode = "attach",
 }: LightboxDialogProps) {
 	const items = useMemo<readonly LightboxSlideEntry[]>(() => {
 		if (slides && slides.length > 0) return slides;
@@ -892,8 +895,17 @@ export function LightboxDialog({
 
 	const heading = activeTitle ?? (activeAlt || "Picture");
 	const annotatedCount = annotatedSlides.length;
-	const hasAttachAction = annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
-	const attachLabel = annotatedCount > 1 ? `Attach ${annotatedCount} annotated` : annotatedCount === 1 ? "Attach annotated" : "Attach";
+	const isReplace = attachMode === "replace";
+	const hasAttachAction = isReplace ? annotatedCount > 0 : annotatedCount > 0 || Boolean(activeOnAttach || activeOnAttachMany);
+	const attachLabel = isReplace
+		? annotatedCount > 1
+			? `Save ${annotatedCount}`
+			: "Save"
+		: annotatedCount > 1
+			? `Attach ${annotatedCount} annotated`
+			: annotatedCount === 1
+				? "Attach annotated"
+				: "Attach";
 	const annotating = tool !== "pan" && !spaceHeld && !loadError;
 	const showPalette = !loadError && (tool !== "pan" || annotations.length > 0);
 	const relZoom = cameraRef.current.zoom / (fitZoomRef.current || 1);
@@ -1373,7 +1385,13 @@ export function LightboxDialog({
 									disabled={busy !== null || (annotatedCount === 0 && loadError)}
 									onClick={() => void handleAttach()}
 								>
-									{busy === "attach" ? <Spinner data-icon="inline-start" /> : <PaperclipIcon data-icon="inline-start" />}
+									{busy === "attach" ? (
+										<Spinner data-icon="inline-start" />
+									) : isReplace ? (
+										<CheckIcon data-icon="inline-start" />
+									) : (
+										<PaperclipIcon data-icon="inline-start" />
+									)}
 									{attachLabel}
 								</Button>
 							) : null}
