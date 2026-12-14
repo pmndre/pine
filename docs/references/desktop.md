@@ -156,8 +156,8 @@ filters persist per window separately for All agents and each single agent):
   selections, or groups onto groups, agents (confirms transfer), Pinned, any custom zone, or the
   ephemeral `+ New zone` slot (creates an auto-named zone immediately, renameable inline on
   double-click or from its menu). Custom zones are cross-agent, mutually exclusive with Pinned,
-  default to **Only here** (hiding members from the main list below), support optional section
-  colors, and keep conversations intact when removed.
+  default to **Hide from Main List** (configurable in each zone's menu, including Pinned), support
+  optional section colors, and keep conversations intact when removed.
 
 ### Tabs, windows, and responsive layout
 

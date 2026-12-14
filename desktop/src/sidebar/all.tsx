@@ -1,4 +1,4 @@
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, LayersIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, LayersIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
@@ -7,7 +7,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Kbd } from "@/components/ui/kbd";
-import { Toggle } from "@/components/ui/toggle";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { contextMenu } from "@/components/page-menu";
@@ -147,15 +146,17 @@ function PinnedDash() {
 
 /**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
- * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only here"
- * hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and appears during a drag
- * of an unpinned conversation so it can be dropped straight in.
+ * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Hide from Main
+ * List" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
+ * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
 function Pinned({ wide = false }: { wide?: boolean }) {
 	const s = store;
 	const entries = s.pinnedEntries();
 	const drop = usePinDrop();
 	const pinDrag = usePinDragActive();
+	const color = s.sectionColor("pinned");
+	const [coloring, setColoring] = useState(false);
 	if (!entries.length) {
 		if (!pinDrag) return null;
 		return (
@@ -176,12 +177,25 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 	const open = searching || s.sectionOpen("pinned");
 	const showAgent = !s.soleAgent();
 	const mark = sectionStanding(s.entriesStanding(entries), open);
+	const menu = async (where?: { x: number; y: number }) => {
+		const picked = await contextMenu(
+			[
+				{ id: "only-here", label: "Hide from Main List", checked: s.pinnedOnlyHere },
+				{ id: "color", label: "Color…" },
+			],
+			where,
+		);
+		if (picked === "only-here") s.setPinnedOnlyHere(!s.pinnedOnlyHere);
+		if (picked === "color") setColoring(true);
+	};
 	const container = (
 		<SidebarGroup
 			data-slot="pinned-zone"
 			data-section="pinned"
 			data-state={open ? "open" : "closed"}
 			data-pin-drag={pinDrag ? "" : undefined}
+			data-section-tinted={color ? "" : undefined}
+			style={sectionTintStyle(color)}
 			{...drop}
 			className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
 		/>
@@ -189,42 +203,40 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection("pinned")} render={container}>
 			{pinDrag ? <PinnedDash /> : null}
-			<div className="relative flex items-center">
+			<div
+				className="group/menu-item relative flex items-center"
+				onContextMenu={(e) => {
+					e.preventDefault();
+					void menu();
+				}}
+			>
+				<SectionColorPicker
+					label="Pinned"
+					color={color}
+					open={coloring}
+					onOpenChange={setColoring}
+					onChange={(next) => s.setSectionColor("pinned", next)}
+					trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
+				/>
 				<SidebarGroupLabel
 					render={searching ? undefined : <CollapsibleTrigger />}
-					className={cn("w-full gap-2 px-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
+					className={cn("w-full gap-2 px-1.5 pr-8 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
 				>
 					<span data-slot="row-slot" className={rowSlot(wide)}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
-					<span className="flex min-w-0 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
-						<span data-slot="pinned-label">Pinned</span>
+					<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
+						<span data-slot="pinned-label" className="truncate">Pinned</span>
 						{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
 					</span>
-					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}
+					{!open ? (
+						<span className={cn("ml-auto flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums text-faint", UNDER_ACTIONS)}>
+							{mark ? <StatusMark standing={mark} /> : null}
+							<span>{entries.length}</span>
+						</span>
+					) : mark ? (
+						<StatusMark standing={mark} className="ml-1" />
+					) : null}
 				</SidebarGroupLabel>
-				{open ? (
-					<HoverTooltip>
-						<TooltipTrigger
-							render={
-								<Toggle
-									size="sm"
-									pressed={s.pinnedOnlyHere}
-									onPressedChange={(pressed) => s.setPinnedOnlyHere(pressed)}
-									aria-label="Show pinned conversations only in Pinned"
-									data-pinned-action="only-here"
-									className="absolute right-0.5 h-5.5 min-w-0 cursor-pointer gap-1 rounded-md border border-transparent px-1.5 text-xs font-medium text-faint hover:text-muted-foreground has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3"
-								/>
-							}
-						>
-							{s.pinnedOnlyHere ? <CheckIcon data-icon="inline-start" className="text-muted-foreground" /> : null}
-							<span>Only here</span>
-						</TooltipTrigger>
-						<TooltipContent side="bottom">
-							{s.pinnedOnlyHere
-								? "Pinned conversations are hidden from the list below"
-								: "Show pinned conversations only here (hide from the list below)"}
-						</TooltipContent>
-					</HoverTooltip>
-				) : null}
+				<RowMore title="Pinned" tip="Hide from Main List or color Pinned" data-pinned-action="more" onMenu={menu} />
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
@@ -309,7 +321,7 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 		const picked = await contextMenu(
 			[
 				{ id: "rename", label: "Rename…" },
-				{ id: "only-here", label: "Show Only Here", checked: zone.onlyHere },
+				{ id: "only-here", label: "Hide from Main List", checked: zone.onlyHere },
 				{ id: "color", label: "Color…" },
 				...(index > 0 ? [{ id: "move-up", label: "Move Up" }] : []),
 				...(index < total - 1 ? [{ id: "move-down", label: "Move Down" }] : []),
@@ -362,9 +374,8 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 							setRenaming(true);
 						}}
 						className={cn(
-							"w-full gap-2 px-1.5 text-left",
+							"w-full gap-2 px-1.5 pr-8 text-left",
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-							open ? "pr-24" : "pr-8",
 						)}
 					>
 						<span data-slot="row-slot" className={rowSlot(wide)}><LayersIcon className="size-3.5! text-faint" /></span>
@@ -381,30 +392,6 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 							<StatusMark standing={mark} className="ml-1" />
 						) : null}
 					</SidebarGroupLabel>
-					{open ? (
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Toggle
-										size="sm"
-										pressed={zone.onlyHere}
-										onPressedChange={(pressed) => void s.setZoneOnlyHere(zone.id, pressed)}
-										aria-label={`Show conversations in ${zone.name} only here`}
-										data-zone-action="only-here"
-										className="absolute right-6.5 h-5.5 min-w-0 cursor-pointer gap-1 rounded-md border border-transparent px-1.5 text-xs font-medium text-faint hover:text-muted-foreground has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3"
-									/>
-								}
-							>
-								{zone.onlyHere ? <CheckIcon data-icon="inline-start" className="text-muted-foreground" /> : null}
-								<span>Only here</span>
-							</TooltipTrigger>
-							<TooltipContent side="bottom">
-								{zone.onlyHere
-									? `Conversations in ${zone.name} are hidden from the list below`
-									: `Show conversations in ${zone.name} only here (hide from the list below)`}
-							</TooltipContent>
-						</HoverTooltip>
-					) : null}
 					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" onMenu={menu} />
 				</>
 			)}

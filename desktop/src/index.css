@@ -983,8 +983,8 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
-[data-slot="pinned-zone"][data-section-tinted] [data-slot="zone-label"],
-[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg {
+[data-slot="pinned-zone"][data-section-tinted] :is([data-slot="pinned-label"], [data-slot="zone-label"]),
+[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg:not(.text-warn) {
 	color: var(--section-ink);
 }
 
