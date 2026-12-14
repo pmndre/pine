@@ -1,16 +1,13 @@
 import { cn } from "cn";
-import { ArrowUpIcon, ClockIcon, MessageSquareIcon, QuoteIcon, ReplyIcon } from "lucide-react";
+import { ClockIcon, MessageSquareIcon, QuoteIcon, ReplyIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConversationChip } from "@/components/conversation-chip";
 import { fileIconOf } from "@/components/file-icon";
-import { HoverTooltip } from "@/components/hover-tooltip";
 import { opening, QuoteChip } from "@/components/quote-chip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { LinkedText, type Where } from "../markdown.tsx";
 import type { OwnerImage, SentQuote, SentReference } from "../model.ts";
 import { plural } from "../text.ts";
@@ -140,11 +137,11 @@ export function shouldShowStickyUserTurn({
 
 const EXPANDED_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-[min(22rem,55cqh)] min-h-0 flex-col");
 
-// Dock only as the real message's bottom exits into the sticky bubble's vertical slot (`top-3` + height).
-const DOCK_TOP_PX = 12;
-const DEFAULT_STUCK_HEIGHT_PX = 44;
+// Align `top-4` (16px) right below `ChatScrollViewport`'s 1rem top `scroll-fade` mask so the real
+// bubble hands off at 100% opacity with zero top-edge pop.
+const DOCK_TOP_PX = 16;
 const HYSTERESIS_PX = 4;
-const MORPH_DURATION_MS = 250;
+const MORPH_DURATION_MS = 240;
 const MORPH_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 const STATUS_LABEL: Record<StickyUserStatus, string> = {
@@ -161,15 +158,32 @@ function prefersReducedMotion(): boolean {
 	return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-/** Picks the exact visual box inside `[data-last-user-anchor]` (`bubble-content` or `message-content`). */
+/**
+ * Picks the actual visible bubble/media box inside `[data-last-user-anchor]`, excluding any
+ * `<MessageFooter>` (`OwnerActions` / `SteerLine`) underneath so the exit threshold and FLIP
+ * geometry match the real bubble's exact bottom edge with zero vertical jump.
+ */
 function findAnchorVisual(anchor: HTMLElement): HTMLElement {
+	const bubble = anchor.querySelector<HTMLElement>('[data-slot="bubble-content"]');
+	if (bubble) return bubble;
 	const msgContent = anchor.querySelector<HTMLElement>('[data-slot="message-content"]');
-	if (!msgContent) return (anchor.firstElementChild as HTMLElement | null) ?? anchor;
-	const bubble = msgContent.querySelector<HTMLElement>('[data-slot="bubble-content"]');
-	const hasLeadingAttachments = Boolean(
-		msgContent.querySelector('[data-slot="attachment"], [data-slot="attachment-group"], [data-slot="conversation-chip"]'),
-	);
-	return bubble && !hasLeadingAttachments ? bubble : msgContent;
+	if (msgContent) {
+		for (let i = msgContent.children.length - 1; i >= 0; i--) {
+			const child = msgContent.children[i] as HTMLElement;
+			if (child.dataset.slot !== "message-footer") return child;
+		}
+		return msgContent;
+	}
+	return (anchor.firstElementChild as HTMLElement | null) ?? anchor;
+}
+
+/** Returns an element's untransformed `bottom` coordinate even while a WAAPI translateY is active. */
+function untransformedBottom(el: HTMLElement): number {
+	const bottom = el.getBoundingClientRect().bottom;
+	const tf = window.getComputedStyle(el).transform;
+	if (!tf || tf === "none") return bottom;
+	const m = new DOMMatrixReadOnly(tf);
+	return bottom - m.m42;
 }
 
 function FileTypeIcon({ name, className }: { name: string; className?: string }) {
@@ -201,7 +215,6 @@ export function StickyUserTurn({
 	const [tappedOpen, setTappedOpen] = useState(defaultExpanded);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const bubbleRef = useRef<HTMLDivElement>(null);
-	const jumpRef = useRef<HTMLButtonElement>(null);
 
 	const safeText = text ?? "";
 	const summary = summarizeStickyTurn({ text: safeText, images, files, references, quotes });
@@ -222,7 +235,6 @@ export function StickyUserTurn({
 		if (alwaysVisible) {
 			root.dataset.docked = "";
 			root.removeAttribute("aria-hidden");
-			if (jumpRef.current) jumpRef.current.tabIndex = 0;
 			return;
 		}
 
@@ -233,6 +245,7 @@ export function StickyUserTurn({
 		let docked = false;
 		let anchor: HTMLElement | null = null;
 		let activeAnim: Animation | null = null;
+		let restingStuckHeight = 42;
 
 		const setVisible = (visible: boolean) => {
 			if (visible) {
@@ -242,7 +255,6 @@ export function StickyUserTurn({
 				delete root.dataset.docked;
 				root.setAttribute("aria-hidden", "true");
 			}
-			if (jumpRef.current) jumpRef.current.tabIndex = visible ? 0 : -1;
 		};
 
 		const applyDocked = (next: boolean, animate: boolean) => {
@@ -283,17 +295,20 @@ export function StickyUserTurn({
 			if (next) {
 				const toRect = bubble.getBoundingClientRect();
 				if (toRect.width <= 0 || toRect.height <= 0) return;
+				restingStuckHeight = Math.min(toRect.height, 64);
 				const dx = clamp(fromRect.right - toRect.right, -64, 64);
 				const startTop = fromRect.top >= vpRect.top ? fromRect.top : fromRect.bottom - toRect.height;
 				const dy = clamp(startTop - toRect.top, -24, 48);
 				const toStyle = window.getComputedStyle(bubble);
 				const toShadow = toStyle.boxShadow && toStyle.boxShadow !== "none" ? toStyle.boxShadow : "0 1px 2px 0 rgb(0 0 0 / 0.14)";
 				const toBorder = toStyle.borderColor || "transparent";
+				// Keep 1-line bubbles solid (`opacity: 1`); gently ease multi-line handoff where line N swaps to line 1.
+				const startOpacity = fromRect.height > toRect.height + 4 ? 0.65 : 1;
 
 				activeAnim = bubble.animate(
 					[
-						{ transform: `translate3d(${dx}px, ${dy}px, 0)`, boxShadow: "0 0 0 0 transparent", borderColor: "transparent" },
-						{ transform: "translate3d(0, 0, 0)", boxShadow: toShadow, borderColor: toBorder },
+						{ transform: `translate3d(${dx}px, ${dy}px, 0)`, opacity: startOpacity, boxShadow: "0 0 0 0 transparent", borderColor: "transparent" },
+						{ transform: "translate3d(0, 0, 0)", opacity: 1, boxShadow: toShadow, borderColor: toBorder },
 					],
 					{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
 				);
@@ -347,9 +362,14 @@ export function StickyUserTurn({
 			}
 			const vpRect = viewport.getBoundingClientRect();
 			if (vpRect.height <= 0) return;
-			const relBottom = current.getBoundingClientRect().bottom - vpRect.top;
-			const stuckH = docked ? Math.min(bubble.getBoundingClientRect().height || DEFAULT_STUCK_HEIGHT_PX, 64) : DEFAULT_STUCK_HEIGHT_PX;
-			const dockBottom = DOCK_TOP_PX + stuckH;
+			// Measure the real bubble's bottom (excluding any OwnerActions/SteerLine footer underneath).
+			const visual = findAnchorVisual(current);
+			const relBottom = untransformedBottom(visual) - vpRect.top;
+			if (!docked) {
+				const h = bubble.getBoundingClientRect().height;
+				if (h > 0) restingStuckHeight = Math.min(h, 64);
+			}
+			const dockBottom = DOCK_TOP_PX + restingStuckHeight;
 			applyDocked(docked ? relBottom <= dockBottom + HYSTERESIS_PX : relBottom <= dockBottom, animate);
 		};
 
@@ -372,11 +392,6 @@ export function StickyUserTurn({
 		};
 	}, [alwaysVisible]);
 
-	const handleJump = () => {
-		setTappedOpen(false);
-		onJump();
-	};
-
 	const handleBubbleClick = (e: React.MouseEvent<HTMLDivElement>) => {
 		const target = e.target as HTMLElement;
 		if (target.closest("a, button, [role='button']")) return;
@@ -385,7 +400,8 @@ export function StickyUserTurn({
 			setTappedOpen((v) => !v);
 			return;
 		}
-		handleJump();
+		setTappedOpen(false);
+		onJump();
 	};
 
 	const statusBadge = status ? (
@@ -402,7 +418,7 @@ export function StickyUserTurn({
 			data-docked={alwaysVisible ? "" : undefined}
 			data-always-visible={alwaysVisible ? "" : undefined}
 			aria-hidden={!alwaysVisible || undefined}
-			className={cn("pointer-events-none absolute inset-x-0 top-3 z-10", className)}
+			className={cn("pointer-events-none absolute inset-x-0 top-4 z-10", className)}
 		>
 			<div className="mx-auto flex w-full max-w-3xl justify-end px-7">
 				<div
@@ -410,40 +426,6 @@ export function StickyUserTurn({
 					data-expanded={tappedOpen ? "" : undefined}
 					className="group/sticky-control relative flex w-fit max-w-[80%] min-w-0 justify-end"
 				>
-					{/* Quiet scroll-back button outside the left edge, revealed on hover/focus so the resting
-					    stuck bubble stays pixel-for-pixel identical to the real OwnerTurn bubble. */}
-					<div
-						className={cn(
-							"absolute top-2 -left-9 flex items-center pr-2 transition-opacity duration-150",
-							tappedOpen
-								? "opacity-100"
-								: "pointer-events-none opacity-0 group-hover/sticky-control:pointer-events-auto group-hover/sticky-control:opacity-100 group-focus-within/sticky-control:pointer-events-auto group-focus-within/sticky-control:opacity-100",
-						)}
-					>
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<Button
-										ref={jumpRef}
-										variant="secondary"
-										size="icon-xs"
-										data-slot="sticky-user-jump"
-										aria-label="Scroll to your last message"
-										tabIndex={alwaysVisible ? 0 : -1}
-										onClick={(e) => {
-											e.stopPropagation();
-											handleJump();
-										}}
-										className="rounded-full border border-border/60 bg-muted/95 text-muted-foreground shadow-xs hover:text-foreground"
-									/>
-								}
-							>
-								<ArrowUpIcon />
-							</TooltipTrigger>
-							<TooltipContent side="bottom">Scroll to your last message</TooltipContent>
-						</HoverTooltip>
-					</div>
-
 					<div
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"

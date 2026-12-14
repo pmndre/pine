@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
-import { Message, MessageContent } from "@/components/ui/message";
+import { Message, MessageContent, MessageFooter } from "@/components/ui/message";
 import { StickyUserTurn, type StickyUserTurnProps } from "./sticky-user-turn";
 
 const SVG_SHOT_1 =
@@ -242,6 +242,9 @@ export const LiveScrollAnimation: Story = {
 										<Bubble align="end" variant="muted">
 											<BubbleContent className="whitespace-pre-wrap">{KITCHEN_SINK_PROPS.text}</BubbleContent>
 										</Bubble>
+										<MessageFooter data-part="actions" className="gap-2 opacity-0">
+											<span className="h-6 text-xs">12:04 · Copy · Rewind</span>
+										</MessageFooter>
 									</MessageContent>
 								</Message>
 							</ChatScrollItem>
