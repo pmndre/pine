@@ -54,6 +54,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - run: npm ci
       - name: Check TESTS.md policy
         shell: bash
         env:

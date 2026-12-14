@@ -1,4 +1,4 @@
-// Mechanically enforces TESTS.md on added lines in test files (zero external dependencies).
+// Mechanically enforces TESTS.md on added lines in test files using oxc-parser (TS/TSX/JS AST).
 //   node scripts/check-tests.mjs --staged                  pre-commit hook (forbidden patterns + 500-line cap)
 //   node scripts/check-tests.mjs --diff [origin/next]      CI / local PR check (+ "No New Tests by Default")
 //   node scripts/check-tests.mjs --install-hooks           configure git core.hooksPath=.githooks (safe in CI)
@@ -7,6 +7,7 @@
 //   ALLOW_NEW_TESTS=1 or --allow-new-tests (wired in CI from the PR label "allow-new-tests").
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -17,6 +18,15 @@ const STRAY_TEST_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const MAX_LINES = 500;
 const TSX_SCRAPE_EXEMPT = new Set(["desktop/test/renderer-security.test.ts"]);
 
+const BROWSER_MODULES = new Set(["playwright", "playwright-core"]);
+const TIMER_MODULES = new Set(["node:timers", "node:timers/promises", "timers", "timers/promises"]);
+const FS_MODULES = new Set(["node:fs", "node:fs/promises", "fs", "fs/promises"]);
+const CP_MODULES = new Set(["node:child_process", "child_process"]);
+const TEST_MODULES = new Set(["node:test", "test"]);
+const SPAWN_FNS = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
+const READ_FILE_FNS = new Set(["readFile", "readFileSync"]);
+const TEST_SUBMETHODS = new Set(["skip", "only", "todo"]);
+
 function toPosix(file) {
 	return file.replace(/\\/g, "/");
 }
@@ -24,6 +34,10 @@ function toPosix(file) {
 function isCheckedTestFile(file) {
 	const norm = toPosix(file);
 	return TEST_FILE_RE.test(norm) && TEST_DIRS.some((dir) => norm.startsWith(`${dir}/`));
+}
+
+function isBrowserModule(specifier) {
+	return BROWSER_MODULES.has(specifier) || specifier.startsWith("playwright/") || specifier.startsWith("playwright-core/");
 }
 
 function git(args, { allowFail = false } = {}) {
@@ -56,6 +70,25 @@ function installHooks() {
 	return 0;
 }
 
+/** Resolve oxc-parser from this checkout, falling back to the main repo in fresh worktrees without node_modules. */
+function loadOxcParser() {
+	const candidates = [root];
+	const commonDir = git(["rev-parse", "--git-common-dir"], { allowFail: true })?.trim();
+	if (commonDir) {
+		const mainRoot = path.dirname(path.resolve(root, commonDir));
+		if (mainRoot !== root) candidates.push(mainRoot);
+	}
+	for (const dir of candidates) {
+		try {
+			const req = createRequire(path.join(dir, "package.json"));
+			return req("oxc-parser");
+		} catch {
+			// try next candidate
+		}
+	}
+	throw new Error("Could not load oxc-parser. Run `npm ci` first.");
+}
+
 /** Tier 1 files: every test path listed in package.json scripts["test:rules"] + desktop renderer security. */
 function loadTier1Files() {
 	const set = new Set(["desktop/test/renderer-security.test.ts"]);
@@ -77,179 +110,42 @@ function countLines(content) {
 	return content.replace(/\r?\n$/, "").split(/\r?\n/).length;
 }
 
-/**
- * Strip JS/TS line and block comments while preserving exact line count and string/template/regex
- * literals so patterns never false-positive on comments or break on regexes like /https?:\/\//.
- */
-function stripCommentsKeepLines(source) {
-	const out = [];
-	const len = source.length;
-	let i = 0;
-	let state = "code"; // "code" | "single" | "double" | "template" | "regex" | "line" | "block"
-	let inRegexClass = false;
-	const templateBraces = [];
-	let prevToken = ""; // last non-whitespace punctuation or keyword in code state
-
-	const REGEX_PREV_PUNCT = new Set(["", "(", "[", "{", ",", ";", ":", "=", "!", "?", "&", "|", "^", "~", "+", "-", "*", "%", "<", ">"]);
-	const REGEX_PREV_KW = new Set(["return", "throw", "case", "typeof", "void", "delete", "in", "instanceof", "new", "of", "await", "yield"]);
-
-	while (i < len) {
-		const ch = source[i];
-		const next = i + 1 < len ? source[i + 1] : "";
-
-		if (state === "line") {
-			if (ch === "\n") {
-				out.push("\n");
-				state = "code";
-			} else if (ch !== "\r") {
-				out.push(" ");
-			}
-			i++;
-			continue;
-		}
-		if (state === "block") {
-			if (ch === "*" && next === "/") {
-				out.push("  ");
-				state = "code";
-				i += 2;
-				continue;
-			}
-			out.push(ch === "\n" ? "\n" : ch === "\r" ? "" : " ");
-			i++;
-			continue;
-		}
-		if (state === "single" || state === "double") {
-			const quote = state === "single" ? "'" : '"';
-			if (ch === "\\" && next) {
-				out.push(ch, next);
-				i += 2;
-				continue;
-			}
-			out.push(ch);
-			if (ch === quote || ch === "\n") {
-				state = "code";
-				prevToken = "lit";
-			}
-			i++;
-			continue;
-		}
-		if (state === "template") {
-			if (ch === "\\" && next) {
-				out.push(ch, next);
-				i += 2;
-				continue;
-			}
-			if (ch === "$" && next === "{") {
-				out.push("${");
-				templateBraces.push(0);
-				state = "code";
-				prevToken = "{";
-				i += 2;
-				continue;
-			}
-			out.push(ch);
-			if (ch === "`") {
-				state = "code";
-				prevToken = "lit";
-			}
-			i++;
-			continue;
-		}
-		if (state === "regex") {
-			if (ch === "\\" && next && next !== "\n") {
-				out.push(ch, next);
-				i += 2;
-				continue;
-			}
-			out.push(ch);
-			if (ch === "[") inRegexClass = true;
-			else if (ch === "]") inRegexClass = false;
-			else if ((ch === "/" && !inRegexClass) || ch === "\n") {
-				state = "code";
-				inRegexClass = false;
-				prevToken = "lit";
-			}
-			i++;
-			continue;
-		}
-
-		// state === "code"
-		if (ch === "/" && next === "/") {
-			out.push("  ");
-			state = "line";
-			i += 2;
-			continue;
-		}
-		if (ch === "/" && next === "*") {
-			out.push("  ");
-			state = "block";
-			i += 2;
-			continue;
-		}
-		if (ch === "'") {
-			out.push(ch);
-			state = "single";
-			i++;
-			continue;
-		}
-		if (ch === '"') {
-			out.push(ch);
-			state = "double";
-			i++;
-			continue;
-		}
-		if (ch === "`") {
-			out.push(ch);
-			state = "template";
-			i++;
-			continue;
-		}
-		if (ch === "/" && (REGEX_PREV_PUNCT.has(prevToken) || REGEX_PREV_KW.has(prevToken))) {
-			out.push(ch);
-			state = "regex";
-			inRegexClass = false;
-			i++;
-			continue;
-		}
-		if (templateBraces.length > 0) {
-			if (ch === "{") templateBraces[templateBraces.length - 1]++;
-			else if (ch === "}") {
-				if (templateBraces[templateBraces.length - 1] === 0) {
-					templateBraces.pop();
-					out.push(ch);
-					state = "template";
-					i++;
-					continue;
-				}
-				templateBraces[templateBraces.length - 1]--;
-			}
-		}
-
-		if (/[A-Za-z_$]/.test(ch)) {
-			let j = i + 1;
-			while (j < len && /[\w$]/.test(source[j])) j++;
-			const word = source.slice(i, j);
-			out.push(word);
-			prevToken = word;
-			i = j;
-			continue;
-		}
-		if (!/\s/.test(ch)) {
-			prevToken = ch;
-		}
-		out.push(ch);
-		i++;
+/** Precompute 1-based line start offsets for O(log N) offset -> line lookups. */
+function buildLineIndex(source) {
+	const starts = [0];
+	for (let i = 0; i < source.length; i++) {
+		if (source.charCodeAt(i) === 10) starts.push(i + 1);
 	}
-	return out.join("");
+	return starts;
 }
 
-/** Parse `git diff --unified=0` into per-file added and removed line lists (1-based line numbers). */
+function offsetToLine(starts, offset) {
+	let lo = 0;
+	let hi = starts.length - 1;
+	while (lo <= hi) {
+		const mid = (lo + hi) >> 1;
+		if (starts[mid] <= offset) lo = mid + 1;
+		else hi = mid - 1;
+	}
+	return hi + 1;
+}
+
+function overlapsAdded(node, starts, addedLines) {
+	if (!node || typeof node.start !== "number" || typeof node.end !== "number") return false;
+	const first = offsetToLine(starts, node.start);
+	const last = offsetToLine(starts, Math.max(node.start, node.end - 1));
+	for (let ln = first; ln <= last; ln++) {
+		if (addedLines.has(ln)) return true;
+	}
+	return false;
+}
+
+/** Parse `git diff --unified=0` into per-file added line sets (1-based line numbers). */
 function parseUnifiedDiff(diffText) {
 	const files = new Map();
 	let current = null;
 	let pendingOldFile = null;
 	let newLine = 0;
-	let oldLine = 0;
 
 	for (const rawLine of diffText.split(/\r?\n/)) {
 		if (rawLine.startsWith("diff --git ")) {
@@ -269,7 +165,7 @@ function parseUnifiedDiff(diffText) {
 			} else {
 				const filePath = toPosix(target.startsWith("b/") ? target.slice(2) : target);
 				if (isCheckedTestFile(filePath)) {
-					current = { oldFile: pendingOldFile ?? filePath, added: [], removed: [] };
+					current = { oldFile: pendingOldFile ?? filePath, addedLines: new Set() };
 					files.set(filePath, current);
 				} else {
 					current = null;
@@ -279,250 +175,521 @@ function parseUnifiedDiff(diffText) {
 		}
 		if (!current) continue;
 		if (rawLine.startsWith("@@ ")) {
-			const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(rawLine);
-			if (match) {
-				oldLine = Number(match[1]);
-				newLine = Number(match[2]);
-			}
+			const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(rawLine);
+			if (match) newLine = Number(match[1]);
 			continue;
 		}
 		if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
-			current.added.push({ line: newLine, text: rawLine.slice(1) });
+			current.addedLines.add(newLine);
 			newLine++;
-		} else if (rawLine.startsWith("-") && !rawLine.startsWith("---")) {
-			current.removed.push({ line: oldLine, text: rawLine.slice(1) });
-			oldLine++;
 		}
 	}
 	return files;
 }
 
-/** Extract a balanced `(...)` call starting at `openIdx` on `lines[startLineIdx]` (up to 12 lines). */
-function extractParenCall(lines, startLineIdx, openIdx) {
-	let depth = 0;
-	let quote = "";
-	let out = "";
-	const limit = Math.min(lines.length, startLineIdx + 12);
-	for (let li = startLineIdx; li < limit; li++) {
-		const text = lines[li];
-		let i = li === startLineIdx ? openIdx : 0;
-		for (; i < text.length; i++) {
-			const ch = text[i];
-			out += ch;
-			if (quote) {
-				if (ch === "\\" && i + 1 < text.length) {
-					out += text[++i];
-				} else if (ch === quote) {
-					quote = "";
+/** Walk any ESTree AST produced by oxc-parser, passing (node, ancestors). */
+function walkAst(node, visitor, ancestors = []) {
+	if (!node || typeof node !== "object") return;
+	if (typeof node.type === "string") {
+		visitor(node, ancestors);
+		ancestors.push(node);
+	}
+	for (const key of Object.keys(node)) {
+		if (key === "start" || key === "end" || key === "type") continue;
+		const val = node[key];
+		if (!val || typeof val !== "object") continue;
+		if (Array.isArray(val)) {
+			for (const item of val) {
+				if (item && typeof item === "object" && typeof item.type === "string") {
+					walkAst(item, visitor, ancestors);
 				}
-				continue;
 			}
-			if (ch === "'" || ch === '"' || ch === "`") {
-				quote = ch;
-				continue;
-			}
-			if (ch === "(") depth++;
-			else if (ch === ")") {
-				depth--;
-				if (depth === 0) return out;
-			}
+		} else if (typeof val.type === "string") {
+			walkAst(val, visitor, ancestors);
 		}
-		out += "\n";
 	}
-	return out;
+	if (typeof node.type === "string") ancestors.pop();
 }
 
-const WIN32_GUARD_RE = /\bprocess\s*\.\s*platform\s*[!=]==?\s*["']win32["']/;
-const TEST_DECL_RE = /(?:^|[^.\w$])(?:test(?:\.(?:skip|only|todo))?|it(?:\.(?:skip|only|todo))?)\s*\(/;
-const FUNC_TEST_RE = /\bfunction\s+(?:test|it)\s*\(/;
-
-function isTestDeclaration(strippedLine) {
-	return TEST_DECL_RE.test(strippedLine) && !FUNC_TEST_RE.test(strippedLine);
-}
-
-function findWin32Aliases(strippedLines) {
-	const aliases = [];
-	for (const line of strippedLines) {
-		const m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*[^;]*\bprocess\s*\.\s*platform\s*[!=]==?\s*["']win32["']/.exec(line);
-		if (m) aliases.push(m[1]);
+function staticStringValue(node) {
+	if (!node) return null;
+	if (node.type === "Literal" && typeof node.value === "string") return node.value;
+	if (node.type === "TemplateLiteral" && node.expressions.length === 0 && node.quasis.length === 1) {
+		return node.quasis[0].value.cooked ?? node.quasis[0].value.raw;
 	}
-	return aliases;
+	return null;
 }
 
-function mentionsWinGuard(text, aliases) {
-	if (WIN32_GUARD_RE.test(text)) return true;
-	for (const name of aliases) {
-		if (new RegExp(`\\b${name}\\b`).test(text)) return true;
+function propKeyName(prop) {
+	if (!prop || prop.type !== "Property") return null;
+	if (!prop.computed && prop.key.type === "Identifier") return prop.key.name;
+	return staticStringValue(prop.key);
+}
+
+function memberPropName(member) {
+	if (!member || member.type !== "MemberExpression") return null;
+	if (!member.computed && member.property.type === "Identifier") return member.property.name;
+	return staticStringValue(member.property);
+}
+
+function isProcessPlatform(node) {
+	return (
+		node?.type === "MemberExpression" &&
+		node.object?.type === "Identifier" &&
+		node.object.name === "process" &&
+		memberPropName(node) === "platform"
+	);
+}
+
+/** True if an AST expression checks `process.platform === "win32"` (or `!== "win32"`), or uses a win32 alias. */
+function exprChecksWin32(node, win32Vars = new Set()) {
+	let found = false;
+	walkAst(node, (n) => {
+		if (found) return;
+		if (n.type === "BinaryExpression" && (n.operator === "===" || n.operator === "!==" || n.operator === "==" || n.operator === "!=")) {
+			if (
+				(isProcessPlatform(n.left) && staticStringValue(n.right) === "win32") ||
+				(isProcessPlatform(n.right) && staticStringValue(n.left) === "win32")
+			) {
+				found = true;
+			}
+		} else if (n.type === "Identifier" && win32Vars.has(n.name)) {
+			found = true;
+		}
+	});
+	return found;
+}
+
+function exprContainsTsxLiteral(node) {
+	let found = false;
+	walkAst(node, (n) => {
+		if (found) return;
+		if (n.type === "Literal" && typeof n.value === "string" && /\.tsx$/i.test(n.value)) {
+			found = true;
+		} else if (n.type === "TemplateElement" && /\.tsx$/i.test(n.value?.cooked ?? n.value?.raw ?? "")) {
+			found = true;
+		}
+	});
+	return found;
+}
+
+function exprReferencesVar(node, varSet) {
+	if (varSet.size === 0) return false;
+	let found = false;
+	walkAst(node, (n, ancestors) => {
+		if (found || n.type !== "Identifier" || !varSet.has(n.name)) return;
+		const parent = ancestors[ancestors.length - 1];
+		if (parent?.type === "MemberExpression" && !parent.computed && parent.property === n) return;
+		if (parent?.type === "Property" && !parent.computed && parent.key === n) return;
+		found = true;
+	});
+	return found;
+}
+
+function unwrapChain(node) {
+	return node?.type === "ChainExpression" ? node.expression : node;
+}
+
+function isRequireCall(node) {
+	const n = unwrapChain(node);
+	if (n?.type !== "CallExpression" || n.callee?.type !== "Identifier" || n.callee.name !== "require") return null;
+	return staticStringValue(n.arguments?.[0]);
+}
+
+function isTestCallNode(node, testBindings) {
+	if (node.type !== "CallExpression") return false;
+	const callee = unwrapChain(node.callee);
+	if (callee.type === "Identifier") return testBindings.has(callee.name);
+	if (callee.type === "MemberExpression" && callee.object?.type === "Identifier" && testBindings.has(callee.object.name)) {
+		return TEST_SUBMETHODS.has(memberPropName(callee) ?? "");
 	}
 	return false;
 }
 
-/** True if the line has an explicit process.platform === "win32" guard nearby or on its enclosing test(). */
-function hasWindowsGuard(strippedLines, lineIdx, aliases) {
-	if (mentionsWinGuard(strippedLines[lineIdx], aliases)) return true;
-	// Nearby guard (if/ternary/skip right above).
-	for (let i = lineIdx - 1; i >= Math.max(0, lineIdx - 8); i--) {
-		const l = strippedLines[i];
-		if (/^\}\);\s*$/.test(l)) break;
-		if (mentionsWinGuard(l, aliases)) return true;
-	}
-	// Enclosing test()/describe() signature (e.g. `test("...", { skip: process.platform === "win32" && "..." }, ...)`).
-	for (let i = lineIdx - 1; i >= 0; i--) {
-		const l = strippedLines[i];
-		if (/^\s*(?:await\s+)?(?:test|describe|it)(?:\.\w+)?\s*\(/.test(l)) {
-			const header = strippedLines.slice(i, Math.min(strippedLines.length, i + 4)).join("\n");
-			return mentionsWinGuard(header, aliases);
+/** Collect imported/destructured bindings, path variables, options objects, and win32 guard variables. */
+function analyzeBindings(program) {
+	const bindings = {
+		browserVars: new Set(),
+		timerVars: new Set(),
+		fsNamespaces: new Set(["fs", "fsPromises"]),
+		rmSyncVars: new Set(["rmSync"]),
+		readFileVars: new Set(["readFile", "readFileSync"]),
+		spawnVars: new Set(SPAWN_FNS),
+		testVars: new Set(["test", "it"]),
+		tsxPathVars: new Set(),
+		win32Vars: new Set(),
+		objectInits: new Map(),
+	};
+
+	const recordModuleMember = (mod, importedName, localName) => {
+		if (isBrowserModule(mod)) bindings.browserVars.add(localName);
+		if (TIMER_MODULES.has(mod)) bindings.timerVars.add(localName);
+		if (FS_MODULES.has(mod)) {
+			if (importedName === "*" || importedName === "default") bindings.fsNamespaces.add(localName);
+			if (importedName === "watch") bindings.timerVars.add(localName);
+			if (importedName === "rmSync") bindings.rmSyncVars.add(localName);
+			if (READ_FILE_FNS.has(importedName)) bindings.readFileVars.add(localName);
+		}
+		if (CP_MODULES.has(mod) && SPAWN_FNS.has(importedName)) {
+			bindings.spawnVars.add(localName);
+		}
+		if (TEST_MODULES.has(mod) && (importedName === "default" || importedName === "test" || importedName === "it")) {
+			bindings.testVars.add(localName);
+		}
+	};
+
+	walkAst(program, (node) => {
+		if (node.type === "ImportDeclaration") {
+			const mod = staticStringValue(node.source);
+			if (!mod) return;
+			for (const spec of node.specifiers ?? []) {
+				if (spec.type === "ImportDefaultSpecifier") recordModuleMember(mod, "default", spec.local.name);
+				else if (spec.type === "ImportNamespaceSpecifier") recordModuleMember(mod, "*", spec.local.name);
+				else if (spec.type === "ImportSpecifier") {
+					const imported = spec.imported.type === "Identifier" ? spec.imported.name : String(spec.imported.value);
+					recordModuleMember(mod, imported, spec.local.name);
+				}
+			}
+			return;
+		}
+
+		if (node.type === "VariableDeclarator" && node.init) {
+			const reqMod = isRequireCall(node.init);
+			if (reqMod) {
+				if (node.id.type === "Identifier") {
+					recordModuleMember(reqMod, "default", node.id.name);
+				} else if (node.id.type === "ObjectPattern") {
+					for (const prop of node.id.properties ?? []) {
+						const key = propKeyName(prop);
+						if (key && prop.value?.type === "Identifier") {
+							recordModuleMember(reqMod, key, prop.value.name);
+						}
+					}
+				}
+			}
+
+			// Destructuring from fs / globalThis / child_process namespace variables
+			if (node.id.type === "ObjectPattern" && node.init.type === "Identifier") {
+				const src = node.init.name;
+				for (const prop of node.id.properties ?? []) {
+					const key = propKeyName(prop);
+					const local = prop.value?.type === "Identifier" ? prop.value.name : null;
+					if (!key || !local) continue;
+					if (bindings.fsNamespaces.has(src)) {
+						if (key === "watch") bindings.timerVars.add(local);
+						if (key === "rmSync") bindings.rmSyncVars.add(local);
+						if (READ_FILE_FNS.has(key)) bindings.readFileVars.add(local);
+					}
+					if (src === "globalThis" || src === "window" || src === "global") {
+						if (key === "setTimeout" || key === "setInterval") bindings.timerVars.add(local);
+					}
+				}
+			}
+
+			if (node.id.type === "Identifier") {
+				if (exprContainsTsxLiteral(node.init)) bindings.tsxPathVars.add(node.id.name);
+				if (exprChecksWin32(node.init, bindings.win32Vars)) bindings.win32Vars.add(node.id.name);
+				if (node.init.type === "ObjectExpression") bindings.objectInits.set(node.id.name, node.init);
+				// `const st = globalThis.setTimeout` / `const rm = fs.rmSync`
+				if (node.init.type === "MemberExpression") {
+					const prop = memberPropName(node.init);
+					const objName = node.init.object?.type === "Identifier" ? node.init.object.name : null;
+					if ((objName === "globalThis" || objName === "window" || objName === "global") && (prop === "setTimeout" || prop === "setInterval")) {
+						bindings.timerVars.add(node.id.name);
+					}
+					if (objName && bindings.fsNamespaces.has(objName)) {
+						if (prop === "watch") bindings.timerVars.add(node.id.name);
+						if (prop === "rmSync") bindings.rmSyncVars.add(node.id.name);
+						if (prop && READ_FILE_FNS.has(prop)) bindings.readFileVars.add(node.id.name);
+					}
+				}
+			}
+		}
+	});
+
+	return bindings;
+}
+
+function blockHasEarlyReturn(stmt) {
+	if (!stmt) return false;
+	if (stmt.type === "ReturnStatement") return true;
+	if (stmt.type === "BlockStatement") return stmt.body.some((s) => s.type === "ReturnStatement");
+	return false;
+}
+
+/** True if the node sits under an explicit process.platform === "win32" guard (if/ternary/logical/early-return/test skip). */
+function hasAstWindowsGuard(node, ancestors, bindings) {
+	for (let i = ancestors.length - 1; i >= 0; i--) {
+		const anc = ancestors[i];
+		if (anc.type === "IfStatement" && exprChecksWin32(anc.test, bindings.win32Vars)) return true;
+		if (anc.type === "ConditionalExpression" && exprChecksWin32(anc.test, bindings.win32Vars)) return true;
+		if (anc.type === "LogicalExpression" && exprChecksWin32(anc.left, bindings.win32Vars)) return true;
+		// Early return guard in enclosing block: `if (process.platform === "win32") return;`
+		if (anc.type === "BlockStatement") {
+			const child = ancestors[i + 1] ?? node;
+			const idx = anc.body.indexOf(child);
+			for (let j = 0; j < idx; j++) {
+				const prev = anc.body[j];
+				if (prev.type === "IfStatement" && exprChecksWin32(prev.test, bindings.win32Vars) && blockHasEarlyReturn(prev.consequent)) {
+					return true;
+				}
+			}
+		}
+		// Enclosing test(..., { skip: process.platform === "win32" && "..." }, ...) or describe(...)
+		if (anc.type === "CallExpression") {
+			const callee = unwrapChain(anc.callee);
+			const isTestOrDescribe =
+				isTestCallNode(anc, bindings.testVars) ||
+				(callee.type === "Identifier" && callee.name === "describe") ||
+				(callee.type === "MemberExpression" && callee.object?.type === "Identifier" && callee.object.name === "describe");
+			if (isTestOrDescribe) {
+				for (const arg of anc.arguments ?? []) {
+					if (arg.type === "ObjectExpression") {
+						for (const prop of arg.properties ?? []) {
+							if (propKeyName(prop) === "skip" && exprChecksWin32(prop.value, bindings.win32Vars)) {
+								return true;
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return false;
 }
 
-function findTsxPathVars(strippedLines) {
-	const vars = new Set();
-	for (const line of strippedLines) {
-		const m = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=([^\n;]+)/.exec(line);
-		if (m && /\.tsx["'`]/.test(m[2])) vars.add(m[1]);
-	}
-	return vars;
+/** True if an ObjectExpression (resolving Identifier/SpreadElement where local) sets `recursive: true` without `maxRetries`. */
+function isRecursiveWithoutMaxRetries(arg, objectInits) {
+	const obj = arg?.type === "Identifier" ? objectInits.get(arg.name) : arg;
+	if (!obj || obj.type !== "ObjectExpression") return false;
+	let hasRecursiveTrue = false;
+	let hasMaxRetries = false;
+	const inspect = (o, seen = new Set()) => {
+		if (!o || o.type !== "ObjectExpression" || seen.has(o)) return;
+		seen.add(o);
+		for (const prop of o.properties ?? []) {
+			if (prop.type === "SpreadElement" && prop.argument?.type === "Identifier") {
+				inspect(objectInits.get(prop.argument.name), seen);
+				continue;
+			}
+			const key = propKeyName(prop);
+			if (key === "recursive" && prop.value?.type === "Literal" && prop.value.value === true) {
+				hasRecursiveTrue = true;
+			}
+			if (key === "maxRetries") {
+				hasMaxRetries = true;
+			}
+		}
+	};
+	inspect(obj);
+	return hasRecursiveTrue && !hasMaxRetries;
 }
 
-function checkFile({ file, hunk, beforeContent, afterContent, mode, allowNewTests, tier1 }) {
+function countTestCalls(program, testVars) {
+	let count = 0;
+	walkAst(program, (node) => {
+		if (isTestCallNode(node, testVars)) count++;
+	});
+	return count;
+}
+
+function checkFile({ file, addedLines, beforeContent, afterContent, mode, allowNewTests, tier1, parseSync }) {
 	const errors = [];
 	const warnings = [];
 	const notes = [];
+	const seenErrors = new Set();
+
+	const report = (line, rule, message) => {
+		const key = `${line}:${rule}`;
+		if (seenErrors.has(key)) return;
+		seenErrors.add(key);
+		errors.push({ file, line, rule, message });
+	};
 
 	const beforeLines = countLines(beforeContent);
 	const afterLines = countLines(afterContent);
 	if (beforeLines <= MAX_LINES && afterLines > MAX_LINES) {
-		errors.push({
-			file,
-			line: afterLines,
-			rule: "max-file-lines",
-			message: `Test file grew past ${MAX_LINES} lines (${beforeLines} -> ${afterLines} lines). Keep test files concise (<= ${MAX_LINES} lines, TESTS.md).`,
-		});
+		report(
+			afterLines,
+			"max-file-lines",
+			`Test file grew past ${MAX_LINES} lines (${beforeLines} -> ${afterLines} lines). Keep test files concise (<= ${MAX_LINES} lines, TESTS.md).`,
+		);
 	} else if (beforeLines > MAX_LINES && afterLines > beforeLines) {
 		warnings.push(`${file}: already over ${MAX_LINES} lines and grew (${beforeLines} -> ${afterLines}); prefer splitting.`);
 	}
 
-	const afterStripped = stripCommentsKeepLines(afterContent).split(/\r?\n/);
-	const beforeStripped = beforeContent ? stripCommentsKeepLines(beforeContent).split(/\r?\n/) : [];
-	const winAliases = findWin32Aliases(afterStripped);
-	const tsxVars = TSX_SCRAPE_EXEMPT.has(file) ? new Set() : findTsxPathVars(afterStripped);
+	const afterParsed = parseSync(file, afterContent);
+	const starts = buildLineIndex(afterContent);
+	const bindings = analyzeBindings(afterParsed.program);
+	const isTsxExempt = TSX_SCRAPE_EXEMPT.has(file);
 
-	const addedTestLines = [];
+	const addedTestCallLines = [];
 
-	for (const entry of hunk.added) {
-		const idx = entry.line - 1;
-		const code = afterStripped[idx] ?? entry.text;
-
-		// 1. Browser / Electron / Playwright
-		if (/\b(?:playwright-core|playwright|_electron|chromium)\b/.test(code)) {
-			errors.push({
-				file,
-				line: entry.line,
-				rule: "no-browser",
-				message: "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).",
-			});
+	walkAst(afterParsed.program, (node, ancestors) => {
+		// Track test() calls whose callee sits on an added line (for pinpointing line number in no-new-tests).
+		if (isTestCallNode(node, bindings.testVars) && overlapsAdded(node.callee, starts, addedLines)) {
+			addedTestCallLines.push(offsetToLine(starts, node.callee.start));
 		}
 
-		// 2. Timers / races / polling
+		// 1. Imports / dynamic imports / require()
+		if (node.type === "ImportDeclaration" && overlapsAdded(node, starts, addedLines)) {
+			const mod = staticStringValue(node.source);
+			const ln = offsetToLine(starts, node.start);
+			if (mod && isBrowserModule(mod)) {
+				report(ln, "no-browser", "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+			}
+			if (mod && TIMER_MODULES.has(mod)) {
+				report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+			}
+			if (mod && FS_MODULES.has(mod)) {
+				for (const spec of node.specifiers ?? []) {
+					if (spec.type === "ImportSpecifier") {
+						const imported = spec.imported.type === "Identifier" ? spec.imported.name : String(spec.imported.value);
+						if (imported === "watch") {
+							report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+						}
+					}
+				}
+			}
+		}
+
+		if (node.type === "ImportExpression" && overlapsAdded(node, starts, addedLines)) {
+			const mod = staticStringValue(node.source);
+			const ln = offsetToLine(starts, node.start);
+			if (mod && isBrowserModule(mod)) {
+				report(ln, "no-browser", "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+			}
+			if (mod && TIMER_MODULES.has(mod)) {
+				report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+			}
+		}
+
+		// 2. CallExpressions (require, timers, browser, posix shell, tsx scrape, rmSync)
+		if (node.type === "CallExpression" && overlapsAdded(node, starts, addedLines)) {
+			const ln = offsetToLine(starts, node.start);
+			const callee = unwrapChain(node.callee);
+
+			// require("playwright") / require("node:timers/promises")
+			const reqMod = isRequireCall(node);
+			if (reqMod) {
+				if (isBrowserModule(reqMod)) {
+					report(ln, "no-browser", "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+				}
+				if (TIMER_MODULES.has(reqMod)) {
+					report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+				}
+			}
+
+			// Direct identifier calls: setTimeout, setInterval, sleep, aliased timer/browser/spawn/readFile/rmSync
+			if (callee.type === "Identifier") {
+				const name = callee.name;
+				if (name === "_electron" || name === "chromium" || bindings.browserVars.has(name)) {
+					report(ln, "no-browser", "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+				}
+				if (name === "setTimeout" || name === "setInterval" || name === "sleep" || bindings.timerVars.has(name)) {
+					report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+				}
+				if (bindings.spawnVars.has(name) && staticStringValue(node.arguments?.[0]) === "/bin/sh") {
+					if (!hasAstWindowsGuard(node, ancestors, bindings)) {
+						report(ln, "no-posix-shell", 'Non-portable POSIX /bin/sh usage without an explicit process.platform === "win32" guard — spawn process.execPath with inline JS or skip explicitly on win32 (TESTS.md).');
+					}
+				}
+				if (!isTsxExempt && bindings.readFileVars.has(name)) {
+					const arg0 = node.arguments?.[0];
+					if (arg0 && (exprContainsTsxLiteral(arg0) || exprReferencesVar(arg0, bindings.tsxPathVars))) {
+						report(ln, "no-tsx-scrape", "Reading .tsx source files to assert JSX/DOM structure is forbidden outside desktop/test/renderer-security.test.ts (TESTS.md).");
+					}
+				}
+				if (bindings.rmSyncVars.has(name) && isRecursiveWithoutMaxRetries(node.arguments?.[1], bindings.objectInits)) {
+					report(ln, "rm-sync-max-retries", "fs.rmSync with recursive: true must set maxRetries (e.g. { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) for Windows open-handle safety (TESTS.md).");
+				}
+			}
+
+			// Member calls: Promise.race, fs.watch, fs.promises.watch, fs.rmSync, fs.readFileSync, cp.spawnSync, _electron.launch, chromium.launch
+			if (callee.type === "MemberExpression") {
+				const prop = memberPropName(callee);
+				const obj = unwrapChain(callee.object);
+				const objName = obj?.type === "Identifier" ? obj.name : null;
+
+				if (objName === "_electron" || objName === "chromium" || (objName && bindings.browserVars.has(objName))) {
+					report(ln, "no-browser", "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+				}
+				if (
+					(objName === "Promise" && prop === "race") ||
+					((objName === "globalThis" || objName === "window" || objName === "global") && (prop === "setTimeout" || prop === "setInterval")) ||
+					prop === "sleep" ||
+					(prop === "watch" &&
+						((objName && bindings.fsNamespaces.has(objName)) ||
+							(obj?.type === "MemberExpression" && memberPropName(obj) === "promises")))
+				) {
+					report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+				}
+				if (prop && SPAWN_FNS.has(prop) && staticStringValue(node.arguments?.[0]) === "/bin/sh") {
+					if (!hasAstWindowsGuard(node, ancestors, bindings)) {
+						report(ln, "no-posix-shell", 'Non-portable POSIX /bin/sh usage without an explicit process.platform === "win32" guard — spawn process.execPath with inline JS or skip explicitly on win32 (TESTS.md).');
+					}
+				}
+				if (!isTsxExempt && prop && READ_FILE_FNS.has(prop)) {
+					const arg0 = node.arguments?.[0];
+					if (arg0 && (exprContainsTsxLiteral(arg0) || exprReferencesVar(arg0, bindings.tsxPathVars))) {
+						report(ln, "no-tsx-scrape", "Reading .tsx source files to assert JSX/DOM structure is forbidden outside desktop/test/renderer-security.test.ts (TESTS.md).");
+					}
+				}
+				if (prop === "rmSync" && isRecursiveWithoutMaxRetries(node.arguments?.[1], bindings.objectInits)) {
+					report(ln, "rm-sync-max-retries", "fs.rmSync with recursive: true must set maxRetries (e.g. { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) for Windows open-handle safety (TESTS.md).");
+				}
+			}
+		}
+
+		// 3. MemberExpression references to globalThis["setTimeout"] / _electron / chromium without direct call
+		if (node.type === "MemberExpression" && overlapsAdded(node, starts, addedLines)) {
+			const ln = offsetToLine(starts, node.start);
+			const prop = memberPropName(node);
+			const objName = node.object?.type === "Identifier" ? node.object.name : null;
+			if (objName === "_electron" || objName === "chromium" || (objName && bindings.browserVars.has(objName))) {
+				report(ln, "no-browser", "Browser, Electron, Chromium, and Playwright are forbidden in committed tests — use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+			}
+			if ((objName === "globalThis" || objName === "window" || objName === "global") && (prop === "setTimeout" || prop === "setInterval")) {
+				report(ln, "no-timers", "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).");
+			}
+		}
+
+		// 4. String or template literal containing POSIX shebang "#!/bin/sh" without explicit Windows guard
 		if (
-			/\bsetTimeout\b/.test(code) ||
-			/\bsetInterval\b/.test(code) ||
-			/\bPromise\s*\.\s*race\b/.test(code) ||
-			/\b(?:fs|fsPromises|promises)\s*\.\s*watch\b/.test(code) ||
-			/\bimport\s*\{[^}]*\bwatch\b[^}]*\}\s*from\s*["']node:fs(?:\/promises)?["']/.test(code) ||
-			/["']node:timers(?:\/promises)?["']/.test(code) ||
-			/\bsleep\s*\(/.test(code)
+			((node.type === "Literal" && typeof node.value === "string" && /#!\/bin\/sh\b/.test(node.value)) ||
+				(node.type === "TemplateElement" && /#!\/bin\/sh\b/.test(node.value?.cooked ?? node.value?.raw ?? ""))) &&
+			overlapsAdded(node, starts, addedLines)
 		) {
-			errors.push({
-				file,
-				line: entry.line,
-				rule: "no-timers",
-				message: "Timers, sleeps, polling, fs.watch, and Promise.race are forbidden in committed tests — inject a clock/pure function, or use throwaway scripts in .scratch/ (gitignored, deleted when done) for local verification (TESTS.md).",
-			});
-		}
-
-		// 3. Non-portable POSIX shell commands without explicit Windows guard
-		let posixHit = /#!\/bin\/sh\b/.test(code);
-		if (!posixHit) {
-			const spawnRe = /\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(/g;
-			let spawnMatch;
-			while ((spawnMatch = spawnRe.exec(code)) !== null) {
-				const call = extractParenCall(afterStripped, idx, spawnMatch.index + spawnMatch[0].length - 1);
-				if (/^\(\s*["'`]\/bin\/sh["'`]/.test(call)) {
-					posixHit = true;
-					break;
-				}
+			if (!hasAstWindowsGuard(node, ancestors, bindings)) {
+				report(
+					offsetToLine(starts, node.start),
+					"no-posix-shell",
+					'Non-portable POSIX /bin/sh usage without an explicit process.platform === "win32" guard — spawn process.execPath with inline JS or skip explicitly on win32 (TESTS.md).',
+				);
 			}
 		}
-		if (posixHit && !hasWindowsGuard(afterStripped, idx, winAliases)) {
-			errors.push({
-				file,
-				line: entry.line,
-				rule: "no-posix-shell",
-				message: 'Non-portable POSIX /bin/sh usage without an explicit process.platform === "win32" guard — spawn process.execPath with inline JS or skip explicitly on win32 (TESTS.md).',
-			});
-		}
+	});
 
-		// 4. DOM / .tsx source scraping outside desktop/test/renderer-security.test.ts
-		if (!TSX_SCRAPE_EXEMPT.has(file)) {
-			const readRe = /\breadFile(?:Sync)?\s*\(/g;
-			let readMatch;
-			while ((readMatch = readRe.exec(code)) !== null) {
-				const call = extractParenCall(afterStripped, idx, readMatch.index + readMatch[0].length - 1);
-				const firstArg = /^\(\s*([A-Za-z_$][\w$]*)\s*[,)]/.exec(call)?.[1];
-				if (/\.tsx["'`]/.test(call) || (firstArg && tsxVars.has(firstArg))) {
-					errors.push({
-						file,
-						line: entry.line,
-						rule: "no-tsx-scrape",
-						message: "Reading .tsx source files to assert JSX/DOM structure is forbidden outside desktop/test/renderer-security.test.ts (TESTS.md).",
-					});
-					break;
-				}
-			}
+	// 5. "No New Tests by Default" outside Tier 1 — exact AST test() count delta (enforced in --diff mode unless opted in)
+	if (!tier1.has(file)) {
+		const afterTests = countTestCalls(afterParsed.program, bindings.testVars);
+		let beforeTests = 0;
+		if (beforeContent) {
+			const beforeParsed = parseSync(file, beforeContent);
+			const beforeBindings = analyzeBindings(beforeParsed.program);
+			beforeTests = countTestCalls(beforeParsed.program, beforeBindings.testVars);
 		}
-
-		// 5. fs.rmSync on recursive temp folder without maxRetries
-		const rmRe = /\brmSync\s*\(/g;
-		let rmMatch;
-		while ((rmMatch = rmRe.exec(code)) !== null) {
-			const call = extractParenCall(afterStripped, idx, rmMatch.index + rmMatch[0].length - 1);
-			if (/\brecursive\s*:\s*true\b/.test(call) && !/\bmaxRetries\b/.test(call)) {
-				errors.push({
-					file,
-					line: entry.line,
-					rule: "rm-sync-max-retries",
-					message: "fs.rmSync with recursive: true must set maxRetries (e.g. { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) for Windows open-handle safety (TESTS.md).",
-				});
-			}
-		}
-
-		// Track test() declarations for "No New Tests by Default"
-		if (isTestDeclaration(code)) {
-			addedTestLines.push(entry.line);
-		}
-	}
-
-	// 6. "No New Tests by Default" outside Tier 1 (enforced in --diff mode unless opted in)
-	if (!tier1.has(file) && addedTestLines.length > 0) {
-		let removedTests = 0;
-		for (const entry of hunk.removed) {
-			const code = beforeStripped[entry.line - 1] ?? entry.text;
-			if (isTestDeclaration(code)) removedTests++;
-		}
-		const netNew = addedTestLines.length - removedTests;
+		const netNew = afterTests - beforeTests;
 		if (netNew > 0) {
+			const line = addedTestCallLines[0] ?? 1;
 			if (mode === "diff" && !allowNewTests) {
-				errors.push({
-					file,
-					line: addedTestLines[0],
-					rule: "no-new-tests",
-					message: `Added ${netNew} new test(s) outside Tier 1 (TESTS.md: "No New Tests by Default"). For local verification, write throwaway tests in .scratch/ (gitignored) and delete them when done; otherwise move security invariants to a Tier 1 file or opt in via PR label "allow-new-tests" / ALLOW_NEW_TESTS=1 / --allow-new-tests.`,
-				});
+				report(
+					line,
+					"no-new-tests",
+					`Added ${netNew} new test(s) outside Tier 1 (TESTS.md: "No New Tests by Default"). For local verification, write throwaway tests in .scratch/ (gitignored) and delete them when done; otherwise move security invariants to a Tier 1 file or opt in via PR label "allow-new-tests" / ALLOW_NEW_TESTS=1 / --allow-new-tests.`,
+				);
 			} else if (mode === "staged" && !allowNewTests) {
-				notes.push(`${file}:${addedTestLines[0]}: +${netNew} new test(s) outside Tier 1 — keep throwaway verification tests in .scratch/ (untracked, deleted when done), or add PR label "allow-new-tests" in CI.`);
+				notes.push(`${file}:${line}: +${netNew} new test(s) outside Tier 1 — keep throwaway verification tests in .scratch/ (untracked, deleted when done), or add PR label "allow-new-tests" in CI.`);
 			}
 		}
 	}
@@ -616,24 +783,28 @@ function main() {
 		return;
 	}
 
-	const tier1 = loadTier1Files();
+	if (hunks.size > 0) {
+		const { parseSync } = loadOxcParser();
+		const tier1 = loadTier1Files();
 
-	for (const [file, hunk] of hunks) {
-		const afterRef = mode === "staged" ? `:0:${file}` : `HEAD:${file}`;
-		const afterContent = git(["show", afterRef], { allowFail: true }) ?? "";
-		const beforeContent = git(["show", `${baseRef}:${hunk.oldFile}`], { allowFail: true }) ?? "";
-		const { errors, warnings, notes } = checkFile({
-			file,
-			hunk,
-			beforeContent,
-			afterContent,
-			mode,
-			allowNewTests,
-			tier1,
-		});
-		allErrors.push(...errors);
-		allWarnings.push(...warnings);
-		allNotes.push(...notes);
+		for (const [file, hunk] of hunks) {
+			const afterRef = mode === "staged" ? `:0:${file}` : `HEAD:${file}`;
+			const afterContent = git(["show", afterRef], { allowFail: true }) ?? "";
+			const beforeContent = git(["show", `${baseRef}:${hunk.oldFile}`], { allowFail: true }) ?? "";
+			const { errors, warnings, notes } = checkFile({
+				file,
+				addedLines: hunk.addedLines,
+				beforeContent,
+				afterContent,
+				mode,
+				allowNewTests,
+				tier1,
+				parseSync,
+			});
+			allErrors.push(...errors);
+			allWarnings.push(...warnings);
+			allNotes.push(...notes);
+		}
 	}
 
 	for (const note of allNotes) console.log(`note: ${note}`);
