@@ -14,7 +14,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -286,7 +286,7 @@ export function PairPage({
 							<FieldContent>
 								<FieldLabel htmlFor={`${field}-access-on`}>
 									Phones &amp; browsers
-									<Badge data-slot="access-status" data-state={accessState.status} variant={accessStatus.variant}>
+									<Badge data-slot="access-status" data-state={accessState.status} variant={accessStatus.variant} className="h-4">
 										{accessStatus.text}
 									</Badge>
 								</FieldLabel>
@@ -379,18 +379,12 @@ export function PairPage({
 									render={<button type="button" />}
 									onClick={() => setSelected(p.name)}
 									data-peer-row={p.name}
-									media={
-										<div className="relative flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground">
-											<Link2Icon className="size-4" />
-											<span
-												aria-label={p.online ? "Online" : "Offline"}
-												className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-background ${p.online ? "bg-good" : "bg-muted-foreground/40"}`}
-											/>
-										</div>
-									}
+									media={<Link2Icon />}
+									mediaVariant="icon"
 									title={
 										<>
 											{p.name}
+											<Badge variant={p.online ? "default" : "secondary"}>{p.online ? "online" : "offline"}</Badge>
 											<Badge variant="outline">{p.transport === "ssh" ? "SSH" : "P2P"}</Badge>
 											<Badge variant="secondary">
 												{p.trust === "owner" ? "Full trust" : "Sandbox (~u)"}
@@ -473,17 +467,7 @@ export function PairPage({
 				)
 			) : null}
 
-			<section data-find="pair-machines" className="flex min-w-0 scroll-mt-4 flex-col gap-2">
-				<header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-					<div className="flex min-w-0 grow flex-col gap-0.5 wrap-anywhere">
-						<h2 className="font-semibold">Switch machine</h2>
-						<div className="text-[13px] leading-5 text-muted-foreground">
-							Switch this app to manage another computer&rsquo;s Pine directly over SSH or WSL, or pair an SSH machine as a peer to use its agents from here.
-						</div>
-					</div>
-				</header>
-				<FieldGroup className="gap-3">{machines}</FieldGroup>
-			</section>
+			{machines}
 
 			<Disclosure
 				title="Advanced"
@@ -497,7 +481,7 @@ export function PairPage({
 				}
 				openWhen={openAdvanced}
 			>
-				<SettingsRows>
+				<SettingsRows className="*:py-2.5">
 					<Field data-setting="peers-service">
 						<FieldLabel htmlFor={`${field}-peer-service`}>Peer signaling service</FieldLabel>
 						<InputGroup>

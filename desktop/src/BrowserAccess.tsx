@@ -16,7 +16,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
+import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -24,7 +24,7 @@ import { useAccessState } from "./access-state.ts";
 import { type AccessChange, type AccessDevice, type AccessState, bridge } from "./bridge.ts";
 import { computerWord } from "./machines.ts";
 import { store, useModel } from "./model.ts";
-import { Disclosure, FLUSH_LIST, Section, SettingsRows } from "./settings-parts.tsx";
+import { Disclosure, FLUSH_LIST, Section, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { ago, errText } from "./text.ts";
 
 /** What the section does: each a call of the bridge in the app, a stand-in in a story. */
@@ -81,17 +81,21 @@ export function AccessDevicesSection({
 					{state.devices.map((d, idx) => (
 						<Fragment key={d.id}>
 							{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-							<Item variant="default" size="sm" className="rounded-none border-0 px-4 py-3.5" data-slot="access-device" data-device={d.id} data-connected={d.connected ? (d.connected.path ?? "yes") : "no"}>
-								<ItemMedia variant="icon"><LaptopIcon /></ItemMedia>
-								<ItemContent className="min-w-0">
-									{/* `flex` again after `line-clamp-none`, which sets `display: block`: the badge keeps its gap, and goes under a long name. */}
-									<ItemTitle className="line-clamp-none flex w-full min-w-0 flex-wrap">
+							<SettingsItem
+								variant="default"
+								data-slot="access-device"
+								data-device={d.id}
+								data-connected={d.connected ? (d.connected.path ?? "yes") : "no"}
+								media={<LaptopIcon />}
+								mediaVariant="icon"
+								title={
+									<>
 										<span className="min-w-0 wrap-anywhere">{d.name}</span>
 										{d.connected ? <Badge>connected now</Badge> : null}
-									</ItemTitle>
-									<ItemDescription className="line-clamp-none">{deviceLine(d, now)}</ItemDescription>
-								</ItemContent>
-								<ItemActions>
+									</>
+								}
+								description={deviceLine(d, now)}
+								actions={
 									<ConfirmButton
 										label="Remove"
 										action="remove"
@@ -101,8 +105,8 @@ export function AccessDevicesSection({
 										confirmAction="confirm"
 										onConfirm={() => actions.remove(d.id)}
 									/>
-								</ItemActions>
-							</Item>
+								}
+							/>
 						</Fragment>
 					))}
 				</ItemGroup>

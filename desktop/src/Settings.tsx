@@ -4739,7 +4739,7 @@ export function Breakable({ host }: { host: string }) {
  * The machines whose pine the app can use, their state, and a field to add one: Settings >
  * Environments, and the Gate under a bridge with no local machine, where it is the only way to a pine.
  */
-export function MachineList({ gate = false }: { gate?: boolean }) {
+export function MachineList({ gate = false, section = false }: { gate?: boolean; section?: boolean }) {
 	const s = useModel(store);
 	const [host, setHost] = useState("");
 	const [error, setError] = useState<string>();
@@ -4850,6 +4850,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 		return (
 			<SettingsItem
 				key={h ?? ""}
+				variant={section ? "default" : "outline"}
 				data-environment={h ?? "local"}
 				media={isLocalHome(h) ? <FolderIcon /> : h?.startsWith("wsl:") ? <TerminalSquareIcon /> : h && !isPaired(h) ? <ServerIcon /> : <LaptopIcon />}
 				mediaVariant="icon"
@@ -4899,7 +4900,27 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 	const wsl = distros.filter((d) => !s.prefs.hosts.includes(`wsl:${d}`));
 	return (
 		<>
-			{rows.length ? <ItemGroup>{rows.map(row)}</ItemGroup> : null}
+			{rows.length ? (
+				section ? (
+					<Section
+						title="Switch machine"
+						about="Switch this app to manage another computer's Pine directly over SSH or WSL, or pair an SSH machine as a peer to use its agents from here."
+						data-find="pair-machines"
+						flush
+					>
+						<ItemGroup className={FLUSH_LIST}>
+							{rows.map((h, idx) => (
+								<Fragment key={h ?? ""}>
+									{idx > 0 ? <ItemSeparator className="my-0" /> : null}
+									{row(h)}
+								</Fragment>
+							))}
+						</ItemGroup>
+					</Section>
+				) : (
+					<ItemGroup>{rows.map(row)}</ItemGroup>
+				)
+			) : null}
 			{runningLocal.length ? (
 				<FieldSet data-slot="local-daemons">
 					<FieldLegend>Running on this {computerWord(s.platform)}</FieldLegend>
@@ -4971,7 +4992,7 @@ export function MachineList({ gate = false }: { gate?: boolean }) {
 					Pair another computer
 				</Button>
 			) : null}
-			{shown.view === "ssh" ? <FieldSeparator /> : null}
+			{shown.view === "ssh" && !section ? <FieldSeparator /> : null}
 			{shown.view === "ssh" ? (
 				// Where a relay is in play (the web client), it is said under the section's title, plainly, so that nobody forgets it.
 				<Section title="Add a machine" about={s.serviceHost ? <span data-slot="relay-line">{relayLine(s.serviceHost)}</span> : undefined} data-find="add-machine">
@@ -5097,7 +5118,7 @@ function Pair() {
 	return (
 		<PairPage
 			hasAccess={offersAccess(s)}
-			machines={<MachineList />}
+			machines={<MachineList section={s.local} />}
 			machineNeeds={
 				<ul className="flex list-disc flex-col gap-1.5 ps-5 text-muted-foreground">
 					{needs.map((line, i) => <li key={i}>{line}</li>)}
