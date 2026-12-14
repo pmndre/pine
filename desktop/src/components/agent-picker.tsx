@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { ChevronsUpDownIcon, EllipsisIcon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
+import { ChevronsUpDownIcon, EllipsisIcon, Link2Icon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
@@ -32,7 +32,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
  * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
-export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPickPeer, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; peerAgents?: PickerPeerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onPickPeer?: (entry: PickerPeerAgent) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPickPeer, onToggle, onMenu, onNewAgent, onAddPeer, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; peerAgents?: PickerPeerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onPickPeer?: (entry: PickerPeerAgent) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onAddPeer?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -161,14 +161,22 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 								{children(close)}
 							</>
 						) : null}
-						{showNewAgent && onNewAgent ? (
+						{showNewAgent && (onNewAgent || onAddPeer) ? (
 							<>
 								<CommandSeparator alwaysRender />
 								<CommandGroup forceMount>
-									<CommandItem forceMount value="new agent" data-action="new-agent" onSelect={() => (close(), onNewAgent())}>
-										<PlusIcon />
-										New agent…
-									</CommandItem>
+									{onNewAgent ? (
+										<CommandItem forceMount value="new agent" data-action="new-agent" onSelect={() => (close(), onNewAgent())}>
+											<PlusIcon />
+											New agent…
+										</CommandItem>
+									) : null}
+									{onAddPeer ? (
+										<CommandItem forceMount value="connect a peer" data-action="add-peer" onSelect={() => (close(), onAddPeer())}>
+											<Link2Icon />
+											Connect a peer…
+										</CommandItem>
+									) : null}
 								</CommandGroup>
 							</>
 						) : null}
