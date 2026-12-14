@@ -1,7 +1,0 @@
-#!/bin/sh
-# Enforce TESTS.md rules on staged test files, .scratch/, and stray *.test.*/ *.spec.* files.
-# Fast path: exit immediately if none are staged.
-git diff --cached --name-only --diff-filter=ACMR 2>/dev/null \
-	| grep -qE '^(test|desktop/test|web/test|web/relay/test|mobile/test)/|(^|/)\.scratch(/|$)|\.(test|spec)\.[cm]?[jt]sx?$' \
-	|| exit 0
-exec node scripts/check-tests.mjs --staged

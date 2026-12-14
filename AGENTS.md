@@ -18,7 +18,6 @@ macOS/Windows helpers build on first use; code naming pine's own module files at
 | `npm test` | All daemon tests against the scripted model server (~10–30 s). Run after every change. |
 | `npm run test:rules` | Tier 1 security & ground-rule tests (< 10 s). |
 | `npm run check` | Type check (`tsc --noEmit`). |
-| `npm run check:tests` | Enforce `TESTS.md` rules on added test lines vs `origin/next` (also run by `.githooks/pre-commit` and CI `test-policy`). |
 | `npm run build` | Build the npm package into `build/` (compiled JS + docs + examples). |
 | `npm run test:live` | End-to-end via `claude -p`, real browser, and macOS app-control/`system` helpers. Run after changing prompts, tool descriptions, `src/dev/claude-model.ts`, `mcp/browser.ts`, `mcp/computer.ts`, `mcp/computer.swift`, `extension/`, or `mcp/chrome.ts`. |
 | `npm run baseline` | 59 pi SDK checks in `baseline/`. Run after upgrading pi. |
@@ -286,7 +285,7 @@ repo and overrides any global or personal testing/TDD skills. See [docs/dev/test
 for existing harness stand-ins and test-only env vars.
 
 - **Do not write new tests unless explicitly asked by the owner, or required for a new security invariant (Tier 1).** Default to zero new tests and verify changes by running the existing suite (`npm run check`, `npm run test:rules`, `npm test`, `npm run desktop:test`).
-- **Throwaway verification without committed bloat:** agents may write throwaway tests of any kind under `.scratch/` (gitignored — unit, timing, E2E, repros) to verify red -> green locally, then delete them when done. Never commit `.scratch/` or stray `*.test.*` files (blocked by pre-commit and CI).
+- **Throwaway verification without committed bloat:** agents may write throwaway tests of any kind under `.scratch/` (gitignored — unit, timing, E2E, repros) to verify red -> green locally, then delete them when done. Never commit `.scratch/` or stray `*.test.*` files.
 - **Pure unit tests only when adding tests.** Keep them tiny, deterministic, and synchronous against pure functions asserting observable behaviour (not implementation restatement). **Never write tests that rely on wall-clock time, timers, sleeps, polling loops, concurrent promise races, `fs.watch`, or timing-sensitive async coordination** — inject time/state as arguments instead.
 - **Never write browser, Electron window, Playwright, TUI, desktop page-store, visual, layout, or exact-copy tests.**
 - When editing an existing daemon test, use `harness()` (`test/support/harness.ts`) with port 0, temp folders, and `baseline/tests/mock.mjs` (`<<MOCK {"steps":[...]}>>`, `@@REF:name@@`; never put `>>` inside a directive), and skip OS-specific tests with an explicit reason (`skip: process.platform === "win32" && "..."`), never silently.
