@@ -1503,6 +1503,9 @@ export interface RemoteTargetEntry {
 	agent: string;
 	peer: string;
 	description?: string;
+	model?: string;
+	thinking?: string;
+	mode?: string;
 	online: boolean;
 	trust: PeerTrust;
 	files: boolean;

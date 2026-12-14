@@ -42,6 +42,9 @@ export interface PeerIdentity {
 export interface RemoteAgentInfo {
 	id: string;
 	description?: string;
+	model?: string;
+	thinking?: string;
+	mode?: string;
 }
 
 export interface WireFile {

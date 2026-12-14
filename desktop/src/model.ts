@@ -476,8 +476,7 @@ export class Tab extends Model {
 	/** Direct peer chat fields when `kind === "peer-chat"`. */
 	peerName?: string;
 	peerAgent?: string;
-	peerMessages?: DirectPeerMessage[];
-	peerSending?: boolean;
+	peerCanceled?: boolean;
 	/** For a tab on one task. */
 	task?: number;
 	/** For a tab on one task: the task that started it, if one did. */
@@ -2809,22 +2808,54 @@ export class Store extends Model {
 		return at > 0 && at < id.length - 1;
 	}
 
-	/** Virtual read-only `AgentInfo` for a remote peer agent (`<agent>@<peer>`) so sidebar sections, rows, and pickers treat it uniformly. */
+	/** Virtual read-only `AgentInfo` for a remote peer agent (`<agent>@<peer>`) so sidebar sections, rows, pickers, and composer footer treat it uniformly. */
 	peerAgentInfo(target: string): AgentInfo | undefined {
 		if (!this.isPeerTarget(target)) return undefined;
 		const at = target.indexOf("@");
 		const peerName = target.slice(at + 1);
 		const remote = this.peerAgents.find((p) => p.target === target);
+		const peer = this.peersStatus?.peers.find((p) => p.name === peerName);
+		const trust = peer?.trust ?? remote?.trust ?? "untrusted";
+		const mode = (trust === "owner" ? (remote?.mode as AgentInfo["mode"] | undefined) : "safe") ?? "safe";
 		return {
 			id: target,
 			main: false,
 			description: remote?.description || `Remote agent on ${peerName}`,
-			workspace: "",
-			model: peerName,
-			mode: "safe",
-			thinking: "off",
+			workspace: `${peerName} workspace`,
+			model: remote?.model || peerName,
+			mode,
+			thinking: remote?.thinking || "low",
 			delegates: [],
 		};
+	}
+
+	/** Remote catalog entry (`RemoteTargetEntry`) for a `<agent>@<peer>` target, if currently known. */
+	peerAgentEntry(target: string): RemoteTargetEntry | undefined {
+		return this.peerAgents.find((p) => p.target === target);
+	}
+
+	/** Whether file transfer is enabled for a direct peer chat tab (`peer.files`). */
+	peerCanAttach(tab: Tab): boolean {
+		if (tab.kind !== "peer-chat") return true;
+		const peer = this.peersStatus?.peers.find((p) => p.name === tab.peerName);
+		const remote = this.peerAgents.find((p) => p.target === tab.agent);
+		return Boolean(peer?.files ?? remote?.files);
+	}
+
+	/** Convert persisted `DirectPeerMessage` turns into standard transcript `Item`s shared with `Conversation.tsx`. */
+	private peerMessagesToItems(target: string, messages: DirectPeerMessage[]): Item[] {
+		const out: Item[] = [];
+		for (const m of messages) {
+			if (m.role === "user") {
+				out.push({ id: uid(), v: 1, t: "user", text: m.text, ...(m.files?.length ? { files: m.files } : {}), at: m.ts });
+			} else if (m.role === "error") {
+				out.push({ id: uid(), v: 1, t: "note", tone: "bad", text: m.text });
+			} else {
+				const text = m.files?.length ? `${m.text}\n\n${m.files.map((f) => `\`${f}\``).join(" · ")}` : m.text;
+				out.push({ id: uid(), v: 1, t: "answer", task: 0, agent: target, text, live: false, at: m.ts });
+			}
+		}
+		return out;
 	}
 
 	/** Any agent shown in the sidebar: a local agent or a remote `<agent>@<peer>` target. */
@@ -2878,14 +2909,14 @@ export class Store extends Model {
 		const tab = new Tab("peer-chat", target, sess);
 		tab.peerName = peerName;
 		tab.peerAgent = peerAgent;
-		tab.peerMessages = [];
-		tab.loaded = true;
+		tab.loaded = !session;
 		this.tabs.push(tab);
 		this.activate(tab, { skipLiveFetch: true });
 		if (session) {
 			const data = await api.peersChat(peerName, peerAgent, session).catch(() => undefined);
-			if (data && this.tabs.includes(tab)) {
-				tab.peerMessages = data.messages ?? [];
+			if (this.tabs.includes(tab)) {
+				tab.items = this.peerMessagesToItems(target, data?.messages ?? []);
+				tab.loaded = true;
 				tab.touch();
 			}
 		}
@@ -2898,36 +2929,58 @@ export class Store extends Model {
 		if (wasActive || !this.active) void this.openPeerChat(entry.target);
 	}
 
-	/** Send a message in a direct peer chat tab (`POST /peers/chat`, zero local LLM). */
-	async sendPeerChat(tab: Tab, text: string, attachments?: Array<{ name: string; data: string }>): Promise<void> {
-		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent || tab.peerSending) return;
-		const optimistic: DirectPeerMessage = {
-			id: `local-${Date.now()}`,
-			role: "user",
-			text,
-			...(attachments?.length ? { files: attachments.map((f) => f.name) } : {}),
-			ts: Date.now(),
+	/** Send a message in a direct peer chat tab (`POST /peers/chat`, zero local LLM) using standard transcript `Item`s. */
+	async sendPeerChat(tab: Tab, raw: string): Promise<void> {
+		if (tab.kind !== "peer-chat" || !tab.peerName || !tab.peerAgent || tab.busy) return;
+		const typed = raw.trim();
+		const quotes = tab.quotes.slice();
+		const attachments = tab.attachments.slice();
+		if (attachments.length && !this.peerCanAttach(tab)) {
+			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Peers.`, "warn", 5000);
+			return;
+		}
+		const text = quotes.length ? withQuotes(quotes, typed) : typed;
+		if (!text && !attachments.length) return;
+		if (typed) tab.inputs.push(typed);
+		tab.draft = "";
+		tab.quotes = [];
+		tab.attachments = [];
+		tab.touchDraft();
+		const now = Date.now();
+		const userItem: Item = {
+			id: uid(),
+			v: 1,
+			t: "user",
+			text: typed,
+			...(quotes.length ? { quotes } : {}),
+			...(attachments.length ? { files: attachments.map((f) => f.name) } : {}),
+			at: now,
 		};
-		tab.peerMessages = [...(tab.peerMessages ?? []), optimistic];
-		tab.peerSending = true;
+		tab.items.push(userItem);
+		tab.peerCanceled = false;
+		tab.running.add(-1);
 		tab.touch();
+		this.touch();
 		try {
 			const res = await api.peersSendChat({
 				peer: tab.peerName,
 				agent: tab.peerAgent,
 				session: tab.session,
-				text,
-				attachments,
+				text: text || attachments.map((f) => f.name).join(", "),
+				attachments: attachments.length ? attachments.map((f) => ({ name: f.name, data: f.data })) : undefined,
 			});
-			tab.peerMessages = [...(tab.peerMessages ?? []).filter((m) => m.id !== optimistic.id), res.user, res.reply];
+			if (!tab.peerCanceled) {
+				const replyText = res.reply.files?.length ? `${res.reply.text}\n\n${res.reply.files.map((f) => `\`${f}\``).join(" · ")}` : res.reply.text;
+				tab.items.push({ id: uid(), v: 1, t: "answer", task: 0, agent: tab.agent, text: replyText, live: false, at: res.reply.ts });
+			}
 		} catch (e) {
-			tab.peerMessages = [
-				...(tab.peerMessages ?? []),
-				{ id: `err-${Date.now()}`, role: "error", text: errText(e), ts: Date.now() },
-			];
+			if (!tab.peerCanceled) {
+				tab.items.push({ id: uid(), v: 1, t: "note", tone: "bad", text: errText(e) });
+			}
 		} finally {
-			tab.peerSending = false;
+			tab.running.delete(-1);
 			tab.touch();
+			this.touch();
 			void this.refreshPeers();
 		}
 	}
@@ -3029,7 +3082,7 @@ export class Store extends Model {
 			const chat = this.peerChats.find((c) => c.target === agent && c.session === session);
 			if (chat?.title) return chat.title;
 			const open = this.tabs.find((t) => t.kind === "peer-chat" && t.agent === agent && t.session === session);
-			const first = open?.peerMessages?.find((m) => m.role === "user")?.text.trim();
+			const first = open?.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
 			return first ? short(oneLine(first), 48) : "New conversation";
 		}
 		const conv = this.convOf(agent, session);
@@ -3684,12 +3737,14 @@ export class Store extends Model {
 				if (t.kind !== "peer-chat" || t.agent !== id || rows.has(t.session)) continue;
 				const key = `${id}:${t.session}`;
 				const zone = this.zoneOf(id, t.session, memo);
-				const first = t.peerMessages?.find((msg) => msg.role === "user")?.text.trim();
+				const first = t.items.find((it): it is Of<"user"> => it.t === "user")?.text.trim();
+				const lastItem = t.items[t.items.length - 1];
+				const lastAt = lastItem && "at" in lastItem && typeof lastItem.at === "number" ? lastItem.at : t.createdAt;
 				rows.set(t.session, {
 					session: t.session,
 					name: first ? short(oneLine(first), 48) : undefined,
-					tasks: t.peerMessages?.length ?? 0,
-					last: t.peerMessages?.[t.peerMessages.length - 1]?.ts ?? t.createdAt,
+					tasks: t.items.length,
+					last: lastAt,
 					pinned: this.pins.has(key),
 					...(zone ? { zone } : {}),
 					open: true,
@@ -4599,22 +4654,22 @@ export class Store extends Model {
 
 	/** The mode a conversation works in: its own override, or its agent's default. */
 	modeOf(t: Tab): string {
-		return t.mode ?? this.agent(t.agent)?.mode ?? "auto";
+		return t.mode ?? this.sidebarAgent(t.agent)?.mode ?? "auto";
 	}
 
 	/** The reasoning level a conversation uses: its own override, or its agent's default. */
 	thinkingOf(t: Tab): string {
-		return t.reasoning ?? this.agent(t.agent)?.thinking ?? "medium";
+		return t.reasoning ?? this.sidebarAgent(t.agent)?.thinking ?? "medium";
 	}
 
 	/** The model a conversation runs on: its own override, or its agent's default. */
 	modelOf(t: Tab): string | undefined {
-		return t.model ?? this.agent(t.agent)?.model;
+		return t.model ?? this.sidebarAgent(t.agent)?.model;
 	}
 
 	/** Why a conversation's model cannot answer, if so. */
 	modelProblemOf(t: Tab): string | undefined {
-		return t.model ? t.modelProblem : this.agent(t.agent)?.modelProblem;
+		return t.model ? t.modelProblem : this.sidebarAgent(t.agent)?.modelProblem;
 	}
 
 	bypassPaused(_t: Tab): boolean {
@@ -8070,6 +8125,10 @@ export class Store extends Model {
 
 	async submit(tab: Tab, raw: string, whenBusy: "steer" | "queue" = "steer", alone = false): Promise<void> {
 		if (tab.starting) return;
+		if (tab.kind === "peer-chat") {
+			await this.sendPeerChat(tab, raw);
+			return;
+		}
 		const typed0 = raw.trim();
 		const qState = alone ? undefined : this.activeQuestionDraft(tab);
 		const answeredText = qState
@@ -8260,6 +8319,13 @@ export class Store extends Model {
 	 * So for a few seconds after a stop, the next one leaves alone a message that was waiting.
 	 */
 	async stop(tab: Tab): Promise<void> {
+		if (tab.kind === "peer-chat") {
+			tab.peerCanceled = true;
+			tab.running.clear();
+			tab.touch();
+			this.touch();
+			return;
+		}
 		if (!tab.busy) {
 			if (!tab.isQueued) return;
 			for (const id of [...tab.queued.keys()]) await api.cancel(id).catch(() => {});

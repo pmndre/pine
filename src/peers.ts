@@ -81,6 +81,9 @@ export interface RemoteTargetEntry {
 	agent: string;
 	peer: string;
 	description?: string;
+	model?: string;
+	thinking?: string;
+	mode?: string;
 	online: boolean;
 	trust: PeerTrust;
 	files: boolean;
@@ -267,6 +270,9 @@ export class PeerManager {
 		return Object.values(this.cfg.agents).map((a) => ({
 			id: a.id,
 			description: purposeOf(a) || a.description || undefined,
+			model: a.model || this.cfg.defaults.model || undefined,
+			thinking: a.thinking || this.cfg.defaults.thinking || undefined,
+			mode: a.mode || this.cfg.defaults.mode || undefined,
 		}));
 	}
 
@@ -332,6 +338,9 @@ export class PeerManager {
 					agent: a.id,
 					peer: peer.name,
 					description: a.description,
+					...(a.model ? { model: a.model } : {}),
+					...(a.thinking ? { thinking: a.thinking } : {}),
+					...(a.mode ? { mode: a.mode } : {}),
 					online,
 					trust: peer.trust,
 					files: peer.files,
@@ -908,7 +917,15 @@ export class PeerManager {
 		const { channel } = await this.ensureChannel(peerName);
 		const res = await channel.call<{ agents?: RemoteAgentInfo[] }>("catalog");
 		const list = Array.isArray(res?.agents)
-			? res.agents.filter((a) => a && typeof a.id === "string").map((a) => ({ id: a.id, ...(a.description ? { description: String(a.description) } : {}) }))
+			? res.agents
+				.filter((a) => a && typeof a.id === "string")
+				.map((a) => ({
+					id: a.id,
+					...(a.description ? { description: String(a.description) } : {}),
+					...(a.model ? { model: String(a.model) } : {}),
+					...(a.thinking ? { thinking: String(a.thinking) } : {}),
+					...(a.mode ? { mode: String(a.mode) } : {}),
+				}))
 			: [];
 		this.catalogs.set(peerName, list);
 		this.emitChanged();
