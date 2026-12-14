@@ -4001,8 +4001,16 @@ export class AgentManager {
 		const list = this.zones();
 		const same = list.find((z) => z.name.toLowerCase() === name.toLowerCase() && z.id !== exceptId);
 		if (same) throw new Error(`there is already a zone called ${same.name}`);
-		if (exceptId === undefined && list.length >= 50) throw new Error("there are already 50 zones; remove one first");
 		return name;
+	}
+
+	private unpinKeys(keys: Set<string>): boolean {
+		if (!keys.size) return false;
+		const before = this.pinned();
+		const after = before.filter((x) => !keys.has(x));
+		if (after.length === before.length) return false;
+		this.kv.set("conversations:pinned", after);
+		return true;
 	}
 
 	private nextDefaultZoneName(list: Zone[]): string {
@@ -4048,15 +4056,7 @@ export class AgentManager {
 			members: keys,
 		};
 		const next = [...list.map((z) => (keySet.size ? { ...z, members: z.members.filter((m) => !keySet.has(m)) } : z)), created];
-		let unpinned = false;
-		if (keySet.size) {
-			const pinnedBefore = this.pinned();
-			const pinnedAfter = pinnedBefore.filter((x) => !keySet.has(x));
-			if (pinnedAfter.length !== pinnedBefore.length) {
-				this.kv.set("conversations:pinned", pinnedAfter);
-				unpinned = true;
-			}
-		}
+		const unpinned = this.unpinKeys(keySet);
 		this.saveZones(next);
 		this.conversationChanged("zone", "", "");
 		if (unpinned) this.conversationChanged("pin", "", "");
@@ -4074,15 +4074,7 @@ export class AgentManager {
 			const stripped = z.members.filter((m) => !keySet.has(m));
 			return z.id === zoneId ? { ...z, members: [...stripped, ...keys] } : { ...z, members: stripped };
 		});
-		let unpinned = false;
-		if (zoneId !== null) {
-			const pinnedBefore = this.pinned();
-			const pinnedAfter = pinnedBefore.filter((x) => !keySet.has(x));
-			if (pinnedAfter.length !== pinnedBefore.length) {
-				this.kv.set("conversations:pinned", pinnedAfter);
-				unpinned = true;
-			}
-		}
+		const unpinned = zoneId !== null && this.unpinKeys(keySet);
 		this.saveZones(next);
 		this.conversationChanged("zone", items.length === 1 ? items[0].agent : "", items.length === 1 ? items[0].session : "");
 		if (unpinned) this.conversationChanged("pin", items.length === 1 ? items[0].agent : "", items.length === 1 ? items[0].session : "");
@@ -4125,14 +4117,14 @@ export class AgentManager {
 		return { zones, pinnedAt: this.pinnedAt(zones.length) };
 	}
 
-	moveZone(id: string, to: "up" | "down" | number): { zones: Zone[]; pinnedAt: number } {
+	moveZone(id: string, to: number): { zones: Zone[]; pinnedAt: number } {
 		const list = this.zones();
 		const pinnedIdx = this.pinnedAt(list.length);
 		const order = list.map((z) => z.id);
 		order.splice(pinnedIdx, 0, "pinned");
 		const at = order.indexOf(id);
 		if (at < 0) throw new Error(`no such zone "${id}"`);
-		const dest = to === "up" ? Math.max(0, at - 1) : to === "down" ? Math.min(order.length - 1, at + 1) : Math.max(0, Math.min(order.length - 1, Math.floor(to)));
+		const dest = Math.max(0, Math.min(order.length - 1, Math.floor(to)));
 		if (dest === at) return { zones: list, pinnedAt: pinnedIdx };
 		const nextOrder = [...order];
 		const [item] = nextOrder.splice(at, 1);
@@ -5196,8 +5188,10 @@ export class AgentManager {
 		const days = cleanupOf(this.cfg, agent).ephemeralDays;
 		if (!(days > 0)) return 0;
 		const waitingIds = new Set(this.kv.keys(`undone:${agent.id}:`).flatMap((k) => (this.kv.get<Array<{ rows?: Task[] }>>(k) ?? []).flatMap((u) => (u.rows ?? []).map((r) => r.id))));
-		const pinnedSessions = new Set(this.pinned().filter((k) => k.startsWith(`${agent.id}:`)).map((k) => k.slice(agent.id.length + 1)));
-		const expired = this.tasks.expiredEphemeral(agent.id, days * 86_400_000, waitingIds, pinnedSessions);
+		const keptSessions = new Set(
+			[...this.pinned(), ...this.zones().flatMap((z) => z.members)].filter((k) => k.startsWith(`${agent.id}:`)).map((k) => k.slice(agent.id.length + 1)),
+		);
+		const expired = this.tasks.expiredEphemeral(agent.id, days * 86_400_000, waitingIds, keptSessions);
 		if (!expired.length) return 0;
 		const runningTaskIds = new Set([...this.running.values()].map((r) => r.task.id));
 		const runningSessions = new Set([...this.running.values()].filter((r) => r.task.agent === agent.id).map((r) => r.task.session));

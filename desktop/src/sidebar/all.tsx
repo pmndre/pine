@@ -135,6 +135,16 @@ function useRevealed(list: RefObject<HTMLDivElement | null>) {
 	}, [n]);
 }
 
+/** Shared well class for Pinned and custom zones, including drag opacity and reorder insertion bar. */
+const zoneWellClass = (reorderDragging: boolean, reorderPlace: "before" | "after" | false, first: boolean) =>
+	cn(
+		"p-0.5",
+		reorderDragging && "opacity-50",
+		reorderPlace && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
+		reorderPlace === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
+		reorderPlace === "after" && "before:-bottom-1",
+	);
+
 /** Flush animated dashed outline rendered on the Pinned well only while an eligible drag is active. */
 function PinnedDash() {
 	return (
@@ -199,13 +209,7 @@ function Pinned({ wide = false, canReorder = false, first = false, reorderDraggi
 			data-reorder={reorderPlace || undefined}
 			style={sectionTintStyle(color)}
 			{...drop}
-			className={cn(
-				"p-0.5",
-				reorderDragging && "opacity-50",
-				reorderPlace && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-				reorderPlace === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
-				reorderPlace === "after" && "before:-bottom-1",
-			)}
+			className={zoneWellClass(reorderDragging, reorderPlace, first)}
 		/>
 	);
 	return (
@@ -370,13 +374,18 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 		if (picked === "remove") void s.removeZone(zone.id);
 	};
 
-	const wellClass = cn(
-		"p-0.5",
-		reorderDragging && "opacity-50",
-		reorderPlace && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-		reorderPlace === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
-		reorderPlace === "after" && "before:-bottom-1",
-	);
+	const wellProps = {
+		"data-slot": "pinned-zone",
+		"data-section": `zone:${zone.id}`,
+		"data-zone-id": zone.id,
+		"data-zone-reorder": zone.id,
+		"data-pin-drag": zoneDrag ? "" : undefined,
+		"data-section-tinted": color ? "" : undefined,
+		"data-reorder": reorderPlace || undefined,
+		style: sectionTintStyle(color),
+		...drop,
+		className: zoneWellClass(reorderDragging, reorderPlace, first),
+	};
 
 	const header = (
 		<div
@@ -442,40 +451,14 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 
 	if (empty) {
 		return (
-			<SidebarGroup
-				data-slot="pinned-zone"
-				data-section={`zone:${zone.id}`}
-				data-zone-id={zone.id}
-				data-zone-reorder={zone.id}
-				data-empty=""
-				data-pin-drag={zoneDrag ? "" : undefined}
-				data-section-tinted={color ? "" : undefined}
-				data-reorder={reorderPlace || undefined}
-				style={sectionTintStyle(color)}
-				{...drop}
-				className={wellClass}
-			>
+			<SidebarGroup {...wellProps} data-empty="">
 				{zoneDrag ? <PinnedDash /> : null}
 				{header}
 			</SidebarGroup>
 		);
 	}
 
-	const container = (
-		<SidebarGroup
-			data-slot="pinned-zone"
-			data-section={`zone:${zone.id}`}
-			data-zone-id={zone.id}
-			data-zone-reorder={zone.id}
-			data-state={open ? "open" : "closed"}
-			data-pin-drag={zoneDrag ? "" : undefined}
-			data-section-tinted={color ? "" : undefined}
-			data-reorder={reorderPlace || undefined}
-			style={sectionTintStyle(color)}
-			{...drop}
-			className={wellClass}
-		/>
-	);
+	const container = <SidebarGroup {...wellProps} data-state={open ? "open" : "closed"} />;
 
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(`zone:${zone.id}`)} render={container}>

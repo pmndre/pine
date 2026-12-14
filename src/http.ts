@@ -758,9 +758,8 @@ export class HttpServer {
 					if (body.action === "rename") return send(200, this.manager.renameZone(text(body.id, "id: the zone's id"), text(body.to, "to: the zone's new name")));
 					if (body.action === "only-here") return send(200, this.manager.setZoneOnlyHere(text(body.id, "id: the zone's id"), body.onlyHere !== false));
 					if (body.action === "move") {
-						const to = body.to === "up" || body.to === "down" || typeof body.to === "number" ? body.to : undefined;
-						if (to === undefined) throw new HttpError(400, 'to: "up", "down", or a target index');
-						return send(200, this.manager.moveZone(text(body.id, "id: the zone's id"), to));
+						if (typeof body.to !== "number" || !Number.isFinite(body.to)) throw new HttpError(400, "to: target index");
+						return send(200, this.manager.moveZone(text(body.id, "id: the zone's id"), body.to));
 					}
 					if (body.action === "remove") return send(200, this.manager.removeZone(text(body.id, "id: the zone's id")));
 					if (body.action === "set") {

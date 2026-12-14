@@ -2215,6 +2215,7 @@ export class Store extends Model {
 		this.sessionModes = new Map();
 		this.pins = new Set();
 		this.zones = [];
+		this.pinnedAt = 0;
 		this.busy = new Map();
 		this.busySince = new Map();
 		this.queued = new Map();
@@ -2982,6 +2983,7 @@ export class Store extends Model {
 		scopedEntries?: Entry[];
 		pinnedEntries?: Entry[];
 		zoneEntries?: Map<string, Entry[]>;
+		zoneByKey?: Map<string, string>;
 		hiddenInMain?: Set<string>;
 		folderView?: FolderView;
 		tree?: { minute: number; list: ConversationNode[] };
@@ -3494,7 +3496,7 @@ export class Store extends Model {
 				...(c ?? { session: t.session, tasks: eph?.tasks ?? 0, group: this.placed.get(t.key) }),
 				last: c?.last || (eph?.last ?? (t.session === "main" ? 0 : t.createdAt)),
 				pinned: c?.pinned || this.pins.has(t.key),
-				...(c?.zone || this.zoneOf(id, t.session) ? { zone: c?.zone ?? this.zoneOf(id, t.session) } : {}),
+				zone: this.zoneOf(id, t.session),
 				open: true,
 				...(!c?.folder && t.folder ? { folder: t.folder } : {}),
 				...(!c?.repo && t.repo ? { repo: true } : {}),
@@ -3528,13 +3530,17 @@ export class Store extends Model {
 	soleConversation(id: string): Conversation | undefined {
 		const rows = this.agentRows(id);
 		const only = rows.get("main");
-		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !only.zone && !this.zoneOf(id, "main") && !this.titles.has(`${id}:main`) && !(this.groups.get(id)?.groups.length) ? only : undefined;
+		return rows.size === 1 && only && !only.tasks && !only.name && !only.topic && !only.folder && !only.pinned && !this.zoneOf(id, "main") && !this.titles.has(`${id}:main`) && !(this.groups.get(id)?.groups.length) ? only : undefined;
 	}
 
-	/** The custom zone id a conversation belongs to, if any. */
-	zoneOf(agent: string, session: string): string | undefined {
-		const key = `${agent}:${session}`;
-		return this.zones.find((z) => z.members.includes(key))?.id;
+	/** The custom zone id a conversation belongs to, if any (O(1) via sidebar memo). */
+	zoneOf(agent: string, session: string, m = this.sideState()): string | undefined {
+		if (!m.zoneByKey) {
+			const byKey = new Map<string, string>();
+			for (const z of this.zones) for (const member of z.members) if (!byKey.has(member)) byKey.set(member, z.id);
+			m.zoneByKey = byKey;
+		}
+		return m.zoneByKey.get(`${agent}:${session}`);
 	}
 
 	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
@@ -4623,7 +4629,7 @@ export class Store extends Model {
 		const under = (e: Entry) => Boolean(e.c.branch && e.c.branch.from !== e.c.session && this.agentRows(e.agent, memo).has(e.c.branch.from));
 		return entries
 			.filter((e) => !e.c.session.endsWith("~u") && (e.c.session === session || !under(e)))
-			.map((e) => ({ agent: e.agent, session: e.c.session, group: e.c.group, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session) ?? e.c.zone }));
+			.map((e) => ({ agent: e.agent, session: e.c.session, group: e.c.group, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo) }));
 	}
 
 	/** Removes the selected conversations for good, after one yes for all of them. */
@@ -4775,11 +4781,11 @@ export class Store extends Model {
 		return ids;
 	}
 
-	async moveZone(id: string, to: "up" | "down" | number): Promise<void> {
+	async moveZone(id: string, to: number): Promise<void> {
 		const res = await this.attempt(() => api.moveZone(id, to));
 		if (!res) return;
 		this.zones = res.zones;
-		if (typeof res.pinnedAt === "number") this.pinnedAt = res.pinnedAt;
+		this.pinnedAt = res.pinnedAt;
 		this.touch();
 	}
 
@@ -4788,7 +4794,7 @@ export class Store extends Model {
 		const res = await this.attempt(() => api.removeZone(id));
 		if (!res) return;
 		this.zones = res.zones;
-		if (typeof res.pinnedAt === "number") this.pinnedAt = res.pinnedAt;
+		this.pinnedAt = res.pinnedAt;
 		const colorKey = zoneSectionKey(id);
 		const foldKey = sectionFold("all", `zone:${id}`);
 		let sidebarDirty = false;

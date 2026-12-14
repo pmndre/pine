@@ -1096,16 +1096,13 @@ export const api = {
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
 	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
-	zones: () =>
-		get<{ zones: Zone[]; pinnedAt?: number } | Zone[]>("/zones")
-			.then((res) => (Array.isArray(res) ? { zones: res, pinnedAt: 0 } : { zones: res.zones ?? [], pinnedAt: res.pinnedAt ?? 0 }))
-			.catch(() => ({ zones: [] as Zone[], pinnedAt: 0 })),
+	zones: () => get<{ zones: Zone[]; pinnedAt: number }>("/zones").catch(() => ({ zones: [] as Zone[], pinnedAt: 0 })),
 	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
 		post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "add", ...(opts ?? {}) }),
 	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
 	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
-	moveZone: (id: string, to: "up" | "down" | number) => post<{ zones: Zone[]; pinnedAt?: number }>("/zones", { action: "move", id, to }),
-	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt?: number }>("/zones", { action: "remove", id }),
+	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number }>("/zones", { action: "move", id, to }),
+	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number }>("/zones", { action: "remove", id }),
 	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
 		post<{ zones: Zone[] }>("/zones", { action: "set", items, zone }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {

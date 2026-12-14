@@ -14,7 +14,7 @@ export interface Held {
 /** The conversations being dragged in the side bar: one, or the selection. One window, one drag: nothing of it rides on the event, which other pages could read. */
 let dragging: Held[] | undefined;
 
-/** The custom zone currently being dragged by its header to reorder zones among themselves. Mutually exclusive with `dragging`. */
+/** The zone (`"pinned"` or a custom zone id) currently being dragged by its header to reorder zones among themselves. Mutually exclusive with `dragging`. */
 let draggingZone: string | undefined;
 
 const dragListeners = new Set<() => void>();
@@ -86,7 +86,7 @@ export function endDrag(): void {
 	emitDrag();
 }
 
-/** Start dragging a custom zone by its header to reorder it among other custom zones. */
+/** Start dragging a zone (`"pinned"` or a custom zone) by its header to reorder it in the zones stack. */
 export function startZoneDrag(e: ReactDragEvent, zoneId: string, name: string): void {
 	dragging = undefined;
 	draggingZone = zoneId;

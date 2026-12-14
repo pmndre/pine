@@ -205,8 +205,8 @@ export function selectionItems(loaded?: LoadedWorktree[] | null): MenuEntry[] {
 		? entries.filter((e) => !isUntrustedSession(e.c.session) && !(e.agent === activeChat.agent && e.c.session === activeChat.session))
 		: [];
 	const allPinned = n > 0 && entries.every((e) => e.c.pinned);
-	const firstZone = n > 0 ? (store.zoneOf(entries[0].agent, entries[0].c.session) ?? entries[0].c.zone) : undefined;
-	const sameZone = firstZone && entries.every((e) => (store.zoneOf(e.agent, e.c.session) ?? e.c.zone) === firstZone) ? firstZone : undefined;
+	const firstZone = n > 0 ? store.zoneOf(entries[0].agent, entries[0].c.session) : undefined;
+	const sameZone = firstZone && entries.every((e) => store.zoneOf(e.agent, e.c.session) === firstZone) ? firstZone : undefined;
 	return [
 		{ id: "open", label: "Open", enabled: false },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window", enabled: false }] : []),
@@ -279,7 +279,7 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
 	const hasCopySection = Boolean(dir || branch || shareable || canShare);
-	const zoneId = agent ? (store.zoneOf(agent, c.session) ?? c.zone) : c.zone;
+	const zoneId = agent ? store.zoneOf(agent, c.session) : c.zone;
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
