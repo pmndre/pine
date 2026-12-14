@@ -809,10 +809,9 @@ export class Store extends Model {
 	connected = false;
 	/** Whether the event stream dropped at least once after the workspace opened, so reconnect catches up missed turns and approvals. */
 	private lostConnection = false;
-	/** Non-blocking connection status phase with hysteresis (grace before showing, brief restored notice after catch-up). */
-	connectionBanner: "hidden" | "reconnecting" | "offline" | "restored" = "hidden";
+	/** Non-blocking connection status phase with hysteresis (grace before showing, hidden cleanly on reconnect). */
+	connectionBanner: "hidden" | "reconnecting" | "offline" = "hidden";
 	private connGraceTimer?: ReturnType<typeof setTimeout>;
-	private connRestoredTimer?: ReturnType<typeof setTimeout>;
 	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
@@ -1244,8 +1243,6 @@ export class Store extends Model {
 			if (up) this.lostConnection = false;
 			this.connected = up;
 			if (!up && this.opened) {
-				this.clearRestoredTimer();
-				if (this.connectionBanner === "restored") this.connectionBanner = "hidden";
 				if (this.connectionBanner === "hidden" && !this.connGraceTimer) {
 					this.connGraceTimer = setTimeout(() => {
 						this.connGraceTimer = undefined;
@@ -1260,18 +1257,10 @@ export class Store extends Model {
 			if (up) {
 				this.clearGraceTimer();
 			}
-			const showRestored = () => {
-				if (!this.connected || !this.opened || !wasVisible) return;
-				this.connectionBanner = "restored";
+			const hideNotice = () => {
+				if (!this.connected || !this.opened || this.connectionBanner === "hidden") return;
+				this.connectionBanner = "hidden";
 				this.touch();
-				this.clearRestoredTimer();
-				this.connRestoredTimer = setTimeout(() => {
-					this.connRestoredTimer = undefined;
-					if (this.connectionBanner === "restored") {
-						this.connectionBanner = "hidden";
-						this.touch();
-					}
-				}, 2500);
 			};
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
@@ -1280,9 +1269,9 @@ export class Store extends Model {
 				for (const tab of this.tabs) {
 					if (tab.kind === "chat" && tab.loaded) tasks.push(this.catchUpTab(tab));
 				}
-				void Promise.allSettled(tasks).then(showRestored);
+				void Promise.allSettled(tasks).then(hideNotice);
 			} else if (up && wasVisible) {
-				showRestored();
+				hideNotice();
 			}
 			// A pine that was started again may read other files than before.
 			if (back) void this.checkSkills();
@@ -2240,16 +2229,8 @@ export class Store extends Model {
 		}
 	}
 
-	private clearRestoredTimer(): void {
-		if (this.connRestoredTimer) {
-			clearTimeout(this.connRestoredTimer);
-			this.connRestoredTimer = undefined;
-		}
-	}
-
 	private clearConnectionTimers(): void {
 		this.clearGraceTimer();
-		this.clearRestoredTimer();
 	}
 
 	/** Whether an already-open workspace is staying mounted across a transient (passing) remote outage. */
@@ -2257,8 +2238,8 @@ export class Store extends Model {
 		return this.opened && this.agents.length > 0 && !this.stayInGate && this.service.status === "error" && this.service.passing === true;
 	}
 
-	/** Non-blocking banner payload for the workspace connection status zone; undefined when connected or in grace period. */
-	get connectionNotice(): { phase: "reconnecting" | "offline" | "restored"; label?: string; detail?: string } | undefined {
+	/** Non-blocking connection status payload for MachineButton and the collapsed-sidebar trigger; undefined when connected or in grace period. */
+	get connectionNotice(): { phase: "reconnecting" | "offline"; label?: string; detail?: string } | undefined {
 		if (!this.opened || this.connectionBanner === "hidden") return undefined;
 		const remembered = this.lastReadyLabel && this.lastReadyLabel.host === this.service.host ? this.lastReadyLabel.label : undefined;
 		const label = remembered ?? this.remote ?? (isLocalHome(this.service.host) ? (this.service.status === "ready" ? this.service.label : this.nameOf(this.service.host!)) : undefined);

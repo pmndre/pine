@@ -125,7 +125,6 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	if (isDraft && draft.loop === "board-task") {
 		return (
 			<Item size="xs" data-slot="composer-footer-bar" data-state="draft" className="min-h-6 flex-nowrap px-2 py-0">
-				<ConnectionFooterStatus />
 				<ItemMedia variant="icon" className="text-muted-foreground">
 					<ClipboardListIcon />
 				</ItemMedia>
@@ -147,7 +146,6 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 	return (
 		<div data-slot="composer-footer-bar" data-state={isDraft ? "draft" : "active"} className="@container/footer w-full min-w-0">
 			<div className="flex h-6 w-full min-w-0 items-center gap-1 px-1 text-muted-foreground">
-				<ConnectionFooterStatus />
 				<FolderMenu tab={tab} folder={folder} isDraft={isDraft} />
 				{isDraft ? (
 					draft.probing ? (
@@ -182,75 +180,6 @@ export function ComposerFooterBar({ tab }: { tab: Tab }) {
 				<ModePicker tab={tab} />
 			</div>
 		</div>
-	);
-}
-
-/**
- * Minimal inline connection status to the left of the folder control in the composer footer bar.
- * Invisible while connected (and during the 1.5s grace period); clickable to retry immediately
- * while reconnecting or offline; briefly confirms reconnection after catch-up.
- */
-function ConnectionFooterStatus() {
-	const s = useModel(store);
-	const notice = s.connectionNotice;
-	if (!notice) return null;
-	const { phase, label, detail } = notice;
-
-	if (phase === "restored") {
-		const tip = label ? `Reconnected to ${label}` : "Connection restored";
-		return (
-			<HoverTooltip>
-				<TooltipTrigger
-					render={
-						<span
-							role="status"
-							aria-live="polite"
-							data-slot="connection-status"
-							data-phase="restored"
-							className="inline-flex h-6 shrink-0 items-center gap-1.5 px-1.5 text-xs text-primary"
-						/>
-					}
-				>
-					<span className="size-1.5 shrink-0 rounded-full bg-primary" />
-					<span>Reconnected</span>
-				</TooltipTrigger>
-				<TooltipContent side="top">{tip}</TooltipContent>
-			</HoverTooltip>
-		);
-	}
-
-	const isOffline = phase === "offline";
-	const tip = isOffline
-		? `${detail ?? (label ? `Could not reach ${label}` : "Host unreachable")} — click to retry`
-		: `${label ? `Waiting for ${label}` : "Waiting for connection"} — click to retry`;
-
-	return (
-		<HoverTooltip>
-			<TooltipTrigger
-				render={
-					<Button
-						variant="ghost"
-						size="xs"
-						role="status"
-						aria-live="polite"
-						data-slot="connection-status"
-						data-phase={phase}
-						data-action="retry-connection"
-						className={cn(
-							"shrink-0 gap-1.5",
-							isOffline ? "text-destructive hover:text-destructive" : "text-muted-foreground hover:text-foreground",
-						)}
-						aria-label={tip}
-						onClick={() => void s.retryConnection()}
-					/>
-				}
-			>
-				<span className={cn("size-1.5 shrink-0 rounded-full", isOffline ? "bg-destructive" : "bg-warn animate-pulse")} />
-				<span>{isOffline ? "Offline" : "Reconnecting…"}</span>
-				{isOffline ? <RotateCwIcon data-icon="inline-end" className="size-3" /> : null}
-			</TooltipTrigger>
-			<TooltipContent side="top" className="max-w-xs">{tip}</TooltipContent>
-		</HoverTooltip>
 	);
 }
 
