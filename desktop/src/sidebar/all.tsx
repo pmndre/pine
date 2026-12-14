@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
-import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
+import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuBadge, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Kbd } from "@/components/ui/kbd";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -165,7 +165,7 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 				data-section="pinned"
 				data-pin-drag=""
 				{...drop}
-				className="mx-2 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+				className="mx-2 mb-2 first:mt-0.5 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 			>
 				<PinnedDash />
 				<StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" />
@@ -197,7 +197,7 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 			data-section-tinted={color ? "" : undefined}
 			style={sectionTintStyle(color)}
 			{...drop}
-			className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
+			className="mx-2 mb-2 first:mt-0.5 w-auto p-0.5"
 		/>
 	);
 	return (
@@ -226,17 +226,16 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 					<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 						<span data-slot="pinned-label" className="truncate">Pinned</span>
 						{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+						{open && mark ? <StatusMark standing={mark} /> : null}
 					</span>
-					{!open ? (
-						<span className={cn("ml-auto flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums text-faint", UNDER_ACTIONS)}>
-							{mark ? <StatusMark standing={mark} /> : null}
-							<span>{entries.length}</span>
-						</span>
-					) : mark ? (
-						<StatusMark standing={mark} className="ml-1" />
-					) : null}
 				</SidebarGroupLabel>
-				<RowMore title="Pinned" tip="Hide from Main List or color Pinned" data-pinned-action="more" onMenu={menu} />
+				{!open ? (
+					<SidebarMenuBadge className={cn("top-1.5 right-0.5 gap-1.5 text-faint", UNDER_ACTIONS)}>
+						{mark ? <StatusMark standing={mark} /> : null}
+						<span>{entries.length}</span>
+					</SidebarMenuBadge>
+				) : null}
+				<RowMore title="Pinned" tip="Hide from Main List or color Pinned" data-pinned-action="more" className="right-0" onMenu={menu} />
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
@@ -382,17 +381,16 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 						<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 							<span data-slot="zone-label" className="truncate">{zone.name}</span>
 							{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+							{open && mark ? <StatusMark standing={mark} /> : null}
 						</span>
-						{!open ? (
-							<span className={cn("ml-auto flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums text-faint", UNDER_ACTIONS)}>
-								{mark ? <StatusMark standing={mark} /> : null}
-								<span>{entries.length}</span>
-							</span>
-						) : mark ? (
-							<StatusMark standing={mark} className="ml-1" />
-						) : null}
 					</SidebarGroupLabel>
-					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" onMenu={menu} />
+					{!open ? (
+						<SidebarMenuBadge className={cn("top-1.5 right-0.5 gap-1.5 text-faint", UNDER_ACTIONS)}>
+							{mark ? <StatusMark standing={mark} /> : null}
+							<span>{entries.length}</span>
+						</SidebarMenuBadge>
+					) : null}
+					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" className="right-0" onMenu={menu} />
 				</>
 			)}
 		</div>
@@ -409,7 +407,7 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 				data-section-tinted={color ? "" : undefined}
 				style={sectionTintStyle(color)}
 				{...drop}
-				className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
+				className="mx-2 mb-2 first:mt-0.5 w-auto p-0.5"
 			>
 				{zoneDrag ? <PinnedDash /> : null}
 				{header}
@@ -427,7 +425,7 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 			data-section-tinted={color ? "" : undefined}
 			style={sectionTintStyle(color)}
 			{...drop}
-			className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
+			className="mx-2 mb-2 first:mt-0.5 w-auto p-0.5"
 		/>
 	);
 
@@ -457,7 +455,7 @@ function NewZoneDropSlot() {
 			data-section="new-zone"
 			data-pin-drag=""
 			{...drop}
-			className="mx-2 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+			className="mx-2 mb-2 first:mt-0.5 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 		>
 			<PinnedDash />
 			<PlusIcon className="size-3.5! shrink-0" />
