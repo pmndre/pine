@@ -1270,7 +1270,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	-webkit-line-clamp: 1;
 	overflow: hidden;
 }
-[data-slot="sticky-user-turn-control"]:is([data-expanded], [data-collapsing]) [data-slot="sticky-user-text"][data-clamped] {
+[data-slot="sticky-user-turn-control"][data-expanded] [data-slot="sticky-user-text"][data-clamped] {
 	-webkit-line-clamp: unset;
 }
 @media (prefers-reduced-motion: reduce) {

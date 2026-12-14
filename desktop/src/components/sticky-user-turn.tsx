@@ -399,29 +399,20 @@ export function StickyUserTurn({
 				}
 				restingStuckHeight = Math.min(toRect.height, 64);
 
-				// Start at the real bubble's exact visible top (`vpRect.top` when already scrolled past
-				// the top edge) — `[data-slot="sticky-user-turn"]` shares the same top fade mask as
-				// `ChatScrollViewport`, so pixels in `0..16px` hand off seamlessly with zero flash.
+				// Pure GPU compositor dock: align bottoms via `translate3d` (and `clip-path` if narrower)
+				// while `visual`'s `clip-path` compresses the visible top slice on tall messages.
 				const visTop = Math.max(vpRect.top, fromBox.top);
 				const fromH = clamp(fromBox.bottom - visTop, toRect.height, 120);
-				const startTop = fromBox.top >= vpRect.top ? fromBox.top : fromBox.bottom - fromH;
 				const dx = clamp(fromBox.right - toRect.right, -64, 64);
-				const dy = clamp(startTop - toRect.top, -24, 48);
-				const animateHeight = fromH > toRect.height + 1;
-				const animateWidth = Math.abs(fromBox.width - toRect.width) > 1;
+				const dy = clamp(fromBox.bottom - toRect.bottom, -24, 48);
+				const clipLeft = Math.max(0, toRect.width - fromBox.width);
+				const fromClip = clipLeft > 1 ? `inset(0px 0px 0px ${clipLeft}px round 0.75rem)` : undefined;
+				const toClip = clipLeft > 1 ? "inset(0px 0px 0px 0px round 0.75rem)" : undefined;
 
 				const boxAnim = bubble.animate(
 					[
-						{
-							transform: `translate3d(${dx}px, ${dy}px, 0)`,
-							...(animateWidth ? { width: `${fromBox.width}px` } : null),
-							...(animateHeight ? { height: `${fromH}px` } : null),
-						},
-						{
-							transform: "translate3d(0, 0, 0)",
-							...(animateWidth ? { width: `${toRect.width}px` } : null),
-							...(animateHeight ? { height: `${toRect.height}px` } : null),
-						},
+						{ transform: `translate3d(${dx}px, ${dy}px, 0)`, ...(fromClip ? { clipPath: fromClip } : null) },
+						{ transform: "translate3d(0, 0, 0)", ...(toClip ? { clipPath: toClip } : null) },
 					],
 					{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
 				);
@@ -474,10 +465,16 @@ export function StickyUserTurn({
 					}
 				}
 
-				const chromeEl = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
+				const chromeEl = root.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
 				if (chromeEl) {
 					activeAnims.push(
-						chromeEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MORPH_DURATION_MS, easing: MORPH_EASING }),
+						chromeEl.animate(
+							[
+								{ opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0)` },
+								{ opacity: 1, transform: "translate3d(0, 0, 0)" },
+							],
+							{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
+						),
 					);
 				}
 
@@ -530,6 +527,16 @@ export function StickyUserTurn({
 						],
 						{ duration: FADE_OUT_MS + 30, easing: "linear", fill: "forwards" },
 					);
+					const chromeEl = root.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
+					const chromeOut = chromeEl
+						? chromeEl.animate(
+								[
+									{ opacity: 1, transform: "translate3d(0, 0, 0)" },
+									{ opacity: 0, transform: `translate3d(${-dx}px, ${-dy}px, 0)` },
+								],
+								{ duration: FADE_OUT_MS + 30, easing: "linear", fill: "forwards" },
+							)
+						: null;
 					const innerEl = bubble.querySelector<HTMLElement>(
 						'[data-slot="sticky-user-text"], [data-slot="sticky-user-compact"]',
 					);
@@ -541,13 +548,15 @@ export function StickyUserTurn({
 							})
 						: null;
 					activeAnims.push(stickyOut);
+					if (chromeOut) activeAnims.push(chromeOut);
 					if (innerOut) activeAnims.push(innerOut);
 					stickyOut.onfinish = () => {
 						if (!activeAnims.includes(stickyOut)) return;
 						delete root.dataset.fadingOut;
 						stickyOut.cancel();
+						chromeOut?.cancel();
 						innerOut?.cancel();
-						activeAnims = activeAnims.filter((a) => a !== stickyOut && a !== innerOut);
+						activeAnims = activeAnims.filter((a) => a !== stickyOut && a !== chromeOut && a !== innerOut);
 					};
 					return;
 				}
@@ -637,8 +646,8 @@ export function StickyUserTurn({
 		};
 	}, [alwaysVisible]);
 
-	// Smoothly animate hover/focus/tap expansion to the actual clamped box height (`min(content, max-h)`)
-	// instead of CSS `height: auto`, which interpolates toward unclamped `scrollHeight` and slams into `max-h`.
+	// Compositor-only hover/focus/tap expansion: apply final clamped height once, then reveal/hide
+	// via GPU `clip-path: inset(...)` on `bubble` + `scaleY` on `chromeEl` (zero per-frame layout).
 	useEffect(() => {
 		const root = rootRef.current;
 		const control = controlRef.current;
@@ -648,7 +657,12 @@ export function StickyUserTurn({
 		let expanded = tappedOpen;
 		let hovered = false;
 		let focused = false;
-		let expandAnim: Animation | null = null;
+		let hoverAnims: Animation[] = [];
+
+		const cancelHoverAnims = () => {
+			for (const a of hoverAnims) a.cancel();
+			hoverAnims = [];
+		};
 
 		const setExpandedDom = (next: boolean, animate: boolean) => {
 			if (!summary.expandable) next = false;
@@ -659,49 +673,83 @@ export function StickyUserTurn({
 
 			const scrollEl = bubble.querySelector<HTMLElement>("[data-sticky-scroll]");
 			const svp = bubble.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
+			const chromeEl = control.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
 			if (!next && svp && svp.scrollTop > 0) {
 				svp.scrollTo({ top: 0, behavior: animate && !prefersReducedMotion() ? "smooth" : "auto" });
 			}
 
 			if (!scrollEl || !animate || prefersReducedMotion()) {
-				expandAnim?.cancel();
-				expandAnim = null;
-				delete control.dataset.collapsing;
+				cancelHoverAnims();
 				if (next) control.dataset.expanded = "";
 				else delete control.dataset.expanded;
 				return;
 			}
 
-			const fromH = scrollEl.getBoundingClientRect().height;
-			expandAnim?.cancel();
-			expandAnim = null;
+			const fromH = visibleBoxOf(bubble).height;
+			cancelHoverAnims();
 
 			if (next) {
-				delete control.dataset.collapsing;
 				control.dataset.expanded = "";
+				const fullH = bubble.getBoundingClientRect().height;
+				const clipStart = Math.max(0, fullH - fromH);
+				if (clipStart < 1 || fullH <= 0) return;
+
+				const clipAnim = bubble.animate(
+					[
+						{ clipPath: `inset(0px 0px ${clipStart}px 0px round 0.75rem)` },
+						{ clipPath: "inset(0px 0px 0px 0px round 0.75rem)" },
+					],
+					{ duration: HOVER_OPEN_MS, easing: HOVER_EASING },
+				);
+				hoverAnims.push(clipAnim);
+				if (chromeEl) {
+					hoverAnims.push(
+						chromeEl.animate([{ transform: `scaleY(${fromH / fullH})` }, { transform: "scaleY(1)" }], {
+							duration: HOVER_OPEN_MS,
+							easing: HOVER_EASING,
+						}),
+					);
+				}
+				clipAnim.onfinish = () => {
+					if (!hoverAnims.includes(clipAnim)) return;
+					hoverAnims = [];
+				};
 			} else {
-				control.dataset.collapsing = "";
+				// Measure resting target height once, keep expanded box painted while clipping upward,
+				// then drop `data-expanded` on finish so zero layout runs during the 240ms close.
 				delete control.dataset.expanded;
-			}
+				const restH = bubble.getBoundingClientRect().height;
+				control.dataset.expanded = "";
+				const fullH = bubble.getBoundingClientRect().height;
+				const clipStart = Math.max(0, fullH - fromH);
+				const clipEnd = Math.max(0, fullH - restH);
+				if (Math.abs(clipEnd - clipStart) < 1 || fullH <= 0) {
+					delete control.dataset.expanded;
+					return;
+				}
 
-			const toH = scrollEl.getBoundingClientRect().height;
-			if (Math.abs(toH - fromH) < 1) {
-				delete control.dataset.collapsing;
-				return;
+				const clipAnim = bubble.animate(
+					[
+						{ clipPath: `inset(0px 0px ${clipStart}px 0px round 0.75rem)` },
+						{ clipPath: `inset(0px 0px ${clipEnd}px 0px round 0.75rem)` },
+					],
+					{ duration: HOVER_CLOSE_MS, easing: HOVER_EASING, fill: "forwards" },
+				);
+				hoverAnims.push(clipAnim);
+				if (chromeEl) {
+					hoverAnims.push(
+						chromeEl.animate(
+							[{ transform: `scaleY(${fromH / fullH})` }, { transform: `scaleY(${restH / fullH})` }],
+							{ duration: HOVER_CLOSE_MS, easing: HOVER_EASING, fill: "forwards" },
+						),
+					);
+				}
+				clipAnim.onfinish = () => {
+					if (!hoverAnims.includes(clipAnim)) return;
+					delete control.dataset.expanded;
+					cancelHoverAnims();
+				};
 			}
-
-			const anim = scrollEl.animate([{ height: `${fromH}px` }, { height: `${toH}px` }], {
-				duration: next ? HOVER_OPEN_MS : HOVER_CLOSE_MS,
-				easing: HOVER_EASING,
-			});
-			expandAnim = anim;
-			const finish = () => {
-				if (expandAnim !== anim) return;
-				expandAnim = null;
-				delete control.dataset.collapsing;
-			};
-			anim.onfinish = finish;
-			anim.oncancel = finish;
 		};
 
 		const syncExpanded = (animate: boolean) => {
@@ -747,8 +795,7 @@ export function StickyUserTurn({
 
 		return () => {
 			collapseNowRef.current = null;
-			expandAnim?.cancel();
-			delete control.dataset.collapsing;
+			cancelHoverAnims();
 			control.removeEventListener("pointerenter", onPointerEnter);
 			control.removeEventListener("pointermove", onPointerMove);
 			control.removeEventListener("pointerleave", onPointerLeave);
@@ -791,6 +838,11 @@ export function StickyUserTurn({
 					data-expanded={tappedOpen ? "" : undefined}
 					className="group/sticky-control relative flex w-fit max-w-[80%] min-w-0 justify-end"
 				>
+					<span
+						aria-hidden
+						data-slot="sticky-user-chrome"
+						className="pointer-events-none absolute inset-0 origin-top rounded-xl shadow-sm group-data-[expanded]/sticky-control:shadow-md"
+					/>
 					<div
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
@@ -799,11 +851,6 @@ export function StickyUserTurn({
 						onClick={handleBubbleClick}
 						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col rounded-xl bg-muted text-read leading-relaxed text-foreground"
 					>
-						<span
-							aria-hidden
-							data-slot="sticky-user-chrome"
-							className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-sm transition-[opacity,box-shadow] duration-200 group-data-[expanded]/sticky-control:shadow-md"
-						/>
 						{isPlainTextOnly ? (
 							<ScrollArea
 								data-sticky-scroll={summary.expandable ? "" : undefined}
