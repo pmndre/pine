@@ -963,6 +963,7 @@ export class Store extends Model {
 	pins = new Set<string>();
 	/** Cross-agent custom sidebar zones (generalizing Pinned), as kept by the daemon. */
 	zones: Zone[] = [];
+	pinnedAt = 0;
 
 	/** The page the settings tab shows, and the agent whose page is open there. */
 	section = "models";
@@ -4766,10 +4767,19 @@ export class Store extends Model {
 		this.touch();
 	}
 
+	/** Unified order of the built-in Pinned well and all custom zone ids. */
+	zoneOrder(): string[] {
+		const ids = this.zones.map((z) => z.id);
+		const at = Math.max(0, Math.min(ids.length, this.pinnedAt));
+		ids.splice(at, 0, "pinned");
+		return ids;
+	}
+
 	async moveZone(id: string, to: "up" | "down" | number): Promise<void> {
 		const res = await this.attempt(() => api.moveZone(id, to));
 		if (!res) return;
 		this.zones = res.zones;
+		if (typeof res.pinnedAt === "number") this.pinnedAt = res.pinnedAt;
 		this.touch();
 	}
 
@@ -4778,6 +4788,7 @@ export class Store extends Model {
 		const res = await this.attempt(() => api.removeZone(id));
 		if (!res) return;
 		this.zones = res.zones;
+		if (typeof res.pinnedAt === "number") this.pinnedAt = res.pinnedAt;
 		const colorKey = zoneSectionKey(id);
 		const foldKey = sectionFold("all", `zone:${id}`);
 		let sidebarDirty = false;
@@ -7170,9 +7181,10 @@ export class Store extends Model {
 
 	async refreshZones(): Promise<void> {
 		const epoch = this.loadEpoch;
-		const list = await api.zones().catch(() => undefined);
-		if (epoch !== this.loadEpoch || !list) return;
-		this.zones = list;
+		const state = await api.zones().catch(() => undefined);
+		if (epoch !== this.loadEpoch || !state) return;
+		this.zones = state.zones;
+		this.pinnedAt = state.pinnedAt;
 		this.touch();
 	}
 

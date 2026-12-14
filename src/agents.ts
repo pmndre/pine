@@ -4112,28 +4112,52 @@ export class AgentManager {
 		return { zone: updated, zones: next };
 	}
 
-	moveZone(id: string, to: "up" | "down" | number): { zones: Zone[] } {
+	/** Position of the built-in Pinned well among custom zones (0 = top). */
+	pinnedAt(count = this.zones().length): number {
+		const raw = this.kv.get<number>("conversations:pinned-index");
+		if (typeof raw !== "number" || !Number.isFinite(raw)) return 0;
+		return Math.max(0, Math.min(count, Math.floor(raw)));
+	}
+
+	/** Combined zones state returned by `GET /zones`. */
+	zonesState(): { zones: Zone[]; pinnedAt: number } {
+		const zones = this.zones();
+		return { zones, pinnedAt: this.pinnedAt(zones.length) };
+	}
+
+	moveZone(id: string, to: "up" | "down" | number): { zones: Zone[]; pinnedAt: number } {
 		const list = this.zones();
-		const at = list.findIndex((z) => z.id === id);
+		const pinnedIdx = this.pinnedAt(list.length);
+		const order = list.map((z) => z.id);
+		order.splice(pinnedIdx, 0, "pinned");
+		const at = order.indexOf(id);
 		if (at < 0) throw new Error(`no such zone "${id}"`);
-		const dest = to === "up" ? Math.max(0, at - 1) : to === "down" ? Math.min(list.length - 1, at + 1) : Math.max(0, Math.min(list.length - 1, Math.floor(to)));
-		if (dest === at) return { zones: list };
-		const next = [...list];
-		const [item] = next.splice(at, 1);
-		next.splice(dest, 0, item);
-		this.saveZones(next);
+		const dest = to === "up" ? Math.max(0, at - 1) : to === "down" ? Math.min(order.length - 1, at + 1) : Math.max(0, Math.min(order.length - 1, Math.floor(to)));
+		if (dest === at) return { zones: list, pinnedAt: pinnedIdx };
+		const nextOrder = [...order];
+		const [item] = nextOrder.splice(at, 1);
+		nextOrder.splice(dest, 0, item);
+		const nextPinnedAt = nextOrder.indexOf("pinned");
+		const byId = new Map(list.map((z) => [z.id, z]));
+		const nextZones = nextOrder.filter((k) => k !== "pinned").map((k) => byId.get(k)!);
+		this.saveZones(nextZones);
+		this.kv.set("conversations:pinned-index", nextPinnedAt);
 		this.conversationChanged("zone", "", "");
-		return { zones: next };
+		return { zones: nextZones, pinnedAt: nextPinnedAt };
 	}
 
 	/** Remove a zone container. Conversations inside it are kept untouched. */
-	removeZone(id: string): { removed: boolean; zones: Zone[] } {
+	removeZone(id: string): { removed: boolean; zones: Zone[]; pinnedAt: number } {
 		const list = this.zones();
+		const at = list.findIndex((z) => z.id === id);
+		if (at < 0) throw new Error(`no such zone "${id}"`);
+		const curPinnedAt = this.pinnedAt(list.length);
 		const next = list.filter((z) => z.id !== id);
-		if (next.length === list.length) throw new Error(`no such zone "${id}"`);
+		const nextPinnedAt = at < curPinnedAt ? curPinnedAt - 1 : Math.min(curPinnedAt, next.length);
 		this.saveZones(next);
+		if (nextPinnedAt !== curPinnedAt) this.kv.set("conversations:pinned-index", nextPinnedAt);
 		this.conversationChanged("zone", "", "");
-		return { removed: true, zones: next };
+		return { removed: true, zones: next, pinnedAt: nextPinnedAt };
 	}
 
 	// ---- groups ----------------------------------------------------------------------------------

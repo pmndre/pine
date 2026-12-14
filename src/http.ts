@@ -324,7 +324,7 @@ export class HttpServer {
 				if (url.pathname === "/mcp") return send(200, listServers(this.cfg));
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
-				if (url.pathname === "/zones") return send(200, this.manager.zones());
+				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
 				if (url.pathname === "/work") return send(200, this.manager.workList());
 				if (url.pathname === "/worktrees") return send(200, await this.manager.listWorktrees());

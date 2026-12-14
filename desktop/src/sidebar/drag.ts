@@ -113,15 +113,15 @@ function zoneDestIndex(fromIndex: number, targetIndex: number, place: "before" |
 	return fromIndex < raw ? raw - 1 : raw;
 }
 
-/** Drop-reorder target for a custom zone well while another custom zone's header is being dragged. */
+/** Drop-reorder target for Pinned or a custom zone well while another zone's header is being dragged. */
 export function useZoneReorder(zoneId: string) {
 	const [place, setPlace] = useState<"before" | "after" | false>(false);
 	const activeZone = useSyncExternalStore(subscribeDrag, () => draggingZone, () => undefined);
 	const targetDest = (e: ReactDragEvent): { fromId: string; place: "before" | "after"; dest: number } | undefined => {
 		if (!draggingZone || draggingZone === zoneId) return undefined;
-		const zones = store.zones;
-		const fromIndex = zones.findIndex((z) => z.id === draggingZone);
-		const targetIndex = zones.findIndex((z) => z.id === zoneId);
+		const order = store.zoneOrder();
+		const fromIndex = order.indexOf(draggingZone);
+		const targetIndex = order.indexOf(zoneId);
 		if (fromIndex < 0 || targetIndex < 0) return undefined;
 		const at = e.currentTarget.getBoundingClientRect();
 		const side: "before" | "after" = e.clientY < at.top + at.height / 2 ? "before" : "after";

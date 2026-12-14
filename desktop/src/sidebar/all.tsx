@@ -150,10 +150,11 @@ function PinnedDash() {
  * Conversations from Main List" in its menu hides them from the list below. When nothing is pinned yet, the well stays
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
-function Pinned({ wide = false }: { wide?: boolean }) {
+function Pinned({ wide = false, canReorder = false }: { wide?: boolean; canReorder?: boolean }) {
 	const s = store;
 	const entries = s.pinnedEntries();
 	const drop = usePinDrop();
+	const reorder = useZoneReorder("pinned");
 	const pinDrag = usePinDragActive();
 	const color = s.sectionColor("pinned");
 	const [coloring, setColoring] = useState(false);
@@ -188,6 +189,22 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 		if (picked === "only-here") s.setPinnedOnlyHere(!s.pinnedOnlyHere);
 		if (picked === "color") setColoring(true);
 	};
+	const pinHandlers = {
+		"data-drop": drop["data-drop"],
+		"data-reorder": reorder.place || undefined,
+		onDragOver: (e: ReactDragEvent) => {
+			reorder.onDragOver(e);
+			drop.onDragOver(e);
+		},
+		onDragLeave: (e: ReactDragEvent) => {
+			reorder.onDragLeave(e);
+			drop.onDragLeave(e);
+		},
+		onDrop: (e: ReactDragEvent) => {
+			reorder.onDrop(e);
+			drop.onDrop(e);
+		},
+	};
 	const container = (
 		<SidebarGroup
 			data-slot="pinned-zone"
@@ -196,8 +213,14 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 			data-pin-drag={pinDrag ? "" : undefined}
 			data-section-tinted={color ? "" : undefined}
 			style={sectionTintStyle(color)}
-			{...drop}
-			className="p-0.5"
+			{...pinHandlers}
+			className={cn(
+				"p-0.5",
+				reorder.dragging && "opacity-50",
+				reorder.place && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
+				reorder.place === "before" && "before:-top-1",
+				reorder.place === "after" && "before:-bottom-1",
+			)}
 		/>
 	);
 	return (
@@ -205,6 +228,9 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 			{pinDrag ? <PinnedDash /> : null}
 			<div
 				className="group/menu-item relative flex items-center"
+				draggable={canReorder}
+				onDragStart={canReorder ? (e) => startZoneDrag(e, "pinned", "Pinned") : undefined}
+				onDragEnd={endZoneDrag}
 				onContextMenu={(e) => {
 					e.preventDefault();
 					void menu();
@@ -248,17 +274,26 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 	);
 }
 
-/** Built-in Pinned well, user-created custom zones, and the ephemeral "+ New zone" drop target during drags. */
+/** Built-in Pinned well, user-created custom zones (all reorderable together), and the ephemeral "+ New zone" drop target during drags. */
 function ZonesStack({ wide = false }: { wide?: boolean }) {
 	const s = store;
+	const pinDrag = usePinDragActive();
+	const pinnedVisible = s.pinnedEntries().length > 0;
 	const visible = s.visibleZones();
-	const total = s.zones.length;
+	const byId = new Map(visible.map((z) => [z.id, z]));
+	const order = s.zoneOrder();
+	const shown = order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : byId.has(id)));
+	const reorderableCount = (pinnedVisible ? 1 : 0) + visible.length;
+	const canReorder = reorderableCount > 1;
 	return (
 		<div data-slot="zones-stack" className="flex flex-col gap-1.5 px-2 pt-0.5 pb-2 empty:hidden">
-			<Pinned wide={wide} />
-			{visible.map((zone) => (
-				<CustomZone key={zone.id} zone={zone} total={total} wide={wide} />
-			))}
+			{shown.map((id) =>
+				id === "pinned" ? (
+					<Pinned key="pinned" wide={wide} canReorder={canReorder} />
+				) : (
+					<CustomZone key={id} zone={byId.get(id)!} wide={wide} canReorder={canReorder} />
+				),
+			)}
 			<NewZoneDropSlot />
 		</div>
 	);
@@ -301,7 +336,7 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
  * A user-created cross-agent zone generalizing Pinned: same recessed drop well and animated dashed outline during
  * drags, defaulting to `onlyHere: true` so folding it parks its conversations out of the main list below.
  */
-function CustomZone({ zone, total, wide = false }: { zone: Zone; total: number; wide?: boolean }) {
+function CustomZone({ zone, canReorder = false, wide = false }: { zone: Zone; canReorder?: boolean; wide?: boolean }) {
 	const s = store;
 	const entries = s.zoneEntries(zone.id);
 	const empty = entries.length === 0;
@@ -361,8 +396,8 @@ function CustomZone({ zone, total, wide = false }: { zone: Zone; total: number; 
 	const header = (
 		<div
 			className="group/menu-item relative flex items-center"
-			draggable={!renaming && total > 1}
-			onDragStart={!renaming && total > 1 ? (e) => startZoneDrag(e, zone.id, zone.name) : undefined}
+			draggable={!renaming && canReorder}
+			onDragStart={!renaming && canReorder ? (e) => startZoneDrag(e, zone.id, zone.name) : undefined}
 			onDragEnd={endZoneDrag}
 			onContextMenu={(e) => {
 				e.preventDefault();
