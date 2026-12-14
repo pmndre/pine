@@ -264,8 +264,8 @@ html[data-translucent="true"] [data-slot="message-scroller-button"] {
 	background-color: var(--popover);
 }
 
-/* Keep overlapping avatars and their +N counter opaque over the circles behind them when --muted is thinned. */
-html[data-translucent="true"] [data-slot="avatar-group"] {
+/* Keep overlapping avatars, their +N counter, and the floating sticky user bubble opaque over content behind them when --muted is thinned. */
+html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky-user-bubble"]) {
 	--muted: var(--sunk);
 }
 
@@ -1226,50 +1226,105 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	opacity: 0.62;
 	animation-duration: 1.2s;
 }
-/* Sticky last owner message: dedicated compact view driven purely by CSS scroll animations
-   (`view-timeline` on the last owner message item, hoisted via `timeline-scope` on `ChatScrollArea`).
-   Zero JS scroll listeners, zero height mutation in `ChatScrollViewport`, and clean degradation when
-   scroll-driven animations are unsupported. */
+/* Sticky last owner message: same muted bubble as OwnerTurn, clamped to 1 line at rest and
+   smoothly expanding in place on hover/focus. Driven purely by CSS scroll animations (`view-timeline`
+   on the last owner message item, hoisted via `timeline-scope` on `ChatScrollArea`): zero JS scroll
+   listeners, zero height mutation in `ChatScrollViewport`, and clean degradation when unsupported. */
 [data-slot="sticky-user-turn"] {
 	display: none;
 }
 [data-slot="sticky-user-turn"][data-always-visible] {
 	display: flex;
 }
+[data-slot="sticky-user-turn"][data-always-visible] [data-slot="sticky-user-turn-control"] {
+	pointer-events: auto;
+}
 [data-slot="message-scroller"][data-pending-scroll] > [data-slot="sticky-user-turn"] {
 	visibility: hidden;
+}
+[data-slot="sticky-user-bubble"] {
+	interpolate-size: allow-keywords;
+}
+[data-slot="sticky-user-text"][data-clamped] {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 1;
+	height: 1lh;
+	overflow: hidden;
+	/* Keep lines 2..N visible while height collapses back to 1lh, then restore the ellipsis at 220ms. */
+	transition:
+		height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		-webkit-line-clamp 0s 220ms allow-discrete;
+}
+[data-slot="sticky-user-turn-control"]:is(:hover, :focus-within, [data-expanded]) [data-slot="sticky-user-text"][data-clamped] {
+	height: auto;
+	-webkit-line-clamp: unset;
+	/* Drop the clamp immediately on hover-in so height smoothly interpolates 1lh -> auto from frame 0. */
+	transition:
+		height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		-webkit-line-clamp 0s 0s allow-discrete;
+}
+@keyframes sticky-user-anchor-out {
+	0% {
+		opacity: 1;
+	}
+	60% {
+		opacity: 0;
+	}
+	100% {
+		opacity: 0;
+	}
 }
 @keyframes sticky-user-turn-in {
 	0% {
 		opacity: 0;
-		transform: translateY(-0.625rem) scale(0.96);
+		visibility: hidden;
+		transform: translateY(0.1875rem);
 		pointer-events: none;
 	}
-	40% {
+	19% {
+		visibility: hidden;
 		pointer-events: none;
 	}
-	41% {
+	20% {
+		visibility: visible;
+		pointer-events: auto;
+	}
+	65% {
+		opacity: 1;
+		visibility: visible;
+		transform: translateY(0);
 		pointer-events: auto;
 	}
 	100% {
 		opacity: 1;
-		transform: translateY(0) scale(1);
+		visibility: visible;
+		transform: translateY(0);
 		pointer-events: auto;
 	}
 }
 @keyframes sticky-user-turn-fade {
 	0% {
 		opacity: 0;
+		visibility: hidden;
 		pointer-events: none;
 	}
-	40% {
+	19% {
+		visibility: hidden;
 		pointer-events: none;
 	}
-	41% {
+	20% {
+		visibility: visible;
+		pointer-events: auto;
+	}
+	65% {
+		opacity: 1;
+		visibility: visible;
 		pointer-events: auto;
 	}
 	100% {
 		opacity: 1;
+		visibility: visible;
 		pointer-events: auto;
 	}
 }
@@ -1277,23 +1332,36 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="message-scroller"][data-has-sticky-user] {
 		timeline-scope: --last-user-view;
 	}
+	/* Inset the exit edge by top-3 (0.75rem) so the handoff begins right as the real bubble's
+	   bottom reaches the stuck 1-line bubble's exact vertical slot (12px..54px). */
 	[data-slot="message-scroller"][data-has-sticky-user] [data-last-user-anchor] {
 		view-timeline: --last-user-view block;
+		view-timeline-inset: 0.75rem 0px;
+		animation: sticky-user-anchor-out linear both;
+		animation-timeline: --last-user-view;
+		animation-range: exit max(0%, 100% - 2.625rem) exit 100%;
 	}
 	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"] {
 		display: flex;
 	}
 	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"]:not([data-always-visible]) [data-slot="sticky-user-turn-control"] {
 		opacity: 0;
+		visibility: hidden;
 		pointer-events: none;
 		animation: sticky-user-turn-in linear both;
 		animation-timeline: --last-user-view;
-		animation-range: exit 15% exit 90%;
+		animation-range: exit max(0%, 100% - 2.625rem) exit 100%;
 	}
 }
 @media (prefers-reduced-motion: reduce) {
 	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"]:not([data-always-visible]) [data-slot="sticky-user-turn-control"] {
 		animation-name: sticky-user-turn-fade;
+	}
+	[data-slot="sticky-user-text"][data-clamped],
+	[data-slot="sticky-user-compact-wrap"],
+	[data-slot="sticky-user-details"],
+	[data-slot="sticky-user-bubble"] {
+		transition: none;
 	}
 	[data-slot="pinned-dash"] rect,
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],

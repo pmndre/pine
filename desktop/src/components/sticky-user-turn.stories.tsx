@@ -35,7 +35,7 @@ function Frame({
 }) {
 	return (
 		<div
-			className="@container-size relative max-w-[calc(100vw-2rem)] overflow-visible rounded-xl border bg-background"
+			className="@container relative max-w-[calc(100vw-2rem)] overflow-visible rounded-xl border bg-background"
 			style={{ width, height }}
 		>
 			{children}
@@ -184,11 +184,11 @@ export const KitchenSink: Story = {
 	),
 };
 
-export const PeekPopoverOpen: Story = {
+export const ExpandedInPlace: Story = {
 	render: () => (
-		<div className="pb-96">
-			<Frame>
-				<StickyUserTurn {...KITCHEN_SINK_PROPS} defaultOpen onJump={NOOP} />
+		<div className="pb-64">
+			<Frame height="280px">
+				<StickyUserTurn {...KITCHEN_SINK_PROPS} defaultExpanded onJump={NOOP} />
 			</Frame>
 		</div>
 	),
@@ -225,18 +225,18 @@ export const MobileNarrow: Story = {
 	),
 };
 
-/** Interactive live CSS scroll-driven animation inside a real `ChatScrollArea`. Scroll down past the bubble. */
+/** Interactive live CSS scroll-driven morph inside a real `ChatScrollArea`. Scroll down past the bubble and hover to expand in place. */
 export const LiveScrollAnimation: Story = {
 	render: () => (
 		<div className="flex h-[520px] w-[720px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-background">
 			<div className="flex h-10 shrink-0 items-center justify-between border-b px-4 text-xs text-muted-foreground">
-				<span className="truncate text-foreground">Scroll down past the last owner message to trigger the CSS scroll animation</span>
+				<span className="truncate text-foreground">Scroll down past the last owner message to morph into the stuck bubble; hover to expand</span>
 				<span className="tabular-nums">95k · 9%</span>
 			</div>
 			<ChatScrollProvider defaultScrollPosition="start">
 				<ChatScrollArea className="@container-size min-h-0 flex-1" data-has-sticky-user="">
 					<ChatScrollViewport>
-						<ChatScrollContent className="mx-auto max-w-3xl px-7 pt-7 pb-12">
+						<ChatScrollContent className="mx-auto max-w-3xl px-7 pt-7 pb-12 [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read">
 							<ChatScrollItem messageId="1">
 								<Message align="end">
 									<MessageContent>
@@ -253,7 +253,7 @@ export const LiveScrollAnimation: Story = {
 								<Message align="end">
 									<MessageContent>
 										<Bubble align="end" variant="muted">
-											<BubbleContent>{KITCHEN_SINK_PROPS.text}</BubbleContent>
+											<BubbleContent className="whitespace-pre-wrap">{KITCHEN_SINK_PROPS.text}</BubbleContent>
 										</Bubble>
 									</MessageContent>
 								</Message>
@@ -262,13 +262,13 @@ export const LiveScrollAnimation: Story = {
 								<ChatScrollItem key={i} messageId={`reply-${i}`}>
 									<p className="text-sm leading-relaxed text-foreground">
 										Step {i + 1}: long assistant trace and explanation scrolling below the last owner message so you can test the 1:1 CSS
-										scroll-driven transition (`view-timeline` + `timeline-scope`) in real time.
+										scroll-driven morph (`view-timeline` + `timeline-scope`) in real time.
 									</p>
 								</ChatScrollItem>
 							))}
 						</ChatScrollContent>
 					</ChatScrollViewport>
-					<StickyUserTurn {...KITCHEN_SINK_PROPS} alwaysVisible={false} onJump={NOOP} />
+					<StickyUserTurn alwaysVisible={false} text={KITCHEN_SINK_PROPS.text} onJump={NOOP} />
 					<ChatScrollButton />
 				</ChatScrollArea>
 			</ChatScrollProvider>

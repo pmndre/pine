@@ -2066,7 +2066,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	const lastOwnerItem = chat && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
 	const stickyAnchorItem = chat && ownerAnchor >= 0 ? tab.items[ownerAnchor] : undefined;
 	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
-	const convHeadShowsPrompt = Boolean(chat && !stickyConv?.name && !stickyConv?.branch?.from && !setupTab && firstPrompt?.text.split(/\r?\n/).some((l) => l.trim()));
+	const convHeadShowsPrompt = Boolean(chat && !stickyConv?.name && !stickyConv?.branch?.from && !setupTab && firstPrompt?.text?.split(/\r?\n/).some((l) => l.trim()));
 	const stickyStatus: StickyUserStatus | undefined = lastOwnerItem?.steer
 		? lastOwnerItem.steer.read
 			? "read"

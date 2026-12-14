@@ -1,8 +1,7 @@
 import { cn } from "cn";
-import { ArrowUpIcon, ChevronDownIcon, CircleCheckIcon, ClockIcon, MessageSquareIcon, QuoteIcon, ReplyIcon } from "lucide-react";
+import { ArrowUpIcon, CircleCheckIcon, ClockIcon, MessageSquareIcon, QuoteIcon, ReplyIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { ConversationChip } from "@/components/conversation-chip";
-import { FROSTED_POPOVER_SURFACE } from "@/components/conversation-preview";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { opening, QuoteChip } from "@/components/quote-chip";
@@ -10,14 +9,11 @@ import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ButtonGroup } from "@/components/ui/button-group";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { LinkedText, type Where } from "../markdown.tsx";
 import type { OwnerImage, SentQuote, SentReference } from "../model.ts";
-import { ago, plural } from "../text.ts";
+import { plural } from "../text.ts";
 
 export type StickyUserStatus = "queued" | "steered" | "read";
 
@@ -45,18 +41,18 @@ export interface StickyUserTurnProps {
 	at?: number;
 	/** Location context for LinkedText and media actions. */
 	where?: Where;
-	/** Renders a live `ConversationChip` inside the expanded peek popover. */
+	/** Renders a live `ConversationChip` inside the expanded hover state. */
 	renderReference?: (reference: SentReference) => ReactNode;
-	/** Renders a clickable `ImageAttachment` (opening the lightbox) inside the expanded peek popover. */
+	/** Renders a clickable `ImageAttachment` (opening the lightbox) inside the expanded hover state. */
 	renderImage?: (image: OwnerImage, index: number) => ReactNode;
-	/** Jumps to a quoted passage from the expanded peek popover. */
+	/** Jumps to a quoted passage from the expanded hover state. */
 	onQuote?: (quote: SentQuote) => void;
 	/** Smoothly scrolls back to the full `OwnerTurn` in the transcript. */
 	onJump: () => void;
 	/** Forces the stuck view visible without a scroll timeline (Storybook). */
 	alwaysVisible?: boolean;
-	/** Opens the peek popover initially (Storybook). */
-	defaultOpen?: boolean;
+	/** Starts expanded in-place (Storybook). */
+	defaultExpanded?: boolean;
 	className?: string;
 }
 
@@ -68,7 +64,6 @@ export interface StickyTurnSummary {
 	hasAttachments: boolean;
 	expandable: boolean;
 	replyQuotesCount: number;
-	attachmentCountsLabel: string;
 }
 
 /**
@@ -84,7 +79,8 @@ export function summarizeStickyTurn({
 	quotes,
 	questionAnswer,
 }: Pick<StickyUserTurnProps, "text" | "images" | "files" | "references" | "quotes" | "questionAnswer">): StickyTurnSummary {
-	const lines = text
+	const safeText = text ?? "";
+	const lines = safeText
 		.split(/\r?\n/)
 		.map((l) => l.trim())
 		.filter(Boolean);
@@ -128,21 +124,11 @@ export function summarizeStickyTurn({
 		mutedText = true;
 	}
 
-	const attachmentCountsLabel = [
-		imagesCount ? plural(imagesCount, "image") : "",
-		filesCount ? plural(filesCount, "file") : "",
-		refsCount ? plural(refsCount, "conversation") : "",
-		quotesCount ? plural(quotesCount, "quote") : "",
-	]
-		.filter(Boolean)
-		.join(" · ");
-
-	// Plain short single-line prompts with nothing hidden jump directly instead of showing an empty chevron.
 	const expandable =
 		Boolean(questionAnswer) ||
 		totalAttachments > 0 ||
 		lines.length > 1 ||
-		firstLine.length > 56;
+		firstLine.length > 48;
 
 	return {
 		lines,
@@ -152,7 +138,6 @@ export function summarizeStickyTurn({
 		hasAttachments: totalAttachments > 0,
 		expandable,
 		replyQuotesCount: replyQuotes.length,
-		attachmentCountsLabel,
 	};
 }
 
@@ -190,9 +175,7 @@ export function shouldShowStickyUserTurn({
 	return true;
 }
 
-const SURFACE_BTN =
-	"border-border bg-background/95 text-foreground backdrop-blur-md hover:bg-muted hover:text-foreground";
-const PEEK_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-72 min-h-0 flex-col");
+const EXPANDED_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-[min(22rem,55cqh)] min-h-0 flex-col");
 
 const STATUS_LABEL: Record<StickyUserStatus, string> = {
 	queued: "queued",
@@ -212,7 +195,7 @@ function CompactFileIcon({ name }: { name: string }) {
 	return <Icon className="size-3 shrink-0 text-muted-foreground" />;
 }
 
-function PeekFileChip({ name }: { name: string }) {
+function ExpandedFileChip({ name }: { name: string }) {
 	const Icon = fileIconOf(name);
 	return (
 		<Attachment size="xs">
@@ -227,10 +210,11 @@ function PeekFileChip({ name }: { name: string }) {
 }
 
 /**
- * Dedicated "stuck" view of the owner's last message, anchored at the top-right of the transcript
- * column (`ChatScrollArea`) and driven purely by CSS scroll animations (`timeline-scope` +
- * `view-timeline` in `index.css`). Shares `ChatScrollButton`'s floating surface and composes stock
- * `ButtonGroup`, `Button`, `Badge`, and frosted `Popover` for full-message peek without losing scroll.
+ * Dedicated "stuck" view of the owner's last message: mirrors the real `OwnerTurn` muted bubble
+ * (`rounded-xl bg-muted px-3 py-2 text-read leading-relaxed`), clamped to 1 line at rest and
+ * smoothly expanding in place on hover/focus (or tap on touch) to show the full text and
+ * interactive attachments/chips — with zero popover or hovercard. Driven purely by CSS scroll
+ * animations (`timeline-scope` + `view-timeline` in `index.css`).
  */
 export function StickyUserTurn({
 	text,
@@ -240,18 +224,18 @@ export function StickyUserTurn({
 	quotes,
 	status,
 	questionAnswer,
-	at,
 	where,
 	renderReference,
 	renderImage,
 	onQuote,
 	onJump,
 	alwaysVisible = false,
-	defaultOpen = false,
+	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
-	const [open, setOpen] = useState(defaultOpen);
-	const summary = summarizeStickyTurn({ text, images, files, references, quotes, questionAnswer });
+	const [tappedOpen, setTappedOpen] = useState(defaultExpanded);
+	const safeText = text ?? "";
+	const summary = summarizeStickyTurn({ text: safeText, images, files, references, quotes, questionAnswer });
 
 	const imagesList = images ?? [];
 	const filesList = files ?? [];
@@ -264,7 +248,6 @@ export function StickyUserTurn({
 	const shownImages = imagesList.slice(0, maxThumbs);
 	const hiddenImagesCount = Math.max(0, imagesList.length - shownImages.length);
 
-	// Build prioritized compact chips: conversation references -> files -> quotes.
 	const compactChips: CompactChip[] = [];
 	if (summary.replyQuotesCount > 0) {
 		compactChips.push({
@@ -298,7 +281,6 @@ export function StickyUserTurn({
 		}
 	}
 
-	// Single-item attachment-only messages already show that item's name as `displayText`.
 	const hideRedundantSingleChip =
 		!hasBodyText &&
 		imagesList.length === 0 &&
@@ -310,122 +292,39 @@ export function StickyUserTurn({
 	const visibleChips = compactChips.slice(0, maxInlineChips);
 	const overflowCount = Math.max(0, compactChips.length - visibleChips.length) + hiddenImagesCount;
 
+	// Text-only messages share the exact same text flow so line 1 stays pinned while lines 2..N unfold.
+	const isPlainTextOnly = !summary.hasAttachments && !questionAnswer && !status;
+
 	const handleJump = () => {
-		setOpen(false);
+		setTappedOpen(false);
 		onJump();
 	};
 
-	const renderTriggerContents = (showChevron: boolean) => (
-		<>
-			{status ? (
-				<Badge variant="secondary" className="h-[18px] shrink-0 gap-1 px-1.5 text-[10px] font-medium text-warn">
-					<ClockIcon className="size-2.5" />
-					{STATUS_LABEL[status]}
-				</Badge>
-			) : null}
-			{questionAnswer ? (
-				<Badge variant="secondary" className="h-[18px] shrink-0 gap-1 px-1.5 text-[10px] font-medium text-primary">
-					<CircleCheckIcon className="size-2.5" />
-					{questionAnswer.count > 1 ? `Answers · ${questionAnswer.count}` : "Answer"}
-				</Badge>
-			) : null}
-			{shownImages.length > 0 ? (
-				<span className="inline-flex shrink-0 items-center" aria-hidden>
-					{shownImages.map((img, i) => (
-						<span
-							key={`${img.url}:${i}`}
-							className={cn(
-								"block size-5 shrink-0 overflow-hidden rounded-[5px] border border-border bg-muted shadow-xs",
-								i > 0 && "-ml-1.5",
-							)}
-						>
-							<img src={img.url} alt="" className="size-full object-cover" draggable={false} />
-						</span>
-					))}
-				</span>
-			) : null}
-			{/* Wide container: typed compact chips with +N overflow budget. */}
-			{visibleChips.length > 0 ? (
-				<span className="hidden shrink-0 items-center gap-1 @sm:inline-flex">
-					{visibleChips.map((chip) => (
-						<Badge
-							key={chip.key}
-							variant="secondary"
-							className={cn(
-								"h-5 max-w-32 shrink-0 gap-1 rounded-md border px-1.5 text-[11px] font-normal",
-								chip.kind === "conv"
-									? "border-info/30 bg-info/15 text-info"
-									: chip.kind === "reply"
-										? "border-border bg-muted text-foreground"
-										: "border-border bg-card text-foreground",
-							)}
-						>
-							{chip.kind === "conv" ? (
-								<MessageSquareIcon className="size-3 shrink-0" />
-							) : chip.kind === "file" && chip.fileName ? (
-								<CompactFileIcon name={chip.fileName} />
-							) : chip.kind === "reply" ? (
-								<ReplyIcon className="size-3 shrink-0 text-muted-foreground" />
-							) : (
-								<QuoteIcon className="size-3 shrink-0 text-muted-foreground" />
-							)}
-							<span className="truncate">{chip.label}</span>
-						</Badge>
-					))}
-					{overflowCount > 0 ? (
-						<Badge variant="secondary" className="h-5 shrink-0 rounded-md px-1.5 text-[10px] font-medium text-muted-foreground tabular-nums">
-							+{overflowCount}
-						</Badge>
-					) : null}
-				</span>
-			) : overflowCount > 0 ? (
-				<Badge variant="secondary" className="hidden h-5 shrink-0 rounded-md px-1.5 text-[10px] font-medium text-muted-foreground tabular-nums @sm:inline-flex">
-					+{overflowCount}
-				</Badge>
-			) : null}
-			{/* Narrow container (< 384px): icon + count badges so the prompt text keeps breathing room. */}
-			{filesList.length > 0 || refsList.length > 0 || quotesList.length > 0 ? (
-				<span className="inline-flex shrink-0 items-center gap-1 @sm:hidden">
-					{refsList.length > 0 ? (
-						<Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md border border-info/30 bg-info/15 px-1 text-[10px] text-info tabular-nums">
-							<MessageSquareIcon className="size-2.5" />
-							{refsList.length}
-						</Badge>
-					) : null}
-					{filesList.length > 0 ? (
-						<Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md border border-border bg-card px-1 text-[10px] text-muted-foreground tabular-nums">
-							<CompactFileIcon name={filesList[0]} />
-							{filesList.length}
-						</Badge>
-					) : null}
-					{quotesList.length > 0 ? (
-						<Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md border border-border bg-card px-1 text-[10px] text-muted-foreground tabular-nums">
-							<QuoteIcon className="size-2.5" />
-							{quotesList.length}
-						</Badge>
-					) : null}
-				</span>
-			) : null}
-			{summary.displayText ? (
-				<span
-					className={cn(
-						"min-w-0 flex-1 truncate text-left text-xs font-normal",
-						summary.mutedText ? "text-muted-foreground" : "text-foreground",
-					)}
-				>
-					{summary.displayText}
-				</span>
-			) : null}
-			{summary.lines.length > 1 && !summary.hasAttachments ? (
-				<span className="hidden shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums @md:inline">
-					{plural(summary.lines.length, "line")}
-				</span>
-			) : null}
-			{showChevron ? (
-				<ChevronDownIcon className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
-			) : null}
-		</>
-	);
+	const handleBubbleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+		const target = e.target as HTMLElement;
+		if (target.closest("a, button, [role='button']")) return;
+		if (window.getSelection()?.toString()) return;
+		// On touch devices (no hover), tap toggles expanded view when expandable; otherwise jump to message.
+		if (summary.expandable && window.matchMedia("(hover: none)").matches) {
+			setTappedOpen((v) => !v);
+			return;
+		}
+		handleJump();
+	};
+
+	const statusBadge = status ? (
+		<Badge variant="secondary" className="h-5 shrink-0 gap-1 bg-background/80 px-1.5 text-[10px] font-medium text-warn">
+			<ClockIcon className="size-2.5" />
+			{STATUS_LABEL[status]}
+		</Badge>
+	) : null;
+
+	const answerBadge = questionAnswer ? (
+		<Badge variant="secondary" className="h-5 shrink-0 gap-1 bg-background/80 px-1.5 text-[10px] font-medium text-primary">
+			<CircleCheckIcon className="size-2.5" />
+			{questionAnswer.count > 1 ? `Answers · ${questionAnswer.count}` : "Answer"}
+		</Badge>
+	) : null;
 
 	return (
 		<div
@@ -436,182 +335,273 @@ export function StickyUserTurn({
 			<div className="mx-auto flex w-full max-w-3xl justify-end px-7">
 				<div
 					data-slot="sticky-user-turn-control"
-					className="flex max-w-[min(82%,34rem)] min-w-0 justify-end"
+					data-expanded={tappedOpen ? "" : undefined}
+					className="group/sticky-control relative flex w-fit max-w-[80%] min-w-0 justify-end"
 				>
-					{summary.expandable ? (
-						<ButtonGroup className="max-w-full min-w-0 rounded-lg shadow-sm">
-							<Popover open={open} onOpenChange={setOpen}>
-								<PopoverTrigger
-									render={
-										<Button
-											variant="secondary"
-											data-slot="sticky-user-trigger"
-											aria-label={`Your last message: ${summary.displayText}. Open full preview`}
-											className={cn("max-w-full min-w-0 flex-1 font-normal", SURFACE_BTN)}
-										/>
-									}
-								>
-									{renderTriggerContents(true)}
-								</PopoverTrigger>
-								<PopoverContent
-									align="end"
-									side="bottom"
-									sideOffset={6}
-									data-sticky-user-peek=""
-									className={cn(
-										"max-h-(--available-height) w-[min(30rem,calc(100vw-2rem))] gap-2.5 p-3 text-sm ring-0",
-										FROSTED_POPOVER_SURFACE,
-									)}
-								>
-									<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-										<span className="font-medium text-foreground">
-											{questionAnswer ? "Your last answer" : "Your last message"}
-										</span>
-										<span className="truncate tabular-nums">
-											{[summary.attachmentCountsLabel, at ? ago(at) : ""].filter(Boolean).join(" · ")}
-										</span>
-									</div>
-
-									<ScrollArea className={PEEK_SCROLL_CLASS}>
-										<ScrollContent className="flex flex-col gap-2.5 in-data-has-overflow-y:pe-2">
-											{imagesList.length > 0 ? (
-												<AttachmentGroup className="max-w-full">
-													{imagesList.map((img, i) =>
-														renderImage ? (
-															<span key={`${img.url}:${i}`} className="contents">
-																{renderImage(img, i)}
-															</span>
-														) : (
-															<Attachment key={`${img.url}:${i}`} size="xs" orientation="vertical" className="w-20">
-																<AttachmentMedia variant="image">
-																	<img src={img.url} alt={img.name} draggable={false} />
-																</AttachmentMedia>
-																{img.name ? (
-																	<AttachmentContent>
-																		<AttachmentTitle>{img.name}</AttachmentTitle>
-																	</AttachmentContent>
-																) : null}
-															</Attachment>
-														),
-													)}
-												</AttachmentGroup>
-											) : null}
-
-											{filesList.length > 0 ? (
-												<AttachmentGroup className="max-w-full" role="group" aria-label="Attached files">
-													{filesList.map((f) => (
-														<PeekFileChip key={f} name={f} />
-													))}
-												</AttachmentGroup>
-											) : null}
-
-											{refsList.length > 0 ? (
-												<AttachmentGroup className="max-w-full" role="group" aria-label="Referenced conversations">
-													{refsList.map((ref) =>
-														renderReference ? (
-															<span key={`${ref.agent}:${ref.session}`} className="contents">
-																{renderReference(ref)}
-															</span>
-														) : (
-															<ConversationChip key={`${ref.agent}:${ref.session}`} reference={ref} showPreview={false} />
-														),
-													)}
-												</AttachmentGroup>
-											) : null}
-
-											{quotesList.length > 0 ? (
-												<div className="flex flex-col gap-2">
-													{quotesList.map((q, i) => (
-														<div key={i} className="flex min-w-0 flex-col items-start gap-1">
-															<QuoteChip
-																text={q.text}
-																className="bg-background whitespace-normal"
-																onOpen={
-																	onQuote && q.source
-																		? () => {
-																				setOpen(false);
-																				onQuote(q);
-																			}
-																		: undefined
-																}
-															/>
-															{q.reply?.trim() ? (
-																<div className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2 text-xs">
-																	<ReplyIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-																	<span className="min-w-0 break-words whitespace-pre-wrap select-text">
-																		<LinkedText text={q.reply.trim()} where={where} />
-																	</span>
-																</div>
-															) : null}
-														</div>
-													))}
-												</div>
-											) : null}
-
-											{text.trim() ? (
-												<div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground select-text">
-													<LinkedText text={text} where={where} />
-												</div>
-											) : questionAnswer?.summary ? (
-												<div className="text-sm leading-relaxed text-foreground select-text">{questionAnswer.summary}</div>
-											) : null}
-										</ScrollContent>
-									</ScrollArea>
-
-									<Separator />
-									<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-										<span className="truncate">
-											{status === "queued"
-												? "Queued behind active work"
-												: status === "steered"
-													? "Will be read at the next step"
-													: "Scroll position preserved"}
-										</span>
-										<Button variant="outline" size="xs" onClick={handleJump}>
-											<ArrowUpIcon data-icon="inline-start" />
-											Go to message
-										</Button>
-									</div>
-								</PopoverContent>
-							</Popover>
-
-							<HoverTooltip>
-								<TooltipTrigger
-									render={
-										<Button
-											variant="secondary"
-											size="icon"
-											data-slot="sticky-user-jump"
-											aria-label="Scroll to your last message"
-											onClick={handleJump}
-											className={SURFACE_BTN}
-										/>
-									}
-								>
-									<ArrowUpIcon />
-								</TooltipTrigger>
-								<TooltipContent side="bottom">Scroll to your last message</TooltipContent>
-							</HoverTooltip>
-						</ButtonGroup>
-					) : (
+					{/* Quiet scroll-back button outside the left edge of the bubble, revealed on hover/focus so
+					    the resting stuck bubble stays pixel-for-pixel identical to the real OwnerTurn bubble. */}
+					<div
+						className={cn(
+							"absolute top-2 -left-9 flex items-center pr-2 transition-opacity duration-150",
+							tappedOpen
+								? "opacity-100"
+								: "pointer-events-none opacity-0 group-hover/sticky-control:pointer-events-auto group-hover/sticky-control:opacity-100 group-focus-within/sticky-control:pointer-events-auto group-focus-within/sticky-control:opacity-100",
+						)}
+					>
 						<HoverTooltip>
 							<TooltipTrigger
 								render={
 									<Button
 										variant="secondary"
-										data-slot="sticky-user-trigger"
-										aria-label={`Scroll to your last message: ${summary.displayText}`}
-										onClick={handleJump}
-										className={cn("max-w-full min-w-0 font-normal shadow-sm", SURFACE_BTN)}
+										size="icon-xs"
+										data-slot="sticky-user-jump"
+										aria-label="Scroll to your last message"
+										onClick={(e) => {
+											e.stopPropagation();
+											handleJump();
+										}}
+										className="rounded-full border border-border/60 bg-muted/95 text-muted-foreground shadow-xs hover:text-foreground"
 									/>
 								}
 							>
-								{renderTriggerContents(false)}
-								<ArrowUpIcon data-icon="inline-end" />
+								<ArrowUpIcon />
 							</TooltipTrigger>
 							<TooltipContent side="bottom">Scroll to your last message</TooltipContent>
 						</HoverTooltip>
-					)}
+					</div>
+
+					<div
+						data-slot="sticky-user-bubble"
+						data-expandable={summary.expandable ? "" : undefined}
+						data-expanded={tappedOpen ? "" : undefined}
+						onClick={handleBubbleClick}
+						className={cn(
+							"relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-border/45 bg-muted px-3 py-2 text-read leading-relaxed text-foreground shadow-sm transition-[border-color,box-shadow] duration-200 group-hover/sticky-control:border-border/80 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:border-border/80 group-focus-within/sticky-control:shadow-md",
+						)}
+					>
+						{isPlainTextOnly ? (
+							<ScrollArea className={EXPANDED_SCROLL_CLASS}>
+								<ScrollContent>
+									<div
+										data-slot="sticky-user-text"
+										data-clamped={summary.expandable ? "" : undefined}
+										className="min-w-0 break-words whitespace-pre-wrap select-text"
+									>
+										<LinkedText text={safeText} where={where} />
+									</div>
+								</ScrollContent>
+							</ScrollArea>
+						) : (
+							<>
+								{/* Compact 1-line stuck row: smoothly collapses out when the full bubble expands on hover
+								    so text and thumbnails are never shown twice. */}
+								<div
+									data-slot="sticky-user-compact-wrap"
+									className={cn(
+										"grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+										summary.expandable
+											? tappedOpen
+												? "grid-rows-[0fr] opacity-0"
+												: "grid-rows-[1fr] opacity-100 group-hover/sticky-control:grid-rows-[0fr] group-hover/sticky-control:opacity-0 group-focus-within/sticky-control:grid-rows-[0fr] group-focus-within/sticky-control:opacity-0"
+											: "grid-rows-[1fr] opacity-100",
+									)}
+								>
+									<div className="min-h-0 overflow-hidden">
+										<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5">
+											{statusBadge}
+											{answerBadge}
+											{shownImages.length > 0 ? (
+												<span className="inline-flex shrink-0 items-center" aria-hidden>
+													{shownImages.map((img, i) => (
+														<span
+															key={`${img.url}:${i}`}
+															className={cn(
+																"block size-5 shrink-0 overflow-hidden rounded-[5px] border border-border bg-background shadow-xs",
+																i > 0 && "-ml-1.5",
+															)}
+														>
+															<img src={img.url} alt="" className="size-full object-cover" draggable={false} />
+														</span>
+													))}
+												</span>
+											) : null}
+											{/* Wide container: typed compact chips with +N overflow budget. */}
+											{visibleChips.length > 0 ? (
+												<span className="hidden shrink-0 items-center gap-1 @sm:inline-flex">
+													{visibleChips.map((chip) => (
+														<Badge
+															key={chip.key}
+															variant="secondary"
+															className={cn(
+																"h-5 max-w-32 shrink-0 gap-1 rounded-md border px-1.5 text-[11px] font-normal",
+																chip.kind === "conv"
+																	? "border-info/30 bg-info/15 text-info"
+																	: "border-border bg-background/80 text-foreground",
+															)}
+														>
+															{chip.kind === "conv" ? (
+																<MessageSquareIcon className="size-3 shrink-0" />
+															) : chip.kind === "file" && chip.fileName ? (
+																<CompactFileIcon name={chip.fileName} />
+															) : chip.kind === "reply" ? (
+																<ReplyIcon className="size-3 shrink-0 text-muted-foreground" />
+															) : (
+																<QuoteIcon className="size-3 shrink-0 text-muted-foreground" />
+															)}
+															<span className="truncate">{chip.label}</span>
+														</Badge>
+													))}
+													{overflowCount > 0 ? (
+														<Badge variant="secondary" className="h-5 shrink-0 rounded-md bg-background/80 px-1.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+															+{overflowCount}
+														</Badge>
+													) : null}
+												</span>
+											) : overflowCount > 0 ? (
+												<Badge variant="secondary" className="hidden h-5 shrink-0 rounded-md bg-background/80 px-1.5 text-[10px] font-medium text-muted-foreground tabular-nums @sm:inline-flex">
+													+{overflowCount}
+												</Badge>
+											) : null}
+											{/* Narrow container (< 384px): icon + count badges so the prompt text keeps breathing room. */}
+											{filesList.length > 0 || refsList.length > 0 || quotesList.length > 0 ? (
+												<span className="inline-flex shrink-0 items-center gap-1 @sm:hidden">
+													{refsList.length > 0 ? (
+														<Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md border border-info/30 bg-info/15 px-1 text-[10px] text-info tabular-nums">
+															<MessageSquareIcon className="size-2.5" />
+															{refsList.length}
+														</Badge>
+													) : null}
+													{filesList.length > 0 ? (
+														<Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md border border-border bg-background/80 px-1 text-[10px] text-muted-foreground tabular-nums">
+															<CompactFileIcon name={filesList[0]} />
+															{filesList.length}
+														</Badge>
+													) : null}
+													{quotesList.length > 0 ? (
+														<Badge variant="secondary" className="h-5 shrink-0 gap-1 rounded-md border border-border bg-background/80 px-1 text-[10px] text-muted-foreground tabular-nums">
+															<QuoteIcon className="size-2.5" />
+															{quotesList.length}
+														</Badge>
+													) : null}
+												</span>
+											) : null}
+											{summary.displayText ? (
+												<span
+													className={cn(
+														"min-w-0 flex-1 truncate",
+														summary.mutedText ? "text-muted-foreground" : "text-foreground",
+													)}
+												>
+													{summary.displayText}
+												</span>
+											) : null}
+										</div>
+									</div>
+								</div>
+
+								{/* Smooth in-place hover expansion (grid-template-rows 0fr -> 1fr): full attachments + unwrapped text. */}
+								{summary.expandable ? (
+									<div
+										data-slot="sticky-user-details"
+										className={cn(
+											"grid transition-[grid-template-rows,opacity] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+											tappedOpen
+												? "grid-rows-[1fr] opacity-100"
+												: "grid-rows-[0fr] opacity-0 group-hover/sticky-control:grid-rows-[1fr] group-hover/sticky-control:opacity-100 group-focus-within/sticky-control:grid-rows-[1fr] group-focus-within/sticky-control:opacity-100",
+										)}
+									>
+										<div className="min-h-0 overflow-hidden">
+											<ScrollArea className={EXPANDED_SCROLL_CLASS}>
+												<ScrollContent className="flex flex-col gap-2 in-data-has-overflow-y:pe-2">
+													{statusBadge || answerBadge ? (
+														<div className="flex flex-wrap items-center gap-1.5">
+															{statusBadge}
+															{answerBadge}
+														</div>
+													) : null}
+
+													{imagesList.length > 0 ? (
+														<AttachmentGroup className="max-w-full">
+															{imagesList.map((img, i) =>
+																renderImage ? (
+																	<span key={`${img.url}:${i}`} className="contents">
+																		{renderImage(img, i)}
+																	</span>
+																) : (
+																	<Attachment key={`${img.url}:${i}`} size="xs" orientation="vertical" className="w-20">
+																		<AttachmentMedia variant="image">
+																			<img src={img.url} alt={img.name} draggable={false} />
+																		</AttachmentMedia>
+																		{img.name ? (
+																			<AttachmentContent>
+																				<AttachmentTitle>{img.name}</AttachmentTitle>
+																			</AttachmentContent>
+																		) : null}
+																	</Attachment>
+																),
+															)}
+														</AttachmentGroup>
+													) : null}
+
+													{filesList.length > 0 ? (
+														<AttachmentGroup className="max-w-full" role="group" aria-label="Attached files">
+															{filesList.map((f) => (
+																<ExpandedFileChip key={f} name={f} />
+															))}
+														</AttachmentGroup>
+													) : null}
+
+													{refsList.length > 0 ? (
+														<AttachmentGroup className="max-w-full" role="group" aria-label="Referenced conversations">
+															{refsList.map((ref) =>
+																renderReference ? (
+																	<span key={`${ref.agent}:${ref.session}`} className="contents">
+																		{renderReference(ref)}
+																	</span>
+																) : (
+																	<ConversationChip key={`${ref.agent}:${ref.session}`} reference={ref} showPreview={false} />
+																),
+															)}
+														</AttachmentGroup>
+													) : null}
+
+													{quotesList.length > 0 ? (
+														<div className="flex flex-col gap-2">
+															{quotesList.map((q, i) => (
+																<div key={i} className="flex min-w-0 flex-col items-start gap-1">
+																	<QuoteChip
+																		text={q.text}
+																		className="bg-background whitespace-normal"
+																		onOpen={onQuote && q.source ? () => onQuote(q) : undefined}
+																	/>
+																	{q.reply?.trim() ? (
+																		<div className="flex min-w-0 gap-1.5 self-stretch border-l-2 border-border pl-2 text-sm">
+																			<ReplyIcon className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
+																			<span className="min-w-0 break-words whitespace-pre-wrap select-text">
+																				<LinkedText text={q.reply.trim()} where={where} />
+																			</span>
+																		</div>
+																	) : null}
+																</div>
+															))}
+														</div>
+													) : null}
+
+													{safeText.trim() ? (
+														<div className="whitespace-pre-wrap break-words text-read leading-relaxed text-foreground select-text">
+															<LinkedText text={safeText} where={where} />
+														</div>
+													) : questionAnswer?.summary ? (
+														<div className="text-read leading-relaxed text-foreground select-text">{questionAnswer.summary}</div>
+													) : null}
+												</ScrollContent>
+											</ScrollArea>
+										</div>
+									</div>
+								) : null}
+							</>
+						)}
+					</div>
 				</div>
 			</div>
 		</div>
