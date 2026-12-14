@@ -441,6 +441,8 @@ export class Tab extends Model {
 	baseDepth = 0;
 	items: Item[] = [];
 	loaded = false;
+	/** Initial load failed (e.g. opened while offline): re-run `fill()` cleanly once reconnected. */
+	loadFailed = false;
 	/** For a conversation that is still being read: what happened in it meanwhile, taken once its history stands (`Store.fill`). */
 	held?: PineEvent[];
 
@@ -1267,7 +1269,13 @@ export class Store extends Model {
 				this.clearPreviews();
 				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshTaints()];
 				for (const tab of this.tabs) {
-					if (tab.kind === "chat" && tab.loaded) tasks.push(this.catchUpTab(tab));
+					if (tab.kind !== "chat") continue;
+					if (tab.loadFailed) {
+						tab.held = [];
+						tasks.push(this.fill(tab));
+					} else if (tab.loaded) {
+						tasks.push(this.catchUpTab(tab));
+					}
 				}
 				void Promise.allSettled(tasks).then(hideNotice);
 			} else if (up && wasVisible) {
@@ -2250,6 +2258,15 @@ export class Store extends Model {
 			if (sentence) detail = sentence.length > 96 ? `${sentence.slice(0, 95)}…` : sentence;
 		}
 		return { phase: this.connectionBanner, label, detail };
+	}
+
+	/** Reveal the non-blocking connection indicator immediately if the owner tries to act during the 1.5 s grace window. */
+	revealReconnecting(): void {
+		if (!this.connected && this.opened && this.connectionBanner === "hidden") {
+			this.clearGraceTimer();
+			this.connectionBanner = this.reconnectingInPlace ? "offline" : "reconnecting";
+			this.touch();
+		}
 	}
 
 	/** Immediately retry the current connection from the non-blocking workspace banner without leaving the workspace. */
@@ -5042,7 +5059,7 @@ export class Store extends Model {
 			),
 		]);
 		if (stale()) return;
-		if (!openedOk) {
+		if (!openedOk && (historyRes.ok || this.connected)) {
 			const [folder, goal, tree, nudge, model, thinking, mode, swarm, bookmarks, todos] = await Promise.all([
 				api.folder(agent, session).catch(() => undefined),
 				api.goal(agent, session).catch(() => undefined),
@@ -5085,6 +5102,7 @@ export class Store extends Model {
 		// is the history's. What the daemon said meanwhile waited (`held`) and is taken at the end.
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		if (historyRes.ok) {
+			tab.loadFailed = false;
 			if (session.startsWith("_t") && historyRes.v.length === 0 && !tab.running.size && !this.busy.has(tab.key)) {
 				this.closeTab(tab);
 				return;
@@ -5093,7 +5111,13 @@ export class Store extends Model {
 			if (!applied || stale()) return;
 			sync = applied;
 		} else {
-			tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			tab.loadFailed = true;
+			if (!this.connected) {
+				tab.items = [];
+				tab.note("Offline — this conversation will load once reconnected.", "muted");
+			} else {
+				tab.note(`Could not load the conversation: ${errText(historyRes.e)}`, "bad");
+			}
 		}
 		this.drainHeld(tab, sync, { markLoaded: true });
 	}

@@ -516,9 +516,10 @@ function MachineButton() {
 	const on = state.status === "ready" ? state.label : state.host;
 	// A paired computer by its name, never its id.
 	const reached = state.host && s.nameOf(state.host);
-	const fine = state.status === "ready" && s.connected && !notice;
+	const inGrace = s.opened && state.status === "ready" && !s.connected && !notice;
+	const fine = state.status === "ready" && (s.connected || inGrace) && !notice;
 	const joining = state.status === "ready" && !s.connected && !s.opened && Boolean(reached);
-	const isOffline = notice?.phase === "offline" || state.status === "error" || (state.status === "ready" && !s.connected && !joining && !reached);
+	const isOffline = notice?.phase === "offline" || state.status === "error" || (state.status === "ready" && !s.connected && !inGrace && !joining && !reached);
 	const hostLabel = notice?.label ?? reached;
 	const place = state.host ? (isPaired(state.host) ? (on ?? s.nameOf(state.host)) : s.nameOf(state.host)) : s.local ? `This ${computerWord(s.platform)}` : undefined;
 	const text = notice
