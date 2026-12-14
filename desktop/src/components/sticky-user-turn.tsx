@@ -164,12 +164,7 @@ export function StickyUserTurn({
 	// Dock/undock purely via `IntersectionObserver` (zero per-scroll layout reads or React re-renders).
 	useEffect(() => {
 		const root = rootRef.current;
-		if (!root) return;
-		if (alwaysVisible) {
-			root.dataset.docked = "";
-			root.removeAttribute("aria-hidden");
-			return;
-		}
+		if (!root || alwaysVisible) return;
 		const scroller = root.closest<HTMLElement>('[data-slot="message-scroller"]');
 		const viewport = scroller?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]');
 		if (!scroller || !viewport) return;

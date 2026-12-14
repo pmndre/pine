@@ -1236,9 +1236,6 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	opacity: 0;
 	pointer-events: none;
 }
-[data-slot="sticky-user-turn"] {
-	display: flex;
-}
 [data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
 	opacity: 0;
 	transform: translate3d(0, -6px, 0);

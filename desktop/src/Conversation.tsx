@@ -336,7 +336,6 @@ function SentReferenceChip({ reference, onOpen }: { reference: SentReference; on
 	);
 }
 
-/** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
 /** Shared attachments/quotes/text renderer reused by `OwnerTurn` and `StickyUserOverlay`. */
 function OwnerTurnDetails({
 	text,
@@ -1951,10 +1950,10 @@ function StickyUserOverlay({
 	};
 	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
 	const onQuote = tab.kind === "chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
+	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.quotes?.length);
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
-				key={anchorId}
 				text={item.text}
 				images={item.images}
 				files={item.files}
@@ -1963,17 +1962,19 @@ function StickyUserOverlay({
 				status={status}
 				where={where}
 				details={
-					<OwnerTurnDetails
-						compact
-						text={item.text}
-						files={item.files}
-						images={item.images}
-						references={item.references}
-						onOpenReference={(r) => void store.openTab(r.agent, r.session)}
-						quotes={item.quotes}
-						onQuote={onQuote}
-						where={where}
-					/>
+					hasRichDetails ? (
+						<OwnerTurnDetails
+							compact
+							text={item.text}
+							files={item.files}
+							images={item.images}
+							references={item.references}
+							onOpenReference={(r) => void store.openTab(r.agent, r.session)}
+							quotes={item.quotes}
+							onQuote={onQuote}
+							where={where}
+						/>
+					) : undefined
 				}
 				onJump={onJump}
 			/>
