@@ -49,8 +49,8 @@ export const rowSlot = (wide = false) => (wide ? "grid h-4 w-6 flex-none place-i
 /** Hides what a row's hover/focus action button takes the place of, keeping its room so that nothing beside it moves. */
 export const UNDER_ACTIONS = "group-hover/menu-item:invisible group-focus-within/menu-item:invisible max-md:invisible [@media(hover:none)]:invisible";
 
-// Actions share a 24px pitch. The stock touch extension would reach into the next action.
-export const ROW_ACTION = "top-1 right-0.5 size-6 peer-data-[size=default]/menu-button:top-1 after:hidden";
+// Actions share a 24px pitch, inset 4px from the list edge (and 4px from a zone's border via `right-0.5` inside `p-0.5`) so every row, group, agent, and zone shares one right-side axis. The stock touch extension would reach into the next action.
+export const ROW_ACTION = "top-1 right-1 size-6 peer-data-[size=default]/menu-button:top-1 after:hidden";
 export const REVEAL_ACTION = "md:pointer-events-none group-hover/menu-item:pointer-events-auto group-focus-within/menu-item:pointer-events-auto [@media(hover:none)]:pointer-events-auto! [@media(hover:none)]:opacity-100!";
 export const PAIR_ROOM = "group-hover/menu-item:pr-14! group-focus-within/menu-item:pr-14! max-md:pr-14! [@media(hover:none)]:pr-14!";
 
@@ -64,7 +64,7 @@ export function RowMore({ title, tip, paired, onMenu, className, ...props }: { t
 				<SidebarMenuAction
 					{...props}
 					showOnHover
-					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5", className)}
+					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-7", className)}
 					aria-haspopup="menu"
 					aria-label={label}
 					onKeyDown={(e) => e.stopPropagation()}
@@ -403,7 +403,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 				<span data-slot="row-title" className="min-w-0 flex-1 truncate">{title}</span>
 			</SidebarMenuButton>
 			{elapsed ? (
-				<SidebarMenuBadge>
+				<SidebarMenuBadge className={inPinned ? "right-0.5" : undefined}>
 					<span data-slot="row-time" data-running="" className="font-mono whitespace-nowrap text-add tabular-nums">{elapsed}</span>
 				</SidebarMenuBadge>
 			) : null}
@@ -602,15 +602,15 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 						{showGit && git ? <GitCounts git={git} /> : null}
 					</span>
 				</SidebarMenuButton>
-				{/* More and the trailing avatar share a centre 14px from the edge. Where More is permanent, the avatar leads. */}
+				{/* More and the trailing avatar share one centre across both zones and the main list (16px from list/zone edge). */}
 				{time || showAgent ? (
-					<SidebarMenuBadge className={cn("gap-2", showAgent && !inPinned && "pr-0.5", !showAgent && inPinned && "right-0.5")}>
+					<SidebarMenuBadge className={cn("gap-2", inPinned && "right-0.5")}>
 						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" className={inPinned ? "right-0" : undefined} onMenu={menu} />
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" className={inPinned ? "right-0.5" : undefined} onMenu={menu} />
 			</SidebarMenuItem>
 			{subRows}
 		</>

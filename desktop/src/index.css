@@ -1145,69 +1145,49 @@ button.group\/tile:enabled:active > [data-slot="card"],
 	position: relative;
 	border-radius: var(--radius-lg);
 	background-color: color-mix(in srgb, var(--foreground) 4%, var(--sunk));
-	box-shadow:
-		inset 0 1px 4px color-mix(in srgb, var(--foreground) 8%, transparent),
-		inset 0 0 0 1px var(--line-soft);
+	box-shadow: var(--inset-shadow-sm);
 	transition: background-color 150ms ease, box-shadow 150ms ease;
 }
-[data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+[data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--muted);
 }
 .dark [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, black 34%, var(--sunk));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
 }
 /* Near-black dark sidebars (e.g. GitHub Dark #010409) cannot recess darker than `--sunk`;
-   step the well gently above `--sunk` with a subtle hairline and lift header hover above it. */
+   step the well gently above `--sunk` and lift header hover above it. */
 html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--foreground) 4.5%, var(--sunk));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 11%, var(--sunk));
+	box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.25);
 }
-html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--press);
 }
 html[data-translucent="true"] [data-slot="pinned-zone"] {
 	background-color: color-mix(in srgb, var(--sunk) 55%, transparent);
 }
-html.dark[data-sunk-floor="true"][data-translucent="true"] [data-slot="pinned-zone"] {
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent);
-}
-html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
+html[data-translucent="true"] [data-slot="pinned-zone"]:not([data-section-tinted]) [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--sidebar);
 }
 [data-slot="pinned-zone"][data-section-tinted] {
 	background-color: color-mix(in srgb, var(--section-tint) 6%, color-mix(in srgb, var(--foreground) 4%, var(--sunk)));
-	box-shadow:
-		inset 0 1px 4px color-mix(in srgb, var(--foreground) 8%, transparent),
-		inset 0 0 0 1px color-mix(in srgb, var(--section-tint) 22%, var(--line-soft));
 }
 .dark [data-slot="pinned-zone"][data-section-tinted] {
 	background-color: color-mix(in srgb, var(--section-tint) 7%, color-mix(in srgb, black 34%, var(--sunk)));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--section-tint) 20%, transparent);
 }
 html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-section-tinted] {
 	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--foreground) 4.5%, var(--sunk)));
-	box-shadow:
-		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
-		inset 0 0 0 1px color-mix(in srgb, var(--section-tint) 24%, var(--sunk));
 }
 html[data-translucent="true"] [data-slot="pinned-zone"][data-section-tinted] {
 	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--sunk) 55%, transparent));
 }
 [data-slot="pinned-zone"][data-pin-drag] {
-	box-shadow: inset 0 1px 4px color-mix(in srgb, var(--foreground) 7%, transparent);
+	box-shadow: var(--inset-shadow-xs);
 }
 .dark [data-slot="pinned-zone"][data-pin-drag],
 html.dark[data-sunk-floor="true"] [data-slot="pinned-zone"][data-pin-drag] {
-	box-shadow: inset 0 1.5px 5px rgb(0 0 0 / 0.48);
+	box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.2);
 }
 [data-slot="pinned-zone"][data-drop] {
 	background-color: color-mix(in srgb, var(--press) 45%, var(--sunk));

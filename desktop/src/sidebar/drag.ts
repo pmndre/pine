@@ -14,6 +14,9 @@ export interface Held {
 /** The conversations being dragged in the side bar: one, or the selection. One window, one drag: nothing of it rides on the event, which other pages could read. */
 let dragging: Held[] | undefined;
 
+/** The custom zone currently being dragged by its header to reorder zones among themselves. Mutually exclusive with `dragging`. */
+let draggingZone: string | undefined;
+
 const dragListeners = new Set<() => void>();
 const subscribeDrag = (listener: () => void) => {
 	dragListeners.add(listener);
@@ -26,6 +29,7 @@ const emitDrag = () => {
 };
 
 export const dragActive = () => Boolean(dragging);
+const anyDragActive = () => Boolean(dragging || draggingZone);
 
 /** Reactive flag: true while an in-window drag holds at least one unpinned conversation that can be dropped onto Pinned. */
 export function usePinDragActive(): boolean {
@@ -80,6 +84,79 @@ export function endDrag(): void {
 	if (!dragging) return;
 	dragging = undefined;
 	emitDrag();
+}
+
+/** Start dragging a custom zone by its header to reorder it among other custom zones. */
+export function startZoneDrag(e: ReactDragEvent, zoneId: string, name: string): void {
+	dragging = undefined;
+	draggingZone = zoneId;
+	emitDrag();
+	e.dataTransfer.effectAllowed = "move";
+	e.dataTransfer.setData("text/plain", name);
+	const ghost = document.createElement("div");
+	ghost.textContent = name;
+	ghost.className = "pointer-events-none fixed -top-24 left-0 rounded-md bg-primary px-2 py-1 text-xs font-medium text-primary-foreground";
+	document.body.append(ghost);
+	e.dataTransfer.setDragImage(ghost, 12, 12);
+	setTimeout(() => ghost.remove());
+}
+
+export function endZoneDrag(): void {
+	if (!draggingZone) return;
+	draggingZone = undefined;
+	emitDrag();
+}
+
+/** Compute the target splice index when moving `fromIndex` before or after `targetIndex`. */
+function zoneDestIndex(fromIndex: number, targetIndex: number, place: "before" | "after"): number {
+	const raw = place === "after" ? targetIndex + 1 : targetIndex;
+	return fromIndex < raw ? raw - 1 : raw;
+}
+
+/** Drop-reorder target for a custom zone well while another custom zone's header is being dragged. */
+export function useZoneReorder(zoneId: string) {
+	const [place, setPlace] = useState<"before" | "after" | false>(false);
+	const activeZone = useSyncExternalStore(subscribeDrag, () => draggingZone, () => undefined);
+	const targetDest = (e: ReactDragEvent): { fromId: string; place: "before" | "after"; dest: number } | undefined => {
+		if (!draggingZone || draggingZone === zoneId) return undefined;
+		const zones = store.zones;
+		const fromIndex = zones.findIndex((z) => z.id === draggingZone);
+		const targetIndex = zones.findIndex((z) => z.id === zoneId);
+		if (fromIndex < 0 || targetIndex < 0) return undefined;
+		const at = e.currentTarget.getBoundingClientRect();
+		const side: "before" | "after" = e.clientY < at.top + at.height / 2 ? "before" : "after";
+		const dest = zoneDestIndex(fromIndex, targetIndex, side);
+		if (dest === fromIndex) return undefined;
+		return { fromId: draggingZone, place: side, dest };
+	};
+	return {
+		dragging: activeZone === zoneId,
+		place: activeZone && activeZone !== zoneId ? place : false,
+		onDragOver: (e: ReactDragEvent) => {
+			if (!draggingZone) return;
+			const next = targetDest(e);
+			if (!next) return setPlace(false);
+			e.preventDefault();
+			e.stopPropagation();
+			e.dataTransfer.dropEffect = "move";
+			setPlace(next.place);
+		},
+		onDragLeave: (e: ReactDragEvent) => {
+			if (!draggingZone) return;
+			if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPlace(false);
+		},
+		onDrop: (e: ReactDragEvent) => {
+			if (!draggingZone) return;
+			const next = targetDest(e);
+			setPlace(false);
+			draggingZone = undefined;
+			emitDrag();
+			if (!next) return;
+			e.preventDefault();
+			e.stopPropagation();
+			void store.moveZone(next.fromId, next.dest);
+		},
+	};
 }
 
 /**
@@ -183,7 +260,7 @@ export function useDragScroll(list: RefObject<HTMLElement | null>): void {
 		const step = () => {
 			frame = 0;
 			const view = viewOf();
-			if (!dragActive() || y === undefined || !view) return;
+			if (!anyDragActive() || y === undefined || !view) return;
 			const at = view.getBoundingClientRect();
 			const up = at.top + EDGE - y;
 			const down = y - (at.bottom - EDGE);
@@ -200,7 +277,7 @@ export function useDragScroll(list: RefObject<HTMLElement | null>): void {
 		const over = (e: DragEvent) => {
 			const view = viewOf();
 			// Only while the pointer is over the side bar: past it, the list holds still.
-			if (!dragActive() || !view || !aroundOf(view).contains(e.target as Node | null)) return stop();
+			if (!anyDragActive() || !view || !aroundOf(view).contains(e.target as Node | null)) return stop();
 			y = e.clientY;
 			if (!frame) frame = requestAnimationFrame(step);
 		};

@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type DragEvent as ReactDragEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
-import { DROP_TARGET, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDragActive, useZoneDrop } from "./drag.ts";
+import { DROP_TARGET, endZoneDrag, startZoneDrag, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDragActive, useZoneDrop, useZoneReorder } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, RowMore, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
@@ -146,8 +146,8 @@ function PinnedDash() {
 
 /**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
- * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Hide from Main
- * List" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
+ * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Hide These
+ * Conversations from Main List" in its menu hides them from the list below. When nothing is pinned yet, the well stays
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
 function Pinned({ wide = false }: { wide?: boolean }) {
@@ -165,7 +165,7 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 				data-section="pinned"
 				data-pin-drag=""
 				{...drop}
-				className="mx-2 mb-2 first:mt-0.5 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+				className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 			>
 				<PinnedDash />
 				<StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" />
@@ -180,7 +180,7 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 	const menu = async (where?: { x: number; y: number }) => {
 		const picked = await contextMenu(
 			[
-				{ id: "only-here", label: "Hide from Main List", checked: s.pinnedOnlyHere },
+				{ id: "only-here", label: "Hide These Conversations from Main List", checked: s.pinnedOnlyHere },
 				{ id: "color", label: "Color…" },
 			],
 			where,
@@ -197,7 +197,7 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 			data-section-tinted={color ? "" : undefined}
 			style={sectionTintStyle(color)}
 			{...drop}
-			className="mx-2 mb-2 first:mt-0.5 w-auto p-0.5"
+			className="p-0.5"
 		/>
 	);
 	return (
@@ -230,12 +230,12 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 					</span>
 				</SidebarGroupLabel>
 				{!open ? (
-					<SidebarMenuBadge className={cn("top-1.5 right-0.5 gap-1.5 text-faint", UNDER_ACTIONS)}>
+					<SidebarMenuBadge className={cn("top-1.5 right-1 gap-1.5 text-faint", UNDER_ACTIONS)}>
 						{mark ? <StatusMark standing={mark} /> : null}
 						<span>{entries.length}</span>
 					</SidebarMenuBadge>
 				) : null}
-				<RowMore title="Pinned" tip="Hide from Main List or color Pinned" data-pinned-action="more" className="right-0" onMenu={menu} />
+				<RowMore title="Pinned" tip="Hide these conversations from main list or color Pinned" data-pinned-action="more" className="right-0.5" onMenu={menu} />
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
@@ -254,13 +254,13 @@ function ZonesStack({ wide = false }: { wide?: boolean }) {
 	const visible = s.visibleZones();
 	const total = s.zones.length;
 	return (
-		<>
+		<div data-slot="zones-stack" className="flex flex-col gap-1.5 px-2 pt-0.5 pb-2 empty:hidden">
 			<Pinned wide={wide} />
 			{visible.map((zone) => (
-				<CustomZone key={zone.id} zone={zone} index={s.zones.findIndex((z) => z.id === zone.id)} total={total} wide={wide} />
+				<CustomZone key={zone.id} zone={zone} total={total} wide={wide} />
 			))}
 			<NewZoneDropSlot />
-		</>
+		</div>
 	);
 }
 
@@ -301,7 +301,7 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
  * A user-created cross-agent zone generalizing Pinned: same recessed drop well and animated dashed outline during
  * drags, defaulting to `onlyHere: true` so folding it parks its conversations out of the main list below.
  */
-function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: number; total: number; wide?: boolean }) {
+function CustomZone({ zone, total, wide = false }: { zone: Zone; total: number; wide?: boolean }) {
 	const s = store;
 	const entries = s.zoneEntries(zone.id);
 	const empty = entries.length === 0;
@@ -312,6 +312,7 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 	const [renaming, setRenaming] = useState(false);
 	const [coloring, setColoring] = useState(false);
 	const drop = useZoneDrop(zone.id);
+	const reorder = useZoneReorder(zone.id);
 	const zoneDrag = useZoneDragActive(zone.id);
 	const showAgent = !s.soleAgent();
 	const mark = sectionStanding(s.entriesStanding(entries), open);
@@ -320,10 +321,8 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 		const picked = await contextMenu(
 			[
 				{ id: "rename", label: "Rename…" },
-				{ id: "only-here", label: "Hide from Main List", checked: zone.onlyHere },
+				{ id: "only-here", label: "Hide These Conversations from Main List", checked: zone.onlyHere },
 				{ id: "color", label: "Color…" },
-				...(index > 0 ? [{ id: "move-up", label: "Move Up" }] : []),
-				...(index < total - 1 ? [{ id: "move-down", label: "Move Down" }] : []),
 				{ id: "sep", label: "", separator: true },
 				{ id: "remove", label: "Remove Zone", danger: true },
 			],
@@ -332,14 +331,39 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 		if (picked === "rename") setRenaming(true);
 		if (picked === "only-here") void s.setZoneOnlyHere(zone.id, !zone.onlyHere);
 		if (picked === "color") setColoring(true);
-		if (picked === "move-up") void s.moveZone(zone.id, "up");
-		if (picked === "move-down") void s.moveZone(zone.id, "down");
 		if (picked === "remove") void s.removeZone(zone.id);
 	};
+
+	const zoneHandlers = {
+		"data-drop": drop["data-drop"],
+		"data-reorder": reorder.place || undefined,
+		onDragOver: (e: ReactDragEvent) => {
+			reorder.onDragOver(e);
+			drop.onDragOver(e);
+		},
+		onDragLeave: (e: ReactDragEvent) => {
+			reorder.onDragLeave(e);
+			drop.onDragLeave(e);
+		},
+		onDrop: (e: ReactDragEvent) => {
+			reorder.onDrop(e);
+			drop.onDrop(e);
+		},
+	};
+	const wellClass = cn(
+		"p-0.5",
+		reorder.dragging && "opacity-50",
+		reorder.place && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
+		reorder.place === "before" && "before:-top-1",
+		reorder.place === "after" && "before:-bottom-1",
+	);
 
 	const header = (
 		<div
 			className="group/menu-item relative flex items-center"
+			draggable={!renaming && total > 1}
+			onDragStart={!renaming && total > 1 ? (e) => startZoneDrag(e, zone.id, zone.name) : undefined}
+			onDragEnd={endZoneDrag}
 			onContextMenu={(e) => {
 				e.preventDefault();
 				void menu();
@@ -385,12 +409,12 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 						</span>
 					</SidebarGroupLabel>
 					{!open ? (
-						<SidebarMenuBadge className={cn("top-1.5 right-0.5 gap-1.5 text-faint", UNDER_ACTIONS)}>
+						<SidebarMenuBadge className={cn("top-1.5 right-1 gap-1.5 text-faint", UNDER_ACTIONS)}>
 							{mark ? <StatusMark standing={mark} /> : null}
 							<span>{entries.length}</span>
 						</SidebarMenuBadge>
 					) : null}
-					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" className="right-0" onMenu={menu} />
+					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" className="right-0.5" onMenu={menu} />
 				</>
 			)}
 		</div>
@@ -406,8 +430,8 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 				data-pin-drag={zoneDrag ? "" : undefined}
 				data-section-tinted={color ? "" : undefined}
 				style={sectionTintStyle(color)}
-				{...drop}
-				className="mx-2 mb-2 first:mt-0.5 w-auto p-0.5"
+				{...zoneHandlers}
+				className={wellClass}
 			>
 				{zoneDrag ? <PinnedDash /> : null}
 				{header}
@@ -424,8 +448,8 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 			data-pin-drag={zoneDrag ? "" : undefined}
 			data-section-tinted={color ? "" : undefined}
 			style={sectionTintStyle(color)}
-			{...drop}
-			className="mx-2 mb-2 first:mt-0.5 w-auto p-0.5"
+			{...zoneHandlers}
+			className={wellClass}
 		/>
 	);
 
@@ -455,7 +479,7 @@ function NewZoneDropSlot() {
 			data-section="new-zone"
 			data-pin-drag=""
 			{...drop}
-			className="mx-2 mb-2 first:mt-0.5 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+			className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 		>
 			<PinnedDash />
 			<PlusIcon className="size-3.5! shrink-0" />

@@ -82,7 +82,7 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 					<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium">{name}</span>
 					{standing ? <StatusMark standing={standing} /> : null}
 				</FoldLine>
-				<SidebarMenuBadge className={cn("top-1.5", empty && "text-faint", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
+				<SidebarMenuBadge className={cn("top-1.5 right-1.5", empty && "text-faint", UNDER_ACTIONS)}>{count}</SidebarMenuBadge>
 				<RowMore paired data-group-action="more" title={name} tip={`Rename, color or remove ${name}`} onMenu={menu} />
 				<HoverTooltip><TooltipTrigger render={<SidebarMenuAction showOnHover className={cn(ROW_ACTION, REVEAL_ACTION)} data-group-action="new" onClick={() => void s.newConversationIn(agent, name, folder)} aria-label={`New conversation in ${name}`} />}><PlusIcon /></TooltipTrigger><TooltipContent>{`New conversation in ${name}`}</TooltipContent></HoverTooltip>
 			</SidebarMenuItem>
@@ -155,7 +155,7 @@ export function EphemeralGroup({ agent, rows, sectionKey }: { agent: string; row
 						<span data-slot="group-label" className="min-w-0 flex-1 truncate font-medium text-muted-foreground group-hover/menu-button:text-sidebar-accent-foreground">Ephemeral</span>
 						{standing ? <StatusMark standing={standing} /> : null}
 					</FoldLine>
-					<SidebarMenuBadge className="top-1.5 text-faint">{count}</SidebarMenuBadge>
+					<SidebarMenuBadge className="top-1.5 right-1.5 text-faint">{count}</SidebarMenuBadge>
 				</SidebarMenuItem>
 			</SidebarMenu>
 			<CollapsibleContent className={(wide ? agentRail : treeRail)(s.sidebarLayout, true)}>
