@@ -328,6 +328,7 @@ export function StickyUserTurn({
 			for (const a of activeAnims) a.cancel();
 			activeAnims = [];
 			fadingOut = false;
+			delete root.dataset.fadingOut;
 		};
 
 		const setVisible = (visible: boolean) => {
@@ -492,6 +493,64 @@ export function StickyUserTurn({
 				const dx = clamp(fromBox.right - toRect.right, -64, 64);
 				const clipLeft = Math.max(0, toRect.width - fromBox.width);
 				const heightDiff = Math.max(0, toRect.height - fromBox.height);
+				const undockCrossFade = toRect.top < vpRect.top;
+
+				if (undockCrossFade) {
+					// Symmetric cross-fade when a tall message's top is still above the viewport:
+					// unfold the real bubble upward from its bottom `fromBox.height` slice while the
+					// sticky bubble dissolves on top of it (`z-10`), keeping the pill background 100% solid.
+					const dy = clamp(fromBox.bottom - toRect.bottom, -48, 24);
+					const clipTop = Math.max(0, toRect.height - fromBox.height);
+
+					const undockAnim = visual.animate(
+						[
+							{
+								transform: `translate3d(${dx}px, ${dy}px, 0)`,
+								clipPath: `inset(${clipTop}px 0px 0px ${clipLeft}px round 0.75rem)`,
+							},
+							{
+								transform: "translate3d(0, 0, 0)",
+								clipPath: "inset(0px 0px 0px 0px round 0.75rem)",
+							},
+						],
+						{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
+					);
+					activeAnims.push(undockAnim);
+					const clearUndock = () => {
+						activeAnims = activeAnims.filter((a) => a !== undockAnim);
+					};
+					undockAnim.onfinish = clearUndock;
+					undockAnim.oncancel = clearUndock;
+
+					root.dataset.fadingOut = "";
+					const stickyOut = bubble.animate(
+						[
+							{ opacity: 1, transform: "translate3d(0, 0, 0)" },
+							{ opacity: 0, transform: `translate3d(${-dx}px, ${-dy}px, 0)` },
+						],
+						{ duration: FADE_OUT_MS + 30, easing: "linear", fill: "forwards" },
+					);
+					const innerEl = bubble.querySelector<HTMLElement>(
+						'[data-slot="sticky-user-text"], [data-slot="sticky-user-compact"]',
+					);
+					const innerOut = innerEl
+						? innerEl.animate([{ opacity: 1 }, { opacity: 0 }], {
+								duration: Math.max(80, FADE_OUT_MS - 20),
+								easing: "linear",
+								fill: "forwards",
+							})
+						: null;
+					activeAnims.push(stickyOut);
+					if (innerOut) activeAnims.push(innerOut);
+					stickyOut.onfinish = () => {
+						if (!activeAnims.includes(stickyOut)) return;
+						delete root.dataset.fadingOut;
+						stickyOut.cancel();
+						innerOut?.cancel();
+						activeAnims = activeAnims.filter((a) => a !== stickyOut && a !== innerOut);
+					};
+					return;
+				}
 
 				// Start the real bubble right on top of the sticky bubble's line 1 and smoothly glide + unfold.
 				const exactDy = fromBox.top - toRect.top;

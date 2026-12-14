@@ -1248,6 +1248,11 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	visibility: visible;
 	pointer-events: auto;
 }
+[data-slot="sticky-user-turn"][data-fading-out] [data-slot="sticky-user-turn-control"] {
+	opacity: 1;
+	visibility: visible;
+	pointer-events: none;
+}
 [data-slot="message-scroller"][data-pending-scroll] [data-slot="sticky-user-turn-control"] {
 	opacity: 0;
 	visibility: hidden;
