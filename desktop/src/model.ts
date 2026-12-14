@@ -809,10 +809,11 @@ export class Store extends Model {
 	connected = false;
 	/** Whether the event stream dropped at least once after the workspace opened, so reconnect catches up missed turns and approvals. */
 	private lostConnection = false;
-	/** Non-blocking connection status banner phase with hysteresis (grace before showing, brief restored notice after catch-up). */
+	/** Non-blocking connection status phase with hysteresis (grace before showing, brief restored notice after catch-up). */
 	connectionBanner: "hidden" | "reconnecting" | "offline" | "restored" = "hidden";
 	private connGraceTimer?: ReturnType<typeof setTimeout>;
 	private connRestoredTimer?: ReturnType<typeof setTimeout>;
+	private lastReadyLabel?: { host?: string; label?: string };
 	/** Tabs whose connection dropped again while a catch-up was already in flight, so one more catch-up runs when it finishes. */
 	private catchUpAgain = new Set<Tab>();
 	prefs: Prefs = { keepRunning: false, hosts: [], notify: true, updates: true, questionCards: true, worktreeByDefault: true, worktreeNudges: true, sidebarLayout: "curved", hoverPreviews: false };
@@ -1091,6 +1092,7 @@ export class Store extends Model {
 		if (initial) {
 			this.applyAppState(initial);
 			this.service = initial.state;
+			if (initial.state.status === "ready") this.lastReadyLabel = { host: initial.state.host, label: initial.state.label };
 			this.stateRead = true;
 			if (initial.state.status === "error") this.stayInGate = true;
 		}
@@ -1738,6 +1740,8 @@ export class Store extends Model {
 		const inPlacePassing = !switched && this.opened && this.agents.length > 0 && s.status === "error" && s.passing === true;
 		const recoveredInPlace = !switched && this.opened && this.agents.length > 0 && s.status === "ready" && was === "error";
 		this.service = s;
+		if (s.status === "ready") this.lastReadyLabel = { host: s.host, label: s.label };
+		else if (switched) this.lastReadyLabel = undefined;
 		if (s.status === "error") {
 			if (!inPlacePassing) this.stayInGate = true;
 		} else if (ended === "paired") this.stayInGate = false;
@@ -2256,7 +2260,8 @@ export class Store extends Model {
 	/** Non-blocking banner payload for the workspace connection status zone; undefined when connected or in grace period. */
 	get connectionNotice(): { phase: "reconnecting" | "offline" | "restored"; label?: string; detail?: string } | undefined {
 		if (!this.opened || this.connectionBanner === "hidden") return undefined;
-		const label = this.remote ?? (isLocalHome(this.service.host) ? (this.service.status === "ready" ? this.service.label : this.nameOf(this.service.host!)) : undefined);
+		const remembered = this.lastReadyLabel && this.lastReadyLabel.host === this.service.host ? this.lastReadyLabel.label : undefined;
+		const label = remembered ?? this.remote ?? (isLocalHome(this.service.host) ? (this.service.status === "ready" ? this.service.label : this.nameOf(this.service.host!)) : undefined);
 		let detail: string | undefined;
 		if (this.connectionBanner === "offline" && this.service.status === "error") {
 			const first = this.service.message.split(/\r?\n/)[0]?.trim() ?? "";

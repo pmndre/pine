@@ -590,69 +590,6 @@ function ConnectingPill() {
 	);
 }
 
-/**
- * Non-blocking connection status pill anchored below the top tab bar when an open workspace loses
- * its connection (after a brief grace period) or briefly confirms that it has reconnected after catch-up.
- */
-function ConnectionBanner() {
-	const s = useModel(store);
-	const [open, setOpen] = useState(false);
-	const notice = s.connectionNotice;
-	if (!notice) return null;
-	const { phase, label, detail } = notice;
-	const dot = phase === "restored" ? "bg-primary" : phase === "offline" ? "bg-destructive" : "bg-warn";
-	const title =
-		phase === "restored"
-			? label
-				? `Reconnected to ${label}`
-				: "Connection restored"
-			: label
-				? `Waiting for ${label}`
-				: "Waiting for connection";
-	const sub = phase === "reconnecting" ? "Reconnecting…" : phase === "offline" ? (detail ?? "Host unreachable · retrying automatically") : undefined;
-	return (
-		<div role="status" aria-live="polite" className="pointer-events-none absolute inset-x-3 top-14 z-20 flex justify-center">
-			<div
-				data-slot="connection-banner"
-				data-phase={phase}
-				className={cn(
-					"pointer-events-auto flex max-w-full items-center gap-2.5 rounded-xl border bg-popover/95 px-3 py-1.5 text-xs text-popover-foreground shadow-md backdrop-blur-md",
-					phase === "offline" ? "border-destructive/40" : phase === "reconnecting" ? "border-warn/40" : "border-primary/40",
-				)}
-			>
-				<span className={cn(DOT, dot)} />
-				<div className="flex min-w-0 items-center gap-2">
-					<span className="shrink-0 font-medium">{title}</span>
-					{sub ? <span className="min-w-0 truncate text-muted-foreground">{sub}</span> : null}
-				</div>
-				{phase !== "restored" ? (
-					<div className="flex shrink-0 items-center gap-1">
-						<Button variant="outline" size="xs" data-action="retry-connection" onClick={() => void s.retryConnection()}>
-							<RotateCwIcon data-icon="inline-start" />
-							Retry
-						</Button>
-						<DropdownMenu
-							open={open}
-							onOpenChange={(next) => {
-								setOpen(next);
-								if (next) void s.refreshLocalDaemons();
-							}}
-						>
-							<DropdownMenuTrigger
-								render={<Button variant="ghost" size="xs" className="hidden sm:inline-flex" aria-label="Switch machine" />}
-							>
-								Switch
-								<ChevronsUpDownIcon data-icon="inline-end" className="text-faint" />
-							</DropdownMenuTrigger>
-							<MachineMenuContent side="bottom" align="end" close={() => setOpen(false)} />
-						</DropdownMenu>
-					</div>
-				) : null}
-			</div>
-		</div>
-	);
-}
-
 /** The machine as a row of its own at the foot of the side bar. */
 export function Machines() {
 	return (
@@ -1433,7 +1370,6 @@ function DockArea({ column }: { column: boolean }) {
 	return (
 		<div ref={measure} className="relative flex min-h-0 min-w-0 flex-1">
 			{content}
-			<ConnectionBanner />
 			<AttentionDrawer sheet={overlay} />
 		</div>
 	);
