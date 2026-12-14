@@ -2084,7 +2084,7 @@ export class Store extends Model {
 			const sure = await this.pick({
 				title: `Forget ${name}?`,
 				items: [
-					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Browser access`, tone: "bad" },
+					{ value: "forget", label: `Forget it on this ${this.device}`, about: `this ${this.device} stops listing it. The computer still accepts this ${this.device} until you remove it in the Pine app on ${name}, under Settings > Pair`, tone: "bad" },
 					{ value: "no", label: "Cancel" },
 				],
 			});
@@ -2936,7 +2936,7 @@ export class Store extends Model {
 		const quotes = tab.quotes.slice();
 		const attachments = tab.attachments.slice();
 		if (attachments.length && !this.peerCanAttach(tab)) {
-			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Peers.`, "warn", 5000);
+			this.flash(`File transfer is disabled for ${tab.peerName}. Enable it in Settings > Pair.`, "warn", 5000);
 			return;
 		}
 		const text = quotes.length ? withQuotes(quotes, typed) : typed;
