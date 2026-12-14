@@ -651,7 +651,7 @@ function TabFace({ item }: { item: string }) {
 	if (!tab && !pane) return null;
 	return (
 		<>
-			<span className="grid size-5 flex-none place-items-center">
+			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
 				{!tab ? (pane === "code" ? <CodeXmlIcon /> : <RadarIcon />) : s.waits(tab) ? <StatusMark standing="waits" data-waiting="" /> : s.isWorking(tab) ? <StatusMark standing="working" /> : tab.isQueued ? <StatusMark standing="queued" /> : tab.kind === "chat" && s.standing(tab.agent, [tab.session]) === "failed" ? <StatusMark standing="failed" /> : tab.unread ? <StatusMark standing="unread" /> : tab.kind === "events" ? <AudioLinesIcon /> : tab.kind === "settings" ? <SettingsIcon /> : tab.kind === "manual" ? <BookOpenIcon /> : tab.kind === "files" ? <FolderTreeIcon /> : tab.kind === "task" ? <ListIcon /> : <AgentAvatar agent={{ id: tab.agent, color: s.agent(tab.agent)?.color, initials: s.agent(tab.agent)?.initials, main: s.agent(tab.agent)?.main }} size="sm" className="data-[size=sm]:size-5" />}
 			</span>
 			<span data-slot="tab-name" className="flex-1 truncate">
@@ -755,7 +755,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
 					<TabFace item={item} />
-					{kept ? <StarIcon className="text-warn" /> : null}
+					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
 					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
 				</TabsTrigger>
@@ -1416,7 +1416,7 @@ function NoTab() {
 					</EmptyHeader>
 					<EmptyContent className="flex-row flex-wrap justify-center">
 						<ButtonGroup>
-							<Button onClick={() => void s.newConversation()}>New conversation<Kbd className="hidden @xs/notab:inline-flex">{shortcut("⌘T")}</Kbd></Button>
+							<Button data-action="new-conversation" onClick={() => void s.newConversation()}>New conversation<Kbd className="hidden @xs/notab:inline-flex">{shortcut("⌘T")}</Kbd></Button>
 							<DropdownMenu>
 								<DropdownMenuTrigger render={<Button size="icon" data-action="new-more" aria-label="Start work or an automation" />}>
 									<ChevronDownIcon />
@@ -1586,7 +1586,7 @@ function StartNotice({ notice }: { notice: Notice }) {
 				<DialogFooter className="shrink-0">
 					<Button variant="outline" data-action="later" disabled={busy} onClick={later}>{notice.kind === "news" ? "Got it" : "Not now"}</Button>
 					{notice.action ? (
-						<Button data-action="act" disabled={busy} onClick={() => void s.noticeAct(notice.id)}>
+						<Button data-action="act" data-create={notice.action.do === "own-browser" || notice.action.do === "fetch-browser" ? "" : undefined} disabled={busy} onClick={() => void s.noticeAct(notice.id)}>
 							{busy ? <><Pulse label="Loading" data-icon="inline-start" />Downloading…</> : <>{notice.action.url ? <ExternalLinkIcon data-icon="inline-start" /> : null}{notice.action.label}</>}
 						</Button>
 					) : null}
