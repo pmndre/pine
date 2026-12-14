@@ -140,6 +140,7 @@ const EXPANDED_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-[min(22rem,55cqh
 // Align `top-4` (16px) right below `ChatScrollViewport`'s 1rem top `scroll-fade` mask so the real
 // bubble hands off at 100% opacity with zero top-edge pop.
 const DOCK_TOP_PX = 16;
+const BUBBLE_PAD_Y_PX = 8;
 const HYSTERESIS_PX = 12;
 const MORPH_DURATION_MS = 300;
 const MORPH_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -428,12 +429,55 @@ export function StickyUserTurn({
 				);
 				activeAnims.push(boxAnim);
 
-				if (unclampDuringDock && textEl && textStartY < -1) {
-					const textAnim = textEl.animate(
-						[{ transform: `translate3d(0, ${textStartY}px, 0)` }, { transform: "translate3d(0, 0, 0)" }],
-						{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
-					);
-					activeAnims.push(textAnim);
+				if (unclampDuringDock && textEl) {
+					// Clip the text scroll-area to the bubble's exact inner `py-2` content box (`8px` top/bottom)
+					// so line 2 never bleeds into the bottom padding right before `settled` restores `1lh` (zero FOUC).
+					const scrollAreaEl = bubble.querySelector<HTMLElement>('[data-slot="scroll-area"]');
+					if (scrollAreaEl) {
+						const startTextClipTop = fromBox.top < vpRect.top ? 0 : BUBBLE_PAD_Y_PX;
+						const startTextClipBottom = Math.max(0, startClipBottom + BUBBLE_PAD_Y_PX);
+						const endTextClipBottom = Math.max(0, endClipBottom + BUBBLE_PAD_Y_PX);
+						activeAnims.push(
+							scrollAreaEl.animate(
+								[
+									{ clipPath: `inset(${startTextClipTop}px 0px ${startTextClipBottom}px ${startClipLeft}px)` },
+									{ clipPath: `inset(${BUBBLE_PAD_Y_PX}px 0px ${endTextClipBottom}px ${endClipLeft}px)` },
+								],
+								{ duration: MORPH_DURATION_MS, easing: MORPH_EASING, fill: "forwards" },
+							),
+						);
+					}
+					if (textStartY < -1) {
+						activeAnims.push(
+							textEl.animate(
+								[{ transform: `translate3d(0, ${textStartY}px, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+								{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
+							),
+						);
+						const fadeTop = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-fade-top"]');
+						if (fadeTop) {
+							activeAnims.push(
+								fadeTop.animate(
+									[{ opacity: 0, offset: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 1, offset: 0.72 }, { opacity: 0, offset: 1 }],
+									{ duration: MORPH_DURATION_MS, easing: "linear" },
+								),
+							);
+						}
+						const fadeBottom = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-fade-bottom"]');
+						if (fadeBottom) {
+							activeAnims.push(
+								fadeBottom.animate(
+									[
+										{ transform: `translate3d(0, ${Math.max(0, fromH - 16)}px, 0)`, opacity: 0.9, offset: 0 },
+										{ transform: `translate3d(0, ${Math.max(0, (fromH + toRect.height) / 2 - 16)}px, 0)`, opacity: 1, offset: 0.3 },
+										{ transform: `translate3d(0, ${Math.max(0, toRect.height - 16)}px, 0)`, opacity: 1, offset: 0.72 },
+										{ transform: `translate3d(0, ${Math.max(0, toRect.height - 16)}px, 0)`, opacity: 0, offset: 1 },
+									],
+									{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
+								),
+							);
+						}
+					}
 				} else if (!unclampDuringDock) {
 					const chromeEl = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
 					if (chromeEl) {
@@ -445,18 +489,19 @@ export function StickyUserTurn({
 
 				boxAnim.onfinish = () => {
 					if (!activeAnims.includes(boxAnim)) return;
+					const finished = activeAnims;
 					activeAnims = [];
 					if (bubble.dataset.morphing === "dock") {
 						// Lock transitions for 1 frame while restoring the 1-line clamp so clearing
 						// `fill: "forwards"` never bounces, then let `sticky-user-chrome` fade in via GPU `opacity`.
 						bubble.dataset.morphing = "settled";
 						void bubble.offsetHeight;
-						boxAnim.cancel();
+						for (const a of finished) a.cancel();
 						window.requestAnimationFrame(() => {
 							if (bubble.dataset.morphing === "settled") delete bubble.dataset.morphing;
 						});
 					} else {
-						boxAnim.cancel();
+						for (const a of finished) a.cancel();
 					}
 				};
 				boxAnim.oncancel = () => {
@@ -598,25 +643,37 @@ export function StickyUserTurn({
 						data-expandable={summary.expandable ? "" : undefined}
 						data-expanded={tappedOpen ? "" : undefined}
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col rounded-xl bg-muted px-3 py-2 text-read leading-relaxed text-foreground"
+						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col rounded-xl bg-muted px-3 text-read leading-relaxed text-foreground"
 					>
 						<span
 							aria-hidden
 							data-slot="sticky-user-chrome"
-							className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-border/45 shadow-sm transition-[opacity,box-shadow] duration-200 group-hover/sticky-control:ring-border/80 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:ring-border/80 group-focus-within/sticky-control:shadow-md"
+							className="pointer-events-none absolute inset-0 rounded-[inherit] shadow-sm transition-[opacity,box-shadow] duration-200 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:shadow-md"
 						/>
 						{isPlainTextOnly ? (
-							<ScrollArea className={EXPANDED_SCROLL_CLASS}>
-								<ScrollContent>
-									<div
-										data-slot="sticky-user-text"
-										data-clamped={summary.expandable ? "" : undefined}
-										className="min-w-0 break-words whitespace-pre-wrap select-text"
-									>
-										<LinkedText text={safeText} where={where} />
-									</div>
-								</ScrollContent>
-							</ScrollArea>
+							<>
+								<span
+									aria-hidden
+									data-slot="sticky-user-fade-top"
+									className="pointer-events-none absolute inset-x-0 top-0 z-10 h-4 rounded-t-xl bg-gradient-to-b from-muted from-45% to-transparent opacity-0"
+								/>
+								<span
+									aria-hidden
+									data-slot="sticky-user-fade-bottom"
+									className="pointer-events-none absolute inset-x-0 top-0 z-10 h-4 rounded-b-xl bg-gradient-to-t from-muted from-45% to-transparent opacity-0"
+								/>
+								<ScrollArea className={EXPANDED_SCROLL_CLASS}>
+									<ScrollContent className="py-2">
+										<div
+											data-slot="sticky-user-text"
+											data-clamped={summary.expandable ? "" : undefined}
+											className="min-w-0 break-words whitespace-pre-wrap select-text"
+										>
+											<LinkedText text={safeText} where={where} />
+										</div>
+									</ScrollContent>
+								</ScrollArea>
+							</>
 						) : (
 							<>
 								{/* Unified 1-line compact row: collapses smoothly as full details expand on hover. */}
@@ -632,7 +689,7 @@ export function StickyUserTurn({
 									)}
 								>
 									<div className="min-h-0 overflow-hidden">
-										<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5">
+										<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5 py-2">
 											{statusBadge}
 											{shownImages.length > 0 ? (
 												<span className="inline-flex shrink-0 items-center" aria-hidden>
@@ -693,7 +750,7 @@ export function StickyUserTurn({
 									>
 										<div className="min-h-0 overflow-hidden">
 											<ScrollArea className={EXPANDED_SCROLL_CLASS}>
-												<ScrollContent className="flex flex-col gap-2 in-data-has-overflow-y:pe-2">
+												<ScrollContent className="flex flex-col gap-2 py-2 in-data-has-overflow-y:pe-2">
 													{statusBadge ? <div className="flex items-center">{statusBadge}</div> : null}
 
 													{imagesList.length > 0 ? (

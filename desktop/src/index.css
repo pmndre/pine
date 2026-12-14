@@ -1301,8 +1301,12 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	transition: none;
 	will-change: transform;
 }
+[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="scroll-area"] {
+	will-change: clip-path;
+}
 [data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="scroll-area-viewport"] {
 	overflow: visible;
+	mask-image: none;
 }
 [data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="scroll-area-scrollbar"] {
 	display: none;
