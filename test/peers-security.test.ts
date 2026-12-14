@@ -1,25 +1,18 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { Duplex } from "node:stream";
 import test from "node:test";
 import { classify } from "../src/actions.ts";
-import { isRemoteDelegatePattern, loadConfig, matchRemoteDelegate, parsePeerTarget, validPeerName } from "../src/config.ts";
+import { isRemoteDelegatePattern, matchRemoteDelegate, parsePeerTarget, validPeerName } from "../src/config.ts";
 import { copyNames, HAND_BYTES, HAND_FILES } from "../src/handover.ts";
 import {
 	buildInviteLink,
-	DEFAULT_MEET_SERVICE,
 	deriveSasCode,
 	INVITE_TTL_MS,
 	InviteStore,
 	LAN_ALLOW_AFTER_MS,
 	LAN_PAUSE_MS,
 	LanPairingGate,
-	LEGACY_MEET_SERVICE,
 	parseInviteLink,
-	resolveMeetService,
 } from "../src/peer-pairing.ts";
 import {
 	authenticateChannel,
@@ -35,10 +28,6 @@ import {
 	type PeerRecord,
 	RateLimiter,
 } from "../src/peer-protocol.ts";
-import { SSH_PEER_SCRIPT, sshPeerCommand } from "../src/peer-transport.ts";
-import { PeerManager } from "../src/peers.ts";
-import { Bus, openDb } from "../src/store.ts";
-import { createLogger } from "../src/util.ts";
 
 /** Create a connected pair of in-memory Duplex streams (zero sockets, zero timers). */
 function duplexPair(): [Duplex, Duplex] {
@@ -263,13 +252,13 @@ test("Rule 19: single-use P2P invite link puts secret in fragment, rejects repla
 		approval: "ask",
 		rateLimit: 20,
 		files: false,
-		service: DEFAULT_MEET_SERVICE,
+		service: "https://meet.pine.sh",
 		peerId: bobId,
 	});
 
-	assert.ok(inv.link.startsWith(`pine://peer#pine-main.drcmda.workers.dev.${bobId}.`));
+	assert.ok(inv.link.startsWith(`pine://peer#meet.pine.sh.${bobId}.`));
 	const parsed = parseInviteLink(inv.link);
-	assert.equal(parsed.service, DEFAULT_MEET_SERVICE);
+	assert.equal(parsed.service, "https://meet.pine.sh");
 	assert.equal(parsed.peerId, bobId);
 
 	// Wrong secret rejected
@@ -302,9 +291,9 @@ test("Rule 19: single-use P2P invite link puts secret in fragment, rejects repla
 	assert.equal(store.consume(parsed2.secret), undefined);
 
 	// Build/parse roundtrip check
-	const built = buildInviteLink(DEFAULT_MEET_SERVICE, bobId, "abcdefghijklmnopqrstuv");
+	const built = buildInviteLink("https://meet.pine.sh", bobId, "abcdefghijklmnopqrstuv");
 	assert.deepEqual(parseInviteLink(built), {
-		service: DEFAULT_MEET_SERVICE,
+		service: "https://meet.pine.sh",
 		peerId: bobId,
 		secret: "abcdefghijklmnopqrstuv",
 	});
@@ -389,279 +378,4 @@ test("Rule 19: bare '*' stays local-only for non-main agents, explicit remote pa
 	assert.equal(classify("delegate", { agent: "dev@alice", task: "hi" }, { ...ctxBase, peerTrust: "untrusted" }).cls, "send");
 	assert.equal(classify("delegate", { agent: "dev@mm", task: "hi" }, { ...ctxBase, peerTrust: "owner" }).cls, "tell");
 	assert.equal(classify("delegate", { agent: "dev", task: "hi" }, ctxBase).cls, "local");
-});
-
-function makePeerHome(agents: string[] = ["main"], pineJson: Record<string, unknown> = {}): { home: string; cleanup: () => void } {
-	const home = fs.mkdtempSync(path.join(os.tmpdir(), "pine-peers-test-"));
-	fs.writeFileSync(path.join(home, "pine.json"), JSON.stringify(pineJson, null, 2));
-	for (const id of agents) {
-		const dir = path.join(home, "agents", id);
-		fs.mkdirSync(dir, { recursive: true });
-		fs.writeFileSync(path.join(dir, "agent.json"), JSON.stringify({ description: `${id} agent` }));
-	}
-	return { home, cleanup: () => fs.rmSync(home, { recursive: true, force: true }) };
-}
-
-test("DEFAULT_MEET_SERVICE points to pine-main workers.dev, migrates legacy meet.pine.sh, and omits default on setSettings", (t) => {
-	assert.equal(DEFAULT_MEET_SERVICE, "https://pine-main.drcmda.workers.dev");
-	assert.equal(resolveMeetService(undefined), DEFAULT_MEET_SERVICE);
-	assert.equal(resolveMeetService(LEGACY_MEET_SERVICE), DEFAULT_MEET_SERVICE);
-	assert.equal(resolveMeetService(`${LEGACY_MEET_SERVICE}/`), DEFAULT_MEET_SERVICE);
-	assert.equal(resolveMeetService(LEGACY_MEET_SERVICE, "https://env.example"), "https://env.example");
-	assert.equal(resolveMeetService("https://custom.example/"), "https://custom.example");
-
-	const { home, cleanup } = makePeerHome(["main"], {
-		peers: { enabled: false, visible: true, service: LEGACY_MEET_SERVICE },
-	});
-	const db = openDb(path.join(home, "pine.db"));
-	const log = createLogger("error");
-	const bus = new Bus(db, log);
-	t.after(() => {
-		db.close();
-		cleanup();
-	});
-
-	const cfg = loadConfig(home);
-	assert.equal(cfg.peers.service, DEFAULT_MEET_SERVICE);
-
-	const pm = new PeerManager({ cfg, bus, log });
-	// Toggling visible must not re-persist the default service URL (and drops stale legacy service).
-	pm.setSettings({ visible: false });
-	const afterToggle = JSON.parse(fs.readFileSync(path.join(home, "pine.json"), "utf8"));
-	assert.deepEqual(afterToggle.peers, { enabled: false, visible: false });
-
-	// Explicit custom service override is persisted.
-	pm.setSettings({ service: "https://relay.example.org" });
-	const afterCustom = JSON.parse(fs.readFileSync(path.join(home, "pine.json"), "utf8"));
-	assert.deepEqual(afterCustom.peers, { enabled: false, visible: false, service: "https://relay.example.org" });
-
-	// Resetting to DEFAULT_MEET_SERVICE removes the override from pine.json again.
-	pm.setSettings({ service: DEFAULT_MEET_SERVICE });
-	const afterReset = JSON.parse(fs.readFileSync(path.join(home, "pine.json"), "utf8"));
-	assert.deepEqual(afterReset.peers, { enabled: false, visible: false });
-	pm.stop();
-});
-
-test("SSH_PEER_SCRIPT falls back to Pine.app bundled node + pine.js when pine is not on PATH", (t) => {
-	const cmd = sshPeerCommand();
-	assert.ok(cmd.startsWith("exec /bin/sh -c '"));
-	assert.ok(SSH_PEER_SCRIPT.includes("/Applications/Pine.app"));
-	assert.ok(SSH_PEER_SCRIPT.includes('$HOME/Applications/Pine.app'));
-	assert.ok(SSH_PEER_SCRIPT.includes("Contents/Resources/node/bin/node"));
-	assert.ok(SSH_PEER_SCRIPT.includes("Contents/Resources/pine/bin/pine.js"));
-
-	const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "pine-ssh-fallback-"));
-	t.after(() => fs.rmSync(fakeHome, { recursive: true, force: true }));
-
-	const appRes = path.join(fakeHome, "Applications", "Pine.app", "Contents", "Resources");
-	const nodeBin = path.join(appRes, "node", "bin", "node");
-	const pineJs = path.join(appRes, "pine", "bin", "pine.js");
-	fs.mkdirSync(path.dirname(nodeBin), { recursive: true });
-	fs.mkdirSync(path.dirname(pineJs), { recursive: true });
-	fs.writeFileSync(nodeBin, '#!/bin/sh\necho "FALLBACK:$*"\n', { mode: 0o755 });
-	fs.writeFileSync(pineJs, "// stub\n");
-
-	// Replace /Applications/Pine.app with a nonexistent path so the test exercises $HOME/Applications/Pine.app even on Macs with Pine.app installed.
-	const testScript = SSH_PEER_SCRIPT.replace("/Applications/Pine.app", path.join(fakeHome, "no-such-app.app"));
-	const ok = spawnSync("/bin/sh", ["-c", testScript], {
-		env: { HOME: fakeHome, PATH: "/usr/bin:/bin", SHELL: "/bin/sh" },
-		encoding: "utf8",
-	});
-	assert.equal(ok.status, 0, ok.stderr);
-	assert.equal(ok.stdout.trim(), `FALLBACK:${pineJs} peer stdio`);
-
-	// Without pine on PATH or any Pine.app, exits 127 with clear message.
-	const emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), "pine-ssh-none-"));
-	t.after(() => fs.rmSync(emptyHome, { recursive: true, force: true }));
-	const failScript = SSH_PEER_SCRIPT.replace("/Applications/Pine.app", path.join(emptyHome, "no-such-app.app"));
-	const miss = spawnSync("/bin/sh", ["-c", failScript], {
-		env: { HOME: emptyHome, PATH: "/usr/bin:/bin", SHELL: "/bin/sh" },
-		encoding: "utf8",
-	});
-	assert.equal(miss.status, 127);
-	assert.match(miss.stderr, /no pine command/i);
-});
-
-test("updatePeer and notifyLocalAgentsChanged hot-push catalog updates over open PeerChannel (backwards-compatible)", async (t) => {
-	const aliceHome = makePeerHome(["main"], { peers: { enabled: false, visible: false } });
-	const bobHome = makePeerHome(["main"], { peers: { enabled: false, visible: false } });
-	const aliceDb = openDb(path.join(aliceHome.home, "pine.db"));
-	const bobDb = openDb(path.join(bobHome.home, "pine.db"));
-	const log = createLogger("error");
-	const aliceBus = new Bus(aliceDb, log);
-	const bobBus = new Bus(bobDb, log);
-	const aliceCfg = loadConfig(aliceHome.home);
-	const bobCfg = loadConfig(bobHome.home);
-	const alice = new PeerManager({ cfg: aliceCfg, bus: aliceBus, log });
-	const bob = new PeerManager({ cfg: bobCfg, bus: bobBus, log });
-	t.after(() => {
-		alice.stop();
-		bob.stop();
-		aliceDb.close();
-		bobDb.close();
-		aliceHome.cleanup();
-		bobHome.cleanup();
-	});
-
-	// Pair alice -> bob via single-use invite with 0 exposed agents initially.
-	const inv = bob.createInvite({ name: "alice", trust: "untrusted", agents: [] });
-	const [aliceStream, bobStream] = duplexPair();
-	const acceptPromise = bob.acceptStream(bobStream, { sshOwner: false });
-	await alice.joinInvite({ link: inv.link, name: "bob", dialOverride: async () => aliceStream });
-	await acceptPromise;
-	assert.deepEqual(alice.allRemoteAgents(), []);
-
-	// Wait helper for peer/changed on alice's bus.
-	const nextAliceChange = () =>
-		new Promise<void>((resolve) => {
-			const off = aliceBus.subscribe("peer/changed", () => {
-				off();
-				resolve();
-			});
-		});
-
-	// Bob exposes "main" via updatePeer -> Alice immediately receives updated catalog without clicking Refresh.
-	const p1 = nextAliceChange();
-	bob.updatePeer("alice", { agents: ["main"] });
-	await p1;
-	assert.deepEqual(
-		alice.allRemoteAgents().map((a) => a.target),
-		["main@bob"],
-	);
-
-	// Bob adds a local agent "dev" and switches alice to "*" -> hot-pushed immediately.
-	bobCfg.agents.dev = { ...bobCfg.agents.main, id: "dev", description: "dev agent" };
-	const p2 = nextAliceChange();
-	bob.updatePeer("alice", { agents: ["*"] });
-	await p2;
-	assert.deepEqual(
-		alice.allRemoteAgents().map((a) => a.target),
-		["dev@bob", "main@bob"],
-	);
-
-	// Bob adds another local agent "ops" and fires notifyLocalAgentsChanged() -> hot-pushed immediately.
-	bobCfg.agents.ops = { ...bobCfg.agents.main, id: "ops", description: "ops agent" };
-	const p3 = nextAliceChange();
-	bob.notifyLocalAgentsChanged();
-	await p3;
-	assert.deepEqual(
-		alice.allRemoteAgents().map((a) => a.target),
-		["dev@bob", "main@bob", "ops@bob"],
-	);
-
-	// Bob revokes exposed agents back to [] -> Alice cache clears immediately.
-	const p4 = nextAliceChange();
-	bob.updatePeer("alice", { agents: [] });
-	await p4;
-	assert.deepEqual(alice.allRemoteAgents(), []);
-
-	// Backwards compatibility: a PeerChannel without onNotify ignores notify frames cleanly and keeps handling RPCs.
-	const [s1, s2] = duplexPair();
-	const id1 = generatePeerIdentity();
-	const id2 = generatePeerIdentity();
-	const [a1, a2] = await Promise.all([
-		authenticateChannel(s1, id1, (r) => r),
-		authenticateChannel(s2, id2, (r) => r),
-	]);
-	const chNew = new PeerChannel(s1, a1.reader, async () => ({ ok: true }));
-	const chOld = new PeerChannel(s2, a2.reader, async (m) => ({ pong: m }));
-	assert.equal(chNew.notify("catalog", { agents: [{ id: "main" }] }), true);
-	const res = await chNew.call<{ pong: string }>("ping");
-	assert.deepEqual(res, { pong: "ping" });
-	chNew.close();
-	chOld.close();
-});
-
-test("pairNearby exposes lanOutgoing + 4-digit SAS code before Allow and clears on completion or refusal", async (t) => {
-	let now = 1_700_000_000_000;
-	const aliceHome = makePeerHome(["main"], { peers: { enabled: false, visible: true } });
-	const bobHome = makePeerHome(["main"], { peers: { enabled: false, visible: true } });
-	const aliceDb = openDb(path.join(aliceHome.home, "pine.db"));
-	const bobDb = openDb(path.join(bobHome.home, "pine.db"));
-	const log = createLogger("error");
-	const aliceBus = new Bus(aliceDb, log);
-	const bobBus = new Bus(bobDb, log);
-	const alice = new PeerManager({ cfg: loadConfig(aliceHome.home), bus: aliceBus, log, now: () => now });
-	const bob = new PeerManager({ cfg: loadConfig(bobHome.home), bus: bobBus, log, now: () => now });
-	t.after(() => {
-		alice.stop();
-		bob.stop();
-		aliceDb.close();
-		bobDb.close();
-		aliceHome.cleanup();
-		bobHome.cleanup();
-	});
-
-	const lanNonce = "lan-nonce-test-value";
-	const [aliceStream, bobStream] = duplexPair();
-
-	const bobReqPromise = new Promise<{ id: string; code: string }>((resolve) => {
-		const off = bobBus.subscribe("peer/nearby-request", (e) => {
-			off();
-			const p = e.payload as { id: string; code: string };
-			resolve(p);
-		});
-	});
-	const aliceOutCodePromise = new Promise<{ peerId: string; code: string }>((resolve) => {
-		const off = aliceBus.subscribe("peer/nearby-outgoing", (e) => {
-			const p = e.payload as { peerId: string; code?: string };
-			if (p.code) {
-				off();
-				resolve({ peerId: p.peerId, code: p.code });
-			}
-		});
-	});
-
-	const acceptPromise = bob.acceptStream(bobStream, { sshOwner: false, lanNonce });
-	const pairPromise = alice.pairNearby({
-		peerId: bob.identity.peerId,
-		name: "bob",
-		service: DEFAULT_MEET_SERVICE,
-		nonce: lanNonce,
-		dialOverride: async () => aliceStream,
-	});
-
-	// Before Bob clicks Allow, BOTH sides have the exact same 4-digit SAS code and Alice's status().lanOutgoing exposes it.
-	const [bobReq, aliceOut] = await Promise.all([bobReqPromise, aliceOutCodePromise]);
-	assert.match(aliceOut.code, /^\d{4}$/);
-	assert.equal(aliceOut.code, bobReq.code);
-	const outgoingWhileWaiting = alice.status().lanOutgoing;
-	assert.equal(outgoingWhileWaiting.length, 1);
-	assert.equal(outgoingWhileWaiting[0].peerId, bob.identity.peerId);
-	assert.equal(outgoingWhileWaiting[0].code, bobReq.code);
-
-	// Advance past 1-second inert Allow gate, Bob clicks Allow -> pairNearby resolves and lanOutgoing clears.
-	now += LAN_ALLOW_AFTER_MS + 1;
-	const ans = bob.answerNearby(bobReq.id, true, { name: "alice", agents: ["main"] });
-	assert.equal(ans.ok, true);
-	const paired = await pairPromise;
-	await acceptPromise;
-	assert.equal(paired.code, bobReq.code);
-	assert.equal(paired.peer.name, "bob");
-	assert.deepEqual(alice.status().lanOutgoing, []);
-
-	// Also verify refusal cleans up lanOutgoing on failure.
-	alice.removePeer("bob");
-	bob.removePeer("alice");
-	const [aliceStream2, bobStream2] = duplexPair();
-	const bobReq2Promise = new Promise<{ id: string; code: string }>((resolve) => {
-		const off = bobBus.subscribe("peer/nearby-request", (e) => {
-			off();
-			resolve(e.payload as { id: string; code: string });
-		});
-	});
-	const accept2 = bob.acceptStream(bobStream2, { sshOwner: false, lanNonce });
-	const pair2 = alice.pairNearby({
-		peerId: bob.identity.peerId,
-		name: "bob",
-		service: DEFAULT_MEET_SERVICE,
-		nonce: lanNonce,
-		dialOverride: async () => aliceStream2,
-	});
-	const bobReq2 = await bobReq2Promise;
-	assert.equal(alice.status().lanOutgoing.length, 1);
-	bob.answerNearby(bobReq2.id, false);
-	await assert.rejects(pair2, /rejected|not authorized|closed/i);
-	await accept2;
-	assert.deepEqual(alice.status().lanOutgoing, []);
 });

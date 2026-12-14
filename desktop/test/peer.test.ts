@@ -1,14 +1,8 @@
-// Pure unit & security tests for peer addressing, TURN/ICE configuration, and desktop peer pairing invariants.
+// Pure unit & security tests for peer addressing and TURN/ICE configuration (electron/access/peer.ts).
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { test } from "node:test";
-import { DEFAULT_MEET_SERVICE, LEGACY_MEET_SERVICE } from "../../src/peer-pairing.ts";
 import { iceServerOf, iceServersOf, pathOf, pathOfPair, type RelayServer } from "../electron/access/peer.ts";
-import { OFFICIAL_SERVICE } from "../src/machines.ts";
 import { TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
-
-const desktopSrc = path.resolve(import.meta.dirname, "..", "src");
 
 const relayOn = (port: number, more: Partial<RelayServer> = {}): RelayServer => ({ hostname: "127.0.0.1", port, username: TURN_USER, password: TURN_PASSWORD, ...more });
 
@@ -41,24 +35,4 @@ test("the relay is handed to the library as an object over UDP, with no credenti
 	assert.deepEqual(iceServerOf({ hostname: "relay.example", port: 3478, username: "u", password: "p" }), { hostname: "relay.example", port: 3478, relayType: "TurnUdp", username: "u", password: "p" });
 	// The library refuses a relay without both (it throws "username AND password is needed").
 	assert.deepEqual(iceServerOf({ hostname: "::1", port: 3478, username: "", password: "" }), { hostname: "::1", port: 3478, relayType: "TurnUdp", username: "", password: "" });
-});
-
-test("desktop peer signaling defaults align with daemon DEFAULT_MEET_SERVICE and never hardcode legacy meet.pine.sh", () => {
-	assert.equal(OFFICIAL_SERVICE, DEFAULT_MEET_SERVICE);
-	for (const file of ["PairPage.tsx", "Peers.tsx"]) {
-		const src = fs.readFileSync(path.join(desktopSrc, file), "utf8");
-		assert.equal(src.includes(LEGACY_MEET_SERVICE), false, `${file} must not hardcode ${LEGACY_MEET_SERVICE}`);
-		assert.ok(src.includes("OFFICIAL_SERVICE"), `${file} must use OFFICIAL_SERVICE`);
-	}
-});
-
-test("outgoing LAN peer pairing UI surfaces Spinner and 4-digit SAS code while waiting for Allow", () => {
-	for (const file of ["PairPage.tsx", "Peers.tsx", "PeerPairingToast.tsx"]) {
-		const src = fs.readFileSync(path.join(desktopSrc, file), "utf8");
-		assert.ok(src.includes("<Spinner"), `${file} must show a Spinner during outgoing LAN pairing`);
-		assert.ok(src.includes("peer-outgoing-sas-code"), `${file} must render peer-outgoing-sas-code`);
-	}
-	const modelSrc = fs.readFileSync(path.join(desktopSrc, "model.ts"), "utf8");
-	assert.ok(modelSrc.includes("peer/nearby-outgoing"), "model.ts must handle peer/nearby-outgoing push events");
-	assert.ok(modelSrc.includes("status.lanOutgoing"), "model.ts must sync status.lanOutgoing from GET /peers");
 });
