@@ -17,7 +17,7 @@ export function agentItems(a: AgentInfo, inline = false): MenuEntry[] {
 		return [
 			{ id: "new", label: inline ? "New conversation" : `New Conversation with ${a.id}` },
 			{ id: "sep-own", label: "", separator: true },
-			{ id: "peers", label: inline ? "Manage in Peers…" : "Manage in Peers…" },
+			{ id: "peers", label: "Manage in Peers…" },
 		];
 	}
 	const items: MenuEntry[] = [

@@ -2,13 +2,12 @@
 // One model for every peer — no human vs machine split. Every peer carries the same permission sheet:
 // trust (untrusted ~u sandbox vs owner), exposed local agents, approval (ask vs auto), hourly quota, and file handoff.
 import {
-	ArrowLeftIcon,
 	ChevronRightIcon,
 	CopyIcon,
 	Link2Icon,
+	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
-	SendIcon,
 	Share2Icon,
 	Trash2Icon,
 	TriangleAlertIcon,
@@ -16,6 +15,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useId, useState } from "react";
 import { useInterval } from "usehooks-ts";
+import { AgentAvatar } from "@/components/agent-avatar";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,16 +23,16 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "@/components/ui/toast";
-import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeersStatus, type PeerSummary, type PeerTrust } from "./api.ts";
+import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
 import { store, useModel } from "./model.ts";
-import { Disclosure, FLUSH_LIST, Page, PageTabPanel, PageTabs, Section, SettingsDialog as DialogContent, SettingsRows } from "./settings-parts.tsx";
+import { CONTROL, Control, Disclosure, FLUSH_LIST, PICKER, Page, PageTabPanel, PageTabs, Section, SettingsDialog as DialogContent, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
 
 const TRUST_ITEMS: Record<PeerTrust, string> = {
@@ -190,34 +190,37 @@ export function PeersPage() {
 						/>
 					</Field>
 				</SettingsRows>
+			</Section>
 
-				<Disclosure title="Advanced">
-					<FieldGroup className="pt-2">
-						<Field>
+			<Disclosure title="Advanced" about="WebRTC signaling service used for peer handshakes">
+				<SettingsRows>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
 							<FieldLabel htmlFor={`${field}-service`}>Signaling service</FieldLabel>
-							<div className="flex items-center gap-2">
-								<Input
-									id={`${field}-service`}
-									value={service}
-									onChange={(e) => setService(e.target.value)}
-									placeholder="https://meet.pine.sh"
-								/>
-								<Button
-									variant="outline"
-									size="sm"
-									disabled={savingService || service.trim() === (status?.service ?? "")}
-									onClick={() => void saveService()}
-								>
-									Save
-								</Button>
-							</div>
 							<FieldDescription>
 								Used only to exchange WebRTC handshakes; all peer traffic is end-to-end encrypted and mutually authenticated with Ed25519.
 							</FieldDescription>
-						</Field>
-					</FieldGroup>
-				</Disclosure>
-			</Section>
+						</FieldContent>
+						<Control>
+							<Input
+								id={`${field}-service`}
+								className={CONTROL}
+								value={service}
+								onChange={(e) => setService(e.target.value)}
+								placeholder="https://meet.pine.sh"
+							/>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={savingService || service.trim() === (status?.service ?? "")}
+								onClick={() => void saveService()}
+							>
+								Save
+							</Button>
+						</Control>
+					</Field>
+				</SettingsRows>
+			</Disclosure>
 
 			<Section title="Paired peers" data-find="peers-list" flush>
 				{!status?.peers.length ? (
@@ -248,7 +251,7 @@ export function PeersPage() {
 											<Link2Icon className="size-4" />
 											<span
 												aria-label={p.online ? "Online" : "Offline"}
-												className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-background ${p.online ? "bg-emerald-500" : "bg-muted-foreground/40"}`}
+												className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-background ${p.online ? "bg-good" : "bg-muted-foreground/40"}`}
 											/>
 										</div>
 									</ItemMedia>
@@ -434,15 +437,37 @@ function PeerDetailView({
 		onRemoved();
 	};
 
+	const dirty =
+		alias.trim() !== peer.name ||
+		trust !== peer.trust ||
+		approval !== peer.approval ||
+		Math.max(0, Math.floor(Number(rateLimit) || 0)) !== peer.rateLimit ||
+		files !== peer.files ||
+		agents.join(",") !== peer.agents.join(",");
+
 	return (
 		<Page
-			title={peer.name}
+			back={{ label: "Peers", onClick: onBack }}
+			title={
+				<span className="flex items-center gap-2">
+					<span className="relative flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+						<Link2Icon className="size-3.5" />
+						<span
+							aria-label={peer.online ? "Online" : "Offline"}
+							className={`absolute right-0 bottom-0 size-2 rounded-full ring-2 ring-background ${peer.online ? "bg-good" : "bg-muted-foreground/40"}`}
+						/>
+					</span>
+					<span>{peer.name}</span>
+				</span>
+			}
 			lead={`${peer.transport === "ssh" ? `SSH (${peer.sshHost ?? ""})` : "WebRTC P2P"} · ID ${peer.shortId} · ${peer.online ? "Online" : "Offline"}`}
 			actions={
-				<Button variant="outline" size="sm" onClick={onBack}>
-					<ArrowLeftIcon data-icon="inline-start" />
-					Back
-				</Button>
+				peer.remoteAgents.length ? (
+					<Button variant="outline" data-action="open-conversation" onClick={() => onOpenChat(peer.remoteAgents[0].id)}>
+						<MessageSquareIcon data-icon="inline-start" />
+						Open conversation
+					</Button>
+				) : undefined
 			}
 		>
 			{error ? (
@@ -477,14 +502,17 @@ function PeerDetailView({
 							<Fragment key={ra.id}>
 								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
 								<Item>
+									<ItemMedia>
+										<AgentAvatar agent={{ id: `${ra.id}@${peer.name}` }} size="sm" />
+									</ItemMedia>
 									<ItemContent>
 										<ItemTitle className="font-mono text-xs">{`${ra.id}@${peer.name}`}</ItemTitle>
 										{ra.description ? <ItemDescription>{ra.description}</ItemDescription> : null}
 									</ItemContent>
 									<ItemActions>
 										<Button variant="outline" size="sm" onClick={() => onOpenChat(ra.id)}>
-											<SendIcon data-icon="inline-start" />
-											Chat
+											<MessageSquareIcon data-icon="inline-start" />
+											Open conversation
 										</Button>
 									</ItemActions>
 								</Item>
@@ -494,52 +522,103 @@ function PeerDetailView({
 				)}
 			</Section>
 
-			<Section title="Permissions">
-				<FieldGroup>
-					<Field>
-						<FieldLabel htmlFor={`${field}-alias`}>Alias</FieldLabel>
-						<Input id={`${field}-alias`} value={alias} onChange={(e) => setAlias(e.target.value)} />
-						<FieldDescription>Used in remote targets like dev@{alias || peer.name}.</FieldDescription>
+			<Section
+				title="Permissions"
+				footer={
+					<div className="flex w-full justify-end">
+						<Button size="sm" disabled={saving || !dirty} onClick={() => void save()}>
+							Save changes
+						</Button>
+					</div>
+				}
+			>
+				<SettingsRows>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-alias`}>Alias</FieldLabel>
+							<FieldDescription>Used in remote targets like dev@{alias || peer.name}.</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Input id={`${field}-alias`} className={CONTROL} value={alias} onChange={(e) => setAlias(e.target.value)} />
+						</Control>
 					</Field>
 
-					<Field>
-						<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
-						<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && setTrust(v as PeerTrust)}>
-							<SelectTrigger id={`${field}-trust`}>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
-									<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-						<FieldDescription>
-							Sandbox (~u) isolates incoming tasks in your OS sandbox. Full trust (owner) grants the same trust as your own prompts.
-						</FieldDescription>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
+							<FieldDescription>
+								Sandbox (~u) isolates incoming tasks in your OS sandbox. Full trust (owner) grants the same trust as your own prompts.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && setTrust(v as PeerTrust)}>
+								<SelectTrigger id={`${field}-trust`} className={PICKER}>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
+										<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Control>
 					</Field>
 
-					<Field>
-						<FieldLabel htmlFor={`${field}-approval`}>Incoming requests</FieldLabel>
-						<Select value={approval} items={APPROVAL_ITEMS} onValueChange={(v) => v && setApproval(v as PeerApproval)}>
-							<SelectTrigger id={`${field}-approval`}>
-								<SelectValue />
-							</SelectTrigger>
-							<SelectContent>
-								<SelectGroup>
-									<SelectItem value="ask">{APPROVAL_ITEMS.ask}</SelectItem>
-									<SelectItem value="auto">{APPROVAL_ITEMS.auto}</SelectItem>
-								</SelectGroup>
-							</SelectContent>
-						</Select>
-						<FieldDescription>
-							Ask pauses each incoming request in Needs you before running. Automatic runs immediately.
-						</FieldDescription>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-approval`}>Incoming requests</FieldLabel>
+							<FieldDescription>
+								Ask pauses each incoming request in Needs you before running. Automatic runs immediately.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Select value={approval} items={APPROVAL_ITEMS} onValueChange={(v) => v && setApproval(v as PeerApproval)}>
+								<SelectTrigger id={`${field}-approval`} className={PICKER}>
+									<SelectValue />
+								</SelectTrigger>
+								<SelectContent>
+									<SelectGroup>
+										<SelectItem value="ask">{APPROVAL_ITEMS.ask}</SelectItem>
+										<SelectItem value="auto">{APPROVAL_ITEMS.auto}</SelectItem>
+									</SelectGroup>
+								</SelectContent>
+							</Select>
+						</Control>
 					</Field>
 
-					<Field>
-						<FieldLabel>Local agents exposed to {peer.name}</FieldLabel>
+					<Field orientation="responsive">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-rate`}>Hourly quota</FieldLabel>
+							<FieldDescription>
+								Current rolling usage: {peer.usage} request{peer.usage === 1 ? "" : "s"} in the last hour. Set 0 for unlimited.
+							</FieldDescription>
+						</FieldContent>
+						<Control>
+							<Input
+								id={`${field}-rate`}
+								type="number"
+								min={0}
+								className={CONTROL}
+								value={rateLimit}
+								onChange={(e) => setRateLimit(e.target.value)}
+							/>
+						</Control>
+					</Field>
+
+					<Field orientation="horizontal">
+						<FieldContent className="min-w-0">
+							<FieldLabel htmlFor={`${field}-files`}>Allow file handoff</FieldLabel>
+							<FieldDescription>
+								Permit sending and receiving files via delegate files, give_files, and direct chat attachments.
+							</FieldDescription>
+						</FieldContent>
+						<Switch id={`${field}-files`} checked={files} onCheckedChange={setFiles} />
+					</Field>
+
+					<FieldSet>
+						<FieldLegend variant="label">Local agents exposed to {peer.name}</FieldLegend>
+						<FieldDescription>Choose which of your local agents this peer may delegate tasks to.</FieldDescription>
 						<div className="flex flex-col gap-2 pt-1">
 							<label className="flex items-center gap-2 text-sm">
 								<Checkbox checked={allAgentsChecked} onCheckedChange={() => toggleAgent("*")} />
@@ -554,47 +633,29 @@ function PeerDetailView({
 									))
 								: null}
 						</div>
-					</Field>
+					</FieldSet>
+				</SettingsRows>
+			</Section>
 
-					<Field>
-						<FieldLabel htmlFor={`${field}-rate`}>Hourly quota (requests/hour)</FieldLabel>
-						<Input
-							id={`${field}-rate`}
-							type="number"
-							min={0}
-							value={rateLimit}
-							onChange={(e) => setRateLimit(e.target.value)}
-						/>
+			<Section>
+				<Field orientation="responsive">
+					<FieldContent className="min-w-0">
+						<FieldTitle>Revoke this peer</FieldTitle>
 						<FieldDescription>
-							Current rolling usage: {peer.usage} request{peer.usage === 1 ? "" : "s"} in the last hour. Set 0 for unlimited.
+							Closes any active connection immediately and rejects future requests from this Pine.
 						</FieldDescription>
-					</Field>
-
-					<Field orientation="horizontal">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-files`}>Allow file handoff</FieldLabel>
-							<FieldDescription>
-								Permit sending and receiving files via delegate files, give_files, and direct chat attachments.
-							</FieldDescription>
-						</FieldContent>
-						<Switch id={`${field}-files`} checked={files} onCheckedChange={setFiles} />
-					</Field>
-
-					<div className="flex items-center justify-between pt-2">
+					</FieldContent>
+					<Control>
 						<ConfirmButton
 							variant="destructive"
-							size="sm"
-							label={<><Trash2Icon data-icon="inline-start" />Revoke peer</>}
+							label={<><Trash2Icon data-icon="inline-start" />Revoke…</>}
 							title={`Revoke peer "${peer.name}"?`}
 							description="Closes any active connection immediately and rejects future requests from this Pine."
 							confirmLabel="Revoke peer"
 							onConfirm={() => void remove()}
 						/>
-						<Button size="sm" disabled={saving} onClick={() => void save()}>
-							Save changes
-						</Button>
-					</div>
-				</FieldGroup>
+					</Control>
+				</Field>
 			</Section>
 		</Page>
 	);

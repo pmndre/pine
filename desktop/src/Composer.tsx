@@ -257,7 +257,6 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 	const text = tab.draft;
 	const isPeer = tab.kind === "peer-chat";
 	const canAttach = !isPeer || store.peerCanAttach(tab);
-	const info = store.sidebarAgent(tab.agent);
 	const questionChips = store.questionAnswerChips(tab);
 
 	const imageSignature = tab.attachments

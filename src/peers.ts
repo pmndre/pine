@@ -154,7 +154,6 @@ export class PeerManager {
 	private host?: MeetHost;
 	private lan?: LanPeerDiscovery;
 	private executor?: IncomingDelegateExecutor;
-	private stopped = false;
 
 	constructor(opts: { cfg: PineConfig; bus: Bus; log: Logger }) {
 		this.cfg = opts.cfg;
@@ -174,7 +173,6 @@ export class PeerManager {
 	}
 
 	start(): void {
-		this.stopped = false;
 		const hasRtcPeer = [...this.peers.values()].some((p) => p.transport === "webrtc");
 		if (this.cfg.peers.enabled || hasRtcPeer || this.cfg.peers.visible) {
 			this.cfg.peers.enabled = true;
@@ -191,7 +189,6 @@ export class PeerManager {
 	}
 
 	stop(): void {
-		this.stopped = true;
 		this.host?.stop();
 		this.host = undefined;
 		this.lan?.stop();
