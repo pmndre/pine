@@ -20,7 +20,7 @@ import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
-import { DROP_TARGET, endZoneDrag, startZoneDrag, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDragActive, useZoneDrop, useZoneReorderStack } from "./drag.ts";
+import { DROP_TARGET, endZoneDrag, startZoneDrag, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, RowMore, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
@@ -145,15 +145,6 @@ const zoneWellClass = (reorderDragging: boolean, reorderPlace: "before" | "after
 		reorderPlace === "after" && "before:-bottom-1",
 	);
 
-/** Flush animated dashed outline rendered on the Pinned well only while an eligible drag is active. */
-function PinnedDash() {
-	return (
-		<svg data-slot="pinned-dash" aria-hidden="true">
-			<rect x="0" y="0" width="100%" height="100%" rx="9.5" ry="9.5" />
-		</svg>
-	);
-}
-
 /**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
  * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only Show
@@ -171,13 +162,10 @@ function Pinned({ wide = false, canReorder = false, first = false, reorderDraggi
 		if (!pinDrag) return null;
 		return (
 			<div
-				data-slot="pinned-zone"
 				data-section="pinned"
-				data-pin-drag=""
 				{...drop}
-				className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+				className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
 			>
-				<PinnedDash />
 				<StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" />
 				<span>Drop here to pin</span>
 			</div>
@@ -204,7 +192,6 @@ function Pinned({ wide = false, canReorder = false, first = false, reorderDraggi
 			data-section="pinned"
 			data-zone-reorder="pinned"
 			data-state={open ? "open" : "closed"}
-			data-pin-drag={pinDrag ? "" : undefined}
 			data-section-tinted={color ? "" : undefined}
 			data-reorder={reorderPlace || undefined}
 			style={sectionTintStyle(color)}
@@ -214,7 +201,6 @@ function Pinned({ wide = false, canReorder = false, first = false, reorderDraggi
 	);
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection("pinned")} render={container}>
-			{pinDrag ? <PinnedDash /> : null}
 			<div
 				className="group/menu-item relative flex items-center"
 				draggable={canReorder}
@@ -339,8 +325,8 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
 }
 
 /**
- * A user-created cross-agent zone generalizing Pinned: same recessed drop well and animated dashed outline during
- * drags, defaulting to `onlyHere: true` so folding it parks its conversations out of the main list below.
+ * A user-created cross-agent zone generalizing Pinned: same recessed drop well, defaulting to `onlyHere: true` so
+ * folding it parks its conversations out of the main list below.
  */
 function CustomZone({ zone, canReorder = false, first = false, wide = false, reorderDragging = false, reorderPlace = false }: { zone: Zone; canReorder?: boolean; first?: boolean; wide?: boolean; reorderDragging?: boolean; reorderPlace?: "before" | "after" | false }) {
 	const s = store;
@@ -353,7 +339,6 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 	const [renaming, setRenaming] = useState(false);
 	const [coloring, setColoring] = useState(false);
 	const drop = useZoneDrop(zone.id);
-	const zoneDrag = useZoneDragActive(zone.id);
 	const showAgent = !s.soleAgent();
 	const mark = sectionStanding(s.entriesStanding(entries), open);
 
@@ -379,7 +364,6 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 		"data-section": `zone:${zone.id}`,
 		"data-zone-id": zone.id,
 		"data-zone-reorder": zone.id,
-		"data-pin-drag": zoneDrag ? "" : undefined,
 		"data-section-tinted": color ? "" : undefined,
 		"data-reorder": reorderPlace || undefined,
 		style: sectionTintStyle(color),
@@ -452,7 +436,6 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 	if (empty) {
 		return (
 			<SidebarGroup {...wellProps} data-empty="">
-				{zoneDrag ? <PinnedDash /> : null}
 				{header}
 			</SidebarGroup>
 		);
@@ -462,7 +445,6 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false, reo
 
 	return (
 		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(`zone:${zone.id}`)} render={container}>
-			{zoneDrag ? <PinnedDash /> : null}
 			{header}
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
@@ -482,13 +464,10 @@ function NewZoneDropSlot() {
 	if (!active) return null;
 	return (
 		<div
-			data-slot="pinned-zone"
 			data-section="new-zone"
-			data-pin-drag=""
 			{...drop}
-			className="flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+			className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
 		>
-			<PinnedDash />
 			<PlusIcon className="size-3.5! shrink-0" />
 			<span>New zone</span>
 		</div>

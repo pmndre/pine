@@ -36,11 +36,6 @@ export function usePinDragActive(): boolean {
 	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.some((h) => !h.pinned)), () => false);
 }
 
-/** Reactive flag: true while an in-window drag holds at least one conversation not already in `zoneId`. */
-export function useZoneDragActive(zoneId: string): boolean {
-	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.some((h) => h.zone !== zoneId)), () => false);
-}
-
 /** Reactive flag: true while any conversations are being dragged in the side bar (reveals the "+ New zone" drop well). */
 export function useAnyZoneDragActive(): boolean {
 	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.length), () => false);
