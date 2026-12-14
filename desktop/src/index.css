@@ -1268,6 +1268,17 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		height 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		-webkit-line-clamp 0s 0s allow-discrete;
 }
+[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="sticky-user-text"][data-clamped] {
+	height: auto;
+	-webkit-line-clamp: unset;
+	transition: none;
+}
+[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="scroll-area-scrollbar"] {
+	display: none;
+}
+[data-slot="sticky-user-bubble"][data-morphing="settled"] [data-slot="sticky-user-text"][data-clamped] {
+	transition: none;
+}
 @media (prefers-reduced-motion: reduce) {
 	[data-slot="sticky-user-text"][data-clamped],
 	[data-slot="sticky-user-compact-wrap"],
