@@ -1163,9 +1163,9 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			data-group={g.id}
 			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
+			{lead ? <HistoryNav noDrag /> : null}
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
 			{lead ? <ConnectionStatusButton /> : null}
-			{lead ? <HistoryNav noDrag /> : null}
 			{lead ? <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={96} align="start" className={items.length ? "@max-sm/title:hidden" : undefined} noDrag /> : null}
 			{lead && s.connecting ? <ConnectingPill /> : null}
 			<TabRow items={items} group={g.id} front={g.front} noDrag={sides.top} />
@@ -1200,9 +1200,9 @@ export function TitleBar({ ref }: { ref?: React.Ref<HTMLElement> }) {
 	// frame's edge, and the first tab starts the tab list's own 3px inside its other, as in a group's bar.
 	return (
 		<header ref={ref} className={cn("@container/title flex h-12 flex-none items-center gap-1 pt-2.5 pb-1.5 text-sm [-webkit-app-region:drag]", s.platform === "darwin" ? "pr-1.5" : "pr-window-controls", !column && "pl-window-buttons")}>
+			{column ? null : <HistoryNav noDrag />}
 			{column ? null : <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip>}
 			{column ? null : <ConnectionStatusButton />}
-			{column ? null : <HistoryNav noDrag />}
 			{/* When native window buttons take most of the bar, activity is still in the sidebar. */}
 			{column ? null : <ActivityRow calling={s.activity()} onOpen={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} availableWidth={76} align="start" className={s.tabs.length ? "@max-sm/title:hidden" : undefined} noDrag />}
 			{!column && s.connecting ? <ConnectingPill /> : null}

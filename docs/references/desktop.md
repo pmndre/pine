@@ -103,9 +103,9 @@ for you across connected machines.
   pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
   when unread answers are present — only when overflowing) and the sidebar collapse button (`⌘B`),
-  with open drag space between them. When the sidebar is collapsed, Back / Forward and a compact
-  width-capped activity monitor stay visible beside the show-sidebar button so navigation and
-  active agents remain reachable without crowding tabs. Right of the tab bar sits the **window menu
+  with open drag space between them. When the sidebar is collapsed, Back / Forward stays anchored in
+  the same leading spot ahead of the show-sidebar button and compact width-capped activity monitor
+  so navigation and active agents remain reachable without shifting or crowding tabs. Right of the tab bar sits the **window menu
   (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings**
   (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
