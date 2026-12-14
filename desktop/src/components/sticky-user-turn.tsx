@@ -515,19 +515,15 @@ export function StickyUserTurn({
 			}
 			const vpRect = viewport.getBoundingClientRect();
 			if (vpRect.height <= 0) return;
-			// Measure the real bubble's untransformed bottom (excluding any OwnerActions/SteerLine footer).
-			// Short messages dock right at `top-4`; tall multi-line messages wait until their top has exited
-			// and ~2 lines remain visible so the height compress + rewind-to-line-1 morph reads clearly.
+			// Measure the real bubble's untransformed bottom (excluding any OwnerActions/SteerLine footer)
+			// and dock the exact pixel it aligns with the resting sticky bubble's bottom (`top-4` + height).
 			const visual = findAnchorVisual(current);
-			const visualRect = visual.getBoundingClientRect();
 			const relBottom = untransformedBottom(visual) - vpRect.top;
 			if (!docked) {
 				const h = bubble.getBoundingClientRect().height;
 				if (h > 0) restingStuckHeight = Math.min(h, 64);
 			}
-			const minDockBottom = DOCK_TOP_PX + restingStuckHeight;
-			const tallDockBottom = Math.min(visualRect.height - 4, DOCK_TOP_PX + restingStuckHeight * 2);
-			const dockBottom = Math.max(minDockBottom, tallDockBottom);
+			const dockBottom = DOCK_TOP_PX + restingStuckHeight;
 			applyDocked(docked ? relBottom <= dockBottom + HYSTERESIS_PX : relBottom <= dockBottom, animate);
 		};
 
