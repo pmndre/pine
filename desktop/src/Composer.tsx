@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowUpIcon, ClockIcon, CrosshairIcon, EyeIcon, MapPinIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
 import { ConversationChip } from "@/components/conversation-chip";
+import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
@@ -29,7 +30,8 @@ import { api } from "./api.ts";
 import { bridge } from "./bridge.ts";
 import { COMMANDS, runSlash } from "./commands.ts";
 import { copyPngBlob } from "./image-copy.ts";
-import { type Attachment, attachmentMention, PREVIEWS, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import { type Attachment, attachmentMention, pinToDesignChip, PREVIEWS, selectionToDesignChip, type SentDesignChip, type SentReference, store, type Tab, useModel, useSignal } from "./model.ts";
+import type { DesignWorkspaceInfo } from "../../src/design.ts";
 import { questionLabel } from "./questions.ts";
 import { heldDrag, takeDrag } from "./sidebar/drag.ts";
 import { enterInsertsNewline, shortcut, size, submitsOnEnter } from "./text.ts";
@@ -143,10 +145,12 @@ interface Suggestion {
 	about?: string;
 	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
 	submenu?: boolean;
-	/** `@` completion group: `"conversation"` shown above `"file"`. */
-	group?: "conversation" | "file";
+	/** `@` completion group: `"design"`, `"conversation"`, or `"file"`. */
+	group?: "design" | "conversation" | "file";
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
+	/** Target Design frame when `group === "design"`. */
+	designRef?: SentDesignChip;
 	/** Disabled suggestion (e.g. incognito `~u` conversation). */
 	disabled?: boolean;
 }
@@ -404,7 +408,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		}
 		const word = tok.token.slice(1).toLowerCase();
 		if (tok.atStart) {
-			const cmds: Suggestion[] = COMMANDS.filter((c) => c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
+			const cmds: Suggestion[] = COMMANDS.filter((c) => (!c.available || c.available()) && c.name.startsWith(word)).map((c) => ({ value: c.name, label: `/${c.name}${c.hint ? ` ${c.hint}` : ""}`, about: c.about }));
 			if ("skill:".startsWith(word)) cmds.push(skillCommandEntry(skills.length));
 			// Non-empty `/<query>` also searches skills below native commands so `/foo` finds `/skill:<pack>:foo`.
 			if (word) cmds.push(...searchSkillsForSlash(skills, word));
@@ -503,14 +507,46 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			setItems([...attached, ...convs].slice(0, 14));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
-				const found = await api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] }));
+				const [found, wsRes] = await Promise.all([
+					api.find(tab.agent, tab.session, query).catch(() => ({ files: [] as string[] })),
+					api.designWorkspaces(tab.agent).catch(() => ({ workspaces: [] as DesignWorkspaceInfo[] })),
+				]);
 				if (!wanted(id)) return;
 				for (const f of found.files) tab.files.add(f);
 				const files: Suggestion[] = found.files.filter((f) => !seen.has(f)).map((f) => ({ value: f, label: f, group: "file" }));
+				const designs: Suggestion[] = [];
+				for (const ws of wsRes.workspaces) {
+					for (const frame of ws.frames) {
+						const label = frame.label?.trim() || frame.file;
+						const hay = `${label} ${frame.file} ${ws.slug} ${ws.name}`.toLowerCase();
+						if (q && !hay.includes(q)) continue;
+						designs.push({
+							value: `design:${ws.slug}:${frame.file}`,
+							label,
+							about: `${ws.slug} · ${frame.file}`,
+							group: "design",
+							designRef: {
+								kind: "frame",
+								workspace: ws.slug,
+								workspaceName: ws.name,
+								file: frame.file,
+								label,
+								frameKind: frame.kind,
+							},
+						});
+						if (designs.length >= 6) break;
+					}
+					if (designs.length >= 6) break;
+				}
 				const fileList = [...attached, ...files];
-				const keepConvs = Math.min(convs.length, 6);
-				const takeFiles = Math.min(fileList.length, 14 - keepConvs);
-				const next = [...fileList.slice(0, takeFiles), ...convs.slice(0, 14 - takeFiles)];
+				const keepDesigns = Math.min(designs.length, 4);
+				const keepConvs = Math.min(convs.length, 5);
+				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepDesigns - keepConvs));
+				const next = [
+					...fileList.slice(0, takeFiles),
+					...designs.slice(0, keepDesigns),
+					...convs.slice(0, Math.max(0, 14 - takeFiles - keepDesigns)),
+				];
 				if (next.length) {
 					setKind("file");
 					setItems(next);
@@ -558,8 +594,9 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		const before = text.slice(0, cursor);
 		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
-		if (s.group === "conversation" && s.ref) {
-			store.addReference(tab, s.ref);
+		if ((s.group === "design" && s.designRef) || (s.group === "conversation" && s.ref)) {
+			if (s.group === "design" && s.designRef) tab.addDesignRef(s.designRef);
+			else if (s.ref) store.addReference(tab, s.ref);
 			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
 			const whole = lead + after;
 			set(whole);
@@ -625,7 +662,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 			? ghostSuggestion({
 					text,
 					skills: activeSkills,
-					commands: COMMANDS,
+					commands: COMMANDS.filter((c) => !c.available || c.available()),
 					activeSuggestion,
 					history: text && !activeSuggestion && !text.includes("\n") ? [...tab.items.flatMap((i) => (i.t === "user" && !i.from ? [i.text] : [])), ...tab.inputs] : undefined,
 					suggestedReply: replyCandidate,
@@ -636,10 +673,10 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		if (ghostRef.current && area.current) ghostRef.current.scrollTop = area.current.scrollTop;
 	}, [ghost?.suffix, text]);
 
-	const acceptGhost = (): boolean => {
+	const acceptGhost = (fromButton = false): boolean => {
 		const el = area.current;
 		if (!el || !ghost?.accept) return false;
-		if (el.selectionStart !== text.length || el.selectionEnd !== text.length) return false;
+		if (!fromButton && (el.selectionStart !== text.length || el.selectionEnd !== text.length)) return false;
 		if ((kind === "slash" || kind === "skill") && items.length && ghost.source === "command") {
 			const s = currentItem(highlighted.current) ?? items[0];
 			if (!s) return false;
@@ -654,8 +691,14 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 		void suggest(next, next.length);
 		return true;
 	};
+	const disconnected = store.opened && !store.connected;
+	const sendPaused = Boolean(store.connectionNotice);
 	const send = async (whenBusy: "steer" | "queue") => {
 		if (tab.starting || !hasMessage) return;
+		if (disconnected) {
+			store.revealReconnecting();
+			return;
+		}
 		const value = text.trim();
 		const skillRun = isSkillInvocation(value);
 		const command = value.startsWith("/") && !value.startsWith("//") && !skillRun;
@@ -924,7 +967,7 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 					</ScrollArea>
 				) : null}
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", over === "reference" && "ring-2 ring-info/70")}>
-					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
+					{questionChips.length || tab.attachments.length || tab.quotes.length || tab.references.length || tab.designRefs.length || tab.design.pins.length || (tab.design.open && tab.design.selection) || over ? (
 						<InputGroupAddon align="block-start" className={cn("flex-col items-stretch", replying && "[@media(max-height:32rem)]:gap-1 [@media(max-height:32rem)]:py-0!")}>
 							{/* Question answers, design pins/selection, quotes, references and files, as a stock row of attachments; the reply being written under them. */}
 							<AttachmentGroup
@@ -982,65 +1025,36 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 								);
 							})}
 							{tab.design.open && tab.design.selection ? (
-								<Chip size="sm" data-slot="design-selection-chip">
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<AttachmentTrigger
-													onMouseDown={(e) => e.preventDefault()}
-													onClick={() => {
-														const sel = tab.design.selection!;
-														if (sel.source !== "browser") store.focusDesignElement(tab, sel.file, sel.nodeId);
-														else (store.setCodeView("browser"), store.open("code"));
-													}}
-													aria-label="Jump to selected element"
-												/>
-											}
-										/>
-										<TooltipContent>Selected in Design ({tab.design.selection.selector}) — the agent sees this automatically</TooltipContent>
-									</HoverTooltip>
-									<AttachmentMedia><CrosshairIcon /></AttachmentMedia>
-									<AttachmentContent>
-										<AttachmentTitle>&lt;{tab.design.selection.tag}&gt;{tab.design.selection.id ? `#${tab.design.selection.id}` : ""}</AttachmentTitle>
-										<AttachmentDescription>{tab.design.selection.source === "browser" ? (tab.design.selection.file || "browser") : `${tab.design.selection.file}${tab.design.selection.lines ? `:${tab.design.selection.lines.start}` : ""}`}</AttachmentDescription>
-									</AttachmentContent>
-									<AttachmentActions>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentAction onClick={() => void store.updateDesign(tab, { selection: null })} aria-label="Clear selected element" />}><XIcon /></TooltipTrigger>
-											<TooltipContent>Clear selection</TooltipContent>
-										</HoverTooltip>
-									</AttachmentActions>
-								</Chip>
+								<DesignChip
+									agent={tab.agent}
+									data-chip="design-selection-chip"
+									{...sentDesignChipProps(selectionToDesignChip(tab.design.selection, tab.design.workspace))}
+									onOpen={() => {
+										const sel = tab.design.selection!;
+										store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: sel.file, nodeId: sel.nodeId, selector: sel.selector, lines: sel.lines, source: sel.source });
+									}}
+									onRemove={() => void store.updateDesign(tab, { selection: null })}
+								/>
 							) : null}
 							{tab.design.pins.map((pin, idx) => (
-								<Chip size="sm" key={`pin:${pin.id}`} data-slot="design-pin-chip" data-pin={idx + 1}>
-									<HoverTooltip>
-										<TooltipTrigger
-											render={
-												<AttachmentTrigger
-													onMouseDown={(e) => e.preventDefault()}
-													onClick={() => {
-														if (pin.source !== "browser") store.focusDesignElement(tab, pin.file, pin.nodeId);
-														else (store.setCodeView("browser"), store.open("code"));
-													}}
-													aria-label={`Jump to annotation #${idx + 1}`}
-												/>
-											}
-										/>
-										<TooltipContent>#{idx + 1} {pin.selector}: {pin.note}</TooltipContent>
-									</HoverTooltip>
-									<AttachmentMedia><MapPinIcon /></AttachmentMedia>
-									<AttachmentContent>
-										<AttachmentTitle>#{idx + 1} &lt;{pin.tag}&gt; · {pin.note}</AttachmentTitle>
-										<AttachmentDescription>{pin.source === "browser" ? (pin.file || "browser") : `${pin.file}${pin.lines ? `:${pin.lines.start}` : ""}`}</AttachmentDescription>
-									</AttachmentContent>
-									<AttachmentActions>
-										<HoverTooltip>
-											<TooltipTrigger render={<AttachmentAction onClick={() => void store.removeDesignPin(tab, pin.id)} aria-label={`Remove annotation #${idx + 1}`} />}><XIcon /></TooltipTrigger>
-											<TooltipContent>Remove annotation #{idx + 1}</TooltipContent>
-										</HoverTooltip>
-									</AttachmentActions>
-								</Chip>
+								<DesignChip
+									key={`pin:${pin.id}`}
+									agent={tab.agent}
+									data-chip="design-pin-chip"
+									{...sentDesignChipProps(pinToDesignChip(pin, tab.design.workspace), { index: idx })}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: tab.design.workspace, file: pin.file, nodeId: pin.nodeId, selector: pin.selector, lines: pin.lines, source: pin.source })}
+									onRemove={() => void store.removeDesignPin(tab, pin.id)}
+								/>
+							))}
+							{tab.designRefs.map((ref) => (
+								<DesignChip
+									key={`design-ref:${ref.workspace ?? ""}:${ref.file}`}
+									agent={tab.agent}
+									data-chip="design-ref-chip"
+									{...sentDesignChipProps(ref)}
+									onOpen={() => store.focusDesignTarget(tab, { workspace: ref.workspace, file: ref.file || undefined })}
+									onRemove={() => tab.removeDesignRef(ref.workspace, ref.file)}
+								/>
 							))}
 							{tab.quotes.map((q, i) => (
 								<QuoteChip
@@ -1177,12 +1191,11 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									data-slot="composer-ghost"
 									data-source={ghost.source}
 									aria-hidden="true"
-									className="pointer-events-none col-start-1 row-start-1 flex min-w-0 items-start gap-1.5 p-3 text-base leading-snug select-none"
+									className="pointer-events-none col-start-1 row-start-1 flex min-w-0 items-start p-3 text-base leading-snug select-none"
 								>
 									<div ref={ghostRef} className="max-h-[round(down,calc(var(--draft-max)-1.5rem),1lh)] min-w-0 overflow-hidden whitespace-pre-wrap wrap-anywhere text-muted-foreground">
 										<span className="text-transparent">{text}</span><wbr /><span className={ghost.source === "command" ? "break-all" : undefined}>{ghost.suffix}</span>
 									</div>
-									{ghost.source === "reply" && !text ? <Kbd className="shrink-0">Tab</Kbd> : null}
 								</div>
 							) : null}
 							<ComboboxPrimitive.Input
@@ -1236,7 +1249,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							<ComboboxList>
 								{kind === "file" ? (
 									(() => {
-										const fileItems = items.filter((s) => s.group !== "conversation");
+										const fileItems = items.filter((s) => s.group !== "conversation" && s.group !== "design");
+										const designItems = items.filter((s) => s.group === "design");
 										const convItems = items.filter((s) => s.group === "conversation");
 										let idx = 0;
 										return (
@@ -1252,7 +1266,20 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 														))}
 													</ComboboxGroup>
 												) : null}
-												{fileItems.length && convItems.length ? <ComboboxSeparator /> : null}
+												{fileItems.length && (designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
+												{designItems.length ? (
+													<ComboboxGroup data-group="designs">
+														<ComboboxLabel>Designs</ComboboxLabel>
+														{designItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++}>
+																<LayoutTemplateIcon className="size-3.5 shrink-0 text-primary" />
+																<span data-part="label" className="min-w-0 shrink truncate font-medium">{s.label}</span>
+																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{designItems.length && convItems.length ? <ComboboxSeparator /> : null}
 												{convItems.length ? (
 													<ComboboxGroup data-group="conversations">
 														<ComboboxLabel>Conversations</ComboboxLabel>
@@ -1333,6 +1360,29 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 							) : null}
 						</div>
 						<div className="flex shrink-0 items-center gap-1 @max-sm/bar:gap-0.5">
+							{ghost?.accept ? (
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<InputGroupButton
+												size="xs"
+												variant="secondary"
+												data-action="accept-ghost"
+												aria-label={ghost.source === "reply" && !text ? "Use suggested reply" : "Accept suggestion"}
+												onMouseDown={(e) => e.preventDefault()}
+												onClick={() => acceptGhost(true)}
+												className="relative after:absolute after:-inset-y-1.5 after:inset-x-0"
+											/>
+										}
+									>
+										<ArrowRightToLineIcon data-icon="inline-start" />
+										Tab
+									</TooltipTrigger>
+									<TooltipContent side="bottom" sideOffset={toolOffset}>
+										{ghost.source === "reply" && !text ? "Use suggested reply" : "Accept suggestion"}
+									</TooltipContent>
+								</HoverTooltip>
+							) : null}
 							<HoverTooltip>
 								<TooltipTrigger render={<InputGroupButton size="icon-sm" className="@max-sm/bar:size-7 aria-disabled:opacity-50" onClick={stash} aria-disabled={!tab.drafted || undefined} aria-label="Stash the message to bring it back later" />}><ArchiveIcon /></TooltipTrigger>
 								<TooltipContent side="bottom" sideOffset={toolOffset}>
@@ -1369,8 +1419,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 												className="rounded-full @max-sm/bar:size-7 aria-disabled:opacity-50"
 												onClick={() => void send("steer")}
 												data-action="send"
-												aria-disabled={tab.starting || !hasMessage || undefined}
-												aria-label={tab.starting ? "Starting conversation…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
+												aria-disabled={tab.starting || !hasMessage || sendPaused || undefined}
+												aria-label={tab.starting ? "Starting conversation…" : sendPaused ? "Waiting to reconnect…" : tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
 											/>
 										}
 									>
@@ -1379,6 +1429,8 @@ export function Composer({ tab, host }: { tab: Tab; host?: ComposerCardSlot }) {
 									<TooltipContent side="bottom" sideOffset={toolOffset}>
 										{tab.starting ? (
 											"Starting conversation…"
+										) : sendPaused ? (
+											"Waiting to reconnect…"
 										) : (
 											<>
 												{tab.busy ? `Send to the agent while it works · ${shortcut(newlineByDefault ? "⌥⌘↩" : "⌥↩")} queues it until the agent is done` : "Send"}
