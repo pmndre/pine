@@ -1,5 +1,5 @@
 import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
-import { type DragEvent as ReactDragEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
-import { DROP_TARGET, endZoneDrag, startZoneDrag, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDragActive, useZoneDrop, useZoneReorder } from "./drag.ts";
+import { DROP_TARGET, endZoneDrag, startZoneDrag, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDragActive, useZoneDrop, useZoneReorderStack } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
 import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, RowMore, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
@@ -150,11 +150,10 @@ function PinnedDash() {
  * Here" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
-function Pinned({ wide = false, canReorder = false, first = false }: { wide?: boolean; canReorder?: boolean; first?: boolean }) {
+function Pinned({ wide = false, canReorder = false, first = false, reorderDragging = false, reorderPlace = false }: { wide?: boolean; canReorder?: boolean; first?: boolean; reorderDragging?: boolean; reorderPlace?: "before" | "after" | false }) {
 	const s = store;
 	const entries = s.pinnedEntries();
 	const drop = usePinDrop();
-	const reorder = useZoneReorder("pinned");
 	const pinDrag = usePinDragActive();
 	const color = s.sectionColor("pinned");
 	const [coloring, setColoring] = useState(false);
@@ -189,37 +188,23 @@ function Pinned({ wide = false, canReorder = false, first = false }: { wide?: bo
 		if (picked === "only-here") s.setPinnedOnlyHere(!s.pinnedOnlyHere);
 		if (picked === "color") setColoring(true);
 	};
-	const pinHandlers = {
-		"data-drop": drop["data-drop"],
-		"data-reorder": reorder.place || undefined,
-		onDragOver: (e: ReactDragEvent) => {
-			reorder.onDragOver(e);
-			drop.onDragOver(e);
-		},
-		onDragLeave: (e: ReactDragEvent) => {
-			reorder.onDragLeave(e);
-			drop.onDragLeave(e);
-		},
-		onDrop: (e: ReactDragEvent) => {
-			reorder.onDrop(e);
-			drop.onDrop(e);
-		},
-	};
 	const container = (
 		<SidebarGroup
 			data-slot="pinned-zone"
 			data-section="pinned"
+			data-zone-reorder="pinned"
 			data-state={open ? "open" : "closed"}
 			data-pin-drag={pinDrag ? "" : undefined}
 			data-section-tinted={color ? "" : undefined}
+			data-reorder={reorderPlace || undefined}
 			style={sectionTintStyle(color)}
-			{...pinHandlers}
+			{...drop}
 			className={cn(
 				"p-0.5",
-				reorder.dragging && "opacity-50",
-				reorder.place && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-				reorder.place === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
-				reorder.place === "after" && "before:-bottom-1",
+				reorderDragging && "opacity-50",
+				reorderPlace && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
+				reorderPlace === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
+				reorderPlace === "after" && "before:-bottom-1",
 			)}
 		/>
 	);
@@ -277,6 +262,8 @@ function Pinned({ wide = false, canReorder = false, first = false }: { wide?: bo
 /** Built-in Pinned well, user-created custom zones (all reorderable together), and the ephemeral "+ New zone" drop target during drags. */
 function ZonesStack({ wide = false }: { wide?: boolean }) {
 	const s = store;
+	const stackRef = useRef<HTMLDivElement>(null);
+	const reorder = useZoneReorderStack(stackRef);
 	const pinDrag = usePinDragActive();
 	const pinnedVisible = s.pinnedEntries().length > 0;
 	const visible = s.visibleZones();
@@ -286,12 +273,27 @@ function ZonesStack({ wide = false }: { wide?: boolean }) {
 	const reorderableCount = (pinnedVisible ? 1 : 0) + visible.length;
 	const canReorder = reorderableCount > 1;
 	return (
-		<div data-slot="zones-stack" className="flex flex-col gap-1.5 px-2 pt-0.5 pb-2 empty:hidden">
+		<div ref={stackRef} data-slot="zones-stack" className="flex flex-col gap-1.5 px-2 pt-0.5 pb-2 empty:hidden">
 			{shown.map((id, i) =>
 				id === "pinned" ? (
-					<Pinned key="pinned" wide={wide} canReorder={canReorder} first={i === 0} />
+					<Pinned
+						key="pinned"
+						wide={wide}
+						canReorder={canReorder}
+						first={i === 0}
+						reorderDragging={reorder.dragging === "pinned"}
+						reorderPlace={reorder.target?.id === "pinned" ? reorder.target.place : false}
+					/>
 				) : (
-					<CustomZone key={id} zone={byId.get(id)!} wide={wide} canReorder={canReorder} first={i === 0} />
+					<CustomZone
+						key={id}
+						zone={byId.get(id)!}
+						wide={wide}
+						canReorder={canReorder}
+						first={i === 0}
+						reorderDragging={reorder.dragging === id}
+						reorderPlace={reorder.target?.id === id ? reorder.target.place : false}
+					/>
 				),
 			)}
 			<NewZoneDropSlot />
@@ -336,7 +338,7 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
  * A user-created cross-agent zone generalizing Pinned: same recessed drop well and animated dashed outline during
  * drags, defaulting to `onlyHere: true` so folding it parks its conversations out of the main list below.
  */
-function CustomZone({ zone, canReorder = false, first = false, wide = false }: { zone: Zone; canReorder?: boolean; first?: boolean; wide?: boolean }) {
+function CustomZone({ zone, canReorder = false, first = false, wide = false, reorderDragging = false, reorderPlace = false }: { zone: Zone; canReorder?: boolean; first?: boolean; wide?: boolean; reorderDragging?: boolean; reorderPlace?: "before" | "after" | false }) {
 	const s = store;
 	const entries = s.zoneEntries(zone.id);
 	const empty = entries.length === 0;
@@ -347,7 +349,6 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false }: {
 	const [renaming, setRenaming] = useState(false);
 	const [coloring, setColoring] = useState(false);
 	const drop = useZoneDrop(zone.id);
-	const reorder = useZoneReorder(zone.id);
 	const zoneDrag = useZoneDragActive(zone.id);
 	const showAgent = !s.soleAgent();
 	const mark = sectionStanding(s.entriesStanding(entries), open);
@@ -369,28 +370,12 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false }: {
 		if (picked === "remove") void s.removeZone(zone.id);
 	};
 
-	const zoneHandlers = {
-		"data-drop": drop["data-drop"],
-		"data-reorder": reorder.place || undefined,
-		onDragOver: (e: ReactDragEvent) => {
-			reorder.onDragOver(e);
-			drop.onDragOver(e);
-		},
-		onDragLeave: (e: ReactDragEvent) => {
-			reorder.onDragLeave(e);
-			drop.onDragLeave(e);
-		},
-		onDrop: (e: ReactDragEvent) => {
-			reorder.onDrop(e);
-			drop.onDrop(e);
-		},
-	};
 	const wellClass = cn(
 		"p-0.5",
-		reorder.dragging && "opacity-50",
-		reorder.place && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-		reorder.place === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
-		reorder.place === "after" && "before:-bottom-1",
+		reorderDragging && "opacity-50",
+		reorderPlace && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
+		reorderPlace === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
+		reorderPlace === "after" && "before:-bottom-1",
 	);
 
 	const header = (
@@ -461,11 +446,13 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false }: {
 				data-slot="pinned-zone"
 				data-section={`zone:${zone.id}`}
 				data-zone-id={zone.id}
+				data-zone-reorder={zone.id}
 				data-empty=""
 				data-pin-drag={zoneDrag ? "" : undefined}
 				data-section-tinted={color ? "" : undefined}
+				data-reorder={reorderPlace || undefined}
 				style={sectionTintStyle(color)}
-				{...zoneHandlers}
+				{...drop}
 				className={wellClass}
 			>
 				{zoneDrag ? <PinnedDash /> : null}
@@ -479,11 +466,13 @@ function CustomZone({ zone, canReorder = false, first = false, wide = false }: {
 			data-slot="pinned-zone"
 			data-section={`zone:${zone.id}`}
 			data-zone-id={zone.id}
+			data-zone-reorder={zone.id}
 			data-state={open ? "open" : "closed"}
 			data-pin-drag={zoneDrag ? "" : undefined}
 			data-section-tinted={color ? "" : undefined}
+			data-reorder={reorderPlace || undefined}
 			style={sectionTintStyle(color)}
-			{...zoneHandlers}
+			{...drop}
 			className={wellClass}
 		/>
 	);

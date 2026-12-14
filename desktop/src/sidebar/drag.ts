@@ -113,55 +113,92 @@ function zoneDestIndex(fromIndex: number, targetIndex: number, place: "before" |
 	return fromIndex < raw ? raw - 1 : raw;
 }
 
-/** Drop-reorder target for Pinned or a custom zone well while another zone's header is being dragged. */
-export function useZoneReorder(zoneId: string) {
-	const [place, setPlace] = useState<"before" | "after" | false>(false);
-	const activeZone = useSyncExternalStore(subscribeDrag, () => draggingZone, () => undefined);
-	const targetDest = (e: ReactDragEvent): { fromId: string; place: "before" | "after"; dest: number } | undefined => {
-		if (!draggingZone || draggingZone === zoneId) return undefined;
-		const order = store.zoneOrder();
-		const fromIndex = order.indexOf(draggingZone);
-		const targetIndex = order.indexOf(zoneId);
-		if (fromIndex < 0 || targetIndex < 0) return undefined;
-		const at = e.currentTarget.getBoundingClientRect();
-		let side: "before" | "after" = e.clientY < at.top + at.height / 2 ? "before" : "after";
-		let dest = zoneDestIndex(fromIndex, targetIndex, side);
-		// Hovering an adjacent zone's near half would be a no-op; snap to the opposite edge so the whole zone is a drop target.
-		if (dest === fromIndex) {
-			side = side === "before" ? "after" : "before";
-			dest = zoneDestIndex(fromIndex, targetIndex, side);
+export interface ZoneDropTarget {
+	id: string;
+	place: "before" | "after";
+	dest: number;
+}
+
+/**
+ * Resolve which zone edge to highlight and which unified index to move `fromId` to for a given pointer `clientY`.
+ * Projected over the whole window rather than per-zone bounds so overshooting above the first zone, below the last
+ * zone, across inter-zone gaps, or sideways never cuts off the drag. Dropping back onto the dragged zone cancels.
+ */
+function zoneTargetAt(stack: HTMLElement, fromId: string, clientY: number): ZoneDropTarget | undefined {
+	const order = store.zoneOrder();
+	const fromIndex = order.indexOf(fromId);
+	if (fromIndex < 0) return undefined;
+	const items = [...stack.querySelectorAll<HTMLElement>("[data-zone-reorder]")]
+		.map((el) => {
+			const id = el.dataset.zoneReorder!;
+			const rect = el.getBoundingClientRect();
+			return { id, top: rect.top, bottom: rect.bottom, mid: rect.top + rect.height / 2 };
+		})
+		.filter((it) => it.bottom > it.top);
+	const fromPos = items.findIndex((it) => it.id === fromId);
+	if (fromPos < 0) return undefined;
+	const self = items[fromPos];
+	if (clientY >= self.top && clientY <= self.bottom) return undefined;
+	if (clientY < self.top) {
+		const above = items.slice(0, fromPos);
+		if (!above.length) return undefined;
+		const picked = above.find((it) => clientY < it.mid) ?? above[above.length - 1];
+		const targetIndex = order.indexOf(picked.id);
+		if (targetIndex < 0) return undefined;
+		const dest = zoneDestIndex(fromIndex, targetIndex, "before");
+		return dest === fromIndex ? undefined : { id: picked.id, place: "before", dest };
+	}
+	const below = items.slice(fromPos + 1);
+	if (!below.length) return undefined;
+	const picked = [...below].reverse().find((it) => clientY > it.mid) ?? below[0];
+	const targetIndex = order.indexOf(picked.id);
+	if (targetIndex < 0) return undefined;
+	const dest = zoneDestIndex(fromIndex, targetIndex, "after");
+	return dest === fromIndex ? undefined : { id: picked.id, place: "after", dest };
+}
+
+/**
+ * Window-wide reorder tracker for the zones stack (`Pinned` + custom zones) while a zone header is being dragged.
+ * Listens on `document` in the capture phase so dragging past the stack's edges or across gaps stays active.
+ */
+export function useZoneReorderStack(stack: RefObject<HTMLElement | null>): { dragging: string | undefined; target: ZoneDropTarget | undefined } {
+	const draggingId = useSyncExternalStore(subscribeDrag, () => draggingZone, () => undefined);
+	const [target, setTarget] = useState<ZoneDropTarget | undefined>(undefined);
+	useEffect(() => {
+		if (!draggingId) {
+			setTarget(undefined);
+			return;
 		}
-		if (dest === fromIndex) return undefined;
-		return { fromId: draggingZone, place: side, dest };
-	};
-	return {
-		dragging: activeZone === zoneId,
-		place: activeZone && activeZone !== zoneId ? place : false,
-		onDragOver: (e: ReactDragEvent) => {
-			if (!draggingZone) return;
-			const next = targetDest(e);
-			if (!next) return setPlace(false);
+		const onDragOver = (e: DragEvent) => {
+			if (!draggingZone || !stack.current) return;
+			const next = zoneTargetAt(stack.current, draggingZone, e.clientY);
 			e.preventDefault();
 			e.stopPropagation();
-			e.dataTransfer.dropEffect = "move";
-			setPlace(next.place);
-		},
-		onDragLeave: (e: ReactDragEvent) => {
+			if (e.dataTransfer) e.dataTransfer.dropEffect = next ? "move" : "none";
+			setTarget((prev) => (prev?.id === next?.id && prev?.place === next?.place && prev?.dest === next?.dest ? prev : next));
+		};
+		const onDrop = (e: DragEvent) => {
 			if (!draggingZone) return;
-			if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setPlace(false);
-		},
-		onDrop: (e: ReactDragEvent) => {
-			if (!draggingZone) return;
-			const next = targetDest(e);
-			setPlace(false);
+			const fromId = draggingZone;
+			const next = stack.current ? zoneTargetAt(stack.current, fromId, e.clientY) : undefined;
 			draggingZone = undefined;
 			emitDrag();
-			if (!next) return;
+			setTarget(undefined);
 			e.preventDefault();
 			e.stopPropagation();
-			void store.moveZone(next.fromId, next.dest);
-		},
-	};
+			if (next) void store.moveZone(fromId, next.dest);
+		};
+		const onEnd = () => setTarget(undefined);
+		document.addEventListener("dragover", onDragOver, true);
+		document.addEventListener("drop", onDrop, true);
+		document.addEventListener("dragend", onEnd, true);
+		return () => {
+			document.removeEventListener("dragover", onDragOver, true);
+			document.removeEventListener("drop", onDrop, true);
+			document.removeEventListener("dragend", onEnd, true);
+		};
+	}, [draggingId, stack]);
+	return { dragging: draggingId, target: draggingId ? target : undefined };
 }
 
 /**
