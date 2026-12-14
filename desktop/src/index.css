@@ -1234,6 +1234,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 [data-slot="sticky-user-turn"] {
 	display: flex;
+	/* Match `ChatScrollViewport`'s top 1rem `scroll-fade` mask so a docking bubble emerging from
+	   `y = 0..16px` matches the real bubble pixel-for-pixel while resting `pt-4` (`16px`) stays 100% opaque. */
+	mask-image: linear-gradient(to bottom, transparent 0, #000 0.875rem);
 }
 [data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
 	opacity: 0;
@@ -1277,6 +1280,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	height: auto;
 	-webkit-line-clamp: unset;
 	transition: none;
+}
+[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="scroll-area-viewport"] {
+	overflow: visible;
 }
 [data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="scroll-area-scrollbar"] {
 	display: none;

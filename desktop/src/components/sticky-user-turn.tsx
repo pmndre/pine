@@ -140,7 +140,7 @@ const EXPANDED_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-[min(22rem,55cqh
 // Align `top-4` (16px) right below `ChatScrollViewport`'s 1rem top `scroll-fade` mask so the real
 // bubble hands off at 100% opacity with zero top-edge pop.
 const DOCK_TOP_PX = 16;
-const HYSTERESIS_PX = 4;
+const HYSTERESIS_PX = 12;
 const MORPH_DURATION_MS = 300;
 const MORPH_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
@@ -349,16 +349,16 @@ export function StickyUserTurn({
 				if (toRect.width <= 0 || toRect.height <= 0) return;
 				restingStuckHeight = Math.min(toRect.height, 64);
 
-				// Start no higher than `DOCK_TOP_PX` so the sticky bubble never pops opaque inside
-				// `ChatScrollViewport`'s top 1rem `scroll-fade` mask.
+				// Start at the real bubble's exact visible top (`vpRect.top` when already scrolled past
+				// the top edge) — `[data-slot="sticky-user-turn"]` shares the same top fade mask as
+				// `ChatScrollViewport`, so pixels in `0..16px` hand off seamlessly with zero flash.
 				const dx = clamp(fromBox.right - toRect.right, -64, 64);
-				const visTop = Math.max(vpRect.top + DOCK_TOP_PX, fromBox.top);
+				const visTop = Math.max(vpRect.top, fromBox.top);
 				const fromH = clamp(fromBox.bottom - visTop, toRect.height, 120);
-				const startTop = fromBox.top >= vpRect.top + DOCK_TOP_PX ? fromBox.top : fromBox.bottom - fromH;
-				const dy = clamp(startTop - toRect.top, -16, 48);
+				const startTop = fromBox.top >= vpRect.top ? fromBox.top : fromBox.bottom - fromH;
+				const dy = clamp(startTop - toRect.top, -24, 48);
 				const toStyle = window.getComputedStyle(bubble);
 				const toShadow = toStyle.boxShadow && toStyle.boxShadow !== "none" ? toStyle.boxShadow : "0 1px 2px 0 rgb(0 0 0 / 0.14)";
-				const toBorder = toStyle.borderColor || "transparent";
 
 				// Unclamp plain text during the dock morph so lines below line 1 stay visible while
 				// the bubble compresses to 1 line and the text rewinds back up to line 1.
@@ -381,14 +381,12 @@ export function StickyUserTurn({
 							...(animateWidth ? { width: `${fromBox.width}px` } : null),
 							...(animateHeight ? { height: `${fromH}px` } : null),
 							boxShadow: "0 0 0 0 transparent",
-							borderColor: "transparent",
 						},
 						{
 							transform: "translate3d(0, 0, 0)",
 							...(animateWidth ? { width: `${toRect.width}px` } : null),
 							...(animateHeight ? { height: `${toRect.height}px` } : null),
 							boxShadow: toShadow,
-							borderColor: toBorder,
 						},
 					],
 					{ duration: MORPH_DURATION_MS, easing: MORPH_EASING, fill: animateSize ? "forwards" : "none" },
@@ -549,7 +547,7 @@ export function StickyUserTurn({
 			data-slot="sticky-user-turn"
 			data-always-visible={alwaysVisible ? "" : undefined}
 			aria-hidden={!alwaysVisible || undefined}
-			className={cn("pointer-events-none absolute inset-x-0 top-4 z-10", className)}
+			className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 pt-4", className)}
 		>
 			<div className="mx-auto flex w-full max-w-3xl justify-end px-7">
 				<div
@@ -563,7 +561,7 @@ export function StickyUserTurn({
 						data-expandable={summary.expandable ? "" : undefined}
 						data-expanded={tappedOpen ? "" : undefined}
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-border/45 bg-muted px-3 py-2 text-read leading-relaxed text-foreground shadow-sm transition-[border-color,box-shadow] duration-200 group-hover/sticky-control:border-border/80 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:border-border/80 group-focus-within/sticky-control:shadow-md"
+						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl bg-muted px-3 py-2 text-read leading-relaxed text-foreground ring-1 ring-border/45 shadow-sm transition-shadow duration-200 group-hover/sticky-control:ring-border/80 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:ring-border/80 group-focus-within/sticky-control:shadow-md"
 					>
 						{isPlainTextOnly ? (
 							<ScrollArea className={EXPANDED_SCROLL_CLASS}>
