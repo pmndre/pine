@@ -1,24 +1,29 @@
-import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, LayersIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Input } from "@/components/ui/input";
 import { SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarMenu, SidebarMenuButton } from "@/components/ui/sidebar";
 import { Kbd } from "@/components/ui/kbd";
 import { Toggle } from "@/components/ui/toggle";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { contextMenu } from "@/components/page-menu";
+import { SectionColorPicker } from "@/components/section-color-picker";
 import { StatusMark } from "@/components/status-mark";
+import type { Zone } from "../api.ts";
 import { type ConversationNode, sectionStanding, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
+import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
-import { DROP_TARGET, useDragScroll, useDrop, usePinDragActive, usePinDrop } from "./drag.ts";
+import { DROP_TARGET, useAnyZoneDragActive, useDragScroll, useDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDragActive, useZoneDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowSlot, rowsPick, WideSlot } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, RowMore, rowSlot, rowsPick, UNDER_ACTIONS, WideSlot } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Like the empty state, start a draft whose agent can still be changed before sending. */
@@ -82,7 +87,7 @@ export function AllBody() {
 				</LensEmpty>
 			) : (
 				<>
-					<Pinned wide={nodes[0]?.kind === "agent"} />
+					<ZonesStack wide={nodes[0]?.kind === "agent"} />
 					<ConversationNodes nodes={nodes} depth={0} />
 				</>
 			)}
@@ -229,6 +234,248 @@ function Pinned({ wide = false }: { wide?: boolean }) {
 				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
+	);
+}
+
+/** Built-in Pinned well, user-created custom zones, and the ephemeral "+ New zone" drop target during drags. */
+function ZonesStack({ wide = false }: { wide?: boolean }) {
+	const s = store;
+	const visible = s.visibleZones();
+	const total = s.zones.length;
+	return (
+		<>
+			<Pinned wide={wide} />
+			{visible.map((zone) => (
+				<CustomZone key={zone.id} zone={zone} index={s.zones.findIndex((z) => z.id === zone.id)} total={total} wide={wide} />
+			))}
+			<NewZoneDropSlot />
+		</>
+	);
+}
+
+/** Inline input for renaming a custom zone in place (double-click on header or Rename… from its menu). */
+function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | undefined) => void }) {
+	const [value, setValue] = useState(name);
+	const ended = useRef(false);
+	const finish = (keep: boolean) => {
+		if (ended.current) return;
+		ended.current = true;
+		const to = value.trim();
+		onDone(keep && to && to !== name ? to : undefined);
+	};
+	return (
+		<Input
+			autoFocus
+			data-field="rename-zone"
+			aria-label={`New name for ${name}`}
+			className="h-6 min-w-0 flex-1 px-1.5 text-xs"
+			value={value}
+			onFocus={(e) => e.currentTarget.select()}
+			onChange={(e) => setValue(e.target.value)}
+			onClick={(e) => e.stopPropagation()}
+			onDoubleClick={(e) => e.stopPropagation()}
+			onPointerDown={(e) => e.stopPropagation()}
+			onKeyDown={(e) => {
+				e.stopPropagation();
+				if (e.nativeEvent.isComposing) return;
+				if (e.key === "Enter") (e.preventDefault(), finish(true));
+				if (e.key === "Escape") (e.preventDefault(), finish(false));
+			}}
+			onBlur={() => finish(true)}
+		/>
+	);
+}
+
+/**
+ * A user-created cross-agent zone generalizing Pinned: same recessed drop well and animated dashed outline during
+ * drags, defaulting to `onlyHere: true` so folding it parks its conversations out of the main list below.
+ */
+function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: number; total: number; wide?: boolean }) {
+	const s = store;
+	const entries = s.zoneEntries(zone.id);
+	const empty = entries.length === 0;
+	const searching = s.isSearching();
+	const open = !empty && (searching || s.sectionOpen(`zone:${zone.id}`));
+	const colorKey = zoneSectionKey(zone.id);
+	const color = s.sectionColor(colorKey);
+	const [renaming, setRenaming] = useState(false);
+	const [coloring, setColoring] = useState(false);
+	const drop = useZoneDrop(zone.id);
+	const zoneDrag = useZoneDragActive(zone.id);
+	const showAgent = !s.soleAgent();
+	const mark = sectionStanding(s.entriesStanding(entries), open);
+
+	const menu = async (where?: { x: number; y: number }) => {
+		const picked = await contextMenu(
+			[
+				{ id: "rename", label: "Rename…" },
+				{ id: "only-here", label: "Show Only Here", checked: zone.onlyHere },
+				{ id: "color", label: "Color…" },
+				...(index > 0 ? [{ id: "move-up", label: "Move Up" }] : []),
+				...(index < total - 1 ? [{ id: "move-down", label: "Move Down" }] : []),
+				{ id: "sep", label: "", separator: true },
+				{ id: "remove", label: "Remove Zone", danger: true },
+			],
+			where,
+		);
+		if (picked === "rename") setRenaming(true);
+		if (picked === "only-here") void s.setZoneOnlyHere(zone.id, !zone.onlyHere);
+		if (picked === "color") setColoring(true);
+		if (picked === "move-up") void s.moveZone(zone.id, "up");
+		if (picked === "move-down") void s.moveZone(zone.id, "down");
+		if (picked === "remove") void s.removeZone(zone.id);
+	};
+
+	const header = (
+		<div
+			className="group/menu-item relative flex items-center"
+			onContextMenu={(e) => {
+				e.preventDefault();
+				void menu();
+			}}
+		>
+			<SectionColorPicker
+				label={zone.name}
+				color={color}
+				open={coloring}
+				onOpenChange={setColoring}
+				onChange={(next) => s.setSectionColor(colorKey, next)}
+				trigger={<span aria-hidden tabIndex={-1} className="pointer-events-none absolute top-1 left-2 size-6" />}
+			/>
+			{renaming ? (
+				<div className="flex h-8 w-full items-center gap-2 px-1.5">
+					<span data-slot="row-slot" className={rowSlot(wide)}><LayersIcon className="size-3.5! text-faint" /></span>
+					<ZoneNameInput
+						name={zone.name}
+						onDone={(to) => {
+							setRenaming(false);
+							if (to) void s.renameZone(zone.id, to);
+						}}
+					/>
+				</div>
+			) : (
+				<>
+					<SidebarGroupLabel
+						render={searching || empty ? undefined : <CollapsibleTrigger />}
+						onDoubleClick={(e) => {
+							e.stopPropagation();
+							setRenaming(true);
+						}}
+						className={cn(
+							"w-full gap-2 px-1.5 text-left",
+							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+							open ? "pr-24" : "pr-8",
+						)}
+					>
+						<span data-slot="row-slot" className={rowSlot(wide)}><LayersIcon className="size-3.5! text-faint" /></span>
+						<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
+							<span data-slot="zone-label" className="truncate">{zone.name}</span>
+							{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+						</span>
+						{!open ? (
+							<span className={cn("ml-auto flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums text-faint", UNDER_ACTIONS)}>
+								{mark ? <StatusMark standing={mark} /> : null}
+								<span>{entries.length}</span>
+							</span>
+						) : mark ? (
+							<StatusMark standing={mark} className="ml-1" />
+						) : null}
+					</SidebarGroupLabel>
+					{open ? (
+						<HoverTooltip>
+							<TooltipTrigger
+								render={
+									<Toggle
+										size="sm"
+										pressed={zone.onlyHere}
+										onPressedChange={(pressed) => void s.setZoneOnlyHere(zone.id, pressed)}
+										aria-label={`Show conversations in ${zone.name} only here`}
+										data-zone-action="only-here"
+										className="absolute right-6.5 h-5.5 min-w-0 cursor-pointer gap-1 rounded-md border border-transparent px-1.5 text-xs font-medium text-faint hover:text-muted-foreground has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3"
+									/>
+								}
+							>
+								{zone.onlyHere ? <CheckIcon data-icon="inline-start" className="text-muted-foreground" /> : null}
+								<span>Only here</span>
+							</TooltipTrigger>
+							<TooltipContent side="bottom">
+								{zone.onlyHere
+									? `Conversations in ${zone.name} are hidden from the list below`
+									: `Show conversations in ${zone.name} only here (hide from the list below)`}
+							</TooltipContent>
+						</HoverTooltip>
+					) : null}
+					<RowMore title={zone.name} tip={`Rename, color or remove ${zone.name}`} data-zone-action="more" onMenu={menu} />
+				</>
+			)}
+		</div>
+	);
+
+	if (empty) {
+		return (
+			<SidebarGroup
+				data-slot="pinned-zone"
+				data-section={`zone:${zone.id}`}
+				data-zone-id={zone.id}
+				data-empty=""
+				data-pin-drag={zoneDrag ? "" : undefined}
+				data-section-tinted={color ? "" : undefined}
+				style={sectionTintStyle(color)}
+				{...drop}
+				className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
+			>
+				{zoneDrag ? <PinnedDash /> : null}
+				{header}
+			</SidebarGroup>
+		);
+	}
+
+	const container = (
+		<SidebarGroup
+			data-slot="pinned-zone"
+			data-section={`zone:${zone.id}`}
+			data-zone-id={zone.id}
+			data-state={open ? "open" : "closed"}
+			data-pin-drag={zoneDrag ? "" : undefined}
+			data-section-tinted={color ? "" : undefined}
+			style={sectionTintStyle(color)}
+			{...drop}
+			className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
+		/>
+	);
+
+	return (
+		<Collapsible open={open} onOpenChange={() => !searching && s.toggleSection(`zone:${zone.id}`)} render={container}>
+			{zoneDrag ? <PinnedDash /> : null}
+			{header}
+			<CollapsibleContent>
+				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
+					<WideSlot value={wide}>
+						<EntryRows label={`Conversations in ${zone.name}`} entries={entries} showAgent={showAgent} inPinned />
+					</WideSlot>
+				</SidebarGroupContent>
+			</CollapsibleContent>
+		</Collapsible>
+	);
+}
+
+/** Ephemeral drop target shown below existing zones while dragging conversations: drops create an auto-named zone immediately. */
+function NewZoneDropSlot() {
+	const active = useAnyZoneDragActive();
+	const drop = useNewZoneDrop();
+	if (!active) return null;
+	return (
+		<div
+			data-slot="pinned-zone"
+			data-section="new-zone"
+			data-pin-drag=""
+			{...drop}
+			className="mx-2 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+		>
+			<PinnedDash />
+			<PlusIcon className="size-3.5! shrink-0" />
+			<span>New zone</span>
+		</div>
 	);
 }
 

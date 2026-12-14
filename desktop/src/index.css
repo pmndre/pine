@@ -982,7 +982,9 @@ button.group\/tile:enabled:active > [data-slot="card"],
 [data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-name"],
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > svg,
 [data-section-tinted] > [data-slot="sidebar-menu"] :is([data-sidebar="menu-button"], [data-sidebar="group-label"]) > [data-slot="row-slot"] > svg,
-[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg {
+[data-section-tinted] > [data-slot="sidebar-menu"] [data-slot="agent-label"] > svg,
+[data-slot="pinned-zone"][data-section-tinted] [data-slot="zone-label"],
+[data-slot="pinned-zone"][data-section-tinted] [data-slot="sidebar-group-label"] > [data-slot="row-slot"] > svg {
 	color: var(--section-ink);
 }
 
@@ -1178,6 +1180,27 @@ html.dark[data-sunk-floor="true"][data-translucent="true"] [data-slot="pinned-zo
 }
 html[data-translucent="true"] [data-slot="pinned-zone"] [data-slot="sidebar-group-label"] {
 	--sidebar-accent: var(--sidebar);
+}
+[data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 6%, color-mix(in srgb, var(--foreground) 4%, var(--sunk)));
+	box-shadow:
+		inset 0 1px 4px color-mix(in srgb, var(--foreground) 8%, transparent),
+		inset 0 0 0 1px color-mix(in srgb, var(--section-tint) 22%, var(--line-soft));
+}
+.dark [data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 7%, color-mix(in srgb, black 34%, var(--sunk)));
+	box-shadow:
+		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
+		inset 0 0 0 1px color-mix(in srgb, var(--section-tint) 20%, transparent);
+}
+html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--foreground) 4.5%, var(--sunk)));
+	box-shadow:
+		inset 0 1.5px 5px rgb(0 0 0 / 0.55),
+		inset 0 0 0 1px color-mix(in srgb, var(--section-tint) 24%, var(--sunk));
+}
+html[data-translucent="true"] [data-slot="pinned-zone"][data-section-tinted] {
+	background-color: color-mix(in srgb, var(--section-tint) 8%, color-mix(in srgb, var(--sunk) 55%, transparent));
 }
 [data-slot="pinned-zone"][data-pin-drag] {
 	box-shadow: inset 0 1px 4px color-mix(in srgb, var(--foreground) 7%, transparent);

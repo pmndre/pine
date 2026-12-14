@@ -48,7 +48,9 @@ export function ConversationGroup({ agent, name, folder, rows, sectionKey, child
 	const drop = useDrop(agent, name);
 	const standing = sectionStanding(s.standing(agent, rows.map((r) => r.c.session)), !folded);
 	// What a drag of the group holds: its conversations, each with its branches (which go where it goes).
-	const held = rows.filter((r) => r.depth === 0 && !r.c.session.endsWith("~u")).map((r) => ({ agent, session: r.c.session, group: r.c.group, pinned: r.c.pinned }));
+	const held = rows
+		.filter((r) => r.depth === 0 && !r.c.session.endsWith("~u"))
+		.map((r) => ({ agent, session: r.c.session, group: r.c.group, pinned: r.c.pinned, zone: s.zoneOf(agent, r.c.session) ?? r.c.zone }));
 	const menu = async (where?: { x: number; y: number }) => {
 		const picked = await contextMenu(
 			[

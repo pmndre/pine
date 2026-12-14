@@ -2,12 +2,13 @@ import { type DragEvent as ReactDragEvent, type RefObject, useEffect, useState, 
 import { store } from "../model.ts";
 import { plural } from "../text.ts";
 
-/** A conversation held in a drag: whose it is, the group it is in, whether it is pinned. */
+/** A conversation held in a drag: whose it is, the group it is in, whether it is pinned, and its custom zone if any. */
 export interface Held {
 	agent: string;
 	session: string;
 	group?: string;
 	pinned: boolean;
+	zone?: string;
 }
 
 /** The conversations being dragged in the side bar: one, or the selection. One window, one drag: nothing of it rides on the event, which other pages could read. */
@@ -29,6 +30,16 @@ export const dragActive = () => Boolean(dragging);
 /** Reactive flag: true while an in-window drag holds at least one unpinned conversation that can be dropped onto Pinned. */
 export function usePinDragActive(): boolean {
 	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.some((h) => !h.pinned)), () => false);
+}
+
+/** Reactive flag: true while an in-window drag holds at least one conversation not already in `zoneId`. */
+export function useZoneDragActive(zoneId: string): boolean {
+	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.some((h) => h.zone !== zoneId)), () => false);
+}
+
+/** Reactive flag: true while any conversations are being dragged in the side bar (reveals the "+ New zone" drop well). */
+export function useAnyZoneDragActive(): boolean {
+	return useSyncExternalStore(subscribeDrag, () => Boolean(dragging?.length), () => false);
 }
 
 /** Conversations currently held in an in-window sidebar drag (read-only view). */
@@ -135,6 +146,22 @@ export function usePinDrop() {
 	return useTarget(
 		(held) => held.some((h) => !h.pinned),
 		(held) => void store.pinMany(held.filter((h) => !h.pinned), true),
+	);
+}
+
+/** A custom zone takes any held conversations not already in it (from any agent, including pinned ones). */
+export function useZoneDrop(zoneId: string) {
+	return useTarget(
+		(held) => held.some((h) => h.zone !== zoneId),
+		(held) => void store.moveManyToZone(held.filter((h) => h.zone !== zoneId).map(({ agent, session }) => ({ agent, session })), zoneId),
+	);
+}
+
+/** The ephemeral "+ New zone" drop slot creates a new auto-named zone immediately with whatever was dropped onto it. */
+export function useNewZoneDrop() {
+	return useTarget(
+		(held) => held.length > 0,
+		(held) => void store.createZoneWith(held.map(({ agent, session }) => ({ agent, session }))),
 	);
 }
 
