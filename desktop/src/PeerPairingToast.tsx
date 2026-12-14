@@ -28,17 +28,17 @@ function PeerQuestionToasts() {
 	const { toasts } = useToastManager();
 	return (
 		<ToastPortal>
-			<ToastViewport className="right-4 bottom-4 flex flex-col gap-2">
+			{/* Match DevicePairing (ADR 0005): pinned below the title bar, non-swipeable, never collides with bottom notices. */}
+			<ToastViewport data-slot="peer-pairing-questions" className="top-12 bottom-auto">
 				{toasts.map((t) => (
-					<Toast key={t.id} toast={t} className="w-80">
-						<ToastContent>
-							<div className="flex items-start gap-2.5">
-								<Link2Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-								<div className="flex min-w-0 flex-1 flex-col gap-1">
-									<ToastTitle>{t.title}</ToastTitle>
-									<ToastDescription>{t.description}</ToastDescription>
-								</div>
-							</div>
+					<Toast
+						key={t.id}
+						toast={t}
+						swipeDirection={[]}
+						className="top-0 bottom-auto origin-top data-starting-style:[transform:translateY(-150%)] [&[data-ending-style]:not([data-limited]):not([data-swipe-direction])]:[transform:translateY(-150%)]"
+					>
+						<ToastContent data-slot="peer-pairing-request" className="flex-col items-stretch gap-3">
+							{t.description}
 						</ToastContent>
 					</Toast>
 				))}
@@ -78,23 +78,26 @@ export function PeerPairingToast() {
 				}
 			};
 			const toastId = peerQuestions.add({
-				title: `Pine ${req.shortId} wants to pair`,
 				timeout: 0,
 				description: (
-					<div className="flex flex-col gap-3 pt-1">
-						<p className="text-xs text-muted-foreground">
-							Confirm this code matches on the other Pine before allowing (joins sandboxed by default):
-						</p>
-						<div className="text-center font-mono text-2xl font-semibold tracking-[0.25em] tabular-nums" data-slot="peer-sas-code">
-							{req.code}
+					<>
+						<div className="flex items-start gap-3">
+							<Link2Icon aria-hidden="true" className="mt-0.5 shrink-0 text-muted-foreground" />
+							<div className="flex min-w-0 flex-1 flex-col gap-1">
+								<ToastTitle className="wrap-anywhere">Pine {req.shortId} wants to pair</ToastTitle>
+								<ToastDescription>Allow only if the other Pine shows these four digits (joins sandboxed by default):</ToastDescription>
+							</div>
 						</div>
-						<div className="flex items-center justify-end gap-2">
-							<Button size="sm" variant="outline" onClick={() => void answer(false, req)}>
+						<p data-slot="peer-sas-code" className="text-center font-mono text-3xl font-semibold tracking-widest tabular-nums select-text">
+							{req.code}
+						</p>
+						<div className="flex justify-end gap-2">
+							<Button size="sm" variant="destructive" onClick={() => void answer(false, req)}>
 								Refuse
 							</Button>
-							<AllowButton onAllow={() => void answer(true, req)} />
+							<AllowButton key={req.id} onAllow={() => void answer(true, req)} />
 						</div>
-					</div>
+					</>
 				),
 			});
 			shownIds.current.set(req.id, toastId);

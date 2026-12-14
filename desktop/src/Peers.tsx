@@ -23,16 +23,18 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSeparator, ItemTitle } from "@/components/ui/item";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { ItemGroup, ItemSeparator } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
 import { store, useModel } from "./model.ts";
-import { CONTROL, Control, Disclosure, FLUSH_LIST, PICKER, Page, PageTabPanel, PageTabs, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
+import { CONTROL, Control, DialogFields, Disclosure, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
 
 const TRUST_ITEMS: Record<PeerTrust, string> = {
@@ -741,90 +743,101 @@ function InvitePeerDialog({
 				</DialogHeader>
 
 				{created ? (
-					<div className="flex flex-col items-center gap-4 py-2">
-						<QrCode value={created.link} label="Peer invite QR code" className="w-full max-w-52 rounded-lg" />
-						<Input readOnly value={created.link} className="font-mono text-xs" />
-						<p className="text-xs text-muted-foreground">
-							Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
-						</p>
-						<DialogFooter className="w-full">
+					<>
+						<div className="flex flex-col items-center gap-4 py-2">
+							<QrCode value={created.link} label="Peer invite QR code" className="w-full max-w-52 rounded-lg" />
+							<InputGroup>
+								<InputGroupInput readOnly value={created.link} aria-label="Peer invite link" className="font-mono text-xs" />
+								<InputGroupAddon align="inline-end">
+									<InputGroupButton size="icon-xs" aria-label="Copy invite link" onClick={() => void copyLink()}>
+										<CopyIcon />
+									</InputGroupButton>
+								</InputGroupAddon>
+							</InputGroup>
+							<p className="text-xs text-muted-foreground">
+								Single-use · expires in <span className="font-mono tabular-nums">{ttlLeft(created.expiresAt, now)}</span>
+							</p>
+						</div>
+						<DialogFooter>
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
 							<Button onClick={() => void copyLink()}>
 								<CopyIcon data-icon="inline-start" />
 								Copy link
 							</Button>
 						</DialogFooter>
-					</div>
+					</>
 				) : (
-					<FieldGroup>
-						{error ? <FieldError>{error}</FieldError> : null}
-						<Field>
-							<FieldLabel htmlFor={`${field}-name`}>Peer alias</FieldLabel>
-							<Input
-								id={`${field}-name`}
-								placeholder="alice, mac-mini…"
-								value={name}
-								onChange={(e) => setName(e.target.value)}
-							/>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
-							<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && onTrustChange(v as PeerTrust)}>
-								<SelectTrigger id={`${field}-trust`}>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
-										<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						<Field>
-							<FieldLabel htmlFor={`${field}-approval`}>Incoming requests</FieldLabel>
-							<Select value={approval} items={APPROVAL_ITEMS} onValueChange={(v) => v && setApproval(v as PeerApproval)}>
-								<SelectTrigger id={`${field}-approval`}>
-									<SelectValue />
-								</SelectTrigger>
-								<SelectContent>
-									<SelectGroup>
-										<SelectItem value="ask">{APPROVAL_ITEMS.ask}</SelectItem>
-										<SelectItem value="auto">{APPROVAL_ITEMS.auto}</SelectItem>
-									</SelectGroup>
-								</SelectContent>
-							</Select>
-						</Field>
-						<Field>
-							<FieldLabel>Local agents to expose</FieldLabel>
-							<div className="flex flex-col gap-1.5 pt-1">
-								<label className="flex items-center gap-2 text-sm">
-									<Checkbox
-										checked={agents.includes("*")}
-										onCheckedChange={() => setAgents(agents.includes("*") ? [] : ["*"])}
-									/>
-									<span>All local agents (*)</span>
-								</label>
-								{!agents.includes("*")
-									? localAgents.map((id) => (
-											<label key={id} className="flex items-center gap-2 text-sm">
-												<Checkbox
-													checked={agents.includes(id)}
-													onCheckedChange={() =>
-														setAgents(agents.includes(id) ? agents.filter((a) => a !== id) : [...agents, id])
-													}
-												/>
-												<span className="font-mono text-xs">{id}</span>
-											</label>
-										))
-									: null}
-							</div>
-						</Field>
+					<>
+						<DialogFields>
+							{error ? <FieldError>{error}</FieldError> : null}
+							<Field>
+								<FieldLabel htmlFor={`${field}-name`}>Peer alias</FieldLabel>
+								<Input
+									id={`${field}-name`}
+									placeholder="alice, mac-mini…"
+									value={name}
+									onChange={(e) => setName(e.target.value)}
+								/>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-trust`}>Trust level</FieldLabel>
+								<Select value={trust} items={TRUST_ITEMS} onValueChange={(v) => v && onTrustChange(v as PeerTrust)}>
+									<SelectTrigger id={`${field}-trust`} className="w-full">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value="untrusted">{TRUST_ITEMS.untrusted}</SelectItem>
+											<SelectItem value="owner">{TRUST_ITEMS.owner}</SelectItem>
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<Field>
+								<FieldLabel htmlFor={`${field}-approval`}>Incoming requests</FieldLabel>
+								<Select value={approval} items={APPROVAL_ITEMS} onValueChange={(v) => v && setApproval(v as PeerApproval)}>
+									<SelectTrigger id={`${field}-approval`} className="w-full">
+										<SelectValue />
+									</SelectTrigger>
+									<SelectContent>
+										<SelectGroup>
+											<SelectItem value="ask">{APPROVAL_ITEMS.ask}</SelectItem>
+											<SelectItem value="auto">{APPROVAL_ITEMS.auto}</SelectItem>
+										</SelectGroup>
+									</SelectContent>
+								</Select>
+							</Field>
+							<FieldSet>
+								<FieldLegend variant="label">Local agents to expose</FieldLegend>
+								<div className="flex flex-col gap-1.5 pt-1">
+									<label className="flex items-center gap-2 text-sm">
+										<Checkbox
+											checked={agents.includes("*")}
+											onCheckedChange={() => setAgents(agents.includes("*") ? [] : ["*"])}
+										/>
+										<span>All local agents (*)</span>
+									</label>
+									{!agents.includes("*")
+										? localAgents.map((id) => (
+												<label key={id} className="flex items-center gap-2 text-sm">
+													<Checkbox
+														checked={agents.includes(id)}
+														onCheckedChange={() =>
+															setAgents(agents.includes(id) ? agents.filter((a) => a !== id) : [...agents, id])
+														}
+													/>
+													<span className="font-mono text-xs">{id}</span>
+												</label>
+											))
+										: null}
+								</div>
+							</FieldSet>
+						</DialogFields>
 						<DialogFooter>
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
 							<Button disabled={!name.trim()} onClick={() => void generate()}>Generate invite</Button>
 						</DialogFooter>
-					</FieldGroup>
+					</>
 				)}
 			</DialogContent>
 		</Dialog>
@@ -923,17 +936,15 @@ function AddPeerDialog({
 
 				{error ? <FieldError>{error}</FieldError> : null}
 
-				<PageTabs
-					value={tab}
-					onChange={setTab}
-					tabs={[
-						{ id: "link", label: "Invite link" },
-						{ id: "nearby", label: "Nearby" },
-						{ id: "ssh", label: "SSH" },
-					]}
-				>
-					<PageTabPanel value="link">
-						<FieldGroup className="pt-2">
+				<Tabs value={tab} onValueChange={(v) => v && setTab(v)} className="min-w-0 gap-3">
+					<TabsList className="w-full">
+						<TabsTrigger value="link">Invite link</TabsTrigger>
+						<TabsTrigger value="nearby">Nearby</TabsTrigger>
+						<TabsTrigger value="ssh">SSH</TabsTrigger>
+					</TabsList>
+
+					<TabsContent value="link" className="flex flex-col gap-4">
+						<DialogFields>
 							<Field>
 								<FieldLabel htmlFor={`${field}-link`}>Invite link</FieldLabel>
 								<Input
@@ -955,60 +966,52 @@ function AddPeerDialog({
 									onChange={(e) => setAlias(e.target.value)}
 								/>
 							</Field>
-							<DialogFooter>
-								<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-								<Button disabled={busy || !link.trim()} onClick={() => void joinByLink()}>Join peer</Button>
-							</DialogFooter>
-						</FieldGroup>
-					</PageTabPanel>
+						</DialogFields>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={busy || !link.trim()} onClick={() => void joinByLink()}>Join peer</Button>
+						</DialogFooter>
+					</TabsContent>
 
-					<PageTabPanel value="nearby">
-						<div className="flex flex-col gap-3 pt-2">
-							{!nearby.length ? (
-								<Empty className="py-6">
-									<EmptyHeader>
-										<EmptyMedia variant="icon">
-											<WifiIcon />
-										</EmptyMedia>
-										<EmptyTitle>No Pines spotted nearby</EmptyTitle>
-										<EmptyDescription>
-											Turn on &ldquo;Visible on this network&rdquo; on the other Pine, then refresh.
-										</EmptyDescription>
-									</EmptyHeader>
-								</Empty>
-							) : (
-								<ItemGroup className={FLUSH_LIST}>
-									{nearby.map((n, idx) => (
-										<Fragment key={n.peerId}>
-											{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-											<Item>
-												<ItemContent>
-													<ItemTitle>{`Pine ${n.shortId}`}</ItemTitle>
-													<ItemDescription>{n.service}</ItemDescription>
-												</ItemContent>
-												<ItemActions>
-													<Button size="sm" disabled={busy} onClick={() => void pairNearby(n)}>Pair</Button>
-												</ItemActions>
-											</Item>
-										</Fragment>
-									))}
-								</ItemGroup>
-							)}
-							<DialogFooter>
-								<Button
-									variant="outline"
-									size="sm"
-									onClick={() => void api.peersNearby().then((r) => setNearby(r.peers)).catch(() => {})}
-								>
-									<RefreshCwIcon data-icon="inline-start" />
-									Refresh
-								</Button>
-							</DialogFooter>
-						</div>
-					</PageTabPanel>
+					<TabsContent value="nearby" className="flex flex-col gap-4">
+						{!nearby.length ? (
+							<Empty className="py-6">
+								<EmptyHeader>
+									<EmptyMedia variant="icon">
+										<WifiIcon />
+									</EmptyMedia>
+									<EmptyTitle>No Pines spotted nearby</EmptyTitle>
+									<EmptyDescription>
+										Turn on &ldquo;Visible on this network&rdquo; on the other Pine, then refresh.
+									</EmptyDescription>
+								</EmptyHeader>
+							</Empty>
+						) : (
+							<ItemGroup className="gap-2">
+								{nearby.map((n) => (
+									<SettingsItem
+										key={n.peerId}
+										title={`Pine ${n.shortId}`}
+										description={n.service}
+										actions={<Button size="sm" disabled={busy} onClick={() => void pairNearby(n)}>Pair</Button>}
+									/>
+								))}
+							</ItemGroup>
+						)}
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
+							<Button
+								variant="outline"
+								onClick={() => void api.peersNearby().then((r) => setNearby(r.peers)).catch(() => {})}
+							>
+								<RefreshCwIcon data-icon="inline-start" />
+								Refresh
+							</Button>
+						</DialogFooter>
+					</TabsContent>
 
-					<PageTabPanel value="ssh">
-						<FieldGroup className="pt-2">
+					<TabsContent value="ssh" className="flex flex-col gap-4">
+						<DialogFields>
 							<Field>
 								<FieldLabel htmlFor={`${field}-ssh-name`}>Peer alias</FieldLabel>
 								<Input
@@ -1033,7 +1036,7 @@ function AddPeerDialog({
 							<Field>
 								<FieldLabel htmlFor={`${field}-ssh-trust`}>Trust level</FieldLabel>
 								<Select value={sshTrust} items={TRUST_ITEMS} onValueChange={(v) => v && setSshTrust(v as PeerTrust)}>
-									<SelectTrigger id={`${field}-ssh-trust`}>
+									<SelectTrigger id={`${field}-ssh-trust`} className="w-full">
 										<SelectValue />
 									</SelectTrigger>
 									<SelectContent>
@@ -1047,13 +1050,13 @@ function AddPeerDialog({
 							{localAgents.length > 0 && sshTrust === "owner" ? (
 								<p className="text-xs text-muted-foreground">Exposes all local agents (*) by default for full trust.</p>
 							) : null}
-							<DialogFooter>
-								<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
-								<Button disabled={busy || !sshName.trim() || !sshHost.trim()} onClick={() => void addSsh()}>Connect</Button>
-							</DialogFooter>
-						</FieldGroup>
-					</PageTabPanel>
-				</PageTabs>
+						</DialogFields>
+						<DialogFooter>
+							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+							<Button disabled={busy || !sshName.trim() || !sshHost.trim()} onClick={() => void addSsh()}>Connect</Button>
+						</DialogFooter>
+					</TabsContent>
+				</Tabs>
 			</DialogContent>
 		</Dialog>
 	);

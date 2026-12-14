@@ -152,7 +152,7 @@ export function ModelEffortPicker({
 							variant="ghost"
 							size="xs"
 							disabled
-							className="min-w-0 shrink max-w-56 text-muted-foreground disabled:pointer-events-auto disabled:cursor-default @max-[240px]/footer:size-6 @max-[240px]/footer:shrink-0 @max-[240px]/footer:px-0!"
+							className="min-w-0 shrink max-w-56 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-[240px]/footer:size-6 @max-[240px]/footer:shrink-0 @max-[240px]/footer:px-0!"
 							data-control="model"
 							data-value={displayModel}
 							data-reasoning={thinking}

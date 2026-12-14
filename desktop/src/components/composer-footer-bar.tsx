@@ -250,7 +250,7 @@ function ModePicker({ tab }: { tab: Tab }) {
 							disabled
 							data-control="mode"
 							data-value={mode}
-							className="shrink-0 text-muted-foreground disabled:pointer-events-auto disabled:cursor-default @max-md/footer:size-6 @max-md/footer:px-0!"
+							className="shrink-0 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-md/footer:size-6 @max-md/footer:px-0!"
 							aria-label={`Mode: ${mode} (read-only)`}
 						/>
 					}
@@ -362,7 +362,7 @@ function FolderMenu({ tab, folder, isDraft }: { tab: Tab; folder?: string; isDra
 							size="xs"
 							disabled
 							data-control="folder"
-							className="min-w-0 shrink max-w-44 text-muted-foreground disabled:pointer-events-auto disabled:cursor-default @max-sm/footer:size-6 @max-sm/footer:shrink-0 @max-sm/footer:px-0!"
+							className="min-w-0 shrink max-w-44 text-muted-foreground hover:bg-transparent! hover:text-muted-foreground! disabled:pointer-events-auto disabled:cursor-default @max-sm/footer:size-6 @max-sm/footer:shrink-0 @max-sm/footer:px-0!"
 							aria-label={`Folder: ${label} (read-only)`}
 						/>
 					}
