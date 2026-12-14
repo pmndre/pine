@@ -13,8 +13,8 @@ automatically when `desktop/node_modules` is missing.
 
 | Command (in `desktop/`) | What it does |
 |---|---|
-| `npm start` | Builds the app and opens it |
-| `npm run dev` | Opens it with the page served by Vite, reloading on every change. It ends, with the app and the daemon it started, when whatever started it is gone (`scripts/leash.mjs`). The page is served at the checkout's own port; `$PORT` overrides it, and the next free one is taken when it is in use |
+| `npm start` | Builds the app and opens it (`-- --clone [dir]` clones that pine home into a temp folder with `port: 0`, isolated `PINE_DESKTOP_DATA`, and sources/schedules/routes disabled, removing it on exit; root shortcut: `npm run desktop:clone`) |
+| `npm run dev` | Opens it with the page served by Vite, reloading on every change (also accepts `-- --clone [dir]`). It ends, with the app and the daemon it started, when whatever started it is gone (`scripts/leash.mjs`). The page is served at the checkout's own port; `$PORT` overrides it, and the next free one is taken when it is in use |
 | `npm run dev:preview` | The page in an ordinary browser on a throwaway pine. `-- --home <dir>` uses that home instead. See "The page in a browser" |
 | `npm run dev:preview:home` | The same on `~/.pine`, at the next port. Its agents are your real ones |
 | `npm run check` | Type check |

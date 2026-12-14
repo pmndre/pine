@@ -19,6 +19,7 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 | Command | What it does |
 |---|---|
 | `npm run desktop` (root) / `npm run dev` (here) | Build and open the Electron app (`dev` reloads on edit). On macOS, launches a locally signed `Pine` copy (`scripts/dev-electron.mjs`, cached in `node_modules/.cache/pine-dev`). |
+| `npm run desktop:clone` (root) / `npm run dev -- --clone` | Clone `~/.pine` (or `--clone <dir>`) into a temp home (copy-on-write on macOS/Linux, `fs.cpSync` fallback) with `port: 0`, isolated `PINE_DESKTOP_DATA`, and sources/schedules/routes disabled, so this checkout's app and daemon run beside the live Pine app and clean up on exit. |
 | `npm run check` | Type check (`tsc --noEmit`). |
 | `npm test` / `npm run test:unit` | Pure-Node unit and renderer-security tests (`test/*.test.ts`). No build, no Electron window, no browser (~5 s). Run after changing `desktop/`, `src/http.ts`, or `src/owner.ts`. |
 | `npm run dev:preview` / `dev:preview:home` | Use `dev:preview` for UI review. It runs a throwaway pine in a normal browser. `dev:preview:home` uses the owner's `~/.pine`, not a fixture. |
