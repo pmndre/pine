@@ -179,10 +179,12 @@ export function shouldShowStickyUserTurn({
 
 const EXPANDED_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-[min(22rem,55cqh)] min-h-0 flex-col");
 
-// Docking geometry matching `top-3` (12px) with a small 4px hysteresis band to avoid trackpad jitter.
+// Docking geometry: trigger only when the real message's bottom edge exits into the sticky bubble's
+// vertical slot (`top-3` + resting bubble height), with a 4px hysteresis band to avoid trackpad jitter.
 const DOCK_TOP_PX = 12;
-const UNDOCK_TOP_PX = 16;
-const MORPH_DURATION_MS = 280;
+const DEFAULT_STUCK_HEIGHT_PX = 44;
+const HYSTERESIS_PX = 4;
+const MORPH_DURATION_MS = 260;
 const MORPH_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 
 const STATUS_LABEL: Record<StickyUserStatus, string> = {
@@ -421,10 +423,16 @@ export function StickyUserTurn({
 			}
 			const vpRect = viewport.getBoundingClientRect();
 			if (vpRect.height <= 0) return;
-			// Measure the untransformed anchor item so an active undock transform on the inner bubble
-			// can never feed back into the dock/undock threshold.
-			const relTop = anchor.getBoundingClientRect().top - vpRect.top;
-			const next = dockedRef.current ? relTop <= UNDOCK_TOP_PX : relTop <= DOCK_TOP_PX;
+			// Measure the untransformed anchor's bottom edge so tall/multi-line messages scroll naturally
+			// through the viewport and only dock/morph as they actually exit the top.
+			const anchorRect = anchor.getBoundingClientRect();
+			const relBottom = anchorRect.bottom - vpRect.top;
+			const stuckHeight =
+				dockedRef.current && bubbleRef.current
+					? Math.min(bubbleRef.current.getBoundingClientRect().height || DEFAULT_STUCK_HEIGHT_PX, 64)
+					: DEFAULT_STUCK_HEIGHT_PX;
+			const dockBottom = DOCK_TOP_PX + stuckHeight;
+			const next = dockedRef.current ? relBottom <= dockBottom + HYSTERESIS_PX : relBottom <= dockBottom;
 			applyDocked(next, animate);
 		};
 
@@ -461,14 +469,20 @@ export function StickyUserTurn({
 		if (!scroller || !viewport || !anchor || !bubble) return;
 
 		if (pending.kind === "dock" && docked) {
+			const vpRect = viewport.getBoundingClientRect();
 			const toRect = bubble.getBoundingClientRect();
 			if (toRect.width <= 0 || toRect.height <= 0) return;
 
 			const fromRect = pending.fromRect;
 			const dx = clamp(fromRect.right - toRect.right, -64, 64);
-			const dy = clamp(fromRect.top - toRect.top, -28, 72);
+			// Morph from the exiting visible slice of the real bubble so tall messages that already
+			// scrolled partially offscreen settle cleanly from their remaining bottom strip instead
+			// of popping back down over the transcript.
+			const visTop = Math.max(vpRect.top, fromRect.top);
+			const fromH = clamp(fromRect.bottom - visTop, toRect.height, 96);
+			const startTop = fromRect.top >= vpRect.top ? fromRect.top : fromRect.bottom - fromH;
+			const dy = clamp(startTop - toRect.top, -24, 48);
 			const fromW = clamp(fromRect.width, toRect.width * 0.65, toRect.width * 1.35);
-			const fromH = clamp(fromRect.height, toRect.height, 260);
 			const toStyle = window.getComputedStyle(bubble);
 			const toShadow = toStyle.boxShadow && toStyle.boxShadow !== "none" ? toStyle.boxShadow : "0 1px 2px 0 rgb(0 0 0 / 0.14)";
 			const toBorder = toStyle.borderColor || "transparent";
@@ -524,16 +538,25 @@ export function StickyUserTurn({
 
 			const fromRect = pending.fromRect;
 			const dx = clamp(fromRect.right - toRect.right, -64, 64);
-			const dy = clamp(fromRect.top - toRect.top, -120, 36);
-			const clipBottom = Math.max(0, toRect.height - fromRect.height);
 			const clipLeft = Math.max(0, toRect.width - fromRect.width);
+			const heightDiff = Math.max(0, toRect.height - fromRect.height);
+
+			// When a tall message re-enters from the top (`toRect.top < vpRect.top`), align its bottom edge
+			// to the sticky bubble's bottom and clip from the top so the visible strip matches 1:1.
+			// When fully in view (e.g. jump-to-message or fast flick up), align top and unfold downward.
+			const emergingFromTop = toRect.top < vpRect.top && heightDiff > 0;
+			const dy = emergingFromTop
+				? clamp(fromRect.bottom - toRect.bottom, -96, 24)
+				: clamp(fromRect.top - toRect.top, -120, 36);
+			const clipTop = emergingFromTop ? heightDiff : 0;
+			const clipBottom = emergingFromTop ? 0 : heightDiff;
 
 			// Animate only transform + clip-path on the real bubble: zero layout shift in ChatScrollViewport.
 			const anim = visual.animate(
 				[
 					{
 						transform: `translate3d(${dx}px, ${dy}px, 0)`,
-						clipPath: `inset(0px 0px ${clipBottom}px ${clipLeft}px round 0.75rem)`,
+						clipPath: `inset(${clipTop}px 0px ${clipBottom}px ${clipLeft}px round 0.75rem)`,
 						boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.14)",
 					},
 					{
