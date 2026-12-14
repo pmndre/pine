@@ -999,11 +999,11 @@ function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: strin
 	return (
 		<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
 			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-action="nav-back" aria-label="Back" disabled={!s.canGoBack} onClick={() => void s.goBack()} />}><ChevronLeftIcon /></TooltipTrigger>
+				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="nav-back" aria-label="Back" disabled={!s.canGoBack} onClick={() => void s.goBack()} />}><ChevronLeftIcon /></TooltipTrigger>
 				<TooltipContent side="bottom">Back<Kbd>{navShortcut("back", s.platform)}</Kbd></TooltipContent>
 			</HoverTooltip>
 			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="ghost" size="icon-sm" data-action="nav-forward" aria-label="Forward" disabled={!s.canGoForward} onClick={() => void s.goForward()} />}><ChevronRightIcon /></TooltipTrigger>
+				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="nav-forward" aria-label="Forward" disabled={!s.canGoForward} onClick={() => void s.goForward()} />}><ChevronRightIcon /></TooltipTrigger>
 				<TooltipContent side="bottom">Forward<Kbd>{navShortcut("forward", s.platform)}</Kbd></TooltipContent>
 			</HoverTooltip>
 		</ButtonGroup>
@@ -1161,7 +1161,7 @@ function GroupBar({ g, sides, column, drawer, ref }: { g: dock.Group; sides: doc
 			ref={ref}
 			data-slot="group-bar"
 			data-group={g.id}
-			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-window-buttons", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
+			className={cn("@container/title flex flex-none items-center gap-1 text-sm", sides.top ? "h-12 pt-2.5 pb-1.5 [-webkit-app-region:drag]" : "h-9", lead && "pl-[calc(var(--spacing-window-buttons)-6px)]", tail && s.platform !== "darwin" && !drawer && "pr-window-controls")}
 		>
 			{lead ? <HistoryNav noDrag /> : null}
 			{lead ? <HoverTooltip><TooltipTrigger render={<SidebarTrigger className="shrink-0 [-webkit-app-region:no-drag]" aria-label="Show the sidebar" />} /><TooltipContent side="bottom">Show the sidebar<Kbd>{shortcut("⌘B")}</Kbd></TooltipContent></HoverTooltip> : null}
