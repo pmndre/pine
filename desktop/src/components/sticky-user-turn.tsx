@@ -177,13 +177,39 @@ function findAnchorVisual(anchor: HTMLElement): HTMLElement {
 	return (anchor.firstElementChild as HTMLElement | null) ?? anchor;
 }
 
+/** Returns an element's active CSS `translateY` offset in pixels (0 when untransformed). */
+function translateYOf(el: HTMLElement): number {
+	const tf = window.getComputedStyle(el).transform;
+	if (!tf || tf === "none") return 0;
+	return new DOMMatrixReadOnly(tf).m42;
+}
+
 /** Returns an element's untransformed `bottom` coordinate even while a WAAPI translateY is active. */
 function untransformedBottom(el: HTMLElement): number {
-	const bottom = el.getBoundingClientRect().bottom;
-	const tf = window.getComputedStyle(el).transform;
-	if (!tf || tf === "none") return bottom;
-	const m = new DOMMatrixReadOnly(tf);
-	return bottom - m.m42;
+	return el.getBoundingClientRect().bottom - translateYOf(el);
+}
+
+/**
+ * Returns an element's currently painted box, accounting for an active WAAPI `clip-path: inset(...)`
+ * so interrupting an undock morph mid-flight starts the reverse dock from the exact visible pixels.
+ */
+function visibleBoxOf(el: HTMLElement): { top: number; bottom: number; right: number; width: number; height: number; clipTop: number } {
+	const r = el.getBoundingClientRect();
+	const cp = window.getComputedStyle(el).clipPath;
+	if (cp && cp.startsWith("inset(")) {
+		const inner = cp.slice(6, cp.indexOf(" round") > 0 ? cp.indexOf(" round") : cp.lastIndexOf(")")).trim();
+		const nums = inner.split(/\s+/).map((p) => Number.parseFloat(p) || 0);
+		const t = nums[0] ?? 0;
+		const ri = nums[1] ?? t;
+		const b = nums[2] ?? t;
+		const l = nums[3] ?? ri;
+		const top = r.top + t;
+		const bottom = Math.max(top, r.bottom - b);
+		const right = r.right - ri;
+		const width = Math.max(0, r.width - l - ri);
+		return { top, bottom, right, width, height: bottom - top, clipTop: t };
+	}
+	return { top: r.top, bottom: r.bottom, right: r.right, width: r.width, height: r.height, clipTop: 0 };
 }
 
 function FileTypeIcon({ name, className }: { name: string; className?: string }) {
@@ -246,11 +272,26 @@ export function StickyUserTurn({
 		let anchor: HTMLElement | null = null;
 		let activeAnims: Animation[] = [];
 		let restingStuckHeight = 42;
+		// Keep animations off until after initial layout + `data-pending-scroll` settles so page
+		// loads and tab switches never replay a dock morph from an off-screen anchor.
+		let armed = false;
+		let armRaf = 0;
+
+		const armAfterFrame = () => {
+			if (armRaf) window.cancelAnimationFrame(armRaf);
+			armRaf = window.requestAnimationFrame(() => {
+				armRaf = 0;
+				if (!scroller.hasAttribute("data-pending-scroll")) armed = true;
+			});
+		};
 
 		const cancelAnims = () => {
 			for (const a of activeAnims) a.cancel();
 			activeAnims = [];
-			delete bubble.dataset.morphing;
+			if (bubble.dataset.morphing) {
+				delete bubble.dataset.morphing;
+				void bubble.offsetHeight;
+			}
 		};
 
 		const setVisible = (visible: boolean) => {
@@ -283,8 +324,10 @@ export function StickyUserTurn({
 			}
 
 			const visual = findAnchorVisual(anchor);
-			const shouldAnimate = animate && !prefersReducedMotion();
-			const fromRect = shouldAnimate ? (next ? visual : bubble).getBoundingClientRect() : null;
+			const shouldAnimate = animate && armed && !prefersReducedMotion();
+			const textEl = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-text"][data-clamped]');
+			const fromBox = shouldAnimate ? (next ? visibleBoxOf(visual) : visibleBoxOf(bubble)) : null;
+			const fromTextShift = shouldAnimate && !next && textEl ? Math.max(0, -translateYOf(textEl)) : 0;
 
 			cancelAnims();
 			docked = next;
@@ -294,32 +337,40 @@ export function StickyUserTurn({
 			setVisible(next);
 			setTappedOpen(false);
 
-			if (!fromRect) return;
+			if (!fromBox) return;
 			const vpRect = viewport.getBoundingClientRect();
 
 			if (next) {
+				// Never morph from an anchor that is already completely off-screen above/below the viewport
+				// (e.g. initial load at bottom or programmatic jump) — settle directly with zero flash.
+				if (fromBox.bottom <= vpRect.top + 4 || fromBox.top >= vpRect.bottom) return;
+
 				const toRect = bubble.getBoundingClientRect();
 				if (toRect.width <= 0 || toRect.height <= 0) return;
 				restingStuckHeight = Math.min(toRect.height, 64);
 
-				const dx = clamp(fromRect.right - toRect.right, -64, 64);
-				const visTop = Math.max(vpRect.top, fromRect.top);
-				const fromH = clamp(fromRect.bottom - visTop, toRect.height, 120);
-				const startTop = fromRect.top >= vpRect.top ? fromRect.top : fromRect.bottom - fromH;
-				const dy = clamp(startTop - toRect.top, -24, 48);
+				// Start no higher than `DOCK_TOP_PX` so the sticky bubble never pops opaque inside
+				// `ChatScrollViewport`'s top 1rem `scroll-fade` mask.
+				const dx = clamp(fromBox.right - toRect.right, -64, 64);
+				const visTop = Math.max(vpRect.top + DOCK_TOP_PX, fromBox.top);
+				const fromH = clamp(fromBox.bottom - visTop, toRect.height, 120);
+				const startTop = fromBox.top >= vpRect.top + DOCK_TOP_PX ? fromBox.top : fromBox.bottom - fromH;
+				const dy = clamp(startTop - toRect.top, -16, 48);
 				const toStyle = window.getComputedStyle(bubble);
 				const toShadow = toStyle.boxShadow && toStyle.boxShadow !== "none" ? toStyle.boxShadow : "0 1px 2px 0 rgb(0 0 0 / 0.14)";
 				const toBorder = toStyle.borderColor || "transparent";
 
 				// Unclamp plain text during the dock morph so lines below line 1 stay visible while
-				// the bubble height compresses down to 1 line and the text rewinds back up to line 1.
-				const textEl = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-text"][data-clamped]');
-				const textStartY = textEl ? clamp(fromRect.top - (toRect.top + dy), -240, 0) : 0;
-				const animateHeight = fromH > toRect.height + 1;
-				const animateWidth = Math.abs(fromRect.width - toRect.width) > 1;
+				// the bubble compresses to 1 line and the text rewinds back up to line 1.
+				// Always lock `height` in `boxAnim` whenever unclamping so `bubble` never expands to `auto`.
+				const fromLine1Top = fromBox.top - fromBox.clipTop;
+				const textStartY = textEl ? clamp(fromLine1Top - (toRect.top + dy), -240, 0) : 0;
+				const unclampDuringDock = Boolean(textEl && (fromH > toRect.height + 1 || textStartY < -1));
+				const animateHeight = unclampDuringDock || fromH > toRect.height + 1;
+				const animateWidth = Math.abs(fromBox.width - toRect.width) > 1;
 				const animateSize = animateHeight || animateWidth;
 
-				if (textEl && (animateSize || textStartY < -1)) {
+				if (unclampDuringDock) {
 					bubble.dataset.morphing = "dock";
 				}
 
@@ -327,7 +378,7 @@ export function StickyUserTurn({
 					[
 						{
 							transform: `translate3d(${dx}px, ${dy}px, 0)`,
-							...(animateWidth ? { width: `${fromRect.width}px` } : null),
+							...(animateWidth ? { width: `${fromBox.width}px` } : null),
 							...(animateHeight ? { height: `${fromH}px` } : null),
 							boxShadow: "0 0 0 0 transparent",
 							borderColor: "transparent",
@@ -344,7 +395,7 @@ export function StickyUserTurn({
 				);
 				activeAnims.push(boxAnim);
 
-				if (textEl && textStartY < -1) {
+				if (unclampDuringDock && textEl && textStartY < -1) {
 					const textAnim = textEl.animate(
 						[{ transform: `translate3d(0, ${textStartY}px, 0)` }, { transform: "translate3d(0, 0, 0)" }],
 						{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
@@ -376,17 +427,17 @@ export function StickyUserTurn({
 				};
 			} else {
 				const toRect = visual.getBoundingClientRect();
-				if (toRect.width <= 0 || toRect.height <= 0 || toRect.top > vpRect.bottom) return;
+				if (toRect.width <= 0 || toRect.height <= 0 || toRect.top > vpRect.bottom || toRect.bottom <= vpRect.top + 4) return;
 
-				const dx = clamp(fromRect.right - toRect.right, -64, 64);
-				const clipLeft = Math.max(0, toRect.width - fromRect.width);
-				const heightDiff = Math.max(0, toRect.height - fromRect.height);
+				const dx = clamp(fromBox.right - toRect.right, -64, 64);
+				const clipLeft = Math.max(0, toRect.width - fromBox.width);
+				const heightDiff = Math.max(0, toRect.height - fromBox.height);
 
-				// Start the real bubble right on top of the sticky bubble's line 1 (`fromRect.top..fromRect.bottom`)
-				// and smoothly glide + unfold back into its full height in the transcript.
-				const exactDy = fromRect.top - toRect.top;
+				// Align the real bubble's currently visible text directly onto `fromBox` (`fromTextShift`
+				// preserves exact text continuity even when interrupting an in-progress dock morph).
+				const exactDy = fromBox.top - fromTextShift - toRect.top;
 				const dy = clamp(exactDy, -120, 240);
-				const clipTop = Math.max(0, Math.min(heightDiff, exactDy - dy));
+				const clipTop = clamp(fromTextShift + (exactDy - dy), 0, heightDiff);
 				const clipBottom = Math.max(0, heightDiff - clipTop);
 
 				const undockAnim = visual.animate(
@@ -415,6 +466,7 @@ export function StickyUserTurn({
 
 		const sync = (animate: boolean) => {
 			if (scroller.hasAttribute("data-pending-scroll")) {
+				armed = false;
 				applyDocked(false, false);
 				return;
 			}
@@ -443,7 +495,18 @@ export function StickyUserTurn({
 
 		setVisible(false);
 		sync(false);
-		const raf = window.requestAnimationFrame(() => sync(false));
+		if (!scroller.hasAttribute("data-pending-scroll")) armAfterFrame();
+
+		const mo = new MutationObserver(() => {
+			if (scroller.hasAttribute("data-pending-scroll")) {
+				armed = false;
+				applyDocked(false, false);
+			} else {
+				sync(false);
+				armAfterFrame();
+			}
+		});
+		mo.observe(scroller, { attributes: true, attributeFilter: ["data-pending-scroll"] });
 
 		const onScroll = () => sync(true);
 		viewport.addEventListener("scroll", onScroll, { passive: true });
@@ -451,7 +514,8 @@ export function StickyUserTurn({
 		ro.observe(viewport);
 
 		return () => {
-			window.cancelAnimationFrame(raf);
+			if (armRaf) window.cancelAnimationFrame(armRaf);
+			mo.disconnect();
 			viewport.removeEventListener("scroll", onScroll);
 			ro.disconnect();
 			cancelAnims();
@@ -483,7 +547,6 @@ export function StickyUserTurn({
 		<div
 			ref={rootRef}
 			data-slot="sticky-user-turn"
-			data-docked={alwaysVisible ? "" : undefined}
 			data-always-visible={alwaysVisible ? "" : undefined}
 			aria-hidden={!alwaysVisible || undefined}
 			className={cn("pointer-events-none absolute inset-x-0 top-4 z-10", className)}
