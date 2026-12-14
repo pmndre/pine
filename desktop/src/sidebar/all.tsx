@@ -15,10 +15,10 @@ import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
-import { AgentSection, ConversationGroup } from "./agents.tsx";
+import { AgentSection, ConversationGroup, EphemeralGroup } from "./agents.tsx";
 import { DROP_TARGET, useDragScroll, useDrop, usePinDragActive, usePinDrop } from "./drag.ts";
 import { ProjectLine } from "./projects.tsx";
-import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowsPick } from "./rows.tsx";
+import { ConversationRow, ConversationsSkeleton, EntryRows, isLastAtDepth, LensEmpty, rowSlot, rowsPick, WideSlot } from "./rows.tsx";
 import { AgentLabel, LensSection } from "./section.tsx";
 
 /** Like the empty state, start a draft whose agent can still be changed before sending. */
@@ -50,6 +50,7 @@ export function AllBody() {
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
+	const nodes = empty ? [] : s.conversationTree();
 	return (
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
 			{empty ? (
@@ -81,8 +82,8 @@ export function AllBody() {
 				</LensEmpty>
 			) : (
 				<>
-					<Pinned />
-					<ConversationNodes nodes={s.conversationTree()} depth={0} />
+					<Pinned wide={nodes[0]?.kind === "agent"} />
+					<ConversationNodes nodes={nodes} depth={0} />
 				</>
 			)}
 		</div>
@@ -145,7 +146,7 @@ function PinnedDash() {
  * hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and appears during a drag
  * of an unpinned conversation so it can be dropped straight in.
  */
-function Pinned() {
+function Pinned({ wide = false }: { wide?: boolean }) {
 	const s = store;
 	const entries = s.pinnedEntries();
 	const drop = usePinDrop();
@@ -158,10 +159,10 @@ function Pinned() {
 				data-section="pinned"
 				data-pin-drag=""
 				{...drop}
-				className="mx-1.5 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
+				className="mx-2 mt-0.5 mb-2 flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-medium text-muted-foreground data-[drop]:text-foreground"
 			>
 				<PinnedDash />
-				<StarIcon className="size-3.5 shrink-0" />
+				<StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" />
 				<span>Drop here to pin</span>
 			</div>
 		);
@@ -177,7 +178,7 @@ function Pinned() {
 			data-state={open ? "open" : "closed"}
 			data-pin-drag={pinDrag ? "" : undefined}
 			{...drop}
-			className="mx-1.5 mt-0.5 mb-2 w-auto p-0.5"
+			className="mx-2 mt-0.5 mb-2 w-auto p-0.5"
 		/>
 	);
 	return (
@@ -186,11 +187,13 @@ function Pinned() {
 			<div className="relative flex items-center">
 				<SidebarGroupLabel
 					render={searching ? undefined : <CollapsibleTrigger />}
-					className={cn("w-full gap-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
+					className={cn("w-full gap-2 px-1.5 text-left", !searching && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground")}
 				>
-					<StarIcon className="text-faint" />
-					<span>Pinned</span>
-					{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+					<span data-slot="row-slot" className={rowSlot(wide)}><StarIcon className="size-3! fill-current stroke-none text-warn" /></span>
+					<span className="flex min-w-0 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
+						<span data-slot="pinned-label">Pinned</span>
+						{!searching && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
+					</span>
 					{mark ? <StatusMark standing={mark} className={open ? "ml-1" : "ml-auto"} /> : null}
 				</SidebarGroupLabel>
 				{open ? (
@@ -203,7 +206,7 @@ function Pinned() {
 									onPressedChange={(pressed) => s.setPinnedOnlyHere(pressed)}
 									aria-label="Show pinned conversations only in Pinned"
 									data-pinned-action="only-here"
-									className="absolute right-1 h-5.5 min-w-0 cursor-pointer gap-1 rounded-md border border-transparent px-1.5 text-xs font-medium text-faint hover:text-muted-foreground has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3"
+									className="absolute right-0.5 h-5.5 min-w-0 cursor-pointer gap-1 rounded-md border border-transparent px-1.5 text-xs font-medium text-faint hover:text-muted-foreground has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*='size-'])]:size-3"
 								/>
 							}
 						>
@@ -220,7 +223,9 @@ function Pinned() {
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
-					<EntryRows label="Pinned conversations" entries={entries} showAgent={showAgent} inPinned />
+					<WideSlot value={wide}>
+						<EntryRows label="Pinned conversations" entries={entries} showAgent={showAgent} inPinned />
+					</WideSlot>
 				</SidebarGroupContent>
 			</CollapsibleContent>
 		</Collapsible>
@@ -281,6 +286,7 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 	if (!nested && nodes[0].kind === "folder") {
 		const projects = nodes.filter((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && Boolean(n.project));
 		const loose = nodes.find((n): n is Extract<ConversationNode, { kind: "folder" }> => n.kind === "folder" && !n.project);
+		const ephemeral = nodes.find((n): n is Extract<ConversationNode, { kind: "ephemeral" }> => n.kind === "ephemeral");
 		return (
 			<div className="flex flex-col">
 				{projects.length ? (
@@ -297,6 +303,11 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 						{bodyOf(loose, projects.length ? "Conversations that work in no folder" : "Conversations")}
 					</LensSection>
 				) : null}
+				{ephemeral ? (
+					<LensSection name={ephemeral.key} label="Ephemeral" standing={s.entriesStanding(ephemeral.entries)}>
+						<EntryRows label="Ephemeral conversations" entries={ephemeral.entries} showAgent={!s.soleAgent() && !ctx.agent} />
+					</LensSection>
+				) : null}
 			</div>
 		);
 	}
@@ -304,6 +315,9 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 		return (
 			<LensSection name={`agent:${nodes[0].agent}`}>
 				{nodes.map((node) => {
+					if (node.kind === "ephemeral") {
+						return <EphemeralGroup key={node.key} agent={node.agent!} rows={threaded(node.entries.map((e) => e.c))} sectionKey={node.key} />;
+					}
 					if (node.kind !== "group") return null;
 					if (node.group) {
 						return (
@@ -331,6 +345,13 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 					return (
 						<LensSection key={node.key} name={node.key}>
 							<EntryRows label="Conversations" entries={node.entries} />
+						</LensSection>
+					);
+				}
+				if (node.kind === "ephemeral") {
+					return (
+						<LensSection key={node.key} nested={nested} name={node.key} label="Ephemeral" standing={s.entriesStanding(node.entries)}>
+							<EntryRows label="Ephemeral conversations" entries={node.entries} showAgent={!s.soleAgent() && !ctx.agent} />
 						</LensSection>
 					);
 				}

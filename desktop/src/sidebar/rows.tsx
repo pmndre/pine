@@ -15,7 +15,8 @@ import { StatusMark } from "@/components/status-mark";
 import type { Conversation as Conv } from "../api.ts";
 import { bridge, type SidebarLayout } from "../bridge.ts";
 import { SHOW_IN } from "../FileActions.tsx";
-import { conversationKey, type Entry } from "../lenses.ts";
+import { conversationKey, type Entry, isEphemeral } from "../lenses.ts";
+import { canShareText, shareConversation } from "../share.ts";
 import { LISTBOX, onPick } from "../lists.tsx";
 import { type ActiveSubtask, type LoadedWorktree, store } from "../model.ts";
 import type { Standing } from "../standing.ts";
@@ -55,7 +56,7 @@ export const PAIR_ROOM = "group-hover/menu-item:pr-14! group-focus-within/menu-i
 
 export type MenuPoint = { x: number; y: number };
 
-export function RowMore({ title, tip, paired, onMenu, ...props }: { title: string; tip?: string; paired?: boolean; onMenu: (where: MenuPoint) => void } & ComponentProps<"button">) {
+export function RowMore({ title, tip, paired, onMenu, className, ...props }: { title: string; tip?: string; paired?: boolean; onMenu: (where: MenuPoint) => void } & ComponentProps<"button">) {
 	const label = `More for ${title}`;
 	return (
 		<HoverTooltip>
@@ -63,7 +64,7 @@ export function RowMore({ title, tip, paired, onMenu, ...props }: { title: strin
 				<SidebarMenuAction
 					{...props}
 					showOnHover
-					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5")}
+					className={cn(ROW_ACTION, REVEAL_ACTION, paired && "right-6.5", className)}
 					aria-haspopup="menu"
 					aria-label={label}
 					onKeyDown={(e) => e.stopPropagation()}
@@ -235,7 +236,8 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 	const shareable = Boolean(agent && !isUntrustedSession(c.session));
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
-	const hasCopySection = Boolean(dir || branch || shareable);
+	const canShare = Boolean(agent && c.tasks && canShareText());
+	const hasCopySection = Boolean(dir || branch || shareable || canShare);
 	return [
 		{ id: "open", label: "Open" },
 		...(typeof bridge.newWindow === "function" ? [{ id: "open-in-new-window", label: "Open in New Window" }] : []),
@@ -247,6 +249,7 @@ export function conversationItems(c: Conv, movable: boolean, agent?: string): Me
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
 		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
 		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
+		...(canShare ? [{ id: "share", label: "Share…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "pin", label: c.pinned ? "Unpin" : "Pin" },
@@ -270,6 +273,7 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
 	if (picked === "copy-reference") await s.copyReference(agent, c.session);
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
+	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("group:")) await groupPicked(agent, [c.session], picked);
 	if (picked?.startsWith("agent:")) await s.moveToAgent([{ agent, session: c.session }], picked.slice("agent:".length));
@@ -331,7 +335,7 @@ export type ConversationRowProps =
 export const subtaskKey = (task: number) => `#task:${task}`;
 
 /** A running sub-task (sub-agent or one-off delegated run) nested beneath its parent conversation; disappears when it finishes. */
-export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebarLayout }: { sub: ActiveSubtask; depth?: number; last?: boolean; layout?: SidebarLayout }) {
+export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebarLayout, inPinned = false }: { sub: ActiveSubtask; depth?: number; last?: boolean; layout?: SidebarLayout; inPinned?: boolean }) {
 	const s = store;
 	const wide = useContext(WideSlot);
 	const { setOpenMobile } = useSidebar();
@@ -342,7 +346,7 @@ export function SubtaskRow({ sub, depth = 0, last = true, layout = store.sidebar
 	const title = other ? `${sub.agent} · ${label}` : label;
 	const tip = `${sub.agent} · ${childKind(sub.kind)} #${sub.task}${sub.label ? `: ${sub.label}` : ""}`;
 	return (
-		<SidebarMenuItem role="none" className={nest(depth, layout, last, true, wide)} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
+		<SidebarMenuItem role="none" className={cn(nest(depth, layout, last, true, wide), inPinned && depth === 1 && (wide ? "ml-[17.5px]" : "ml-[13.5px]"))} data-subtask={sub.task} data-origin-agent={sub.origin.agent} data-origin-session={sub.origin.session}>
 			<SidebarMenuButton
 				size="sm"
 				isActive={on}
@@ -448,10 +452,11 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 	// A click with ⌘ (Ctrl elsewhere) adds the row to the selection or takes it out, one with Shift selects up to it;
 	// neither opens it. Caught on the way down, before the list takes the click for a pick.
 	const selects = (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; target: EventTarget }) => s.selectable(c.session) && (held(e) || e.shiftKey) && !(e.target as Element).closest?.("[data-action=more]");
-	const ephemeral = c.session.startsWith("_t");
+	const ephemeral = isEphemeral(c);
 	const kept = c.pinned ? "pinned" : c.group ? `kept in the group ${c.group}` : ephemeral ? "ephemeral session" : c.open ? "open in a tab" : c.expires ? `removed ${until(c.expires)}` : "kept";
 	const standing = s.standing(agent, [c.session]);
 	const on = Boolean(tab && tab === s.active);
+	const iconTone = ephemeral && !on ? "text-faint/45 group-hover/menu-button:text-faint" : "text-faint";
 	const queued = standing === "queued" ? s.queuedOf(agent, c.session) : undefined;
 	const elapsed = useElapsed(standing === "working" ? s.workingSince(agent, c.session) : undefined);
 	const time = elapsed ?? (queued ? `#${queued.position}` : c.tasks ? shortAgo(c.last) : undefined);
@@ -474,13 +479,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				? "pr-8"
 				: undefined;
 	const subs = s.subtasksOf(agent, c.session);
-	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className="text-faint" /> : depth || c.worktree ? <GitBranchIcon className="text-faint" /> : <MessageSquareIcon className="text-faint" />}</span>;
-	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} />);
+	const mark = <span data-slot="row-slot" className={rowSlot(wide && depth === 0)}>{standing ? <StatusMark standing={standing} /> : c.pinned && !inPinned ? <StarIcon className="size-3! fill-current stroke-none text-warn" /> : depth || c.worktree ? <GitBranchIcon className={iconTone} /> : <MessageSquareIcon className={iconTone} />}</span>;
+	const subRows = subs.map((sub, i) => <SubtaskRow key={sub.task} sub={sub} depth={depth + 1} last={i === subs.length - 1 && !hasChild} layout={layout} inPinned={inPinned} />);
 	if (renaming)
 		return (
 			<>
 				<SidebarMenuItem ref={item} role="none" className={nest(depth, layout, last, false, wide)} data-agent={agent} data-session={c.session} data-renaming="">
-					<div className="flex h-8 items-center gap-2 px-2 text-sm [&_svg]:size-4 [&_svg]:shrink-0">
+					<div className={cn("flex h-8 items-center gap-2 px-2 text-sm [&_svg]:size-4 [&_svg]:shrink-0", inPinned && "pl-1.5")}>
 						{mark}
 						<ConversationNameInput title={title} onDone={(to, byKey) => {
 							const from = c.session;
@@ -528,11 +533,11 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				onDragEnd={endDrag}
 			>
 				{/* The badge is drawn over the button, so the button keeps its room (stock pr-8 fits an action or avatar alone; the same selector as stock, so a wider pad takes the place of its pr-8). */}
-				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
+				<SidebarMenuButton isActive={on} aria-description={gitSummary || undefined} data-preview-trigger="sidebar" data-agent={agent} data-session={c.session} data-ephemeral={ephemeral || undefined} data-pinned={c.pinned || undefined} data-picked={picked || undefined} onClick={() => (setOpenMobile(false), s.clearSelection({ agent, session: c.session }))} className={cn("relative", inPinned && "pl-1.5", pad, "data-[picked]:bg-select")} render={<ListboxItem value={conversationKey(agent, c.session)} label={title} title={canHover && s.hoverPreviews ? undefined : `${agent} · ${title} · ${kept}${queued ? ` · queued (${queuePlace(queued)})` : ""}${c.branch ? ` · a branch of ${c.branch.from}` : ""}${c.worktree ? ` · in the worktree ${c.worktree.branch} of ${c.worktree.repo}${gitSummary ? ` (${gitSummary})` : ""}` : c.folder ? ` · works in ${c.folder}` : ""}`} />}>
 					{mark}
 					{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className="hidden max-md:flex [@media(hover:none)]:flex" aria-label={agent} /> : null}
 					<span className="@container/details flex min-w-0 flex-1 items-center gap-2">
-						<span data-slot="row-title" className="min-w-0 flex-1 truncate"><Title agent={agent} session={c.session} /></span>
+						<span data-slot="row-title" className={cn("min-w-0 flex-1 truncate", ephemeral && !on && "text-faint/60 group-hover/menu-button:text-sidebar-accent-foreground")}><Title agent={agent} session={c.session} /></span>
 						{ephemeral ? (
 							<HoverTooltip onOpenChange={(open) => open && s.loadEphemeralOrigin(agent, c.session)}>
 								<TooltipTrigger
@@ -540,8 +545,12 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 									onPointerEnter={() => s.loadEphemeralOrigin(agent, c.session)}
 									onFocus={() => s.loadEphemeralOrigin(agent, c.session)}
 								>
-									<TimerIcon aria-label="Ephemeral session" className={cn("text-muted-foreground", !showGit && "@[160px]/details:hidden")} />
-									{!showGit ? <Badge variant="outline" className="hidden @[160px]/details:inline-flex">ephemeral</Badge> : null}
+									<TimerIcon aria-label="Ephemeral session" className={cn(iconTone, !showGit && "@[160px]/details:hidden")} />
+									{!showGit ? (
+										<Badge variant="outline" className={cn("hidden @[160px]/details:inline-flex font-normal", !on && "opacity-75 group-hover/menu-button:opacity-100")}>
+											<span className="text-faint">ephemeral</span>
+										</Badge>
+									) : null}
 								</TooltipTrigger>
 								<TooltipContent>{ephemeralTooltip(s.ephemeralOriginOf(agent, c.session), c.pinned)}</TooltipContent>
 							</HoverTooltip>
@@ -551,13 +560,13 @@ const Row = memo(function Row({ agent, c, depth = 0, last = false, hasChild = fa
 				</SidebarMenuButton>
 				{/* More and the trailing avatar share a centre 14px from the edge. Where More is permanent, the avatar leads. */}
 				{time || showAgent ? (
-					<SidebarMenuBadge className={cn("gap-2", showAgent && "pr-0.5")}>
-						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
+					<SidebarMenuBadge className={cn("gap-2", showAgent && !inPinned && "pr-0.5", !showAgent && inPinned && "right-0.5")}>
+						{time ? <span data-slot="row-time" data-running={elapsed ? "" : undefined} data-queued={queued ? "" : undefined} className={cn("whitespace-nowrap tabular-nums", elapsed && "font-mono text-add", queued && "font-mono text-muted-foreground", !elapsed && !queued && ephemeral && !on && "text-faint/60 group-hover/menu-item:text-sidebar-accent-foreground", !showAgent && UNDER_ACTIONS)}>{time}</span> : null}
 						{showAgent ? <AgentAvatar agent={s.agent(agent) ?? { id: agent }} size="xs" className={UNDER_ACTIONS} aria-label={agent} /> : null}
 					</SidebarMenuBadge>
 				) : null}
 				{/* The row's menu as a button: a stop of its own after the row (Tab from the list), shown with the pointer or the keyboard on the row; its keys are not the list's. */}
-				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" onMenu={menu} />
+				<RowMore title={title} tip="Pin, rename, branch, remove and more" data-action="more" className={inPinned ? "right-0" : undefined} onMenu={menu} />
 			</SidebarMenuItem>
 			{subRows}
 		</>
