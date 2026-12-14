@@ -352,44 +352,45 @@ export function StickyUserTurn({
 				// Start at the real bubble's exact visible top (`vpRect.top` when already scrolled past
 				// the top edge) — `[data-slot="sticky-user-turn"]` shares the same top fade mask as
 				// `ChatScrollViewport`, so pixels in `0..16px` hand off seamlessly with zero flash.
-				const dx = clamp(fromBox.right - toRect.right, -64, 64);
 				const visTop = Math.max(vpRect.top, fromBox.top);
-				const fromH = clamp(fromBox.bottom - visTop, toRect.height, 120);
-				const startTop = fromBox.top >= vpRect.top ? fromBox.top : fromBox.bottom - fromH;
-				const dy = clamp(startTop - toRect.top, -24, 48);
-				const toStyle = window.getComputedStyle(bubble);
-				const toShadow = toStyle.boxShadow && toStyle.boxShadow !== "none" ? toStyle.boxShadow : "0 1px 2px 0 rgb(0 0 0 / 0.14)";
-
-				// Unclamp plain text during the dock morph so lines below line 1 stay visible while
-				// the bubble compresses to 1 line and the text rewinds back up to line 1.
-				// Always lock `height` in `boxAnim` whenever unclamping so `bubble` never expands to `auto`.
+				const approxFromH = clamp(fromBox.bottom - visTop, toRect.height, 240);
+				const approxStartTop = fromBox.top >= vpRect.top ? fromBox.top : fromBox.bottom - approxFromH;
+				const approxDy = clamp(approxStartTop - toRect.top, -24, 48);
 				const fromLine1Top = fromBox.top - fromBox.clipTop;
-				const textStartY = textEl ? clamp(fromLine1Top - (toRect.top + dy), -240, 0) : 0;
-				const unclampDuringDock = Boolean(textEl && (fromH > toRect.height + 1 || textStartY < -1));
-				const animateHeight = unclampDuringDock || fromH > toRect.height + 1;
-				const animateWidth = Math.abs(fromBox.width - toRect.width) > 1;
-				const animateSize = animateHeight || animateWidth;
+				const unclampDuringDock = Boolean(
+					textEl && (approxFromH > toRect.height + 1 || fromLine1Top - (toRect.top + approxDy) < -1),
+				);
 
+				// Unclamp plain text once before starting the WAAPI animation so the entire dock morph
+				// runs 100% on the GPU compositor (`transform` + `clip-path`, zero per-frame layout/paint).
 				if (unclampDuringDock) {
 					bubble.dataset.morphing = "dock";
 				}
+				const morphRect = unclampDuringDock ? bubble.getBoundingClientRect() : toRect;
+				const fromH = clamp(fromBox.bottom - visTop, toRect.height, Math.max(toRect.height, morphRect.height));
+				const startTop = fromBox.top >= vpRect.top ? fromBox.top : fromBox.bottom - fromH;
+				const dx = clamp(fromBox.right - morphRect.right, -64, 64);
+				const dy = clamp(startTop - morphRect.top, -24, 48);
+				const textStartY = unclampDuringDock && textEl ? clamp(fromLine1Top - (morphRect.top + dy), -240, 0) : 0;
+
+				const startClipBottom = Math.max(0, morphRect.height - fromH);
+				const endClipBottom = Math.max(0, morphRect.height - toRect.height);
+				const startClipLeft = Math.max(0, morphRect.width - fromBox.width);
+				const endClipLeft = Math.max(0, morphRect.width - toRect.width);
+				const useClip = unclampDuringDock || startClipBottom > 0 || endClipBottom > 0 || startClipLeft > 0 || endClipLeft > 0;
 
 				const boxAnim = bubble.animate(
 					[
 						{
 							transform: `translate3d(${dx}px, ${dy}px, 0)`,
-							...(animateWidth ? { width: `${fromBox.width}px` } : null),
-							...(animateHeight ? { height: `${fromH}px` } : null),
-							boxShadow: "0 0 0 0 transparent",
+							...(useClip ? { clipPath: `inset(0px 0px ${startClipBottom}px ${startClipLeft}px round 0.75rem)` } : null),
 						},
 						{
 							transform: "translate3d(0, 0, 0)",
-							...(animateWidth ? { width: `${toRect.width}px` } : null),
-							...(animateHeight ? { height: `${toRect.height}px` } : null),
-							boxShadow: toShadow,
+							...(useClip ? { clipPath: `inset(0px 0px ${endClipBottom}px ${endClipLeft}px round 0.75rem)` } : null),
 						},
 					],
-					{ duration: MORPH_DURATION_MS, easing: MORPH_EASING, fill: animateSize ? "forwards" : "none" },
+					{ duration: MORPH_DURATION_MS, easing: MORPH_EASING, fill: unclampDuringDock ? "forwards" : "none" },
 				);
 				activeAnims.push(boxAnim);
 
@@ -399,14 +400,21 @@ export function StickyUserTurn({
 						{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
 					);
 					activeAnims.push(textAnim);
+				} else if (!unclampDuringDock) {
+					const chromeEl = bubble.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
+					if (chromeEl) {
+						activeAnims.push(
+							chromeEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MORPH_DURATION_MS, easing: MORPH_EASING }),
+						);
+					}
 				}
 
 				boxAnim.onfinish = () => {
 					if (!activeAnims.includes(boxAnim)) return;
 					activeAnims = [];
 					if (bubble.dataset.morphing === "dock") {
-						// Lock CSS transitions for 1 frame while restoring the 1-line clamp so clearing
-						// `fill: "forwards"` never bounces back to `auto` or replays the hover curve.
+						// Lock transitions for 1 frame while restoring the 1-line clamp so clearing
+						// `fill: "forwards"` never bounces, then let `sticky-user-chrome` fade in via GPU `opacity`.
 						bubble.dataset.morphing = "settled";
 						void bubble.offsetHeight;
 						boxAnim.cancel();
@@ -443,12 +451,10 @@ export function StickyUserTurn({
 						{
 							transform: `translate3d(${dx}px, ${dy}px, 0)`,
 							clipPath: `inset(${clipTop}px 0px ${clipBottom}px ${clipLeft}px round 0.75rem)`,
-							boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.14)",
 						},
 						{
 							transform: "translate3d(0, 0, 0)",
 							clipPath: "inset(0px 0px 0px 0px round 0.75rem)",
-							boxShadow: "0 0 0 0 transparent",
 						},
 					],
 					{ duration: MORPH_DURATION_MS, easing: MORPH_EASING },
@@ -561,8 +567,13 @@ export function StickyUserTurn({
 						data-expandable={summary.expandable ? "" : undefined}
 						data-expanded={tappedOpen ? "" : undefined}
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl bg-muted px-3 py-2 text-read leading-relaxed text-foreground ring-1 ring-border/45 shadow-sm transition-shadow duration-200 group-hover/sticky-control:ring-border/80 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:ring-border/80 group-focus-within/sticky-control:shadow-md"
+						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col rounded-xl bg-muted px-3 py-2 text-read leading-relaxed text-foreground"
 					>
+						<span
+							aria-hidden
+							data-slot="sticky-user-chrome"
+							className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-border/45 shadow-sm transition-[opacity,box-shadow] duration-200 group-hover/sticky-control:ring-border/80 group-hover/sticky-control:shadow-md group-focus-within/sticky-control:ring-border/80 group-focus-within/sticky-control:shadow-md"
+						/>
 						{isPlainTextOnly ? (
 							<ScrollArea className={EXPANDED_SCROLL_CLASS}>
 								<ScrollContent>
