@@ -118,7 +118,7 @@ export function Disclosure({ title, about, badge, defaultOpen = false, openWhen 
 	return (
 		<Collapsible open={open} onOpenChange={setOpen}>
 			<Card size="sm" className={cn("min-w-0 scroll-mt-4 gap-0 py-0", className)} {...rest}>
-				<CollapsibleTrigger render={<Button variant="ghost" className={cn("h-auto min-h-11 w-full justify-between gap-3 px-3.5 py-2 text-left whitespace-normal", open && "rounded-b-none")} />}>
+				<CollapsibleTrigger render={<Button variant="ghost" className="h-auto min-h-11 w-full justify-between gap-3 rounded-none border-0 px-3.5 py-2 text-left whitespace-normal" />}>
 					<span className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
 						<span className="flex flex-wrap items-center gap-2">{title}{badge}</span>
 						{about ? <span className="text-xs font-normal text-muted-foreground">{about}</span> : null}
