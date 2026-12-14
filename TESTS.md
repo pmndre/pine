@@ -125,3 +125,12 @@ assert.match(bannerText, /^Are you sure you want to let main run this command\?$
 
 - Every new security fix must include a focused pure-Node regression test that fails without the fix.
 - When a CI failure comes from harmless copy, layout, visual drift, or a racy timing check, delete the brittle test; never re-pin it or add retries/sleeps.
+
+## Mechanical Enforcement
+
+`scripts/check-tests.mjs` enforces the rules above on added lines in `test/`, `desktop/test/`,
+`web/test/`, `web/relay/test/`, and `mobile/test/`:
+
+- **CI (`.github/workflows/test.yml` `test-policy`)**: runs `node scripts/check-tests.mjs --diff origin/<base>` on every PR. Blocks forbidden patterns (Playwright/Chromium/Electron, timers/races/polling/`fs.watch`, unguarded `/bin/sh`, `.tsx` source scraping outside `desktop/test/renderer-security.test.ts`, recursive `fs.rmSync` without `maxRetries`, files newly grown past 500 lines) and blocks new `test(` declarations outside Tier 1 (`test:rules` + `desktop/test/renderer-security.test.ts`) unless the PR carries the `allow-new-tests` label.
+- **Local check**: `npm run check:tests` (pass `-- --allow-new-tests` or `ALLOW_NEW_TESTS=1` when opting in locally).
+- **Pre-commit hook (`.githooks/pre-commit`)**: runs `node scripts/check-tests.mjs --staged` when test files are staged (instant exit otherwise). Enabled automatically via `npm install` (`prepare`), or manually with `git config core.hooksPath .githooks`.

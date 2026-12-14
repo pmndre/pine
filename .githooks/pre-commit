@@ -1,0 +1,5 @@
+#!/bin/sh
+# Enforce TESTS.md rules on staged test files (fast path: exit immediately if none staged).
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- test desktop/test web/test web/relay/test mobile/test 2>/dev/null)
+[ -z "$staged" ] && exit 0
+exec node scripts/check-tests.mjs --staged
