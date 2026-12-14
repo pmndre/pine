@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { ChevronsUpDownIcon, EllipsisIcon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
+import { ChevronsUpDownIcon, EllipsisIcon, Link2Icon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
@@ -18,6 +18,7 @@ import type { Standing } from "@/standing";
 import { macKeys, plural } from "@/text";
 
 export type PickerAgent = { id: string; color?: string; main?: boolean; description?: string; model?: string; subscriptionsPaused?: boolean };
+export type PickerPeerAgent = { target: string; agent: string; peer: string; description?: string; online: boolean; trust: "owner" | "untrusted"; files: boolean };
 
 type MenuPoint = { x: number; y: number };
 const AGENT_LIST_CLASS = "*:data-[slot=scroll-area-viewport]:max-h-72";
@@ -31,7 +32,7 @@ const held = (e: { metaKey: boolean; ctrlKey: boolean }) => (macKeys() ? e.metaK
  * flags toggle search (`searchable`), activity dots (`showActivity`), multi-select + "All agents"
  * (`multiple`), and the "New agent…" footer (`showNewAgent`) — all default to `true` for the side bar.
  */
-export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
+export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPickPeer, onToggle, onMenu, onNewAgent, onContextMenu, onClosed, returnFocus = true, open, onOpenChange, searchable = true, showActivity = true, multiple = true, showNewAgent = true, variant = "sidebar", noDrag, trigger, tooltip, side, align = "start", children }: { agents: PickerAgent[]; peerAgents?: PickerPeerAgent[]; scope: string[]; standing?: (id: string) => Standing | undefined; onPick: (scope: string[]) => void; onPickPeer?: (entry: PickerPeerAgent) => void; onToggle?: (id: string) => void; onMenu?: (id: string, where?: MenuPoint) => void; onNewAgent?: () => void; onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void; onClosed?: () => void; returnFocus?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void; searchable?: boolean; showActivity?: boolean; multiple?: boolean; showNewAgent?: boolean; variant?: "sidebar" | "outline"; noDrag?: boolean; trigger?: ReactElement; tooltip?: ReactNode; side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; children?: (close: () => void) => ReactNode }) {
 	const [own, setOwn] = useState(false);
 	const shown = open ?? own;
 	const show = (to: boolean) => (onOpenChange ? onOpenChange(to) : setOwn(to));
@@ -125,6 +126,33 @@ export function AgentPicker({ agents, scope, standing, onPick, onToggle, onMenu,
 										/>
 									))}
 								</CommandGroup>
+								{peerAgents && peerAgents.length > 0 && onPickPeer ? (
+									<>
+										<CommandSeparator />
+										<CommandGroup heading="Peers">
+											{peerAgents.map((p) => (
+												<CommandItem
+													key={p.target}
+													value={`${p.target} ${p.description ?? ""}`}
+													data-slot="peer-agent-option"
+													data-peer-target={p.target}
+													onSelect={() => (close(), onPickPeer(p))}
+												>
+													<Avatar size="sm">
+														<AvatarFallback className="bg-muted text-muted-foreground">
+															<Link2Icon className="size-3" />
+														</AvatarFallback>
+													</Avatar>
+													<span className="min-w-0 flex-1 truncate">{p.target}</span>
+													<span
+														aria-label={p.online ? "Online" : "Offline"}
+														className={cn("size-2 shrink-0 rounded-full", p.online ? "bg-emerald-500" : "bg-muted-foreground/40")}
+													/>
+												</CommandItem>
+											))}
+										</CommandGroup>
+									</>
+								) : null}
 							</ScrollContent>
 						</ScrollArea>
 						{children ? (

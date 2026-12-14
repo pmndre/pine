@@ -1322,8 +1322,10 @@ function WelcomeCard({ tab }: { tab: Tab }) {
 						<h1 data-slot="welcome-name">
 							<AgentPicker
 								agents={store.agents}
+								peerAgents={store.peerAgents}
 								scope={[tab.agent]}
 								onPick={(next) => next[0] && store.setDraftAgent(tab, next[0])}
+								onPickPeer={(entry) => store.switchDraftToPeerChat(tab, entry)}
 								showActivity={false}
 								multiple={false}
 								showNewAgent={false}

@@ -1,7 +1,7 @@
 // Settings: everything about pine that is otherwise a command in a shell or a sentence to the
 // main agent. Each page asks the daemon what there is and tells it what to change; the daemon
 // checks every change as it checks the main agent's, and nothing here writes a file itself.
-import { AudioLinesIcon, BlocksIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, MonitorSmartphoneIcon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
+import { AudioLinesIcon, BlocksIcon, EllipsisIcon, EyeOffIcon, BookIcon, BotIcon, Link2Icon, MonitorSmartphoneIcon, LaptopIcon, ServerIcon, CheckIcon, ChevronDownIcon, ChevronRightIcon, ClockIcon, CpuIcon, ExternalLinkIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, MessageSquareIcon, PlugIcon, PlusIcon, RotateCwIcon, SearchIcon, ShieldIcon, SlidersHorizontalIcon, Trash2Icon, TriangleAlertIcon, Undo2Icon, UsersIcon, XIcon, ZapIcon, TerminalSquareIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -57,6 +57,7 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { BrowserAccess } from "./BrowserAccess.tsx";
+import { PeersPage } from "./Peers.tsx";
 import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsRows, Wrapped } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
@@ -78,6 +79,7 @@ const SECTION_ICONS: Record<string, LucideIcon> = {
 	storage: HardDriveIcon,
 	environments: ServerIcon,
 	access: MonitorSmartphoneIcon,
+	peers: Link2Icon,
 };
 
 const SECTIONS: Array<{ id: string; label: string; icon: LucideIcon }> = NAV_GROUPS.flatMap((g) => g.sections).map((id) => ({ id, label: LABELS[id], icon: SECTION_ICONS[id] }));
@@ -1672,6 +1674,16 @@ function Agents() {
 							))}
 						</ItemGroup>
 					</Section>
+					{s.peerAgents.length > 0 ? (
+						<div className="flex items-center justify-between px-1 pt-2 text-xs text-muted-foreground">
+							<span>
+								{s.peerAgents.length} remote agent{s.peerAgents.length === 1 ? "" : "s"} reachable via paired peers.
+							</span>
+							<Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => s.openSettings("peers")}>
+								Manage in Peers →
+							</Button>
+						</div>
+					) : null}
 				</PageTabPanel>
 				<PageTabPanel value="shared">
 					<SharedInstructions />
@@ -5291,7 +5303,9 @@ function page(section: string) {
 										? <Environments />
 										: section === "access"
 											? <Access />
-											: <General />;
+											: section === "peers"
+												? <PeersPage />
+												: <General />;
 }
 
 function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React.RefObject<HTMLInputElement | null>; query: string; setQuery: (q: string) => void; keys: (e: React.KeyboardEvent<HTMLInputElement>) => void; narrow?: boolean }) {

@@ -147,9 +147,11 @@ function LensToolbar() {
 							<AgentPicker
 								variant="outline"
 								agents={s.agents}
+								peerAgents={s.peerAgents}
 								scope={s.scope}
 								standing={(id) => s.standing(id)}
 								onPick={pick}
+								onPickPeer={(entry) => (setOpenMobile(false), void s.openPeerChat(entry.target))}
 								onToggle={(id) => s.toggleScope(id)}
 								onMenu={rowMenu}
 								onNewAgent={() => ((s.newAgent = true), s.touch())}
