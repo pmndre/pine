@@ -146,11 +146,11 @@ function PinnedDash() {
 
 /**
  * What is pinned, above the list in every grouping: a recessed collapsible drop well holding the pinned conversations
- * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Hide These
- * Conversations from Main List" in its menu hides them from the list below. When nothing is pinned yet, the well stays
+ * of the agents shown. By default (`pinnedOnlyHere` off) they stay in the list below as well; toggling "Only Show
+ * Here" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
-function Pinned({ wide = false, canReorder = false }: { wide?: boolean; canReorder?: boolean }) {
+function Pinned({ wide = false, canReorder = false, first = false }: { wide?: boolean; canReorder?: boolean; first?: boolean }) {
 	const s = store;
 	const entries = s.pinnedEntries();
 	const drop = usePinDrop();
@@ -181,7 +181,7 @@ function Pinned({ wide = false, canReorder = false }: { wide?: boolean; canReord
 	const menu = async (where?: { x: number; y: number }) => {
 		const picked = await contextMenu(
 			[
-				{ id: "only-here", label: "Hide These Conversations from Main List", checked: s.pinnedOnlyHere },
+				{ id: "only-here", label: "Only Show Here", checked: s.pinnedOnlyHere },
 				{ id: "color", label: "Color…" },
 			],
 			where,
@@ -218,7 +218,7 @@ function Pinned({ wide = false, canReorder = false }: { wide?: boolean; canReord
 				"p-0.5",
 				reorder.dragging && "opacity-50",
 				reorder.place && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-				reorder.place === "before" && "before:-top-1",
+				reorder.place === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
 				reorder.place === "after" && "before:-bottom-1",
 			)}
 		/>
@@ -261,7 +261,7 @@ function Pinned({ wide = false, canReorder = false }: { wide?: boolean; canReord
 						<span>{entries.length}</span>
 					</SidebarMenuBadge>
 				) : null}
-				<RowMore title="Pinned" tip="Hide these conversations from main list or color Pinned" data-pinned-action="more" className="right-0.5" onMenu={menu} />
+				<RowMore title="Pinned" tip="Only show here or color Pinned" data-pinned-action="more" className="right-0.5" onMenu={menu} />
 			</div>
 			<CollapsibleContent>
 				<SidebarGroupContent className="flex flex-col gap-0.5 pt-0.5">
@@ -287,11 +287,11 @@ function ZonesStack({ wide = false }: { wide?: boolean }) {
 	const canReorder = reorderableCount > 1;
 	return (
 		<div data-slot="zones-stack" className="flex flex-col gap-1.5 px-2 pt-0.5 pb-2 empty:hidden">
-			{shown.map((id) =>
+			{shown.map((id, i) =>
 				id === "pinned" ? (
-					<Pinned key="pinned" wide={wide} canReorder={canReorder} />
+					<Pinned key="pinned" wide={wide} canReorder={canReorder} first={i === 0} />
 				) : (
-					<CustomZone key={id} zone={byId.get(id)!} wide={wide} canReorder={canReorder} />
+					<CustomZone key={id} zone={byId.get(id)!} wide={wide} canReorder={canReorder} first={i === 0} />
 				),
 			)}
 			<NewZoneDropSlot />
@@ -336,7 +336,7 @@ function ZoneNameInput({ name, onDone }: { name: string; onDone: (to: string | u
  * A user-created cross-agent zone generalizing Pinned: same recessed drop well and animated dashed outline during
  * drags, defaulting to `onlyHere: true` so folding it parks its conversations out of the main list below.
  */
-function CustomZone({ zone, canReorder = false, wide = false }: { zone: Zone; canReorder?: boolean; wide?: boolean }) {
+function CustomZone({ zone, canReorder = false, first = false, wide = false }: { zone: Zone; canReorder?: boolean; first?: boolean; wide?: boolean }) {
 	const s = store;
 	const entries = s.zoneEntries(zone.id);
 	const empty = entries.length === 0;
@@ -356,7 +356,7 @@ function CustomZone({ zone, canReorder = false, wide = false }: { zone: Zone; ca
 		const picked = await contextMenu(
 			[
 				{ id: "rename", label: "Rename…" },
-				{ id: "only-here", label: "Hide These Conversations from Main List", checked: zone.onlyHere },
+				{ id: "only-here", label: "Only Show Here", checked: zone.onlyHere },
 				{ id: "color", label: "Color…" },
 				{ id: "sep", label: "", separator: true },
 				{ id: "remove", label: "Remove Zone", danger: true },
@@ -389,7 +389,7 @@ function CustomZone({ zone, canReorder = false, wide = false }: { zone: Zone; ca
 		"p-0.5",
 		reorder.dragging && "opacity-50",
 		reorder.place && "before:pointer-events-none before:absolute before:inset-x-2 before:z-10 before:h-0.5 before:rounded-full before:bg-primary",
-		reorder.place === "before" && "before:-top-1",
+		reorder.place === "before" && (first ? "before:-top-0.5" : "before:-top-1"),
 		reorder.place === "after" && "before:-bottom-1",
 	);
 

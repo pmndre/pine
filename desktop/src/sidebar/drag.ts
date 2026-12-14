@@ -124,8 +124,13 @@ export function useZoneReorder(zoneId: string) {
 		const targetIndex = order.indexOf(zoneId);
 		if (fromIndex < 0 || targetIndex < 0) return undefined;
 		const at = e.currentTarget.getBoundingClientRect();
-		const side: "before" | "after" = e.clientY < at.top + at.height / 2 ? "before" : "after";
-		const dest = zoneDestIndex(fromIndex, targetIndex, side);
+		let side: "before" | "after" = e.clientY < at.top + at.height / 2 ? "before" : "after";
+		let dest = zoneDestIndex(fromIndex, targetIndex, side);
+		// Hovering an adjacent zone's near half would be a no-op; snap to the opposite edge so the whole zone is a drop target.
+		if (dest === fromIndex) {
+			side = side === "before" ? "after" : "before";
+			dest = zoneDestIndex(fromIndex, targetIndex, side);
+		}
 		if (dest === fromIndex) return undefined;
 		return { fromId: draggingZone, place: side, dest };
 	};
