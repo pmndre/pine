@@ -1,7 +1,7 @@
 import { cn } from "cn";
 import { type KeyboardEvent, type MouseEvent, type ReactElement, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useResizeObserver } from "usehooks-ts";
-import { ChevronsUpDownIcon, EllipsisIcon, Link2Icon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
+import { ChevronsUpDownIcon, EllipsisIcon, PauseIcon, PlusIcon, SquareCheckIcon, SquareIcon } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarGroup, AvatarGroupCount } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from "@/components/ui/command";
@@ -39,7 +39,14 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 	const close = () => show(false);
 	const find = useRef<HTMLInputElement>(null);
 	const popup = useRef<HTMLDivElement>(null);
-	const picked = scope.flatMap((id) => agents.find((a) => a.id === id) ?? []);
+	const peerAsPicker = (p: PickerPeerAgent): PickerAgent => ({ id: p.target, description: p.description || `Remote agent on ${p.peer}`, model: p.peer });
+	const picked = scope.flatMap((id) => {
+		const local = agents.find((a) => a.id === id);
+		if (local) return [local];
+		const peer = peerAgents?.find((p) => p.target === id);
+		if (peer) return [peerAsPicker(peer)];
+		return id.includes("@") ? [{ id }] : [];
+	});
 	const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
 		const menu = onMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"));
 		if (!menu && e.key !== "Enter") return;
@@ -126,29 +133,22 @@ export function AgentPicker({ agents, peerAgents, scope, standing, onPick, onPic
 										/>
 									))}
 								</CommandGroup>
-								{peerAgents && peerAgents.length > 0 && onPickPeer ? (
+								{peerAgents && peerAgents.length > 0 ? (
 									<>
 										<CommandSeparator />
 										<CommandGroup heading="Peers">
 											{peerAgents.map((p) => (
-												<CommandItem
+												<AgentRow
 													key={p.target}
-													value={`${p.target} ${p.description ?? ""}`}
-													data-slot="peer-agent-option"
-													data-peer-target={p.target}
-													onSelect={() => (close(), onPickPeer(p))}
-												>
-													<Avatar size="sm">
-														<AvatarFallback className="bg-muted text-muted-foreground">
-															<Link2Icon className="size-3" />
-														</AvatarFallback>
-													</Avatar>
-													<span className="min-w-0 flex-1 truncate">{p.target}</span>
-													<span
-														aria-label={p.online ? "Online" : "Offline"}
-														className={cn("size-2 shrink-0 rounded-full", p.online ? "bg-emerald-500" : "bg-muted-foreground/40")}
-													/>
-												</CommandItem>
+													agent={peerAsPicker(p)}
+													online={p.online}
+													picked={scope.includes(p.target)}
+													onPick={() => (close(), onPickPeer ? onPickPeer(p) : onPick([p.target]))}
+													onToggle={multiple && onToggle ? () => onToggle(p.target) : undefined}
+													onMenu={onMenu && ((where) => onMenu(p.target, where))}
+													dataSlot="peer-agent-option"
+													peerTarget={p.target}
+												/>
 											))}
 										</CommandGroup>
 									</>
@@ -265,15 +265,16 @@ function fittingAvatars(row: HTMLElement | null, label: HTMLElement | null, widt
  * place of the stock check. It is no stop of the Tab key, and keeps the keyboard in the field, so that cmdk's
  * keys work on.
  */
-function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent: PickerAgent; standing?: Standing; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void }) {
+function AgentRow({ agent, standing, online, picked, onPick, onToggle, onMenu, dataSlot = "agent-option", peerTarget }: { agent: PickerAgent; standing?: Standing; online?: boolean; picked: boolean; onPick: () => void; onToggle?: () => void; onMenu?: (where?: MenuPoint) => void; dataSlot?: string; peerTarget?: string }) {
 	const [over, setOver] = useState(false);
 	const label = picked ? `Stop showing ${agent.id}` : `Show ${agent.id} too`;
 	const toggle = (e: MouseEvent) => (e.stopPropagation(), onToggle?.());
 	return (
 		<CommandItem
 			value={agent.id}
-			data-slot="agent-option"
+			data-slot={dataSlot}
 			data-agent={agent.id}
+			data-peer-target={peerTarget}
 			data-standing={standing}
 			data-checked={picked}
 			onSelect={onPick}
@@ -284,6 +285,12 @@ function AgentRow({ agent, standing, picked, onPick, onToggle, onMenu }: { agent
 		>
 			<AgentAvatar agent={agent} size="sm" />
 			<span className="min-w-0 flex-1 truncate">{agent.id}</span>
+			{online !== undefined ? (
+				<span
+					aria-label={online ? "Online" : "Offline"}
+					className={cn("size-2 shrink-0 rounded-full", online ? "bg-emerald-500" : "bg-muted-foreground/40")}
+				/>
+			) : null}
 			{standing ? <StatusMark standing={standing} /> : null}
 			{onMenu ? (
 				<Button

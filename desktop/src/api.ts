@@ -1572,6 +1572,8 @@ export interface DirectPeerChatSummary {
 	title: string;
 	updatedAt: number;
 	count: number;
+	pinned?: boolean;
+	zone?: string;
 }
 
 /** Addresses of pictures, videos and sounds the daemon serves. The main process adds the token. */

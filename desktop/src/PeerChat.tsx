@@ -1,17 +1,23 @@
 // Direct owner chat with a remote peer agent (`<agent>@<peer>`).
 // Runs zero local LLM: messages go straight to `POST /peers/chat` (delegating to the remote Pine with `thread: session`).
-// Intentionally minimal composer: text + gated attachment button when `peer.files` is enabled; no model/mode/worktree/undo bar.
-import { Link2Icon, PaperclipIcon, SendIcon, SettingsIcon, Trash2Icon, XIcon } from "lucide-react";
+// Shares the exact conversation shell, transcript column, and floating InputGroup composer of `Conversation.tsx`,
+// keeping only controls relevant to a remote peer (file attachments when `peer.files` is enabled, online/trust pill).
+import { ArrowUpIcon, PlusIcon, StarIcon, XIcon } from "lucide-react";
 import { type ChangeEvent, type KeyboardEvent, useRef, useState } from "react";
+import { cn } from "cn";
 import { Attachment, AttachmentContent, AttachmentGroup, AttachmentTitle } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
+import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage } from "@/components/ui/breadcrumb";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Message, MessageContent } from "@/components/ui/message";
-import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { Spinner } from "@/components/ui/spinner";
-import { Textarea } from "@/components/ui/textarea";
+import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { AgentAvatar } from "@/components/agent-avatar";
+import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
+import { HoverTooltip } from "@/components/hover-tooltip";
 import { Markdown } from "./markdown.tsx";
 import { store, type Tab, useModel } from "./model.ts";
 
@@ -19,6 +25,8 @@ interface PendingFile {
 	name: string;
 	data: string;
 }
+
+const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
 
 export function PeerChat({ tab }: { tab: Tab }) {
 	const s = useModel(store);
@@ -29,10 +37,14 @@ export function PeerChat({ tab }: { tab: Tab }) {
 
 	const peer = s.peersStatus?.peers.find((p) => p.name === tab.peerName);
 	const remoteEntry = s.peerAgents.find((a) => a.target === tab.agent);
+	const agentInfo = s.sidebarAgent(tab.agent) ?? { id: tab.agent };
 	const online = remoteEntry?.online ?? peer?.online ?? false;
 	const trust = peer?.trust ?? remoteEntry?.trust ?? "untrusted";
 	const canAttach = Boolean(peer?.files ?? remoteEntry?.files);
 	const messages = tab.peerMessages ?? [];
+	const title = s.titleOf(tab.agent, tab.session);
+	const pinned = s.pins.has(tab.key);
+	const canSend = !tab.peerSending && Boolean(draft.trim() || files.length);
 
 	const submit = async () => {
 		const text = draft.trim();
@@ -65,61 +77,76 @@ export function PeerChat({ tab }: { tab: Tab }) {
 	};
 
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" data-slot="peer-chat" data-peer-target={tab.agent}>
-			<div className="flex items-center justify-between gap-2 border-b px-4 py-2">
-				<div className="flex min-w-0 items-center gap-2">
-					<Link2Icon className="size-4 shrink-0 text-muted-foreground" />
-					<span className="truncate font-medium">{tab.agent}</span>
-					<Badge variant={online ? "default" : "secondary"}>{online ? "Online" : "Offline"}</Badge>
-					<Badge variant="outline">{trust === "owner" ? "Full trust" : "Sandbox (~u)"}</Badge>
-				</div>
-				<div className="flex items-center gap-1">
-					<Button variant="ghost" size="sm" onClick={() => s.openSettings("peers")}>
-						<SettingsIcon data-icon="inline-start" />
-						Peers
-					</Button>
-					{messages.length > 0 && tab.peerName && tab.peerAgent ? (
-						<Button
-							variant="ghost"
-							size="icon-sm"
-							aria-label="Delete peer chat"
-							onClick={() => void s.deletePeerChat(tab.peerName!, tab.peerAgent!, tab.session)}
+		<div
+			data-slot="conversation"
+			data-peer-chat=""
+			data-peer-target={tab.agent}
+			className="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background text-sm"
+		>
+			<div data-slot="conversation-head" data-agent={tab.agent} data-session={tab.session} className="@container flex h-10 min-w-0 shrink-0 items-center gap-2 pr-2 pl-4 text-xs">
+				<Breadcrumb className="min-w-0 flex-1">
+					<BreadcrumbList className="min-w-0 flex-nowrap text-xs">
+						<BreadcrumbItem className="min-w-0 shrink">
+							<BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
+							{pinned ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
+						</BreadcrumbItem>
+					</BreadcrumbList>
+				</Breadcrumb>
+				<div className="flex shrink-0 items-center gap-1">
+					<HoverTooltip>
+						<TooltipTrigger
+							render={
+								<Button variant="ghost" size="xs" className="gap-1.5 text-muted-foreground" onClick={() => s.openSettings("peers")} />
+							}
 						>
-							<Trash2Icon />
-						</Button>
-					) : null}
+							<span className={cn("size-2 shrink-0 rounded-full", online ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+							<span>{online ? "Online" : "Offline"}</span>
+							<span className="text-faint">·</span>
+							<span>{trust === "owner" ? "Full trust" : "Sandbox (~u)"}</span>
+						</TooltipTrigger>
+						<TooltipContent>Manage {tab.peerName ?? "peer"} in Settings &gt; Peers</TooltipContent>
+					</HoverTooltip>
 				</div>
 			</div>
 
-			<div className="relative flex min-h-0 flex-1 flex-col">
-				{!messages.length ? (
-					<div className="flex flex-1 items-center justify-center p-6">
-						<Empty>
-							<EmptyHeader className="max-w-md">
-								<EmptyMedia variant="icon">
-									<Link2Icon />
-								</EmptyMedia>
-								<EmptyTitle>{tab.agent}</EmptyTitle>
-								<EmptyDescription>
-									{remoteEntry?.description || `Direct conversation with ${tab.peerAgent ?? tab.agent} on ${tab.peerName ?? "peer"}.`}
-									{" "}
-									Messages are sent straight to the remote Pine without running a local model.
-								</EmptyDescription>
-							</EmptyHeader>
-							<EmptyContent>
-								<div className="flex flex-wrap justify-center gap-1.5">
-									<Badge variant={online ? "default" : "secondary"}>{online ? "Online" : "Offline"}</Badge>
-									<Badge variant="outline">{trust === "owner" ? "Full trust" : "Sandbox (~u)"}</Badge>
-									{canAttach ? <Badge variant="outline">Files allowed</Badge> : null}
-								</div>
-							</EmptyContent>
-						</Empty>
-					</div>
-				) : (
-					<ChatScrollProvider>
-						<ChatScrollArea className="min-h-0 flex-1">
-							<ChatScrollViewport className="px-4 py-6">
-								<ChatScrollContent className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+			<ChatScrollProvider autoScroll defaultScrollPosition="end">
+				<ChatScrollArea className="@container-size min-h-24 flex-1">
+					<ChatScrollViewport>
+						<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.peerSending}>
+							{!messages.length ? (
+								<ChatScrollItem className="my-auto">
+									<Empty>
+										<EmptyHeader className="w-full max-w-lg">
+											<EmptyMedia>
+												<AgentAvatar agent={agentInfo} size="lg" />
+											</EmptyMedia>
+											<EmptyTitle className="max-w-full wrap-anywhere">
+												<h1 data-slot="welcome-name">{tab.agent}</h1>
+											</EmptyTitle>
+											<EmptyDescription className="wrap-anywhere">
+												{remoteEntry?.description || `Direct conversation with ${tab.peerAgent ?? tab.agent} on ${tab.peerName ?? "peer"}.`}
+											</EmptyDescription>
+										</EmptyHeader>
+										<EmptyContent>
+											<div className="flex flex-wrap justify-center gap-1.5">
+												<Badge variant="outline" className="gap-1.5 font-normal text-muted-foreground">
+													<span className={cn("size-1.5 rounded-full", online ? "bg-emerald-500" : "bg-muted-foreground/40")} />
+													{online ? "Online" : "Offline"}
+												</Badge>
+												<Badge variant="outline" className="font-normal text-muted-foreground">
+													{trust === "owner" ? "Full trust" : "Sandbox (~u)"}
+												</Badge>
+												{canAttach ? (
+													<Badge variant="outline" className="font-normal text-muted-foreground">
+														Files allowed
+													</Badge>
+												) : null}
+											</div>
+										</EmptyContent>
+									</Empty>
+								</ChatScrollItem>
+							) : (
+								<>
 									{messages.map((m) => (
 										<ChatScrollItem key={m.id}>
 											{m.role === "user" ? (
@@ -173,67 +200,88 @@ export function PeerChat({ tab }: { tab: Tab }) {
 											</div>
 										</ChatScrollItem>
 									) : null}
-								</ChatScrollContent>
-							</ChatScrollViewport>
-							<ChatScrollButton />
-						</ChatScrollArea>
-					</ChatScrollProvider>
-				)}
-			</div>
+								</>
+							)}
+						</ChatScrollContent>
+					</ChatScrollViewport>
+					<ChatScrollButton />
+				</ChatScrollArea>
+			</ChatScrollProvider>
 
-			<div className="border-t p-3">
-				<div className="mx-auto flex w-full max-w-3xl flex-col gap-2">
-					{files.length ? (
-						<div className="flex flex-wrap gap-1.5">
-							{files.map((f, i) => (
-								<Badge key={`${f.name}-${i}`} variant="secondary" className="gap-1">
-									<span>{f.name}</span>
-									<button
-										type="button"
-										aria-label={`Remove ${f.name}`}
-										onClick={() => setFiles((prev) => prev.filter((_, idx) => idx !== i))}
-									>
-										<XIcon className="size-3" />
-									</button>
-								</Badge>
-							))}
-						</div>
-					) : null}
-					<div className="flex items-end gap-2">
-						{canAttach ? (
-							<>
-								<input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => void onPickFiles(e)} />
-								<Button
-									type="button"
-									variant="outline"
-									size="icon"
-									aria-label="Attach files"
-									disabled={tab.peerSending}
-									onClick={() => fileInput.current?.click()}
-								>
-									<PaperclipIcon />
-								</Button>
-							</>
+			<div className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pt-1 pb-2">
+				<div data-slot="composer" className="@container/bar">
+					<InputGroup className="overflow-hidden md:[&_[data-slot=input-group-control]]:text-read">
+						{files.length ? (
+							<InputGroupAddon align="block-start" className="flex-wrap gap-1.5">
+								{files.map((f, i) => (
+									<Badge key={`${f.name}-${i}`} variant="secondary" className="gap-1">
+										<span>{f.name}</span>
+										<button
+											type="button"
+											aria-label={`Remove ${f.name}`}
+											onClick={() => setFiles((prev) => prev.filter((_, idx) => idx !== i))}
+										>
+											<XIcon className="size-3" />
+										</button>
+									</Badge>
+								))}
+							</InputGroupAddon>
 						) : null}
-						<Textarea
-							rows={2}
+						<InputGroupTextarea
+							rows={1}
 							value={draft}
 							onChange={(e) => setDraft(e.target.value)}
 							onKeyDown={onKeyDown}
 							placeholder={`Message ${tab.agent}…`}
-							className="min-h-10 resize-none"
+							className="max-h-48 p-3 leading-snug"
 							disabled={tab.peerSending}
 						/>
-						<Button
-							type="button"
-							size="icon"
-							aria-label="Send"
-							disabled={tab.peerSending || (!draft.trim() && !files.length)}
-							onClick={() => void submit()}
-						>
-							<SendIcon />
-						</Button>
-					</div>
+						<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2">
+							<div className="flex min-w-0 items-center gap-1.5">
+								{canAttach ? (
+									<>
+										<input ref={fileInput} type="file" multiple className="hidden" onChange={(e) => void onPickFiles(e)} />
+										<HoverTooltip>
+											<TooltipTrigger
+												render={
+													<InputGroupButton
+														size="icon-sm"
+														variant="outline"
+														className="rounded-full"
+														aria-label="Attach files"
+														disabled={tab.peerSending}
+														onClick={() => fileInput.current?.click()}
+													/>
+												}
+											>
+												<PlusIcon />
+											</TooltipTrigger>
+											<TooltipContent>Attach files</TooltipContent>
+										</HoverTooltip>
+									</>
+								) : null}
+								<InputGroupButton
+									size="xs"
+									variant="ghost"
+									className="gap-1.5 text-muted-foreground"
+									onClick={() => s.openSettings("peers")}
+								>
+									<AgentAvatar agent={agentInfo} size="xs" />
+									<span className="truncate">{tab.agent}</span>
+								</InputGroupButton>
+							</div>
+							<InputGroupButton
+								size="icon-sm"
+								variant="default"
+								className={cn("rounded-full", !canSend && "opacity-50")}
+								aria-label="Send"
+								aria-disabled={!canSend || undefined}
+								onClick={() => canSend && void submit()}
+							>
+								{tab.peerSending ? <Spinner /> : <ArrowUpIcon />}
+							</InputGroupButton>
+						</InputGroupAddon>
+					</InputGroup>
 				</div>
 			</div>
 		</div>

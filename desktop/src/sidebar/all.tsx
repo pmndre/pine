@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, Link2Icon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
@@ -55,12 +55,9 @@ export function AllBody() {
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
 	const nodes = empty ? [] : s.conversationTree();
-	const matchingPeerChats = !scoped
-		? s.peerChats.filter((c) => !searching || c.title.toLowerCase().includes(q.toLowerCase()) || c.target.toLowerCase().includes(q.toLowerCase()))
-		: [];
 	return (
 		<div ref={list} data-slot="lens-list" data-lens="all" data-group-by={groups.join(",")} data-sidebar-layout={s.sidebarLayout} className="flex flex-col">
-			{empty && matchingPeerChats.length === 0 ? (
+			{empty ? (
 				<LensEmpty
 					icon={searching ? SearchIcon : MessageSquareIcon}
 					title={searching ? "No matches" : "No conversations"}
@@ -79,7 +76,7 @@ export function AllBody() {
 						) : (
 							<>
 								<Button size="sm" data-empty-action="new-conversation" onClick={() => void s.newConversation(oneAgent()?.id)}><MessageSquarePlusIcon data-icon="inline-start" />New conversation</Button>
-								{openable ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
+								{openable && !s.isPeerTarget(openable.id) ? <Button variant="outline" size="sm" data-empty-action="open-agent" onClick={() => void s.openTab(openable.id, "main")}>Open {openable.id}</Button> : null}
 								{scoped && !sole ? <Button variant="outline" size="sm" data-empty-action="all-agents" onClick={() => s.setScope([])}>All agents</Button> : null}
 							</>
 						)
@@ -91,30 +88,6 @@ export function AllBody() {
 				<>
 					<ZonesStack wide={nodes[0]?.kind === "agent"} />
 					<ConversationNodes nodes={nodes} depth={0} />
-					{matchingPeerChats.length > 0 ? (
-						<SidebarGroup className="pt-0">
-							<SidebarMenu>
-								{matchingPeerChats.map((c) => {
-									const isActive = s.active?.kind === "peer-chat" && s.active.agent === c.target && s.active.session === c.session;
-									return (
-										<SidebarMenuButton
-											key={c.id}
-											isActive={isActive}
-											data-slot="peer-chat-row"
-											onClick={() => void s.openPeerChat(c.target, c.session)}
-											className="h-auto py-1.5"
-										>
-											<Link2Icon className="size-3.5 shrink-0 text-muted-foreground" />
-											<span className="flex min-w-0 flex-1 flex-col text-left">
-												<span className="truncate text-xs font-medium">{c.title}</span>
-												<span className="truncate font-mono text-[11px] text-muted-foreground">{c.target}</span>
-											</span>
-										</SidebarMenuButton>
-									);
-								})}
-							</SidebarMenu>
-						</SidebarGroup>
-					) : null}
 				</>
 			)}
 		</div>
@@ -541,7 +514,7 @@ function ConversationNodes({ nodes, depth, ctx = {} }: { nodes: ConversationNode
 			<SidebarGroup className="gap-2 pt-0">
 				{nodes.map((node) => {
 					if (node.kind !== "agent") return null;
-					const a = s.agent(node.agent);
+					const a = s.sidebarAgent(node.agent);
 					if (!a) return null;
 					return (
 						<AgentSection key={node.key} a={a} sessions={filtered || searching ? node.entries.map((e) => e.c.session) : undefined}>

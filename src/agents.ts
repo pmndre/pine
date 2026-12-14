@@ -3707,7 +3707,7 @@ export class AgentManager {
 		return [key, `${key}~u`];
 	}
 
-	private pinned(): string[] {
+	pinned(): string[] {
 		return this.kv.get<string[]>("conversations:pinned") ?? [];
 	}
 
@@ -3942,9 +3942,13 @@ export class AgentManager {
 		return true;
 	}
 
+	private isPeerAgentTarget(agentId: string): boolean {
+		return /^[^:@~\s]+@[^:@~\s]+$/.test(agentId);
+	}
+
 	/** Pin a conversation, so that it stays however long it is not used, or take the pin off. */
 	pinSession(agentId: string, session: string, on: boolean): boolean {
-		if (!this.cfg.agents[agentId]) throw new Error(`unknown agent "${agentId}"`);
+		if (!this.cfg.agents[agentId] && !this.isPeerAgentTarget(agentId)) throw new Error(`unknown agent "${agentId}"`);
 		if (session.includes("~") && !session.endsWith("~u")) throw new Error("this thread is held to a stricter mode and cannot be pinned");
 		const key = `${agentId}:${session}`;
 		const was = this.pinned();
@@ -4035,7 +4039,7 @@ export class AgentManager {
 		const keys: string[] = [];
 		const seen = new Set<string>();
 		for (const item of items) {
-			if (!this.cfg.agents[item.agent]) throw new Error(`unknown agent "${item.agent}"`);
+			if (!this.cfg.agents[item.agent] && !this.isPeerAgentTarget(item.agent)) throw new Error(`unknown agent "${item.agent}"`);
 			if (!item.session) throw new Error("session: the conversation's name");
 			if (item.session.includes("~") && !item.session.endsWith("~u")) throw new Error("this thread is held to a stricter mode and cannot be placed in a zone");
 			const key = `${item.agent}:${item.session}`;

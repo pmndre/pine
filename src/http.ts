@@ -503,7 +503,15 @@ export class HttpServer {
 				}
 				if (url.pathname === "/peers/chats") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
-					return send(200, { chats: this.peers.listDirectChats() });
+					const pinned = new Set(this.manager.pinned());
+					const zoneByKey = new Map<string, string>();
+					for (const z of this.manager.zones()) for (const m of z.members) if (!zoneByKey.has(m)) zoneByKey.set(m, z.id);
+					const chats = this.peers.listDirectChats().map((c) => {
+						const key = `${c.target}:${c.session}`;
+						const zone = zoneByKey.get(key);
+						return { ...c, pinned: pinned.has(key), ...(zone ? { zone } : {}) };
+					});
+					return send(200, { chats });
 				}
 				if (url.pathname === "/peers/chat") {
 					if (!this.peers) throw new HttpError(404, "peers unavailable");
@@ -869,7 +877,8 @@ export class HttpServer {
 				throw new HttpError(400, 'action: "add" or "remove"');
 			}
 			if (parts[0] === "agents" && ["remove", "rename", "pin", "move"].includes(parts[2]) && parts.length === 3) {
-				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
+				const peerPin = parts[2] === "pin" && /^[^:@~\s]+@[^:@~\s]+$/.test(parts[1]);
+				if (!this.cfg.agents[parts[1]] && !peerPin) throw new HttpError(404, "no such agent");
 				if (typeof body.session !== "string" || !body.session) throw new HttpError(400, "session: the conversation's name");
 				try {
 					// The owner hands a conversation to another agent (`to`): no agent has a tool for it.
@@ -1286,7 +1295,13 @@ export class HttpServer {
 				}
 				if (url.pathname === "/peers/chat/delete") {
 					if (typeof body.peer !== "string" || typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "peer, agent, and session required");
-					return send(200, { deleted: this.peers.deleteDirectChat(body.peer, body.agent, body.session) });
+					const deleted = this.peers.deleteDirectChat(body.peer, body.agent, body.session);
+					if (deleted) {
+						const target = `${body.agent}@${body.peer}`;
+						this.manager.pinSession(target, body.session, false);
+						this.manager.setZone([{ agent: target, session: body.session }], null);
+					}
+					return send(200, { deleted });
 				}
 			}
 			throw new HttpError(404, "not found");
