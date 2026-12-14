@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon, LayersIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, StarIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, MessageSquareIcon, MessageSquarePlusIcon, PlusIcon, SearchIcon, SquareDashedIcon, StarIcon } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { Listbox } from "@ui-sdk/react/listbox";
 import { cn } from "cn";
@@ -355,7 +355,7 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 			/>
 			{renaming ? (
 				<div className="flex h-8 w-full items-center gap-2 px-1.5">
-					<span data-slot="row-slot" className={rowSlot(wide)}><LayersIcon className="size-3.5! text-faint" /></span>
+					<span data-slot="row-slot" className={rowSlot(wide)}><SquareDashedIcon className="size-3.5! text-faint" /></span>
 					<ZoneNameInput
 						name={zone.name}
 						onDone={(to) => {
@@ -377,7 +377,7 @@ function CustomZone({ zone, index, total, wide = false }: { zone: Zone; index: n
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 						)}
 					>
-						<span data-slot="row-slot" className={rowSlot(wide)}><LayersIcon className="size-3.5! text-faint" /></span>
+						<span data-slot="row-slot" className={rowSlot(wide)}><SquareDashedIcon className="size-3.5! text-faint" /></span>
 						<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
 							<span data-slot="zone-label" className="truncate">{zone.name}</span>
 							{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
