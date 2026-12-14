@@ -1913,6 +1913,7 @@ function StickyUserOverlay({
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
+				anchorKey={String(anchorId)}
 				text={item.text}
 				images={item.images}
 				files={item.files}

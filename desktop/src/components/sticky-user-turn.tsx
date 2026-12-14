@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ArrowUpIcon, CircleCheckIcon, ClockIcon, MessageSquareIcon, QuoteIcon, ReplyIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ConversationChip } from "@/components/conversation-chip";
 import { fileIconOf } from "@/components/file-icon";
 import { HoverTooltip } from "@/components/hover-tooltip";
@@ -23,6 +23,8 @@ export interface StickyQuestionAnswer {
 }
 
 export interface StickyUserTurnProps {
+	/** Identity of the anchored message so docking resets cleanly when the owner sends a new turn. */
+	anchorKey?: string;
 	/** Plain text body of the owner's last message (may be empty for image/file/chip-only messages). */
 	text: string;
 	/** Attached images. */
@@ -49,7 +51,7 @@ export interface StickyUserTurnProps {
 	onQuote?: (quote: SentQuote) => void;
 	/** Smoothly scrolls back to the full `OwnerTurn` in the transcript. */
 	onJump: () => void;
-	/** Forces the stuck view visible without a scroll timeline (Storybook). */
+	/** Forces the stuck view visible without scroll observation (Storybook). */
 	alwaysVisible?: boolean;
 	/** Starts expanded in-place (Storybook). */
 	defaultExpanded?: boolean;
@@ -177,6 +179,12 @@ export function shouldShowStickyUserTurn({
 
 const EXPANDED_SCROLL_CLASS = cn(SCROLL_LIST_CLASS, "flex max-h-[min(22rem,55cqh)] min-h-0 flex-col");
 
+// Docking geometry matching `top-3` (12px) with a small 4px hysteresis band to avoid trackpad jitter.
+const DOCK_TOP_PX = 12;
+const UNDOCK_TOP_PX = 16;
+const MORPH_DURATION_MS = 280;
+const MORPH_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
+
 const STATUS_LABEL: Record<StickyUserStatus, string> = {
 	queued: "queued",
 	steered: "next up",
@@ -188,6 +196,33 @@ interface CompactChip {
 	kind: "conv" | "file" | "quote" | "reply";
 	label: string;
 	fileName?: string;
+}
+
+function clamp(n: number, min: number, max: number): number {
+	return Math.max(min, Math.min(max, n));
+}
+
+function prefersReducedMotion(): boolean {
+	return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+/**
+ * Picks the exact visual box inside `[data-last-user-anchor]` to morph from/into:
+ * - Plain `OwnerTurn` (no sibling media/chips above the bubble): the `[data-slot="bubble-content"]` itself.
+ * - Rich `OwnerTurn` (images/files/refs stacked above the bubble): `[data-slot="message-content"]`.
+ * - Absorbed `QuestionCard`: its root card element.
+ */
+function findAnchorVisual(anchor: HTMLElement): HTMLElement {
+	const msgContent = anchor.querySelector<HTMLElement>('[data-slot="message-content"]');
+	if (msgContent) {
+		const bubble = msgContent.querySelector<HTMLElement>('[data-slot="bubble-content"]');
+		const hasLeadingAttachments = Boolean(
+			msgContent.querySelector('[data-slot="attachment"], [data-slot="attachment-group"], [data-slot="conversation-chip"]'),
+		);
+		if (bubble && !hasLeadingAttachments) return bubble;
+		return msgContent;
+	}
+	return (anchor.firstElementChild as HTMLElement | null) ?? anchor;
 }
 
 function CompactFileIcon({ name }: { name: string }) {
@@ -210,13 +245,13 @@ function ExpandedFileChip({ name }: { name: string }) {
 }
 
 /**
- * Dedicated "stuck" view of the owner's last message: mirrors the real `OwnerTurn` muted bubble
- * (`rounded-xl bg-muted px-3 py-2 text-read leading-relaxed`), clamped to 1 line at rest and
- * smoothly expanding in place on hover/focus (or tap on touch) to show the full text and
- * interactive attachments/chips — with zero popover or hovercard. Driven purely by CSS scroll
- * animations (`timeline-scope` + `view-timeline` in `index.css`).
+ * Sticky last owner message that physically docks and morphs from the real `OwnerTurn` bubble
+ * into a 1-line clamped bubble at `top-3` (and smoothly flies back and unfolds into the real
+ * message when scrolling up) via interruptible live-DOM WAAPI FLIP — zero scroll freeze, zero
+ * layout shift in `ChatScrollViewport`, and smooth in-place hover expansion with no popover.
  */
 export function StickyUserTurn({
+	anchorKey,
 	text,
 	images,
 	files,
@@ -233,7 +268,16 @@ export function StickyUserTurn({
 	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
+	const [docked, setDocked] = useState(alwaysVisible);
 	const [tappedOpen, setTappedOpen] = useState(defaultExpanded);
+
+	const rootRef = useRef<HTMLDivElement>(null);
+	const bubbleRef = useRef<HTMLDivElement>(null);
+	const dockedRef = useRef(alwaysVisible);
+	const anchorRef = useRef<HTMLElement | null>(null);
+	const activeAnimRef = useRef<Animation | null>(null);
+	const pendingMorphRef = useRef<{ kind: "dock" | "undock"; fromRect: DOMRect } | null>(null);
+
 	const safeText = text ?? "";
 	const summary = summarizeStickyTurn({ text: safeText, images, files, references, quotes, questionAnswer });
 
@@ -295,6 +339,220 @@ export function StickyUserTurn({
 	// Text-only messages share the exact same text flow so line 1 stays pinned while lines 2..N unfold.
 	const isPlainTextOnly = !summary.hasAttachments && !questionAnswer && !status;
 
+	// Track the sibling scroll viewport & `[data-last-user-anchor]` to dock/undock with real FLIP morphs.
+	useEffect(() => {
+		if (alwaysVisible) {
+			dockedRef.current = true;
+			setDocked(true);
+			return;
+		}
+
+		const scroller = rootRef.current?.closest<HTMLElement>('[data-slot="message-scroller"]');
+		const viewport = scroller?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]');
+		if (!scroller || !viewport) return;
+
+		const clearAnchor = () => {
+			if (anchorRef.current) {
+				delete anchorRef.current.dataset.stickyDocked;
+				anchorRef.current = null;
+			}
+			activeAnimRef.current?.cancel();
+			activeAnimRef.current = null;
+			pendingMorphRef.current = null;
+			if (bubbleRef.current) delete bubbleRef.current.dataset.morphing;
+		};
+
+		const applyDocked = (next: boolean, animate: boolean) => {
+			const anchor = scroller.querySelector<HTMLElement>("[data-last-user-anchor]");
+			if (anchor !== anchorRef.current) {
+				if (anchorRef.current) delete anchorRef.current.dataset.stickyDocked;
+				anchorRef.current = anchor;
+			}
+			if (!anchor) {
+				if (dockedRef.current) {
+					dockedRef.current = false;
+					setDocked(false);
+				}
+				return;
+			}
+			if (next === dockedRef.current) {
+				if (next) anchor.dataset.stickyDocked = "";
+				else delete anchor.dataset.stickyDocked;
+				return;
+			}
+
+			const visual = findAnchorVisual(anchor);
+			const shouldAnimate = animate && !prefersReducedMotion();
+
+			// Capture the live visual rect before swapping visibility so mid-flight reversals stay seamless.
+			if (shouldAnimate) {
+				if (next) {
+					const fromRect = visual.getBoundingClientRect();
+					pendingMorphRef.current = { kind: "dock", fromRect };
+				} else if (bubbleRef.current) {
+					const fromRect = bubbleRef.current.getBoundingClientRect();
+					pendingMorphRef.current = { kind: "undock", fromRect };
+				}
+			} else {
+				pendingMorphRef.current = null;
+			}
+
+			activeAnimRef.current?.cancel();
+			activeAnimRef.current = null;
+			if (bubbleRef.current) delete bubbleRef.current.dataset.morphing;
+
+			if (next) anchor.dataset.stickyDocked = "";
+			else delete anchor.dataset.stickyDocked;
+
+			dockedRef.current = next;
+			setTappedOpen(false);
+			setDocked(next);
+		};
+
+		const sync = (animate: boolean) => {
+			if (scroller.hasAttribute("data-pending-scroll")) {
+				applyDocked(false, false);
+				return;
+			}
+			const anchor = scroller.querySelector<HTMLElement>("[data-last-user-anchor]");
+			if (!anchor) {
+				applyDocked(false, false);
+				return;
+			}
+			const vpRect = viewport.getBoundingClientRect();
+			if (vpRect.height <= 0) return;
+			// Measure the untransformed anchor item so an active undock transform on the inner bubble
+			// can never feed back into the dock/undock threshold.
+			const relTop = anchor.getBoundingClientRect().top - vpRect.top;
+			const next = dockedRef.current ? relTop <= UNDOCK_TOP_PX : relTop <= DOCK_TOP_PX;
+			applyDocked(next, animate);
+		};
+
+		// Reset cleanly when the anchored message changes, then sync without animating initial scroll restore.
+		clearAnchor();
+		dockedRef.current = false;
+		setDocked(false);
+		sync(false);
+		const raf = window.requestAnimationFrame(() => sync(false));
+
+		const onScroll = () => sync(true);
+		viewport.addEventListener("scroll", onScroll, { passive: true });
+		const ro = new ResizeObserver(() => sync(false));
+		ro.observe(viewport);
+
+		return () => {
+			window.cancelAnimationFrame(raf);
+			viewport.removeEventListener("scroll", onScroll);
+			ro.disconnect();
+			clearAnchor();
+		};
+	}, [alwaysVisible, anchorKey]);
+
+	// Execute the FLIP morph synchronously before paint right after `docked` flips.
+	useLayoutEffect(() => {
+		const pending = pendingMorphRef.current;
+		if (!pending) return;
+		pendingMorphRef.current = null;
+
+		const scroller = rootRef.current?.closest<HTMLElement>('[data-slot="message-scroller"]');
+		const viewport = scroller?.querySelector<HTMLElement>('[data-slot="message-scroller-viewport"]');
+		const anchor = anchorRef.current ?? scroller?.querySelector<HTMLElement>("[data-last-user-anchor]") ?? null;
+		const bubble = bubbleRef.current;
+		if (!scroller || !viewport || !anchor || !bubble) return;
+
+		if (pending.kind === "dock" && docked) {
+			const toRect = bubble.getBoundingClientRect();
+			if (toRect.width <= 0 || toRect.height <= 0) return;
+
+			const fromRect = pending.fromRect;
+			const dx = clamp(fromRect.right - toRect.right, -64, 64);
+			const dy = clamp(fromRect.top - toRect.top, -28, 72);
+			const fromW = clamp(fromRect.width, toRect.width * 0.65, toRect.width * 1.35);
+			const fromH = clamp(fromRect.height, toRect.height, 260);
+			const toStyle = window.getComputedStyle(bubble);
+			const toShadow = toStyle.boxShadow && toStyle.boxShadow !== "none" ? toStyle.boxShadow : "0 1px 2px 0 rgb(0 0 0 / 0.14)";
+			const toBorder = toStyle.borderColor || "transparent";
+
+			// Temporarily unclamp plain text so lines 2..N remain visible while the bubble folds down to 1 line.
+			// Use `fill: "forwards"` so height stays locked at `toRect.height` until `onfinish` restores the
+			// 1-line clamp without triggering the hover-collapse CSS transition.
+			bubble.dataset.morphing = "dock";
+			const anim = bubble.animate(
+				[
+					{
+						transform: `translate3d(${dx}px, ${dy}px, 0)`,
+						width: `${fromW}px`,
+						height: `${fromH}px`,
+						boxShadow: "0 0 0 0 transparent",
+						borderColor: "transparent",
+					},
+					{
+						transform: "translate3d(0, 0, 0)",
+						width: `${toRect.width}px`,
+						height: `${toRect.height}px`,
+						boxShadow: toShadow,
+						borderColor: toBorder,
+					},
+				],
+				{ duration: MORPH_DURATION_MS, easing: MORPH_EASING, fill: "forwards" },
+			);
+			activeAnimRef.current = anim;
+			anim.onfinish = () => {
+				if (activeAnimRef.current !== anim) return;
+				activeAnimRef.current = null;
+				// Swap back to the resting 1-line clamp with CSS transitions disabled for 1 frame so
+				// removing `fill: "forwards"` never bounces to `auto` or replays the hover-collapse curve.
+				bubble.dataset.morphing = "settled";
+				void bubble.offsetHeight;
+				anim.cancel();
+				window.requestAnimationFrame(() => {
+					if (bubble.dataset.morphing === "settled") delete bubble.dataset.morphing;
+				});
+			};
+			anim.oncancel = () => {
+				if (activeAnimRef.current === anim) {
+					activeAnimRef.current = null;
+					if (bubble.dataset.morphing === "dock") delete bubble.dataset.morphing;
+				}
+			};
+		} else if (pending.kind === "undock" && !docked) {
+			const visual = findAnchorVisual(anchor);
+			const vpRect = viewport.getBoundingClientRect();
+			const toRect = visual.getBoundingClientRect();
+			// Skip the fly-back morph if the user jumped far above the message (anchor offscreen below).
+			if (toRect.width <= 0 || toRect.height <= 0 || toRect.top > vpRect.bottom) return;
+
+			const fromRect = pending.fromRect;
+			const dx = clamp(fromRect.right - toRect.right, -64, 64);
+			const dy = clamp(fromRect.top - toRect.top, -120, 36);
+			const clipBottom = Math.max(0, toRect.height - fromRect.height);
+			const clipLeft = Math.max(0, toRect.width - fromRect.width);
+
+			// Animate only transform + clip-path on the real bubble: zero layout shift in ChatScrollViewport.
+			const anim = visual.animate(
+				[
+					{
+						transform: `translate3d(${dx}px, ${dy}px, 0)`,
+						clipPath: `inset(0px 0px ${clipBottom}px ${clipLeft}px round 0.75rem)`,
+						boxShadow: "0 1px 2px 0 rgb(0 0 0 / 0.14)",
+					},
+					{
+						transform: "translate3d(0, 0, 0)",
+						clipPath: "inset(0px 0px 0px 0px round 0.75rem)",
+						boxShadow: "0 0 0 0 transparent",
+					},
+				],
+				{ duration: MORPH_DURATION_MS - 20, easing: MORPH_EASING },
+			);
+			activeAnimRef.current = anim;
+			const cleanup = () => {
+				if (activeAnimRef.current === anim) activeAnimRef.current = null;
+			};
+			anim.onfinish = cleanup;
+			anim.oncancel = cleanup;
+		}
+	}, [docked]);
+
 	const handleJump = () => {
 		setTappedOpen(false);
 		onJump();
@@ -326,10 +584,15 @@ export function StickyUserTurn({
 		</Badge>
 	) : null;
 
+	const isVisible = alwaysVisible || docked;
+
 	return (
 		<div
+			ref={rootRef}
 			data-slot="sticky-user-turn"
+			data-docked={isVisible ? "" : undefined}
 			data-always-visible={alwaysVisible ? "" : undefined}
+			aria-hidden={!isVisible || undefined}
 			className={cn("pointer-events-none absolute inset-x-0 top-3 z-10", className)}
 		>
 			<div className="mx-auto flex w-full max-w-3xl justify-end px-7">
@@ -356,6 +619,7 @@ export function StickyUserTurn({
 										size="icon-xs"
 										data-slot="sticky-user-jump"
 										aria-label="Scroll to your last message"
+										tabIndex={isVisible ? 0 : -1}
 										onClick={(e) => {
 											e.stopPropagation();
 											handleJump();
@@ -371,6 +635,7 @@ export function StickyUserTurn({
 					</div>
 
 					<div
+						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
 						data-expandable={summary.expandable ? "" : undefined}
 						data-expanded={tappedOpen ? "" : undefined}

@@ -1226,17 +1226,24 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	opacity: 0.62;
 	animation-duration: 1.2s;
 }
-/* Sticky last owner message: same muted bubble as OwnerTurn, clamped to 1 line at rest and
-   smoothly expanding in place on hover/focus. Driven purely by CSS scroll animations (`view-timeline`
-   on the last owner message item, hoisted via `timeline-scope` on `ChatScrollArea`): zero JS scroll
-   listeners, zero height mutation in `ChatScrollViewport`, and clean degradation when unsupported. */
-[data-slot="sticky-user-turn"] {
-	display: none;
+/* Sticky last owner message: same muted bubble as OwnerTurn, physically morphing into and out
+   of the top docking slot via live-DOM WAAPI FLIP in `sticky-user-turn.tsx`, with smooth in-place
+   hover expansion (`interpolate-size: allow-keywords`). `[data-sticky-docked]` hides the in-flow
+   anchor with `visibility: hidden` so `ChatScrollViewport` never shifts height. */
+[data-last-user-anchor][data-sticky-docked] {
+	visibility: hidden;
 }
-[data-slot="sticky-user-turn"][data-always-visible] {
+[data-slot="sticky-user-turn"] {
 	display: flex;
 }
-[data-slot="sticky-user-turn"][data-always-visible] [data-slot="sticky-user-turn-control"] {
+[data-slot="sticky-user-turn"] [data-slot="sticky-user-turn-control"] {
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+}
+[data-slot="sticky-user-turn"]:is([data-docked], [data-always-visible]) [data-slot="sticky-user-turn-control"] {
+	opacity: 1;
+	visibility: visible;
 	pointer-events: auto;
 }
 [data-slot="message-scroller"][data-pending-scroll] > [data-slot="sticky-user-turn"] {
@@ -1264,99 +1271,22 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		height 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		-webkit-line-clamp 0s 0s allow-discrete;
 }
-@keyframes sticky-user-anchor-out {
-	0% {
-		opacity: 1;
-	}
-	60% {
-		opacity: 0;
-	}
-	100% {
-		opacity: 0;
-	}
+/* While the dock FLIP animation folds the bubble down to 1 line, keep lines 2..N (and rich
+   details) painted inside so the bottom edge smoothly clips them away instead of snapping. */
+[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="sticky-user-text"][data-clamped] {
+	height: auto;
+	-webkit-line-clamp: unset;
+	transition: none;
 }
-@keyframes sticky-user-turn-in {
-	0% {
-		opacity: 0;
-		visibility: hidden;
-		transform: translateY(0.1875rem);
-		pointer-events: none;
-	}
-	19% {
-		visibility: hidden;
-		pointer-events: none;
-	}
-	20% {
-		visibility: visible;
-		pointer-events: auto;
-	}
-	65% {
-		opacity: 1;
-		visibility: visible;
-		transform: translateY(0);
-		pointer-events: auto;
-	}
-	100% {
-		opacity: 1;
-		visibility: visible;
-		transform: translateY(0);
-		pointer-events: auto;
-	}
+[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="sticky-user-details"] {
+	grid-template-rows: 1fr;
+	opacity: 0.35;
+	transition: opacity 200ms ease-out;
 }
-@keyframes sticky-user-turn-fade {
-	0% {
-		opacity: 0;
-		visibility: hidden;
-		pointer-events: none;
-	}
-	19% {
-		visibility: hidden;
-		pointer-events: none;
-	}
-	20% {
-		visibility: visible;
-		pointer-events: auto;
-	}
-	65% {
-		opacity: 1;
-		visibility: visible;
-		pointer-events: auto;
-	}
-	100% {
-		opacity: 1;
-		visibility: visible;
-		pointer-events: auto;
-	}
-}
-@supports (timeline-scope: --last-user-view) {
-	[data-slot="message-scroller"][data-has-sticky-user] {
-		timeline-scope: --last-user-view;
-	}
-	/* Inset the exit edge by top-3 (0.75rem) so the handoff begins right as the real bubble's
-	   bottom reaches the stuck 1-line bubble's exact vertical slot (12px..54px). */
-	[data-slot="message-scroller"][data-has-sticky-user] [data-last-user-anchor] {
-		view-timeline: --last-user-view block;
-		view-timeline-inset: 0.75rem 0px;
-		animation: sticky-user-anchor-out linear both;
-		animation-timeline: --last-user-view;
-		animation-range: exit max(0%, 100% - 2.625rem) exit 100%;
-	}
-	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"] {
-		display: flex;
-	}
-	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"]:not([data-always-visible]) [data-slot="sticky-user-turn-control"] {
-		opacity: 0;
-		visibility: hidden;
-		pointer-events: none;
-		animation: sticky-user-turn-in linear both;
-		animation-timeline: --last-user-view;
-		animation-range: exit max(0%, 100% - 2.625rem) exit 100%;
-	}
+[data-slot="sticky-user-bubble"][data-morphing="settled"] :is([data-slot="sticky-user-text"], [data-slot="sticky-user-compact-wrap"], [data-slot="sticky-user-details"]) {
+	transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
-	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"]:not([data-always-visible]) [data-slot="sticky-user-turn-control"] {
-		animation-name: sticky-user-turn-fade;
-	}
 	[data-slot="sticky-user-text"][data-clamped],
 	[data-slot="sticky-user-compact-wrap"],
 	[data-slot="sticky-user-details"],

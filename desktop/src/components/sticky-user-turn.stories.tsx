@@ -225,12 +225,12 @@ export const MobileNarrow: Story = {
 	),
 };
 
-/** Interactive live CSS scroll-driven morph inside a real `ChatScrollArea`. Scroll down past the bubble and hover to expand in place. */
+/** Interactive live FLIP dock/undock morph inside a real `ChatScrollArea`. Scroll down past the bubble and hover to expand in place. */
 export const LiveScrollAnimation: Story = {
 	render: () => (
 		<div className="flex h-[520px] w-[720px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-xl border bg-background">
 			<div className="flex h-10 shrink-0 items-center justify-between border-b px-4 text-xs text-muted-foreground">
-				<span className="truncate text-foreground">Scroll down past the last owner message to morph into the stuck bubble; hover to expand</span>
+				<span className="truncate text-foreground">Scroll down past the last owner message to dock &amp; morph into sticky; hover to expand</span>
 				<span className="tabular-nums">95k · 9%</span>
 			</div>
 			<ChatScrollProvider defaultScrollPosition="start">
@@ -261,14 +261,14 @@ export const LiveScrollAnimation: Story = {
 							{Array.from({ length: 14 }, (_, i) => (
 								<ChatScrollItem key={i} messageId={`reply-${i}`}>
 									<p className="text-sm leading-relaxed text-foreground">
-										Step {i + 1}: long assistant trace and explanation scrolling below the last owner message so you can test the 1:1 CSS
-										scroll-driven morph (`view-timeline` + `timeline-scope`) in real time.
+										Step {i + 1}: long assistant trace and explanation scrolling below the last owner message so you can test the live
+										dock/undock morph in real time.
 									</p>
 								</ChatScrollItem>
 							))}
 						</ChatScrollContent>
 					</ChatScrollViewport>
-					<StickyUserTurn alwaysVisible={false} text={KITCHEN_SINK_PROPS.text} onJump={NOOP} />
+					<StickyUserTurn anchorKey="3" alwaysVisible={false} text={KITCHEN_SINK_PROPS.text} onJump={NOOP} />
 					<ChatScrollButton />
 				</ChatScrollArea>
 			</ChatScrollProvider>
