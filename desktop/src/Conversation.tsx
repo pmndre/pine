@@ -39,6 +39,7 @@ import { Separator } from "@/components/ui/separator";
 import { HoverTooltip, useCanHover } from "@/components/hover-tooltip";
 import { SwirlMarker } from "@/components/swirl-marker";
 import { ConversationChip } from "@/components/conversation-chip";
+import { DesignChip, designTouchChipProps, sentDesignChipProps } from "@/components/design-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { StepsCapsule } from "@/components/steps-capsule";
@@ -56,10 +57,11 @@ import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/ima
 import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, type Where } from "./markdown.tsx";
 import { useTick } from "./use-load.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, type DesignTouch, isPick, type Item, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
 import { ago, childKind, clock, count, formatCompactionSummary, formatCompactionTokens, formatCost, oneLine, plural, queuePlace, resetsIn, short, shortcut, speedText, tilde, took } from "./text.ts";
-import { Pulse } from "@/components/pulse";
+import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { isQuotePart, MAX_QUOTE_CHARS, sameSource } from "../../src/quotes.ts";
 
 /** A note's tone is information (a warning, a failure), so it colors the note's icon. */
@@ -72,21 +74,12 @@ const TONE_ICON: Record<Tone, LucideIcon> = { muted: InfoIcon, warn: TriangleAle
 
 type RunStatus = "run" | "ok" | "fail" | "done" | "failed" | "cancelled";
 
-/** What Trace calls the state of a line: running, failed, or nothing to say. */
-/**
- * A step at work fades out and in, in steps, as the dots at work do, in place of the stock trace's
- * shimmer: a shimmer moves a gradient through the text, which the page paints again every frame for
- * as long as the step runs, a fifth of a core; a fade in steps is the system's to draw, and costs
- * nearly nothing (desktop/test/view-perf.test.ts measures both). Important, since the stock trace sets
- * the shimmer from its line, which outweighs a class of the title's.
- */
-const STEPPED = "bg-none! [-webkit-text-fill-color:currentColor]! in-data-[status=running]:[animation:pulse_2s_steps(4,jump-none)_infinite]! motion-reduce:animate-none!";
-
 // Wrap decisions and explanations. Tool calls keep TraceTitle's single-line ellipsis.
 const TRACE_SUBJECT = "whitespace-normal wrap-anywhere";
 const TRACE_DETAIL = "col-start-2 row-start-2 min-w-0 wrap-anywhere text-muted-foreground";
 const TRACE_GRID = "grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-y-0.5";
 
+/** What Trace calls the state of a line: running, failed, or nothing to say. */
 const traceStatus = (status: RunStatus) => (status === "run" ? "running" : status === "fail" || status === "failed" ? "error" : undefined);
 
 /** The icon of a line that runs: the breathing dot while it does (an agent at work), then how it ended. */
@@ -343,6 +336,8 @@ function OwnerTurnDetails({
 	images,
 	references,
 	onOpenReference,
+	designChips,
+	onOpenDesignChip,
 	quotes,
 	onQuote,
 	where,
@@ -353,6 +348,8 @@ function OwnerTurnDetails({
 	images?: OwnerImage[];
 	references?: SentReference[];
 	onOpenReference?: (ref: SentReference) => void;
+	designChips?: SentDesignChip[];
+	onOpenDesignChip?: (chip: SentDesignChip) => void;
 	quotes?: SentQuote[];
 	onQuote?: (quote: SentQuote) => void;
 	where?: Where;
@@ -360,6 +357,8 @@ function OwnerTurnDetails({
 }) {
 	const body = text ?? "";
 	const imageSize = compact ? "xs" : undefined;
+	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
+	let pinIdx = 0;
 	const quotesNode = quotes?.length ? (
 		quotes.some((q) => q.reply?.trim()) ? (
 			<div className={cn("flex flex-col gap-3", body.trim() && "mb-3")}>
@@ -406,16 +405,27 @@ function OwnerTurnDetails({
 					))}
 				</AttachmentGroup>
 			) : null}
-			{references?.length ? (
+			{hasRefsOrDesigns ? (
 				<AttachmentGroup
 					className={cn("max-w-full snap-none focus-within:mask-none", !compact && "justify-end-safe")}
 					role="group"
-					aria-label="Referenced conversations"
-					onFocus={(event) => event.target.closest("[data-slot=conversation-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
+					aria-label="Referenced conversations and designs"
+					onFocus={(event) => event.target.closest("[data-slot=conversation-chip],[data-slot=design-chip]")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
 				>
-					{references.map((ref) => (
+					{references?.map((ref) => (
 						<SentReferenceChip key={`${ref.agent}:${ref.session}`} reference={ref} onOpen={onOpenReference} />
 					))}
+					{designChips?.map((chip, i) => {
+						const index = chip.kind === "pin" ? pinIdx++ : undefined;
+						return (
+							<DesignChip
+								key={`${chip.kind}:${chip.workspace ?? ""}:${chip.file}:${chip.pinId ?? i}`}
+								agent={where?.agent ?? ""}
+								{...sentDesignChipProps(chip, { index })}
+								onOpen={onOpenDesignChip ? () => onOpenDesignChip(chip) : undefined}
+							/>
+						);
+					})}
 				</AttachmentGroup>
 			) : null}
 			{body.trim() || quotesNode ? (
@@ -437,8 +447,8 @@ function OwnerTurnDetails({
 	);
 }
 
-/** One message the owner sent: a muted bubble on the right, with whatever files, pictures, or conversation references went with it. */
-export function OwnerTurn({ text, from, files, images, references, onOpenReference, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
+/** A message of the owner's. With `menu`, a right click on it offers to branch from it. */
+export function OwnerTurn({ text, from, files, images, references, onOpenReference, designChips, onOpenDesignChip, menu, skeleton, footer, actions, quotes, onQuote, quoteTask, where }: { text?: string; from?: string; files?: string[]; images?: OwnerImage[]; references?: SentReference[]; onOpenReference?: (ref: SentReference) => void; designChips?: SentDesignChip[]; onOpenDesignChip?: (chip: SentDesignChip) => void; menu?: () => void; quotes?: SentQuote[]; onQuote?: (quote: SentQuote) => void; quoteTask?: number; where?: Where; /** While the conversation loads: a bubble's shape on the owner's side, from stock Skeleton. */ skeleton?: boolean; /** A line under the bubble (whether running work read it). */ footer?: ReactNode; /** What can be done with the message (`OwnerActions`): shown while the pointer or the focus is on it, and always on a touch screen. */ actions?: ReactNode }) {
 	if (skeleton)
 		return (
 			<Message align="end" data-item="user-skeleton">
@@ -451,7 +461,7 @@ export function OwnerTurn({ text, from, files, images, references, onOpenReferen
 		<Message align="end" data-item="user" data-from={from} data-quote-task={quoteTask} data-quote-part={quoteTask === undefined ? undefined : "prompt"} onContextMenu={menu ? (e) => (e.preventDefault(), menu()) : undefined}>
 			<MessageContent>
 				{from ? <MessageHeader>{from}</MessageHeader> : null}
-				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} quotes={quotes} onQuote={onQuote} where={where} />
+				<OwnerTurnDetails text={text} files={files} images={images} references={references} onOpenReference={onOpenReference} designChips={designChips} onOpenDesignChip={onOpenDesignChip} quotes={quotes} onQuote={onQuote} where={where} />
 				{footer ? <MessageFooter>{footer}</MessageFooter> : null}
 				{actions ? (
 					<MessageFooter data-part="actions" className="gap-2 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
@@ -487,6 +497,21 @@ function CopyMessageButton({ text }: { text: string }) {
 				{copied ? <CheckIcon /> : <CopyIcon />}
 			</TooltipTrigger>
 			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>{copied ? "Copied" : "Copy"}</TooltipContent>
+		</HoverTooltip>
+	);
+}
+
+/** Share a message through the device's native share sheet (hidden where no OS share sheet exists). */
+function ShareMessageButton({ text }: { text: string }) {
+	const button = useRef<HTMLButtonElement>(null);
+	if (!canShareText()) return null;
+	const ShareGlyph = shareIcon();
+	return (
+		<HoverTooltip>
+			<TooltipTrigger render={<Button ref={button} variant="ghost" size="icon-xs" data-action="share" aria-label="Share the message" onClick={() => void shareText(text, { anchor: anchorOf(button.current) })} />}>
+				<ShareGlyph />
+			</TooltipTrigger>
+			<TooltipContent side="bottom" sideOffset={messageTipOffset(button)}>Share</TooltipContent>
 		</HoverTooltip>
 	);
 }
@@ -535,13 +560,14 @@ export function OwnerActions({ at, text, last, onRewind, onBranch }: { at?: numb
 					</HoverTooltip>
 				) : null}
 				{text?.trim() ? <CopyMessageButton text={text} /> : null}
+				{text?.trim() ? <ShareMessageButton text={text} /> : null}
 			</div>
 		</>
 	);
 }
 
 /**
- * Under a settled answer of the agent's: copying it, quoting it into the composer, quoting it with a dedicated
+ * Under a settled answer of the agent's: copying it, sharing it, quoting it into the composer, quoting it with a dedicated
  * reply box, and when it arrived. Mirrors `OwnerActions` on the start side.
  */
 export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; text?: string; onQuote?: () => void; onReply?: () => void }) {
@@ -554,6 +580,7 @@ export function AnswerActions({ at, text, onQuote, onReply }: { at?: number; tex
 			{hasText ? (
 				<div ref={actions} className="flex">
 					<CopyMessageButton text={text!} />
+					<ShareMessageButton text={text!} />
 					{onQuote ? (
 						<HoverTooltip>
 							<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="quote" aria-label="Quote the message" onClick={onQuote} />}>
@@ -1006,15 +1033,41 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const task = tab.kind === "chat" ? item.task : undefined;
 			const steer = tab.kind === "chat" ? item.steer : undefined;
 			const queuedTask = typeof item.waits === "number" ? item.waits : task !== undefined && tab.queued.has(task) ? task : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={tab.kind === "chat" ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={task === undefined ? undefined : <OwnerActions at={item.at} text={item.text} last={last} onRewind={() => void store.undo(tab, false, task)} onBranch={() => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task))} />} />;
 		}
 		case "answer": {
 			const chat = tab.kind === "chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
+			const touches = item.designTouches;
 			return (
 				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
 						<Markdown text={item.text} live={item.live} where={{ agent: item.agent, session: chat ? tab.session : undefined, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						{touches?.length ? (
+							<AttachmentGroup
+								className="mt-2 flex-wrap overflow-x-visible mask-none"
+								aria-label="Design mockups touched in this reply"
+							>
+								{touches.map((touch: DesignTouch, i: number) => (
+									<DesignChip
+										key={`${touch.workspace}:${touch.file ?? ""}:${touch.kind}:${i}`}
+										agent={item.agent}
+										{...designTouchChipProps(touch, { processing: item.live })}
+										onOpen={chat && touch.kind !== "exported"
+											? () => store.focusDesignTarget(tab, {
+												workspace: touch.workspace,
+												file: touch.file,
+												kind: touch.kind,
+												nodeId: touch.nodeId,
+												selector: touch.selector,
+												lines: touch.lines,
+											})
+											: undefined}
+										onExportNotice={(msg, tone) => store.flash(msg, tone, tone === "good" ? 2200 : 4000)}
+									/>
+								))}
+							</AttachmentGroup>
+						) : null}
 						{hasActions ? (
 							<MessageFooter data-part="actions" className="gap-2 px-0 opacity-0 transition-opacity group-focus-within/message:opacity-100 group-hover/message:opacity-100 [@media(hover:none)]:opacity-100">
 								<AnswerActions
@@ -1950,7 +2003,8 @@ function StickyUserOverlay({
 	};
 	const where = { agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined };
 	const onQuote = tab.kind === "chat" ? (q: SentQuote) => q.source && store.showQuote(tab.key, q.source) : undefined;
-	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.quotes?.length);
+	const onOpenDesignChip = tab.kind === "chat" ? (chip: SentDesignChip) => store.focusDesignTarget(tab, { workspace: chip.workspace, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined;
+	const hasRichDetails = Boolean(status || item.images?.length || item.files?.length || item.references?.length || item.designChips?.length || item.quotes?.length);
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
@@ -1970,6 +2024,8 @@ function StickyUserOverlay({
 							images={item.images}
 							references={item.references}
 							onOpenReference={(r) => void store.openTab(r.agent, r.session)}
+							designChips={item.designChips}
+							onOpenDesignChip={onOpenDesignChip}
 							quotes={item.quotes}
 							onQuote={onQuote}
 							where={where}
@@ -2257,7 +2313,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 			)}
 			{/* Let the whole stack scroll once the thread reaches its minimum, rather than squeezing the request or hiding Send. */}
 			<ScrollArea ref={dock} onInput={revealDraft} className="flex min-h-0 flex-col">
-				<ScrollContent className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20">
+				<ScrollContent className="relative mx-auto flex w-full max-w-200 flex-col gap-2 px-4 pt-1 pb-2 [&_[data-slot=composer]_textarea:not([data-quote-reply-input])]:scroll-mb-20">
 					{/* Approvals, secret inputs, sign-in choices, and open questions share one collapsible inline rail above the composer. */}
 					<QuestionCardHost.Provider value={slot}>
 						{above === "dock" ? <ComposerDock tab={tab} /> : above === "setup" ? <SetupCard tab={tab} /> : null}

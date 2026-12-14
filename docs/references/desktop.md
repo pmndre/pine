@@ -96,16 +96,19 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 `Pine <folder>` to open a conversation in that folder. The app badge counts conversations waiting
 for you across connected machines.
 
-- **Top bar**: Left side holds the window drag bar with the borderless, responsive **activity
-  monitor** (`!` needs you > `×` failed > green new answer > pulsing grey working > queued: spaced
-  unstacked when room allows, stacked when tighter, and collapsing to `+N` with an **Activity** grid
-  popover — including a one-click **Clear new** action when unread answers are present — only when
-  overflowing) between the window buttons and the sidebar collapse button (`⌘B`), with open drag
-  space beside it. When the sidebar is collapsed, a compact width-capped activity monitor stays
-  visible beside the show-sidebar button so active agents remain reachable without crowding tabs.
-  Right of the tab bar sits the **window menu (`☰`)** opening **Code panel**
-  (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app
-  menus on Linux/Windows).
+- **Top bar**: Left side holds the window drag bar with **Back / Forward** history buttons
+  (`⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse
+  side buttons, macOS three-finger swipe, and right-click on either button for a searchable
+  previous/next history list) right after the window buttons, followed by the
+  borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer >
+  pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
+  collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
+  when unread answers are present — only when overflowing) and the sidebar collapse button (`⌘B`),
+  with open drag space between them. When the sidebar is collapsed, Back / Forward stays anchored in
+  the same leading spot ahead of the show-sidebar button and compact width-capped activity monitor
+  so navigation and active agents remain reachable without shifting or crowding tabs. Right of the tab bar sits the **window menu
+  (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`), **Events**, **Files**, **Settings**
+  (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
 - **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
   switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
 
@@ -152,8 +155,13 @@ filters persist per window separately for All agents and each single agent):
   a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
   (new unread answer). Folded sections bubble up inner marks.
 - **Multi-select & drag-and-drop**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Group, Move to Agent, or Remove. Drag conversations, selections,
-  or groups onto groups, agents (confirms transfer), or Pinned.
+  Worktree actions, Pin, Move to Zone, Move to Group, Move to Agent, or Remove. Drag conversations,
+  selections, or groups onto groups, agents (confirms transfer), Pinned, any custom zone, or the
+  ephemeral `+ New zone` slot (creates an auto-named zone immediately, renameable inline on
+  double-click or from its menu). Custom zones are cross-agent, mutually exclusive with Pinned,
+  default to **Only Show Here** (configurable in each zone's menu, including Pinned), can be
+  reordered by dragging their headers (including Pinned), support optional section colors, and keep
+  conversations intact when removed.
 
 ### Tabs, windows, and responsive layout
 
@@ -259,9 +267,17 @@ below the input before sending. Closing an unsent draft leaves no empty session 
     between turns; dot badge on annotated slides).
   - **Annotations**: Tools for **Pan** (`V`/`H`), **Rectangle** (`R`), **Arrow** (`A`), and
     **Freehand** (`D`), color palette, **Undo** (`⌘Z`), and **Clear**.
-  - **Copy & batch attach**: **Copy** copies the rendered PNG; **Attach** / **Attach N annotated**
-    attaches the current image or every annotated slide in the slideshow to the composer in one
-    step.
+  - **Copy, share & batch attach**: **Copy** copies the rendered PNG; **Share** / **Share N
+    annotated** (plus the split menu's **Share all (N)** in slideshows, up to 10 images) sends one
+    or more rendered PNGs through the native share sheet where available; **Attach** / **Attach N
+    annotated** attaches the current image or every annotated slide in the slideshow to the
+    composer in one step.
+- **Native sharing**: On macOS (`ShareMenu`), iOS/iPadOS (`UIActivityViewController`), Android
+  (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` via `FileProvider`), and browsers with the Web Share API
+  (files when `navigator.canShare({ files })` holds), Pine exposes **Share** on messages, media
+  context menus, the lightbox, non-secret files in the Code panel and Home files, conversations
+  (sidebar context menu or `/share [full]`), and Markdown links. Share controls are
+  hidden on platforms without a native share sheet.
 
 ### Slash commands and shortcuts
 
@@ -275,10 +291,12 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
 | `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
+| `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
 | `/emit <topic> [json]` | Publish an event (`/emit` alone opens a form). |
 | `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette and Work lens `New work`). |
 | `⌘T`, `⇧⌘T`, `⌘O`, `⌥⌘T` | New conversation draft (reuses untouched blank draft / pick agent upfront / pre-filled with folder / in worktree). |
+| `⌘[` / `⌘]` (`Alt+←` / `Alt+→`) | Go back / forward in navigation history (also `⌃-` / `⌃⇧-` on macOS and mouse side buttons). |
 | `⌘1`–`⌘9`, `⌃⇥`, `⌘K`, `⌘,` | Switch tabs, next tab, command palette, Settings. |
 
 ## Code panel and home files

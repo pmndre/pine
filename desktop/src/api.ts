@@ -3,7 +3,7 @@ import { bridge, MEDIA_BASE } from "./bridge.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
+import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 
 export interface ReleaseHighlight {
@@ -195,7 +195,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -268,6 +268,16 @@ export interface Conversation {
 	worktree?: { branch: string; base: string; path: string; repo: string };
 	/** The group of the agent's conversations it is in. A branch is in its original's. */
 	group?: string;
+	/** The custom sidebar zone this conversation belongs to, if any. */
+	zone?: string;
+}
+
+/** A cross-agent sidebar zone generalizing Pinned. */
+export interface Zone {
+	id: string;
+	name: string;
+	onlyHere: boolean;
+	members: string[];
 }
 
 /** An agent's groups of conversations, empty ones too, and how its list is sorted. */
@@ -507,6 +517,7 @@ export interface UndoResult {
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -517,7 +528,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -526,6 +537,7 @@ export interface WithdrawResult {
 	prompt?: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	steered?: number;
 }
@@ -1083,6 +1095,16 @@ export const api = {
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
+	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
+	zones: () => get<{ zones: Zone[]; pinnedAt: number }>("/zones").catch(() => ({ zones: [] as Zone[], pinnedAt: 0 })),
+	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
+		post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "add", ...(opts ?? {}) }),
+	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
+	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
+	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number }>("/zones", { action: "move", id, to }),
+	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number }>("/zones", { action: "remove", id }),
+	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
+		post<{ zones: Zone[] }>("/zones", { action: "set", items, zone }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
 		try {
 			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
@@ -1167,6 +1189,10 @@ export const api = {
 		agent: string,
 		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number },
 	) => post<{ mime: string; base64: string }>(`${a(agent)}/design/export`, body),
+	designAssetFile: (agent: string, workspace: string, file: string) =>
+		get<{ mime: string; base64: string }>(
+			`${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}`,
+		),
 	/** This app shows the browser itself: said again and again, so that the agent's browser opens no window of its own. */
 	browserEmbedded: () => post<{ ok: boolean }>("/browser/embedded"),
 	/** A command of an answer that the owner ran in the app's terminal is still running, or has ended: the conversation is told. */
@@ -1204,7 +1230,7 @@ export const api = {
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
 	// in a terminal of this computer, so an agent of another machine's pine is not told (`runs`: false): it has no terminal here.
-	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(runs ? { via: "app" } : {}) }),
+	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[], designChips?: SentDesignChip[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(designChips?.length ? { designChips } : {}), ...(runs ? { via: "app" } : {}) }),
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),

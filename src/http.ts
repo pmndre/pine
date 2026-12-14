@@ -17,7 +17,7 @@ import { parsePermissionRule } from "./permissions.ts";
 import type { Bus, QuestionState, State, TaskStore } from "./store.ts";
 import { addServer, listServers, removeServer, updateServer } from "./mcp-config.ts";
 import { branchBase, changes, diffOf, DownloadError, git, isSha, type DownloadPlan, listDir, MAX_EDIT, prepareDownload, prepareHomeDownload, readText, findFiles, grepFiles, homeFile, homePlaces, homeTree } from "./workspace-view.ts";
-import { isDesignPreset, type DesignPreset } from "./design.ts";
+import { formatDesignRefsNote, isDesignPreset, readDesignChips, type DesignPreset } from "./design.ts";
 import { isDesignExportFormat } from "./design-export.ts";
 import {
 	bundleWorkspaceFrame,
@@ -324,6 +324,7 @@ export class HttpServer {
 				if (url.pathname === "/mcp") return send(200, listServers(this.cfg));
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
 				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
+				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
 				if (url.pathname === "/work") return send(200, this.manager.workList());
 				if (url.pathname === "/worktrees") return send(200, await this.manager.listWorktrees());
@@ -431,9 +432,7 @@ export class HttpServer {
 								if (!exported) throw new HttpError(404, "no such design file");
 								return send(200, exported);
 							}
-							if (parts[3] === "asset") {
-								return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
-							}
+							if (parts[3] === "asset") return sendPicture(readWorkspaceAsset(designsRoot, q.get("workspace") ?? "", q.get("file") ?? ""));
 						}
 					}
 				}
@@ -514,10 +513,12 @@ export class HttpServer {
 				if (typeof quotes === "string") throw new HttpError(400, quotes);
 				const references = body.references === undefined ? undefined : readReferences(body.references);
 				if (typeof references === "string") throw new HttpError(400, references);
-				// A message may be files, quotes, or conversation references alone.
-				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
+				const designChips = body.designChips === undefined ? undefined : readDesignChips(body.designChips);
+				if (typeof designChips === "string") throw new HttpError(400, designChips);
+				// A message may be files, quotes, conversation references, or design chips that contribute prompt text.
+				if (typeof body.prompt !== "string" || (!body.prompt && !quotes?.length && !references?.length && !(designChips?.length && formatDesignRefsNote(designChips)) && !(Array.isArray(body.attachments) && body.attachments.length))) throw new HttpError(400, "prompt required");
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = this.manager.submit({ agent: parts[1], prompt: body.prompt, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				if (body.cancelOnDisconnect) res.once("close", () => !res.writableEnded && this.manager.cancel(task.id));
@@ -735,6 +736,42 @@ export class HttpServer {
 			}
 			// The tabs a UI has open, kept so that it opens with the same ones next time.
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
+			// Custom cross-agent sidebar zones (generalizing Pinned): owner's hand only.
+			if (url.pathname === "/zones") {
+				const text = (v: unknown, what: string) => {
+					if (typeof v !== "string" || !v.trim()) throw new HttpError(400, what);
+					return v;
+				};
+				const parseMembers = (v: unknown): Array<{ agent: string; session: string }> => {
+					if (!Array.isArray(v)) throw new HttpError(400, "items: array of { agent, session }");
+					return v.map((item) => {
+						if (!item || typeof item !== "object") throw new HttpError(400, "items: each entry needs agent and session");
+						const r = item as Record<string, unknown>;
+						return { agent: text(r.agent, "agent: the agent's id"), session: text(r.session, "session: the conversation's name") };
+					});
+				};
+				try {
+					if (body.action === "add") {
+						const members = body.items !== undefined ? parseMembers(body.items) : undefined;
+						return send(200, this.manager.addZone(typeof body.name === "string" ? body.name : undefined, { ...(typeof body.onlyHere === "boolean" ? { onlyHere: body.onlyHere } : {}), ...(members ? { members } : {}) }));
+					}
+					if (body.action === "rename") return send(200, this.manager.renameZone(text(body.id, "id: the zone's id"), text(body.to, "to: the zone's new name")));
+					if (body.action === "only-here") return send(200, this.manager.setZoneOnlyHere(text(body.id, "id: the zone's id"), body.onlyHere !== false));
+					if (body.action === "move") {
+						if (typeof body.to !== "number" || !Number.isFinite(body.to)) throw new HttpError(400, "to: target index");
+						return send(200, this.manager.moveZone(text(body.id, "id: the zone's id"), body.to));
+					}
+					if (body.action === "remove") return send(200, this.manager.removeZone(text(body.id, "id: the zone's id")));
+					if (body.action === "set") {
+						const items = parseMembers(body.items);
+						const zoneId = typeof body.zone === "string" && body.zone.trim() ? body.zone.trim() : null;
+						return send(200, this.manager.setZone(items, zoneId));
+					}
+				} catch (e) {
+					throw e instanceof HttpError ? e : new HttpError(409, errText(e));
+				}
+				throw new HttpError(400, 'action: "add", "rename", "only-here", "move", "remove" or "set"');
+			}
 			if (parts[0] === "agents" && parts[2] === "folder" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				try {

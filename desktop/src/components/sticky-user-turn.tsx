@@ -158,8 +158,8 @@ export function StickyUserTurn({
 	const quotesList = quotes ?? [];
 	const shownImages = imagesList.slice(0, 2);
 	const hiddenImagesCount = Math.max(0, imagesList.length - shownImages.length);
-	const isPlainTextOnly = !summary.hasAttachments && !status;
-	const canExpand = summary.expandable && (isPlainTextOnly || Boolean(details) || Boolean(safeText.trim()));
+	const isPlainTextOnly = !summary.hasAttachments && !status && !details;
+	const canExpand = Boolean(details) || (summary.expandable && (isPlainTextOnly || Boolean(safeText.trim())));
 
 	// Dock/undock purely via `IntersectionObserver` (zero per-scroll layout reads or React re-renders).
 	useEffect(() => {
