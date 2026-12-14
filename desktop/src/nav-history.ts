@@ -10,6 +10,11 @@ export type NavEntry =
 	| { kind: "manual" }
 	| { kind: "files" };
 
+export interface NavHistoryItem {
+	index: number;
+	entry: NavEntry;
+}
+
 const MAX_HISTORY = 50;
 
 export function navEntryKey(entry: NavEntry): string {
@@ -78,6 +83,46 @@ export class NavHistory {
 			if ((!cur || !sameNavEntry(e, cur)) && accept(e)) return true;
 		}
 		return false;
+	}
+
+	/** Valid destinations in `dir` (-1 back, +1 forward), closest first, skipping invalid entries and adjacent duplicates. */
+	list(dir: -1 | 1, accept: (entry: NavEntry) => boolean = () => true): NavHistoryItem[] {
+		const out: NavHistoryItem[] = [];
+		let prev = this.current();
+		for (let i = this.index + dir; i >= 0 && i < this.entries.length; i += dir) {
+			const e = this.entries[i];
+			if (!accept(e)) continue;
+			if (prev && sameNavEntry(e, prev)) continue;
+			out.push({ index: i, entry: e });
+			prev = e;
+		}
+		return out;
+	}
+
+	/**
+	 * Jump directly to `targetIndex` (as returned by `list()`), pruning any invalid entries encountered along the way
+	 * while preserving valid intermediate entries so the opposite direction still reaches them.
+	 */
+	jumpTo(targetIndex: number, accept: (entry: NavEntry) => boolean = () => true): NavEntry | undefined {
+		if (targetIndex < 0 || targetIndex >= this.entries.length || targetIndex === this.index) return undefined;
+		if (!accept(this.entries[targetIndex])) {
+			this.entries.splice(targetIndex, 1);
+			if (targetIndex < this.index) this.index--;
+			this.collapseAdjacent();
+			return undefined;
+		}
+		const lo = Math.min(this.index, targetIndex) + 1;
+		const hi = Math.max(this.index, targetIndex);
+		let next = targetIndex;
+		for (let i = hi - 1; i >= lo; i--) {
+			if (!accept(this.entries[i])) {
+				this.entries.splice(i, 1);
+				if (i < next) next--;
+			}
+		}
+		this.index = next;
+		this.collapseAdjacent();
+		return this.entries[this.index];
 	}
 
 	/**

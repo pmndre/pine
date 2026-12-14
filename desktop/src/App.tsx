@@ -36,7 +36,8 @@ import { PickDialog } from "./PickDialog.tsx";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
-import { navShortcut } from "./nav-history.ts";
+import { type NavEntry, type NavHistoryItem, navShortcut } from "./nav-history.ts";
+import { LABELS } from "./settings-index.ts";
 import { onPick } from "./lists.tsx";
 import { Logo } from "@/components/logo";
 import { ConversationPreviewHoverHost } from "@/components/conversation-preview";
@@ -993,20 +994,208 @@ function WindowControls() {
 	);
 }
 
-/** Back/forward navigation controls for the top bar (sidebar header when open, leading bar when collapsed). */
+/** A history entry's name as text, for the history list's search: matches what `NavEntryFace` shows. */
+function navEntryLabel(entry: NavEntry): string {
+	const s = store;
+	switch (entry.kind) {
+		case "events":
+			return "Events";
+		case "manual":
+			return "Manual";
+		case "files":
+			return "Files";
+		case "settings": {
+			const parts = ["Settings"];
+			if (entry.section && LABELS[entry.section]) parts.push(LABELS[entry.section]);
+			if (entry.agent) parts.push(entry.agent);
+			return parts.join(" · ");
+		}
+		case "task": {
+			const tab = s.tabs.find((t) => t.kind === "task" && t.task === entry.task);
+			return tab ? `${tab.agent} #${entry.task}` : `Task #${entry.task}`;
+		}
+		case "chat":
+			return !s.hasTitle(entry.agent, entry.session) ? entry.agent : `${entry.agent} · ${s.titleOf(entry.agent, entry.session)}`;
+	}
+}
+
+/** Row face for a navigation history entry, matching `TabFace` (20px avatar/icon slot + truncated label). */
+function NavEntryFace({ entry }: { entry: NavEntry }) {
+	const s = store;
+	const openTab =
+		entry.kind === "chat"
+			? s.tabs.find((t) => t.kind === "chat" && t.agent === entry.agent && t.session === entry.session)
+			: entry.kind === "task"
+				? s.tabs.find((t) => t.kind === "task" && t.task === entry.task)
+				: undefined;
+	useModel(openTab ?? s);
+	return (
+		<>
+			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
+				{entry.kind === "events" ? (
+					<AudioLinesIcon />
+				) : entry.kind === "settings" ? (
+					<SettingsIcon />
+				) : entry.kind === "manual" ? (
+					<BookOpenIcon />
+				) : entry.kind === "files" ? (
+					<FolderTreeIcon />
+				) : entry.kind === "task" ? (
+					<ListIcon />
+				) : openTab && s.waits(openTab) ? (
+					<StatusMark standing="waits" data-waiting="" />
+				) : openTab && s.isWorking(openTab) ? (
+					<StatusMark standing="working" />
+				) : openTab?.isQueued ? (
+					<StatusMark standing="queued" />
+				) : s.standing(entry.agent, [entry.session]) === "failed" ? (
+					<StatusMark standing="failed" />
+				) : openTab?.unread ? (
+					<StatusMark standing="unread" />
+				) : (
+					<AgentAvatar
+						agent={{
+							id: entry.agent,
+							color: s.agent(entry.agent)?.color,
+							initials: s.agent(entry.agent)?.initials,
+							main: s.agent(entry.agent)?.main,
+						}}
+						size="sm"
+						className="data-[size=sm]:size-5"
+					/>
+				)}
+			</span>
+			<span data-slot="tab-name" className="flex-1 truncate">
+				{entry.kind === "chat" ? (
+					!s.hasTitle(entry.agent, entry.session) ? (
+						entry.agent
+					) : (
+						<>
+							{entry.agent} · <Title agent={entry.agent} session={entry.session} />
+						</>
+					)
+				) : (
+					navEntryLabel(entry)
+				)}
+			</span>
+		</>
+	);
+}
+
+/**
+ * Back/forward navigation controls for the top bar (sidebar header when open, leading bar when collapsed).
+ * Left-click steps one entry; right-click opens a searchable popup of previous or next history entries (same combobox
+ * chrome as `TabListButton`), letting the owner jump straight to any point in the stack.
+ */
 function HistoryNav({ noDrag, className }: { noDrag?: boolean; className?: string }) {
 	const s = useModel(store);
+	const [menu, setMenu] = useState<-1 | 1 | null>(null);
+	const [query, setQuery] = useState("");
+	const backRef = useRef<HTMLButtonElement>(null);
+	const forwardRef = useRef<HTMLButtonElement>(null);
+	const inputRef = useRef<HTMLInputElement>(null);
+	const items = menu ? s.navList(menu) : [];
+	const open = menu !== null && items.length > 0;
+
+	const openMenu = (dir: -1 | 1) => (e: React.MouseEvent<HTMLButtonElement>) => {
+		if (!s.navList(dir).length) return;
+		e.preventDefault();
+		setQuery("");
+		setMenu(dir);
+	};
+
+	const close = () => {
+		setMenu(null);
+		setQuery("");
+	};
+
+	useEffect(() => {
+		if (!open) return;
+		const id = requestAnimationFrame(() => inputRef.current?.focus());
+		return () => cancelAnimationFrame(id);
+	}, [open, menu]);
+
 	return (
-		<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="nav-back" aria-label="Back" disabled={!s.canGoBack} onClick={() => void s.goBack()} />}><ChevronLeftIcon /></TooltipTrigger>
-				<TooltipContent side="bottom">Back<Kbd>{navShortcut("back", s.platform)}</Kbd></TooltipContent>
-			</HoverTooltip>
-			<HoverTooltip>
-				<TooltipTrigger render={<Button variant="ghost" size="icon-xs" data-action="nav-forward" aria-label="Forward" disabled={!s.canGoForward} onClick={() => void s.goForward()} />}><ChevronRightIcon /></TooltipTrigger>
-				<TooltipContent side="bottom">Forward<Kbd>{navShortcut("forward", s.platform)}</Kbd></TooltipContent>
-			</HoverTooltip>
-		</ButtonGroup>
+		<Combobox<NavHistoryItem>
+			items={items}
+			autoHighlight
+			open={open}
+			onOpenChange={(next) => {
+				if (!next) close();
+			}}
+			inputValue={query}
+			onInputValueChange={setQuery}
+			value={null}
+			onValueChange={(item) => {
+				if (!item) return;
+				close();
+				void store.goToNav(item.index);
+			}}
+			itemToStringLabel={(item) => navEntryLabel(item.entry)}
+			isItemEqualToValue={(a, b) => a.index === b.index}
+		>
+			<ButtonGroup data-slot="history-nav" aria-label="Navigation" className={cn("shrink-0", noDrag && "[-webkit-app-region:no-drag]", className)}>
+				<HoverTooltip disabled={open}>
+					<TooltipTrigger
+						render={
+							<Button
+								ref={backRef}
+								variant="ghost"
+								size="icon-xs"
+								data-action="nav-back"
+								aria-label="Back"
+								disabled={!s.canGoBack}
+								onClick={() => void s.goBack()}
+								onContextMenu={openMenu(-1)}
+							/>
+						}
+					>
+						<ChevronLeftIcon />
+					</TooltipTrigger>
+					<TooltipContent side="bottom">Back<Kbd>{navShortcut("back", s.platform)}</Kbd></TooltipContent>
+				</HoverTooltip>
+				<HoverTooltip disabled={open}>
+					<TooltipTrigger
+						render={
+							<Button
+								ref={forwardRef}
+								variant="ghost"
+								size="icon-xs"
+								data-action="nav-forward"
+								aria-label="Forward"
+								disabled={!s.canGoForward}
+								onClick={() => void s.goForward()}
+								onContextMenu={openMenu(1)}
+							/>
+						}
+					>
+						<ChevronRightIcon />
+					</TooltipTrigger>
+					<TooltipContent side="bottom">Forward<Kbd>{navShortcut("forward", s.platform)}</Kbd></TooltipContent>
+				</HoverTooltip>
+			</ButtonGroup>
+			<ComboboxContent
+				data-history-menu={menu === 1 ? "forward" : "back"}
+				align="start"
+				anchor={menu === 1 ? forwardRef : backRef}
+				className="w-72"
+			>
+				<ComboboxInput
+					ref={inputRef}
+					showTrigger={false}
+					placeholder={menu === 1 ? "Search forward history" : "Search back history"}
+					className="has-[[data-slot=input-group-control]:focus-visible]:border-input/30 has-[[data-slot=input-group-control]:focus-visible]:ring-0"
+				/>
+				<ComboboxEmpty>No matching history.</ComboboxEmpty>
+				<ComboboxList>
+					{(item: NavHistoryItem) => (
+						<ComboboxItem key={item.index} value={item} data-index={item.index}>
+							<NavEntryFace entry={item.entry} />
+						</ComboboxItem>
+					)}
+				</ComboboxList>
+			</ComboboxContent>
+		</Combobox>
 	);
 }
 

@@ -30,7 +30,7 @@ import { buildPreviewAttention, buildPreviewFromHistory, buildPreviewFromTab, bu
 import { activity, activityFirst, type AgentBody, agentBody, agentOrder, compareBy, DEFAULT_SORT, defaultGroupBy, formatGroupBy, formatSort, normalizeSortBy, parseSort, sameSort, type Sort, type SortBy, standingWeight, toggleSortByIn, conversationKey, isPinned, type AutomationLists, type AutomationSection, automationSections, type ConversationNode, conversationTree, DEFAULT_LENS, LENSES, type Entry, FILTERS, type Filter, type FolderView, folderView, freshLensViews, GROUP_BY, type GroupBy, groupByOf, groupBysOf, inScope, isLens, type Lens, type LensView, matchesAutomation, matchesWorkItem, mostStanding, normalizeGroupBy, parseGroupBy, passes, projectKey, revealSectionKeys, sameGroupBy, toggleGroupByIn, toggledIn, viewKey, viewKeyAgent, viewKeyLens, WOKE_SHOWN, wokeTargets, woken, type WorkLists, type WorkSection, workSections } from "./lenses.ts";
 import { multiWorktreePicker, singleWorktreePicker, WORKTREE_COMMIT_PROMPT, type WorktreeAction, worktreeSafeToDiscard } from "./worktree-actions.ts";
 import { composeQuestionReply, parseQuestionAnswer, questionAnswerSummary, questionLabel, questionNumbers } from "./questions.ts";
-import { type NavEntry, NavHistory } from "./nav-history.ts";
+import { type NavEntry, NavHistory, type NavHistoryItem } from "./nav-history.ts";
 
 let questionDraftIds = 0;
 
@@ -4979,6 +4979,10 @@ export class Store extends Model {
 		return this.navHistory.canStep(1, (e) => this.navEntryValid(e));
 	}
 
+	navList(dir: -1 | 1): NavHistoryItem[] {
+		return this.navHistory.list(dir, (e) => this.navEntryValid(e));
+	}
+
 	async goBack(): Promise<void> {
 		await this.navigate(-1);
 	}
@@ -4987,9 +4991,19 @@ export class Store extends Model {
 		await this.navigate(1);
 	}
 
+	async goToNav(index: number): Promise<void> {
+		if (this.navigating) return;
+		const entry = this.navHistory.jumpTo(index, (e) => this.navEntryValid(e));
+		await this.applyNavEntry(entry);
+	}
+
 	private async navigate(dir: -1 | 1): Promise<void> {
 		if (this.navigating) return;
 		const entry = this.navHistory.step(dir, (e) => this.navEntryValid(e));
+		await this.applyNavEntry(entry);
+	}
+
+	private async applyNavEntry(entry: NavEntry | undefined): Promise<void> {
 		if (!entry) {
 			this.touch();
 			return;

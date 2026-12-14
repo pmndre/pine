@@ -98,7 +98,8 @@ for you across connected machines.
 
 - **Top bar**: Left side holds the window drag bar with **Back / Forward** history buttons
   (`⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse
-  side buttons, and macOS three-finger swipe) right after the window buttons, followed by the
+  side buttons, macOS three-finger swipe, and right-click on either button for a searchable
+  previous/next history list) right after the window buttons, followed by the
   borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer >
   pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
   collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
