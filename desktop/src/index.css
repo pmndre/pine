@@ -1226,7 +1226,75 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	opacity: 0.62;
 	animation-duration: 1.2s;
 }
+/* Sticky last owner message: dedicated compact view driven purely by CSS scroll animations
+   (`view-timeline` on the last owner message item, hoisted via `timeline-scope` on `ChatScrollArea`).
+   Zero JS scroll listeners, zero height mutation in `ChatScrollViewport`, and clean degradation when
+   scroll-driven animations are unsupported. */
+[data-slot="sticky-user-turn"] {
+	display: none;
+}
+[data-slot="sticky-user-turn"][data-always-visible] {
+	display: flex;
+}
+[data-slot="message-scroller"][data-pending-scroll] > [data-slot="sticky-user-turn"] {
+	visibility: hidden;
+}
+@keyframes sticky-user-turn-in {
+	0% {
+		opacity: 0;
+		transform: translateY(-0.625rem) scale(0.96);
+		pointer-events: none;
+	}
+	40% {
+		pointer-events: none;
+	}
+	41% {
+		pointer-events: auto;
+	}
+	100% {
+		opacity: 1;
+		transform: translateY(0) scale(1);
+		pointer-events: auto;
+	}
+}
+@keyframes sticky-user-turn-fade {
+	0% {
+		opacity: 0;
+		pointer-events: none;
+	}
+	40% {
+		pointer-events: none;
+	}
+	41% {
+		pointer-events: auto;
+	}
+	100% {
+		opacity: 1;
+		pointer-events: auto;
+	}
+}
+@supports (timeline-scope: --last-user-view) {
+	[data-slot="message-scroller"][data-has-sticky-user] {
+		timeline-scope: --last-user-view;
+	}
+	[data-slot="message-scroller"][data-has-sticky-user] [data-last-user-anchor] {
+		view-timeline: --last-user-view block;
+	}
+	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"] {
+		display: flex;
+	}
+	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"]:not([data-always-visible]) [data-slot="sticky-user-turn-control"] {
+		opacity: 0;
+		pointer-events: none;
+		animation: sticky-user-turn-in linear both;
+		animation-timeline: --last-user-view;
+		animation-range: exit 15% exit 90%;
+	}
+}
 @media (prefers-reduced-motion: reduce) {
+	[data-slot="message-scroller"][data-has-sticky-user] > [data-slot="sticky-user-turn"]:not([data-always-visible]) [data-slot="sticky-user-turn-control"] {
+		animation-name: sticky-user-turn-fade;
+	}
 	[data-slot="pinned-dash"] rect,
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],
 	[data-slot="spinner"], [data-slot="toast-icon"] .animate-spin,
