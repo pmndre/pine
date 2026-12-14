@@ -276,6 +276,35 @@ export function StickyUserTurn({
 		// loads and tab switches never replay a dock morph from an off-screen anchor.
 		let armed = false;
 		let armRaf = 0;
+		let unlockMove: (() => void) | null = null;
+
+		const clearScrollLock = () => {
+			if (unlockMove) {
+				unlockMove();
+				unlockMove = null;
+			}
+			delete root.dataset.scrollLock;
+		};
+
+		const lockHoverUntilPointerMoves = () => {
+			clearScrollLock();
+			root.dataset.scrollLock = "";
+			let startX: number | null = null;
+			let startY: number | null = null;
+			const onPointerMove = (e: PointerEvent) => {
+				if (bubble.dataset.morphing) return;
+				if (startX === null || startY === null) {
+					startX = e.clientX;
+					startY = e.clientY;
+					return;
+				}
+				if (Math.hypot(e.clientX - startX, e.clientY - startY) > 2) {
+					clearScrollLock();
+				}
+			};
+			window.addEventListener("pointermove", onPointerMove, { passive: true });
+			unlockMove = () => window.removeEventListener("pointermove", onPointerMove);
+		};
 
 		const armAfterFrame = () => {
 			if (armRaf) window.cancelAnimationFrame(armRaf);
@@ -332,8 +361,13 @@ export function StickyUserTurn({
 			cancelAnims();
 			docked = next;
 
-			if (next) anchor.dataset.stickyDocked = "";
-			else delete anchor.dataset.stickyDocked;
+			if (next) {
+				anchor.dataset.stickyDocked = "";
+				if (animate) lockHoverUntilPointerMoves();
+			} else {
+				delete anchor.dataset.stickyDocked;
+				clearScrollLock();
+			}
 			setVisible(next);
 			setTappedOpen(false);
 
@@ -519,6 +553,7 @@ export function StickyUserTurn({
 
 		return () => {
 			if (armRaf) window.cancelAnimationFrame(armRaf);
+			clearScrollLock();
 			mo.disconnect();
 			viewport.removeEventListener("scroll", onScroll);
 			ro.disconnect();
