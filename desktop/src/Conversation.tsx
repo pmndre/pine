@@ -25,7 +25,7 @@ import { ComposerDock } from "./ComposerDock.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
 import { AnsweredQuestions, AskedInFull, AskedLines, ComposerCardSlot, QuestionCardHost, questionNumbers, QuestionTrace } from "@/components/question-card";
-import { parseQuestionAnswer, questionAnswerSummary } from "./questions.ts";
+import { parseQuestionAnswer } from "./questions.ts";
 import { WorktreeNudgeBar } from "@/components/worktree-nudge";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
@@ -42,7 +42,7 @@ import { ConversationChip } from "@/components/conversation-chip";
 import { QuoteChip } from "@/components/quote-chip";
 import { BookmarkList } from "@/components/bookmark-list";
 import { StepsCapsule } from "@/components/steps-capsule";
-import { shouldShowStickyUserTurn, type StickyQuestionAnswer, type StickyUserStatus, StickyUserTurn } from "@/components/sticky-user-turn";
+import { shouldShowStickyUserTurn, type StickyUserStatus, StickyUserTurn } from "@/components/sticky-user-turn";
 import { SelectionToolbar, SelectionToolbarButton, useTextSelection } from "@/components/selection-toolbar";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -1894,14 +1894,12 @@ function StickyUserOverlay({
 	tab,
 	root,
 	status,
-	questionAnswer,
 }: {
 	anchorId: number;
 	item: Extract<Item, { t: "user" }>;
 	tab: Tab;
 	root: RefObject<HTMLElement | null>;
 	status?: StickyUserStatus;
-	questionAnswer?: StickyQuestionAnswer;
 }) {
 	const { scrollToMessage } = useChatScroll();
 	const onJump = () => {
@@ -1913,15 +1911,12 @@ function StickyUserOverlay({
 	return (
 		<LightboxGroupProvider groupId={`sticky:${anchorId}`}>
 			<StickyUserTurn
-				anchorKey={String(anchorId)}
 				text={item.text}
 				images={item.images}
 				files={item.files}
 				references={item.references}
 				quotes={item.quotes}
 				status={status}
-				questionAnswer={questionAnswer}
-				at={item.at}
 				where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : undefined }}
 				renderReference={(ref) => <SentReferenceChip reference={ref} onOpen={(r) => void store.openTab(r.agent, r.session)} />}
 				renderImage={(img) => <ImageAttachment src={img.url} alt={img.name} size="xs" />}
@@ -2064,8 +2059,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
-	const lastOwnerItem = chat && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
-	const stickyAnchorItem = chat && ownerAnchor >= 0 ? tab.items[ownerAnchor] : undefined;
+	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
 	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
 	const convHeadShowsPrompt = Boolean(chat && !stickyConv?.name && !stickyConv?.branch?.from && !setupTab && firstPrompt?.text?.split(/\r?\n/).some((l) => l.trim()));
 	const stickyStatus: StickyUserStatus | undefined = lastOwnerItem?.steer
@@ -2075,24 +2069,9 @@ export function Conversation({ tab }: { tab: Tab }) {
 		: lastOwnerItem && (typeof lastOwnerItem.waits === "number" || (lastOwnerItem.task !== undefined && tab.queued.has(lastOwnerItem.task)))
 			? "queued"
 			: undefined;
-	let stickyQuestionAnswer: StickyQuestionAnswer | undefined;
-	if (checkpointIsAnswer && stickyAnchorItem?.t === "questions" && lastOwnerItem) {
-		const allAsked = stickyAnchorItem.asked.filter(Boolean);
-		const parsedAnswer = parseQuestionAnswer(allAsked, lastOwnerItem.text, questionNumbers(stickyAnchorItem.asked, allAsked));
-		const answerSummary = allAsked
-			.map((q, idx) => {
-				const ans = questionAnswerSummary(q, parsedAnswer.picked[idx], parsedAnswer.typed[idx]);
-				if (!ans) return "";
-				return q.header ? `${q.header}: ${ans}` : ans;
-			})
-			.filter(Boolean)
-			.join(" · ");
-		stickyQuestionAnswer = { count: allAsked.length, summary: answerSummary };
-	}
 	const showStickyUser = Boolean(
 		lastOwnerItem &&
-			stickyAnchorItem &&
-			ownerAnchor >= visibleStart &&
+			owner >= visibleStart &&
 			shouldShowStickyUserTurn({
 				text: lastOwnerItem.text,
 				images: lastOwnerItem.images,
@@ -2100,7 +2079,6 @@ export function Conversation({ tab }: { tab: Tab }) {
 				references: lastOwnerItem.references,
 				quotes: lastOwnerItem.quotes,
 				status: stickyStatus,
-				questionAnswer: stickyQuestionAnswer,
 				isFirstPrompt: lastOwnerItem.id === firstPrompt?.id,
 				convHeadShowsPrompt,
 			}),
@@ -2138,7 +2116,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea className="@container-size min-h-24 flex-1" data-has-sticky-user={showStickyUser ? "" : undefined}>
+					<ChatScrollArea className="@container-size min-h-24 flex-1">
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
 							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy}>
@@ -2195,7 +2173,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 													tab={tab}
 													live={isLive}
 													last={isLast}
-													stickyAnchor={showStickyUser && i === ownerAnchor}
+													stickyAnchor={showStickyUser && i === owner}
 													openQuestions={openQ}
 													answer={match?.answer}
 													answerV={match?.answer.v}
@@ -2207,15 +2185,14 @@ export function Conversation({ tab }: { tab: Tab }) {
 								)}
 							</ChatScrollContent>
 						</ChatScrollViewport>
-						{showStickyUser && lastOwnerItem && stickyAnchorItem ? (
+						{showStickyUser && lastOwnerItem ? (
 							<StickyUserOverlay
-								key={stickyAnchorItem.id}
-								anchorId={stickyAnchorItem.id}
+								key={lastOwnerItem.id}
+								anchorId={lastOwnerItem.id}
 								item={lastOwnerItem}
 								tab={tab}
 								root={scroller}
 								status={stickyStatus}
-								questionAnswer={stickyQuestionAnswer}
 							/>
 						) : null}
 						<ChatScrollButton />

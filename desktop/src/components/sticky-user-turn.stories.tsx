@@ -69,8 +69,7 @@ export const LongMultiline: Story = {
 		<Frame>
 			<StickyUserTurn
 				alwaysVisible
-				text={"Check https://drafts.csswg.org/scroll-animations-1/ first, then:\n1. Add a dedicated stuck view with zero layout shift\n2. Avoid duplicating Turn 1 under ConvHead\n3. Support full-message peek popover on click"}
-				at={Date.now() - 6 * 60_000}
+				text={"Check https://drafts.csswg.org/scroll-animations-1/ first, then:\n1. Add a dedicated stuck view with zero layout shift\n2. Avoid duplicating Turn 1 under ConvHead\n3. Expand smoothly in place on hover"}
 				onJump={NOOP}
 			/>
 		</Frame>
@@ -112,12 +111,11 @@ export const ImagesAndText: Story = {
 		<Frame>
 			<StickyUserTurn
 				alwaysVisible
-				text="Make the last owner message sticky with a pure CSS scroll-driven animation and a dedicated stuck view."
+				text="Make the last owner message sticky with a smooth exit morph and hover expansion."
 				images={[
 					{ url: SVG_SHOT_1, name: "CleanShot 10.32.png" },
 					{ url: SVG_SHOT_2, name: "scroll-viewport.png" },
 				]}
-				at={Date.now() - 11 * 60_000}
 				onJump={NOOP}
 			/>
 		</Frame>
@@ -165,15 +163,14 @@ export const QuotesWithReplies: Story = {
 
 const KITCHEN_SINK_PROPS: Omit<StickyUserTurnProps, "onJump"> = {
 	alwaysVisible: true,
-	text: "Combine the screenshots, referenced conversations, files, and quoted constraints into one compact stuck bar.\n\nEverything stays one line high when collapsed and opens in full when clicked.",
+	text: "Combine the screenshots, referenced conversations, files, and quoted constraints into one compact stuck bubble.\n\nEverything stays one line high at rest and expands in place on hover.",
 	images: [
 		{ url: SVG_SHOT_1, name: "CleanShot 10.32.png" },
 		{ url: SVG_SHOT_2, name: "scroll-viewport.png" },
 	],
 	files: ["Conversation.tsx", "index.css"],
 	references: [{ agent: "dev", session: "sticky-steps", title: "sticky steps breadcrumb", group: "pine" }],
-	quotes: [{ text: "Zero layout shift in ChatScrollViewport and zero JS scroll listeners." }],
-	at: Date.now() - 11 * 60_000,
+	quotes: [{ text: "Zero layout shift in ChatScrollViewport." }],
 };
 
 export const KitchenSink: Story = {
@@ -194,26 +191,16 @@ export const ExpandedInPlace: Story = {
 	),
 };
 
-export const QueuedAndQuestionAnswer: Story = {
+export const Queued: Story = {
 	render: () => (
-		<div className="flex flex-col gap-4">
-			<Frame>
-				<StickyUserTurn
-					alwaysVisible
-					status="queued"
-					text="Export the validated mockups at 2x once the build is green."
-					onJump={NOOP}
-				/>
-			</Frame>
-			<Frame>
-				<StickyUserTurn
-					alwaysVisible
-					text="Q1: Option B\nQ2: Conversation"
-					questionAnswer={{ count: 2, summary: "Placement: Option B · Scope: Conversation" }}
-					onJump={NOOP}
-				/>
-			</Frame>
-		</div>
+		<Frame>
+			<StickyUserTurn
+				alwaysVisible
+				status="queued"
+				text="Export the validated mockups at 2x once the build is green."
+				onJump={NOOP}
+			/>
+		</Frame>
 	),
 };
 
@@ -234,7 +221,7 @@ export const LiveScrollAnimation: Story = {
 				<span className="tabular-nums">95k · 9%</span>
 			</div>
 			<ChatScrollProvider defaultScrollPosition="start">
-				<ChatScrollArea className="@container-size min-h-0 flex-1" data-has-sticky-user="">
+				<ChatScrollArea className="@container-size min-h-0 flex-1">
 					<ChatScrollViewport>
 						<ChatScrollContent className="mx-auto max-w-3xl px-7 pt-7 pb-12 [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read">
 							<ChatScrollItem messageId="1">
@@ -268,7 +255,7 @@ export const LiveScrollAnimation: Story = {
 							))}
 						</ChatScrollContent>
 					</ChatScrollViewport>
-					<StickyUserTurn anchorKey="3" alwaysVisible={false} text={KITCHEN_SINK_PROPS.text} onJump={NOOP} />
+					<StickyUserTurn alwaysVisible={false} text={KITCHEN_SINK_PROPS.text} onJump={NOOP} />
 					<ChatScrollButton />
 				</ChatScrollArea>
 			</ChatScrollProvider>

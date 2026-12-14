@@ -1226,10 +1226,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	opacity: 0.62;
 	animation-duration: 1.2s;
 }
-/* Sticky last owner message: same muted bubble as OwnerTurn, physically morphing into and out
-   of the top docking slot via live-DOM WAAPI FLIP in `sticky-user-turn.tsx`, with smooth in-place
-   hover expansion (`interpolate-size: allow-keywords`). `[data-sticky-docked]` hides the in-flow
-   anchor with `visibility: hidden` so `ChatScrollViewport` never shifts height. */
+/* Sticky last owner message: same muted bubble as OwnerTurn, docking/undocking on top-exit via
+   compositor-only WAAPI FLIP in `sticky-user-turn.tsx` and expanding smoothly in place on hover.
+   `[data-sticky-docked]` uses `visibility: hidden` so `ChatScrollViewport` never shifts height. */
 [data-last-user-anchor][data-sticky-docked] {
 	visibility: hidden;
 }
@@ -1258,7 +1257,6 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	-webkit-line-clamp: 1;
 	height: 1lh;
 	overflow: hidden;
-	/* Keep lines 2..N visible while height collapses back to 1lh, then restore the ellipsis at 220ms. */
 	transition:
 		height 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		-webkit-line-clamp 0s 220ms allow-discrete;
@@ -1266,25 +1264,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="sticky-user-turn-control"]:is(:hover, :focus-within, [data-expanded]) [data-slot="sticky-user-text"][data-clamped] {
 	height: auto;
 	-webkit-line-clamp: unset;
-	/* Drop the clamp immediately on hover-in so height smoothly interpolates 1lh -> auto from frame 0. */
 	transition:
 		height 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		-webkit-line-clamp 0s 0s allow-discrete;
-}
-/* While the dock FLIP animation folds the bubble down to 1 line, keep lines 2..N (and rich
-   details) painted inside so the bottom edge smoothly clips them away instead of snapping. */
-[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="sticky-user-text"][data-clamped] {
-	height: auto;
-	-webkit-line-clamp: unset;
-	transition: none;
-}
-[data-slot="sticky-user-bubble"][data-morphing="dock"] [data-slot="sticky-user-details"] {
-	grid-template-rows: 1fr;
-	opacity: 0.35;
-	transition: opacity 200ms ease-out;
-}
-[data-slot="sticky-user-bubble"][data-morphing="settled"] :is([data-slot="sticky-user-text"], [data-slot="sticky-user-compact-wrap"], [data-slot="sticky-user-details"]) {
-	transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
 	[data-slot="sticky-user-text"][data-clamped],
