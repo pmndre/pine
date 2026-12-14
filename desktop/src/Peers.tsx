@@ -25,14 +25,14 @@ import { Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle } fr
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldLegend, FieldSet, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
+import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { QrCode } from "@/components/qr-code";
 import { toast } from "@/components/ui/toast";
 import { api, type NearbyPeer, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
 import { store, useModel } from "./model.ts";
-import { CONTROL, Control, Disclosure, FLUSH_LIST, PICKER, Page, PageTabPanel, PageTabs, Section, SettingsDialog as DialogContent, SettingsRows } from "./settings-parts.tsx";
+import { CONTROL, Control, Disclosure, FLUSH_LIST, PICKER, Page, PageTabPanel, PageTabs, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
 import { errText } from "./text.ts";
 
 const TRUST_ITEMS: Record<PeerTrust, string> = {
@@ -122,16 +122,16 @@ export function PeersPage() {
 			title="Peers"
 			lead="Connect this Pine to other Pine instances over P2P or SSH so your agents can delegate across machines and people."
 			actions={
-				<div className="flex items-center gap-2">
-					<Button variant="outline" size="sm" data-action="peers-invite" onClick={() => setInviteOpen(true)}>
+				<>
+					<Button variant="outline" data-action="peers-invite" onClick={() => setInviteOpen(true)}>
 						<Share2Icon data-icon="inline-start" />
 						Invite
 					</Button>
-					<Button size="sm" data-action="peers-add" onClick={() => setAddOpen(true)}>
+					<Button data-create="" data-action="peers-add" onClick={() => setAddOpen(true)}>
 						<PlusIcon data-icon="inline-start" />
 						Add peer
 					</Button>
-				</div>
+				</>
 			}
 		>
 			{error ? (
@@ -157,7 +157,7 @@ export function PeersPage() {
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-enabled`}>
 								Peer-to-peer connection
-								<Badge variant={hostBadge.variant}>{hostBadge.label}</Badge>
+								<Badge variant={hostBadge.variant} className="h-4">{hostBadge.label}</Badge>
 							</FieldLabel>
 							<FieldDescription>
 								{status?.shortId ? `Identity ${status.shortId} · ` : ""}
@@ -184,7 +184,7 @@ export function PeersPage() {
 						<Switch
 							id={`${field}-visible`}
 							data-slot="peers-visible"
-							checked={Boolean(status?.visible) && !lanPaused}
+							checked={enabled && Boolean(status?.visible) && !lanPaused}
 							disabled={!enabled}
 							onCheckedChange={(v) => void setPeerSetting({ visible: v })}
 						/>
@@ -240,13 +240,12 @@ export function PeersPage() {
 						{status.peers.map((p, idx) => (
 							<Fragment key={p.name}>
 								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<Item
+								<SettingsItem
+									variant="default"
 									render={<button type="button" />}
 									onClick={() => setSelected(p.name)}
-									className="w-full text-left"
 									data-peer-row={p.name}
-								>
-									<ItemMedia>
+									media={
 										<div className="relative flex size-8 items-center justify-center rounded-full bg-muted text-muted-foreground">
 											<Link2Icon className="size-4" />
 											<span
@@ -254,17 +253,19 @@ export function PeersPage() {
 												className={`absolute right-0 bottom-0 size-2.5 rounded-full ring-2 ring-background ${p.online ? "bg-good" : "bg-muted-foreground/40"}`}
 											/>
 										</div>
-									</ItemMedia>
-									<ItemContent>
-										<ItemTitle className="flex flex-wrap items-center gap-1.5">
-											<span>{p.name}</span>
+									}
+									title={
+										<>
+											{p.name}
 											<Badge variant="outline">{p.transport === "ssh" ? "SSH" : "P2P"}</Badge>
-											<Badge variant={p.trust === "owner" ? "default" : "secondary"}>
+											<Badge variant="secondary">
 												{p.trust === "owner" ? "Full trust" : "Sandbox (~u)"}
 											</Badge>
 											{p.approval === "ask" ? <Badge variant="outline">Ask</Badge> : null}
-										</ItemTitle>
-										<ItemDescription className="line-clamp-none wrap-anywhere">
+										</>
+									}
+									description={
+										<>
 											{p.remoteAgents.length
 												? `Remote: ${p.remoteAgents.map((a) => `${a.id}@${p.name}`).join(", ")}`
 												: p.transport === "ssh" && p.sshHost
@@ -272,12 +273,10 @@ export function PeersPage() {
 													: `ID ${p.shortId}`}
 											{" · "}
 											Exposes: {p.agents.length ? p.agents.join(", ") : "none"}
-										</ItemDescription>
-									</ItemContent>
-									<ItemActions>
-										<ChevronRightIcon className="size-4 text-muted-foreground" />
-									</ItemActions>
-								</Item>
+										</>
+									}
+									actions={<ChevronRightIcon className="size-4 text-muted-foreground" />}
+								/>
 							</Fragment>
 						))}
 					</ItemGroup>
@@ -323,24 +322,27 @@ function PendingInvitesList({ invites, onRevoke }: { invites: PeerInvite[]; onRe
 			{invites.map((inv, idx) => (
 				<Fragment key={inv.id}>
 					{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-					<Item>
-						<ItemContent>
-							<ItemTitle className="flex items-center gap-1.5">
-								<span>{inv.name}</span>
-								<Badge variant={inv.trust === "owner" ? "default" : "secondary"}>
+					<SettingsItem
+						variant="default"
+						title={
+							<>
+								{inv.name}
+								<Badge variant="secondary">
 									{inv.trust === "owner" ? "Full trust" : "Sandbox (~u)"}
 								</Badge>
-							</ItemTitle>
-							<ItemDescription>
+							</>
+						}
+						description={
+							<>
 								Expires in <span className="font-mono tabular-nums">{ttlLeft(inv.expiresAt, now)}</span> · Exposes: {inv.agents.length ? inv.agents.join(", ") : "none"}
-							</ItemDescription>
-						</ItemContent>
-						<ItemActions>
+							</>
+						}
+						actions={
 							<Button variant="ghost" size="sm" onClick={() => void onRevoke(inv.id)}>
 								Revoke
 							</Button>
-						</ItemActions>
-					</Item>
+						}
+					/>
 				</Fragment>
 			))}
 		</ItemGroup>
@@ -501,21 +503,18 @@ function PeerDetailView({
 						{peer.remoteAgents.map((ra, idx) => (
 							<Fragment key={ra.id}>
 								{idx > 0 ? <ItemSeparator className="my-0" /> : null}
-								<Item>
-									<ItemMedia>
-										<AgentAvatar agent={{ id: `${ra.id}@${peer.name}` }} size="sm" />
-									</ItemMedia>
-									<ItemContent>
-										<ItemTitle className="font-mono text-xs">{`${ra.id}@${peer.name}`}</ItemTitle>
-										{ra.description ? <ItemDescription>{ra.description}</ItemDescription> : null}
-									</ItemContent>
-									<ItemActions>
+								<SettingsItem
+									variant="default"
+									media={<AgentAvatar agent={{ id: `${ra.id}@${peer.name}` }} size="sm" />}
+									title={<span className="font-mono text-xs">{`${ra.id}@${peer.name}`}</span>}
+									description={ra.description}
+									actions={
 										<Button variant="outline" size="sm" onClick={() => onOpenChat(ra.id)}>
 											<MessageSquareIcon data-icon="inline-start" />
 											Open conversation
 										</Button>
-									</ItemActions>
-								</Item>
+									}
+								/>
 							</Fragment>
 						))}
 					</ItemGroup>

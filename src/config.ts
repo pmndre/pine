@@ -1114,7 +1114,7 @@ export function loadConfig(home = defaultHome()): PineConfig {
 		permissions: loadPermissions(raw.permissions, "pine.json: permissions", problems),
 		peers: {
 			enabled: raw.peers?.enabled === true,
-			visible: raw.peers?.visible === true,
+			visible: raw.peers?.visible !== false,
 			service: typeof raw.peers?.service === "string" && raw.peers.service.trim() ? raw.peers.service.trim() : (process.env.PINE_PEER_SERVICE?.trim() || "https://meet.pine.sh"),
 		},
 		ui: { theme: typeof raw.ui?.theme === "string" && raw.ui.theme ? raw.ui.theme : undefined, view: typeof raw.ui?.view === "string" && raw.ui.view ? raw.ui.view : undefined, toolCalls: TOOL_CALLS.includes(raw.ui?.toolCalls) ? raw.ui.toolCalls : "standard" },

@@ -174,12 +174,12 @@ export class PeerManager {
 
 	start(): void {
 		const hasRtcPeer = [...this.peers.values()].some((p) => p.transport === "webrtc");
-		if (this.cfg.peers.enabled || hasRtcPeer || this.cfg.peers.visible) {
+		if (this.cfg.peers.enabled || hasRtcPeer) {
 			this.cfg.peers.enabled = true;
 			this.startHost();
 		}
 		this.lan = new LanPeerDiscovery(this.identity.peerId, this.cfg.peers.service, this.log);
-		if (this.cfg.peers.visible) this.lan.setVisible(true);
+		if (this.cfg.peers.enabled && this.cfg.peers.visible) this.lan.setVisible(true);
 		// Warm catalogs for already-paired WebRTC peers lazily in the background without blocking startup.
 		if (this.cfg.peers.enabled && webrtcAvailable()) {
 			for (const peer of this.peers.values()) {
@@ -431,7 +431,7 @@ export class PeerManager {
 			this.host = undefined;
 		}
 		this.lan?.setService(next.service);
-		this.lan?.setVisible(next.visible);
+		this.lan?.setVisible(next.enabled && next.visible);
 		this.emitChanged();
 	}
 

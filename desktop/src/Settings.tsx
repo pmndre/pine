@@ -58,7 +58,8 @@ import { ModelNotice } from "@/components/model-notice";
 import { AgentAvatarPicker, AgentNameInput } from "@/components/agent-identity";
 import { BrowserAccess } from "./BrowserAccess.tsx";
 import { PeersPage } from "./Peers.tsx";
-import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsRows, Wrapped } from "./settings-parts.tsx";
+import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
+export { SettingsItem } from "./settings-parts.tsx";
 import { subscriber } from "./lenses.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
 import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
@@ -293,72 +294,6 @@ const modelChoices = (models: string[] | undefined, fallback?: string, current?:
 ];
 
 // ---- general ----------------------------------------------------------------------------------------
-
-type SettingsItemProps = Omit<ComponentProps<typeof Item>, "title" | "size"> &
-	(
-		| {
-				skeleton?: false;
-				title: ReactNode;
-				/** One line, or a few, each an ItemDescription; `children` follow them, for lines of another shape. */
-				description?: ReactNode | ReactNode[];
-				media?: ReactNode;
-				mediaVariant?: ComponentProps<typeof ItemMedia>["variant"];
-				actions?: ReactNode;
-				titleClassName?: string;
-				descriptionClassName?: string;
-				contentClassName?: string;
-				actionsClassName?: string;
-				/** data-* attributes of the actions, for a test to find a setting by. */
-				actionsProps?: { [data: `data-${string}`]: string };
-			}
-		| { skeleton: true; title?: undefined; description?: undefined; media?: undefined; actions?: undefined }
-	);
-
-/**
- * The row the Settings lists are made of: outlined when standalone (`variant="outline"`, default), or flush
- * inside a Section card (`variant="default"`) with hover highlight on clickable rows and zero double borders.
- */
-export function SettingsItem(props: SettingsItemProps) {
-	if (props.skeleton) {
-		const { skeleton: _, title: _t, description: _d, media: _m, actions: _a, children: _c, variant = "outline", className, ...rest } = props;
-		const flush = variant === "default";
-		return (
-			<Item data-slot="settings-item-skeleton" variant={variant} size="sm" className={cn(flush && "rounded-none border-0 px-3.5 py-2", className)} {...rest}>
-				<ItemContent className="min-w-0 gap-2">
-					<Skeleton className="h-4 w-32" />
-					<Skeleton className="h-3.5 w-3/4" />
-				</ItemContent>
-				<ItemActions><Skeleton className="h-8 w-20" /></ItemActions>
-			</Item>
-		);
-	}
-	// A real row keeps Item's own data-slot (item): the tests find rows by it.
-	const { skeleton: _, title, description, media, mediaVariant, actions, titleClassName, descriptionClassName, contentClassName, actionsClassName, actionsProps, children, variant = "outline", className, render, ...rest } = props;
-	const lines = Array.isArray(description) ? description : description === undefined ? [] : [description];
-	const flush = variant === "default";
-	const interactive = Boolean(render);
-	return (
-		<Item
-			variant={variant}
-			size="sm"
-			render={render}
-			className={cn(
-				flush && "min-h-11 rounded-none border-0 px-3.5 py-2 text-left",
-				interactive && "cursor-pointer hover:bg-muted/50",
-				className,
-			)}
-			{...rest}
-		>
-			{media ? <ItemMedia variant={mediaVariant}>{media}</ItemMedia> : null}
-			<ItemContent className={cn("min-w-0 gap-0.5", actions && !interactive && "basis-44", contentClassName)}>
-				<ItemTitle className={cn("line-clamp-none flex max-w-full flex-wrap wrap-anywhere", titleClassName)}>{title}</ItemTitle>
-				{lines.map((line, i) => <ItemDescription key={i} className={cn("line-clamp-none wrap-anywhere", flush && "text-[13px] leading-5", descriptionClassName)}>{line}</ItemDescription>)}
-				{children}
-			</ItemContent>
-			{actions ? <ItemActions className={cn("max-w-full flex-wrap", actionsClassName)} {...actionsProps}>{actions}</ItemActions> : null}
-		</Item>
-	);
-}
 
 /** A select whose options are still loading: its place, pending, rather than a partial list. */
 function SelectPending({ id }: { id?: string }) {
