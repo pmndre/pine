@@ -131,9 +131,9 @@ assert.match(bannerText, /^Are you sure you want to let main run this command\?$
 
 ## Mechanical Enforcement
 
-`scripts/check-tests.mjs` enforces the rules above on added lines in `test/`, `desktop/test/`,
-`web/test/`, `web/relay/test/`, and `mobile/test/`:
+`scripts/check-tests.mjs` enforces `TESTS.md` at the git/file level across `test/`,
+`desktop/test/`, `web/test/`, `web/relay/test/`, and `mobile/test/`:
 
-- **CI (`.github/workflows/test.yml` `test-policy`)**: runs `node scripts/check-tests.mjs --diff origin/<base>` on every PR. Blocks forbidden patterns (Playwright/Chromium/Electron, timers/races/polling/`fs.watch`, unguarded `/bin/sh`, `.tsx` source scraping outside `desktop/test/renderer-security.test.ts`, recursive `fs.rmSync` without `maxRetries`, files newly grown past 500 lines), blocks committed `.scratch/` files or stray `*.test.*`/`*.spec.*` files outside the official test directories, and blocks new `test(` declarations outside Tier 1 (`test:rules` + `desktop/test/renderer-security.test.ts`) unless the PR carries the `allow-new-tests` label.
+- **CI (`.github/workflows/test.yml` `test-policy`)**: runs `node scripts/check-tests.mjs --diff origin/<base>` on every PR (zero dependencies, no `npm ci`). Blocks committed `.scratch/` files, stray `*.test.*`/`*.spec.*` files outside the official test directories, test files newly grown past 500 lines, and new or enlarged test files outside Tier 1 (`test:rules` + `desktop/test/renderer-security.test.ts`) unless the PR carries the `allow-new-tests` label.
 - **Local check**: `npm run check:tests` (pass `-- --allow-new-tests` or `ALLOW_NEW_TESTS=1` when opting in locally).
-- **Pre-commit hook (`.githooks/pre-commit`)**: runs `node scripts/check-tests.mjs --staged` when test files are staged (instant exit otherwise). Enabled automatically via `npm install` (`prepare`), or manually with `git config core.hooksPath .githooks`.
+- **Pre-commit hook (`.githooks/pre-commit`)**: runs `node scripts/check-tests.mjs --staged` when test, `.scratch/`, or `*.test.*`/`*.spec.*` files are staged (instant exit otherwise). Enabled automatically via `npm install` (`prepare`), or manually with `git config core.hooksPath .githooks`.
