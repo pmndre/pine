@@ -90,7 +90,8 @@ test("Ping discovery and offline connections honor the configured port after shu
 	assert.deepEqual((await lookAround(undefined))[0]?.models, ["live"]);
 	for (const host of ["0.0.0.0", "::", "::1"]) {
 		config({ host, port });
-		assert.equal((await lookAround(undefined))[0]?.url, host === "0.0.0.0" ? url : `http://[::1]:${port}/v1`);
+		// The IPv4 fixture cannot answer on ::1. Bound the offline probe on Windows.
+		assert.equal((await lookAround(undefined, 50))[0]?.url, host === "0.0.0.0" ? url : `http://[::1]:${port}/v1`);
 	}
 	config({ port: String(live) });
 	assert.equal(pingDiskModels(`http://127.0.0.1:${live}/v1`), undefined);
