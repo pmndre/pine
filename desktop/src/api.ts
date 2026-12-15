@@ -3,7 +3,7 @@ import { bridge, MEDIA_BASE } from "./bridge.ts";
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignWorkspaceInfo } from "../../src/design.ts";
+import type { DesignFrameLayout, DesignPreset, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 
 export interface ReleaseHighlight {
@@ -195,7 +195,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
 }
 
 export interface TranscriptEntry {
@@ -266,25 +266,18 @@ export interface Conversation {
 	branch?: { from: string; at?: number };
 	/** The worktree it works in: a checkout of its own of its folder's repository, on a branch pine/<name>. */
 	worktree?: { branch: string; base: string; path: string; repo: string };
-	/** The group of the agent's conversations it is in. A branch is in its original's. */
-	group?: string;
+	/** The custom sidebar zone this conversation belongs to, if any. */
+	zone?: string;
+	/** Epoch ms when this conversation was placed in the Archive zone, if archived. */
+	archived?: number;
 }
 
-/** An agent's groups of conversations, empty ones too, and how its list is sorted. */
-export interface GroupList {
-	order: "recent" | "name";
-	groups: Array<{ name: string; conversations: number }>;
-}
-
-/** What removing a group took with it: its conversations (the main one stays) and what was set up for them. */
-export interface GroupRemoved {
-	group: string;
-	removed: string[];
-	kept: string[];
-	unsubscribed: string[];
-	sources: string[];
-	servers: string[];
-	worktrees: string[];
+/** A cross-agent sidebar zone generalizing Pinned. */
+export interface Zone {
+	id: string;
+	name: string;
+	onlyHere: boolean;
+	members: string[];
 }
 
 /** A conversation's worktree and where it stands against what it was made from. */
@@ -391,7 +384,6 @@ export interface Approval {
 	root?: number;
 	/** Owning conversation provenance resolved by the daemon. */
 	session?: string;
-	group?: string;
 	folder?: string;
 	branch?: string;
 	title?: string;
@@ -507,6 +499,7 @@ export interface UndoResult {
 	prompt: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	stopped: number;
 	waiting?: boolean;
@@ -517,7 +510,7 @@ export interface UndoResult {
 	/** Going back to an earlier message (`to`): how many messages were taken back, it and every later one. */
 	taken?: number;
 	/** Later messages that still waited their turn and were withdrawn with it, oldest first: nothing brings them back but the owner. */
-	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; body?: string }>;
+	withdrawn?: Array<{ prompt: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; body?: string }>;
 }
 
 export interface WithdrawResult {
@@ -526,6 +519,7 @@ export interface WithdrawResult {
 	prompt?: string;
 	quotes?: SentQuote[];
 	references?: SentReference[];
+	designChips?: SentDesignChip[];
 	body?: string;
 	steered?: number;
 }
@@ -619,9 +613,9 @@ export interface AgentDetail {
 	read: string[];
 	write: string[];
 	/** What pine removes by itself that this agent sets differently, and the folders of its workspace swept by age. */
-	cleanup?: { conversationDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
+	cleanup?: { conversationDays?: number; archiveDays?: number; ephemeralDays?: number; runDays?: number; scratchDays?: number; cacheMb?: number; trashDays?: number; idleDays?: number; receivedDays?: number; designDays?: number; tidy?: Tidy; folders: Record<string, number>; protect?: string[] };
 	/** The settings for all agents, which hold where it sets nothing. */
-	defaultCleanup?: { conversationDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
+	defaultCleanup?: { conversationDays: number; archiveDays: number; ephemeralDays: number; runDays: number; scratchDays: number; cacheMb: number; trashDays: number; idleDays: number; receivedDays: number; designDays: number; tidy: Tidy };
 	holdings: { conversations: string[]; sources: string[]; servers: string[]; schedules: string[]; skills: string[]; designs?: string[]; routes: string[]; files: number; outside: boolean };
 	files: { instructions?: string; soul?: string; tooling?: string; memory?: string; rules?: string };
 }
@@ -1083,6 +1077,24 @@ export const api = {
 	removeSession: (agent: string, session: string) => post<{ removed: boolean; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/remove`, { session }),
 	renameSession: (agent: string, session: string, to: string) => post<{ session: string; name?: string }>(`${a(agent)}/rename`, { session, to }),
 	pinSession: (agent: string, session: string, pinned: boolean) => post<{ pinned: boolean }>(`${a(agent)}/pin`, { session, pinned }),
+	// Cross-agent sidebar zones. A pine older than zones has none: an empty list.
+	zones: () =>
+		get<{ zones: Zone[]; pinnedAt: number; order?: string[]; archived?: Record<string, number> }>("/zones").catch(() => ({
+			zones: [] as Zone[],
+			pinnedAt: 0,
+			order: undefined as string[] | undefined,
+			archived: {} as Record<string, number>,
+		})),
+	addZone: (opts?: { name?: string; onlyHere?: boolean; items?: Array<{ agent: string; session: string }> }) =>
+		post<{ zone: Zone; zones: Zone[]; order?: string[]; archived?: Record<string, number> }>("/zones", { action: "add", ...(opts ?? {}) }),
+	renameZone: (id: string, to: string) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "rename", id, to }),
+	setZoneOnlyHere: (id: string, onlyHere: boolean) => post<{ zone: Zone; zones: Zone[] }>("/zones", { action: "only-here", id, onlyHere }),
+	moveZone: (id: string, to: number) => post<{ zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "move", id, to }),
+	removeZone: (id: string) => post<{ removed: boolean; zones: Zone[]; pinnedAt: number; order?: string[] }>("/zones", { action: "remove", id }),
+	setZone: (items: Array<{ agent: string; session: string }>, zone: string | null) =>
+		post<{ zones: Zone[]; archived?: Record<string, number> }>("/zones", { action: "set", items, zone }),
+	archiveSessions: (items: Array<{ agent: string; session: string }>, archived: boolean) =>
+		post<{ archived: Record<string, number>; zones: Zone[] }>("/zones", { action: "archive", items, archived }),
 	bookmarks: async (agent: string, session: string): Promise<Bookmark[]> => {
 		try {
 			return await get<Bookmark[]>(`${a(agent)}/bookmarks${s(session)}`);
@@ -1093,12 +1105,6 @@ export const api = {
 	},
 	addBookmark: (agent: string, session: string, mark: NewBookmark) => post<Bookmark>(`${a(agent)}/bookmarks`, { session, action: "add", ...mark }),
 	removeBookmark: (agent: string, session: string, id: string) => post<{ removed: boolean }>(`${a(agent)}/bookmarks`, { session, action: "remove", id }),
-	// Groups of an agent's conversations. A pine older than groups has none: an empty list.
-	groups: (agent: string) => get<GroupList>(`${a(agent)}/groups`).catch((): GroupList => ({ order: "recent", groups: [] })),
-	setGroup: (agent: string, session: string, group: string | null) => post<{ session: string; group?: string; moved: string[] }>(`${a(agent)}/group`, { session, group }),
-	addGroup: (agent: string, name: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "add", name }),
-	renameGroup: (agent: string, name: string, to: string) => post<{ group: string }>(`${a(agent)}/groups`, { action: "rename", name, to }),
-	removeGroup: (agent: string, name: string) => post<GroupRemoved>(`${a(agent)}/groups`, { action: "remove", name }),
 	/** Hands a conversation to another agent: a copy for that agent, and the original removed. Not an agent's own one. */
 	moveSession: (agent: string, session: string, to: string) => post<{ agent: string; session: string; tasks: number; outside?: string; unsubscribed: string[]; sources: string[]; servers: string[] }>(`${a(agent)}/move`, { session, to }),
 	closeSession: (agent: string, session: string) => post<{ unsubscribed: string[] }>(`${a(agent)}/close`, { session }),
@@ -1167,6 +1173,10 @@ export const api = {
 		agent: string,
 		body: { workspace: string; file: string; format: "pdf" | "png"; width?: number; height?: number; scale?: number },
 	) => post<{ mime: string; base64: string }>(`${a(agent)}/design/export`, body),
+	designAssetFile: (agent: string, workspace: string, file: string) =>
+		get<{ mime: string; base64: string }>(
+			`${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}`,
+		),
 	/** This app shows the browser itself: said again and again, so that the agent's browser opens no window of its own. */
 	browserEmbedded: () => post<{ ok: boolean }>("/browser/embedded"),
 	/** A command of an answer that the owner ran in the app's terminal is still running, or has ended: the conversation is told. */
@@ -1204,7 +1214,7 @@ export const api = {
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
 	// in a terminal of this computer, so an agent of another machine's pine is not told (`runs`: false): it has no terminal here.
-	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(runs ? { via: "app" } : {}) }),
+	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[], designChips?: SentDesignChip[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(designChips?.length ? { designChips } : {}), ...(runs ? { via: "app" } : {}) }),
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[] }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
@@ -1428,7 +1438,143 @@ export const api = {
 	loginState: (id: string) => get<LoginState>(`/models/login/${e(id)}`),
 	loginAnswer: (id: string, body: { answer: string } | { cancel: true }) => post<{ ok: boolean }>(`/models/login/${e(id)}`, body),
 	logout: (provider: string) => post<{ ok: boolean }>("/models/logout", { provider }),
+	peers: () => get<PeersStatus>("/peers"),
+	peersSetSettings: (body: { enabled?: boolean; visible?: boolean; service?: string }) => post<PeersStatus>("/peers/settings", body),
+	peersAdd: (body: { name: string; sshHost: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/add", body),
+	peersInvite: (body: { name: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ invite: PeerInvite & { link: string } }>("/peers/invite", body),
+	peersRevokeInvite: (id: string) => post<{ revoked: boolean }>("/peers/invite/revoke", { id }),
+	peersJoin: (body: { link: string; name?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/join", body),
+	peersUpdate: (body: { name: string; rename?: string; trust?: PeerTrust; agents?: string[]; approval?: PeerApproval; rateLimit?: number; files?: boolean }) => post<{ peer: PeerSummary }>("/peers/update", body),
+	peersRemove: (name: string) => post<{ removed: boolean }>("/peers/remove", { name }),
+	peersRefresh: (name: string) => post<{ agents: PeerRemoteAgent[] }>("/peers/refresh", { name }),
+	peersNearby: () => get<{ peers: NearbyPeer[] }>("/peers/nearby"),
+	peersPairNearby: (body: { peerId: string; name?: string; trust?: PeerTrust; agents?: string[]; service?: string; nonce?: string }) => post<{ peer: PeerSummary; code: string }>("/peers/nearby/pair", body),
+	peersCancelNearby: (peerId: string) => post<{ cancelled: boolean }>("/peers/nearby/cancel", { peerId }),
+	peersAnswerNearby: (id: string, allow: boolean, opts?: { name?: string; trust?: PeerTrust; agents?: string[] }) => post<{ ok: boolean; peer?: PeerSummary; pausedUntil?: number }>("/peers/nearby/answer", { id, allow, ...opts }),
+	peersChats: () => get<{ chats: DirectPeerChatSummary[] }>("/peers/chats"),
+	peersChat: (peer: string, agent: string, session: string) => get<{ meta?: { peer: string; agent: string; session: string; title: string }; messages: DirectPeerMessage[] }>(`/peers/chat?peer=${e(peer)}&agent=${e(agent)}&session=${e(session)}`),
+	peersSendChat: (body: { peer: string; agent: string; session?: string; text: string; title?: string; attachments?: Array<{ name: string; data: string }> }) => post<{ user: DirectPeerMessage; reply: DirectPeerMessage; files: Array<{ name: string; size: number }> }>("/peers/chat", body),
+	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 };
+
+export type PeerTrust = "owner" | "untrusted";
+export type PeerApproval = "ask" | "auto";
+
+export interface PeerRemoteAgent {
+	id: string;
+	description?: string;
+}
+
+export interface PeerSummary {
+	name: string;
+	peerId: string;
+	shortId: string;
+	trust: PeerTrust;
+	agents: string[];
+	approval: PeerApproval;
+	rateLimit: number;
+	usage: number;
+	files: boolean;
+	transport: "webrtc" | "ssh";
+	sshHost?: string;
+	service?: string;
+	online: boolean;
+	remoteAgents: PeerRemoteAgent[];
+	addedAt: number;
+}
+
+export interface RemoteTargetEntry {
+	target: string;
+	agent: string;
+	peer: string;
+	description?: string;
+	model?: string;
+	thinking?: string;
+	mode?: string;
+	online: boolean;
+	trust: PeerTrust;
+	files: boolean;
+}
+
+export interface PeerInvite {
+	id: string;
+	name: string;
+	trust: PeerTrust;
+	agents: string[];
+	approval: PeerApproval;
+	rateLimit: number;
+	files: boolean;
+	service: string;
+	expiresAt: number;
+	link?: string;
+}
+
+export interface PeerLanRequest {
+	id: string;
+	peerId: string;
+	shortId: string;
+	publicKey: string;
+	code: string;
+	receivedAt: number;
+}
+
+export interface PeerLanOutgoing {
+	peerId: string;
+	shortId: string;
+	name: string;
+	code?: string;
+	startedAt: number;
+}
+
+export interface NearbyPeer {
+	peerId: string;
+	shortId: string;
+	host?: string;
+	service: string;
+	nonce: string;
+	seenAt: number;
+}
+
+export interface PeersStatus {
+	peerId: string;
+	shortId: string;
+	publicKey: string;
+	enabled: boolean;
+	visible: boolean;
+	service: string;
+	webrtcAvailable: boolean;
+	webrtcReason?: string;
+	hostOnline: boolean;
+	peers: PeerSummary[];
+	invites: PeerInvite[];
+	nearby?: NearbyPeer[];
+	lanPending: PeerLanRequest[];
+	lanOutgoing?: PeerLanOutgoing[];
+	lanPausedUntil: number;
+	remoteAgents: RemoteTargetEntry[];
+}
+
+export interface DirectPeerMessage {
+	id: string;
+	role: "user" | "assistant" | "error";
+	text: string;
+	files?: string[];
+	ts: number;
+}
+
+export interface DirectPeerChatSummary {
+	id: string;
+	peer: string;
+	agent: string;
+	target: string;
+	session: string;
+	title: string;
+	updatedAt: number;
+	count: number;
+	pinned?: boolean;
+	zone?: string;
+	archived?: number;
+}
 
 /** Addresses of pictures, videos and sounds the daemon serves. The main process adds the token. */
 /** Where a conversation's browser is. `open`: a page is open and there is a picture of it. */

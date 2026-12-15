@@ -45,6 +45,8 @@ Thumbs.db
 /.agents/skills/device-reel
 /.claude/skills/branchstat
 /.claude/skills/device-reel
+/.agents/skills/ui-mockup
+/.claude/skills/ui-mockup
 
 # mattpocock-skills: each contributor's own specs and tickets (docs/agents/issue-tracker.md); no
 # trailing slash, so that it also matches .scratch when it is a link (a Claude Code worktree's)
