@@ -1249,16 +1249,22 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="sticky-user-expanded"] {
 	display: none;
 }
-[data-slot="sticky-user-turn-control"][data-animating] :is([data-slot="sticky-user-compact"], [data-slot="sticky-user-expanded"]) {
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-compact"] {
 	position: absolute;
 	top: 0;
-	left: 0;
+	right: 0;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-bubble"] {
+	will-change: clip-path;
+}
+[data-slot="sticky-user-turn-control"][data-animating] [data-slot="sticky-user-chrome"] {
+	will-change: transform;
 }
 [data-slot="sticky-user-turn-control"][data-animating] [data-slot="scroll-area-scrollbar"] {
 	opacity: 0;
 	pointer-events: none;
 }
-[data-slot="sticky-user-turn-control"][data-animating] [data-slot="scroll-area-viewport"] {
+[data-slot="sticky-user-turn-control"]:not([data-expanded]):not([data-animating]) [data-slot="scroll-area-viewport"] {
 	mask-image: none;
 }
 @media (prefers-reduced-motion: reduce) {
