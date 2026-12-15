@@ -1544,6 +1544,7 @@ export interface PeerLanOutgoing {
 export interface NearbyPeer {
 	peerId: string;
 	shortId: string;
+	host?: string;
 	service: string;
 	nonce: string;
 	seenAt: number;

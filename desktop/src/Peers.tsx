@@ -24,6 +24,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "@/components/ui/toast";
+import { cn } from "cn";
 import { api, type PeerApproval, type PeerInvite, type PeerSummary, type PeerTrust } from "./api.ts";
 import { isPeerHost } from "./machines.ts";
 import { CONTROL, Control, DialogFields, Disclosure, Failed, FLUSH_LIST, PICKER, Page, Section, SettingsDialog as DialogContent, SettingsItem, SettingsRows } from "./settings-parts.tsx";
@@ -374,26 +375,29 @@ export function PeerDetailView({
 						<Switch id={`${field}-files`} checked={files} onCheckedChange={setFiles} />
 					</Field>
 
-					<FieldSet>
-						<FieldLegend variant="label">Local agents exposed to {peer.name}</FieldLegend>
-						<FieldDescription>Choose which of your local agents {peer.name} may call.</FieldDescription>
-						<div className="flex flex-col gap-2 pt-1">
-							<label className="flex items-center gap-2 text-sm">
-								<Checkbox checked={allAgentsChecked} onCheckedChange={() => toggleAgent("*")} />
-								<span>All local agents (*)</span>
-							</label>
-							{!allAgentsChecked
-								? localAgents.map((id) => (
-										<label key={id} className="flex items-center gap-2 text-sm">
-											<Checkbox checked={agents.includes(id)} onCheckedChange={() => toggleAgent(id)} />
-											<span className="font-mono text-xs">{id}</span>
-										</label>
-									))
-								: null}
-						</div>
-					</FieldSet>
+					{/* Wrap FieldSet so SettingsRows' divide-y border-top + padding apply above <legend>. */}
+					<div>
+						<FieldSet>
+							<FieldLegend variant="label">Local agents exposed to {peer.name}</FieldLegend>
+							<FieldDescription>Choose which of your local agents {peer.name} may call.</FieldDescription>
+							<div className="flex flex-col gap-2 pt-1">
+								<label className="flex items-center gap-2">
+									<Checkbox checked={allAgentsChecked} onCheckedChange={() => toggleAgent("*")} />
+									<span>All local agents (*)</span>
+								</label>
+								{!allAgentsChecked
+									? localAgents.map((id) => (
+											<label key={id} className="flex items-center gap-2">
+												<Checkbox checked={agents.includes(id)} onCheckedChange={() => toggleAgent(id)} />
+												<span className="font-mono text-xs">{id}</span>
+											</label>
+										))
+									: null}
+							</div>
+						</FieldSet>
+					</div>
 
-					<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+					<div className="flex flex-wrap items-center justify-between gap-2">
 						<Button variant="outline" size="sm" disabled={refreshing} onClick={() => void refresh()}>
 							<RefreshCwIcon data-icon="inline-start" className={refreshing ? "animate-spin" : undefined} />
 							Refresh agents
@@ -539,14 +543,14 @@ export function PairDialog({
 				<DialogHeader>
 					<DialogTitle>Pair a computer</DialogTitle>
 					<DialogDescription>
-						Connect with an invite link or SSH address, or create a single-use invite.
+						Join another computer with a link or SSH, or create a single-use invite for this one.
 					</DialogDescription>
 				</DialogHeader>
 
 				<Tabs value={tab} onValueChange={(v) => { setTab(v); setError(undefined); }} className="flex min-h-0 flex-1 flex-col gap-3">
-					<TabsList className="w-full shrink-0">
-						<TabsTrigger value="connect" className="flex-1">Connect</TabsTrigger>
-						<TabsTrigger value="invite" className="flex-1">Invite</TabsTrigger>
+					<TabsList className="w-full shrink-0 gap-1">
+						<TabsTrigger value="connect" className="flex-1">Join or SSH</TabsTrigger>
+						<TabsTrigger value="invite" className="flex-1">Create invite</TabsTrigger>
 					</TabsList>
 
 					<TabsContent value="connect" className="flex min-h-0 flex-1 flex-col gap-4">
@@ -623,38 +627,44 @@ export function PairDialog({
 								<DialogFields>
 									{error ? <FieldError>{error}</FieldError> : null}
 									<Field>
-										<FieldLabel htmlFor={`${field}-inv-name`}>Name</FieldLabel>
+										<FieldLabel htmlFor={`${field}-inv-name`}>Name in your list</FieldLabel>
 										<Input
 											id={`${field}-inv-name`}
 											placeholder="mac-studio, alice…"
 											value={inviteName}
 											onChange={(e) => setInviteName(e.target.value)}
 										/>
+										<FieldDescription>
+											How the invited computer will appear in your Devices list and agent addresses (e.g.{" "}
+											<span className="font-mono">dev@mac-studio</span>). Only visible to you.
+										</FieldDescription>
 									</Field>
 									<FieldSet>
-										<FieldLegend variant="label">Access</FieldLegend>
-										<div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+										<FieldLegend variant="label">Who is this invite for?</FieldLegend>
+										<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 											<button
 												type="button"
 												aria-pressed={inviteTrust === "owner"}
 												onClick={() => setInviteTrust("owner")}
-												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
-													inviteTrust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
-												}`}
+												className={cn(
+													"flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+													inviteTrust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
+												)}
 											>
 												<span className="font-medium">Full access</span>
-												<span className="text-xs text-muted-foreground">Your own computer · switch &amp; all agents</span>
+												<span className="text-xs text-muted-foreground">Another of your computers · switch &amp; all agents</span>
 											</button>
 											<button
 												type="button"
 												aria-pressed={inviteTrust === "untrusted"}
 												onClick={() => setInviteTrust("untrusted")}
-												className={`flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
-													inviteTrust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
-												}`}
+												className={cn(
+													"flex flex-col items-start gap-0.5 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+													inviteTrust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
+												)}
 											>
 												<span className="font-medium">Limited access</span>
-												<span className="text-xs text-muted-foreground">Someone else&apos;s computer · asks first</span>
+												<span className="text-xs text-muted-foreground">A friend or guest · asks first, chosen agents only</span>
 											</button>
 										</div>
 									</FieldSet>
@@ -662,7 +672,7 @@ export function PairDialog({
 								<DialogFooter>
 									<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
 									<Button disabled={busy || !inviteName.trim()} onClick={() => void generateInvite()}>
-										Generate invite
+										Create invite
 									</Button>
 								</DialogFooter>
 							</>
