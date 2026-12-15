@@ -70,7 +70,7 @@ function isSshHost(h: string | undefined): h is string {
 function peerSubtitle(p: PeerSummary): string {
 	const parts: string[] = [];
 	parts.push(p.online ? "Online" : "Offline");
-	parts.push(p.trust === "owner" ? "Full access" : "Limited access");
+	parts.push(p.trust === "owner" ? "Full control" : "Ask first");
 	if (p.remoteAgents.length > 0) {
 		parts.push(`${p.remoteAgents.length} agent${p.remoteAgents.length === 1 ? "" : "s"}`);
 	}
@@ -211,6 +211,7 @@ export function PairPage({
 				peer={activePeer}
 				localAgents={s.agents.map((a) => a.id)}
 				backLabel="Pair"
+				computer={computer}
 				switchHost={targetHost}
 				isActive={isActive}
 				onBack={() => setSelected(undefined)}
@@ -815,6 +816,7 @@ export function PairPage({
 			<PairDialog
 				open={pairOpen}
 				onOpenChange={setPairOpen}
+				computer={computer}
 				localAgents={s.agents.map((a) => a.id)}
 				onAddSsh={addSshAndPair}
 				onPaired={() => void s.refreshPeers()}

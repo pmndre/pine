@@ -98,6 +98,7 @@ export function PeerDetailView({
 	onChanged,
 	onRemoved,
 	backLabel = "Pair",
+	computer = "computer",
 	switchHost,
 	isActive = false,
 	onForgetHost,
@@ -109,6 +110,7 @@ export function PeerDetailView({
 	onRemoved: () => void;
 	onOpenChat?: (agentId: string) => void;
 	backLabel?: string;
+	computer?: string;
 	switchHost?: string;
 	isActive?: boolean;
 	onForgetHost?: (host: string) => Promise<void>;
@@ -167,7 +169,7 @@ export function PeerDetailView({
 				files: nextFiles,
 				agents: nextAgents,
 			});
-			toast.add({ title: next === "owner" ? `Set ${peer.name} to full access` : `Set ${peer.name} to limited access` });
+			toast.add({ title: next === "owner" ? `Set ${peer.name} to full control` : `Set ${peer.name} to ask first` });
 			onChanged(res.peer.name);
 		} catch (e) {
 			setError(errText(e));
@@ -266,7 +268,7 @@ export function PeerDetailView({
 
 			<section className="flex min-w-0 flex-col gap-2">
 				<header>
-					<h2 className="font-semibold">Access</h2>
+					<h2 className="font-semibold">What {peer.name} can do on this {computer}</h2>
 				</header>
 				<div className="grid grid-cols-1 gap-3 @md/settings:grid-cols-2">
 					<button
@@ -275,16 +277,17 @@ export function PeerDetailView({
 						data-slot="trust-owner"
 						aria-pressed={trust === "owner"}
 						onClick={() => void applyPreset("owner")}
-						className={`flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
-							trust === "owner" ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50"
-						}`}
+						className={cn(
+							"flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+							trust === "owner" ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50",
+						)}
 					>
 						<div className="flex w-full items-center justify-between gap-2">
-							<span className="font-medium">Full access</span>
+							<span className="font-medium">Full control (my computer)</span>
 							{trust === "owner" ? <Badge variant="secondary">Selected</Badge> : null}
 						</div>
 						<p className="text-xs leading-relaxed text-muted-foreground">
-							Your own computer. Switch to it from the sidebar, use all agents, and send files automatically.
+							Use all agents, transfer files, and switch to this {computer} directly.
 						</p>
 					</button>
 					<button
@@ -293,16 +296,17 @@ export function PeerDetailView({
 						data-slot="trust-untrusted"
 						aria-pressed={trust === "untrusted"}
 						onClick={() => void applyPreset("untrusted")}
-						className={`flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 ${
-							trust === "untrusted" ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50"
-						}`}
+						className={cn(
+							"flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
+							trust === "untrusted" ? "border-primary bg-primary/5" : "border-border bg-card hover:bg-muted/50",
+						)}
 					>
 						<div className="flex w-full items-center justify-between gap-2">
-							<span className="font-medium">Limited access</span>
+							<span className="font-medium">Ask first (guest)</span>
 							{trust === "untrusted" ? <Badge variant="secondary">Selected</Badge> : null}
 						</div>
 						<p className="text-xs leading-relaxed text-muted-foreground">
-							Someone else&apos;s computer. Asks your approval first, blocks file transfers, and shares only selected agents.
+							Can only message agents you share; every request waits for your approval.
 						</p>
 					</button>
 				</div>
@@ -444,6 +448,7 @@ export function PairDialog({
 	open,
 	onOpenChange,
 	initialTab = "connect",
+	computer = "computer",
 	localAgents,
 	onAddSsh,
 	onPaired,
@@ -451,6 +456,7 @@ export function PairDialog({
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	initialTab?: "connect" | "invite";
+	computer?: string;
 	localAgents: string[];
 	onAddSsh: (sshHost: string) => Promise<void>;
 	onPaired: () => void;
@@ -579,9 +585,9 @@ export function PairDialog({
 									onCheckedChange={(v) => setMyComputer(v === true)}
 								/>
 								<FieldContent>
-									<FieldLabel htmlFor={`${field}-owner`}>Full access (my computer)</FieldLabel>
+									<FieldLabel htmlFor={`${field}-owner`}>Full control (my computer)</FieldLabel>
 									<FieldDescription>
-										Switch to it from the sidebar and share all agents. Leave unchecked for someone else&apos;s computer.
+										Use all agents, transfer files, and switch between this {computer} and theirs. Leave unchecked for a guest.
 									</FieldDescription>
 								</FieldContent>
 							</Field>
@@ -640,7 +646,7 @@ export function PairDialog({
 										</FieldDescription>
 									</Field>
 									<FieldSet>
-										<FieldLegend variant="label">Who is this invite for?</FieldLegend>
+										<FieldLegend variant="label">What they can do on this {computer}</FieldLegend>
 										<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
 											<button
 												type="button"
@@ -651,8 +657,8 @@ export function PairDialog({
 													inviteTrust === "owner" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
 												)}
 											>
-												<span className="font-medium">Full access</span>
-												<span className="text-xs text-muted-foreground">Another of your computers · switch &amp; all agents</span>
+												<span className="font-medium">Full control (my computer)</span>
+												<span className="text-xs text-muted-foreground">Use all agents, transfer files, and switch to this {computer} directly.</span>
 											</button>
 											<button
 												type="button"
@@ -663,8 +669,8 @@ export function PairDialog({
 													inviteTrust === "untrusted" ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
 												)}
 											>
-												<span className="font-medium">Limited access</span>
-												<span className="text-xs text-muted-foreground">A friend or guest · asks first, chosen agents only</span>
+												<span className="font-medium">Ask first (guest)</span>
+												<span className="text-xs text-muted-foreground">Can only message agents you share; every request waits for your approval.</span>
 											</button>
 										</div>
 									</FieldSet>
