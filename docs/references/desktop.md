@@ -274,7 +274,10 @@ below the input before sending. Closing an unsent draft leaves no empty session 
     `Home`/`End`, touch swipe) with a bottom thumbnail filmstrip grouped by message (separators
     between turns; dot badge on annotated slides).
   - **Annotations**: Tools for **Pan** (`V`/`H`), **Rectangle** (`R`), **Arrow** (`A`),
-    **Freehand** (`D`), and **Text** (`T`), color palette, **Undo** (`⌘Z`), and **Clear**.
+    **Freehand** (`D`), and **Text** (`T`), color palette, **Undo** (`⌘Z`), and **Clear**. Click
+    an annotation in Pan mode (or a text label in Text mode) to select, drag to move, drag corner
+    or endpoint handles to resize, recolor via the palette, double-click text (or press `Enter`)
+    to edit, or press `Delete`/`Backspace` to remove it.
   - **Copy, share & batch attach**: **Copy** copies the rendered PNG; **Share** / **Share N
     annotated** (plus the split menu's **Share all (N)** in slideshows, up to 10 images) sends one
     or more rendered PNGs through the native share sheet where available; **Attach** / **Attach N

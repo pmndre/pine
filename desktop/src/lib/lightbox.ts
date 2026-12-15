@@ -9,6 +9,8 @@ export const MAX_REL_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1];
 export const DOUBLE_TAP_ZOOM = 2.5;
 
 export type AnnotationTool = "pan" | "rect" | "arrow" | "draw" | "text";
+export type ResizeHandle = "nw" | "ne" | "sw" | "se" | "start" | "end";
+export type TextWidthMeasurer = (line: string, fontSize: number) => number;
 
 export const TEXT_LINE_HEIGHT = 1.25;
 export const TEXT_FONT_FAMILY = "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
@@ -103,6 +105,167 @@ export function clampTextAnchor(pt: Point, size: Size, fontSize: number): Point 
 		x: Math.min(maxX, Math.max(0, pt.x)),
 		y: Math.min(maxY, Math.max(0, pt.y)),
 	};
+}
+
+function defaultMeasureText(line: string, fontSize: number): number {
+	return line.length * fontSize * 0.6;
+}
+
+/** Axis-aligned bounding rectangle of an annotation in native image pixel coordinates. */
+export function annotationBounds(ann: Annotation, measureText: TextWidthMeasurer = defaultMeasureText): Rect {
+	if (ann.kind === "rect") {
+		return { x: ann.x, y: ann.y, width: ann.width, height: ann.height };
+	}
+	if (ann.kind === "arrow") {
+		return normalizeRect({ x: ann.x1, y: ann.y1 }, { x: ann.x2, y: ann.y2 });
+	}
+	if (ann.kind === "text") {
+		const lines = ann.text.split("\n");
+		let maxW = ann.fontSize;
+		for (const line of lines) {
+			const w = measureText(line, ann.fontSize);
+			if (w > maxW) maxW = w;
+		}
+		return {
+			x: ann.x,
+			y: ann.y,
+			width: maxW,
+			height: Math.max(1, lines.length) * ann.fontSize * TEXT_LINE_HEIGHT,
+		};
+	}
+	if (ann.points.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+	let minX = ann.points[0].x;
+	let maxX = minX;
+	let minY = ann.points[0].y;
+	let maxY = minY;
+	for (let i = 1; i < ann.points.length; i++) {
+		const p = ann.points[i];
+		if (p.x < minX) minX = p.x;
+		if (p.x > maxX) maxX = p.x;
+		if (p.y < minY) minY = p.y;
+		if (p.y > maxY) maxY = p.y;
+	}
+	return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function pointToSegmentDist(pt: Point, a: Point, b: Point): number {
+	const dx = b.x - a.x;
+	const dy = b.y - a.y;
+	const lenSq = dx * dx + dy * dy;
+	if (lenSq <= 1e-6) return Math.hypot(pt.x - a.x, pt.y - a.y);
+	const t = Math.min(1, Math.max(0, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+	return Math.hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy));
+}
+
+/** Return the top-most annotation index hit by `pt` (within `hitRadius` image pixels), or `-1`. */
+export function hitTestAnnotation(
+	pt: Point,
+	annotations: readonly Annotation[],
+	hitRadius: number,
+	measureText: TextWidthMeasurer = defaultMeasureText,
+): number {
+	for (let i = annotations.length - 1; i >= 0; i--) {
+		const ann = annotations[i];
+		if (ann.kind === "text") {
+			const b = annotationBounds(ann, measureText);
+			if (pt.x >= b.x - hitRadius && pt.x <= b.x + b.width + hitRadius && pt.y >= b.y - hitRadius && pt.y <= b.y + b.height + hitRadius) {
+				return i;
+			}
+		} else if (ann.kind === "rect") {
+			const r = Math.max(hitRadius, ann.strokeWidth);
+			const x2 = ann.x + ann.width;
+			const y2 = ann.y + ann.height;
+			const nearX = pt.x >= ann.x - r && pt.x <= x2 + r;
+			const nearY = pt.y >= ann.y - r && pt.y <= y2 + r;
+			const onEdge =
+				(nearX && (Math.abs(pt.y - ann.y) <= r || Math.abs(pt.y - y2) <= r)) ||
+				(nearY && (Math.abs(pt.x - ann.x) <= r || Math.abs(pt.x - x2) <= r));
+			if (onEdge) return i;
+		} else if (ann.kind === "arrow") {
+			const r = Math.max(hitRadius, ann.strokeWidth * 1.5);
+			if (pointToSegmentDist(pt, { x: ann.x1, y: ann.y1 }, { x: ann.x2, y: ann.y2 }) <= r) return i;
+		} else {
+			const r = Math.max(hitRadius, ann.strokeWidth * 1.5);
+			for (let j = 1; j < ann.points.length; j++) {
+				if (pointToSegmentDist(pt, ann.points[j - 1], ann.points[j]) <= r) return i;
+			}
+		}
+	}
+	return -1;
+}
+
+/** Translate an annotation by `(dx, dy)` in image pixels, clamped inside `[0..size]`. */
+export function translateAnnotation(
+	ann: Annotation,
+	dx: number,
+	dy: number,
+	size: Size,
+	measureText: TextWidthMeasurer = defaultMeasureText,
+): Annotation {
+	const b = annotationBounds(ann, measureText);
+	const minDx = Math.min(-b.x, size.width - (b.x + b.width));
+	const maxDx = Math.max(-b.x, size.width - (b.x + b.width));
+	const minDy = Math.min(-b.y, size.height - (b.y + b.height));
+	const maxDy = Math.max(-b.y, size.height - (b.y + b.height));
+	const cdx = Math.min(maxDx, Math.max(minDx, dx));
+	const cdy = Math.min(maxDy, Math.max(minDy, dy));
+	if (ann.kind === "rect") return { ...ann, x: ann.x + cdx, y: ann.y + cdy };
+	if (ann.kind === "arrow") return { ...ann, x1: ann.x1 + cdx, y1: ann.y1 + cdy, x2: ann.x2 + cdx, y2: ann.y2 + cdy };
+	if (ann.kind === "text") return { ...ann, x: ann.x + cdx, y: ann.y + cdy };
+	return { ...ann, points: ann.points.map((p) => ({ x: p.x + cdx, y: p.y + cdy })) };
+}
+
+/** Resize an annotation from one of its corner or endpoint handles while anchoring the opposite corner. */
+export function resizeAnnotation(
+	startAnn: Annotation,
+	startBounds: Rect,
+	handle: ResizeHandle,
+	pt: Point,
+	size: Size,
+	measureText: TextWidthMeasurer = defaultMeasureText,
+): Annotation {
+	const c = clampPointToImage(pt, size);
+	if (startAnn.kind === "arrow") {
+		if (handle === "start") return { ...startAnn, x1: c.x, y1: c.y };
+		if (handle === "end") return { ...startAnn, x2: c.x, y2: c.y };
+		return startAnn;
+	}
+	if (handle === "start" || handle === "end") return startAnn;
+
+	const isWest = handle === "nw" || handle === "sw";
+	const isNorth = handle === "nw" || handle === "ne";
+	const ax = isWest ? startBounds.x + startBounds.width : startBounds.x;
+	const ay = isNorth ? startBounds.y + startBounds.height : startBounds.y;
+
+	if (startAnn.kind === "rect") {
+		const r = normalizeRect({ x: ax, y: ay }, c);
+		return { ...startAnn, x: r.x, y: r.y, width: Math.max(4, r.width), height: Math.max(4, r.height) };
+	}
+
+	if (startAnn.kind === "text") {
+		const cx = isWest ? startBounds.x : startBounds.x + startBounds.width;
+		const cy = isNorth ? startBounds.y : startBounds.y + startBounds.height;
+		const vx = cx - ax;
+		const vy = cy - ay;
+		const lenSq = vx * vx + vy * vy;
+		const rawScale = lenSq > 1 ? ((c.x - ax) * vx + (c.y - ay) * vy) / lenSq : 1;
+		const minFont = 10;
+		const maxFont = Math.max(64, Math.min(size.width, size.height) * 0.45);
+		const nextFont = Math.round(Math.min(maxFont, Math.max(minFont, startAnn.fontSize * Math.max(0.1, rawScale))));
+		const nextBounds = annotationBounds({ ...startAnn, fontSize: nextFont }, measureText);
+		const nx = Math.min(Math.max(0, size.width - nextBounds.width), Math.max(0, isWest ? ax - nextBounds.width : ax));
+		const ny = Math.min(Math.max(0, size.height - nextBounds.height), Math.max(0, isNorth ? ay - nextBounds.height : ay));
+		return { ...startAnn, fontSize: nextFont, x: nx, y: ny };
+	}
+
+	const r = normalizeRect({ x: ax, y: ay }, c);
+	const nextW = Math.max(4, r.width);
+	const nextH = Math.max(4, r.height);
+	const points = startAnn.points.map((p) => ({
+		x: startBounds.width > 0.5 ? r.x + ((p.x - startBounds.x) / startBounds.width) * nextW : r.x,
+		y: startBounds.height > 0.5 ? r.y + ((p.y - startBounds.y) / startBounds.height) * nextH : r.y,
+	}));
+	return { ...startAnn, points };
 }
 
 /** Compute the two wing tip points for an arrowhead ending at `(x2, y2)`. */
