@@ -1,5 +1,13 @@
 {
   "skills": {
+    "branchstat": {
+      "commit": "589e07f843adf53b1d686975765ee6e863c442ee",
+      "computedHash": "5f529e7bda1897ca3e9cb57e5317f8a1b6d529ee712fef25b5fc1747005b80c8",
+      "ref": "main",
+      "skillPath": "shared/skills/branchstat/SKILL.md",
+      "source": "abernier/dotagents",
+      "sourceType": "github"
+    },
     "device-reel": {
       "commit": "b4c4b5f70a9ca236c51a21a6c3401a4612e85272",
       "computedHash": "eb0f778f49d7610bf6e61e5c03892a905533ce74d6ae1729fe88725564039afe",
