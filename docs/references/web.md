@@ -9,7 +9,7 @@ The official service at `https://pine-main.drcmda.workers.dev` hosts the web cli
 
 ## Using it
 
-On HTTPS deployments, use **Install Pine** in a supported browser or **Share → Add to Home Screen** on iPhone and iPad. Launching the icon opens the deployment without a pairing code. If the standalone app has separate site data, pair it once from its own window.
+On self-hosted HTTPS deployments built with `--installable`, use **Install Pine** in a supported browser or **Share → Add to Home Screen** on iPhone and iPad. Launching the icon opens the deployment without a pairing code. If the standalone app has separate site data, pair it once from its own window.
 
 | Topic | Detail |
 |---|---|
@@ -92,7 +92,7 @@ For paired computers, SSH runs end to end inside a WebRTC data channel; the Pine
 ## Deploying it
 
 1. Run `npm install` in `web/` and `web/relay/`.
-2. Build the client: `npm run build` in `web/` (outputs `web/dist`).
+2. Build the client: `npm run build` in `web/` (outputs `web/dist`). To offer home screen installation on your own deployment, run `npm run build -- --installable` instead. The default build omits the manifest and icons.
 3. Deploy the Worker: `npx wrangler deploy --name <yours>` in `web/relay/`.
 
 Your deployment serves all three parts at `https://<yours>.<account>.workers.dev`. Set that URL in Pine's **Settings > Browser access** (`Service address`). Keys and paired computers are origin-scoped, so re-pair after moving addresses.

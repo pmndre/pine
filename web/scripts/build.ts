@@ -14,10 +14,11 @@ await vite({ configFile: path.join(here, "vite.config.ts"), logLevel: "warn" });
 
 const script = await bundle(path.join(here, "src", "bridge-main.ts"), { define: { __PINE_WEB_VERSION__: JSON.stringify(version) }, minify: true });
 writeFileSync(path.join(dist, "bridge.js"), script);
-cpSync(path.join(here, "install"), dist, { recursive: true });
+const installable = process.argv.includes("--installable");
+if (installable) cpSync(path.join(here, "install"), dist, { recursive: true });
 
 // The bridge's own policy: its script, its relay on the same host, and the page's frame; nothing from elsewhere.
-const csp = ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "connect-src 'self'", "manifest-src 'self'", "img-src 'self'", "frame-src 'self'", "base-uri 'none'", "form-action 'none'", "object-src 'none'"].join("; ");
+const csp = ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "connect-src 'self'", ...(installable ? ["manifest-src 'self'", "img-src 'self'"] : []), "frame-src 'self'", "base-uri 'none'", "form-action 'none'", "object-src 'none'"].join("; ");
 writeFileSync(
 	path.join(dist, "index.html"),
 	`<!doctype html>
@@ -26,10 +27,9 @@ writeFileSync(
 		<meta charset="utf-8" />
 		<meta http-equiv="Content-Security-Policy" content="${csp}" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
-		<meta name="color-scheme" content="light dark" />
+		<meta name="color-scheme" content="light dark" />${installable ? `
 		<link rel="manifest" href="manifest.webmanifest" />
-		<link rel="apple-touch-icon" href="pine-192.png" />
-		<meta name="theme-color" content="#1b1e28" />
+		<link rel="apple-touch-icon" href="pine-192.png" />` : ""}
 		<title>Pine</title>
 		<style>
 			html, body { margin: 0; height: 100%; background: #1b1e28; color: #e4e6ee; font: 16px system-ui, sans-serif; }
