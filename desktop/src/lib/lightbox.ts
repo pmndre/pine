@@ -8,7 +8,11 @@ export const MIN_REL_ZOOM = ZOOM_STEPS[0];
 export const MAX_REL_ZOOM = ZOOM_STEPS[ZOOM_STEPS.length - 1];
 export const DOUBLE_TAP_ZOOM = 2.5;
 
-export type AnnotationTool = "pan" | "rect" | "arrow" | "draw";
+export type AnnotationTool = "pan" | "rect" | "arrow" | "draw" | "text";
+
+export const TEXT_LINE_HEIGHT = 1.25;
+export const TEXT_FONT_FAMILY = "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+export const TEXT_OUTLINE_COLOR = "rgba(0, 0, 0, 0.72)";
 
 /** High-contrast annotation ink colors drawn onto image content (content is not chrome). */
 export const ANNOTATION_COLORS = [
@@ -22,7 +26,8 @@ export const ANNOTATION_COLORS = [
 export type Annotation =
 	| { kind: "rect"; color: string; strokeWidth: number; x: number; y: number; width: number; height: number }
 	| { kind: "arrow"; color: string; strokeWidth: number; x1: number; y1: number; x2: number; y2: number }
-	| { kind: "draw"; color: string; strokeWidth: number; points: Point[] };
+	| { kind: "draw"; color: string; strokeWidth: number; points: Point[] }
+	| { kind: "text"; color: string; fontSize: number; x: number; y: number; text: string };
 
 /** Toggle between fit-to-viewport (1x) and zoomed-in on double-click / double-tap. */
 export function toggleRelZoom(relZoom: number, target = DOUBLE_TAP_ZOOM): number {
@@ -68,6 +73,38 @@ export function strokeWidthForImage(size: Size, fitZoom: number): number {
 	return Math.round(Math.min(maxStroke, Math.max(2, fromFit)) * 10) / 10;
 }
 
+/**
+ * Choose a font size in image pixels that reads cleanly (~18px on screen at 100% fit)
+ * regardless of whether the image is a 220px icon or a 4000px Retina screenshot.
+ */
+export function fontSizeForImage(size: Size, fitZoom: number): number {
+	const safeFit = Number.isFinite(fitZoom) && fitZoom > 0 ? fitZoom : 1;
+	const screenTarget = 18;
+	const fromFit = screenTarget / safeFit;
+	const maxFont = Math.max(24, Math.min(size.width, size.height) * 0.14);
+	return Math.round(Math.min(maxFont, Math.max(14, fromFit)));
+}
+
+/** Outline width behind text annotations so every ink color stays legible on light and dark regions. */
+export function textStrokeWidth(fontSize: number): number {
+	return Math.max(2, Math.round(fontSize * 0.18));
+}
+
+/** Alphabetic baseline Y for line `lineIndex` of a text annotation anchored at top-left `(x, y)`. */
+export function textLineBaselineY(y: number, fontSize: number, lineIndex: number): number {
+	return y + lineIndex * fontSize * TEXT_LINE_HEIGHT + fontSize * 0.92;
+}
+
+/** Clamp a text anchor point inside the image with enough room to start typing cleanly. */
+export function clampTextAnchor(pt: Point, size: Size, fontSize: number): Point {
+	const maxX = Math.max(0, size.width - fontSize * 2);
+	const maxY = Math.max(0, size.height - fontSize * TEXT_LINE_HEIGHT);
+	return {
+		x: Math.min(maxX, Math.max(0, pt.x)),
+		y: Math.min(maxY, Math.max(0, pt.y)),
+	};
+}
+
 /** Compute the two wing tip points for an arrowhead ending at `(x2, y2)`. */
 export function arrowHeadPoints(x1: number, y1: number, x2: number, y2: number, strokeWidth: number): [Point, Point] {
 	const angle = Math.atan2(y2 - y1, x2 - x1);
@@ -83,6 +120,7 @@ export function arrowHeadPoints(x1: number, y1: number, x2: number, y2: number, 
 export function isMeaningfulAnnotation(ann: Annotation, minPixels = 3): boolean {
 	if (ann.kind === "rect") return ann.width >= minPixels || ann.height >= minPixels;
 	if (ann.kind === "arrow") return Math.hypot(ann.x2 - ann.x1, ann.y2 - ann.y1) >= minPixels;
+	if (ann.kind === "text") return ann.text.trim().length > 0;
 	if (ann.points.length < 2) return false;
 	let total = 0;
 	for (let i = 1; i < ann.points.length; i++) {
@@ -144,7 +182,25 @@ export function drawAnnotationsToContext(ctx: CanvasRenderingContext2D, annotati
 	ctx.save();
 	ctx.lineCap = "round";
 	ctx.lineJoin = "round";
+	ctx.miterLimit = 2;
 	for (const ann of annotations) {
+		if (ann.kind === "text") {
+			const lines = ann.text.split("\n");
+			ctx.font = `600 ${ann.fontSize}px ${TEXT_FONT_FAMILY}`;
+			ctx.textAlign = "left";
+			ctx.textBaseline = "alphabetic";
+			ctx.strokeStyle = TEXT_OUTLINE_COLOR;
+			ctx.lineWidth = textStrokeWidth(ann.fontSize);
+			ctx.fillStyle = ann.color;
+			for (let i = 0; i < lines.length; i++) {
+				const line = lines[i];
+				if (!line) continue;
+				const y = textLineBaselineY(ann.y, ann.fontSize, i);
+				ctx.strokeText(line, ann.x, y);
+				ctx.fillText(line, ann.x, y);
+			}
+			continue;
+		}
 		ctx.strokeStyle = ann.color;
 		ctx.lineWidth = ann.strokeWidth;
 		if (ann.kind === "rect") {
