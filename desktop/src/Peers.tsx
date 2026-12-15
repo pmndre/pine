@@ -255,7 +255,7 @@ export function PeerDetailView({
 						<LaptopIcon className="size-4" />
 						<span
 							aria-label={peer.online ? "Online" : "Offline"}
-							className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${peer.online ? "bg-good" : "bg-muted-foreground/40"}`}
+							className={`absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-background ${peer.online ? "bg-add" : "bg-muted-foreground/40"}`}
 						/>
 					</span>
 					<span>{peer.name}</span>
@@ -462,7 +462,7 @@ export function PairDialog({
 	onPaired: () => void;
 }) {
 	const [tab, setTab] = useState<string>(initialTab);
-	const [myComputer, setMyComputer] = useState(true);
+	const [myComputer, setMyComputer] = useState(false);
 	const [target, setTarget] = useState("");
 	const [inviteName, setInviteName] = useState("");
 	const [inviteTrust, setInviteTrust] = useState<PeerTrust>("untrusted");
@@ -477,6 +477,7 @@ export function PairDialog({
 	useEffect(() => {
 		if (!open) {
 			setTarget("");
+			setMyComputer(false);
 			setInviteName("");
 			setInviteTrust("untrusted");
 			setCreated(undefined);
@@ -564,7 +565,7 @@ export function PairDialog({
 							{error ? <FieldError>{error}</FieldError> : null}
 
 							<Field>
-								<FieldLabel htmlFor={`${field}-target`}>Invite link or SSH address</FieldLabel>
+								<FieldLabel htmlFor={`${field}-target`}>Invite link you received or SSH address</FieldLabel>
 								<Input
 									id={`${field}-target`}
 									placeholder="pine://peer#… or user@mac-studio.local"
@@ -578,19 +579,21 @@ export function PairDialog({
 								</FieldDescription>
 							</Field>
 
-							<Field orientation="horizontal">
-								<Checkbox
-									id={`${field}-owner`}
-									checked={myComputer}
-									onCheckedChange={(v) => setMyComputer(v === true)}
-								/>
-								<FieldContent>
-									<FieldLabel htmlFor={`${field}-owner`}>Full control (my computer)</FieldLabel>
-									<FieldDescription>
-										Use all agents, transfer files, and switch between this {computer} and theirs. Leave unchecked for a guest.
-									</FieldDescription>
-								</FieldContent>
-							</Field>
+							{isInviteLink(target.trim()) ? (
+								<Field orientation="horizontal">
+									<Checkbox
+										id={`${field}-owner`}
+										checked={myComputer}
+										onCheckedChange={(v) => setMyComputer(v === true)}
+									/>
+									<FieldContent>
+										<FieldLabel htmlFor={`${field}-owner`}>Also give it full control on this {computer}</FieldLabel>
+										<FieldDescription>
+											Check only if this is another of your own computers. Otherwise this {computer} stays private until you share agents.
+										</FieldDescription>
+									</FieldContent>
+								</Field>
+							) : null}
 						</DialogFields>
 						<DialogFooter>
 							<Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>

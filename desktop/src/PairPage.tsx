@@ -55,7 +55,7 @@ function DeviceIcon({ icon, online }: { icon: ReactNode; online?: boolean }) {
 					aria-label={online ? "Online" : "Offline"}
 					className={cn(
 						"absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-card",
-						online ? "bg-good" : "bg-muted-foreground/40",
+						online ? "bg-add" : "bg-muted-foreground/40",
 					)}
 				/>
 			) : null}
@@ -292,7 +292,8 @@ export function PairPage({
 			await s.refreshPeers();
 			setPolledNearby((prev) => prev.filter((x) => x.peerId !== n.peerId));
 		} catch (e) {
-			setError(errText(e));
+			const msg = errText(e);
+			if (msg !== "pairing cancelled") setError(msg);
 		} finally {
 			setPairingId(undefined);
 		}
@@ -664,7 +665,7 @@ export function PairPage({
 						<FieldLabel htmlFor={`${field}-visible`}>Visible on this network</FieldLabel>
 						<FieldDescription>
 							Let your other devices find this {computer} on the same Wi-Fi without a link.
-							{status ? <> Appears as <span className="font-mono text-xs">Pine {status.shortId}</span>.</> : null}
+							{status && visibleChecked ? <> Shown to other devices as <span className="font-mono text-xs">Pine {status.shortId}</span>.</> : null}
 						</FieldDescription>
 					</FieldContent>
 					<Switch
