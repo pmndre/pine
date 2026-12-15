@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ClockIcon, MessageSquareIcon, PaperclipIcon, QuoteIcon, ReplyIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { opening } from "@/components/quote-chip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
@@ -35,26 +35,14 @@ const EXPANDED_SCROLL_CLASS = cn(
 	SCROLL_LIST_CLASS,
 	"flex max-h-[min(22rem,55cqh)] min-h-0 flex-col rounded-[inherit] *:data-[slot=scroll-area-scrollbar]:py-1.5",
 );
-const DOCK_OFFSET_PX = 56; // `top-4` (16px) + resting 1-line bubble height (40px)
-const HOVER_OPEN_MS = 300;
-const HOVER_CLOSE_MS = 240;
-const HOVER_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
+const DOCK_OFFSET_PX = 59; // ceil(`top-4` 16px + resting 1-line BubbleContent outer height 42.375px) so 1-line bubbles dock right at `top-4`
+const HOVER_OPEN_MS = 220;
+const HOVER_CLOSE_MS = 180;
+const HOVER_EASING = "cubic-bezier(0.22, 1, 0.36, 1)";
 const STATUS_LABEL: Record<StickyUserStatus, string> = { queued: "queued", steered: "next up", read: "read" };
 
 function prefersReducedMotion(): boolean {
 	return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-function visibleHeightOf(el: HTMLElement): number {
-	const r = el.getBoundingClientRect();
-	const cp = window.getComputedStyle(el).clipPath;
-	if (!cp.startsWith("inset(")) return r.height;
-	const parts = cp
-		.slice(6, cp.indexOf(" round") > 0 ? cp.indexOf(" round") : cp.lastIndexOf(")"))
-		.trim()
-		.split(/\s+/)
-		.map((p) => Number.parseFloat(p) || 0);
-	return Math.max(0, r.height - (parts[0] ?? 0) - (parts[2] ?? parts[0] ?? 0));
 }
 
 export function summarizeStickyTurn({
@@ -126,9 +114,9 @@ export function shouldShowStickyUserTurn({
 }
 
 /**
- * Sticky last owner message: mirrors the real `OwnerTurn` muted bubble, docks/undocks on top-exit
- * via `IntersectionObserver` + GPU CSS `opacity`/`translate3d` (zero scroll-tick layout work), and
- * expands smoothly in place on hover/focus via GPU `clip-path` + `scaleY`.
+ * Sticky last owner message: mirrors the real `OwnerTurn` muted bubble to the pixel, docks/undocks
+ * on top-exit via `IntersectionObserver` + GPU `opacity` cross-fade (zero scroll-tick layout work),
+ * and expands smoothly in place on hover/focus/tap by morphing `width` and `height` together.
  */
 export function StickyUserTurn({
 	text,
@@ -144,10 +132,11 @@ export function StickyUserTurn({
 	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
-	const [tappedOpen, setTappedOpen] = useState(defaultExpanded);
 	const rootRef = useRef<HTMLDivElement>(null);
 	const controlRef = useRef<HTMLDivElement>(null);
 	const bubbleRef = useRef<HTMLDivElement>(null);
+	const tappedOpenRef = useRef(defaultExpanded);
+	const setTappedOpenRef = useRef<((next: boolean, animate: boolean) => void) | null>(null);
 	const collapseNowRef = useRef<(() => void) | null>(null);
 
 	const safeText = text ?? "";
@@ -212,7 +201,7 @@ export function StickyUserTurn({
 				root.setAttribute("aria-hidden", "true");
 				clearScrollLock();
 			}
-			setTappedOpen(false);
+			tappedOpenRef.current = false;
 		};
 
 		const armAfterFrame = () => {
@@ -280,115 +269,201 @@ export function StickyUserTurn({
 		};
 	}, [alwaysVisible]);
 
-	// Compositor-only hover/focus/tap expansion: 1 layout at t=0, then GPU `clip-path` + `scaleY`.
+	// Synchronized width + height hover/focus/tap morph (with layer crossfade for rich messages).
 	useEffect(() => {
 		const root = rootRef.current;
 		const control = controlRef.current;
 		const bubble = bubbleRef.current;
 		if (!root || !control || !bubble) return;
 
-		let expanded = tappedOpen;
+		let expanded = tappedOpenRef.current && canExpand;
 		let hovered = false;
 		let focused = false;
 		let hoverAnims: Animation[] = [];
 
+		const layers = () => ({
+			compact: bubble.querySelector<HTMLElement>('[data-slot="sticky-user-compact"]'),
+			expanded: bubble.querySelector<HTMLElement>('[data-slot="sticky-user-expanded"]'),
+		});
+
+		const clearLayerBox = () => {
+			const { compact, expanded: expEl } = layers();
+			if (compact) {
+				compact.style.width = "";
+				compact.style.height = "";
+			}
+			if (expEl) {
+				expEl.style.width = "";
+				expEl.style.height = "";
+			}
+		};
+
 		const cancelHover = () => {
 			for (const a of hoverAnims) a.cancel();
 			hoverAnims = [];
+			delete control.dataset.animating;
+			clearLayerBox();
 		};
 
 		const setExpandedDom = (next: boolean, animate: boolean) => {
 			if (!canExpand) next = false;
-			if (next === expanded && control.hasAttribute("data-expanded") === next) return;
+			if (next === expanded && control.hasAttribute("data-expanded") === next && !control.hasAttribute("data-animating")) return;
+			const wasExpanded = expanded;
 			expanded = next;
 
 			const svp = bubble.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
-			const chromeEl = control.querySelector<HTMLElement>('[data-slot="sticky-user-chrome"]');
+			const { compact, expanded: expEl } = layers();
+			const isRich = Boolean(compact && expEl);
+
 			if (!next && svp && svp.scrollTop > 0) {
 				svp.scrollTo({ top: 0, behavior: animate && !prefersReducedMotion() ? "smooth" : "auto" });
 			}
 
 			if (!animate || prefersReducedMotion()) {
 				cancelHover();
+				bubble.style.minWidth = "";
 				control.toggleAttribute("data-expanded", next);
+				if (!next && svp) svp.scrollTop = 0;
 				return;
 			}
 
-			const fromH = visibleHeightOf(bubble);
+			// Capture current live visual box and layer opacities before cancelling in-flight animations.
+			const wasAnimating = control.hasAttribute("data-animating");
+			const curRect = bubble.getBoundingClientRect();
+			const fromW = curRect.width;
+			const fromH = curRect.height;
+			const fromCompactOp = isRich
+				? wasAnimating
+					? Number.parseFloat(window.getComputedStyle(compact!).opacity) || 0
+					: wasExpanded
+						? 0
+						: 1
+				: 0;
+			const fromExpandedOp = isRich
+				? wasAnimating
+					? Number.parseFloat(window.getComputedStyle(expEl!).opacity) || 0
+					: wasExpanded
+						? 1
+						: 0
+				: 0;
+
 			cancelHover();
 
-			if (next) {
-				control.dataset.expanded = "";
-				const fullH = bubble.getBoundingClientRect().height;
-				const clipStart = Math.max(0, fullH - fromH);
-				if (clipStart < 1 || fullH <= 0) return;
+			let toW = fromW;
+			let toH = fromH;
+			let compactW = 0;
+			let compactH = 0;
+			let expandedW = 0;
+			let expandedH = 0;
 
-				const clipAnim = bubble.animate(
-					[
-						{ clipPath: `inset(0px 0px ${clipStart}px 0px round 0.75rem)` },
-						{ clipPath: "inset(0px 0px 0px 0px round 0.75rem)" },
-					],
-					{ duration: HOVER_OPEN_MS, easing: HOVER_EASING },
-				);
-				hoverAnims.push(clipAnim);
-				if (chromeEl) {
-					hoverAnims.push(
-						chromeEl.animate([{ transform: `scaleY(${fromH / fullH})` }, { transform: "scaleY(1)" }], {
-							duration: HOVER_OPEN_MS,
-							easing: HOVER_EASING,
-						}),
-					);
-				}
-				clipAnim.onfinish = () => {
-					if (hoverAnims.includes(clipAnim)) hoverAnims = [];
-				};
-			} else {
+			if (isRich) {
+				// Measure compact rest state first so expanded never shrinks narrower than compact
+				// (prevents cursor-under-left-edge leave/enter oscillation).
 				delete control.dataset.expanded;
-				const restH = bubble.getBoundingClientRect().height;
+				bubble.style.minWidth = "";
+				const restRect = bubble.getBoundingClientRect();
+				const compactRect = compact!.getBoundingClientRect();
+				compactW = compactRect.width;
+				compactH = compactRect.height;
+
 				control.dataset.expanded = "";
-				const fullH = bubble.getBoundingClientRect().height;
-				const clipStart = Math.max(0, fullH - fromH);
-				const clipEnd = Math.max(0, fullH - restH);
-				if (Math.abs(clipEnd - clipStart) < 1 || fullH <= 0) {
+				bubble.style.minWidth = `${restRect.width}px`;
+				const fullRect = bubble.getBoundingClientRect();
+				const expandedRect = expEl!.getBoundingClientRect();
+				expandedW = expandedRect.width;
+				expandedH = expandedRect.height;
+
+				if (next) {
+					toW = fullRect.width;
+					toH = fullRect.height;
+				} else {
 					delete control.dataset.expanded;
+					bubble.style.minWidth = "";
+					toW = restRect.width;
+					toH = restRect.height;
+				}
+			} else {
+				bubble.style.minWidth = "";
+				control.toggleAttribute("data-expanded", next);
+				const targetRect = bubble.getBoundingClientRect();
+				toW = targetRect.width;
+				toH = targetRect.height;
+
+				// Plain-text single-line message that already fits on 1 line: skip false expansion.
+				if (Math.abs(toW - fromW) < 1 && Math.abs(toH - fromH) < 1) {
+					if (next) {
+						delete control.dataset.expanded;
+						expanded = false;
+					}
 					return;
 				}
-
-				const clipAnim = bubble.animate(
-					[
-						{ clipPath: `inset(0px 0px ${clipStart}px 0px round 0.75rem)` },
-						{ clipPath: `inset(0px 0px ${clipEnd}px 0px round 0.75rem)` },
-					],
-					{ duration: HOVER_CLOSE_MS, easing: HOVER_EASING, fill: "forwards" },
-				);
-				hoverAnims.push(clipAnim);
-				if (chromeEl) {
-					hoverAnims.push(
-						chromeEl.animate(
-							[{ transform: `scaleY(${fromH / fullH})` }, { transform: `scaleY(${restH / fullH})` }],
-							{ duration: HOVER_CLOSE_MS, easing: HOVER_EASING, fill: "forwards" },
-						),
-					);
-				}
-				clipAnim.onfinish = () => {
-					if (!hoverAnims.includes(clipAnim)) return;
-					delete control.dataset.expanded;
-					cancelHover();
-				};
 			}
+
+			const duration = next ? HOVER_OPEN_MS : HOVER_CLOSE_MS;
+			control.dataset.animating = next ? "opening" : "closing";
+
+			if (isRich) {
+				// Freeze both inner layers to their natural boxes while the outer bubble morphs,
+				// so text never re-wraps frame-by-frame during width/height interpolation.
+				compact!.style.width = `${compactW}px`;
+				compact!.style.height = `${compactH}px`;
+				expEl!.style.width = `${expandedW}px`;
+				expEl!.style.height = `${expandedH}px`;
+			}
+
+			const boxAnim = bubble.animate(
+				[
+					{ width: `${fromW}px`, height: `${fromH}px` },
+					{ width: `${toW}px`, height: `${toH}px` },
+				],
+				{ duration, easing: HOVER_EASING, fill: "forwards" },
+			);
+			hoverAnims.push(boxAnim);
+
+			if (isRich) {
+				const outEl = next ? compact! : expEl!;
+				const inEl = next ? expEl! : compact!;
+				const outFrom = next ? fromCompactOp : fromExpandedOp;
+				const inFrom = next ? fromExpandedOp : fromCompactOp;
+				hoverAnims.push(
+					outEl.animate([{ opacity: outFrom }, { opacity: 0 }], {
+						duration: Math.round(duration * 0.5),
+						easing: "ease-out",
+						fill: "forwards",
+					}),
+					inEl.animate([{ opacity: inFrom }, { opacity: 1 }], {
+						duration: Math.round(duration * 0.8),
+						easing: "ease-out",
+						fill: "forwards",
+					}),
+				);
+			}
+
+			boxAnim.onfinish = () => {
+				if (!hoverAnims.includes(boxAnim)) return;
+				cancelHover();
+				if (!next && svp) svp.scrollTop = 0;
+			};
 		};
 
 		const syncExpanded = (animate: boolean) => {
-			setExpandedDom(tappedOpen || focused || (hovered && !root.hasAttribute("data-scroll-lock")), animate);
+			setExpandedDom(tappedOpenRef.current || focused || (hovered && !root.hasAttribute("data-scroll-lock")), animate);
+		};
+
+		setTappedOpenRef.current = (next: boolean, animate: boolean) => {
+			tappedOpenRef.current = next;
+			syncExpanded(animate);
 		};
 
 		collapseNowRef.current = () => {
 			hovered = false;
 			focused = false;
+			tappedOpenRef.current = false;
 			setExpandedDom(false, false);
 		};
 
-		if (tappedOpen && canExpand) control.dataset.expanded = "";
+		if (expanded) control.dataset.expanded = "";
+		else delete control.dataset.expanded;
 
 		const onEnter = () => {
 			hovered = true;
@@ -418,24 +493,26 @@ export function StickyUserTurn({
 		control.addEventListener("focusout", onFocusOut);
 		return () => {
 			collapseNowRef.current = null;
+			setTappedOpenRef.current = null;
 			cancelHover();
+			bubble.style.minWidth = "";
 			control.removeEventListener("pointerenter", onEnter);
 			control.removeEventListener("pointermove", onMove);
 			control.removeEventListener("pointerleave", onLeave);
 			control.removeEventListener("focusin", onFocusIn);
 			control.removeEventListener("focusout", onFocusOut);
 		};
-	}, [canExpand, tappedOpen]);
+	}, [canExpand]);
 
 	const handleBubbleClick = (e: React.MouseEvent<HTMLDivElement>) => {
 		const target = e.target as HTMLElement;
 		if (target.closest("a, button, [role='button']")) return;
 		if (window.getSelection()?.toString()) return;
 		if (canExpand && window.matchMedia("(hover: none)").matches) {
-			setTappedOpen((v) => !v);
+			setTappedOpenRef.current?.(!tappedOpenRef.current, true);
 			return;
 		}
-		setTappedOpen(false);
+		setTappedOpenRef.current?.(false, false);
 		onJump();
 	};
 
@@ -458,23 +535,17 @@ export function StickyUserTurn({
 				<div
 					ref={controlRef}
 					data-slot="sticky-user-turn-control"
-					data-expanded={tappedOpen && canExpand ? "" : undefined}
 					className="group/sticky-control relative flex w-fit max-w-[80%] min-w-0 justify-end"
 				>
-					<span
-						aria-hidden
-						data-slot="sticky-user-chrome"
-						className="pointer-events-none absolute inset-0 origin-top rounded-xl shadow-sm group-data-[expanded]/sticky-control:shadow-md"
-					/>
 					<div
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col rounded-xl bg-muted text-read leading-relaxed text-foreground"
+						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent bg-muted text-read leading-relaxed text-foreground shadow-sm transition-shadow duration-200 group-data-[expanded]/sticky-control:shadow-md"
 					>
 						{isPlainTextOnly ? (
 							<ScrollArea data-sticky-scroll={canExpand ? "" : undefined} className={EXPANDED_SCROLL_CLASS}>
-								<ScrollContent className="px-3 py-2 in-data-has-overflow-y:pe-4">
+								<ScrollContent className="px-3 py-2">
 									<div
 										data-slot="sticky-user-text"
 										data-clamped={canExpand ? "" : undefined}
@@ -486,7 +557,7 @@ export function StickyUserTurn({
 							</ScrollArea>
 						) : (
 							<>
-								<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5 px-3 py-2 group-data-[expanded]/sticky-control:hidden">
+								<div data-slot="sticky-user-compact" className="flex min-w-0 items-center gap-1.5 px-3 py-2">
 									{statusBadge}
 									{shownImages.length > 0 ? (
 										<span className="inline-flex shrink-0 items-center" aria-hidden>
@@ -526,18 +597,20 @@ export function StickyUserTurn({
 										</span>
 									) : null}
 								</div>
-								<ScrollArea className={cn(EXPANDED_SCROLL_CLASS, "hidden group-data-[expanded]/sticky-control:flex")}>
-									<ScrollContent className="flex flex-col gap-2 px-3 py-2 in-data-has-overflow-y:pe-4">
-										{statusBadge ? <div className="flex items-center">{statusBadge}</div> : null}
-										{details ?? (
-											safeText.trim() ? (
-												<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
-													<LinkedText text={safeText} where={where} />
-												</div>
-											) : null
-										)}
-									</ScrollContent>
-								</ScrollArea>
+								<div data-slot="sticky-user-expanded" className="flex min-h-0 min-w-0 flex-col">
+									<ScrollArea className={EXPANDED_SCROLL_CLASS}>
+										<ScrollContent className="flex flex-col gap-2 px-3 py-2">
+											{statusBadge ? <div className="flex items-center">{statusBadge}</div> : null}
+											{details ?? (
+												safeText.trim() ? (
+													<div className="min-w-0 wrap-break-word whitespace-pre-wrap select-text [&_a]:wrap-anywhere">
+														<LinkedText text={safeText} where={where} />
+													</div>
+												) : null
+											)}
+										</ScrollContent>
+									</ScrollArea>
+								</div>
 							</>
 						)}
 					</div>
