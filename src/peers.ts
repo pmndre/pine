@@ -788,6 +788,7 @@ export class PeerManager {
 			name: alias,
 			startedAt,
 		};
+		this.lanOutgoingCancel.get(opts.peerId)?.();
 		this.lanOutgoing.set(opts.peerId, outgoing);
 		this.bus.publish("peer/nearby-outgoing", { ...outgoing }, { persist: false, source: "peers" });
 		this.emitChanged();
@@ -865,6 +866,9 @@ export class PeerManager {
 			await this.refreshCatalog(rec.name);
 			this.emitChanged();
 			return { peer: this.list().find((p) => p.name === rec.name)!, code: sasCode };
+		} catch (err) {
+			if (cancelled) throw new PeerError("denied", "pairing cancelled");
+			throw err;
 		} finally {
 			if (this.lanOutgoingCancel.get(opts.peerId) === cancel) this.lanOutgoingCancel.delete(opts.peerId);
 			if (this.lanOutgoing.delete(opts.peerId)) {
@@ -997,6 +1001,7 @@ export class PeerManager {
 						timer.unref?.();
 						this.lanWaiters.set(gated.id, { req: gated, resolve: finish });
 						stream.once("close", onClose);
+						if (stream.destroyed) onClose();
 					});
 					return decision.allow ? decision.peer : undefined;
 				}
