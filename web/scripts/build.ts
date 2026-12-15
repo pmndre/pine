@@ -24,19 +24,20 @@ writeFileSync(
 	<head>
 		<meta charset="utf-8" />
 		<meta http-equiv="Content-Security-Policy" content="${csp}" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
 		<meta name="color-scheme" content="light dark" />
 		<title>Pine</title>
 		<style>
-			html, body { margin: 0; height: 100%; background: #1b1e28; color: #e4e6ee; font: 16px system-ui, sans-serif; }
+			html, body { margin: 0; height: 100%; color-scheme: light dark; background: Canvas; color: CanvasText; font: 16px system-ui, sans-serif; }
+			body { box-sizing: border-box; height: 100dvh; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 			iframe { display: block; border: 0; width: 100%; height: 100%; }
 			.unsupported { max-width: 32rem; margin: 20vh auto; padding: 0 16px; line-height: 1.5; }
-			.choice { position: fixed; inset: 0; overflow: auto; box-sizing: border-box; padding: 20vh max(16px, calc(50% - 16rem)) 16px; background: #1b1e28; line-height: 1.5; }
+			.choice { position: fixed; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); background: Canvas; overflow: auto; box-sizing: border-box; padding: min(20vh, 8rem) max(16px, calc(50% - 16rem)) 16px; line-height: 1.5; }
 			.choice h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
 			.choice p { margin: 0 0 1.5rem; }
 			.choice .note { margin: 1rem 0 0; }
-			.choice button { display: block; width: 100%; margin: 0 0 0.75rem; padding: 0.75rem 1rem; border: 1px solid #3a3f52; border-radius: 0.5rem; background: transparent; color: inherit; font: inherit; }
-			.choice button[data-choice="app"] { background: #e4e6ee; color: #1b1e28; border-color: #e4e6ee; }
+			.choice button { display: block; width: 100%; margin: 0 0 0.75rem; padding: 0.75rem 1rem; border: 1px solid currentColor; border-radius: 0.5rem; background: transparent; color: inherit; font: inherit; }
+			.choice button[data-choice="app"] { background: CanvasText; color: Canvas; border-color: CanvasText; }
 		</style>
 	</head>
 	<body>
