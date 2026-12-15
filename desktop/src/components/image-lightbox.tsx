@@ -1133,12 +1133,12 @@ export function LightboxDialog({
 			}
 		}
 
-		// Selecting / dragging an existing annotation (all shapes in Pan/Select mode; text labels in Text mode).
-		if (!spaceHeldRef.current && !loadErrorRef.current && !pendingTextRef.current && (effectiveTool === "pan" || effectiveTool === "text")) {
+		// Selecting / dragging an existing annotation (all shapes in Pan/Select mode; matching kind in drawing tools).
+		if (!spaceHeldRef.current && !loadErrorRef.current && !pendingTextRef.current) {
 			const hitAttr = targetEl?.closest("[data-ann-index]")?.getAttribute("data-ann-index");
 			const hitIdx = hitAttr !== null && hitAttr !== undefined ? Number(hitAttr) : -1;
 			const hitAnn = hitIdx >= 0 ? annotationsRef.current[hitIdx] : undefined;
-			const canGrab = hitAnn && (effectiveTool === "pan" || hitAnn.kind === "text");
+			const canGrab = hitAnn && (effectiveTool === "pan" || hitAnn.kind === effectiveTool);
 			if (canGrab) {
 				const startPt = pointerToImage(e.clientX, e.clientY);
 				if (startPt) {
@@ -1288,7 +1288,10 @@ export function LightboxDialog({
 		setDraft(null);
 		if (finished && isMeaningfulAnnotation(finished)) {
 			pushUndoSnapshot(annotationsRef.current);
-			setCurrentAnnotations((prev) => [...prev, finished]);
+			const nextList = [...annotationsRef.current, finished];
+			annotationsRef.current = nextList;
+			setCurrentAnnotations(nextList);
+			setSelectedIndex(nextList.length - 1);
 		}
 	};
 
@@ -1821,7 +1824,7 @@ export function LightboxDialog({
 										const invZoom = 1 / Math.max(0.05, cameraZoom);
 										const selectedAnn =
 											selectedIndex !== null && pendingText?.editingIndex !== selectedIndex ? annotations[selectedIndex] : undefined;
-										const allowHits = !spaceHeld && !pendingText && (tool === "pan" || tool === "text");
+										const allowHits = !spaceHeld && !pendingText;
 										return (
 											<svg
 												aria-hidden
@@ -1836,7 +1839,7 @@ export function LightboxDialog({
 												{draft ? <AnnotationSvg ann={draft} /> : null}
 												{allowHits
 													? annotations.map((ann, idx) =>
-															tool === "pan" || ann.kind === "text" ? (
+															tool === "pan" || ann.kind === tool ? (
 																<AnnotationHitSvg key={`hit-${idx}`} ann={ann} index={idx} invZoom={invZoom} />
 															) : null,
 														)
