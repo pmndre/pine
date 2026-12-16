@@ -35,12 +35,9 @@ final class PineVoice {
 			throw VoiceError("Pine may not use the microphone. Allow it in Settings > Pine > Microphone, then try again.")
 		}
 
-		let locale = resolveLocale(language)
-		guard let recognizer = SFSpeechRecognizer(locale: locale) else {
-			throw VoiceError("This device has no speech recognition for \(locale.identifier).")
-		}
-		guard recognizer.supportsOnDeviceRecognition else {
-			throw VoiceError("This device cannot recognise \(locale.identifier) on the device. Add the language in Settings > General > Keyboard > Dictation Languages, then try again.")
+		let wanted = resolveLocale(language)
+		guard let recognizer = resolveRecognizer(for: wanted) else {
+			throw VoiceError("This device cannot recognise \(wanted.identifier) on the device. Add the language in Settings > General > Keyboard > Dictation Languages, then try again.")
 		}
 		guard recognizer.isAvailable else {
 			throw VoiceError("Speech recognition is not available right now. Try again in a moment.")
@@ -202,6 +199,38 @@ final class PineVoice {
 		if !trimmed.isEmpty { return Locale(identifier: trimmed) }
 		let base = Locale.current.identifier.components(separatedBy: "@").first ?? Locale.current.identifier
 		return Locale(identifier: base)
+	}
+
+	/**
+	 * Resolve a regional locale (such as `en-FR` when UI language is English in France) to an
+	 * on-device SFSpeechRecognizer supporting the same primary language (such as `en-US`).
+	 */
+	private func resolveRecognizer(for wanted: Locale) -> SFSpeechRecognizer? {
+		if let direct = SFSpeechRecognizer(locale: wanted), direct.supportsOnDeviceRecognition {
+			return direct
+		}
+		let base = wanted.language.languageCode?.identifier.lowercased()
+			?? wanted.identifier.lowercased().replacingOccurrences(of: "_", with: "-").components(separatedBy: "-").first
+			?? ""
+		guard !base.isEmpty else { return nil }
+		let canonical = base == "en" ? "en-us" : "\(base)-\(base)"
+		let candidates = SFSpeechRecognizer.supportedLocales()
+			.filter {
+				let norm = $0.identifier.lowercased().replacingOccurrences(of: "_", with: "-")
+				return norm == base || norm.hasPrefix("\(base)-")
+			}
+			.sorted { lhs, rhs in
+				let l = lhs.identifier.lowercased().replacingOccurrences(of: "_", with: "-")
+				let r = rhs.identifier.lowercased().replacingOccurrences(of: "_", with: "-")
+				if (l == canonical) != (r == canonical) { return l == canonical }
+				return l < r
+			}
+		for candidate in candidates {
+			if let rec = SFSpeechRecognizer(locale: candidate), rec.supportsOnDeviceRecognition {
+				return rec
+			}
+		}
+		return nil
 	}
 }
 

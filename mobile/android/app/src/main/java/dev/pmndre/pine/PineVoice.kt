@@ -110,12 +110,14 @@ internal class PineVoice(
 					if (!active || sessionId != mine) return
 					val installed = support.installedOnDeviceLanguages
 					val supported = support.supportedOnDeviceLanguages
-					if (matchesLanguage(locale, installed)) {
-						startListening(mine, rec, intent)
+					pickLanguage(locale, installed)?.let { matched ->
+						activeLocale = matched
+						startListening(mine, rec, buildIntent(matched))
 						return
 					}
-					if (matchesLanguage(locale, supported)) {
-						downloadModelAndStart(mine, rec, intent, locale)
+					pickLanguage(locale, supported)?.let { matched ->
+						activeLocale = matched
+						downloadModelAndStart(mine, rec, buildIntent(matched), matched)
 						return
 					}
 					// If the service reported concrete language lists and neither matches, fail clearly;
@@ -291,14 +293,19 @@ internal class PineVoice(
 			return Locale.getDefault().toLanguageTag().ifEmpty { "en-US" }
 		}
 
-		private fun matchesLanguage(wanted: String, available: List<String>): Boolean {
-			if (available.isEmpty()) return false
+		/**
+		 * Map a requested BCP-47 tag (such as `en-FR` when the phone UI is English in France) to
+		 * the exact installed/supported language tag the on-device speech engine accepts (such as `en-US`).
+		 */
+		private fun pickLanguage(wanted: String, available: List<String>): String? {
+			if (available.isEmpty()) return null
 			val target = wanted.lowercase(Locale.ROOT).replace('_', '-')
-			val targetBase = target.substringBefore('-')
-			return available.any { entry ->
-				val norm = entry.lowercase(Locale.ROOT).replace('_', '-')
-				norm == target || norm.substringBefore('-') == targetBase
-			}
+			available.firstOrNull { it.lowercase(Locale.ROOT).replace('_', '-') == target }?.let { return it }
+			val base = target.substringBefore('-')
+			val sameBase = available.filter { it.lowercase(Locale.ROOT).replace('_', '-').substringBefore('-') == base }
+			if (sameBase.isEmpty()) return null
+			val canonical = if (base == "en") "en-us" else "$base-$base"
+			return sameBase.firstOrNull { it.lowercase(Locale.ROOT).replace('_', '-') == canonical } ?: sameBase.first()
 		}
 	}
 }
