@@ -17,7 +17,7 @@ import type { Zone } from "../api.ts";
 import { type ConversationNode, type Entry, FILTER_LABEL, FILTERS, type GroupBy, groupByOptions, sectionStanding, SORT_BY, SORT_LABEL, threaded } from "../lenses.ts";
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
-import { resolveZoneTitle, sectionTintStyle, splitZoneEmoji, zoneSectionKey } from "../section-colors.ts";
+import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
 import { shortcut } from "../text.ts";
 import { oneAgent } from "./add-menu.tsx";
 import { AgentSection } from "./agents.tsx";
@@ -538,7 +538,7 @@ function ZonesStack() {
 	);
 }
 
-/** Custom zone leading mark: explicit icon, leading emoji fallback, or the default dashed square. */
+/** Custom zone leading mark: its explicit emoji icon, or the default dashed square. */
 function ZoneIcon({ emoji }: { emoji?: string }) {
 	return emoji
 		? <span data-slot="zone-emoji" className="shrink-0 text-sm leading-none">{emoji}</span>
@@ -549,7 +549,6 @@ function ZoneIcon({ emoji }: { emoji?: string }) {
 function ZoneNameInput({ name, icon, onDone }: { name: string; icon?: string; onDone: (to: string | undefined) => void }) {
 	const [value, setValue] = useState(name);
 	const ended = useRef(false);
-	const previewEmoji = icon ?? splitZoneEmoji(value).emoji;
 	const finish = (keep: boolean) => {
 		if (ended.current) return;
 		ended.current = true;
@@ -558,7 +557,7 @@ function ZoneNameInput({ name, icon, onDone }: { name: string; icon?: string; on
 	};
 	return (
 		<div className="flex h-8 w-full items-center gap-2 px-2">
-			<span data-slot="row-slot" className={ROW_SLOT}><ZoneIcon emoji={previewEmoji} /></span>
+			<span data-slot="row-slot" className={ROW_SLOT}><ZoneIcon emoji={icon} /></span>
 			<Input
 				autoFocus
 				data-field="rename-zone"
@@ -602,7 +601,6 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 	const drop = useZoneDrop(zone.id);
 	const mark = sectionStanding(s.entriesStanding(entries), open);
 	const reorder = reorderFor(zone.id, { disabled: renaming });
-	const { emoji, label, fallbackIcon } = resolveZoneTitle(zone.name, zone.icon);
 
 	if (empty && !keepEmpty) {
 		if (!activeDrag) return null;
@@ -615,8 +613,8 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 				{...drop}
 				className="flex items-center justify-center gap-1.5 rounded-lg bg-muted px-3 py-2.5 text-xs font-medium text-muted-foreground transition-colors data-[drop]:bg-sidebar-accent data-[drop]:text-foreground data-[drop]:ring-2 data-[drop]:ring-sidebar-ring data-[drop]:ring-inset"
 			>
-				<ZoneIcon emoji={emoji} />
-				{label ? <span className="truncate">{label}</span> : null}
+				<ZoneIcon emoji={zone.icon} />
+				<span className="truncate">{zone.name}</span>
 			</div>
 		);
 	}
@@ -648,7 +646,6 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 				label={zone.name}
 				color={color}
 				icon={zone.icon}
-				fallbackIcon={fallbackIcon}
 				open={coloring}
 				onOpenChange={setColoring}
 				onChange={(next) => s.setSectionColor(colorKey, next)}
@@ -677,9 +674,9 @@ function CustomZone({ zone, canReorder = false, reorderFor }: { zone: Zone; canR
 							!searching && !empty && "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
 						)}
 					>
-						<span data-slot="row-slot" className={ROW_SLOT}><ZoneIcon emoji={emoji} /></span>
+						<span data-slot="row-slot" className={ROW_SLOT}><ZoneIcon emoji={zone.icon} /></span>
 						<span className="flex min-w-0 flex-1 items-center gap-1.5 [&_svg]:size-4 [&_svg]:shrink-0">
-							{label ? <span data-slot="zone-label" className="truncate">{label}</span> : null}
+							<span data-slot="zone-label" className="truncate">{zone.name}</span>
 							{!searching && !empty && (open ? <ChevronDownIcon className="text-faint" /> : <ChevronRightIcon className="text-faint" />)}
 							{open && mark ? <StatusMark standing={mark} /> : null}
 						</span>

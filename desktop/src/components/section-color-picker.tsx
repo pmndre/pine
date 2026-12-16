@@ -17,7 +17,6 @@ export function SectionColorPicker({
 	label,
 	color,
 	icon,
-	fallbackIcon,
 	onChange,
 	onIcon,
 	trigger,
@@ -32,8 +31,6 @@ export function SectionColorPicker({
 	color?: string;
 	/** Current explicit single-emoji icon (custom zones only). */
 	icon?: string;
-	/** Leading emoji inferred from the zone's name when no explicit icon is set (shown as placeholder). */
-	fallbackIcon?: string;
 	/** Called immediately with the clamped `#rrggbb` color, or undefined to clear. */
 	onChange: (color: string | undefined) => void;
 	/** When supplied, renders the Icon field and switches the popover heading to "Style of …". */
@@ -91,7 +88,7 @@ export function SectionColorPicker({
 					/>
 				</Field>
 				{onIcon ? (
-					<SectionIconField key={icon ?? ""} id={`${field}-icon`} icon={icon} placeholder={fallbackIcon} onIcon={onIcon} />
+					<SectionIconField key={icon ?? ""} id={`${field}-icon`} icon={icon} onIcon={onIcon} />
 				) : null}
 			</PopoverContent>
 		</Popover>
@@ -99,7 +96,7 @@ export function SectionColorPicker({
 }
 
 /** Single-emoji icon field: validated as the daemon validates it; Enter or blur sends, None clears. */
-function SectionIconField({ id, icon, placeholder, onIcon }: { id: string; icon?: string; placeholder?: string; onIcon: (icon: string | undefined) => void }) {
+function SectionIconField({ id, icon, onIcon }: { id: string; icon?: string; onIcon: (icon: string | undefined) => void }) {
 	const was = icon ?? "";
 	const [value, setValue] = useState(was);
 	const text = value.trim();
@@ -113,7 +110,7 @@ function SectionIconField({ id, icon, placeholder, onIcon }: { id: string; icon?
 					id={id}
 					data-field="zone-icon"
 					aria-invalid={!valid || undefined}
-					placeholder={placeholder ?? "Emoji"}
+					placeholder="Emoji"
 					value={value}
 					onChange={(e) => setValue(e.target.value)}
 					onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), send())}

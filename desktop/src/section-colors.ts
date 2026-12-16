@@ -40,30 +40,6 @@ export function isZoneIcon(v: string): boolean {
 	return parts.length === 1 && !parts[0].includes("\uFE0E") && EMOJI_GRAPHEME.test(parts[0]);
 }
 
-/**
- * Splits a leading emoji grapheme from a custom zone's name (trimming surrounding spaces) so it
- * can fall back into the icon slot when no explicit icon is set. Plain text, digits, and non-emoji
- * symbols stay in the label.
- */
-export function splitZoneEmoji(name: string): { emoji?: string; label: string } {
-	const trimmed = name.trim();
-	const first = zoneGraphemes.segment(trimmed)[Symbol.iterator]().next().value?.segment;
-	if (!first || first.includes("\uFE0E") || !EMOJI_GRAPHEME.test(first)) return { label: trimmed };
-	return { emoji: first, label: trimmed.slice(first.length).trim() };
-}
-
-/**
- * Resolves a custom zone's displayed icon and label: an explicit `icon` wins (keeping `name`
- * intact); without one, a leading emoji in `name` takes the icon slot and is stripped from the
- * label.
- */
-export function resolveZoneTitle(name: string, icon?: string): { emoji?: string; label: string; fallbackIcon?: string } {
-	const explicit = icon?.trim();
-	const fallback = splitZoneEmoji(name);
-	if (explicit && isZoneIcon(explicit)) return { emoji: explicit, label: name.trim(), fallbackIcon: fallback.emoji };
-	return { emoji: fallback.emoji, label: fallback.label, fallbackIcon: fallback.emoji };
-}
-
 // OKLCH safety rails: caps saturation to avoid neon/garish tints, clamps lightness so pure black
 // or white never vanishes or blinds, and fixes dark/light ink lightness for guaranteed AA contrast.
 const NEUTRAL_CHROMA = 0.015;
