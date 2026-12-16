@@ -400,7 +400,8 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
    engine feature check Base UI uses). Outside any layer so it wins over stock utilities in
    `components/ui/message-scroller.tsx` without modifying `ui/`. */
 @supports (not (overflow-anchor: auto)) or (-webkit-backdrop-filter: none) {
-	[data-slot="message-scroller-item"] {
+	[data-slot="message-scroller-item"],
+	#sidebar-panel [data-slot="sidebar-content"] [data-slot="sidebar-menu-item"] {
 		content-visibility: visible;
 		contain-intrinsic-size: none;
 	}
@@ -429,6 +430,18 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 	--scroll-fade-reveal: 1rem;
 }
 
+/* Stock shadcn registers `--scroll-fade-{t,b,s,e,mask}` with `inherits: false` but leaves
+   `--scroll-fade-block` and `--scroll-fade-inline` unregistered (inheriting by default), so any
+   update on a scroll-faded viewport dirties inherited styles across every transcript descendant. */
+@property --scroll-fade-block {
+	syntax: "*";
+	inherits: false;
+}
+@property --scroll-fade-inline {
+	syntax: "*";
+	inherits: false;
+}
+
 /* Stock MessageScrollerViewport applies `scroll-fade-b` (bottom-only), which leaves the top edge of
    scrolled transcripts and logs hard-clipped right under borderless headers like ConvHead. Fade both
    vertical edges with stock `scroll-fade` and point `--scroll-fade-mask` at `--scroll-fade-block` so
@@ -436,6 +449,29 @@ html[data-translucent="true"] :is([data-slot="avatar-group"], [data-slot="sticky
 [data-slot="message-scroller-viewport"]:not(.scroll-fade-none) {
 	--scroll-fade-mask: var(--scroll-fade-block);
 	@apply scroll-fade;
+}
+
+/* Stock CodeBlockContent applies `scroll-fade-x` (`animation-timeline: scroll(self inline)`), which
+   runs on Blink's main thread and invalidates every code block's highlighted tokens on every pixel
+   of pane/sidebar/window resize. Drop the scroll-driven fade on code blocks without modifying `ui/`. */
+[data-slot="code-block-content"] {
+	animation: none;
+	-webkit-mask-image: none;
+	mask-image: none;
+}
+
+/* Stock SidebarMenuButton applies `transition-[width,height,padding]`, which starts 150ms width
+   transitions on every row in the sidebar on every pixel of sidebar resize. Keep color transitions
+   only without modifying `ui/`. */
+[data-slot="sidebar-menu-button"] {
+	transition-property: color, background-color, border-color;
+}
+
+/* Skip off-screen layout and paint for long agent/conversation lists during sidebar resize. */
+#sidebar-panel [data-slot="sidebar-content"] [data-slot="sidebar-menu-item"] {
+	content-visibility: auto;
+	contain-intrinsic-size: auto 32px;
+	overflow-clip-margin: 4px;
 }
 
 /* Base UI reports pointer entry on the scroll area. Reveal the thumb there: waiting for
