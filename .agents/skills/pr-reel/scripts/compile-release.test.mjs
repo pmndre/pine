@@ -17,7 +17,11 @@ import {
 	resolveTargetDimensions,
 	resolveTransition,
 } from "./compile-release.mjs";
-import { expandChaptersPlaceholder, xWeightedLength } from "../../../../scripts/social-post.mjs";
+import {
+	buildYoutubeMetadata,
+	expandChaptersPlaceholder,
+	xWeightedLength,
+} from "../../../../scripts/social-post.mjs";
 
 test("parseFormat resolves all pr-reel/device-reel presets and custom WxH", () => {
 	assert.equal(parseFormat("auto"), null);
@@ -287,4 +291,26 @@ test("compileReleaseVideo renders multi-format Dark & Light titled compilations 
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
+});
+
+test("buildYoutubeMetadata expands {{CHAPTERS}}, enforces limits, and defaults safely", () => {
+	const meta = buildYoutubeMetadata(
+		{
+			title: "pine v0.97.0 — supertonic tts, diff review & more",
+			description: "what shipped in pine v0.97.0.\n\n{{CHAPTERS}}\n\nrelease notes: https://github.com/pmndre/pine/releases/tag/v0.97.0",
+			tags: ["pine", "ai agents"],
+		},
+		"0:00 pine v0.97.0 — supertonic tts\n0:14 inline diff review",
+	);
+	assert.equal(meta.snippet.title, "pine v0.97.0 — supertonic tts, diff review & more");
+	assert.match(meta.snippet.description, /^what shipped in pine v0\.97\.0\.\n\n0:00 pine v0\.97\.0 — supertonic tts\n0:14 inline diff review\n\nrelease notes:/);
+	assert.equal(meta.snippet.categoryId, "28");
+	assert.equal(meta.snippet.defaultLanguage, "en");
+	assert.deepEqual(meta.snippet.tags, ["pine", "ai agents"]);
+	assert.equal(meta.status.privacyStatus, "public");
+	assert.equal(meta.status.selfDeclaredMadeForKids, false);
+
+	assert.throws(() => buildYoutubeMetadata({ title: "" }), /non-empty title/);
+	assert.throws(() => buildYoutubeMetadata({ title: "a".repeat(101) }), /exceeds 100/);
+	assert.throws(() => buildYoutubeMetadata({ title: "ok", privacyStatus: "secret" }), /Invalid YouTube privacyStatus/);
 });
