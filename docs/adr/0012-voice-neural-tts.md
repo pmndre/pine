@@ -67,9 +67,10 @@ changes to `ReadAloudController`, the audio playback layer, or the Settings UI.
 - **Catalog-only HTTPS URLs**: download URLs live exclusively in native code; the WebView/renderer
   only passes catalog pack IDs (`voiceModelDownload(id)`, `voiceModelSelect(id)`,
   `voiceModelCancel(id)`, `voiceModelDelete(id)`).
-- **Integrity & extraction safety**: downloads stream to a `.tmp` file while hashing SHA-256,
-  verify against the pinned digest before extraction, reject archive path traversal (`..`, absolute
-  paths, symlinks) and unpacked payload sizes above 450 MB, and swap into place atomically.
+- **Integrity & extraction safety**: downloads stream to a per-download staging file
+  (`<id>.staging-<uuid>/download.part`) while hashing SHA-256, verify against the pinned digest
+  before extraction, reject archive path traversal (`..`, absolute paths, symlinks) and unpacked
+  payload sizes above 450 MB, and swap into place atomically.
 - **Bounded disk**: total installed voice packs are capped at **300 MB** in app-private storage
   (`filesDir/voice-models/` on Android, `Application Support/pine/voice-models/` excluded from
   iCloud backup on iOS, `<userData>/voices/` on Desktop). Stale partial files are pruned on
@@ -93,9 +94,10 @@ The renderer's output-only contract (`speak` / `speakStop` / `speechSession` / `
   immediately on `speakStop()` or lock-screen `remoteStop`.
 - **iOS (`PineSpeech.swift` + `PineNeuralTts.swift`)**: synthesises via
   `SherpaOnnxOfflineTtsWrapper.generateWithConfig` with an abortable progress callback and plays
-  Float32 PCM buffers through a dedicated `AVAudioEngine` + `AVAudioPlayerNode` under the active
-  `.playback` / `.spokenAudio` `AVAudioSession` (preserving lock-screen playback,
-  `MPNowPlayingInfoCenter` metadata, and `MPRemoteCommandCenter` stop/pause controls).
+  Float32 PCM buffers through a unified `AVAudioEngine` + `AVAudioPlayerNode` (shared with the
+  background keep-alive player) under the active `.playback` / `.spokenAudio` `AVAudioSession`
+  (preserving lock-screen playback, `MPNowPlayingInfoCenter` metadata, and `MPRemoteCommandCenter`
+  stop/pause controls).
 - **Desktop (`desktop/electron/speech.ts`, `neural-tts.ts`, `voice-models.ts`)**: synthesises off
   the main event loop via `OfflineTts.createAsync` / `generateAsync` (abortable via `onProgress`
   returning `0`), encodes Float32 samples into a temporary `0600` PCM16 WAV file, computes real

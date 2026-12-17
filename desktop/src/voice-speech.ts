@@ -207,7 +207,6 @@ function speakInlineCode(raw: string): string {
 
 	// Humanize identifiers and punctuation without touching decimals/semver (`2.0.4`, `84.7`).
 	s = s
-		.replace(/\(\s*\)/g, " ")
 		.replace(/[{}\[\]()]/g, " ")
 		.replace(/(?:=>|->|::|===|!==|==|!=|&&|\|\|)/g, " ")
 		// Lowercase SCREAMING_SNAKE_CASE constants (`MAX_VOICE_STORAGE_BYTES` -> `max voice storage bytes`).
@@ -216,8 +215,8 @@ function speakInlineCode(raw: string): string {
 		// Dots between identifier parts (at least one side is a letter) become spaces.
 		.replace(/([a-zA-Z])\.([a-zA-Z0-9])/g, "$1 $2")
 		.replace(/([a-zA-Z0-9])\.([a-zA-Z])/g, "$1 $2")
-		// Hyphens between word/number parts become spaces (`read-aloud` -> `read aloud`, `supertonic-2` -> `supertonic 2`).
-		.replace(/([a-zA-Z0-9])-([a-zA-Z0-9])/g, "$1 $2")
+		// Hyphens between word/number parts become spaces (`read-aloud` -> `read aloud`, `a-b-c` -> `a b c`).
+		.replace(/([a-zA-Z0-9])-(?=[a-zA-Z0-9])/g, "$1 ")
 		// Split camelCase, PascalCase, and trailing numbers (`PineSoundMeter` -> `Pine Sound Meter`, `Pcm16` -> `Pcm 16`).
 		.replace(/([a-z\u00e0-\u00ff])([A-Z])/g, "$1 $2")
 		.replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
@@ -257,10 +256,10 @@ export function stripForSpeech(raw: string): string {
 		// Strip emphasis / strikethrough markers (keep word-internal underscores as spaces).
 		.replace(/(\*\*|__|~~|\*)/g, "")
 		.replace(/(^|[\s([{"'])_([^_\n]+)_(?=$|[\s)\]}"'.,!?;:])/g, "$1$2")
-		.replace(/([a-zA-Z0-9])_([a-zA-Z0-9])/g, "$1 $2")
-		// Clean up empty or dangling parentheticals left after dropping hashes/IPs.
+		.replace(/([a-zA-Z0-9])_(?=[a-zA-Z0-9])/g, "$1 ")
+		// Clean up empty or dangling parentheticals left after dropping hashes/IPs (preserve negative numbers like `(-5)`).
 		.replace(/\(\s*(?:[,;/·•-]\s*)*\)/g, "")
-		.replace(/\(\s*[,;/·•-]+\s*/g, "(")
+		.replace(/\(\s*(?:[,;/·•]|-(?!\d))+\s*/g, "(")
 		.replace(/\s*[,;/·•-]+\s*\)/g, ")")
 		.replace(/\(\s+/g, "(")
 		.replace(/\s+\)/g, ")")

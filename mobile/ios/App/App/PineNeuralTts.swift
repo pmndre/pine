@@ -10,7 +10,6 @@ final class PineNeuralTts: @unchecked Sendable {
 	struct SynthesisResult {
 		let samples: [Float]
 		let sampleRate: Int
-		let packId: String
 		let aborted: Bool
 	}
 
@@ -52,12 +51,12 @@ final class PineNeuralTts: @unchecked Sendable {
 		shouldContinue: @escaping () -> Bool
 	) -> SynthesisResult? {
 		if !shouldContinue() {
-			return SynthesisResult(samples: [], sampleRate: 0, packId: pack.id, aborted: true)
+			return SynthesisResult(samples: [], sampleRate: 0, aborted: true)
 		}
 		guard let dir = models.installedDir(pack.id) else { return nil }
 		guard let tts = ensureLoaded(pack: pack, dir: dir) else { return nil }
 		if !shouldContinue() {
-			return SynthesisResult(samples: [], sampleRate: 0, packId: pack.id, aborted: true)
+			return SynthesisResult(samples: [], sampleRate: 0, aborted: true)
 		}
 
 		let genConfig = buildGenerationConfig(pack: pack, language: language)
@@ -88,10 +87,10 @@ final class PineNeuralTts: @unchecked Sendable {
 		lock.unlock()
 
 		if box.aborted || !shouldContinue() {
-			return SynthesisResult(samples: [], sampleRate: sampleRate, packId: pack.id, aborted: true)
+			return SynthesisResult(samples: [], sampleRate: sampleRate, aborted: true)
 		}
 		guard !samples.isEmpty, sampleRate > 0 else { return nil }
-		return SynthesisResult(samples: samples, sampleRate: sampleRate, packId: pack.id, aborted: false)
+		return SynthesisResult(samples: samples, sampleRate: sampleRate, aborted: false)
 	}
 
 	func warmUp() {

@@ -12,8 +12,6 @@ import { packSupportsLanguage, SYSTEM_VOICE_ID, type VoiceModelManager, type Voi
 export interface NeuralTtsResult {
 	samples: Float32Array;
 	sampleRate: number;
-	packId: string;
-	synthMs: number;
 	aborted: boolean;
 }
 
@@ -131,9 +129,8 @@ export class DesktopNeuralTts implements NeuralTtsBackend {
 		return this.serialized(async () => {
 			try {
 				if (this.disposed || !shouldContinue()) {
-					return { samples: new Float32Array(0), sampleRate: 0, packId: pack.id, synthMs: 0, aborted: true };
+					return { samples: new Float32Array(0), sampleRate: 0, aborted: true };
 				}
-				const startedAt = Date.now();
 				const dir = this.models.installedDir(pack.id);
 				if (!dir) return null;
 				const sherpa = loadSherpaOnnx();
@@ -141,7 +138,7 @@ export class DesktopNeuralTts implements NeuralTtsBackend {
 				const tts = await this.ensureLoaded(sherpa, pack, dir);
 				if (!tts) return null;
 				if (this.disposed || !shouldContinue()) {
-					return { samples: new Float32Array(0), sampleRate: tts.sampleRate, packId: pack.id, synthMs: 0, aborted: true };
+					return { samples: new Float32Array(0), sampleRate: tts.sampleRate, aborted: true };
 				}
 
 				const baseLang = resolveBaseLang(pack, language);
@@ -173,13 +170,10 @@ export class DesktopNeuralTts implements NeuralTtsBackend {
 					return null;
 				}
 
-				const synthMs = Date.now() - startedAt;
 				if (aborted || this.disposed || !shouldContinue()) {
 					return {
 						samples: new Float32Array(0),
 						sampleRate: audio?.sampleRate || tts.sampleRate,
-						packId: pack.id,
-						synthMs,
 						aborted: true,
 					};
 				}
@@ -187,8 +181,6 @@ export class DesktopNeuralTts implements NeuralTtsBackend {
 				return {
 					samples: audio.samples,
 					sampleRate: audio.sampleRate,
-					packId: pack.id,
-					synthMs,
 					aborted: false,
 				};
 			} catch (err) {

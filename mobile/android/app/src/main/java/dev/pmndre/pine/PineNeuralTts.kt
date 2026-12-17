@@ -20,8 +20,6 @@ internal class PineNeuralTts(private val models: PineVoiceModels) {
 	data class Result(
 		val pcm16: ByteArray,
 		val sampleRate: Int,
-		val packId: String,
-		val synthMs: Long,
 		val aborted: Boolean,
 	)
 
@@ -46,13 +44,13 @@ internal class PineNeuralTts(private val models: PineVoiceModels) {
 		shouldContinue: () -> Boolean,
 	): Result? {
 		if (!shouldContinue()) {
-			return Result(ByteArray(0), 0, pack.id, 0L, aborted = true)
+			return Result(ByteArray(0), 0, aborted = true)
 		}
 		val startedAt = System.nanoTime()
 		val dir = models.installedDir(pack.id) ?: return null
 		val tts = ensureLoaded(pack, dir) ?: return null
 		if (!shouldContinue()) {
-			return Result(ByteArray(0), 0, pack.id, 0L, aborted = true)
+			return Result(ByteArray(0), 0, aborted = true)
 		}
 
 		val genConfig = GenerationConfig(
@@ -81,14 +79,14 @@ internal class PineNeuralTts(private val models: PineVoiceModels) {
 
 		val synthMs = (System.nanoTime() - startedAt) / 1_000_000L
 		if (aborted || !shouldContinue()) {
-			return Result(ByteArray(0), audio.sampleRate, pack.id, synthMs, aborted = true)
+			return Result(ByteArray(0), audio.sampleRate, aborted = true)
 		}
 		if (audio.samples.isEmpty() || audio.sampleRate <= 0) return null
 		val audioMs = (audio.samples.size * 1000L) / audio.sampleRate
 		val rtf = if (audioMs > 0) synthMs.toDouble() / audioMs.toDouble() else 0.0
 		Log.i(TAG, "synthesized pack=${pack.id} sr=${audio.sampleRate} synthMs=$synthMs audioMs=$audioMs rtf=${"%.2f".format(rtf)}")
 		val pcm16 = floatToPcm16(audio.samples)
-		return Result(pcm16, audio.sampleRate, pack.id, synthMs, aborted = false)
+		return Result(pcm16, audio.sampleRate, aborted = false)
 	}
 
 	/** Warm up the currently selected pack off the main thread (optional, best-effort). */

@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Extraction rejects path traversal, symlinks, and oversized payloads.
  */
 internal class PineVoiceModels(
-	private val context: Context,
+	context: Context,
 	private val onChange: (JSObject) -> Unit,
 	private val onActiveChanged: (String) -> Unit,
 ) {
@@ -87,8 +87,6 @@ internal class PineVoiceModels(
 	init {
 		pruneStaleTempFiles()
 	}
-
-	fun activeId(): String = activeVoiceId
 
 	fun findPack(id: String): PackSpec? = CATALOG.firstOrNull { it.id == id }
 
@@ -399,7 +397,9 @@ internal class PineVoiceModels(
 					while (true) {
 						if (cancelled.get()) throw CancelledException()
 						val entry = tar.nextEntry ?: break
-						if (entry.isSymbolicLink || entry.isLink) continue
+						if (entry.isSymbolicLink || entry.isLink) {
+							throw IOException("Archive contains disallowed link entry: ${entry.name}")
+						}
 						val rawName = entry.name.replace('\\', '/').trimStart('/')
 						if (rawName.isEmpty()) continue
 						// Strip the single top-level archive folder (e.g. `sherpa-onnx-supertonic-.../`).

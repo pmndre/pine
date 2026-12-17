@@ -37,14 +37,6 @@ class BitReader {
 		this.buf = buf;
 	}
 
-	get bytePos(): number {
-		return this.pos;
-	}
-
-	get length(): number {
-		return this.buf.length;
-	}
-
 	hasMoreBytes(): boolean {
 		return this.pos < this.buf.length || this.bitCount >= 8;
 	}
