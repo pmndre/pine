@@ -5977,8 +5977,8 @@ function WakeWordField({ field }: { field: string }) {
 						<FieldLabel htmlFor={`${field}-wake-word-phrase`}>Wake phrase</FieldLabel>
 						<FieldDescription>
 							{state.phrase === "pine"
-								? `Shorter to say, but may trigger more often during normal speech. Zipformer KWS 3.3M · ${state.license} · ${sizeLabel}.`
-								: `Two syllables for fewer false triggers. Zipformer KWS 3.3M · ${state.license} · ${sizeLabel}.`}
+								? `Shorter to say, but may trigger more often during normal speech. Zipformer KWS 3M · ${state.license} · ${sizeLabel}.`
+								: `Two syllables for fewer false triggers. Zipformer KWS 3M · ${state.license} · ${sizeLabel}.`}
 						</FieldDescription>
 					</FieldContent>
 					<Control>

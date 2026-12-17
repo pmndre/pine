@@ -29,28 +29,37 @@ export type { WakeWordModelStatus, WakeWordPauseReason, WakeWordPhrase, WakeWord
 export const WAKE_WORD_PHRASES: readonly WakeWordPhrase[] = ["hey-pine", "pine"];
 
 export const WAKE_WORD_MODEL = {
-	id: "kws-gigaspeech-3.3m",
-	name: "Zipformer KWS 3.3M",
-	url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
-	sha256: "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a",
-	sizeBytes: 17_626_723,
+	id: "kws-zh-en-3m-2025-12-20",
+	name: "Zipformer KWS 3M",
+	url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2",
+	sha256: "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6",
+	sizeBytes: 32_885_699,
 	license: "Apache-2.0",
-	encoder: "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-	decoder: "decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
-	joiner: "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+	encoder: "encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+	decoder: "decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+	joiner: "joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
 	tokens: "tokens.txt",
 	requiredFiles: [
-		"encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
-		"decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
-		"joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+		"encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+		"decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+		"joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
 		"tokens.txt",
 	] as readonly string[],
 } as const;
 
 const SAMPLE_RATE = 16_000;
-const MAX_DOWNLOAD_BYTES = 40 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 60 * 1024 * 1024;
 const MAX_UNPACKED_BYTES = 80 * 1024 * 1024;
 const COOLDOWN_MS = 2_000;
+// Recreate the sherpa-onnx OnlineStream during quiet pauses so long-running sessions keep
+// bounded native feature buffers and fresh Zipformer encoder context (reset() alone only
+// clears decoder hypotheses, which degrades recall after ~20-30 s of continuous audio).
+// Wait >= 2.5 s of silence so Zipformer chunk-16 trailing context finishes decoding first.
+const SILENCE_RESET_SAMPLES = Math.round(SAMPLE_RATE * 2.5);
+const MIN_STREAM_SAMPLES_BEFORE_RESET = SAMPLE_RATE * 10;
+const HARD_STREAM_RESET_SAMPLES = SAMPLE_RATE * 120;
+const MIN_SILENCE_RMS = 0.005;
+const MAX_NOISE_FLOOR = 0.03;
 const RESUME_GRACE_MS: Record<WakeWordPauseReason, number> = {
 	dictating: 350,
 	speaking: 450,
@@ -69,17 +78,22 @@ export function normalizeWakePhrase(raw: unknown): WakeWordPhrase {
 }
 
 /**
- * BPE keyword rules for `sherpa-onnx` `KeywordSpotter` (GigaSpeech 500-token BPE vocab).
- * `"hey-pine"` includes both aspirated `"HEY PINE"` and H-dropped `"AY PINE"` for natural
- * non-native / French pronunciation without increasing false positives on common words.
+ * Phoneme keyword rules (CMU ARPAbet) for `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`.
+ * `"hey-pine"` includes H-dropped (`EY1`) and French open-E (`EH1`) variants alongside `HH EY1`,
+ * tuned over live room acoustics for high recall with zero false positives on similar words
+ * (`fine`, `line`, `mine`, `nine`, `pain`, `time`).
  */
 export function keywordRulesForPhrase(phrase: WakeWordPhrase): string {
 	if (phrase === "pine") {
-		return "▁PI NE :1.8 #0.25 @PINE\n";
+		return [
+			"P AY1 N :1.5 #0.06 @PINE",
+			"HH EY1 P AY1 N :2.5 #0.10 @PINE",
+		].join("\n") + "\n";
 	}
 	return [
-		"▁HE Y ▁PI NE :2.0 #0.20 @HEY_PINE",
-		"▁A Y ▁PI NE :1.8 #0.25 @HEY_PINE",
+		"HH EY1 P AY1 N :2.5 #0.10 @HEY_PINE",
+		"EY1 P AY1 N :2.2 #0.14 @HEY_PINE",
+		"EH1 P AY1 N :2.2 #0.14 @HEY_PINE",
 	].join("\n") + "\n";
 }
 
@@ -202,7 +216,6 @@ export class WakeWordManager {
 	private pauseReasons = new Set<WakeWordPauseReason>();
 	private resumeTimer?: ReturnType<typeof setTimeout>;
 	private restartTimer?: ReturnType<typeof setTimeout>;
-	private readyTimer?: ReturnType<typeof setTimeout>;
 	private consecutiveRestarts = 0;
 	private lastTriggerAt = 0;
 	private disposed = false;
@@ -214,6 +227,9 @@ export class WakeWordManager {
 	private captureState: "idle" | "starting" | "listening" = "idle";
 	private captureGen = 0;
 	private oddByte?: number;
+	private streamSamples = 0;
+	private silentSamples = 0;
+	private noiseFloor = MIN_SILENCE_RMS;
 
 	constructor(root: string, options: WakeWordOptions) {
 		this.root = path.resolve(root);
@@ -686,6 +702,9 @@ export class WakeWordManager {
 
 		const stream = spotter.createStream();
 		this.stream = stream;
+		this.streamSamples = 0;
+		this.silentSamples = 0;
+		this.noiseFloor = MIN_SILENCE_RMS;
 
 		let child: ChildProcess;
 		try {
@@ -704,18 +723,6 @@ export class WakeWordManager {
 		this.child = child;
 		child.stdin?.on("error", () => {});
 
-		// On Linux (`parecord`/`arecord`) stderr stays silent on success, so flip to listening
-		// as soon as PCM flows or after a short startup grace.
-		this.readyTimer = setTimeout(() => {
-			this.readyTimer = undefined;
-			if (gen === this.captureGen && this.captureState === "starting" && this.child === child) {
-				this.captureState = "listening";
-				this.consecutiveRestarts = 0;
-				this.emit();
-			}
-		}, 350);
-		this.readyTimer.unref?.();
-
 		let stderrBuf = "";
 		let reportedCode: string | undefined;
 		let reportedError: string | undefined;
@@ -732,7 +739,6 @@ export class WakeWordManager {
 					try {
 						const msg = JSON.parse(line) as { type?: string; code?: string; message?: string };
 						if (msg.type === "ready" && this.captureState === "starting") {
-							this.clearReadyTimer();
 							this.captureState = "listening";
 							this.consecutiveRestarts = 0;
 							this.emit();
@@ -753,7 +759,6 @@ export class WakeWordManager {
 		child.stdout?.on("data", (chunk: Buffer) => {
 			if (gen !== this.captureGen || !this.spotter || !this.stream) return;
 			if (this.captureState === "starting") {
-				this.clearReadyTimer();
 				this.captureState = "listening";
 				this.consecutiveRestarts = 0;
 				this.emit();
@@ -811,7 +816,9 @@ export class WakeWordManager {
 
 		const samples = pcm16LeToFloat32(buf);
 		try {
+			this.maybeRefreshStream(samples);
 			this.stream.acceptWaveform({ sampleRate: SAMPLE_RATE, samples });
+			this.streamSamples += samples.length;
 			while (this.spotter.isReady(this.stream)) {
 				this.spotter.decode(this.stream);
 				const result = this.spotter.getResult(this.stream);
@@ -819,7 +826,12 @@ export class WakeWordManager {
 				if (keyword) {
 					this.spotter.reset(this.stream);
 					const now = Date.now();
-					if (now - this.lastTriggerAt < COOLDOWN_MS) continue;
+					if (now - this.lastTriggerAt < COOLDOWN_MS) {
+						this.stream = this.spotter.createStream();
+						this.streamSamples = 0;
+						this.silentSamples = 0;
+						continue;
+					}
 					this.lastTriggerAt = now;
 					const phrase = this.phrase;
 					// Stop capture immediately so the microphone is free before dictation starts.
@@ -845,22 +857,48 @@ export class WakeWordManager {
 		}
 	}
 
+	private maybeRefreshStream(samples: Float32Array): void {
+		if (!this.spotter || !this.stream || samples.length === 0) return;
+		let sumSq = 0;
+		for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+		const rms = Math.sqrt(sumSq / samples.length);
+		const silenceThreshold = Math.max(MIN_SILENCE_RMS, this.noiseFloor * 2.2);
+		if (rms < silenceThreshold) {
+			this.noiseFloor = Math.max(0.001, this.noiseFloor * 0.92 + rms * 0.08);
+			this.silentSamples += samples.length;
+			if (this.streamSamples >= MIN_STREAM_SAMPLES_BEFORE_RESET && this.silentSamples >= SILENCE_RESET_SAMPLES) {
+				this.stream = this.spotter.createStream();
+				this.streamSamples = 0;
+				this.silentSamples = 0;
+			}
+		} else {
+			this.silentSamples = 0;
+			this.noiseFloor = Math.min(MAX_NOISE_FLOOR, this.noiseFloor * 0.998 + rms * 0.002);
+			if (this.streamSamples >= HARD_STREAM_RESET_SAMPLES) {
+				this.stream = this.spotter.createStream();
+				this.streamSamples = 0;
+			}
+		}
+	}
+
 	private cleanupChild(child: ChildProcess): void {
-		this.clearReadyTimer();
 		if (this.child === child) this.child = undefined;
 		this.stream = undefined;
 		this.oddByte = undefined;
+		this.streamSamples = 0;
+		this.silentSamples = 0;
 		this.captureState = "idle";
 	}
 
 	private stopCapture(): void {
 		this.captureGen += 1;
-		this.clearReadyTimer();
 		this.clearRestartTimer();
 		const child = this.child;
 		this.child = undefined;
 		this.stream = undefined;
 		this.oddByte = undefined;
+		this.streamSamples = 0;
+		this.silentSamples = 0;
 		this.captureState = "idle";
 		if (!child) return;
 		try {
@@ -910,16 +948,8 @@ export class WakeWordManager {
 		}
 	}
 
-	private clearReadyTimer(): void {
-		if (this.readyTimer) {
-			clearTimeout(this.readyTimer);
-			this.readyTimer = undefined;
-		}
-	}
-
 	private clearTimers(): void {
 		this.clearResumeTimer();
 		this.clearRestartTimer();
-		this.clearReadyTimer();
 	}
 }
