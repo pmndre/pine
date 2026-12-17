@@ -915,17 +915,29 @@ async function postToLinkedin(liPlan, { env, tmpDir, dryRun, keepCompiled, urlCa
 }
 
 /**
+ * Sanitizes characters forbidden by YouTube metadata validation (`<` and `>`).
+ * @param {string} text
+ */
+function sanitizeYoutubeText(text) {
+	return String(text || "")
+		.replaceAll("<", "‹")
+		.replaceAll(">", "›");
+}
+
+/**
  * Builds the YouTube Data API v3 `videos.insert` request body with expanded chapters and length validation.
  * @param {{ title: string; description?: string; tags?: string[]; categoryId?: string; defaultLanguage?: string; privacyStatus?: string; madeForKids?: boolean }} ytPlan
  * @param {string} [chaptersText]
  */
 export function buildYoutubeMetadata(ytPlan, chaptersText = "") {
-	const title = String(ytPlan?.title || "").trim();
+	const title = sanitizeYoutubeText(ytPlan?.title).trim();
 	if (!title) throw new Error("YouTube plan requires a non-empty title");
 	if ([...title].length > 100) {
 		throw new Error(`YouTube title exceeds 100 characters (${[...title].length}): "${title}"`);
 	}
-	const description = expandChaptersPlaceholder(String(ytPlan?.description || ""), chaptersText).trim();
+	const description = sanitizeYoutubeText(
+		expandChaptersPlaceholder(String(ytPlan?.description || ""), chaptersText),
+	).trim();
 	if ([...description].length > 5000) {
 		throw new Error(`YouTube description exceeds 5000 characters (${[...description].length})`);
 	}

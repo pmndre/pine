@@ -1001,7 +1001,9 @@ async function main() {
 	process.exit(2);
 }
 
-const isEntry = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+const isEntry =
+	process.argv[1] &&
+	pathToFileURL(fs.realpathSync(path.resolve(process.argv[1]))).href === import.meta.url;
 if (isEntry) {
 	main().catch((err) => {
 		console.error(err instanceof Error ? err.message : String(err));
