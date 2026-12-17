@@ -111,6 +111,8 @@ class PinePlugin : Plugin() {
 	private lateinit var voice: PineVoice
 	/** On-device text-to-speech for Read Aloud. */
 	private lateinit var speech: PineSpeech
+	/** On-device wake-word spotter ("Hey Pine" / "Pine"). */
+	private lateinit var wakeWord: PineWakeWord
 	/** Whether the page asks to look: looking stops while the app is in the back, and starts again on its return. */
 	private var looking = false
 	private var resumed = false
@@ -133,8 +135,27 @@ class PinePlugin : Plugin() {
 			onActiveChanged = { runCatching { work.execute { if (::neuralTts.isInitialized) neuralTts.unload() } } },
 		)
 		neuralTts = PineNeuralTts(voiceModels)
-		voice = PineVoice(context) { event -> notifyListeners("voice", event) }
-		speech = PineSpeech(context, neuralTts) { event -> notifyListeners("speech", event) }
+		voice = PineVoice(context) { event ->
+			val type = event.optString("type")
+			if (::wakeWord.isInitialized) {
+				if (type == "done") wakeWord.setPaused("dictating", false)
+				else if (type == "ready" || type == "partial" || type == "model") wakeWord.setPaused("dictating", true)
+			}
+			notifyListeners("voice", event)
+		}
+		speech = PineSpeech(context, neuralTts) { event ->
+			val type = event.optString("type")
+			if (::wakeWord.isInitialized) {
+				if (type == "start") wakeWord.setPaused("speaking", true)
+				else if (type == "done" || type == "remoteStop") wakeWord.setPaused("speaking", false)
+			}
+			notifyListeners("speech", event)
+		}
+		wakeWord = PineWakeWord(
+			context = context,
+			onState = { status -> notifyListeners("wakeWord", status) },
+			onTriggered = { event -> notifyListeners("wakeWordTriggered", event) },
+		)
 		activity.intent?.let {
 			if (!captureNotificationTap(it)) captureAssist(it)
 		}
@@ -680,20 +701,29 @@ class PinePlugin : Plugin() {
 	}
 
 	private fun startVoice(call: PluginCall) {
+		if (::wakeWord.isInitialized) wakeWord.setPaused("dictating", true)
 		voice.start(call.getString("language")) { error ->
-			if (error != null) call.reject(error) else call.resolve()
+			if (error != null) {
+				if (::wakeWord.isInitialized) wakeWord.setPaused("dictating", false)
+				call.reject(error)
+			} else {
+				call.resolve()
+			}
 		}
 	}
 
 	@PluginMethod
 	fun voiceStop(call: PluginCall) {
-		voice.stop(call.getBoolean("cancel") == true)
+		val cancel = call.getBoolean("cancel") == true
+		voice.stop(cancel)
+		if (cancel && ::wakeWord.isInitialized) wakeWord.setPaused("dictating", false)
 		call.resolve()
 	}
 
 	@PluginMethod
 	fun speak(call: PluginCall) {
 		val text = call.getString("text").orEmpty()
+		if (text.isNotBlank() && ::wakeWord.isInitialized) wakeWord.setPaused("speaking", true)
 		speech.speak(
 			text = text,
 			id = call.getString("id"),
@@ -706,6 +736,7 @@ class PinePlugin : Plugin() {
 	@PluginMethod
 	fun speakStop(call: PluginCall) {
 		speech.stop()
+		if (::wakeWord.isInitialized) wakeWord.setPaused("speaking", false)
 		call.resolve()
 	}
 
@@ -749,6 +780,39 @@ class PinePlugin : Plugin() {
 		neuralTts.unload()
 		voiceModels.deletePack(id)
 	}
+
+	@PluginMethod
+	fun wakeWordStatus(call: PluginCall) = later(call) { wakeWord.statusJson() }
+
+	@PluginMethod
+	fun wakeWordSetEnabled(call: PluginCall) {
+		val enabled = call.getBoolean("enabled") == true
+		if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+			requestPermissionForAlias("microphone", call, "wakeWordPermissionCallback")
+			return
+		}
+		later(call) { wakeWord.setEnabled(enabled) }
+	}
+
+	@PermissionCallback
+	private fun wakeWordPermissionCallback(call: PluginCall) {
+		if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+			call.reject("Pine may not use the microphone. Allow Microphone in Settings > Apps > Pine > Permissions, then try again.")
+			return
+		}
+		later(call) { wakeWord.setEnabled(true) }
+	}
+
+	@PluginMethod
+	fun wakeWordSetPhrase(call: PluginCall) = later(call) {
+		wakeWord.setPhrase(call.getString("phrase"))
+	}
+
+	@PluginMethod
+	fun wakeWordCancelDownload(call: PluginCall) = later(call) { wakeWord.cancelDownload() }
+
+	@PluginMethod
+	fun wakeWordDeleteModel(call: PluginCall) = later(call) { wakeWord.deleteModel() }
 
 	@PluginMethod
 	fun pushRequestPermission(call: PluginCall) {
@@ -956,6 +1020,10 @@ class PinePlugin : Plugin() {
 		resumed = true
 		val mine = ++focusRound
 		if (looking) browser.start()
+		if (::wakeWord.isInitialized) {
+			wakeWord.setPaused("hidden", false)
+			wakeWord.startIfEnabled()
+		}
 		work.execute {
 			if (mine != focusRound) return@execute
 			runCatching { pines.check() }
@@ -971,6 +1039,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.stopFromLifecycle()
+		if (::wakeWord.isInitialized) wakeWord.setPaused("hidden", true)
 		if (::browser.isInitialized) browser.stop()
 		if (::pines.isInitialized) pines.pause()
 		notifyListeners("focus", JSObject().put("focused", false))
@@ -982,6 +1051,7 @@ class PinePlugin : Plugin() {
 		focusRound++
 		if (::voice.isInitialized) voice.cancelFromLifecycle()
 		if (::speech.isInitialized) speech.shutdown()
+		if (::wakeWord.isInitialized) wakeWord.shutdown()
 		if (::voiceModels.isInitialized) voiceModels.shutdown()
 		networkCallback?.let { cb -> runCatching { connectivity?.unregisterNetworkCallback(cb) } }
 		networkCallback = null
