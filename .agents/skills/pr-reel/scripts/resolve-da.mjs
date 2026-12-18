@@ -47,8 +47,10 @@ export function resolveDaBundle(daSpec, { brandDir = process.env.PINE_BRAND_DIR 
 		dir: da.dir,
 		polarity: da.polarity,
 		stylesheet: da.cssPath,
+		cardRenderer: da.rendererPath,
 		look: da.look,
 		lookFile: da.lookFile,
+		studioModule: da.studioModule,
 		reelLooksDir,
 		reelLooksEnv,
 		engine: da.engine,
@@ -102,6 +104,8 @@ export function formatDaEnv(bundle) {
 	}
 	if (bundle.look) lines.push(`export PINE_DA_LOOK=${shellQuote(bundle.look)}`);
 	if (bundle.lookFile) lines.push(`export PINE_DA_LOOK_FILE=${shellQuote(bundle.lookFile)}`);
+	if (bundle.studioModule) lines.push(`export PINE_DA_STUDIO_MODULE=${shellQuote(bundle.studioModule)}`);
+	if (bundle.cardRenderer) lines.push(`export PINE_DA_CARD_RENDERER=${shellQuote(bundle.cardRenderer)}`);
 	if (bundle.engine?.draft) lines.push(`export PINE_DA_ENGINE_DRAFT=${shellQuote(bundle.engine.draft)}`);
 	if (bundle.engine?.final) lines.push(`export PINE_DA_ENGINE_FINAL=${shellQuote(bundle.engine.final)}`);
 	if (bundle.samples?.draft) lines.push(`export PINE_DA_SAMPLES_DRAFT=${shellQuote(bundle.samples.draft)}`);

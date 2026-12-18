@@ -369,7 +369,8 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				date: compileOpts.date,
 				surfaces: compileOpts.surfaces,
 				theme: compileOpts.theme || "auto",
-				da: compileOpts.da || compileOpts.direction || null,
+				da: compileOpts.direction || compileOpts.da || null,
+				daMode: compileOpts.directionMode || compileOpts.daMode || "full",
 				format: compileOpts.format || "auto",
 				fps,
 				transition: compileOpts.transition || null,
@@ -1577,7 +1578,8 @@ async function main() {
 	const keepYoutube = argValue(args, "--keep-youtube");
 	const compileTitlesFlag = args.includes("--compile-titles");
 	const compileThemeFlag = argValue(args, "--compile-theme");
-	const compileDaFlag = argValue(args, "--compile-da") ?? argValue(args, "--compile-direction");
+	const compileDaFlag = argValue(args, "--compile-direction") ?? argValue(args, "--compile-da");
+	const compileDaModeFlag = argValue(args, "--compile-direction-mode") ?? argValue(args, "--compile-da-mode");
 	const compileFormatFlag = argValue(args, "--compile-format");
 	const compilePaletteFlag = argValue(args, "--compile-palette");
 	const compileHarmonyFlag = argValue(args, "--compile-harmony");
@@ -1609,7 +1611,8 @@ async function main() {
 					titles: true,
 					tag: plan.compile?.tag || tag || "",
 					theme: compileThemeFlag || plan.compile?.theme || "auto",
-					da: compileDaFlag || plan.compile?.da || plan.compile?.direction || null,
+					da: compileDaFlag || plan.compile?.direction || plan.compile?.da || null,
+					daMode: compileDaModeFlag || plan.compile?.directionMode || plan.compile?.daMode || "full",
 					format: compileFormatFlag || plan.compile?.format || "auto",
 					palette: compilePaletteFlag || plan.compile?.palette || "auto",
 					harmony: compileHarmonyFlag || plan.compile?.harmony || "auto",

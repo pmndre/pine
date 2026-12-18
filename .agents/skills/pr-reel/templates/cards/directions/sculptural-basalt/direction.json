@@ -18,6 +18,7 @@
   },
   "cards": {
     "stylesheet": "cards.css",
+    "renderer": "render-card.py",
     "defaultTheme": "dark",
     "defaultTransition": "dip",
     "bgDark": "#14161b",
@@ -28,6 +29,7 @@
   "reel": {
     "look": "sculptural-basalt",
     "lookFile": "sculptural-basalt.md",
+    "studioModule": "studio.py",
     "engine": {
       "draft": "eevee",
       "final": "cycles"

@@ -80,6 +80,28 @@ const MIME_TYPES = {
 };
 
 const BUILTIN_DIRECTIONS_DIR = path.join(CARDS_DIR, "directions");
+export const VALID_DA_MODES = ["full", "soft"];
+
+const BLENDER_CANDIDATES = [
+	process.env.BLENDER_PATH,
+	"/Applications/Blender.app/Contents/MacOS/Blender",
+	"/opt/homebrew/bin/blender",
+	"/usr/local/bin/blender",
+	"/usr/bin/blender",
+].filter(Boolean);
+
+function findBlenderBinary() {
+	for (const candidate of BLENDER_CANDIDATES) {
+		if (fs.existsSync(candidate)) return candidate;
+	}
+	try {
+		const found = execFileSync("which", ["blender"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+		if (found && fs.existsSync(found)) return found;
+	} catch {
+		// not on PATH
+	}
+	return null;
+}
 
 function expandHome(p) {
 	if (typeof p === "string" && p.startsWith("~/")) {
@@ -104,6 +126,18 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 	if (!fs.existsSync(cssPath) || !fs.statSync(cssPath).isFile()) {
 		throw new Error(`Art direction "${slug}" is missing stylesheet "${stylesheet}" in ${resolvedDir}`);
 	}
+	const rendererName = manifest?.cards?.renderer || null;
+	let rendererPath = null;
+	if (rendererName) {
+		if (rendererName.includes("..") || path.isAbsolute(rendererName)) {
+			throw new Error(`Art direction "${slug}" has an invalid cards.renderer path: ${rendererName}`);
+		}
+		const candidate = path.join(resolvedDir, rendererName);
+		if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+			throw new Error(`Art direction "${slug}" is missing card renderer "${rendererName}" in ${resolvedDir}`);
+		}
+		rendererPath = candidate;
+	}
 	const reel = manifest?.reel || {};
 	const look = reel.look || reel.preferredLook || null;
 	const lookFileName = reel.lookFile || (look && fs.existsSync(path.join(resolvedDir, `${look}.md`)) ? `${look}.md` : null);
@@ -118,6 +152,11 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		}
 		lookFile = candidate;
 	}
+	const studioModuleName = reel.studioModule || null;
+	const studioModule =
+		studioModuleName && !studioModuleName.includes("..") && fs.existsSync(path.join(resolvedDir, studioModuleName))
+			? path.join(resolvedDir, studioModuleName)
+			: null;
 	return {
 		slug,
 		name: manifest?.name || slug,
@@ -126,6 +165,8 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		dir: resolvedDir,
 		stylesheet,
 		cssPath,
+		renderer: rendererName,
+		rendererPath,
 		manifestPath: manifest ? manifestPath : null,
 		polarity: manifest?.polarity || "dual",
 		defaultTheme: manifest?.cards?.defaultTheme || null,
@@ -134,6 +175,7 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		bgLight: manifest?.cards?.bgLight || null,
 		look,
 		lookFile,
+		studioModule,
 		preferredLook: look,
 		engine: reel.engine || null,
 		samples: reel.samples || null,
@@ -209,6 +251,8 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				dir: path.dirname(target),
 				stylesheet: path.basename(target),
 				cssPath: target,
+				renderer: null,
+				rendererPath: null,
 				manifestPath: null,
 				polarity: "dual",
 				defaultTheme: null,
@@ -217,6 +261,7 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				bgLight: null,
 				look: null,
 				lookFile: null,
+				studioModule: null,
 				preferredLook: null,
 				engine: null,
 				samples: null,
@@ -624,11 +669,55 @@ function findChromeBinary() {
 }
 
 /**
- * Renders one or more HTML title cards to exact `width x height` PNG files offline.
- * Uses Playwright Chromium when available, falling back to system Google Chrome `--headless=new`.
+ * Renders one or more title cards to exact `width x height` PNG files offline.
+ * In `full` mode, invokes the art direction's dynamic Blender Cycles renderer (`cards.renderer`)
+ * when available; otherwise renders HTML cards via Playwright Chromium / Google Chrome with `cards.css`.
  */
-export async function renderCards(jobs, { width, height, brandDir = null, tokensCss = null, direction = null }) {
-	if (jobs.length === 0) return;
+export async function renderCards(
+	jobs,
+	{ width, height, brandDir = null, tokensCss = null, direction = null, daMode = "full", polarity = null, samples = null },
+) {
+	if (jobs.length === 0) return { rendererUsed: "none" };
+
+	if (daMode === "full" && direction?.rendererPath) {
+		const blender = findBlenderBinary();
+		if (blender) {
+			const tmpPayloadDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-render-"));
+			try {
+				const jobsFile = path.join(tmpPayloadDir, "jobs.json");
+				fs.writeFileSync(
+					jobsFile,
+					JSON.stringify({
+						width,
+						height,
+						brandDir: brandDir || null,
+						polarity: polarity || null,
+						...(samples != null ? { samples: Number(samples) } : {}),
+						jobs,
+					}),
+					"utf8",
+				);
+				await execFileAsync(
+					blender,
+					["-b", "--python-exit-code", "1", "--python", direction.rendererPath, "--", "--jobs", jobsFile],
+					{
+						timeout: 600_000,
+						maxBuffer: 20 * 1024 * 1024,
+						env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+					},
+				);
+				for (const job of jobs) {
+					if (!fs.existsSync(job.outPath) || fs.statSync(job.outPath).size < 100) {
+						throw new Error(`Card renderer "${direction.renderer}" did not produce ${job.outPath}`);
+					}
+				}
+				return { rendererUsed: "blender" };
+			} finally {
+				fs.rmSync(tmpPayloadDir, { recursive: true, force: true });
+			}
+		}
+	}
+
 	const { server, baseUrl } = await startCardServer(brandDir, tokensCss, direction);
 	try {
 		const pw = resolvePlaywright();
@@ -652,7 +741,7 @@ export async function renderCards(jobs, { width, height, brandDir = null, tokens
 			} finally {
 				await browser.close();
 			}
-			return;
+			return { rendererUsed: direction?.rendererPath && daMode === "full" ? "css-fallback" : "css" };
 		}
 
 		const chrome = findChromeBinary();
@@ -701,6 +790,7 @@ export async function renderCards(jobs, { width, height, brandDir = null, tokens
 		} finally {
 			fs.rmSync(profileDir, { recursive: true, force: true });
 		}
+		return { rendererUsed: direction?.rendererPath && daMode === "full" ? "css-fallback" : "css" };
 	} finally {
 		await new Promise((resolve) => server.close(resolve));
 	}
@@ -733,6 +823,8 @@ export async function compileReleaseVideo({
 	surfaces = "mobile · tablet · desktop",
 	theme = "auto",
 	da = null,
+	daMode = "full",
+	daSamples = null,
 	format = "auto",
 	fps = 60,
 	transition = null,
@@ -767,7 +859,12 @@ export async function compileReleaseVideo({
 	if (!VALID_THEMES.includes(themeMode)) {
 		throw new Error(`Unsupported --theme "${theme}". Expected one of: ${VALID_THEMES.join(", ")}`);
 	}
+	const resolvedDaMode = String(daMode || "full").trim().toLowerCase();
+	if (!VALID_DA_MODES.includes(resolvedDaMode)) {
+		throw new Error(`Unsupported --da-mode "${daMode}". Expected one of: ${VALID_DA_MODES.join(", ")}`);
+	}
 	const resolvedDirection = resolveArtDirection(da, { brandDir });
+	const strictDa = Boolean(resolvedDirection && resolvedDaMode === "full");
 
 	const normalizedClips = clips.map((c, idx) => {
 		const obj = typeof c === "string" ? { path: c } : c;
@@ -797,13 +894,13 @@ export async function compileReleaseVideo({
 
 	const clipPaths = normalizedClips.map((c) => c.path);
 	const effectivePalette =
-		palette === "auto" && !seed && resolvedDirection?.palette ? resolvedDirection.palette : palette;
+		strictDa && palette === "auto" && !seed && resolvedDirection?.palette ? resolvedDirection.palette : palette;
 	const effectiveHarmony =
-		harmony === "auto" && resolvedDirection?.harmony && resolvedDirection.harmony !== "auto"
+		strictDa && harmony === "auto" && resolvedDirection?.harmony && resolvedDirection.harmony !== "auto"
 			? resolvedDirection.harmony
 			: harmony;
-	const effectiveLook = look || resolvedDirection?.look || null;
-	const effectiveBrandMode = brandMode || resolvedDirection?.brandMode || "harmonized";
+	const effectiveLook = look || (strictDa ? resolvedDirection?.look : null) || null;
+	const effectiveBrandMode = brandMode || (strictDa ? resolvedDirection?.brandMode : null) || "harmonized";
 
 	const derivedPalette = await deriveReleasePalette({
 		seed,
@@ -831,7 +928,7 @@ export async function compileReleaseVideo({
 	let effectiveBackdropLuminance = derivedPalette.backdropLuminance ?? null;
 	let resolvedTheme = themeMode;
 	if (themeMode === "auto") {
-		if (resolvedDirection && (resolvedDirection.polarity === "dark" || resolvedDirection.polarity === "light")) {
+		if (strictDa && (resolvedDirection.polarity === "dark" || resolvedDirection.polarity === "light")) {
 			resolvedTheme = resolvedDirection.polarity;
 		} else {
 			const isBaseline =
@@ -956,14 +1053,19 @@ export async function compileReleaseVideo({
 			segments.push({ kind: "image", path: outroPng, durationSec: outroSec });
 		}
 
+		let cardRendererUsed = "none";
 		if (cardJobs.length > 0) {
-			await renderCards(cardJobs, {
+			const renderMeta = await renderCards(cardJobs, {
 				width: target.width,
 				height: target.height,
 				brandDir,
 				tokensCss: derivedPalette.seed ? derivedPalette.css : null,
 				direction: resolvedDirection,
+				daMode: resolvedDaMode,
+				polarity: resolvedTheme,
+				samples: daSamples,
 			});
+			cardRendererUsed = renderMeta?.rendererUsed || "css";
 			if (keepCardsDir) {
 				fs.mkdirSync(keepCardsDir, { recursive: true });
 				for (const job of cardJobs) {
@@ -1062,9 +1164,13 @@ export async function compileReleaseVideo({
 				? {
 						slug: resolvedDirection.slug,
 						name: resolvedDirection.name,
+						mode: resolvedDaMode,
+						cardRenderer: cardRendererUsed,
 						source: resolvedDirection.source,
 						dir: resolvedDirection.dir,
 						stylesheet: resolvedDirection.stylesheet,
+						renderer: resolvedDirection.renderer,
+						studioModule: resolvedDirection.studioModule,
 						polarity: resolvedDirection.polarity,
 						defaultTransition: resolvedDirection.defaultTransition,
 						look: resolvedDirection.look,
@@ -1131,6 +1237,9 @@ function collectPositional(args) {
 		"--theme",
 		"--da",
 		"--direction",
+		"--da-mode",
+		"--direction-mode",
+		"--da-samples",
 		"--format",
 		"--fps",
 		"--transition",
@@ -1181,8 +1290,10 @@ Options:
   --summary <text>       Short intro kicker (default: "<N> features")
   --date <text>          Intro date label (e.g. "dec 2026")
   --theme <auto|dark|light> Card polarity (default: auto polarity contrast — bright studio Y >= 128 -> dark, dark studio Y < 128 -> light)
-  --da <slug|path>       Art direction pack (e.g. swiss-flat, sculptural-basalt, sculptural-alabaster, or local dir / .css path; alias --direction)
-  --list-da              List available art directions from --brand-dir and synced offline snapshot, then exit
+  --direction <slug|path> Art direction pack (e.g. swiss-flat, sculptural-basalt, sculptural-alabaster, or local dir / .css path; alias --da)
+  --direction-mode <full|soft> full (default: use DA Cycles renderer if present + enforce DA polarity/palette/transition) | soft (fast CSS cards only, keep auto palette/polarity; alias --da-mode)
+  --da-samples <n>       Override Cycles samples for sculptural card rendering (default: auto 32 for <=720p, else DA final)
+  --list-directions      List available art directions from --brand-dir and synced offline snapshot, then exit (alias --list-da)
   --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
   --fps <n>              Output frame rate (default: 60)
   --transition <preset>  fade (default), dip, pixel, wipe, cover, cut
@@ -1216,7 +1327,7 @@ async function runCli() {
 	}
 
 	const cliBrandDir = argValue(args, "--brand-dir") ?? process.env.PINE_BRAND_DIR ?? null;
-	if (args.includes("--list-da")) {
+	if (args.includes("--list-da") || args.includes("--list-directions")) {
 		const list = listArtDirections({ brandDir: cliBrandDir });
 		for (const item of list) {
 			const eng = item.engine ? `${item.engine.draft}/${item.engine.final}` : "-";
@@ -1260,7 +1371,14 @@ async function runCli() {
 		date: argValue(args, "--date") ?? manifest.date ?? defaultDateLabel(),
 		surfaces: argValue(args, "--surfaces") ?? manifest.surfaces ?? "mobile · tablet · desktop",
 		theme: argValue(args, "--theme") ?? manifest.theme ?? "auto",
-		da: argValue(args, "--da") ?? argValue(args, "--direction") ?? manifest.da ?? manifest.direction ?? null,
+		da: argValue(args, "--direction") ?? argValue(args, "--da") ?? manifest.direction ?? manifest.da ?? null,
+		daMode:
+			argValue(args, "--direction-mode") ??
+			argValue(args, "--da-mode") ??
+			manifest.directionMode ??
+			manifest.daMode ??
+			"full",
+		daSamples: numOr("--da-samples", manifest.daSamples ?? null),
 		format: argValue(args, "--format") ?? manifest.format ?? "auto",
 		fps: numOr("--fps", manifest.fps ?? 60),
 		transition: argValue(args, "--transition") ?? manifest.transition ?? null,

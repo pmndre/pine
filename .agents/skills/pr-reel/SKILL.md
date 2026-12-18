@@ -146,7 +146,8 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 | Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
 | --- | --- | --- | --- |
 | `--theme` | `--compile-theme` | `auto` | `auto` (honors fixed-polarity `--da` first, else polarity contrast: bright studio `Y >= 128` -> `dark`, dark studio `Y < 128` -> `light`, baseline -> `dark`) \| `dark` \| `light` |
-| `--da` | `--compile-da` | `swiss-flat` (implicit) | Art direction pack slug from `pmndre/brand/directions/` or offline snapshot (`swiss-flat`, `sculptural-basalt`, `sculptural-alabaster`), or a local directory / `.css` file path (alias `--direction`; inspect with `--list-da`) |
+| `--direction` | `--compile-direction` | `swiss-flat` (implicit) | Art direction pack slug from `pmndre/brand/directions/` or offline snapshot (`swiss-flat`, `sculptural-basalt`, `sculptural-alabaster`), or a local directory / `.css` path (alias `--da`; inspect with `--list-directions`) |
+| `--direction-mode` | `--compile-direction-mode` | `full` | `full` (dynamic Blender Cycles `render-card.py` when present + enforce DA polarity/palette/transition) \| `soft` (fast CSS `cards.css` only, keep auto palette/polarity; alias `--da-mode`) |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
 | `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (baseline), `pmndre-mtb`, or canonical studio slug |
 | `--harmony` | `--compile-harmony` | `auto` | `auto` (`expressive` for mineral studios `10<=C<42`, `aligned` for `C<10`, `analogous` for `C>=42`) \| `aligned` \| `analogous` \| `expressive` \| `split-complementary` \| `complementary` \| `complementary-full` \| `triadic` |
@@ -180,20 +181,20 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
 
 Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css`, `fonts/`, and `directions/<slug>/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (including `templates/cards/directions/`) is used automatically.
 
-- **Art direction packs (`--da <slug|path>` — full 3D + 2D pipeline)**: Each direction under `pmndre/brand/directions/<slug>/` (or synced snapshot `templates/cards/directions/<slug>/`) is a complete pack: `direction.json` (polarity, 3D `engine: { draft, final }` `eevee`/`cycles`, `samples`, `palette`, `harmony`, `transition`, `soundKit`), `cards.css` (plus optional relative assets served at `./da/*`), and a `device-reel`-compatible `<slug>.md` look file.
-  - Apply a DA to both 3D `device-reel` shots and 2D title cards from one slug or local path (e.g. straight out of `visual-ideation`):
+- **Art direction packs (`--direction <slug|path>` / `--da`, `--direction-mode full|soft` — full 3D + 2D pipeline)**: Each direction under `pmndre/brand/directions/<slug>/` (or synced snapshot `templates/cards/directions/<slug>/`) is a complete pack: `direction.json` (polarity, 3D `engine: { draft, final }` `eevee`/`cycles`, `samples`, `palette`, `harmony`, `transition`, `soundKit`), a shared Blender Cycles studio module (`studio.py`, importable by both 3D `device-reel` shots and title cards), a dynamic `render-card.py` card renderer (`full` mode, auto-falling back to `cards.css` when Blender is absent or `--direction-mode soft` is passed), and a `device-reel`-compatible `<slug>.md` look file.
+  - Apply a direction end-to-end from one slug or local path (e.g. straight out of `visual-ideation`):
 
 ```bash
-# 1. Inspect available DAs
+# 1. Inspect available directions
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
 
-# 2. Apply engine (eevee/cycles) + look to the 3D brief and wire REEL_LOOKS
+# 2. Apply engine (eevee/cycles) + look to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/<slug>/brief.json
 eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
 reel-brief-check reel/<slug>/brief.json
 
-# 3. Compile release video with the same DA (inherits polarity, palette, harmony, transition, matte, cards.css)
-node .agents/skills/pr-reel/scripts/compile-release.mjs --da sculptural-basalt --out compiled.mp4 ...
+# 3. Compile release video with the same direction (full = real Cycles cards; soft = fast CSS cards)
+node .agents/skills/pr-reel/scripts/compile-release.mjs --direction sculptural-basalt --direction-mode full --out compiled.mp4 ...
 ```
 
 For PR-reel UI/keyboard SFX, consume the same `pmndre/brand` repository (`sound/pine-sound.mjs` and `sound/wav/*.wav`, generated from `tokens/pine.json` `"sound"`):

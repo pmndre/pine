@@ -437,7 +437,7 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 		const clip = path.join(tmpDir, "clip.mp4");
 		makeSyntheticClip(clip, { width: 640, height: 360, durationSec: 1.4, color: "0x232633" });
 
-		// 1. Canonical sculptural-basalt: fixes auto theme -> dark, defaults transition -> dip
+		// 1. Canonical sculptural-basalt in full mode: uses Blender Cycles renderer (when available), fixes theme -> dark, transition -> dip
 		const outBasalt = path.join(tmpDir, "basalt.mp4");
 		const cardsBasalt = path.join(tmpDir, "cards-basalt");
 		const rBasalt = await compileReleaseVideo({
@@ -446,6 +446,8 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 			tag: "v0.98.0",
 			theme: "auto",
 			da: "sculptural-basalt",
+			daMode: "full",
+			daSamples: 8,
 			format: "640x360",
 			fps: 30,
 			introSec: 1.0,
@@ -456,20 +458,23 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 		assert.equal(rBasalt.theme, "dark");
 		assert.equal(rBasalt.transition, "dip");
 		assert.equal(rBasalt.da.slug, "sculptural-basalt");
+		assert.equal(rBasalt.da.mode, "full");
+		assert.ok(["blender", "css-fallback"].includes(rBasalt.da.cardRenderer));
 		assert.equal(rBasalt.da.look, "sculptural-basalt");
 		assert.deepEqual(rBasalt.da.engine, { draft: "eevee", final: "cycles" });
 		assert.equal(rBasalt.palette.name, "pmndre");
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "00-intro.png")));
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "da-sculptural-basalt.css")));
 
-		// 1b. Explicit --palette overrides DA default palette
-		const outOverride = path.join(tmpDir, "basalt-override.mp4");
-		const rOverride = await compileReleaseVideo({
-			clips: [{ path: clip, title: "override test" }],
-			outputPath: outOverride,
+		// 1b. Soft mode skips Blender (fast CSS cards) and lets auto palette/polarity resolve naturally
+		const outSoft = path.join(tmpDir, "basalt-soft.mp4");
+		const rSoft = await compileReleaseVideo({
+			clips: [{ path: clip, title: "soft mode test" }],
+			outputPath: outSoft,
 			tag: "v0.98.0",
 			theme: "auto",
 			da: "sculptural-basalt",
+			daMode: "soft",
 			palette: "warm-ochre",
 			transition: "cut",
 			format: "640x360",
@@ -478,8 +483,10 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 			cardSec: 0,
 			outroSec: 1.0,
 		});
-		assert.equal(rOverride.palette.name, "warm-ochre");
-		assert.equal(rOverride.transition, "cut");
+		assert.equal(rSoft.da.mode, "soft");
+		assert.equal(rSoft.da.cardRenderer, "css");
+		assert.equal(rSoft.palette.name, "warm-ochre");
+		assert.equal(rSoft.transition, "cut");
 
 		// 2. Explicit transition & local ad-hoc CSS override work cleanly
 		const customCss = path.join(tmpDir, "vivid-test.css");
