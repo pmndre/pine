@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "slug": "swiss-flat",
+  "name": "Swiss Flat",
+  "summary": "Baseline Poimandre Swiss-grid direction: flat dark/light ground, 12-column architectural guides, 1px hairline rules, and zero gradients or shadows.",
+  "polarity": "dual",
+  "surface": {
+    "kind": "flat-grid",
+    "material": "matte ink on paper / pmndre slate",
+    "bevel": false,
+    "sameMaterialRelief": false,
+    "light": null
+  },
+  "cards": {
+    "stylesheet": "cards.css",
+    "defaultTheme": "dark",
+    "defaultTransition": "fade",
+    "bgDark": "#1b1e28",
+    "bgLight": "#ededeb",
+    "guides": true,
+    "rule": true
+  },
+  "reel": {
+    "preferredLook": "understated",
+    "preferredPalette": null
+  }
+}

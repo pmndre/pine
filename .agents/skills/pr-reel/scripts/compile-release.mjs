@@ -74,7 +74,149 @@ const MIME_TYPES = {
 	".svg": "image/svg+xml",
 	".json": "application/json; charset=utf-8",
 	".png": "image/png",
+	".jpg": "image/jpeg",
+	".jpeg": "image/jpeg",
+	".webp": "image/webp",
 };
+
+const BUILTIN_DIRECTIONS_DIR = path.join(CARDS_DIR, "directions");
+
+function expandHome(p) {
+	if (typeof p === "string" && p.startsWith("~/")) {
+		return path.join(os.homedir(), p.slice(2));
+	}
+	return p;
+}
+
+function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
+	const resolvedDir = path.resolve(dirPath);
+	const manifestPath = path.join(resolvedDir, "direction.json");
+	let manifest = null;
+	if (fs.existsSync(manifestPath)) {
+		manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+	}
+	const slug = manifest?.slug || fallbackSlug || path.basename(resolvedDir);
+	const stylesheet = manifest?.cards?.stylesheet || "cards.css";
+	if (stylesheet.includes("..") || path.isAbsolute(stylesheet)) {
+		throw new Error(`Art direction "${slug}" has an invalid cards.stylesheet path: ${stylesheet}`);
+	}
+	const cssPath = path.join(resolvedDir, stylesheet);
+	if (!fs.existsSync(cssPath) || !fs.statSync(cssPath).isFile()) {
+		throw new Error(`Art direction "${slug}" is missing stylesheet "${stylesheet}" in ${resolvedDir}`);
+	}
+	return {
+		slug,
+		name: manifest?.name || slug,
+		summary: manifest?.summary || "",
+		source,
+		dir: resolvedDir,
+		stylesheet,
+		cssPath,
+		manifestPath: manifest ? manifestPath : null,
+		polarity: manifest?.polarity || "dual",
+		defaultTheme: manifest?.cards?.defaultTheme || null,
+		defaultTransition: manifest?.cards?.defaultTransition || null,
+		bgDark: manifest?.cards?.bgDark || null,
+		bgLight: manifest?.cards?.bgLight || null,
+		preferredLook: manifest?.reel?.preferredLook || null,
+		preferredPalette: manifest?.reel?.preferredPalette || null,
+		manifest,
+	};
+}
+
+/**
+ * Lists all discoverable art directions from `--brand-dir` (live `pmndre/brand/directions/`)
+ * merged with the synced offline snapshot under `templates/cards/directions/`.
+ */
+export function listArtDirections({ brandDir = process.env.PINE_BRAND_DIR || null } = {}) {
+	const bySlug = new Map();
+	const scanDir = (rootDir, source) => {
+		if (!rootDir || !fs.existsSync(rootDir) || !fs.statSync(rootDir).isDirectory()) return;
+		for (const entry of fs.readdirSync(rootDir).sort()) {
+			if (entry.startsWith(".")) continue;
+			const full = path.join(rootDir, entry);
+			if (!fs.statSync(full).isDirectory()) continue;
+			if (!fs.existsSync(path.join(full, "direction.json")) && !fs.existsSync(path.join(full, "cards.css"))) {
+				continue;
+			}
+			bySlug.set(entry, readDirectionFromDir(full, source, entry));
+		}
+	};
+
+	scanDir(BUILTIN_DIRECTIONS_DIR, "builtin");
+	if (brandDir) {
+		scanDir(path.join(path.resolve(expandHome(brandDir)), "directions"), "brand-dir");
+	}
+	return [...bySlug.values()].sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/**
+ * Resolves an art direction (`--da <slug|path>`) from:
+ *   1. An explicit local directory (containing `cards.css` and optional `direction.json`) or single `.css` file
+ *   2. A named slug in `<brandDir>/directions/<slug>` (live `pmndre/brand`)
+ *   3. A named slug in the synced offline snapshot (`templates/cards/directions/<slug>`)
+ * Returns `null` when `daSpec` is omitted.
+ */
+export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_DIR || null } = {}) {
+	if (!daSpec || !String(daSpec).trim()) return null;
+	const raw = String(daSpec).trim();
+	const expanded = expandHome(raw);
+	const looksLikePath =
+		raw.startsWith(".") ||
+		raw.startsWith("/") ||
+		raw.startsWith("~/") ||
+		raw.includes(path.sep) ||
+		raw.endsWith(".css");
+
+	if (looksLikePath || fs.existsSync(expanded)) {
+		const target = path.resolve(expanded);
+		if (!fs.existsSync(target)) {
+			throw new Error(`Art direction path not found: ${raw}`);
+		}
+		const stat = fs.statSync(target);
+		if (stat.isFile()) {
+			if (!target.toLowerCase().endsWith(".css")) {
+				throw new Error(`Art direction file must be a .css stylesheet or a directory: ${raw}`);
+			}
+			const slug = path.basename(target, path.extname(target));
+			return {
+				slug,
+				name: slug,
+				summary: "",
+				source: "local-css",
+				dir: path.dirname(target),
+				stylesheet: path.basename(target),
+				cssPath: target,
+				manifestPath: null,
+				polarity: "dual",
+				defaultTheme: null,
+				defaultTransition: null,
+				bgDark: null,
+				bgLight: null,
+				preferredLook: null,
+				preferredPalette: null,
+				manifest: null,
+			};
+		}
+		return readDirectionFromDir(target, "local-dir");
+	}
+
+	if (brandDir) {
+		const brandCandidate = path.join(path.resolve(expandHome(brandDir)), "directions", raw);
+		if (fs.existsSync(brandCandidate) && fs.statSync(brandCandidate).isDirectory()) {
+			return readDirectionFromDir(brandCandidate, "brand-dir", raw);
+		}
+	}
+
+	const builtinCandidate = path.join(BUILTIN_DIRECTIONS_DIR, raw);
+	if (fs.existsSync(builtinCandidate) && fs.statSync(builtinCandidate).isDirectory()) {
+		return readDirectionFromDir(builtinCandidate, "builtin", raw);
+	}
+
+	const available = listArtDirections({ brandDir }).map((d) => d.slug);
+	const hint = available.length > 0 ? ` Available: ${available.join(", ")}.` : "";
+	throw new Error(`Unknown art direction "${raw}".${hint} Or pass a local directory / .css path.`);
+}
 
 const CHROME_CANDIDATES = [
 	process.env.CHROME_PATH,
@@ -334,9 +476,10 @@ export function buildXfadeFilterGraph(
 
 /**
  * Starts a local read-only HTTP server serving `templates/cards/` with optional
- * declined `tokensCssOverride` (from `derive-palette.mjs`) or `pmndre/brand` override.
+ * declined `tokensCssOverride` (from `derive-palette.mjs`), `pmndre/brand` override,
+ * and art direction (`direction`, served under `/da/*` and linked into card HTML).
  */
-function startCardServer(brandDir, tokensCssOverride = null) {
+function startCardServer(brandDir, tokensCssOverride = null, direction = null) {
 	const resolvedBrand =
 		brandDir && fs.existsSync(path.join(brandDir, "tokens/pine.css"))
 			? path.resolve(brandDir)
@@ -353,6 +496,29 @@ function startCardServer(brandDir, tokensCssOverride = null) {
 		if (pathname === "tokens.css" && tokensCssOverride) {
 			res.writeHead(200, { "Content-Type": MIME_TYPES[".css"] });
 			res.end(tokensCssOverride);
+			return;
+		}
+
+		// Serve active art direction stylesheet and any relative assets under /da/*
+		if (direction && pathname.startsWith("da/")) {
+			const rel = pathname.slice(3);
+			if (!rel || rel.includes("..")) {
+				res.writeHead(400).end("Bad Request");
+				return;
+			}
+			const daFile = path.resolve(direction.dir, rel);
+			const dirPrefix = direction.dir.endsWith(path.sep) ? direction.dir : `${direction.dir}${path.sep}`;
+			if (daFile !== direction.dir && !daFile.startsWith(dirPrefix)) {
+				res.writeHead(403).end("Forbidden");
+				return;
+			}
+			if (!fs.existsSync(daFile) || !fs.statSync(daFile).isFile()) {
+				res.writeHead(404).end("Not Found");
+				return;
+			}
+			const ext = path.extname(daFile).toLowerCase();
+			res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+			fs.createReadStream(daFile).pipe(res);
 			return;
 		}
 
@@ -378,6 +544,17 @@ function startCardServer(brandDir, tokensCssOverride = null) {
 			return;
 		}
 		const ext = path.extname(filePath).toLowerCase();
+		if (direction && ext === ".html") {
+			const safeSlug = String(direction.slug).replace(/[^a-zA-Z0-9_-]/g, "");
+			const cssHref = `./da/${direction.stylesheet.split("/").map(encodeURIComponent).join("/")}`;
+			const html = fs
+				.readFileSync(filePath, "utf8")
+				.replace(/<html\b([^>]*)>/i, `<html$1 data-da="${safeSlug}">`)
+				.replace(/<\/head>/i, `  <link rel="stylesheet" href="${cssHref}" />\n</head>`);
+			res.writeHead(200, { "Content-Type": MIME_TYPES[".html"] });
+			res.end(html);
+			return;
+		}
 		res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
 		fs.createReadStream(filePath).pipe(res);
 	});
@@ -420,9 +597,9 @@ function findChromeBinary() {
  * Renders one or more HTML title cards to exact `width x height` PNG files offline.
  * Uses Playwright Chromium when available, falling back to system Google Chrome `--headless=new`.
  */
-export async function renderCards(jobs, { width, height, brandDir = null, tokensCss = null }) {
+export async function renderCards(jobs, { width, height, brandDir = null, tokensCss = null, direction = null }) {
 	if (jobs.length === 0) return;
-	const { server, baseUrl } = await startCardServer(brandDir, tokensCss);
+	const { server, baseUrl } = await startCardServer(brandDir, tokensCss, direction);
 	try {
 		const pw = resolvePlaywright();
 		if (pw?.chromium) {
@@ -525,9 +702,10 @@ export async function compileReleaseVideo({
 	date = defaultDateLabel(),
 	surfaces = "mobile · tablet · desktop",
 	theme = "auto",
+	da = null,
 	format = "auto",
 	fps = 60,
-	transition = "fade",
+	transition = null,
 	transitionSec = null,
 	fadeSec = 0.42,
 	introSec = 2.2,
@@ -559,6 +737,7 @@ export async function compileReleaseVideo({
 	if (!VALID_THEMES.includes(themeMode)) {
 		throw new Error(`Unsupported --theme "${theme}". Expected one of: ${VALID_THEMES.join(", ")}`);
 	}
+	const resolvedDirection = resolveArtDirection(da, { brandDir });
 
 	const normalizedClips = clips.map((c, idx) => {
 		const obj = typeof c === "string" ? { path: c } : c;
@@ -606,40 +785,47 @@ export async function compileReleaseVideo({
 		brandMode,
 	});
 
-	// In `auto` polarity mode, choose Dark vs Light by polarity contrast / double inversion
-	// against the measured studio backdrop luminance of the release clips (`Y >= 128` bright
-	// studio + dark app UI -> `dark` cards; `Y < 128` dark studio + light app UI -> `light` cards).
+	// In `auto` polarity mode, honor an explicit fixed-polarity art direction first
+	// (`sculptural-basalt` -> `dark`, `sculptural-alabaster` -> `light`); otherwise choose
+	// Dark vs Light by polarity contrast / double inversion against the measured studio
+	// backdrop luminance of the release clips (`Y >= 128` -> `dark`, `Y < 128` -> `light`).
 	let effectiveBackdropLuminance = derivedPalette.backdropLuminance ?? null;
 	let resolvedTheme = themeMode;
 	if (themeMode === "auto") {
-		const isBaseline =
-			derivedPalette.source === "baseline" ||
-			derivedPalette.palette === "pmndre" ||
-			derivedPalette.palette === "pmndre-mtb";
-		if (isBaseline || derivedPalette.source === "media" || derivedPalette.source === "media-auto") {
-			resolvedTheme = derivedPalette.recommendedTheme || "dark";
+		if (resolvedDirection && (resolvedDirection.polarity === "dark" || resolvedDirection.polarity === "light")) {
+			resolvedTheme = resolvedDirection.polarity;
 		} else {
-			const measuredLum = measureBackdropLuminance(clipPaths);
-			if (measuredLum !== null) effectiveBackdropLuminance = measuredLum;
-			resolvedTheme = resolveRecommendedTheme({
-				backdropLuminance: effectiveBackdropLuminance,
-				look: derivedPalette.look,
-				seed: derivedPalette.studioSeed || derivedPalette.seed,
-				neutral: derivedPalette.neutral,
-				isBaseline,
-			});
+			const isBaseline =
+				derivedPalette.source === "baseline" ||
+				derivedPalette.palette === "pmndre" ||
+				derivedPalette.palette === "pmndre-mtb";
+			if (isBaseline || derivedPalette.source === "media" || derivedPalette.source === "media-auto") {
+				resolvedTheme = derivedPalette.recommendedTheme || "dark";
+			} else {
+				const measuredLum = measureBackdropLuminance(clipPaths);
+				if (measuredLum !== null) effectiveBackdropLuminance = measuredLum;
+				resolvedTheme = resolveRecommendedTheme({
+					backdropLuminance: effectiveBackdropLuminance,
+					look: derivedPalette.look,
+					seed: derivedPalette.studioSeed || derivedPalette.seed,
+					neutral: derivedPalette.neutral,
+					isBaseline,
+				});
+			}
 		}
 	}
 
-	const tr = resolveTransition(transition, resolvedTheme);
+	const effectiveTransitionName = transition || resolvedDirection?.defaultTransition || "fade";
+	const tr = resolveTransition(effectiveTransitionName, resolvedTheme);
 	const resolvedTransitionSec =
 		transitionSec !== null && transitionSec !== undefined
 			? Number(transitionSec)
-			: transition !== "fade" && fadeSec === 0.42
+			: effectiveTransitionName !== "fade" && fadeSec === 0.42
 				? tr.defaultSec
 				: Number(fadeSec ?? tr.defaultSec);
 	const activeTokens = derivedPalette.tokens[resolvedTheme];
-	const padColor = activeTokens?.bg || THEME_BG[resolvedTheme];
+	const directionBg = resolvedTheme === "light" ? resolvedDirection?.bgLight : resolvedDirection?.bgDark;
+	const padColor = directionBg || activeTokens?.bg || THEME_BG[resolvedTheme];
 
 	const target = resolveTargetDimensions(
 		format,
@@ -737,6 +923,7 @@ export async function compileReleaseVideo({
 				height: target.height,
 				brandDir,
 				tokensCss: derivedPalette.seed ? derivedPalette.css : null,
+				direction: resolvedDirection,
 			});
 			if (keepCardsDir) {
 				fs.mkdirSync(keepCardsDir, { recursive: true });
@@ -745,6 +932,9 @@ export async function compileReleaseVideo({
 				}
 				if (derivedPalette.seed) {
 					fs.writeFileSync(path.join(keepCardsDir, "tokens.css"), derivedPalette.css);
+				}
+				if (resolvedDirection) {
+					fs.copyFileSync(resolvedDirection.cssPath, path.join(keepCardsDir, `da-${resolvedDirection.slug}.css`));
 				}
 			}
 		}
@@ -829,6 +1019,18 @@ export async function compileReleaseVideo({
 			durationSec: finalProbe.durationSec || totalDurationSec,
 			themeMode,
 			theme: resolvedTheme,
+			da: resolvedDirection
+				? {
+						slug: resolvedDirection.slug,
+						name: resolvedDirection.name,
+						source: resolvedDirection.source,
+						dir: resolvedDirection.dir,
+						stylesheet: resolvedDirection.stylesheet,
+						polarity: resolvedDirection.polarity,
+						defaultTransition: resolvedDirection.defaultTransition,
+						preferredLook: resolvedDirection.preferredLook,
+					}
+				: null,
 			backdropLuminance: effectiveBackdropLuminance,
 			format: target.label,
 			transition: tr.name,
@@ -880,6 +1082,8 @@ function collectPositional(args) {
 		"--date",
 		"--surfaces",
 		"--theme",
+		"--da",
+		"--direction",
 		"--format",
 		"--fps",
 		"--transition",
@@ -930,6 +1134,8 @@ Options:
   --summary <text>       Short intro kicker (default: "<N> features")
   --date <text>          Intro date label (e.g. "dec 2026")
   --theme <auto|dark|light> Card polarity (default: auto polarity contrast — bright studio Y >= 128 -> dark, dark studio Y < 128 -> light)
+  --da <slug|path>       Art direction pack (e.g. swiss-flat, sculptural-basalt, sculptural-alabaster, or local dir / .css path; alias --direction)
+  --list-da              List available art directions from --brand-dir and synced offline snapshot, then exit
   --format <preset|WxH>  auto (match first clip), 16:9, 16:9-hd, 16:9-4k, 16:10, 4:3, 21:9, 1:1, 1:1-sd, 4:5, 9:16, 9:16-sd, or WxH
   --fps <n>              Output frame rate (default: 60)
   --transition <preset>  fade (default), dip, pixel, wipe, cover, cut
@@ -959,6 +1165,17 @@ async function runCli() {
 	const args = process.argv.slice(2);
 	if (args.length === 0 || args.includes("--help") || args.includes("-h")) {
 		console.log(HELP);
+		return;
+	}
+
+	const cliBrandDir = argValue(args, "--brand-dir") ?? process.env.PINE_BRAND_DIR ?? null;
+	if (args.includes("--list-da")) {
+		const list = listArtDirections({ brandDir: cliBrandDir });
+		for (const item of list) {
+			console.log(
+				`${item.slug}\t[${item.source}] polarity=${item.polarity} transition=${item.defaultTransition || "fade"} look=${item.preferredLook || "-"}\t${item.summary}`,
+			);
+		}
 		return;
 	}
 
@@ -995,9 +1212,10 @@ async function runCli() {
 		date: argValue(args, "--date") ?? manifest.date ?? defaultDateLabel(),
 		surfaces: argValue(args, "--surfaces") ?? manifest.surfaces ?? "mobile · tablet · desktop",
 		theme: argValue(args, "--theme") ?? manifest.theme ?? "auto",
+		da: argValue(args, "--da") ?? argValue(args, "--direction") ?? manifest.da ?? manifest.direction ?? null,
 		format: argValue(args, "--format") ?? manifest.format ?? "auto",
 		fps: numOr("--fps", manifest.fps ?? 60),
-		transition: argValue(args, "--transition") ?? manifest.transition ?? "fade",
+		transition: argValue(args, "--transition") ?? manifest.transition ?? null,
 		transitionSec: transitionSecArg !== null ? Number(transitionSecArg) : manifest.transitionSec ?? manifest.fadeSec ?? null,
 		introSec: numOr("--intro-sec", manifest.introSec ?? 2.2),
 		cardSec: numOr("--card-sec", manifest.cardSec ?? 1.7),

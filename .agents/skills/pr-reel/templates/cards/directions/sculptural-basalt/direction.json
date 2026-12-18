@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "slug": "sculptural-basalt",
+  "name": "Sculptural Basalt",
+  "summary": "Monolithic dark mineral slab with pure 90-degree relief, zero bevel, same-material surface, and low horizontal grazing E->W light.",
+  "polarity": "dark",
+  "surface": {
+    "kind": "sculptural-3d",
+    "material": "matte dark basalt",
+    "bevel": false,
+    "sameMaterialRelief": true,
+    "light": {
+      "direction": "E->W",
+      "elevationDeg": 10,
+      "angularSpreadDeg": 13.5,
+      "colorManagement": "AgX - Medium High Contrast"
+    }
+  },
+  "cards": {
+    "stylesheet": "cards.css",
+    "defaultTheme": "dark",
+    "defaultTransition": "dip",
+    "bgDark": "#14161b",
+    "bgLight": "#14161b",
+    "guides": false,
+    "rule": false
+  },
+  "reel": {
+    "preferredLook": "nocturne-desk",
+    "preferredPalette": null
+  }
+}

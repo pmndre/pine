@@ -145,7 +145,8 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 
 | Option (`compile-release.mjs`) | `social-post.mjs` flag | Default | Values / Notes |
 | --- | --- | --- | --- |
-| `--theme` | `--compile-theme` | `auto` | `auto` (polarity contrast: bright studio `Y >= 128` -> `dark`, dark studio `Y < 128` -> `light`, baseline -> `dark`) \| `dark` \| `light` |
+| `--theme` | `--compile-theme` | `auto` | `auto` (honors fixed-polarity `--da` first, else polarity contrast: bright studio `Y >= 128` -> `dark`, dark studio `Y < 128` -> `light`, baseline -> `dark`) \| `dark` \| `light` |
+| `--da` | `--compile-da` | `swiss-flat` (implicit) | Art direction pack slug from `pmndre/brand/directions/` or offline snapshot (`swiss-flat`, `sculptural-basalt`, `sculptural-alabaster`), or a local directory / `.css` file path (alias `--direction`; inspect with `--list-da`) |
 | `--format` | `--compile-format` | `auto` | `auto`, preset (`16:9`, `9:16`, `1:1`, `4:5`, ...), or `WxH` |
 | `--palette` | `--compile-palette` | `auto` | `auto`, `pmndre` (baseline), `pmndre-mtb`, or canonical studio slug |
 | `--harmony` | `--compile-harmony` | `auto` | `auto` (`expressive` for mineral studios `10<=C<42`, `aligned` for `C<10`, `analogous` for `C>=42`) \| `aligned` \| `analogous` \| `expressive` \| `split-complementary` \| `complementary` \| `complementary-full` \| `triadic` |
@@ -157,7 +158,7 @@ When multiple PRs land on `origin/next` within the **same upcoming unreleased cy
 | `--contrast` | `--compile-contrast` | `0.25` | `-1.0`..`1.0` (`0.25` guarantees WCAG AA+ on video cards; `0` for desktop-app parity) |
 | `--color-match` | `--compile-color-match` | `false` | Off by default per `4a63623` (enabling switches to M3 `content`, dividing neutral chroma by 8) |
 | `--brand-mode` | `--compile-brand-mode` | `harmonized` | `harmonized` (release-tinted accent) \| `locked` (`#5de4c7` / `#00765e`) |
-| `--transition` | `--compile-transition` | `fade` | `fade` \| `dip` \| `pixel` \| `wipe` \| `cover` \| `cut` |
+| `--transition` | `--compile-transition` | DA default or `fade` | `fade` \| `dip` \| `pixel` \| `wipe` \| `cover` \| `cut` |
 | `--transition-sec` | `--compile-transition-sec` | preset (`0.42` / `0.36` / `0`) | Transition duration in seconds (`--fade` kept as alias) |
 | `--fps` | `--fps` | `60` | Constant output framerate |
 
@@ -177,7 +178,9 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
   --manifest clips.json
 ```
 
-Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css` and `fonts/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (or the generated `derive-palette.mjs` CSS) is used automatically.
+Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css`, `fonts/`, and `directions/<slug>/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (including `templates/cards/directions/`) is used automatically.
+
+- **Art direction packs (`--da <slug|path>`)**: Each direction folder contains `direction.json` (polarity, default transition, padding matte color, and `reel.preferredLook` for matching 3D `device-reel` shots) plus `cards.css` (and any relative backdrop/grain assets, served at `./da/*` and linked after `card-base.css` with `data-da="<slug>"`). Run `--list-da` to list available directions, or pass a local directory / `.css` file (e.g. `--da ./my-da`) to test a new direction straight out of a `visual-ideation` session before promoting it into `pmndre/brand/directions/`.
 
 For PR-reel UI/keyboard SFX, consume the same `pmndre/brand` repository (`sound/pine-sound.mjs` and `sound/wav/*.wav`, generated from `tokens/pine.json` `"sound"`):
 

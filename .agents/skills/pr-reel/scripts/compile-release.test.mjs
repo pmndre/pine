@@ -12,8 +12,10 @@ import {
 	formatChapterTimestamps,
 	formatFfmetadataChapters,
 	formatTimestamp,
+	listArtDirections,
 	parseFormat,
 	probeVideo,
+	resolveArtDirection,
 	resolveTargetDimensions,
 	resolveTransition,
 } from "./compile-release.mjs";
@@ -355,6 +357,119 @@ test("compileReleaseVideo preserves stereo audio tracks when any clip carries au
 		});
 		assert.equal(res.hasAudio, true);
 		assert.equal(probeVideo(outAudio).hasAudio, true);
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("resolveArtDirection and listArtDirections resolve builtin snapshots, live brand-dir, and local paths", () => {
+	assert.equal(resolveArtDirection(null), null);
+	assert.equal(resolveArtDirection(""), null);
+
+	const builtins = listArtDirections({ brandDir: null });
+	const slugs = builtins.map((d) => d.slug);
+	assert.ok(slugs.includes("swiss-flat"));
+	assert.ok(slugs.includes("sculptural-basalt"));
+	assert.ok(slugs.includes("sculptural-alabaster"));
+
+	const basalt = resolveArtDirection("sculptural-basalt", { brandDir: null });
+	assert.equal(basalt.slug, "sculptural-basalt");
+	assert.equal(basalt.source, "builtin");
+	assert.equal(basalt.polarity, "dark");
+	assert.equal(basalt.defaultTransition, "dip");
+	assert.equal(basalt.preferredLook, "nocturne-desk");
+
+	assert.throws(() => resolveArtDirection("nonexistent-da", { brandDir: null }), /Unknown art direction/);
+
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-resolve-"));
+	try {
+		// Live --brand-dir takes precedence over builtin snapshot
+		const liveBrand = path.join(tmpDir, "brand");
+		const liveBasalt = path.join(liveBrand, "directions", "sculptural-basalt");
+		fs.mkdirSync(liveBasalt, { recursive: true });
+		fs.writeFileSync(path.join(liveBasalt, "cards.css"), "html { background: #101216; }\n");
+		fs.writeFileSync(
+			path.join(liveBasalt, "direction.json"),
+			JSON.stringify({
+				schemaVersion: 1,
+				slug: "sculptural-basalt",
+				name: "Live Basalt",
+				polarity: "dark",
+				cards: { stylesheet: "cards.css", defaultTheme: "dark", defaultTransition: "wipe" },
+			}),
+		);
+		const fromBrand = resolveArtDirection("sculptural-basalt", { brandDir: liveBrand });
+		assert.equal(fromBrand.source, "brand-dir");
+		assert.equal(fromBrand.name, "Live Basalt");
+		assert.equal(fromBrand.defaultTransition, "wipe");
+
+		// Local ad-hoc directory & single .css file
+		const localDir = path.join(tmpDir, "my-experimental-da");
+		fs.mkdirSync(localDir, { recursive: true });
+		fs.writeFileSync(path.join(localDir, "cards.css"), "html, body { background: #112233; }\n");
+		const fromLocalDir = resolveArtDirection(localDir);
+		assert.equal(fromLocalDir.source, "local-dir");
+		assert.equal(fromLocalDir.slug, "my-experimental-da");
+
+		const standaloneCss = path.join(tmpDir, "quick-test.css");
+		fs.writeFileSync(standaloneCss, "html, body { background: #221133; }\n");
+		const fromLocalCss = resolveArtDirection(standaloneCss);
+		assert.equal(fromLocalCss.source, "local-css");
+		assert.equal(fromLocalCss.slug, "quick-test");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("compileReleaseVideo applies --da art directions (polarity, default transition, and card CSS)", async () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-compile-da-"));
+	try {
+		const clip = path.join(tmpDir, "clip.mp4");
+		makeSyntheticClip(clip, { width: 640, height: 360, durationSec: 1.4, color: "0x232633" });
+
+		// 1. Canonical sculptural-basalt: fixes auto theme -> dark, defaults transition -> dip
+		const outBasalt = path.join(tmpDir, "basalt.mp4");
+		const cardsBasalt = path.join(tmpDir, "cards-basalt");
+		const rBasalt = await compileReleaseVideo({
+			clips: [{ path: clip, title: "sculptural basalt test" }],
+			outputPath: outBasalt,
+			tag: "v0.98.0",
+			theme: "auto",
+			da: "sculptural-basalt",
+			format: "640x360",
+			fps: 30,
+			introSec: 1.0,
+			cardSec: 0,
+			outroSec: 1.0,
+			keepCardsDir: cardsBasalt,
+		});
+		assert.equal(rBasalt.theme, "dark");
+		assert.equal(rBasalt.transition, "dip");
+		assert.equal(rBasalt.da.slug, "sculptural-basalt");
+		assert.equal(rBasalt.da.preferredLook, "nocturne-desk");
+		assert.ok(fs.existsSync(path.join(cardsBasalt, "00-intro.png")));
+		assert.ok(fs.existsSync(path.join(cardsBasalt, "da-sculptural-basalt.css")));
+
+		// 2. Explicit transition & local ad-hoc CSS override work cleanly
+		const customCss = path.join(tmpDir, "vivid-test.css");
+		fs.writeFileSync(customCss, "html, body { background: #101418 !important; }\n.guides { display: none; }\n");
+		const outCustom = path.join(tmpDir, "custom.mp4");
+		const rCustom = await compileReleaseVideo({
+			clips: [{ path: clip, title: "custom css test" }],
+			outputPath: outCustom,
+			tag: "v0.98.0",
+			theme: "dark",
+			da: customCss,
+			transition: "cut",
+			format: "640x360",
+			fps: 30,
+			introSec: 1.0,
+			cardSec: 0,
+			outroSec: 1.0,
+		});
+		assert.equal(rCustom.transition, "cut");
+		assert.equal(rCustom.da.slug, "vivid-test");
+		assert.equal(rCustom.da.source, "local-css");
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

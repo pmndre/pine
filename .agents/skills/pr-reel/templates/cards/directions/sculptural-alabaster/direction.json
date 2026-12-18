@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "slug": "sculptural-alabaster",
+  "name": "Sculptural Alabaster",
+  "summary": "Monolithic light alabaster plaster slab (pmnd.re twin) with pure 90-degree relief, zero bevel, same-material surface, and low horizontal grazing E->W light.",
+  "polarity": "light",
+  "surface": {
+    "kind": "sculptural-3d",
+    "material": "matte alabaster plaster",
+    "bevel": false,
+    "sameMaterialRelief": true,
+    "light": {
+      "direction": "E->W",
+      "elevationDeg": 11,
+      "angularSpreadDeg": 14.5,
+      "colorManagement": "AgX - Medium High Contrast"
+    }
+  },
+  "cards": {
+    "stylesheet": "cards.css",
+    "defaultTheme": "light",
+    "defaultTransition": "dip",
+    "bgDark": "#f4f4f2",
+    "bgLight": "#f4f4f2",
+    "guides": false,
+    "rule": false
+  },
+  "reel": {
+    "preferredLook": "understated",
+    "preferredPalette": null
+  }
+}
