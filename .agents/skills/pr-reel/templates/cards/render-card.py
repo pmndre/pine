@@ -1,13 +1,14 @@
-"""Dynamic Blender Cycles title-card renderer for sculptural Poimandre directions.
+"""Pine-specific Blender Cycles title-card renderer for sculptural directions.
 
-Renders one or more `intro` / `feature` / `outro` cards in a single Blender process
-using `studio.py` (exact same mineral slab, zero-bevel 90-degree extrusions, and
-grazing E->W physical sunlight as 3D `device-reel` shots).
+Owns ONLY Pine's video card templates (`intro.html`, `feature.html`, `outro.html`)
+and imports generic mineral/lighting primitives dynamically from `@pmndre/brand`'s
+`directions/sculptural/studio.py` (`--studio-module <path>` / `PINE_DA_STUDIO_MODULE`).
 
 Usage:
-  blender -b --python render-card.py -- --jobs jobs.json [--samples 48] [--engine CYCLES]
+  blender -b --python render-card.py -- --jobs jobs.json [--studio-module .../studio.py] [--samples 48] [--engine CYCLES]
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -17,10 +18,26 @@ import textwrap
 import bpy
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-if THIS_DIR not in sys.path:
-    sys.path.insert(0, THIS_DIR)
 
-import studio  # noqa: E402
+
+def _load_studio_module(studio_path=None, brand_dir=None):
+    candidates = [
+        studio_path,
+        os.environ.get("PINE_DA_STUDIO_MODULE"),
+        os.path.join(brand_dir, "directions", "sculptural", "studio.py") if brand_dir else None,
+        os.path.expanduser("~/code/pmndre/brand/directions/sculptural/studio.py"),
+        os.path.expanduser("~/.cache/pmndre-brand/directions/sculptural/studio.py"),
+    ]
+    resolved = next((p for p in candidates if p and os.path.isfile(p)), None)
+    if not resolved:
+        raise SystemExit("render-card.py: studio.py not found (pass --studio-module or --brand-dir)")
+    spec = importlib.util.spec_from_file_location("pmndre_brand_studio", resolved)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod, os.path.dirname(os.path.abspath(resolved))
+
+
+studio = None
 
 
 # Exact pixel-grid Pine chevron (`logos/pine-mark-centered-*.svg`, viewBox 280 0 520 520)
@@ -68,10 +85,8 @@ def _find_brand_font_woff2(filename, brand_dir=None):
     candidates = []
     if brand_dir:
         candidates.append(os.path.join(brand_dir, "fonts", filename))
-    # Inside pmndre/brand checkout (directions/<slug>/../../fonts/)
-    candidates.append(os.path.normpath(os.path.join(THIS_DIR, "..", "..", "fonts", filename)))
-    # Inside pr-reel offline snapshot (templates/cards/directions/<slug>/../../fonts/)
-    candidates.append(os.path.normpath(os.path.join(THIS_DIR, "..", "..", "fonts", filename)))
+    candidates.append(os.path.expanduser(os.path.join("~/code/pmndre/brand/fonts", filename)))
+    candidates.append(os.path.expanduser(os.path.join("~/.cache/pmndre-brand/fonts", filename)))
     for p in candidates:
         if os.path.isfile(p):
             return p
@@ -425,10 +440,11 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
 
         if subtitle:
             sub_y = title_top_y - lines * headline_size * 1.12 - S * 0.03
+            sub_wrapped = "\n".join(textwrap.wrap(subtitle, width=38 if aspect >= 1.1 else 26)[:2])
             _add_text(
                 scene,
                 "FeatSub",
-                subtitle,
+                sub_wrapped,
                 x=copy_x,
                 y=sub_y,
                 size=S * 0.042,
@@ -437,6 +453,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 font=f_reg,
                 align_x="LEFT",
                 align_y="TOP",
+                space_line=1.24,
             )
 
     elif template in ("wallpaper", "wallpaper.png", "wallpaper.html"):
@@ -616,7 +633,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
 
 def _parse_args(argv):
     args = argv[argv.index("--") + 1 :] if "--" in argv else []
-    out = {"jobs": None, "samples": None, "engine": None, "brand_dir": None, "polarity": None, "look": None}
+    out = {"jobs": None, "samples": None, "engine": None, "brand_dir": None, "polarity": None, "look": None, "studio_module": None}
     i = 0
     while i < len(args):
         k = args[i]
@@ -639,22 +656,29 @@ def _parse_args(argv):
         elif k == "--look":
             out["look"] = v
             i += 2
+        elif k == "--studio-module":
+            out["studio_module"] = v
+            i += 2
         else:
             i += 1
     return out
 
 
 def main():
+    global studio
     opts = _parse_args(sys.argv)
     if not opts["jobs"]:
         raise SystemExit("render-card.py: --jobs <jobs.json> is required")
     with open(opts["jobs"], "r", encoding="utf-8") as fh:
         payload = json.load(fh)
 
-    manifest = studio.load_direction_manifest(THIS_DIR)
+    brand_dir = opts["brand_dir"] or payload.get("brandDir")
+    studio_path = opts["studio_module"] or payload.get("studioModule")
+    studio, studio_dir = _load_studio_module(studio_path, brand_dir=brand_dir)
+
+    manifest = studio.load_direction_manifest(studio_dir)
     width = int(payload.get("width") or 1280)
     height = int(payload.get("height") or 720)
-    brand_dir = opts["brand_dir"] or payload.get("brandDir")
     polarity = opts["polarity"] or payload.get("polarity")
     look_spec = (
         opts["look"]
@@ -664,7 +688,7 @@ def main():
         or os.environ.get("PINE_DA_LOOK")
         or ("alabaster" if polarity == "light" else manifest.get("defaultLook"))
     )
-    look_manifest = studio.load_look_manifest(look_spec, direction_dir=THIS_DIR, brand_dir=brand_dir)
+    look_manifest = studio.load_look_manifest(look_spec, direction_dir=studio_dir, brand_dir=brand_dir)
     cfg = studio.preset_from_manifest(manifest, polarity_override=polarity, look_manifest=look_manifest or None)
 
     # Auto-scale samples for small preview renders unless explicitly overridden
