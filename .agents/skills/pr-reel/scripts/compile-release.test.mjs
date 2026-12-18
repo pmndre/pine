@@ -20,6 +20,11 @@ import {
 	resolveTransition,
 } from "./compile-release.mjs";
 import {
+	applyDaToBrief,
+	formatDaEnv,
+	resolveDaBundle,
+} from "./resolve-da.mjs";
+import {
 	buildYoutubeMetadata,
 	expandChaptersPlaceholder,
 	xWeightedLength,
@@ -377,7 +382,12 @@ test("resolveArtDirection and listArtDirections resolve builtin snapshots, live 
 	assert.equal(basalt.source, "builtin");
 	assert.equal(basalt.polarity, "dark");
 	assert.equal(basalt.defaultTransition, "dip");
-	assert.equal(basalt.preferredLook, "nocturne-desk");
+	assert.equal(basalt.look, "sculptural-basalt");
+	assert.ok(basalt.lookFile && fs.existsSync(basalt.lookFile));
+	assert.deepEqual(basalt.engine, { draft: "eevee", final: "cycles" });
+	assert.deepEqual(basalt.samples, { draft: 16, test: 32, final: 64 });
+	assert.equal(basalt.palette, "pmndre");
+	assert.equal(basalt.harmony, "aligned");
 
 	assert.throws(() => resolveArtDirection("nonexistent-da", { brandDir: null }), /Unknown art direction/);
 
@@ -446,9 +456,30 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 		assert.equal(rBasalt.theme, "dark");
 		assert.equal(rBasalt.transition, "dip");
 		assert.equal(rBasalt.da.slug, "sculptural-basalt");
-		assert.equal(rBasalt.da.preferredLook, "nocturne-desk");
+		assert.equal(rBasalt.da.look, "sculptural-basalt");
+		assert.deepEqual(rBasalt.da.engine, { draft: "eevee", final: "cycles" });
+		assert.equal(rBasalt.palette.name, "pmndre");
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "00-intro.png")));
 		assert.ok(fs.existsSync(path.join(cardsBasalt, "da-sculptural-basalt.css")));
+
+		// 1b. Explicit --palette overrides DA default palette
+		const outOverride = path.join(tmpDir, "basalt-override.mp4");
+		const rOverride = await compileReleaseVideo({
+			clips: [{ path: clip, title: "override test" }],
+			outputPath: outOverride,
+			tag: "v0.98.0",
+			theme: "auto",
+			da: "sculptural-basalt",
+			palette: "warm-ochre",
+			transition: "cut",
+			format: "640x360",
+			fps: 30,
+			introSec: 1.0,
+			cardSec: 0,
+			outroSec: 1.0,
+		});
+		assert.equal(rOverride.palette.name, "warm-ochre");
+		assert.equal(rOverride.transition, "cut");
 
 		// 2. Explicit transition & local ad-hoc CSS override work cleanly
 		const customCss = path.join(tmpDir, "vivid-test.css");
@@ -470,6 +501,55 @@ test("compileReleaseVideo applies --da art directions (polarity, default transit
 		assert.equal(rCustom.transition, "cut");
 		assert.equal(rCustom.da.slug, "vivid-test");
 		assert.equal(rCustom.da.source, "local-css");
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS for device-reel", () => {
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-resolve-da-"));
+	try {
+		const briefPath = path.join(tmpDir, "brief.json");
+		fs.writeFileSync(
+			briefPath,
+			JSON.stringify(
+				{
+					title: "Test DA reel",
+					output: "test-da-reel",
+					devices: [{ name: "laptop", model: "models/laptop.glb", colour: "silver", wallpaper: "the app" }],
+					story: [{ beat: "show", action: "opens the feature", device: "laptop" }],
+					duration_seconds: 8,
+					engine: { draft: "eevee", final: "eevee" },
+					look: "placeholder",
+					fidelity: { real: ["the app"], reproduced: [], elide: [] },
+					privacy: [],
+					delivery: { resolution: [1920, 1080], fps: 60, sound: false, end_card: "brand outro" },
+					credits: [{ asset: "laptop model" }],
+				},
+				null,
+				2,
+			),
+		);
+
+		const { brief, bundle } = applyDaToBrief(briefPath, "sculptural-basalt", { brandDir: null });
+		assert.deepEqual(brief.engine, { draft: "eevee", final: "cycles" });
+		assert.equal(brief.look, "sculptural-basalt");
+		assert.equal(bundle.samples.final, 64);
+		assert.ok(bundle.lookFile.endsWith("sculptural-basalt.md"));
+		assert.ok(fs.existsSync(bundle.lookFile));
+
+		const envText = formatDaEnv(bundle);
+		assert.match(envText, /export PINE_DA='sculptural-basalt'/);
+		assert.match(envText, /export REEL_LOOKS='/);
+		assert.match(envText, /export PINE_DA_ENGINE_FINAL='cycles'/);
+		assert.match(envText, /export PINE_DA_SAMPLES_FINAL='64'/);
+
+		// Verify persisted brief.json matches and that swiss-flat switches final engine to eevee
+		const persisted = JSON.parse(fs.readFileSync(briefPath, "utf8"));
+		assert.deepEqual(persisted.engine, { draft: "eevee", final: "cycles" });
+		const swissBundle = resolveDaBundle("swiss-flat", { brandDir: null });
+		assert.deepEqual(swissBundle.engine, { draft: "eevee", final: "eevee" });
+		assert.equal(swissBundle.look, "swiss-flat");
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

@@ -393,7 +393,7 @@ async function resolveVideoMedia(urls, { tmpDir, urlCache, compiledCache, fps = 
 				scheme: compileOpts.scheme || null,
 				contrast: compileOpts.contrast ?? 0.25,
 				colorMatch: Boolean(compileOpts.colorMatch),
-				brandMode: compileOpts.brandMode || "harmonized",
+				brandMode: compileOpts.brandMode || null,
 				titles: true,
 				brandDir: compileOpts.brandDir || process.env.PINE_BRAND_DIR || null,
 			});
@@ -1622,7 +1622,7 @@ async function main() {
 					scheme: compileSchemeFlag || plan.compile?.scheme || null,
 					contrast: compileContrastFlag != null ? Number(compileContrastFlag) : (plan.compile?.contrast ?? 0.25),
 					colorMatch: compileColorMatchFlag || Boolean(plan.compile?.colorMatch),
-					brandMode: compileBrandModeFlag || plan.compile?.brandMode || "harmonized",
+					brandMode: compileBrandModeFlag || plan.compile?.brandMode || null,
 					transition: compileTransitionFlag || plan.compile?.transition || null,
 					transitionSec:
 						compileTransitionSecFlag != null

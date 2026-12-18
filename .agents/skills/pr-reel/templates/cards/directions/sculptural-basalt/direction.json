@@ -26,7 +26,21 @@
     "rule": false
   },
   "reel": {
-    "preferredLook": "nocturne-desk",
-    "preferredPalette": null
+    "look": "sculptural-basalt",
+    "lookFile": "sculptural-basalt.md",
+    "engine": {
+      "draft": "eevee",
+      "final": "cycles"
+    },
+    "samples": {
+      "draft": 16,
+      "test": 32,
+      "final": 64
+    },
+    "palette": "pmndre",
+    "harmony": "aligned",
+    "brandMode": "harmonized",
+    "transition": "dip",
+    "soundKit": "muted"
   }
 }

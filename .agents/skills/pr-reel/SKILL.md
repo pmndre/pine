@@ -180,7 +180,21 @@ node .agents/skills/pr-reel/scripts/compile-release.mjs \
 
 Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tokens/pine.css`, `fonts/`, and `directions/<slug>/` from a local `pmndre/brand` checkout; otherwise the synced offline snapshot under `.agents/skills/pr-reel/templates/cards/` (including `templates/cards/directions/`) is used automatically.
 
-- **Art direction packs (`--da <slug|path>`)**: Each direction folder contains `direction.json` (polarity, default transition, padding matte color, and `reel.preferredLook` for matching 3D `device-reel` shots) plus `cards.css` (and any relative backdrop/grain assets, served at `./da/*` and linked after `card-base.css` with `data-da="<slug>"`). Run `--list-da` to list available directions, or pass a local directory / `.css` file (e.g. `--da ./my-da`) to test a new direction straight out of a `visual-ideation` session before promoting it into `pmndre/brand/directions/`.
+- **Art direction packs (`--da <slug|path>` — full 3D + 2D pipeline)**: Each direction under `pmndre/brand/directions/<slug>/` (or synced snapshot `templates/cards/directions/<slug>/`) is a complete pack: `direction.json` (polarity, 3D `engine: { draft, final }` `eevee`/`cycles`, `samples`, `palette`, `harmony`, `transition`, `soundKit`), `cards.css` (plus optional relative assets served at `./da/*`), and a `device-reel`-compatible `<slug>.md` look file.
+  - Apply a DA to both 3D `device-reel` shots and 2D title cards from one slug or local path (e.g. straight out of `visual-ideation`):
+
+```bash
+# 1. Inspect available DAs
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
+
+# 2. Apply engine (eevee/cycles) + look to the 3D brief and wire REEL_LOOKS
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/<slug>/brief.json
+eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
+reel-brief-check reel/<slug>/brief.json
+
+# 3. Compile release video with the same DA (inherits polarity, palette, harmony, transition, matte, cards.css)
+node .agents/skills/pr-reel/scripts/compile-release.mjs --da sculptural-basalt --out compiled.mp4 ...
+```
 
 For PR-reel UI/keyboard SFX, consume the same `pmndre/brand` repository (`sound/pine-sound.mjs` and `sound/wav/*.wav`, generated from `tokens/pine.json` `"sound"`):
 

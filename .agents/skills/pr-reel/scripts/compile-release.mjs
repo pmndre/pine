@@ -104,6 +104,20 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 	if (!fs.existsSync(cssPath) || !fs.statSync(cssPath).isFile()) {
 		throw new Error(`Art direction "${slug}" is missing stylesheet "${stylesheet}" in ${resolvedDir}`);
 	}
+	const reel = manifest?.reel || {};
+	const look = reel.look || reel.preferredLook || null;
+	const lookFileName = reel.lookFile || (look && fs.existsSync(path.join(resolvedDir, `${look}.md`)) ? `${look}.md` : null);
+	let lookFile = null;
+	if (lookFileName) {
+		if (lookFileName.includes("..") || path.isAbsolute(lookFileName)) {
+			throw new Error(`Art direction "${slug}" has an invalid reel.lookFile path: ${lookFileName}`);
+		}
+		const candidate = path.join(resolvedDir, lookFileName);
+		if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+			throw new Error(`Art direction "${slug}" is missing look file "${lookFileName}" in ${resolvedDir}`);
+		}
+		lookFile = candidate;
+	}
 	return {
 		slug,
 		name: manifest?.name || slug,
@@ -115,11 +129,19 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		manifestPath: manifest ? manifestPath : null,
 		polarity: manifest?.polarity || "dual",
 		defaultTheme: manifest?.cards?.defaultTheme || null,
-		defaultTransition: manifest?.cards?.defaultTransition || null,
+		defaultTransition: reel.transition || manifest?.cards?.defaultTransition || null,
 		bgDark: manifest?.cards?.bgDark || null,
 		bgLight: manifest?.cards?.bgLight || null,
-		preferredLook: manifest?.reel?.preferredLook || null,
-		preferredPalette: manifest?.reel?.preferredPalette || null,
+		look,
+		lookFile,
+		preferredLook: look,
+		engine: reel.engine || null,
+		samples: reel.samples || null,
+		palette: reel.palette ?? reel.preferredPalette ?? null,
+		preferredPalette: reel.palette ?? reel.preferredPalette ?? null,
+		harmony: reel.harmony || null,
+		brandMode: reel.brandMode || null,
+		soundKit: reel.soundKit || null,
 		manifest,
 	};
 }
@@ -193,8 +215,16 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				defaultTransition: null,
 				bgDark: null,
 				bgLight: null,
+				look: null,
+				lookFile: null,
 				preferredLook: null,
+				engine: null,
+				samples: null,
+				palette: null,
 				preferredPalette: null,
+				harmony: null,
+				brandMode: null,
+				soundKit: null,
 				manifest: null,
 			};
 		}
@@ -726,7 +756,7 @@ export async function compileReleaseVideo({
 	scheme = null,
 	contrast = 0.25,
 	colorMatch = false,
-	brandMode = "harmonized",
+	brandMode = null,
 	brandDir = process.env.PINE_BRAND_DIR || null,
 	keepCardsDir = null,
 }) {
@@ -766,15 +796,24 @@ export async function compileReleaseVideo({
 	].filter(Boolean);
 
 	const clipPaths = normalizedClips.map((c) => c.path);
+	const effectivePalette =
+		palette === "auto" && !seed && resolvedDirection?.palette ? resolvedDirection.palette : palette;
+	const effectiveHarmony =
+		harmony === "auto" && resolvedDirection?.harmony && resolvedDirection.harmony !== "auto"
+			? resolvedDirection.harmony
+			: harmony;
+	const effectiveLook = look || resolvedDirection?.look || null;
+	const effectiveBrandMode = brandMode || resolvedDirection?.brandMode || "harmonized";
+
 	const derivedPalette = await deriveReleasePalette({
 		seed,
 		secondary,
 		neutral,
 		neutralVariant,
 		tertiary,
-		palette,
-		harmony,
-		look,
+		palette: effectivePalette,
+		harmony: effectiveHarmony,
+		look: effectiveLook,
 		release: tag || null,
 		historyPaths: resolvedHistoryPaths,
 		mediaPaths: Array.isArray(fromMedia) ? fromMedia : fromMedia ? [fromMedia] : [],
@@ -782,7 +821,7 @@ export async function compileReleaseVideo({
 		scheme,
 		contrast,
 		colorMatch,
-		brandMode,
+		brandMode: effectiveBrandMode,
 	});
 
 	// In `auto` polarity mode, honor an explicit fixed-polarity art direction first
@@ -1028,7 +1067,15 @@ export async function compileReleaseVideo({
 						stylesheet: resolvedDirection.stylesheet,
 						polarity: resolvedDirection.polarity,
 						defaultTransition: resolvedDirection.defaultTransition,
-						preferredLook: resolvedDirection.preferredLook,
+						look: resolvedDirection.look,
+						lookFile: resolvedDirection.lookFile,
+						preferredLook: resolvedDirection.look,
+						engine: resolvedDirection.engine,
+						samples: resolvedDirection.samples,
+						palette: resolvedDirection.palette,
+						harmony: resolvedDirection.harmony,
+						brandMode: resolvedDirection.brandMode,
+						soundKit: resolvedDirection.soundKit,
 					}
 				: null,
 			backdropLuminance: effectiveBackdropLuminance,
@@ -1172,8 +1219,9 @@ async function runCli() {
 	if (args.includes("--list-da")) {
 		const list = listArtDirections({ brandDir: cliBrandDir });
 		for (const item of list) {
+			const eng = item.engine ? `${item.engine.draft}/${item.engine.final}` : "-";
 			console.log(
-				`${item.slug}\t[${item.source}] polarity=${item.polarity} transition=${item.defaultTransition || "fade"} look=${item.preferredLook || "-"}\t${item.summary}`,
+				`${item.slug}\t[${item.source}] polarity=${item.polarity} engine=${eng} look=${item.look || "-"} palette=${item.palette || "auto"} transition=${item.defaultTransition || "fade"}\t${item.summary}`,
 			);
 		}
 		return;
@@ -1234,7 +1282,7 @@ async function runCli() {
 		scheme: argValue(args, "--scheme") ?? manifest.scheme ?? null,
 		contrast: numOr("--contrast", manifest.contrast ?? 0.25),
 		colorMatch: args.includes("--color-match") || Boolean(manifest.colorMatch),
-		brandMode: argValue(args, "--brand-mode") ?? manifest.brandMode ?? "harmonized",
+		brandMode: argValue(args, "--brand-mode") ?? manifest.brandMode ?? null,
 		brandDir: argValue(args, "--brand-dir") ?? manifest.brandDir ?? process.env.PINE_BRAND_DIR ?? null,
 		keepCardsDir: argValue(args, "--keep-cards") ?? null,
 	});
