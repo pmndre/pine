@@ -439,6 +439,44 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 align_y="TOP",
             )
 
+    elif template in ("wallpaper", "wallpaper.png", "wallpaper.html"):
+        # Quiet monolithic mineral wallpaper: zero logo/text clutter.
+        # Two shallow 90-degree architectural ledges placed near the perimeter so grazing
+        # E->W light creates subtle relief visible around centered desktop windows and menubar.
+        _add_rect_block(
+            scene,
+            "WallTerraceEast",
+            frame_w * 0.28,
+            -frame_h * 0.60,
+            frame_w * 0.45,
+            frame_h * 1.20,
+            z0=0.0,
+            height=S * 0.022,
+            material=mat_slab,
+        )
+        _add_rect_block(
+            scene,
+            "WallTerraceSouthWest",
+            -frame_w * 0.60,
+            -frame_h * 0.60,
+            frame_w * 0.66,
+            frame_h * 0.34,
+            z0=0.0,
+            height=S * 0.014,
+            material=mat_slab,
+        )
+        _add_rect_block(
+            scene,
+            "WallPlinthNorth",
+            -frame_w * 0.14,
+            frame_h * 0.32,
+            frame_w * 0.30,
+            frame_h * 0.30,
+            z0=0.0,
+            height=S * 0.016,
+            material=mat_slab,
+        )
+
     else:
         # Outro: centered pure same-material 3D Pine chevron monolith + long E->W shadow
         mark_size = S * 0.34

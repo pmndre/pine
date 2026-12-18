@@ -523,7 +523,10 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 				{
 					title: "Test DA reel",
 					output: "test-da-reel",
-					devices: [{ name: "laptop", model: "models/laptop.glb", colour: "silver", wallpaper: "the app" }],
+					devices: [
+						{ name: "laptop", model: "models/laptop.glb", colour: "silver", wallpaper: "macOS Sonoma purple" },
+						{ name: "phone", model: "models/phone.glb", colour: "black", wallpaper: "the app, full screen" },
+					],
 					story: [{ beat: "show", action: "opens the feature", device: "laptop" }],
 					duration_seconds: 8,
 					engine: { draft: "eevee", final: "eevee" },
@@ -541,7 +544,10 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		const { brief, bundle } = applyDaToBrief(briefPath, "sculptural-basalt", { brandDir: null });
 		assert.deepEqual(brief.engine, { draft: "eevee", final: "cycles" });
 		assert.equal(brief.look, "sculptural-basalt");
+		assert.match(brief.devices[0].wallpaper, /basalt mineral/i);
+		assert.equal(brief.devices[1].wallpaper, "the app, full screen");
 		assert.equal(bundle.samples.final, 64);
+		assert.equal(bundle.wallpaper.color, "#14161b");
 		assert.ok(bundle.lookFile.endsWith("sculptural-basalt.md"));
 		assert.ok(fs.existsSync(bundle.lookFile));
 
@@ -550,6 +556,8 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		assert.match(envText, /export REEL_LOOKS='/);
 		assert.match(envText, /export PINE_DA_ENGINE_FINAL='cycles'/);
 		assert.match(envText, /export PINE_DA_SAMPLES_FINAL='64'/);
+		assert.match(envText, /export PINE_DA_WALLPAPER='Monolithic matte dark basalt/);
+		assert.match(envText, /export PINE_DA_WALLPAPER_COLOR='#14161b'/);
 
 		// Verify persisted brief.json matches and that swiss-flat switches final engine to eevee
 		const persisted = JSON.parse(fs.readFileSync(briefPath, "utf8"));

@@ -188,8 +188,9 @@ Pass `--brand-dir /path/to/pmndre/brand` (or `PINE_BRAND_DIR`) to pull live `tok
 # 1. Inspect available directions
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
 
-# 2. Apply engine (eevee/cycles) + look to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE
+# 2. Apply engine (eevee/cycles) + look + desktop wallpaper to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/<slug>/brief.json
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper reel/<slug>/assets/wallpaper.png --width 2560 --height 1600
 eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
 reel-brief-check reel/<slug>/brief.json
 

@@ -157,6 +157,20 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		studioModuleName && !studioModuleName.includes("..") && fs.existsSync(path.join(resolvedDir, studioModuleName))
 			? path.join(resolvedDir, studioModuleName)
 			: null;
+	let wallpaper = null;
+	if (reel.wallpaper && typeof reel.wallpaper === "object") {
+		const wpRendererName = reel.wallpaper.renderer || null;
+		const wpRendererPath =
+			wpRendererName && !wpRendererName.includes("..") && !path.isAbsolute(wpRendererName) && fs.existsSync(path.join(resolvedDir, wpRendererName))
+				? path.join(resolvedDir, wpRendererName)
+				: null;
+		wallpaper = {
+			description: reel.wallpaper.description || null,
+			color: reel.wallpaper.color || null,
+			renderer: wpRendererName,
+			rendererPath: wpRendererPath,
+		};
+	}
 	return {
 		slug,
 		name: manifest?.name || slug,
@@ -176,6 +190,7 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 		look,
 		lookFile,
 		studioModule,
+		wallpaper,
 		preferredLook: look,
 		engine: reel.engine || null,
 		samples: reel.samples || null,
@@ -262,6 +277,7 @@ export function resolveArtDirection(daSpec, { brandDir = process.env.PINE_BRAND_
 				look: null,
 				lookFile: null,
 				studioModule: null,
+				wallpaper: null,
 				preferredLook: null,
 				engine: null,
 				samples: null,
@@ -1171,6 +1187,7 @@ export async function compileReleaseVideo({
 						stylesheet: resolvedDirection.stylesheet,
 						renderer: resolvedDirection.renderer,
 						studioModule: resolvedDirection.studioModule,
+						wallpaper: resolvedDirection.wallpaper,
 						polarity: resolvedDirection.polarity,
 						defaultTransition: resolvedDirection.defaultTransition,
 						look: resolvedDirection.look,
