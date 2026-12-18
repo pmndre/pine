@@ -46,6 +46,7 @@
     "soundKit": "muted",
     "wallpaper": {
       "description": "Monolithic matte dark basalt mineral wallpaper (rendered from studio.py, no logo clutter, tidy dark menu bar)",
+      "source": "generate",
       "color": "#14161b",
       "renderer": "render-card.py"
     }

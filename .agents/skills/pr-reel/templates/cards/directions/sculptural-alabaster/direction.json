@@ -46,6 +46,7 @@
     "soundKit": "muted",
     "wallpaper": {
       "description": "Monolithic matte alabaster plaster wallpaper (rendered from studio.py, no logo clutter, tidy light menu bar)",
+      "source": "generate",
       "color": "#f4f4f2",
       "renderer": "render-card.py"
     }

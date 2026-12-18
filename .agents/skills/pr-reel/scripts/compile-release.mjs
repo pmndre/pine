@@ -166,6 +166,7 @@ function readDirectionFromDir(dirPath, source, fallbackSlug = null) {
 				: null;
 		wallpaper = {
 			description: reel.wallpaper.description || null,
+			source: reel.wallpaper.source || "auto",
 			color: reel.wallpaper.color || null,
 			renderer: wpRendererName,
 			rendererPath: wpRendererPath,

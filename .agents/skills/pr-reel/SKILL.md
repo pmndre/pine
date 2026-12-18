@@ -190,12 +190,57 @@ node .agents/skills/pr-reel/scripts/resolve-da.mjs --list
 
 # 2. Apply engine (eevee/cycles) + look + desktop wallpaper to the 3D brief and wire REEL_LOOKS + PINE_DA_STUDIO_MODULE
 node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/<slug>/brief.json
-node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper reel/<slug>/assets/wallpaper.png --width 2560 --height 1600
+# Wallpaper strategy: --wallpaper-source auto|generate|system|library|solid (default from direction.json)
+node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper reel/<slug>/assets/wallpaper.png --wallpaper-source auto --width 2560 --height 1600
 eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
 reel-brief-check reel/<slug>/brief.json
 
 # 3. Compile release video with the same direction (full = real Cycles cards; soft = fast CSS cards)
 node .agents/skills/pr-reel/scripts/compile-release.mjs --direction sculptural-basalt --direction-mode full --out compiled.mp4 ...
+```
+
+```mermaid
+block-beta
+  columns 3
+
+  block:ideation:3
+    columns 3
+    i1["1. Ideation (dotagents/visual-ideation)"]
+    i2["Diverge in real-world context"]
+    i3["Converge 2+1 + Pine Design pins"]
+  end
+
+  space down1<["lock direction"]>(down) space
+
+  block:brand:3
+    columns 4
+    b0["2. Brand Pack (pmndre/brand/directions/<slug>/)"]
+    b1["direction.json\npolarity, engine, samples, wallpaper"]
+    b2["studio.py + <slug>.md\nCycles shader, lighting, REEL_LOOKS"]
+    b3["render-card.py + cards.css\nDynamic 3D/2D cards + wallpaper"]
+  end
+
+  down2<["resolve-da.mjs"]>(down) space down3<["--direction / --direction-mode"]>(down)
+
+  block:scene3d:2
+    columns 2
+    s1["3a. 3D Shots (device-reel + Blender)"]
+    s2["brief.json engine/look + studio.py\n+ wallpaper (generate/system/library/solid)"]
+  end
+
+  block:cards2d:1
+    columns 1
+    c1["3b. Release Compile\ncompile-release.mjs\nCycles full or CSS soft + xfade"]
+  end
+
+  space down4<["ffmpeg + chapters + SFX"]>(down) space
+
+  block:publish:3
+    columns 3
+    p1["4. Delivery (social-post.mjs)"]
+    p2["X / LinkedIn / YouTube"]
+    p3["PR reel + Release compilation"]
+  end
 ```
 
 For PR-reel UI/keyboard SFX, consume the same `pmndre/brand` repository (`sound/pine-sound.mjs` and `sound/wav/*.wav`, generated from `tokens/pine.json` `"sound"`):

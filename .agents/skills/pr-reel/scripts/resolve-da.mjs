@@ -7,7 +7,7 @@
 //   node .agents/skills/pr-reel/scripts/resolve-da.mjs --list [--brand-dir <dir>]
 //   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt [--brand-dir <dir>]
 //   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --apply-brief reel/pr-580/brief.json
-//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper assets/wallpaper.png [--width 2560 --height 1600 --samples 32]
+//   node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --render-wallpaper assets/wallpaper.png [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
 //   eval "$(node .agents/skills/pr-reel/scripts/resolve-da.mjs --da sculptural-basalt --env)"
 
 import { execFileSync } from "node:child_process";
@@ -18,6 +18,15 @@ import { fileURLToPath } from "node:url";
 import { listArtDirections, resolveArtDirection } from "./compile-release.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
+
+export const VALID_WALLPAPER_SOURCES = ["auto", "generate", "system", "library", "solid"];
+
+const WALLPAPER_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".heic"]);
+const DEFAULT_SYSTEM_WALLPAPER_DIRS = [
+	"/System/Library/Desktop Pictures",
+	"/Library/Desktop Pictures",
+	"/usr/share/backgrounds",
+];
 
 function shellQuote(value) {
 	return `'${String(value).replaceAll("'", "'\\''")}'`;
@@ -126,50 +135,156 @@ function findBlenderBinary() {
 	return null;
 }
 
-/**
- * Renders a DA-harmonized desktop wallpaper PNG (`outPath`). Uses the direction's
- * Cycles `render-card.py` (`template: "wallpaper"`) when configured and Blender is
- * available, otherwise writes a clean matte color PNG matching `wallpaper.color`.
- */
-export function renderDaWallpaper(
-	outPath,
-	daSpec,
-	{ width = 2560, height = 1600, samples = null, brandDir = process.env.PINE_BRAND_DIR || null } = {},
-) {
-	const bundle = resolveDaBundle(daSpec, { brandDir });
-	const resolvedOut = path.resolve(outPath);
-	fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+function parseHexRgb(hex) {
+	const clean = String(hex || "").replace(/^#/, "");
+	if (!/^[0-9a-fA-F]{6}$/.test(clean)) return [27, 30, 40];
+	return [
+		Number.parseInt(clean.slice(0, 2), 16),
+		Number.parseInt(clean.slice(2, 4), 16),
+		Number.parseInt(clean.slice(4, 6), 16),
+	];
+}
 
-	const rendererPath = bundle.wallpaper?.rendererPath || null;
-	const blender = rendererPath ? findBlenderBinary() : null;
+function rgbLuminance([r, g, b]) {
+	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
 
-	if (rendererPath && blender) {
-		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-wallpaper-"));
+function perceptualRgbDistance(a, b) {
+	const rMean = (a[0] + b[0]) * 0.5;
+	const dr = a[0] - b[0];
+	const dg = a[1] - b[1];
+	const db = a[2] - b[2];
+	return Math.sqrt(
+		(2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db,
+	);
+}
+
+function listWallpaperCandidates(dirs, maxDepth = 2) {
+	const found = [];
+	const walk = (dir, depth) => {
+		if (!dir || depth > maxDepth || !fs.existsSync(dir)) return;
+		let entries;
 		try {
-			const jobsPath = path.join(tmpDir, "jobs.json");
-			const payload = {
-				width: Number(width),
-				height: Number(height),
-				brandDir: brandDir || null,
-				polarity: bundle.polarity === "light" ? "light" : "dark",
-				...(samples != null ? { samples: Number(samples) } : {}),
-				jobs: [{ template: "wallpaper", params: {}, outPath: resolvedOut }],
-			};
-			fs.writeFileSync(jobsPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-			execFileSync(blender, ["-b", "--python-exit-code", "1", "--python", rendererPath, "--", "--jobs", jobsPath], {
-				stdio: ["ignore", "pipe", "pipe"],
-				env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
-				timeout: 240_000,
-			});
-			if (fs.existsSync(resolvedOut)) {
-				return { outPath: resolvedOut, renderer: "blender", width: Number(width), height: Number(height), bundle };
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (entry.name.startsWith(".")) continue;
+			const full = path.join(dir, entry.name);
+			if (entry.isDirectory()) {
+				walk(full, depth + 1);
+			} else if (entry.isFile()) {
+				const ext = path.extname(entry.name).toLowerCase();
+				if (WALLPAPER_IMAGE_EXTS.has(ext)) found.push(full);
 			}
-		} finally {
-			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	};
+	for (const d of dirs) walk(d, 0);
+	return found.sort();
+}
+
+function sampleImageAverageRgb(filePath, tmpDir) {
+	const ext = path.extname(filePath).toLowerCase();
+	let inputPath = filePath;
+	if (ext === ".heic") {
+		if (process.platform !== "darwin") return null;
+		const thumb = path.join(tmpDir, `${path.basename(filePath, ext)}-${Math.random().toString(36).slice(2, 8)}.png`);
+		try {
+			execFileSync("sips", ["-Z", "32", "-s", "format", "png", filePath, "--out", thumb], {
+				stdio: ["ignore", "ignore", "ignore"],
+				timeout: 10_000,
+			});
+			inputPath = thumb;
+		} catch {
+			return null;
 		}
 	}
+	try {
+		const raw = execFileSync(
+			"ffmpeg",
+			["-v", "error", "-i", inputPath, "-vf", "scale=8:8:flags=area", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+			{ maxBuffer: 1024 * 1024, timeout: 10_000 },
+		);
+		if (!raw || raw.length < 3) return null;
+		let r = 0;
+		let g = 0;
+		let b = 0;
+		const px = Math.floor(raw.length / 3);
+		for (let i = 0; i < px * 3; i += 3) {
+			r += raw[i];
+			g += raw[i + 1];
+			b += raw[i + 2];
+		}
+		return [r / px, g / px, b / px];
+	} catch {
+		return null;
+	}
+}
 
-	const hex = bundle.wallpaper?.color || bundle.compileDefaults.bgDark || "#1b1e28";
+/**
+ * Picks the wallpaper in `searchDirs` whose average RGB + luminance best matches
+ * `targetHex` and `polarity`, returning `{ path, rgb, distance }` or `null`.
+ */
+export function pickMatchingWallpaper(targetHex, searchDirs, { polarity = "dark" } = {}) {
+	const candidates = listWallpaperCandidates(searchDirs);
+	if (candidates.length === 0) return null;
+	const targetRgb = parseHexRgb(targetHex);
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-wp-pick-"));
+	let best = null;
+	try {
+		for (const filePath of candidates) {
+			const rgb = sampleImageAverageRgb(filePath, tmpDir);
+			if (!rgb) continue;
+			let score = perceptualRgbDistance(rgb, targetRgb);
+			const lum = rgbLuminance(rgb);
+			if (polarity === "dark" && lum > 128) score += 160;
+			if (polarity === "light" && lum < 128) score += 160;
+			if (!best || score < best.score) {
+				best = { path: filePath, rgb: rgb.map((c) => Math.round(c)), score: Math.round(score * 10) / 10 };
+			}
+		}
+	} finally {
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+	return best;
+}
+
+function exportScaledWallpaper(sourcePath, outPath, width, height) {
+	const ext = path.extname(sourcePath).toLowerCase();
+	const tmpDir = ext === ".heic" ? fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-wp-conv-")) : null;
+	try {
+		let inputPath = sourcePath;
+		if (ext === ".heic") {
+			const converted = path.join(tmpDir, "converted.png");
+			execFileSync("sips", ["-s", "format", "png", sourcePath, "--out", converted], {
+				stdio: ["ignore", "ignore", "ignore"],
+				timeout: 30_000,
+			});
+			inputPath = converted;
+		}
+		execFileSync(
+			"ffmpeg",
+			[
+				"-y",
+				"-loglevel",
+				"error",
+				"-i",
+				inputPath,
+				"-vf",
+				`scale=${Number(width)}:${Number(height)}:force_original_aspect_ratio=increase:flags=lanczos,crop=${Number(width)}:${Number(height)}`,
+				"-frames:v",
+				"1",
+				outPath,
+			],
+			{ stdio: ["ignore", "pipe", "pipe"] },
+		);
+	} finally {
+		if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+	}
+}
+
+function renderSolidWallpaper(outPath, hex, width, height) {
 	execFileSync(
 		"ffmpeg",
 		[
@@ -182,11 +297,137 @@ export function renderDaWallpaper(
 			`color=c=${hex}:s=${Number(width)}x${Number(height)}:d=1`,
 			"-frames:v",
 			"1",
-			resolvedOut,
+			outPath,
 		],
 		{ stdio: ["ignore", "pipe", "pipe"] },
 	);
-	return { outPath: resolvedOut, renderer: "solid-fallback", color: hex, width: Number(width), height: Number(height), bundle };
+}
+
+/**
+ * Renders or selects a DA-harmonized desktop wallpaper PNG (`outPath`).
+ *
+ * `source` strategy (defaults to `bundle.wallpaper.source` or `"auto"`):
+ *   - `"generate"`: render dynamically via the direction's Cycles `render-card.py` (`template: "wallpaper"`), falling back to solid matte
+ *   - `"library"`: pick the closest perceptual color/polarity match from `wallpaperDir`
+ *   - `"system"`: pick the closest match from OS default wallpapers (`/System/Library/Desktop Pictures`, etc.), falling back to solid matte
+ *   - `"solid"`: write a flat matte PNG matching `wallpaper.color`
+ *   - `"auto"`: `library` (if `wallpaperDir` given) -> `generate` (if renderer + Blender) -> `system` -> `solid`
+ */
+export function renderDaWallpaper(
+	outPath,
+	daSpec,
+	{
+		width = 2560,
+		height = 1600,
+		samples = null,
+		source = null,
+		wallpaperDir = null,
+		brandDir = process.env.PINE_BRAND_DIR || null,
+	} = {},
+) {
+	const bundle = resolveDaBundle(daSpec, { brandDir });
+	const resolvedSource = String(source || bundle.wallpaper?.source || "auto").trim().toLowerCase();
+	if (!VALID_WALLPAPER_SOURCES.includes(resolvedSource)) {
+		throw new Error(
+			`Invalid wallpaper source "${resolvedSource}". Expected one of: ${VALID_WALLPAPER_SOURCES.join(", ")}`,
+		);
+	}
+	const resolvedOut = path.resolve(outPath);
+	fs.mkdirSync(path.dirname(resolvedOut), { recursive: true });
+	const targetHex = bundle.wallpaper?.color || bundle.compileDefaults.bgDark || "#1b1e28";
+	const polarity = bundle.polarity === "light" ? "light" : "dark";
+	const w = Number(width);
+	const h = Number(height);
+
+	const tryGenerate = () => {
+		const rendererPath = bundle.wallpaper?.rendererPath || null;
+		const blender = rendererPath ? findBlenderBinary() : null;
+		if (!rendererPath || !blender) return null;
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-da-wallpaper-"));
+		try {
+			const jobsPath = path.join(tmpDir, "jobs.json");
+			const payload = {
+				width: w,
+				height: h,
+				brandDir: brandDir || null,
+				polarity,
+				...(samples != null ? { samples: Number(samples) } : {}),
+				jobs: [{ template: "wallpaper", params: {}, outPath: resolvedOut }],
+			};
+			fs.writeFileSync(jobsPath, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+			execFileSync(blender, ["-b", "--python-exit-code", "1", "--python", rendererPath, "--", "--jobs", jobsPath], {
+				stdio: ["ignore", "pipe", "pipe"],
+				env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+				timeout: 240_000,
+			});
+			if (fs.existsSync(resolvedOut)) {
+				return { outPath: resolvedOut, source: resolvedSource, renderer: "blender", width: w, height: h, bundle };
+			}
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+		return null;
+	};
+
+	const tryPick = (dirs, kind) => {
+		const picked = pickMatchingWallpaper(targetHex, dirs, { polarity });
+		if (!picked) return null;
+		exportScaledWallpaper(picked.path, resolvedOut, w, h);
+		return {
+			outPath: resolvedOut,
+			source: resolvedSource,
+			renderer: kind,
+			pickedPath: picked.path,
+			pickedRgb: picked.rgb,
+			matchScore: picked.score,
+			width: w,
+			height: h,
+			bundle,
+		};
+	};
+
+	if (resolvedSource === "solid") {
+		renderSolidWallpaper(resolvedOut, targetHex, w, h);
+		return { outPath: resolvedOut, source: resolvedSource, renderer: "solid", color: targetHex, width: w, height: h, bundle };
+	}
+
+	if (resolvedSource === "library") {
+		if (!wallpaperDir) {
+			throw new Error('--wallpaper-dir <dir> is required when --wallpaper-source is "library"');
+		}
+		const res = tryPick([path.resolve(wallpaperDir)], "library");
+		if (!res) {
+			throw new Error(`No matching wallpaper images found in ${wallpaperDir}`);
+		}
+		return res;
+	}
+
+	if (resolvedSource === "system") {
+		const dirs = wallpaperDir ? [path.resolve(wallpaperDir), ...DEFAULT_SYSTEM_WALLPAPER_DIRS] : DEFAULT_SYSTEM_WALLPAPER_DIRS;
+		const res = tryPick(dirs, "system");
+		if (res) return res;
+		renderSolidWallpaper(resolvedOut, targetHex, w, h);
+		return { outPath: resolvedOut, source: resolvedSource, renderer: "solid-fallback", color: targetHex, width: w, height: h, bundle };
+	}
+
+	if (resolvedSource === "generate") {
+		const gen = tryGenerate();
+		if (gen) return gen;
+		renderSolidWallpaper(resolvedOut, targetHex, w, h);
+		return { outPath: resolvedOut, source: resolvedSource, renderer: "solid-fallback", color: targetHex, width: w, height: h, bundle };
+	}
+
+	// "auto": explicit library dir -> Cycles generator -> OS system wallpapers -> solid matte
+	if (wallpaperDir) {
+		const lib = tryPick([path.resolve(wallpaperDir)], "library");
+		if (lib) return lib;
+	}
+	const gen = tryGenerate();
+	if (gen) return gen;
+	const sys = tryPick(DEFAULT_SYSTEM_WALLPAPER_DIRS, "system");
+	if (sys) return sys;
+	renderSolidWallpaper(resolvedOut, targetHex, w, h);
+	return { outPath: resolvedOut, source: resolvedSource, renderer: "solid-fallback", color: targetHex, width: w, height: h, bundle };
 }
 
 /**
@@ -205,6 +446,7 @@ export function formatDaEnv(bundle) {
 	if (bundle.studioModule) lines.push(`export PINE_DA_STUDIO_MODULE=${shellQuote(bundle.studioModule)}`);
 	if (bundle.cardRenderer) lines.push(`export PINE_DA_CARD_RENDERER=${shellQuote(bundle.cardRenderer)}`);
 	if (bundle.wallpaper?.description) lines.push(`export PINE_DA_WALLPAPER=${shellQuote(bundle.wallpaper.description)}`);
+	if (bundle.wallpaper?.source) lines.push(`export PINE_DA_WALLPAPER_SOURCE=${shellQuote(bundle.wallpaper.source)}`);
 	if (bundle.wallpaper?.color) lines.push(`export PINE_DA_WALLPAPER_COLOR=${shellQuote(bundle.wallpaper.color)}`);
 	if (bundle.engine?.draft) lines.push(`export PINE_DA_ENGINE_DRAFT=${shellQuote(bundle.engine.draft)}`);
 	if (bundle.engine?.final) lines.push(`export PINE_DA_ENGINE_FINAL=${shellQuote(bundle.engine.final)}`);
@@ -222,7 +464,7 @@ function argValue(args, name) {
 const HELP = `Usage:
   resolve-da.mjs --list [--brand-dir <dir>]
   resolve-da.mjs --da <slug|path> [--brand-dir <dir>] [--apply-brief <brief.json>] [--env]
-  resolve-da.mjs --da <slug|path> --render-wallpaper <out.png> [--width 2560 --height 1600 --samples 32]
+  resolve-da.mjs --da <slug|path> --render-wallpaper <out.png> [--wallpaper-source auto|generate|system|library|solid] [--wallpaper-dir <dir>] [--width 2560 --height 1600 --samples 32]
 
 Resolves a Poimandre art direction into end-to-end 3D (device-reel engine/look/samples/wallpaper/REEL_LOOKS)
 and 2D (compile-release cards/palette/transition) settings.`;
@@ -253,8 +495,24 @@ function runCli() {
 		const height = Number(argValue(args, "--height") || 1600);
 		const samplesRaw = argValue(args, "--samples");
 		const samples = samplesRaw != null ? Number(samplesRaw) : null;
-		const res = renderDaWallpaper(renderWallpaperPath, daSpec, { width, height, samples, brandDir });
-		console.log(JSON.stringify({ outPath: res.outPath, renderer: res.renderer, width: res.width, height: res.height, da: res.bundle.slug }, null, 2));
+		const source = argValue(args, "--wallpaper-source") ?? argValue(args, "--wp-source");
+		const wallpaperDir = argValue(args, "--wallpaper-dir") ?? argValue(args, "--wp-dir");
+		const res = renderDaWallpaper(renderWallpaperPath, daSpec, { width, height, samples, source, wallpaperDir, brandDir });
+		console.log(
+			JSON.stringify(
+				{
+					outPath: res.outPath,
+					source: res.source,
+					renderer: res.renderer,
+					...(res.pickedPath ? { pickedPath: res.pickedPath, pickedRgb: res.pickedRgb, matchScore: res.matchScore } : {}),
+					width: res.width,
+					height: res.height,
+					da: res.bundle.slug,
+				},
+				null,
+				2,
+			),
+		);
 		return;
 	}
 

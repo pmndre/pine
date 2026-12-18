@@ -39,6 +39,7 @@
     "soundKit": "muted",
     "wallpaper": {
       "description": "Flat matte pmndre slate (#1b1e28) or warm paper (#ededeb) wallpaper, tidy menu bar",
+      "source": "auto",
       "color": "#1b1e28",
       "renderer": null
     }

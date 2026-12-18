@@ -22,6 +22,7 @@ import {
 import {
 	applyDaToBrief,
 	formatDaEnv,
+	renderDaWallpaper,
 	resolveDaBundle,
 } from "./resolve-da.mjs";
 import {
@@ -557,6 +558,7 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		assert.match(envText, /export PINE_DA_ENGINE_FINAL='cycles'/);
 		assert.match(envText, /export PINE_DA_SAMPLES_FINAL='64'/);
 		assert.match(envText, /export PINE_DA_WALLPAPER='Monolithic matte dark basalt/);
+		assert.match(envText, /export PINE_DA_WALLPAPER_SOURCE='generate'/);
 		assert.match(envText, /export PINE_DA_WALLPAPER_COLOR='#14161b'/);
 
 		// Verify persisted brief.json matches and that swiss-flat switches final engine to eevee
@@ -565,6 +567,56 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 		const swissBundle = resolveDaBundle("swiss-flat", { brandDir: null });
 		assert.deepEqual(swissBundle.engine, { draft: "eevee", final: "eevee" });
 		assert.equal(swissBundle.look, "swiss-flat");
+
+		// Verify configurable wallpaper sources: library picker (closest color/polarity match) & solid
+		const wpLib = path.join(tmpDir, "wp-library");
+		fs.mkdirSync(wpLib, { recursive: true });
+		for (const [name, hex] of [
+			["bright-yellow.png", "#ffe066"],
+			["deep-basalt.png", "#16181e"],
+			["soft-alabaster.png", "#f1f1ef"],
+		]) {
+			execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "lavfi", "-i", `color=c=${hex}:s=64x40:d=1`, "-frames:v", "1", path.join(wpLib, name)]);
+		}
+
+		const basaltWp = path.join(tmpDir, "out-basalt-wp.png");
+		const rLibDark = renderDaWallpaper(basaltWp, "sculptural-basalt", {
+			width: 160,
+			height: 100,
+			source: "library",
+			wallpaperDir: wpLib,
+			brandDir: null,
+		});
+		assert.equal(rLibDark.renderer, "library");
+		assert.ok(rLibDark.pickedPath.endsWith("deep-basalt.png"));
+		assert.ok(fs.existsSync(basaltWp));
+
+		const alabasterWp = path.join(tmpDir, "out-alabaster-wp.png");
+		const rLibLight = renderDaWallpaper(alabasterWp, "sculptural-alabaster", {
+			width: 160,
+			height: 100,
+			source: "library",
+			wallpaperDir: wpLib,
+			brandDir: null,
+		});
+		assert.equal(rLibLight.renderer, "library");
+		assert.ok(rLibLight.pickedPath.endsWith("soft-alabaster.png"));
+
+		const solidWp = path.join(tmpDir, "out-solid-wp.png");
+		const rSolid = renderDaWallpaper(solidWp, "swiss-flat", {
+			width: 160,
+			height: 100,
+			source: "solid",
+			brandDir: null,
+		});
+		assert.equal(rSolid.renderer, "solid");
+		assert.equal(rSolid.color, "#1b1e28");
+		assert.ok(fs.existsSync(solidWp));
+
+		assert.throws(
+			() => renderDaWallpaper(solidWp, "swiss-flat", { source: "invalid-source", brandDir: null }),
+			/Invalid wallpaper source/,
+		);
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}
