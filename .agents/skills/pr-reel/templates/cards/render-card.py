@@ -156,15 +156,13 @@ def _add_rect_block(scene, name, x, y, w, h, *, z0=0.0, height=0.08, material=No
 
 def _add_wordmark(scene, material, *, x0, y0, target_w, relief_h):
     scale = target_w / 3280.0
-    primary_h = relief_h
-    secondary_h = relief_h * 0.62
     for idx, poly in enumerate(WORDMARK_PRIMARY):
         pts = _svg_poly_to_world(poly, origin_x=x0, origin_y=y0, scale=scale, vb_h=800.0)
-        studio.extrude_polygon_2d(scene, f"WordmarkP_{idx}", pts, z0=0.0, height=primary_h, material=material)
+        studio.extrude_polygon_2d(scene, f"WordmarkP_{idx}", pts, z0=0.0, height=relief_h, material=material)
     for idx, (rx, ry, rw, rh) in enumerate(WORDMARK_SECONDARY):
         poly = [(rx, ry), (rx + rw, ry), (rx + rw, ry + rh), (rx, ry + rh)]
         pts = _svg_poly_to_world(poly, origin_x=x0, origin_y=y0, scale=scale, vb_h=800.0)
-        studio.extrude_polygon_2d(scene, f"WordmarkS_{idx}", pts, z0=0.0, height=secondary_h, material=material)
+        studio.extrude_polygon_2d(scene, f"WordmarkS_{idx}", pts, z0=0.0, height=relief_h, material=material)
     return 800.0 * scale
 
 
