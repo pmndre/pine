@@ -617,6 +617,62 @@ test("resolve-da applies 3D engine + look onto brief.json and wires REEL_LOOKS f
 			() => renderDaWallpaper(solidWp, "swiss-flat", { source: "invalid-source", brandDir: null }),
 			/Invalid wallpaper source/,
 		);
+
+		// Verify release-wide direction lock in check-variety.mjs + auto-inheritance in compileReleaseVideo
+		const histPath = path.join(tmpDir, "reel-performance.json");
+		fs.writeFileSync(
+			histPath,
+			JSON.stringify(
+				{
+					reels: [
+						{
+							pr: 601,
+							release: "v0.98.0",
+							direction: "sculptural-basalt",
+							palette: "cool-concrete",
+							look: "sculptural-basalt",
+							surface: "monolithic-basalt",
+							lighting: "grazing-ew",
+							backdrop: "basalt-monolith",
+							device: "iphone-17-pro",
+							theme: "github-dark",
+							mode: "3d",
+						},
+					],
+				},
+				null,
+				2,
+			),
+		);
+		const checkVarietyScript = path.resolve(path.dirname(new URL(import.meta.url).pathname), "check-variety.mjs");
+		const showOut = JSON.parse(
+			execFileSync("node", [checkVarietyScript, "--history", histPath, "--release", "v0.98.0", "--show"], {
+				encoding: "utf8",
+			}),
+		);
+		assert.equal(showOut.lockedByRelease.direction, "sculptural-basalt");
+		let rejected = false;
+		try {
+			execFileSync("node", [
+				checkVarietyScript,
+				"--history",
+				histPath,
+				"--release",
+				"v0.98.0",
+				"--candidate",
+				JSON.stringify({
+					direction: "sculptural-alabaster",
+					palette: "cool-concrete",
+					look: "sculptural-basalt",
+					surface: "monolithic-basalt",
+					lighting: "grazing-ew",
+					backdrop: "basalt-monolith",
+				}),
+			]);
+		} catch {
+			rejected = true;
+		}
+		assert.equal(rejected, true, "check-variety must reject a mismatched direction within the same release");
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 	}

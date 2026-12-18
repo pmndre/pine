@@ -827,6 +827,37 @@ function defaultDateLabel() {
 	return `${months[d.getMonth()]} ${d.getFullYear()}`;
 }
 
+function inferDirectionFromHistory(historyPaths, releaseTag) {
+	if (!releaseTag || !Array.isArray(historyPaths) || historyPaths.length === 0) return null;
+	const normTag = String(releaseTag).trim().toLowerCase().replace(/^v/, "");
+	for (const p of historyPaths) {
+		if (!p || !fs.existsSync(p)) continue;
+		let data;
+		try {
+			data = JSON.parse(fs.readFileSync(p, "utf8"));
+		} catch {
+			continue;
+		}
+		const records = Array.isArray(data)
+			? data
+			: Array.isArray(data?.reels)
+				? data.reels
+				: Array.isArray(data?.entries)
+					? data.entries
+					: Object.values(data?.prs || {});
+		for (let i = records.length - 1; i >= 0; i--) {
+			const rec = records[i];
+			if (!rec || typeof rec !== "object") continue;
+			if (rec.retired || String(rec.status || "").toLowerCase() === "retired") continue;
+			const recRel = String(rec.release || rec.targetRelease || "").trim().toLowerCase().replace(/^v/, "");
+			if (!recRel || recRel !== normTag) continue;
+			const dir = rec.direction || rec.da || null;
+			if (dir && String(dir).trim()) return String(dir).trim();
+		}
+	}
+	return null;
+}
+
 /**
  * Compiles a release compilation video with optional Pine brand Intro, Feature intertitles,
  * Outro, and pure cross-fade transitions across any supported video format.
@@ -880,7 +911,13 @@ export async function compileReleaseVideo({
 	if (!VALID_DA_MODES.includes(resolvedDaMode)) {
 		throw new Error(`Unsupported --da-mode "${daMode}". Expected one of: ${VALID_DA_MODES.join(", ")}`);
 	}
-	const resolvedDirection = resolveArtDirection(da, { brandDir });
+	const resolvedHistoryPaths = [
+		...(Array.isArray(historyPaths) ? historyPaths : historyPaths ? [historyPaths] : []),
+		...(Array.isArray(history) ? history : history ? [history] : []),
+	].filter(Boolean);
+
+	const effectiveDaSpec = da || inferDirectionFromHistory(resolvedHistoryPaths, tag);
+	const resolvedDirection = resolveArtDirection(effectiveDaSpec, { brandDir });
 	const strictDa = Boolean(resolvedDirection && resolvedDaMode === "full");
 
 	const normalizedClips = clips.map((c, idx) => {
@@ -903,11 +940,6 @@ export async function compileReleaseVideo({
 			probe,
 		};
 	});
-
-	const resolvedHistoryPaths = [
-		...(Array.isArray(historyPaths) ? historyPaths : historyPaths ? [historyPaths] : []),
-		...(Array.isArray(history) ? history : history ? [history] : []),
-	].filter(Boolean);
 
 	const clipPaths = normalizedClips.map((c) => c.path);
 	const effectivePalette =
