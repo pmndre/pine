@@ -193,10 +193,11 @@ def _add_text(
 ):
     if not body:
         return None
+    extrude_val = float(extrude)
     curve = bpy.data.curves.new(name, type="FONT")
     curve.body = str(body)
     curve.size = float(size)
-    curve.extrude = float(extrude) * 0.5
+    curve.extrude = extrude_val * 0.5 if extrude_val > 0.0 else 0.0
     curve.bevel_depth = 0.0
     curve.align_x = align_x
     curve.align_y = align_y
@@ -205,7 +206,12 @@ def _add_text(
     if font is not None:
         curve.font = font
     obj = bpy.data.objects.new(name, curve)
-    obj.location = (x, y, z0 + float(extrude) * 0.5)
+    if extrude_val > 0.0:
+        obj.location = (x, y, z0 + extrude_val * 0.5)
+    else:
+        # Flush printed ink on the mineral slab: razor-sharp small mono/subtitles with zero soft shadow halo
+        obj.location = (x, y, z0 + 0.0005)
+        obj.visible_shadow = False
     obj.data.materials.append(material)
     scene.collection.objects.link(obj)
     return obj
@@ -306,7 +312,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=meta_x,
                 y=meta_y + S * 0.052,
                 size=S * 0.036,
-                extrude=S * 0.003,
+                extrude=0.0,
                 material=mat_ink,
                 font=f_mono,
                 align_x=meta_align,
@@ -321,7 +327,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=meta_x,
                 y=meta_y,
                 size=S * 0.034,
-                extrude=S * 0.003,
+                extrude=0.0,
                 material=mat_dim,
                 font=f_mono,
                 align_x=meta_align,
@@ -412,7 +418,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=copy_x,
                 y=title_top_y + S * 0.065,
                 size=S * 0.036,
-                extrude=S * 0.003,
+                extrude=0.0,
                 material=mat_dim,
                 font=f_mono,
                 align_x="LEFT",
@@ -446,7 +452,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
                 x=copy_x,
                 y=sub_y,
                 size=S * 0.042,
-                extrude=S * 0.002,
+                extrude=0.0,
                 material=mat_dim,
                 font=f_reg,
                 align_x="LEFT",
@@ -617,7 +623,7 @@ def _build_card_scene(job, cfg, fonts, *, width, height, samples, engine):
             x=0.0,
             y=-S * 0.255,
             size=S * 0.038,
-            extrude=S * 0.003,
+            extrude=0.0,
             material=mat_dim,
             font=f_mono,
             align_x="CENTER",
