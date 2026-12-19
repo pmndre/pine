@@ -45,6 +45,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { mediaSrcSet } from "@/lib/media-variant";
 import {
 	ANNOTATION_COLORS,
 	type Annotation,
@@ -1981,15 +1982,21 @@ export function LightboxDialog({
 												>
 													{isFailed ? (
 														<ImageOffIcon className="size-4 shrink-0" aria-hidden />
-													) : (
-														<img
-															src={slide.src}
-															alt=""
-															draggable={false}
-															onError={() => markFailed(key)}
-															className={cn("size-full object-cover select-none", isActive && "rounded-sm")}
-														/>
-													)}
+													) : (() => {
+														const slideSrcSet = mediaSrcSet(slide.src);
+														return (
+															<img
+																src={slide.src}
+																srcSet={slideSrcSet}
+																sizes={slideSrcSet ? "auto, 48px" : undefined}
+																loading="lazy"
+																alt=""
+																draggable={false}
+																onError={() => markFailed(key)}
+																className={cn("size-full object-cover select-none", isActive && "rounded-sm")}
+															/>
+														);
+													})()}
 													{hasNotes ? (
 														<span
 															aria-hidden
@@ -2292,6 +2299,8 @@ export function useGalleryRegistration(
 /** Clickable image attachment card (stock `Attachment` + `AttachmentTrigger`) that opens in the lightbox dialog. */
 export function ImageLightboxAttachment({
 	src,
+	srcSet,
+	sizes,
 	alt = "",
 	ariaLabel,
 	size,
@@ -2306,6 +2315,8 @@ export function ImageLightboxAttachment({
 	onAttachMany,
 }: {
 	src: string;
+	srcSet?: string;
+	sizes?: string;
 	alt?: string;
 	ariaLabel?: string;
 	size?: "default" | "sm" | "xs";
@@ -2333,12 +2344,14 @@ export function ImageLightboxAttachment({
 		onAttachMany,
 	});
 	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
+	const thumbSrcSet = srcSet ?? mediaSrcSet(src);
+	const thumbSizes = thumbSrcSet ? (sizes ?? (size === "xs" ? "auto, 48px" : size === "sm" ? "auto, 96px" : "auto, 120px")) : undefined;
 
 	if (gallery) {
 		return (
 			<Attachment ref={triggerRef} size={size} orientation={orientation} className={className} onContextMenu={onContextMenu}>
 				<AttachmentMedia variant="image">
-					<img src={src} alt={alt} draggable={false} />
+					<img src={src} sizes={thumbSizes} srcSet={thumbSrcSet} loading="lazy" alt={alt} draggable={false} />
 				</AttachmentMedia>
 				{alt ? (
 					<AttachmentContent>
@@ -2357,7 +2370,7 @@ export function ImageLightboxAttachment({
 			trigger={
 				<Attachment size={size} orientation={orientation} className={className} onContextMenu={onContextMenu}>
 					<AttachmentMedia variant="image">
-						<img src={src} alt={alt} draggable={false} />
+						<img src={src} sizes={thumbSizes} srcSet={thumbSrcSet} loading="lazy" alt={alt} draggable={false} />
 					</AttachmentMedia>
 					{alt ? (
 						<AttachmentContent>
@@ -2383,6 +2396,8 @@ export function ImageLightboxAttachment({
 /** Clickable image that opens enlarged in a zoomable, annotatable lightbox dialog. */
 export function ImageLightboxTrigger({
 	src,
+	srcSet,
+	sizes,
 	alt = "",
 	ariaLabel,
 	draggable,
@@ -2396,6 +2411,8 @@ export function ImageLightboxTrigger({
 	onAttachMany,
 }: {
 	src: string;
+	srcSet?: string;
+	sizes?: string;
 	alt?: string;
 	ariaLabel?: string;
 	draggable?: boolean;
@@ -2422,6 +2439,8 @@ export function ImageLightboxTrigger({
 		onAttachMany,
 	});
 	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
+	const thumbSrcSet = srcSet ?? mediaSrcSet(src);
+	const thumbSizes = thumbSrcSet ? (sizes ?? "(max-width: 480px) 92vw, 448px") : undefined;
 
 	if (gallery) {
 		return (
@@ -2432,7 +2451,7 @@ export function ImageLightboxTrigger({
 				onClick={() => gallery.openSlide(id)}
 				className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
 			>
-				<img className={imageClassName} src={src} alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
+				<img className={imageClassName} src={src} sizes={thumbSizes} srcSet={thumbSrcSet} loading="lazy" alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
 			</button>
 		);
 	}
@@ -2451,7 +2470,7 @@ export function ImageLightboxTrigger({
 						/>
 					}
 				>
-					<img className={imageClassName} src={src} alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
+					<img className={imageClassName} src={src} sizes={thumbSizes} srcSet={thumbSrcSet} loading="lazy" alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
 				</DialogTrigger>
 			}
 			src={src}
