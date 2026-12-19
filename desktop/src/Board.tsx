@@ -72,7 +72,7 @@ export function formatBoardProgress(p: Pick<BoardProgress, "current" | "total" |
 /** Slim weighted global progress bar for a board's active wave (reuses StepsCapsule's Progress grammar). */
 export function BoardProgressBar({ tasks, className }: { tasks: readonly BoardOverallTask[]; className?: string }) {
 	const summary = boardOverallProgress(tasks);
-	if (!summary || summary.total <= 1) return null;
+	if (!summary) return null;
 	return (
 		<Progress value={summary.pct} className={cn("w-full gap-1.5 text-foreground", PROGRESS_STYLE, className)}>
 			<ProgressLabel className="text-xs">Progress</ProgressLabel>

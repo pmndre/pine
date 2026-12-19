@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { boardOverallProgress } from "../../src/boards.ts";
 import type { BoardItem } from "./api.ts";
 import { BoardList, BoardProgressBar } from "./Board.tsx";
 
@@ -8,19 +7,16 @@ const meta = {
 	component: BoardList,
 	parameters: { layout: "fullscreen" },
 	decorators: [
-		(Story, { args }) => {
-			const showBar = (boardOverallProgress(args.view.tasks)?.total ?? 0) > 1;
-			return (
-				<div className="flex h-150 max-w-130 flex-col border-r">
-					{showBar ? (
-						<div className="border-b border-line-soft px-2.5 py-1.5" data-slot="board-bar">
-							<BoardProgressBar tasks={args.view.tasks} />
-						</div>
-					) : null}
-					<Story />
-				</div>
-			);
-		},
+		(Story, { args }) => (
+			<div className="flex h-150 max-w-130 flex-col border-r">
+				{args.view.tasks.length ? (
+					<div className="border-b border-line-soft px-2.5 py-1.5" data-slot="board-bar">
+						<BoardProgressBar tasks={args.view.tasks} />
+					</div>
+				) : null}
+				<Story />
+			</div>
+		),
 	],
 } satisfies Meta<typeof BoardList>;
 export default meta;
