@@ -9,6 +9,7 @@ import {
 	ImageOffIcon,
 	PaperclipIcon,
 	PencilIcon,
+	RotateCwIcon,
 	SquareIcon,
 	Trash2Icon,
 	TypeIcon,
@@ -95,6 +96,7 @@ import {
 	zoomCameraAt,
 } from "@/lib/pan-zoom";
 import { cn } from "@/lib/utils";
+import { store, useSignal } from "@/model";
 import { anchorOf, MAX_SHARE_FILES, shareIcon } from "@/share";
 import { shortcut } from "@/text";
 
@@ -2417,7 +2419,7 @@ export function ImageLightboxTrigger({
 	ariaLabel?: string;
 	draggable?: boolean;
 	imageClassName?: string;
-	onContextMenu?: React.MouseEventHandler<HTMLImageElement>;
+	onContextMenu?: React.MouseEventHandler<HTMLElement>;
 	resolveSourceBlob?: () => Promise<Blob>;
 	onCopy?: (blob: Blob) => Promise<void>;
 	onShare?: (blob: Blob, name: string, anchor?: { x: number; y: number; width: number; height: number }) => Promise<void>;
@@ -2426,21 +2428,90 @@ export function ImageLightboxTrigger({
 	onAttachMany?: (files: File[]) => Promise<void>;
 }) {
 	const [open, setOpen] = useState(false);
+	const [failed, setFailed] = useState(false);
+	const [attempt, setAttempt] = useState(0);
+	const [prevSrc, setPrevSrc] = useState(src);
 	const buttonRef = useRef<HTMLButtonElement>(null);
-	const { gallery, id } = useGalleryRegistration(buttonRef, {
-		src,
-		alt,
-		onContextMenu,
-		resolveSourceBlob,
-		onCopy,
-		onShare,
-		onShareMany,
-		onAttach,
-		onAttachMany,
+	const imgRef = useRef<HTMLImageElement>(null);
+	if (src !== prevSrc) {
+		setPrevSrc(src);
+		setFailed(false);
+		setAttempt(0);
+	}
+
+	const retry = useCallback(() => {
+		setFailed(false);
+		setAttempt((n) => n + 1);
+	}, []);
+
+	useSignal("reconnected", () => {
+		if (failed || (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth === 0)) retry();
 	});
+
+	const { gallery, id } = useGalleryRegistration(
+		buttonRef,
+		failed
+			? null
+			: {
+					src,
+					alt,
+					onContextMenu,
+					resolveSourceBlob,
+					onCopy,
+					onShare,
+					onShareMany,
+					onAttach,
+					onAttachMany,
+				},
+	);
 	const label = ariaLabel || (alt ? `Enlarge ${alt}` : "Enlarge picture");
 	const thumbSrcSet = srcSet ?? mediaSrcSet(src);
 	const thumbSizes = thumbSrcSet ? (sizes ?? "(max-width: 480px) 92vw, 448px") : undefined;
+
+	if (failed) {
+		const offline = !store.connected;
+		return (
+			<span
+				data-slot="image-error"
+				onContextMenu={onContextMenu}
+				className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+			>
+				<ImageOffIcon className="size-4 shrink-0" />
+				<span>{offline ? "Waiting to reconnect…" : "Could not load image"}</span>
+				{offline ? null : (
+					<Button
+						type="button"
+						variant="outline"
+						size="xs"
+						onClick={(e) => {
+							e.stopPropagation();
+							retry();
+						}}
+					>
+						<RotateCwIcon data-icon="inline-start" />
+						Retry
+					</Button>
+				)}
+			</span>
+		);
+	}
+
+	const img = (
+		<img
+			ref={imgRef}
+			key={attempt}
+			className={imageClassName}
+			src={src}
+			sizes={thumbSizes}
+			srcSet={thumbSrcSet}
+			loading="lazy"
+			alt={alt}
+			draggable={draggable}
+			onLoad={() => setFailed(false)}
+			onError={() => setFailed(true)}
+			onContextMenu={onContextMenu}
+		/>
+	);
 
 	if (gallery) {
 		return (
@@ -2451,7 +2522,7 @@ export function ImageLightboxTrigger({
 				onClick={() => gallery.openSlide(id)}
 				className="block max-w-full cursor-zoom-in rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
 			>
-				<img className={imageClassName} src={src} sizes={thumbSizes} srcSet={thumbSrcSet} loading="lazy" alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
+				{img}
 			</button>
 		);
 	}
@@ -2470,7 +2541,7 @@ export function ImageLightboxTrigger({
 						/>
 					}
 				>
-					<img className={imageClassName} src={src} sizes={thumbSizes} srcSet={thumbSrcSet} loading="lazy" alt={alt} draggable={draggable} onContextMenu={onContextMenu} />
+					{img}
 				</DialogTrigger>
 			}
 			src={src}
