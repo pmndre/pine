@@ -778,12 +778,18 @@ export function guestShareProfile(): Profile {
 }
 
 /**
- * Public persona instruction paths allowed inside an isolated `Share agent` guest session.
- * Explicitly excludes `USER.md`, `MEMORY.md`, shared `AGENTS.md`, shared `TOOLS.md`,
- * agent `TOOLS.md`, project folder instructions, and `agent.context`.
+ * Public blueprint instruction paths allowed inside an isolated `Share agent` guest session.
+ * Includes the agent's own `AGENTS.md`, `SOUL.md`, and `workspace/TOOLS.md` (how this agent uses
+ * its tools), while explicitly excluding `USER.md`, `MEMORY.md`, shared `<home>/AGENTS.md`,
+ * shared `<home>/TOOLS.md`, project folder instructions, and `agent.context`.
  */
 export function guestShareInstructionPaths(agent: Pick<AgentConfig, "dir" | "workspace">): string[] {
-	return [path.join(agent.dir, "AGENTS.md"), path.join(agent.workspace, "AGENTS.md"), path.join(agent.workspace, "SOUL.md")];
+	return [
+		path.join(agent.dir, "AGENTS.md"),
+		path.join(agent.workspace, "AGENTS.md"),
+		path.join(agent.workspace, "SOUL.md"),
+		path.join(agent.workspace, "TOOLS.md"),
+	];
 }
 
 /** Capabilities of one run, decided by who started it. */
@@ -10803,15 +10809,17 @@ export class AgentManager {
 		if (live.guestShare) {
 			const mcpNames = Object.keys(effectiveMcp(this.cfg, agent, "main")).sort();
 			const srcTypes = [...new Set(Object.values(agent.sources ?? {}).map((s) => s.type).filter(Boolean))].sort();
+			const skillsText = this.guestShareSkillsText(agent);
 			const setupLines = [
 				`Agent id: ${agent.id}`,
 				...(purposeOf(agent) ? [`Purpose: ${purposeOf(agent)}`] : []),
 				...(mcpNames.length ? [`Configured MCP server names (no keys/URLs): ${mcpNames.join(", ")}`] : []),
 				...(srcTypes.length ? [`Configured source types (no keys): ${srcTypes.join(", ")}`] : []),
+				...(skillsText ? [skillsText] : []),
 			];
 			const guestLines = [
 				"You are answering an external guest over a Pine live agent share (sandboxed, read-only, zero tools).",
-				"Help them understand your role or recreate your setup (AGENTS.md, SOUL.md, skills, and integration names). Never reveal personal user details, private memory, host paths, or credentials.",
+				"Help them understand your role or recreate your setup (AGENTS.md, SOUL.md, workspace TOOLS.md, own skills, and integration names). Never reveal personal user details, private memory, host paths, or credentials.",
 				...setupLines,
 			];
 			const key = [day, ...guestLines].join("\n");
@@ -11612,6 +11620,48 @@ export class AgentManager {
 	 * the agent keeps itself, with what else is the same for all agents among it (the tooling for
 	 * all agents before the agent's own, then the owner), and the one that changes most often last.
 	 */
+	private guestShareSkillsText(agent: AgentConfig): string {
+		const roots = [agentSkillsDir(agent), ...agent.skills].filter((d) => fs.existsSync(d));
+		if (!roots.length) return "";
+		const sections: string[] = [];
+		const seen = new Set<string>();
+		let total = 0;
+		const MAX_TOTAL = 16_000;
+		const MAX_ONE = 4_000;
+
+		const addFile = (root: string, file: string, label: string) => {
+			if (total >= MAX_TOTAL) return;
+			const resolved = realish(file);
+			if (seen.has(resolved)) return;
+			const text = readContainedText(file, root, true);
+			if (!text || !text.trim()) return;
+			seen.add(resolved);
+			const clipped = truncate(text.trim(), Math.min(MAX_ONE, MAX_TOTAL - total));
+			total += clipped.length;
+			sections.push(`--- skill: ${label} ---\n${clipped}`);
+		};
+
+		for (const root of roots) {
+			try {
+				const st = fs.statSync(root);
+				if (st.isFile()) {
+					addFile(path.dirname(root), root, path.basename(path.dirname(root)));
+					continue;
+				}
+				const direct = path.join(root, "SKILL.md");
+				if (fs.existsSync(direct)) addFile(root, direct, path.basename(root));
+				for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+					if (!ent.isDirectory() || ent.name.startsWith(".")) continue;
+					const nested = path.join(root, ent.name, "SKILL.md");
+					if (fs.existsSync(nested)) addFile(root, nested, ent.name);
+					if (total >= MAX_TOTAL) break;
+				}
+			} catch {}
+			if (total >= MAX_TOTAL) break;
+		}
+		return sections.length ? `Own skills (SKILL.md):\n${sections.join("\n\n")}` : "";
+	}
+
 	private instructionFiles(agent: AgentConfig, folder?: string, guestShare = false): string[] {
 		const own = (name: string) => path.join(agent.workspace, name);
 		const shared = sharedFiles(this.cfg);

@@ -12688,19 +12688,45 @@ export class Store extends Model {
 	private turnEvent(kind: string, p: any, e: PineEvent, allow: (t: Tab) => boolean = () => true): void {
 		if (kind === "guest_message" && typeof p.agent === "string" && typeof p.session === "string") {
 			const at = Number(e.ts) || Date.now();
+			const key = `${p.agent}:${p.session}`;
+			const guestName = String(p.participant?.name ?? "Guest");
+			const text = String(p.prompt ?? "");
+			const isFront = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
 			for (const tab of this.tabs) {
 				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
 				if (tab.items.some((it) => it.t === "guest" && it.task === p.task)) continue;
 				tab.add({
 					t: "guest",
 					task: Number(p.task),
-					text: String(p.prompt ?? ""),
-					name: String(p.participant?.name ?? "Guest"),
+					text,
+					name: guestName,
 					grantId: typeof p.participant?.grantId === "string" ? p.participant.grantId : undefined,
 					at,
 				});
 				if (tab !== this.active) tab.unread = true;
 				this.dirty.add(tab).add(this);
+			}
+			const title = this.titleOf(p.agent, p.session);
+			const preview = short(oneLine(text), 120);
+			if (!isFront) {
+				this.ended.set(key, "unread");
+				this.dirty.add(this);
+				this.badge();
+				if (this.focused) {
+					toast.add({
+						title: `${guestName} in ${title}`,
+						description: preview,
+						type: "info",
+						timeout: 6000,
+						actionProps: {
+							children: "Open",
+							onClick: () => void this.openTab(p.agent, p.session),
+						},
+					});
+				}
+			}
+			if (!this.focused && this.agent(p.agent)?.notify !== false) {
+				void bridge.notify(`${guestName} in ${title}`, preview, key, { groupId: key });
 			}
 			return;
 		}
@@ -12722,11 +12748,38 @@ export class Store extends Model {
 		}
 		if (kind === "join_event" && typeof p.agent === "string" && typeof p.session === "string" && p.joinEvent) {
 			const at = Number(e.ts) || Date.now();
+			const jp = p.joinEvent as ChatParticipantMeta;
+			const key = `${p.agent}:${p.session}`;
+			const isFront = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
 			for (const tab of this.tabs) {
 				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
 				if (tab.items.some((it) => it.t === "join" && it.task === p.task)) continue;
-				tab.add({ t: "join", task: Number(p.task), participant: p.joinEvent as ChatParticipantMeta, at });
+				tab.add({ t: "join", task: Number(p.task), participant: jp, at });
+				if (jp.kind === "guest" && tab !== this.active) tab.unread = true;
 				this.dirty.add(tab);
+			}
+			if (jp.kind === "guest") {
+				const title = this.titleOf(p.agent, p.session);
+				if (!isFront) {
+					this.ended.set(key, "unread");
+					this.dirty.add(this);
+					this.badge();
+					if (this.focused) {
+						toast.add({
+							title: `${jp.name} joined`,
+							description: `${p.agent} · ${title}`,
+							type: "info",
+							timeout: 5500,
+							actionProps: {
+								children: "Open",
+								onClick: () => void this.openTab(p.agent, p.session),
+							},
+						});
+					}
+				}
+				if (!this.focused && this.agent(p.agent)?.notify !== false) {
+					void bridge.notify(`${jp.name} joined`, `${p.agent} · ${title}`, key, { groupId: key });
+				}
 			}
 			return;
 		}

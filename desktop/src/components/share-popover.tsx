@@ -190,7 +190,7 @@ function ShareCreateBody({
 
 				<TabsContent value="agent" className="flex flex-col">
 					<div className="px-3.5 pb-3 text-xs leading-relaxed text-muted-foreground">
-						Let someone invite <span className="font-medium text-foreground">{agent}</span> into their chat. Shares its persona (<code className="text-[11px]">AGENTS.md</code>, <code className="text-[11px]">SOUL.md</code>), skills, and integration names — read-only, with no access to your chats, memory, files, tools, or keys.
+						Let someone invite <span className="font-medium text-foreground">{agent}</span> into their chat. Shares its blueprint (<code className="text-[11px]">AGENTS.md</code>, <code className="text-[11px]">SOUL.md</code>, <code className="text-[11px]">TOOLS.md</code>, own skills, and integration names) — read-only, with no access to your chats, memory, shared setup, files, tools, or keys.
 					</div>
 				</TabsContent>
 			</Tabs>

@@ -483,8 +483,9 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			"/home/.pine/agents/social/AGENTS.md",
 			"/home/.pine/agents/social/workspace/AGENTS.md",
 			"/home/.pine/agents/social/workspace/SOUL.md",
+			"/home/.pine/agents/social/workspace/TOOLS.md",
 		]);
-		for (const forbidden of ["USER.md", "MEMORY.md", "TOOLS.md"]) {
+		for (const forbidden of ["USER.md", "MEMORY.md", "/home/.pine/AGENTS.md", "/home/.pine/TOOLS.md"]) {
 			assert.ok(!paths.some((p) => p.endsWith(forbidden)), `guestShareInstructionPaths must never include ${forbidden}`);
 		}
 
