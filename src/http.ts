@@ -820,9 +820,7 @@ export class HttpServer {
 				}
 
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const participantNote = this.manager.unseenParticipantContext(parts[1], sessionName);
-				const effectivePrompt = participantNote ? `${participantNote}\n\n${cleanPrompt}` : cleanPrompt;
-				const task = this.manager.submit({ agent: parts[1], prompt: effectivePrompt, shown: effectivePrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined });
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				if (body.cancelOnDisconnect) res.once("close", () => !res.writableEnded && this.manager.cancel(task.id));
