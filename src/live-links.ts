@@ -107,7 +107,7 @@ export function formatHotRoomInstruction(opts: {
 			.join(", ");
 		const by = opts.speakerName ? ` by ${opts.speakerName}` : "";
 		const othersNote = otherHandles
-			? ` Other agents in room: ${otherHandles}. To hand the next turn to another agent, @-mention their handle (stop @-mentioning once finished).`
+			? ` Other agents in room: ${otherHandles}. Only write @handle when you actually want that agent to take the next turn right now; use plain names without @ when just referring to them (and stop @-mentioning once finished).`
 			: "";
 		const capNote = opts.finalHop
 			? " This is the last automatic agent hop for this exchange — wrap up without @-mentioning another agent."

@@ -61,7 +61,7 @@ import { type HandedFile, handedText, placeFiles } from "./handover.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
 import { type GuestSnapshot, MAX_HOT_ROOM_AGENTS, MAX_SHARE_MEDIA_BYTES, type ShareManager, sniffShareMedia } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
-import { type ChatParticipantMeta, formatHotRoomInstruction, matchMentionedRoomAgents, type PromptTarget } from "./live-links.ts";
+import { type ChatParticipantMeta, formatHotRoomInstruction, matchMentionedRoomAgents, type PromptTarget, type RoomAgentInfo } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
@@ -1057,7 +1057,7 @@ export class AgentManager {
 	shares?: ShareManager;
 	remoteShares?: RemoteShareManager;
 	/** Per-room bounded agent-to-agent `@mention` chain state (reset on every human message or cancel). */
-	private roomChains = new Map<string, { generation: number; hops: number; inFlight: Set<string> }>();
+	private roomChains = new Map<string, RoomChainState>();
 	/** Outgoing files collected via `give_files` during an incoming peer delegate task, keyed by task id. */
 	private peerOutgoingFiles = new Map<number, HandedFile[]>();
 	private modelRuntime!: ModelRuntime;
@@ -8856,11 +8856,11 @@ export class AgentManager {
 		return tailText(redacted, 4000);
 	}
 
-	private roomChainOf(agentId: string, session: string): { generation: number; hops: number; inFlight: Set<string> } {
+	private roomChainOf(agentId: string, session: string): RoomChainState {
 		const key = `${agentId}\0${session}`;
 		let state = this.roomChains.get(key);
 		if (!state) {
-			state = { generation: 1, hops: 0, inFlight: new Set() };
+			state = { generation: 1, hops: 0, inFlight: new Set(), pending: new Map() };
 			this.roomChains.set(key, state);
 		}
 		return state;
@@ -8872,6 +8872,7 @@ export class AgentManager {
 		state.generation += 1;
 		state.hops = 0;
 		state.inFlight.clear();
+		state.pending.clear();
 		return state.generation;
 	}
 
@@ -8882,6 +8883,7 @@ export class AgentManager {
 		if (!state) return;
 		state.generation += 1;
 		state.inFlight.clear();
+		state.pending.clear();
 	}
 
 	/** Current generation for `(agentId, session)`. */
@@ -8995,66 +8997,155 @@ export class AgentManager {
 			const k = keyOf(a);
 			if (k === opts.speakerKey) return false;
 			if (opts.excludeKeys?.has(k)) return false;
-			if (chain.inFlight.has(k)) return false;
 			if (a.owner === "host") return Boolean(this.cfg.agents[a.id]);
 			return Boolean(a.online && a.grantId);
 		});
 		if (!mentioned.length) return triggered;
 
-		const hostName = os.hostname().replace(/\.local$/i, "");
-		const roomTitle = this.nameOf(opts.agent, opts.session) ?? opts.session;
-		const guests = this.shares.guestNames(opts.agent, opts.session);
-
 		for (const target of mentioned.slice(0, 2)) {
 			if (chain.generation !== gen || chain.hops >= MAX_AGENT_ROOM_HOPS) break;
 			const targetKey = keyOf(target);
-			chain.hops += 1;
-			const finalHop = chain.hops >= MAX_AGENT_ROOM_HOPS;
-			chain.inFlight.add(targetKey);
-			triggered.add(targetKey);
-
-			const roomInstruction = formatHotRoomInstruction({
-				myName: target.id,
-				myOwner: target.ownerName,
-				roomTitle,
-				hostName,
-				guests,
-				roomAgents: roster,
-				ambient: false,
-				directMention: true,
+			const hop: PendingRoomHop = {
+				agent: opts.agent,
+				session: opts.session,
+				text: cleanText,
+				speakerKey: opts.speakerKey,
 				speakerName: opts.speakerName,
-				finalHop,
-			});
+				sourceTrust: opts.sourceTrust,
+				grantId: opts.grantId,
+				generation: gen,
+			};
+			// If this target is busy right now (e.g. reacting to a bystander's mid-rally message), queue 1 latest handoff
+			// instead of dropping it so it runs immediately after with fresh roomContext.
+			if (chain.inFlight.has(targetKey)) {
+				chain.pending.set(targetKey, hop);
+				triggered.add(targetKey);
+				continue;
+			}
+			triggered.add(targetKey);
+			this.dispatchRoomAgentHop(chain, target, targetKey, roster, hop);
+		}
 
-			if (target.owner === "host") {
-				const targetCfg = this.cfg.agents[target.id];
-				if (!targetCfg) {
-					chain.inFlight.delete(targetKey);
-					continue;
-				}
-				const runUntrusted = opts.sourceTrust !== "owner";
-				void (async () => {
-					let nextText = "";
-					let nextTrust: "owner" | "untrusted" = runUntrusted ? "untrusted" : "owner";
-					this.shares?.setRoomAgentWorking(opts.agent, opts.session, { agentId: targetCfg.id, ownerName: hostName, active: true });
-					try {
-						if (runUntrusted) {
-							const roomContext = this.roomContextForGuest(opts.agent, opts.session);
-							const res = await this.askGuestAgent({
-								agent: targetCfg.id,
-								grantId: opts.grantId ?? "room",
-								guestName: opts.speakerName,
-								text: cleanText,
-								roomContext,
-								roomInstruction,
-								ambient: false,
-								signal: AbortSignal.timeout(90_000),
-							});
-							if (res.silent || silent(res.answer) || !res.answer.trim()) return;
-							const answer = this.bus.redact ? this.bus.redact(res.answer) : res.answer;
+		return triggered;
+	}
+
+	/** Drain a queued `@mention` handoff for `targetKey` once its current turn finishes (fetches fresh roster & context). */
+	private drainPendingRoomHop(agentId: string, session: string, targetKey: string, gen: number): void {
+		if (!this.shares?.hasChatGuests(agentId, session)) return;
+		const chain = this.roomChainOf(agentId, session);
+		if (chain.generation !== gen || chain.hops >= MAX_AGENT_ROOM_HOPS || chain.inFlight.has(targetKey)) return;
+		const pending = chain.pending.get(targetKey);
+		if (!pending || pending.generation !== gen) return;
+		chain.pending.delete(targetKey);
+		const roster = this.shares.roomAgents(agentId, session);
+		const target = roster.find((a) => `${a.owner}:${a.grantId ?? ""}:${a.id}` === targetKey);
+		if (!target) return;
+		if (target.owner === "host" && !this.cfg.agents[target.id]) return;
+		if (target.owner === "guest" && (!target.online || !target.grantId)) return;
+		this.dispatchRoomAgentHop(chain, target, targetKey, roster, pending);
+	}
+
+	private dispatchRoomAgentHop(
+		chain: RoomChainState,
+		target: RoomAgentInfo,
+		targetKey: string,
+		roster: RoomAgentInfo[],
+		hop: PendingRoomHop,
+	): void {
+		const { agent, session, text: cleanText, speakerName, sourceTrust, grantId: hopGrantId, generation: gen } = hop;
+		if (chain.generation !== gen || chain.hops >= MAX_AGENT_ROOM_HOPS) return;
+		chain.hops += 1;
+		const finalHop = chain.hops >= MAX_AGENT_ROOM_HOPS;
+		chain.inFlight.add(targetKey);
+
+		const hostName = os.hostname().replace(/\.local$/i, "");
+		const roomTitle = this.nameOf(agent, session) ?? session;
+		const guests = this.shares?.guestNames(agent, session) ?? [];
+		const roomInstruction = formatHotRoomInstruction({
+			myName: target.id,
+			myOwner: target.ownerName,
+			roomTitle,
+			hostName,
+			guests,
+			roomAgents: roster,
+			ambient: false,
+			directMention: true,
+			speakerName,
+			finalHop,
+		});
+
+		if (target.owner === "host") {
+			const targetCfg = this.cfg.agents[target.id];
+			if (!targetCfg) {
+				chain.inFlight.delete(targetKey);
+				return;
+			}
+			const runUntrusted = sourceTrust !== "owner";
+			void (async () => {
+				let nextText = "";
+				const nextTrust: "owner" | "untrusted" = runUntrusted ? "untrusted" : "owner";
+				this.shares?.setRoomAgentWorking(agent, session, { agentId: targetCfg.id, ownerName: hostName, active: true });
+				try {
+					if (runUntrusted) {
+						const roomContext = this.roomContextForGuest(agent, session);
+						const res = await this.askGuestAgent({
+							agent: targetCfg.id,
+							grantId: hopGrantId ?? "room",
+							guestName: speakerName,
+							text: cleanText,
+							roomContext,
+							roomInstruction,
+							ambient: false,
+							signal: AbortSignal.timeout(90_000),
+						});
+						if (res.silent || silent(res.answer) || !res.answer.trim()) return;
+						const answer = this.bus.redact ? this.bus.redact(res.answer) : res.answer;
+						this.postRoomAgentTurn({
+							agent,
+							session,
+							answer,
+							responder: {
+								kind: "local-agent",
+								name: targetCfg.id,
+								agentId: targetCfg.id,
+								hostName,
+								...(targetCfg.color ? { color: targetCfg.color } : {}),
+								...(targetCfg.initials ? { initials: targetCfg.initials } : {}),
+								sandboxed: true,
+							},
+							trust: "untrusted",
+						});
+						nextText = answer;
+					} else {
+						const recap = this.recentTranscriptForInvited(agent, session, 0);
+						const parts: string[] = [roomInstruction];
+						if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
+						parts.push(`[${speakerName} says]:\n${cleanText}`);
+						const child = this.submit({
+							agent: targetCfg.id,
+							session: "new",
+							prompt: parts.join("\n\n"),
+							shown: cleanText,
+							kind: "delegate",
+							trust: "owner",
+							priority: 10,
+							label: truncate(`Room ${roomTitle}: ${cleanText}`, 80),
+						});
+						const liveToolImgs: string[] = [];
+						const unsubTool = this.bus.subscribe(`agent/${targetCfg.id}/tool`, (ev) => {
+							const p = ev.payload as Record<string, unknown> | undefined;
+							if (p?.task !== child.id || p?.phase !== "end" || !Array.isArray(p.images)) return;
+							for (const id of p.images) if (typeof id === "string") liveToolImgs.push(id);
+						});
+						try {
+							const res = await this.wait(child.id);
+							const toolImages = this.collectTaskToolImages(child.id, liveToolImgs);
+							const hasText = res.status === "done" && !silent(res.text) && Boolean(res.text.trim());
+							if (res.status !== "done" || (!hasText && toolImages.length === 0)) return;
+							const answer = hasText ? res.text : "";
 							this.postRoomAgentTurn({
-								agent: opts.agent,
-								session: opts.session,
+								agent,
+								session,
 								answer,
 								responder: {
 									kind: "local-agent",
@@ -9063,139 +9154,95 @@ export class AgentManager {
 									hostName,
 									...(targetCfg.color ? { color: targetCfg.color } : {}),
 									...(targetCfg.initials ? { initials: targetCfg.initials } : {}),
-									sandboxed: true,
 								},
-								trust: "untrusted",
+								trust: "owner",
+								...(toolImages.length ? { toolImages } : {}),
 							});
 							nextText = answer;
-						} else {
-							const recap = this.recentTranscriptForInvited(opts.agent, opts.session, 0);
-							const parts: string[] = [roomInstruction];
-							if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
-							parts.push(`[${opts.speakerName} says]:\n${cleanText}`);
-							const child = this.submit({
-								agent: targetCfg.id,
-								session: "new",
-								prompt: parts.join("\n\n"),
-								shown: cleanText,
-								kind: "delegate",
-								trust: "owner",
-								priority: 10,
-								label: truncate(`Room ${roomTitle}: ${cleanText}`, 80),
-							});
-							const liveToolImgs: string[] = [];
-							const unsubTool = this.bus.subscribe(`agent/${targetCfg.id}/tool`, (ev) => {
-								const p = ev.payload as Record<string, unknown> | undefined;
-								if (p?.task !== child.id || p?.phase !== "end" || !Array.isArray(p.images)) return;
-								for (const id of p.images) if (typeof id === "string") liveToolImgs.push(id);
-							});
-							try {
-								const res = await this.wait(child.id);
-								const toolImages = this.collectTaskToolImages(child.id, liveToolImgs);
-								const hasText = res.status === "done" && !silent(res.text) && Boolean(res.text.trim());
-								if (res.status !== "done" || (!hasText && toolImages.length === 0)) return;
-								const answer = hasText ? res.text : "";
-								this.postRoomAgentTurn({
-									agent: opts.agent,
-									session: opts.session,
-									answer,
-									responder: {
-										kind: "local-agent",
-										name: targetCfg.id,
-										agentId: targetCfg.id,
-										hostName,
-										...(targetCfg.color ? { color: targetCfg.color } : {}),
-										...(targetCfg.initials ? { initials: targetCfg.initials } : {}),
-									},
-									trust: "owner",
-									...(toolImages.length ? { toolImages } : {}),
-								});
-								nextText = answer;
-							} finally {
-								unsubTool();
-							}
+						} finally {
+							unsubTool();
 						}
-					} catch (err) {
-						this.log.warn(`room agent hop -> ${targetCfg.id} failed: ${errText(err)}`);
-					} finally {
-						chain.inFlight.delete(targetKey);
-						this.shares?.setRoomAgentWorking(opts.agent, opts.session, { agentId: targetCfg.id, ownerName: hostName, active: false });
 					}
-					if (nextText) {
-						this.chainRoomAgentReply({
-							agent: opts.agent,
-							session: opts.session,
-							text: nextText,
-							speakerKey: targetKey,
-							speakerName: `${targetCfg.id} (${hostName}'s agent)`,
-							sourceTrust: nextTrust,
-							grantId: opts.grantId,
-							generation: gen,
-						});
-					}
-				})();
-			} else if (target.grantId) {
-				const grantId = target.grantId;
-				void (async () => {
-					let nextText = "";
-					let remoteHostName = target.ownerName;
-					try {
-						const roomContext = this.roomContextForGuest(opts.agent, opts.session);
-						const res = await this.shares!.askGuestBroughtAgent({
-							agent: opts.agent,
-							session: opts.session,
-							grantId,
-							remoteAgent: target.id,
-							text: cleanText,
-							from: opts.speakerName,
-							roomContext,
-							roomInstruction,
-							ambient: false,
-							signal: AbortSignal.timeout(90_000),
-						});
-						if (res.silent || silent(res.answer) || !res.answer.trim()) return;
-						remoteHostName = res.hostName;
-						this.postRoomAgentTurn({
-							agent: opts.agent,
-							session: opts.session,
-							answer: res.answer,
-							responder: {
-								kind: "remote-agent",
-								name: target.id,
-								agentId: target.id,
-								hostName: res.hostName,
-								grantId,
-								...(res.agentMeta?.color ? { color: res.agentMeta.color } : {}),
-								...(res.agentMeta?.initials ? { initials: res.agentMeta.initials } : {}),
-								sandboxed: true,
-							},
-							trust: "untrusted",
-						});
-						nextText = res.answer;
-					} catch (err) {
-						this.log.warn(`room agent hop -> ${target.id} (${target.ownerName}) failed: ${errText(err)}`);
-					} finally {
-						chain.inFlight.delete(targetKey);
-					}
-					if (nextText) {
-						this.chainRoomAgentReply({
-							agent: opts.agent,
-							session: opts.session,
-							text: nextText,
-							speakerKey: targetKey,
-							speakerName: `${target.id} (${remoteHostName}'s agent)`,
-							sourceTrust: "untrusted",
-							grantId,
-							generation: gen,
-						});
-					}
-				})();
-			} else {
-				chain.inFlight.delete(targetKey);
-			}
+				} catch (err) {
+					this.log.warn(`room agent hop -> ${targetCfg.id} failed: ${errText(err)}`);
+				} finally {
+					chain.inFlight.delete(targetKey);
+					this.shares?.setRoomAgentWorking(agent, session, { agentId: targetCfg.id, ownerName: hostName, active: false });
+				}
+				if (nextText) {
+					this.chainRoomAgentReply({
+						agent,
+						session,
+						text: nextText,
+						speakerKey: targetKey,
+						speakerName: `${targetCfg.id} (${hostName}'s agent)`,
+						sourceTrust: nextTrust,
+						grantId: hopGrantId,
+						generation: gen,
+					});
+				}
+				this.drainPendingRoomHop(agent, session, targetKey, gen);
+			})();
+		} else if (target.grantId) {
+			const targetGrantId = target.grantId;
+			void (async () => {
+				let nextText = "";
+				let remoteHostName = target.ownerName;
+				try {
+					const roomContext = this.roomContextForGuest(agent, session);
+					const res = await this.shares!.askGuestBroughtAgent({
+						agent,
+						session,
+						grantId: targetGrantId,
+						remoteAgent: target.id,
+						text: cleanText,
+						from: speakerName,
+						roomContext,
+						roomInstruction,
+						ambient: false,
+						signal: AbortSignal.timeout(90_000),
+					});
+					if (res.silent || silent(res.answer) || !res.answer.trim()) return;
+					remoteHostName = res.hostName;
+					this.postRoomAgentTurn({
+						agent,
+						session,
+						answer: res.answer,
+						responder: {
+							kind: "remote-agent",
+							name: target.id,
+							agentId: target.id,
+							hostName: res.hostName,
+							grantId: targetGrantId,
+							...(res.agentMeta?.color ? { color: res.agentMeta.color } : {}),
+							...(res.agentMeta?.initials ? { initials: res.agentMeta.initials } : {}),
+							sandboxed: true,
+						},
+						trust: "untrusted",
+					});
+					nextText = res.answer;
+				} catch (err) {
+					this.log.warn(`room agent hop -> ${target.id} (${target.ownerName}) failed: ${errText(err)}`);
+				} finally {
+					chain.inFlight.delete(targetKey);
+				}
+				if (nextText) {
+					this.chainRoomAgentReply({
+						agent,
+						session,
+						text: nextText,
+						speakerKey: targetKey,
+						speakerName: `${target.id} (${remoteHostName}'s agent)`,
+						sourceTrust: "untrusted",
+						grantId: targetGrantId,
+						generation: gen,
+					});
+				}
+				this.drainPendingRoomHop(agent, session, targetKey, gen);
+			})();
+		} else {
+			chain.inFlight.delete(targetKey);
 		}
-
-		return triggered;
 	}
 
 	/**
@@ -9502,6 +9549,7 @@ export class AgentManager {
 								generation: gen,
 							});
 						}
+						this.drainPendingRoomHop(agentId, session, candKey, gen);
 					})();
 				} else {
 					// Owner-triggered other local host agent (already invited to this room): runs with owner trust.
@@ -9583,6 +9631,7 @@ export class AgentManager {
 								generation: gen,
 							});
 						}
+						this.drainPendingRoomHop(agentId, session, candKey, gen);
 					})();
 				}
 				continue;
@@ -9645,6 +9694,7 @@ export class AgentManager {
 							generation: gen,
 						});
 					}
+					this.drainPendingRoomHop(agentId, session, candKey, gen);
 				})();
 			}
 		}
@@ -13060,8 +13110,26 @@ export function appendSystemContext(system: string | unknown[], context: string)
 	return blocks;
 }
 
-/** Hard cap on automatic agent-to-agent `@mention` hops per human trigger in a shared room (enough for a full 9-move game + wrap-up). */
-const MAX_AGENT_ROOM_HOPS = 10;
+interface PendingRoomHop {
+	agent: string;
+	session: string;
+	text: string;
+	speakerKey: string;
+	speakerName: string;
+	sourceTrust: "owner" | "untrusted";
+	grantId?: string;
+	generation: number;
+}
+
+interface RoomChainState {
+	generation: number;
+	hops: number;
+	inFlight: Set<string>;
+	pending: Map<string, PendingRoomHop>;
+}
+
+/** Hard cap on automatic agent-to-agent `@mention` hops per human trigger in a shared room (enough for a full 9-move game + prize handoff). */
+const MAX_AGENT_ROOM_HOPS = 14;
 
 /** Keep the newest tail of `text` up to `maxChars` characters (dropping oldest prefix lines first so recent turns are never cut off). */
 function tailText(text: string, maxChars: number): string {
