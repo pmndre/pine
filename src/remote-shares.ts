@@ -124,6 +124,8 @@ export interface RemoteShareProvider {
 		ambient?: boolean;
 		onSpoke?: () => void;
 	}): Promise<{ answer: string; taskId: number; silent?: boolean; toolImages?: string[] }>;
+	/** Called when the owner leaves a remote live room so internal backing sessions can be removed immediately. */
+	onLeft?(shareId: string): void;
 }
 
 interface RemoteShareStoreFile {
@@ -1075,6 +1077,11 @@ export class RemoteShareManager {
 		return { mime: res.mime, bytes };
 	}
 
+	/** Whether a redeemed remote share record exists for `id`. */
+	hasShare(id: string): boolean {
+		return this.shares.has(id);
+	}
+
 	/** Leave and forget a remote share immediately, closing any open DataChannel. */
 	leave(id: string): boolean {
 		const rec = this.shares.get(id);
@@ -1087,6 +1094,9 @@ export class RemoteShareManager {
 		}
 		this.save();
 		this.emitChanged(id);
+		try {
+			this.provider?.onLeft?.(id);
+		} catch {}
 		return true;
 	}
 

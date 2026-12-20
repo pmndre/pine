@@ -299,6 +299,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					},
 				});
 			},
+			onGrantRevoked: (grantId) => void agents.cleanupGrantSessions(grantId),
 			askGuestAgent: (o) => agents.askGuestAgent(o),
 		},
 	});
@@ -338,6 +339,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					signal,
 				}),
 			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
+			onLeft: (shareId) => void agents.cleanupRemoteShareSessions(shareId),
 		},
 	});
 	startup.defer(() => remoteShares.stop());

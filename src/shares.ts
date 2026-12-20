@@ -436,6 +436,8 @@ export interface ShareDataProvider {
 	onGuestJoined?(grant: ShareGrantRecord): void;
 	/** Called once when a guest introduces one of their local agents into a `"chat"` room. */
 	onAgentJoined?(opts: { agent: string; session: string; grantId: string; guestName: string; remoteAgent: GuestBroughtAgent }): void;
+	/** Called when a guest share grant is revoked or stopped so internal `share-<grantId>-*~u` sessions can be cleaned up immediately. */
+	onGrantRevoked?(grantId: string): void;
 	/** Run an isolated sandboxed `~u` guest turn on a room's host agent (`share-<grantId>-<agent>~u`). */
 	askGuestAgent?(opts: {
 		agent: string;
@@ -1580,6 +1582,11 @@ export class ShareManager {
 		return true;
 	}
 
+	/** Whether an active share grant exists for `id`. */
+	hasGrant(id: string): boolean {
+		return this.grants.has(id);
+	}
+
 	/** Owner-only: revoke a paired guest browser immediately and drop any live channel. */
 	revokeGrant(id: string): boolean {
 		const g = this.grants.get(id);
@@ -1588,6 +1595,9 @@ export class ShareManager {
 		this.grants.delete(id);
 		this.save();
 		this.closeGrantConnections(id);
+		try {
+			this.provider?.onGrantRevoked?.(id);
+		} catch {}
 		if (hadAgents) this.notifyAgentsChanged(g.agent, g.session);
 		else this.emitChanged(g.agent, g.session);
 		return true;
@@ -1613,7 +1623,12 @@ export class ShareManager {
 		}
 		if (revokedInvites || revokedGrants) {
 			this.save();
-			for (const gid of grantIds) this.closeGrantConnections(gid);
+			for (const gid of grantIds) {
+				this.closeGrantConnections(gid);
+				try {
+					this.provider?.onGrantRevoked?.(gid);
+				} catch {}
+			}
 			this.emitChanged(agent, session);
 		}
 		return { revokedGrants, revokedInvites };

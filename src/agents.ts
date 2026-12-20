@@ -775,6 +775,11 @@ export function isGuestShareSession(session: string): boolean {
 	return session.startsWith("share-") && session.endsWith("~u");
 }
 
+/** Whether a session key is an internal ephemeral backing session for a live shared room (`share-*~u` or `room-live-*`). */
+export function isInternalRoomSession(session: string): boolean {
+	return isGuestShareSession(session) || session.startsWith("room-live-");
+}
+
 /**
  * Capability profile for an isolated `Share agent` guest turn (Rule 4):
  * strictly zero tools, zero MCP servers, zero delegates, zero subagents, zero writes.
@@ -4493,7 +4498,7 @@ export class AgentManager {
 	uiTabs(): { tabs: Array<{ agent: string; session: string }>; active: number; code: boolean; notify: boolean } {
 		const saved = this.kv.get<any>("ui:tabs");
 		const tabs = Array.isArray(saved?.tabs)
-			? saved.tabs.filter((t: any) => typeof t?.agent === "string" && typeof t?.session === "string" && this.cfg.agents[t.agent] && (!t.session.startsWith("_t") || this.tasks.hasSession(t.agent, t.session)))
+			? saved.tabs.filter((t: any) => typeof t?.agent === "string" && typeof t?.session === "string" && this.cfg.agents[t.agent] && !isInternalRoomSession(t.session) && (!t.session.startsWith("_t") || this.tasks.hasSession(t.agent, t.session)))
 			: [];
 		return { tabs: tabs.map((t: any) => ({ agent: t.agent, session: t.session })), active: Number.isInteger(saved?.active) ? saved.active : 0, code: saved?.code === true, notify: saved?.notify !== false };
 	}
@@ -4632,7 +4637,7 @@ export class AgentManager {
 		};
 
 		const list = this.tasks.sessions(agentId)
-			.filter((s) => opts?.ephemeral || !isGuestShareSession(s.session))
+			.filter((s) => !isInternalRoomSession(s.session))
 			.map((s) => {
 			const untrusted = s.session.endsWith("~u");
 			const base = untrusted ? s.session.slice(0, -2) : s.session;
@@ -4681,7 +4686,7 @@ export class AgentManager {
 		// Brand-new conversations materialized before their first message (e.g. shared immediately after clicking `+`).
 		for (const [baseKey, createdAt] of ensuredMap) {
 			if (typeof createdAt !== "number" || createdAt <= 0) continue;
-			if (!baseKey || baseKey.includes("~") || list.some((s) => s.session === baseKey)) continue;
+			if (!baseKey || baseKey.includes("~") || isInternalRoomSession(baseKey) || list.some((s) => s.session === baseKey)) continue;
 			const name = nameFor(baseKey);
 			const isPinned = pinned.has(`${agentId}:${baseKey}`);
 			const zone = zoneByKey.get(`${agentId}:${baseKey}`);
@@ -6094,6 +6099,56 @@ export class AgentManager {
 	 * The daily tidying: conversations that have reached their time, and the copies kept of reset
 	 * conversations once they are older than the event log reaches back.
 	 */
+	/** Remove internal backing sessions (`room-<shareId>` and `share-<shareId>-<agent>~u`) across all agents when leaving a remote live room. */
+	async cleanupRemoteShareSessions(shareId: string): Promise<number> {
+		if (!shareId) return 0;
+		const roomSess = sessionKey(`room-${shareId}`);
+		let gone = 0;
+		for (const agent of Object.values(this.cfg.agents)) {
+			const targets = [roomSess, `share-${shareId}-${agent.id}~u`];
+			for (const sess of targets) {
+				try {
+					if ((await this.removeSession(agent.id, sess)).removed) gone++;
+				} catch {
+					// If actively running, periodic pruneConversations will clean it up once idle.
+				}
+			}
+		}
+		return gone;
+	}
+
+	/** Remove internal sandboxed guest sessions (`share-<grantId>-<agent>~u`) across all agents when a host share grant is revoked. */
+	async cleanupGrantSessions(grantId: string): Promise<number> {
+		if (!grantId) return 0;
+		let gone = 0;
+		for (const agent of Object.values(this.cfg.agents)) {
+			try {
+				if ((await this.removeSession(agent.id, `share-${grantId}-${agent.id}~u`)).removed) gone++;
+			} catch {
+				// If actively running, periodic pruneConversations will clean it up once idle.
+			}
+		}
+		return gone;
+	}
+
+	/** Whether an internal live-room backing session still belongs to an active remote share or host grant. */
+	private isInternalRoomSessionActive(agentId: string, session: string): boolean {
+		if (session.startsWith("room-live-")) {
+			const shareId = session.slice("room-".length);
+			return Boolean(this.remoteShares?.hasShare(shareId));
+		}
+		if (isGuestShareSession(session)) {
+			const suffix = `-${agentId}~u`;
+			if (!session.endsWith(suffix)) return false;
+			const idPart = session.slice("share-".length, -suffix.length);
+			if (!idPart) return false;
+			if (idPart.startsWith("live-")) return Boolean(this.remoteShares?.hasShare(idPart));
+			if (idPart === "room") return false;
+			return Boolean(this.shares?.hasGrant(idPart));
+		}
+		return false;
+	}
+
 	async pruneConversations(only?: string): Promise<number> {
 		let gone = 0;
 		for (const agent of Object.values(this.cfg.agents)) {
@@ -6111,6 +6166,34 @@ export class AgentManager {
 					if ((await this.removeSession(agent.id, conv.session)).removed) gone++;
 				} catch {
 					// it is working: next time
+				}
+			}
+			// Auto-clean ephemeral internal live-room backing sessions (`room-live-*` and `share-*~u`):
+			// remove immediately once their live share/grant is gone, or once idle past `ephemeralDays`.
+			const ephDays = cleanupOf(this.cfg, agent).ephemeralDays;
+			const ephMs = (ephDays > 0 ? ephDays : 1) * 86_400_000;
+			const seenInternal = new Set<string>();
+			for (const s of this.tasks.sessions(agent.id)) {
+				if (!isInternalRoomSession(s.session)) continue;
+				seenInternal.add(s.session);
+				const active = this.isInternalRoomSessionActive(agent.id, s.session);
+				const expired = ephDays > 0 && Date.now() - s.last > ephMs;
+				if (!active || expired) {
+					try {
+						if ((await this.removeSession(agent.id, s.session)).removed) gone++;
+					} catch {
+						// working right now: next tidy pass
+					}
+				}
+			}
+			// Also sweep any leftover on-disk internal room session directories that have no task rows left.
+			if (fs.existsSync(root)) {
+				for (const name of fs.readdirSync(root)) {
+					if (!isInternalRoomSession(name) || seenInternal.has(name)) continue;
+					if (this.isInternalRoomSessionActive(agent.id, name)) continue;
+					try {
+						if ((await this.removeSession(agent.id, name)).removed) gone++;
+					} catch {}
 				}
 			}
 		}

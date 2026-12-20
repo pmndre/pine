@@ -17,7 +17,7 @@ import { type ConversationNode, type Entry, FILTER_LABEL, FILTERS, type GroupBy,
 import { LISTBOX } from "../lists.tsx";
 import { store } from "../model.ts";
 import { sectionTintStyle, zoneSectionKey } from "../section-colors.ts";
-import { ago, shortcut } from "../text.ts";
+import { shortAgo, shortcut } from "../text.ts";
 import { oneAgent, StartWith } from "./add-menu.tsx";
 import { AgentSection } from "./agents.tsx";
 import { useAnyZoneDragActive, useArchiveDragActive, useArchiveDrop, useDragScroll, useMainListDrop, useNewZoneDrop, usePinDragActive, usePinDrop, useZoneDrop, useZoneReorderStack, type ZoneReorderItem } from "./drag.ts";
@@ -1027,20 +1027,28 @@ function LiveRoomsSection({ rooms }: { rooms: RemoteShareSummary[] }) {
 											{r.hostName} · {r.revoked ? "Revoked" : roleText}
 										</span>
 									</div>
-									<SidebarMenuBadge className="text-[11px] font-normal text-muted-foreground">
-										{ago(r.lastSeenAt)}
-									</SidebarMenuBadge>
 								</SidebarMenuButton>
-								<SidebarMenuAction
-									showOnHover
-									aria-label={`Leave ${r.title}`}
-									onClick={(e) => {
-										e.stopPropagation();
-										void s.leaveLiveShare(r.id);
-									}}
-								>
-									<LogOutIcon />
-								</SidebarMenuAction>
+								<SidebarMenuBadge className={cn("top-1/2! -translate-y-1/2 font-normal text-faint", UNDER_ACTIONS)}>
+									<span data-slot="row-time" className="whitespace-nowrap tabular-nums">{shortAgo(r.lastSeenAt)}</span>
+								</SidebarMenuBadge>
+								<HoverTooltip>
+									<TooltipTrigger
+										render={
+											<SidebarMenuAction
+												showOnHover
+												className={cn("top-1/2! right-1 size-6 -translate-y-1/2 after:hidden", REVEAL_ACTION)}
+												aria-label={`Leave ${r.title}`}
+												onClick={(e) => {
+													e.stopPropagation();
+													void s.leaveLiveShare(r.id);
+												}}
+											/>
+										}
+									>
+										<LogOutIcon />
+									</TooltipTrigger>
+									<TooltipContent side="right">Leave</TooltipContent>
+								</HoverTooltip>
 							</SidebarMenuItem>
 						);
 					})}

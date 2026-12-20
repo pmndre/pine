@@ -9231,8 +9231,9 @@ export class Store extends Model {
 		const epoch = this.loadEpoch;
 		const run = (async () => {
 			try {
-				const list = await api.sessions(id).catch(() => undefined);
+				const rawList = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
+				const list = rawList?.filter((c) => !((c.session.startsWith("share-") && c.session.endsWith("~u")) || c.session.startsWith("room-live-")));
 				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
 				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
 				if (list) {
@@ -12848,8 +12849,10 @@ export class Store extends Model {
 		}
 
 		// Which conversations are at work or waiting for a model slot, also those no tab shows: the side bar says so beside each agent.
-		// Internal sandboxed guest-share sessions (`share-<grantId>-<agent>~u`) stay hidden from the owner's sidebar and unread badges.
-		const isInternalShareSession = typeof p.session === "string" && p.session.startsWith("share-") && p.session.endsWith("~u");
+		// Internal live-room backing sessions (`share-<id>-<agent>~u` and `room-live-<id>`) stay hidden from the owner's sidebar and unread badges.
+		const isInternalShareSession =
+			typeof p.session === "string" &&
+			((p.session.startsWith("share-") && p.session.endsWith("~u")) || p.session.startsWith("room-live-"));
 		if (kind === "queued" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && !isInternalShareSession) {
 			const q = queuedTask(p, e.ts);
 			if (isConversationTurn(p)) {
