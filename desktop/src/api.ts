@@ -1553,6 +1553,12 @@ export const api = {
 	shareInvite: (agent: string, session: string, role: ShareRole = "viewer") => post<CreatedShareInvite>("/shares/invite", { agent, session, role }),
 	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
 	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
+	shareRemoveAgent: (agent: string, session: string, targetAgent: string, grantId?: string) =>
+		post<{ ok: boolean }>("/shares/agent/remove", { agent, session, targetAgent, ...(grantId ? { grantId } : {}) }),
+	shareTyping: (agent: string, session: string, active: boolean) =>
+		post<{ ok: boolean }>("/shares/typing", { agent, session, active }),
+	shareSeen: (agent: string, session: string, taskId: number) =>
+		post<{ ok: boolean }>("/shares/seen", { agent, session, taskId }),
 	shareStop: (agent: string, session: string) => post<{ ok: boolean; revokedGrants: number; revokedInvites: number }>("/shares/stop", { agent, session }),
 	remoteShare: (id: string) => get<RemoteShareSummary>(`/shares/remote/${e(id)}`),
 	remoteShareRedeem: (body: { link: string; displayName?: string }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
@@ -1567,6 +1573,8 @@ export const api = {
 		}),
 	remoteShareRunLocal: (id: string, agent: string, text: string) =>
 		post<{ ok: boolean; answer: string; taskId: number }>("/shares/remote/run-local", { id, agent, text }),
+	remoteShareTyping: (id: string, active: boolean) => post<{ ok: boolean }>("/shares/remote/typing", { id, active }),
+	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 };
@@ -1793,6 +1801,8 @@ export const media = {
 	/** The page of a conversation's browser as a picture; `n` only makes each address a new one. */
 	browser: (agent: string, session: string, n: number) => `${MEDIA_BASE}${a(agent)}/browser/frame?session=${e(session)}&n=${n}`,
 	tool: (id: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/tool/${e(id)}`,
+	/** An uploaded P2P shared-room media file (`<dataDir>/media/share/<file>`). */
+	share: (file: string, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/media/share/${e(file)}`,
 	task: (task: number, n: number, peer?: string) => `${MEDIA_BASE}${peerRoot(peer)}/tasks/${task}/images/${n}`,
 	workspace: (agent: string, file: string, session?: string) => `${MEDIA_BASE}${a(agent)}/image?path=${e(file)}${session ? `&session=${e(session)}` : ""}`,
 	/** A picture, a video or a sound in pine's home, for the Files tab. */

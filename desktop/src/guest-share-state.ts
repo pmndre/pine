@@ -27,7 +27,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 	}
 
 	if (ev.kind === "started") {
-		running = true;
+		running = !ev.silentStart;
 		if (!turn) {
 			turn = {
 				taskId: ev.taskId,
@@ -37,6 +37,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 				images: ev.images ? [...ev.images] : [],
 				entries: [],
 				...(ev.responder ? { responder: ev.responder } : {}),
+				...(ev.silentStart ? { silentStart: true } : {}),
 			};
 			turns.push(turn);
 		} else {
@@ -44,6 +45,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 			if (ev.prompt !== undefined && !turn.prompt) turn.prompt = ev.prompt;
 			if (ev.images?.length) turn.images = [...ev.images];
 			if (ev.responder && !turn.responder) turn.responder = ev.responder;
+			if (ev.silentStart) turn.silentStart = true;
 		}
 		return { ...snapshot, running, turns };
 	}
@@ -62,6 +64,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 
 	switch (ev.kind) {
 		case "delta": {
+			turn.silentStart = undefined;
 			const text = ev.text ?? "";
 			const last = turn.entries[turn.entries.length - 1];
 			if (last && last.kind === "text") last.text = (last.text ?? "") + text;
@@ -74,10 +77,11 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 			const last = turn.entries[turn.entries.length - 1];
 			if (last && last.kind === "thinking") last.text = (last.text ?? "") + text;
 			else turn.entries.push({ kind: "thinking", text });
-			running = true;
+			if (!turn.silentStart) running = true;
 			break;
 		}
 		case "tool": {
+			turn.silentStart = undefined;
 			turn.entries.push({
 				kind: "tool",
 				tool: ev.tool ?? "",
@@ -122,20 +126,24 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 			break;
 		}
 		case "done": {
+			turn.silentStart = undefined;
 			turn.status = "done";
 			if (ev.text !== undefined) turn.answer = ev.text;
-			running = turns.some((t) => t.status === "running" || t.status === "queued");
+			if (ev.responder && !turn.responder) turn.responder = ev.responder;
+			running = turns.some((t) => (t.status === "running" || t.status === "queued") && !t.silentStart);
 			break;
 		}
 		case "failed": {
+			turn.silentStart = undefined;
 			turn.status = "failed";
 			turn.error = ev.error ?? "Failed";
-			running = turns.some((t) => t.status === "running" || t.status === "queued");
+			running = turns.some((t) => (t.status === "running" || t.status === "queued") && !t.silentStart);
 			break;
 		}
 		case "cancelled": {
+			turn.silentStart = undefined;
 			turn.status = "cancelled";
-			running = turns.some((t) => t.status === "running" || t.status === "queued");
+			running = turns.some((t) => (t.status === "running" || t.status === "queued") && !t.silentStart);
 			break;
 		}
 	}

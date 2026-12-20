@@ -244,15 +244,19 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					branch: conv.worktree?.branch,
 				};
 			},
+			ensureConversation: (agentId, session) => agents.ensureConversation(agentId, session),
 			listTasks: (agentId, session, limit) => tasks.list({ agent: agentId, session, limit }),
 			transcript: (taskId) => agents.transcript(taskId),
 			liveEvents: (agentId, session) => agents.liveEvents(agentId, session),
 			taskImage: (taskId, idx) => agents.taskImage(taskId, idx),
 			toolImage: (id) => agents.toolImage(id),
+			workspaceMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			probeWorkspaceMedia: (agentId, file, session) => agents.probeWorkspaceMediaForShare(agentId, file, session),
 			redact: (text) => redactor.text(text),
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			postGuestMessage: (o) => agents.postGuestMessage(o),
+			onGuestRoomMessage: (o) => agents.fanOutAmbientRoomAgents(o.agent, o.session, o.text, { speaker: o.guestName, fromGuestGrantId: o.grantId }),
 			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
 			onGuestJoined: (grant) => {
 				if (grant.role === "chat" && grant.session) {
@@ -301,13 +305,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 				};
 			},
 			redact: (text) => redactor.text(text),
-			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, signal }) =>
+			readAgentMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, roomInstruction, ambient, onSpoke, signal }) =>
 				agents.askGuestAgent({
 					agent,
 					grantId: roomId,
 					guestName: from,
 					text,
 					...(roomContext ? { roomContext } : {}),
+					...(roomInstruction ? { roomInstruction } : {}),
+					...(ambient ? { ambient } : {}),
+					...(onSpoke ? { onSpoke } : {}),
 					signal,
 				}),
 			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),

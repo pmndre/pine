@@ -8,12 +8,14 @@ import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
 import { guestShareInstructionPaths, guestShareProfile, isGuestShareSession } from "../src/agents.ts";
-import { buildRoomAgents, matchRoomAgent, parseAddressedMention, parseLiveShareLink } from "../src/live-links.ts";
+import { buildRoomAgents, formatHotRoomInstruction, matchRoomAgent, parseAddressedMention, parseLiveShareLink, SHARE_MEDIA_PREFIX } from "../src/live-links.ts";
 import { RemoteShareManager } from "../src/remote-shares.ts";
 import {
 	DEFAULT_SHARE_ASK_RATE,
 	DEFAULT_SHARE_MSG_RATE,
 	MAX_SHARE_MESSAGE_BYTES,
+	rewriteHostMarkdownMedia,
+	sniffShareMedia,
 	type GuestSnapshot,
 	type GuestStreamEvent,
 	type ShareDataProvider,
@@ -766,6 +768,151 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			assert.deepEqual(snapshot.turns[1].entries, []);
 			assert.deepEqual(snapshot.turns[2].entries, []);
 			assert.deepEqual(snapshot.turns[3].entries, []);
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("enforces magic-byte safe P2P media uploads (rejects SVG/HTML/viewer) and rewrites relative host workspace media safely", async () => {
+		const f = fixture();
+		try {
+			// Magic-byte sniffer unit checks
+			const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+			const wav = Buffer.from("RIFF\x24\x00\x00\x00WAVEfmt ", "latin1");
+			const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
+			const html = Buffer.from("<!doctype html><html><script>alert(1)</script></html>", "utf8");
+			assert.deepEqual(sniffShareMedia(png), { mime: "image/png", ext: "png" });
+			assert.deepEqual(sniffShareMedia(wav), { mime: "audio/wav", ext: "wav" });
+			assert.equal(sniffShareMedia(svg), undefined, "SVG must never be allowed in shared media");
+			assert.equal(sniffShareMedia(html), undefined, "HTML must never be allowed in shared media");
+
+			// Markdown host media rewriter: only relative workspace files get rewritten; absolute/web/tilde stay untouched
+			const allowed = new Set<string>();
+			const wsMap = new Map();
+			const rewritten = rewriteHostMarkdownMedia(
+				"Here is audio ![hi](speech-1.wav), web ![w](https://example.com/a.png), abs ![x](/etc/passwd), tilde ![t](~/secret.png), and uploaded ![u](__pine_share__/abcdef123456.png)",
+				{
+					speakerAgent: "talk",
+					allowedMedia: allowed,
+					wsMedia: wsMap,
+					resolveWorkspace: (agent, file) => (agent === "talk" && file === "speech-1.wav" ? { mime: "audio/wav", ext: "wav" } : undefined),
+				},
+			);
+			assert.ok(rewritten.includes(`![hi](${SHARE_MEDIA_PREFIX}ws-`), "relative workspace media rewritten to safe __pine_share__/ws-* token");
+			assert.ok(rewritten.includes("![w](https://example.com/a.png)"), "web URLs untouched");
+			assert.ok(rewritten.includes("![x](/etc/passwd)"), "absolute paths untouched and never allowlisted");
+			assert.ok(rewritten.includes("![t](~/secret.png)"), "tilde paths untouched and never allowlisted");
+			assert.ok(allowed.has("share:abcdef123456.png"), "existing uploaded share media added to allowlist");
+			assert.equal(wsMap.size, 1);
+
+			// Live RPC: viewer cannot upload media or send presence; chat grant can upload PNG and fetch it, while SVG is rejected
+			const secretOf = (link: string) => link.split("#share=")[1].split(".")[1];
+			const viewerInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "viewer" });
+			const viewerConn = await f.connectGuest({ secret: secretOf(viewerInv.link), device: "Viewer" });
+			await assert.rejects(
+				() => viewerConn.clientChannel.call("share.upload_media", { dataBase64: png.toString("base64") }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			await assert.rejects(
+				() => viewerConn.clientChannel.call("share.typing", { active: true }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			viewerConn.clientChannel.close();
+
+			const chatInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat" });
+			const chatConn = await f.connectGuest({ secret: secretOf(chatInv.link), device: "Antoine" });
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.upload_media", { dataBase64: svg.toString("base64") }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+			const up = await chatConn.clientChannel.call<{ ok: boolean; file: string; ref: string; urlToken: string }>(
+				"share.upload_media",
+				{ dataBase64: png.toString("base64") },
+			);
+			assert.equal(up.ok, true);
+			assert.ok(up.urlToken.startsWith(SHARE_MEDIA_PREFIX));
+			assert.ok(f.shares.readShareMedia(up.file)?.bytes.equals(png));
+			const fetched = await chatConn.clientChannel.call<{ mime: string; dataBase64: string }>("share.media", { ref: up.ref });
+			assert.equal(fetched.mime, "image/png");
+			assert.equal(Buffer.from(fetched.dataBase64, "base64").equals(png), true);
+			chatConn.clientChannel.close();
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("materializes brand-new blank sessions when create=true, allows removing invited room agents, and formats sharp hot-room rules", async () => {
+		const f = fixture();
+		try {
+			const ensured: string[] = [];
+			const blankDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-share-blank-"));
+			try {
+				const blankShares = new ShareManager({
+					dataDir: blankDir,
+					provider: {
+						hasAgent: (a) => a === "dev" || a === "cad",
+						conversationInfo: (a, s) => (ensured.includes(`${a}:${s}`) ? { session: s, name: s } : undefined),
+						ensureConversation: (a, s) => ensured.push(`${a}:${s}`),
+						listTasks: () => [],
+						transcript: () => undefined,
+						liveEvents: () => ({ events: [], running: [] }),
+						taskImage: () => undefined,
+						toolImage: () => undefined,
+					},
+				});
+				// Brand-new blank session succeeds when create=true, while untrusted/ephemeral/peer stay rejected
+				const inv = blankShares.createInvite("dev", "brand-new-empty", {
+					service: "https://pine.example",
+					peerId: f.hostId.peerId,
+					role: "chat",
+					create: true,
+				});
+				assert.ok(inv.link.includes("#share="));
+				assert.deepEqual(ensured, ["dev:brand-new-empty"]);
+				assert.throws(
+					() => blankShares.createInvite("dev", "evil~u", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat", create: true }),
+					/untrusted/,
+				);
+				assert.throws(
+					() => blankShares.createInvite("dev", "_t99", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat", create: true }),
+					/ephemeral/,
+				);
+				blankShares.stop();
+			} finally {
+				fs.rmSync(blankDir, { recursive: true, force: true });
+			}
+
+			// Owner can remove an invited host agent (`cad`) from the room without removing primary (`dev`), and re-admit it later
+			f.extraRoomHostAgents.add("cad");
+			assert.equal(f.shares.roomAgents("dev", "share-ok").some((a) => a.id === "cad"), true);
+			assert.equal(f.shares.removeRoomAgent("dev", "share-ok", { targetAgent: "dev" }), false, "cannot remove primary owning agent");
+			assert.equal(f.shares.removeRoomAgent("dev", "share-ok", { targetAgent: "cad" }), true);
+			assert.equal(f.shares.roomAgents("dev", "share-ok").some((a) => a.id === "cad"), false);
+			f.shares.allowHostAgentInRoom("dev", "share-ok", "cad");
+			assert.equal(f.shares.roomAgents("dev", "share-ok").some((a) => a.id === "cad"), true);
+
+			// Sharp hot-room instructions enforce NO_REPLY default on ambient messages and forbid NO_REPLY on direct @mentions
+			const ambientPrompt = formatHotRoomInstruction({
+				myName: "pine-social",
+				myOwner: "abernier",
+				roomTitle: "hi",
+				hostName: "Paul",
+				guests: ["abernier"],
+				roomAgents: [{ id: "main", handle: "main", ownerName: "Paul", description: "main agent" }],
+				ambient: true,
+				speakerName: "Paul",
+			});
+			assert.ok(ambientPrompt.includes("STRICT SILENCE RULE"));
+			assert.ok(ambientPrompt.includes("NO_REPLY"));
+			const directPrompt = formatHotRoomInstruction({
+				myName: "main",
+				myOwner: "Paul",
+				roomTitle: "hi",
+				hostName: "Paul",
+				ambient: false,
+				directMention: true,
+			});
+			assert.ok(directPrompt.includes("do not return NO_REPLY"));
 		} finally {
 			f.cleanup();
 		}

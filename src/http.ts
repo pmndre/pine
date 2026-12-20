@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createWebSocketStream, WebSocketServer } from "ws";
@@ -499,6 +500,7 @@ export class HttpServer {
 					return file ? send(200, { path: file }) : send(404, { error: "not found" });
 				}
 				if (parts[0] === "media" && parts[1] === "tool" && parts.length === 3) return sendPicture(this.manager.toolImage(parts[2]), q.get("w"));
+				if (parts[0] === "media" && parts[1] === "share" && parts.length === 3) return sendPicture(this.shares?.readShareMedia(parts[2]), q.get("w"));
 				if (parts[0] === "tasks" && parts[2] === "images" && parts.length === 4) return sendPicture(this.manager.taskImage(Number(parts[1]), Number(parts[3])), q.get("w"));
 				if (parts[0] === "agents" && parts.length >= 3) {
 					const agentId = parts[1];
@@ -657,14 +659,7 @@ export class HttpServer {
 						if (!ref) throw new HttpError(400, "ref required");
 						try {
 							const pic = await this.remoteShares.fetchMedia(parts[2], ref);
-							res.writeHead(200, {
-								"Content-Type": pic.mime || "application/octet-stream",
-								"Content-Length": String(pic.bytes.length),
-								"Cache-Control": "private, max-age=300",
-								"X-Content-Type-Options": "nosniff",
-							});
-							res.end(pic.bytes);
-							return;
+							return sendPicture(pic, q.get("w"));
 						} catch (err) {
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
@@ -769,6 +764,7 @@ export class HttpServer {
 					} else throw new HttpError(400, "invalid prompt target");
 				}
 				let cleanPrompt = body.prompt;
+				let directMention = false;
 				const roomGuests = this.shares?.roomGuestAgents(parts[1], sessionName) ?? [];
 				if (!target && body.prompt.trimStart().startsWith("@")) {
 					const matchedGuest = matchRoomAgent(body.prompt, roomGuests);
@@ -784,12 +780,14 @@ export class HttpServer {
 								cleanPrompt = matchedLocal.body;
 							} else {
 								cleanPrompt = matchedLocal.body;
+								directMention = true;
 							}
 						}
 					}
 				} else if (target?.kind === "local-agent" && target.agent === parts[1]) {
 					const matchedSelf = parseAddressedMention(body.prompt, [parts[1]]);
 					if (matchedSelf?.body) cleanPrompt = matchedSelf.body;
+					directMention = true;
 					target = undefined;
 				} else if (target?.kind === "local-agent") {
 					const matched = parseAddressedMention(body.prompt, [target.agent]);
@@ -802,6 +800,9 @@ export class HttpServer {
 						if (matched?.body) cleanPrompt = matched.body;
 					}
 				}
+
+				const inSharedChat = Boolean(this.shares?.hasChatGuests(parts[1], sessionName));
+				if (inSharedChat) this.shares?.setHostTyping(parts[1], sessionName, false);
 
 				if (target) {
 					const task = this.manager.submitAddressedTurn({
@@ -816,8 +817,13 @@ export class HttpServer {
 					return send(200, await this.manager.wait(task.id));
 				}
 
+				const ambient = inSharedChat && !directMention;
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
-				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined });
+				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined, ...(ambient ? { ambient: true } : {}), ...(directMention ? { directMention: true } : {}) });
+				if (ambient) {
+					const speaker = os.hostname().replace(/\.local$/i, "");
+					this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, cleanPrompt, { speaker });
+				}
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
 				if (body.cancelOnDisconnect) res.once("close", () => !res.writableEnded && this.manager.cancel(task.id));
@@ -1513,8 +1519,30 @@ export class HttpServer {
 						const session = typeof body.session === "string" ? body.session : "";
 						if (!session) throw new HttpError(400, "session required");
 						const host = this.peers.ensureMeetHostForShares();
-						const invite = this.shares.createInvite(body.agent, session, { ...host, role });
+						const invite = this.shares.createInvite(body.agent, session, { ...host, role, create: true });
 						return send(200, invite);
+					}
+					if (url.pathname === "/shares/agent/remove") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.targetAgent !== "string") {
+							throw new HttpError(400, "agent, session, and targetAgent required");
+						}
+						const ok = this.shares.removeRoomAgent(body.agent, body.session, {
+							targetAgent: body.targetAgent,
+							...(typeof body.grantId === "string" && body.grantId ? { grantId: body.grantId } : {}),
+						});
+						return send(200, { ok });
+					}
+					if (url.pathname === "/shares/typing") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string") throw new HttpError(400, "agent and session required");
+						this.shares.setHostTyping(body.agent, body.session, Boolean(body.active));
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/seen") {
+						if (typeof body.agent !== "string" || typeof body.session !== "string" || typeof body.taskId !== "number") {
+							throw new HttpError(400, "agent, session, and taskId required");
+						}
+						this.shares.setHostSeen(body.agent, body.session, body.taskId);
+						return send(200, { ok: true });
 					}
 					if (url.pathname === "/shares/invite/revoke") {
 						if (typeof body.id !== "string") throw new HttpError(400, "id required");
@@ -1579,6 +1607,18 @@ export class HttpServer {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
 						if (typeof body.displayName !== "string" || !body.displayName.trim()) throw new HttpError(400, "displayName required");
 						return send(200, { displayName: this.remoteShares.setDisplayName(body.displayName) });
+					}
+					if (url.pathname === "/shares/remote/typing") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string") throw new HttpError(400, "id required");
+						this.remoteShares.sendTyping(body.id, Boolean(body.active));
+						return send(200, { ok: true });
+					}
+					if (url.pathname === "/shares/remote/seen") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.taskId !== "number") throw new HttpError(400, "id and taskId required");
+						this.remoteShares.sendSeen(body.id, body.taskId);
+						return send(200, { ok: true });
 					}
 				} catch (err) {
 					if (err instanceof PeerError) {

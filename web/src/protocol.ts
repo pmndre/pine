@@ -96,6 +96,20 @@ export const METHODS = {
 		args[1].length <= 8192 &&
 		(args[2] === undefined || (typeof args[2] === "string" && args[2].length <= 60)) &&
 		(args[3] === undefined || (typeof args[3] === "string" && args[3].length <= 64)),
+	/** Ephemeral typing indicator in a `role === "chat"` shared conversation. */
+	guestShareTyping: (args: unknown[]) =>
+		args.length >= 1 &&
+		args.length <= 2 &&
+		typeof args[0] === "boolean" &&
+		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
+	/** Ephemeral read receipt (`taskId`) in a `role === "chat"` shared conversation. */
+	guestShareSeen: (args: unknown[]) =>
+		args.length >= 1 &&
+		args.length <= 2 &&
+		typeof args[0] === "number" &&
+		Number.isFinite(args[0]) &&
+		args[0] > 0 &&
+		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

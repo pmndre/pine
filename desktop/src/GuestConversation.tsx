@@ -5,6 +5,7 @@ import {
 	ArchiveIcon,
 	ArrowUpIcon,
 	BrainIcon,
+	CheckCheckIcon,
 	CheckIcon,
 	CpuIcon,
 	FolderIcon,
@@ -13,6 +14,7 @@ import {
 	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
+	ShieldCheckIcon,
 	ShieldIcon,
 	ShieldOffIcon,
 	TriangleAlertIcon,
@@ -35,7 +37,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
-import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
+import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { Spinner } from "@/components/ui/spinner";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -46,7 +48,25 @@ import { applyGuestShareEvent } from "./guest-share-state.ts";
 import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
 import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
-import { matchRoomAgent, type RoomAgentInfo, slugifyOwner } from "../../src/live-links.ts";
+import {
+	matchRoomAgent,
+	type RoomAgentInfo,
+	type ShareAgentWorkingState,
+	type ShareSeenState,
+	type ShareTypingState,
+	slugifyOwner,
+} from "../../src/live-links.ts";
+
+function GuestHumanAvatar({ name }: { name: string }) {
+	return (
+		<span
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
+			aria-hidden="true"
+		>
+			{name.slice(0, 1).toUpperCase()}
+		</span>
+	);
+}
 
 const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
 
@@ -214,18 +234,22 @@ const GuestTurnView = memo(function GuestTurnView({
 	turn,
 	myShareId,
 	hostName,
+	agentInfo,
 	canChat,
+	seenReceipt,
 }: {
 	turn: GuestShareTurn;
 	myShareId: string;
 	hostName: string;
+	agentInfo: { id: string; color?: string; initials?: string };
 	canChat: boolean;
+	seenReceipt?: { seenBy: string[] };
 }) {
 	if (turn.kind === "join") {
 		if (!turn.joinEvent) return null;
 		const jp = turn.joinEvent;
 		const text = jp.kind === "remote-agent"
-			? `${jp.name}${jp.hostName ? ` (${jp.hostName})` : ""} joined · sandboxed`
+			? `${jp.name}${jp.hostName ? ` (${jp.hostName}'s agent)` : ""} joined · sandboxed`
 			: `${jp.name} joined via live reference`;
 		return (
 			<ChatScrollItem messageId={`j-${turn.taskId}`}>
@@ -241,7 +265,30 @@ const GuestTurnView = memo(function GuestTurnView({
 		if (isMe) {
 			return (
 				<ChatScrollItem messageId={`g-${turn.taskId}`}>
-					<OwnerTurn text={turn.prompt} />
+					<Message align="end">
+						<MessageContent>
+							<Bubble align="end" variant="muted">
+								<BubbleContent className="whitespace-pre-wrap select-text">
+									<LinkedText text={turn.prompt} />
+								</BubbleContent>
+							</Bubble>
+							{seenReceipt ? (
+								<MessageFooter className="justify-end gap-1 px-0 text-[11px] text-muted-foreground">
+									{seenReceipt.seenBy.length > 0 ? (
+										<>
+											<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
+											<span>Seen by {seenReceipt.seenBy.join(", ")}</span>
+										</>
+									) : (
+										<>
+											<CheckIcon className="size-3" aria-hidden="true" />
+											<span>Sent</span>
+										</>
+									)}
+								</MessageFooter>
+							) : null}
+						</MessageContent>
+					</Message>
 				</ChatScrollItem>
 			);
 		}
@@ -249,9 +296,10 @@ const GuestTurnView = memo(function GuestTurnView({
 			<ChatScrollItem messageId={`g-${turn.taskId}`}>
 				<Message align="start">
 					<MessageContent>
-						<MessageHeader className="flex items-center gap-1.5">
+						<MessageHeader className="flex items-center gap-2">
+							<GuestHumanAvatar name={senderName} />
 							<span className="font-medium text-foreground">{senderName}</span>
-							<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Guest</Badge>
+							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 						</MessageHeader>
 						<Bubble align="start" variant="outline">
 							<BubbleContent className="whitespace-pre-wrap select-text">
@@ -269,9 +317,10 @@ const GuestTurnView = memo(function GuestTurnView({
 				<ChatScrollItem messageId={`r-${turn.taskId}`}>
 					<Message align="start">
 						<MessageContent>
-							<MessageHeader className="flex items-center gap-1.5">
+							<MessageHeader className="flex items-center gap-2">
+								<GuestHumanAvatar name={hostName} />
 								<span className="font-medium text-foreground">{hostName}</span>
-								<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Host</Badge>
+								<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
 							</MessageHeader>
 							<Bubble align="start" variant="outline">
 								<BubbleContent className="whitespace-pre-wrap select-text">
@@ -292,6 +341,11 @@ const GuestTurnView = memo(function GuestTurnView({
 	const isLive = turn.status === "running" || turn.status === "queued";
 	const segments = segmentTurnEntries(turn);
 	const images = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
+	const speakerAvatar = turn.responder
+		? { id: turn.responder.name, color: turn.responder.color, initials: turn.responder.initials }
+		: agentInfo;
+	const speakerName = turn.responder?.name ?? agentInfo.id;
+	const speakerOwner = turn.responder?.kind === "remote-agent" ? (turn.responder.hostName || hostName) : hostName;
 
 	return (
 		<LightboxGroupProvider groupId={`turn-${turn.taskId}`}>
@@ -300,9 +354,10 @@ const GuestTurnView = memo(function GuestTurnView({
 					{canChat ? (
 						<Message align="start">
 							<MessageContent>
-								<MessageHeader className="flex items-center gap-1.5">
+								<MessageHeader className="flex items-center gap-2">
+									<GuestHumanAvatar name={hostName} />
 									<span className="font-medium text-foreground">{hostName}</span>
-									<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Host</Badge>
+									<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
 								</MessageHeader>
 								{turn.prompt ? (
 									<Bubble align="start" variant="outline">
@@ -340,23 +395,31 @@ const GuestTurnView = memo(function GuestTurnView({
 					<ChatScrollItem key={`a-${turn.taskId}-${i}`} messageId={`a-${turn.taskId}-${i}`}>
 						<Message data-item="answer">
 							<MessageContent>
-								{i === 0 && turn.responder ? (
-									<div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
-										<span className="font-medium text-foreground">{turn.responder.name}</span>
-										{turn.responder.kind === "remote-agent" ? (
-											<span>· {turn.responder.hostName ? `${turn.responder.hostName} · ` : ""}sandboxed</span>
-										) : (
-											<span>· local agent</span>
-										)}
-									</div>
+								{i === 0 && (canChat || turn.responder) ? (
+									<MessageHeader className="mb-1 flex items-center gap-2">
+										<AgentAvatar agent={speakerAvatar} size="sm" className="ring-1 ring-border/80 bg-secondary/70" />
+										<span className="font-medium text-foreground">{speakerName}</span>
+										<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
+											<ShieldCheckIcon className="size-3 text-info" />
+											<span>
+												{speakerOwner}&apos;s agent{turn.responder?.sandboxed ? " · sandboxed" : ""}
+											</span>
+										</Badge>
+									</MessageHeader>
 								) : null}
-								<Markdown text={seg.text} live={isLive && lastSeg} />
+								<div className={cn(canChat && "border-l-2 border-info/55 pl-3.5")}>
+									<Markdown
+										text={seg.text}
+										live={isLive && lastSeg}
+										where={{ agent: speakerName, guestShare: true, id: `guest:${turn.taskId}:${i}` }}
+									/>
+								</div>
 							</MessageContent>
 						</Message>
 					</ChatScrollItem>
 				);
 			})}
-			{isLive && segments.length === 0 ? (
+			{isLive && !turn.silentStart && segments.length === 0 ? (
 				<ChatScrollItem messageId={`p-${turn.taskId}`}>
 					<Trace>
 						<TraceLine status="running">
@@ -547,12 +610,23 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 }
 
 /** Interactive composer for `role === "chat"` links in a web browser (supports messaging and `@` asking room agents). */
-function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; online: boolean }) {
+function GuestComposer({
+	snapshot,
+	online,
+	typers,
+	workingAgents,
+	onDisplayNameChange,
+}: {
+	snapshot: GuestShareSnapshot;
+	online: boolean;
+	typers: ShareTypingState[];
+	workingAgents: ShareAgentWorkingState[];
+	onDisplayNameChange?: (name: string) => void;
+}) {
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
 	const [draft, setDraft] = useState("");
-	const [sending, setSending] = useState(false);
-	const [statusNote, setStatusNote] = useState<string | undefined>();
+	const [inFlight, setInFlight] = useState(0);
 	const [error, setError] = useState<string | undefined>();
 	const [pickIdx, setPickIdx] = useState(0);
 	const [storage, setStorage] = useState<Record<string, string>>(() => bridge.initialState?.prefs.storage ?? {});
@@ -562,6 +636,46 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(displayName);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const typingTimer = useRef<number | undefined>(undefined);
+	const wasTyping = useRef(false);
+	const lastTypingAt = useRef(0);
+
+	useEffect(() => {
+		onDisplayNameChange?.(displayName);
+	}, [displayName, onDisplayNameChange]);
+
+	useEffect(() => {
+		if (!online || !bridge.guestShareTyping) {
+			if (wasTyping.current) {
+				wasTyping.current = false;
+				bridge.guestShareTyping?.(false, displayName);
+			}
+			return;
+		}
+		if (typingTimer.current !== undefined) window.clearTimeout(typingTimer.current);
+		if (draft.trim()) {
+			const now = Date.now();
+			wasTyping.current = true;
+			if (now - lastTypingAt.current >= 2200) {
+				lastTypingAt.current = now;
+				bridge.guestShareTyping(true, displayName);
+			}
+			typingTimer.current = window.setTimeout(() => {
+				typingTimer.current = undefined;
+				wasTyping.current = false;
+				bridge.guestShareTyping?.(false, displayName);
+			}, 3200);
+		} else if (wasTyping.current) {
+			wasTyping.current = false;
+			bridge.guestShareTyping(false, displayName);
+		}
+		return () => {
+			if (typingTimer.current !== undefined) {
+				window.clearTimeout(typingTimer.current);
+				typingTimer.current = undefined;
+			}
+		};
+	}, [online, draft, displayName]);
 
 	const roomAgents: RoomAgentInfo[] = snapshot.agents?.length
 		? snapshot.agents
@@ -623,32 +737,51 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 		void bridge.prefs({ storage: nextStorage }).catch(() => {});
 	};
 
-	const submit = async () => {
+	const submit = () => {
 		const text = draft.trim();
-		if (!text || sending || !online || !bridge.guestSharePost) return;
-		setSending(true);
-		setError(undefined);
-		setStatusNote(undefined);
-		try {
-			const matched = matchRoomAgent(text, roomAgents);
-			if (matched && matched.body && typeof bridge.guestShareAsk === "function") {
-				setDraft("");
-				setStatusNote(`Asking @${matched.agent.handle}…`);
-				await bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId);
-			} else {
-				await bridge.guestSharePost(text, displayName);
-				setDraft("");
-			}
-		} catch (e) {
-			setError(e instanceof Error ? e.message : "Could not send message.");
-		} finally {
-			setSending(false);
-			setStatusNote(undefined);
+		if (!text || !online || !bridge.guestSharePost) return;
+		if (wasTyping.current) {
+			wasTyping.current = false;
+			bridge.guestShareTyping?.(false, displayName);
 		}
+		setError(undefined);
+		setDraft("");
+		setInFlight((n) => n + 1);
+		const matched = matchRoomAgent(text, roomAgents);
+		const run =
+			matched && matched.body && typeof bridge.guestShareAsk === "function"
+				? bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId)
+				: bridge.guestSharePost(text, displayName);
+		void run
+			.catch((e) => setError(e instanceof Error ? e.message : "Could not send message."))
+			.finally(() => setInFlight((n) => Math.max(0, n - 1)));
 	};
 
 	return (
 		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
+			{typers.length > 0 || workingAgents.length > 0 ? (
+				<div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground">
+					{workingAgents.map((w) => (
+						<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
+							<Pulse className="size-1.5" />
+							<span>
+								<span className="font-medium text-foreground/85">{w.agent}</span>
+								{w.ownerName ? ` (${w.ownerName})` : ""} is working…
+							</span>
+						</span>
+					))}
+					{typers.length > 0 ? (
+						<span className="inline-flex items-center gap-1.5">
+							<span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden="true" />
+							<span>
+								{typers.length === 1
+									? `${typers[0].who} is typing…`
+									: `${typers.map((t) => t.who).join(", ")} are typing…`}
+							</span>
+						</span>
+					) : null}
+				</div>
+			) : null}
 			<div data-slot="composer" className="relative @container/bar">
 				{mentionChoices.length > 0 ? (
 					<div
@@ -667,10 +800,10 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 									i === Math.min(pickIdx, mentionChoices.length - 1) ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
 								)}
 							>
-								<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" />
-								<span className="font-medium">@{a.handle}</span>
+								<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" className="ring-1 ring-border/70" />
+								<span className="shrink-0 whitespace-nowrap font-medium">@{a.handle}</span>
 								<span className="min-w-0 flex-1 truncate text-muted-foreground">
-									{a.ownerName} · {a.online ? "sandboxed" : "offline"}
+									{a.ownerName}&apos;s agent · {a.online ? "sandboxed" : "offline"}
 								</span>
 							</button>
 						))}
@@ -681,10 +814,10 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 						ref={inputRef}
 						rows={1}
 						value={draft}
-						disabled={!online || sending}
+						disabled={!online}
 						placeholder={
 							online
-								? `Message room or @${roomAgents[0]?.handle ?? snapshot.agent.id}…`
+								? `Message room · @ to address agents`
 								: `${snapshot.hostName} is offline — reconnecting…`
 						}
 						aria-label={`Message ${snapshot.hostName} & ${snapshot.agent.id}`}
@@ -721,23 +854,23 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 							}
 							if (submitsOnEnter(e, false)) {
 								e.preventDefault();
-								void submit();
+								submit();
 							}
 						}}
 					/>
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
 						<span className={cn("min-w-0 truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
-							{error || statusNote || `Type @ to ask an agent in this room (sandboxed).`}
+							{error || `Type @ to address an agent directly (sandboxed).`}
 						</span>
 						<InputGroupButton
 							size="icon-sm"
 							variant={draft.trim() && online ? "default" : "ghost"}
-							disabled={!draft.trim() || sending || !online}
+							disabled={!draft.trim() || !online}
 							className="shrink-0 rounded-full @max-sm/bar:size-7"
 							aria-label="Send message"
-							onClick={() => void submit()}
+							onClick={() => submit()}
 						>
-							{sending ? <Spinner /> : <ArrowUpIcon />}
+							{inFlight > 0 && !draft.trim() ? <Spinner /> : <ArrowUpIcon />}
 						</InputGroupButton>
 					</InputGroupAddon>
 				</InputGroup>
@@ -832,12 +965,48 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 
 export function GuestConversation({ initial }: { initial: GuestShareState }) {
 	const [state, setState] = useState<GuestShareState>(initial);
+	const [typers, setTypers] = useState<ShareTypingState[]>([]);
+	const [seenList, setSeenList] = useState<ShareSeenState[]>(() =>
+		"snapshot" in initial && initial.snapshot?.seen ? initial.snapshot.seen : [],
+	);
+	const [workingAgents, setWorkingAgents] = useState<ShareAgentWorkingState[]>(() =>
+		"snapshot" in initial && initial.snapshot?.workingAgents ? initial.snapshot.workingAgents : [],
+	);
+	const guestNameRef = useRef<string>(bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest");
+	const lastSeenSentRef = useRef(0);
 
 	useEffect(() => {
 		applyLook(bridge.initialState?.prefs.look);
 		const off = bridge.onGuestShare?.((update) => {
 			if (update.kind === "state") {
 				setState(update.state);
+				if ("snapshot" in update.state && update.state.snapshot) {
+					if (update.state.snapshot.seen) setSeenList(update.state.snapshot.seen);
+					if (update.state.snapshot.workingAgents) setWorkingAgents(update.state.snapshot.workingAgents);
+				}
+				return;
+			}
+			if (update.kind === "presence") {
+				const p = update.presence;
+				if (p.kind === "typing") {
+					setTypers((prev) => {
+						const key = p.grantId ?? "host";
+						const next = prev.filter((x) => (x.grantId ?? "host") !== key);
+						return p.active ? [...next, p] : next;
+					});
+				} else if (p.kind === "seen") {
+					setSeenList((prev) => {
+						const key = p.grantId ?? "host";
+						const next = prev.filter((x) => (x.grantId ?? "host") !== key);
+						return [...next, p];
+					});
+				} else if (p.kind === "working") {
+					setWorkingAgents((prev) => {
+						const key = `${p.grantId ?? "host"}:${p.agent}`;
+						const next = prev.filter((x) => `${x.grantId ?? "host"}:${x.agent}` !== key);
+						return p.active ? [...next, p] : next;
+					});
+				}
 				return;
 			}
 			if (update.kind === "event") {
@@ -866,7 +1035,36 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 		return off;
 	}, []);
 
+	// Expire stale typing indicators in browser view.
+	useEffect(() => {
+		if (!typers.length) return;
+		const id = window.setInterval(() => {
+			const now = Date.now();
+			setTypers((prev) => prev.filter((t) => now - t.ts <= 6000));
+		}, 2000);
+		return () => window.clearInterval(id);
+	}, [typers.length]);
+
 	const snapshot = "snapshot" in state ? state.snapshot : undefined;
+	const latestTaskId = snapshot ? snapshot.turns.reduce((m, t) => (t.taskId > m ? t.taskId : m), 0) : 0;
+
+	useEffect(() => {
+		if (state.status !== "live" || snapshot?.role !== "chat" || latestTaskId <= lastSeenSentRef.current) return;
+		lastSeenSentRef.current = latestTaskId;
+		bridge.guestShareSeen?.(latestTaskId, guestNameRef.current);
+	}, [state.status, snapshot?.role, latestTaskId]);
+
+	const lastMyTaskId = snapshot
+		? (() => {
+				for (let i = snapshot.turns.length - 1; i >= 0; i--) {
+					const t = snapshot.turns[i];
+					if (t.kind === "guest" && t.participant?.grantId === snapshot.shareId) return t.taskId;
+				}
+				return undefined;
+			})()
+		: undefined;
+	const otherSeenList = snapshot ? seenList.filter((s) => s.grantId !== snapshot.shareId) : [];
+	const otherTypers = snapshot ? typers.filter((t) => t.grantId !== snapshot.shareId) : [];
 	const title = snapshot?.title || "Shared conversation";
 
 	useEffect(() => {
@@ -988,7 +1186,13 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 													turn={turn}
 													myShareId={snapshot.shareId}
 													hostName={snapshot.hostName}
+													agentInfo={snapshot.agent}
 													canChat={snapshot.role === "chat"}
+													seenReceipt={
+														snapshot.role === "chat" && turn.taskId === lastMyTaskId
+															? { seenBy: otherSeenList.filter((s) => s.taskId >= turn.taskId).map((s) => s.who) }
+															: undefined
+													}
 												/>
 											))
 										)}
@@ -999,7 +1203,15 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 						</LightboxGalleryProvider>
 					</ChatScrollProvider>
 					{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
-						<GuestComposer snapshot={snapshot} online={state.status === "live"} />
+						<GuestComposer
+							snapshot={snapshot}
+							online={state.status === "live"}
+							typers={otherTypers}
+							workingAgents={workingAgents}
+							onDisplayNameChange={(n) => {
+								guestNameRef.current = n;
+							}}
+						/>
 					) : (
 						<GuestDisabledComposer snapshot={snapshot} />
 					)}

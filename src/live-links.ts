@@ -53,6 +53,83 @@ export type PromptTarget =
 	| { kind: "local-agent"; agent: string }
 	| { kind: "guest-agent"; grantId: string; agent: string };
 
+/** Ephemeral typing indicator in a shared room (auto-expires after a few seconds). */
+export interface ShareTypingState {
+	who: string;
+	grantId?: string;
+	active: boolean;
+	ts: number;
+}
+
+/** Ephemeral read receipt for human chat in a shared room. */
+export interface ShareSeenState {
+	who: string;
+	grantId?: string;
+	taskId: number;
+	ts: number;
+}
+
+/** Ephemeral working status for an invited local or remote room agent. */
+export interface ShareAgentWorkingState {
+	agent: string;
+	ownerName?: string;
+	grantId?: string;
+	active: boolean;
+	ts: number;
+}
+
+export type SharePresenceEvent =
+	| ({ kind: "typing" } & ShareTypingState)
+	| ({ kind: "seen" } & ShareSeenState)
+	| ({ kind: "working" } & ShareAgentWorkingState);
+
+/** Relative URL path prefix used inside markdown embeds `![alt](__pine_share__/<token>)` for P2P-safe room media (no URI scheme so rehype-sanitize keeps it without adding custom protocols). */
+export const SHARE_MEDIA_PREFIX = "__pine_share__/";
+
+/** Build sharp shared-room instructions for hot room agents (strict NO_REPLY default on ambient chatter; forced reply on @mention). */
+export function formatHotRoomInstruction(opts: {
+	myName: string;
+	myOwner: string;
+	roomTitle?: string;
+	hostName: string;
+	guests?: ReadonlyArray<string>;
+	roomAgents?: ReadonlyArray<Pick<RoomAgentInfo, "id" | "handle" | "ownerName" | "description">>;
+	ambient: boolean;
+	speakerName?: string;
+	directMention?: boolean;
+}): string {
+	const roomLabel = opts.roomTitle ? `"${opts.roomTitle}"` : "this shared chat";
+	if (opts.directMention) {
+		return `[Shared room ${roomLabel} — you (${opts.myName}) were directly @-addressed. Reply directly; do not return NO_REPLY.]`;
+	}
+	const humans = [opts.hostName, ...(opts.guests ?? [])].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
+	const roster = (opts.roomAgents ?? [])
+		.map((a) => {
+			const cleanDesc = a.description
+				? a.description.replace(/[*_`#]+/g, "").replace(/\s+/g, " ").trim().slice(0, 90)
+				: "";
+			return `${a.id} (${a.ownerName}'s agent${cleanDesc ? `: ${cleanDesc}` : ""})`;
+		})
+		.join("; ");
+	const whoLine = opts.speakerName
+		? `${opts.speakerName} sent a plain room message (nobody used @).`
+		: "Plain room message (nobody used @).";
+	return [
+		`[Shared room ${roomLabel} — humans: ${humans.join(", ") || opts.hostName}${roster ? ` | agents in room: ${roster}` : ""}.`,
+		`You are ${opts.myName} (${opts.myOwner}'s agent). ${whoLine}`,
+		`STRICT SILENCE RULE — default to replying with EXACTLY "NO_REPLY":`,
+		`- Reply with ONLY "NO_REPLY" if:`,
+		`  1. Humans are talking to each other (greetings, reactions, jokes, coordination, testing, meta-chat).`,
+		`  2. The message is directed at or following up with a DIFFERENT agent in the room (by name or topic).`,
+		`  3. You have nothing concrete, specific, or directly requested to add.`,
+		`- Speak ONLY if:`,
+		`  1. Someone addresses you by name (even without @, e.g. "${opts.myName}" or a natural spelling of it), OR`,
+		`  2. Someone is directly replying to / following up on YOUR immediately preceding message, OR`,
+		`  3. Someone asks a direct question or task squarely in your specific specialty and no other agent in the room owns it better.`,
+		`- Never narrate why you are staying quiet ("That wasn't for me", "Passing to X"). Stay completely silent with exact text: NO_REPLY.]`,
+	].join("\n");
+}
+
 const PEER_ID_RE = /^[A-Za-z0-9_-]{43}$/;
 const SHARE_SECRET_RE = /^[A-Za-z0-9_-]{22}$/;
 

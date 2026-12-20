@@ -123,6 +123,18 @@ test("arguments that are not what a method takes are refused before the bridge s
 		["guestShareAsk", ["dev", "hi", 42]],
 		["guestShareAsk", ["dev", "hi", "name", "g".repeat(65)]],
 		["guestShareAsk", ["dev", "hi", "name", "g1", "extra"]],
+		["guestShareTyping", []],
+		["guestShareTyping", ["yes"]],
+		["guestShareTyping", [true, 42]],
+		["guestShareTyping", [true, "n".repeat(61)]],
+		["guestShareTyping", [true, "a", "extra"]],
+		["guestShareSeen", []],
+		["guestShareSeen", [0]],
+		["guestShareSeen", [-5]],
+		["guestShareSeen", ["12"]],
+		["guestShareSeen", [12, 42]],
+		["guestShareSeen", [12, "n".repeat(61)]],
+		["guestShareSeen", [12, "a", "extra"]],
 	];
 	bad.forEach(([method, args], id) => parentOfFrame.postMessage({ pine: "call", id, method, args }, "*"));
 	parentOfFrame.postMessage({ pine: "call", id: 99, method: "call" }, "*");

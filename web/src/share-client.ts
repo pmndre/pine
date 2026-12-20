@@ -24,7 +24,7 @@ const SHARE_KEY_NAME = "share:key";
 const SHARE_PREFS_NAME = "share:prefs";
 const grantStoreKey = (shareId: string) => `share:grant:${shareId}`;
 const SHARE_MEDIA_PREFIX = "/share/media/";
-const MEDIA_REF_RE = /^(?:task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120})$/;
+const MEDIA_REF_RE = /^(?:task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120}|share:[A-Za-z0-9_-]{8,64}\.[a-z0-9]{2,5}|ws:[A-Za-z0-9_-]{8,32}\.[a-z0-9]{2,5})$/;
 
 type StoredGrant = {
 	shareId: string;
@@ -523,6 +523,10 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						rpc.close();
 						return;
 					}
+					if (method === "share.presence" && params && typeof params === "object") {
+						emit("guestShare", { kind: "presence", presence: params as any } satisfies GuestShareUpdate);
+						return;
+					}
 					if (method === "share.event" && snapshot && params && typeof params === "object") {
 						const ev = params as GuestShareStreamEvent;
 						snapshot = applyGuestShareEvent(snapshot, ev);
@@ -742,6 +746,16 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 				...(cleanName ? { name: cleanName } : {}),
 				...(cleanGrant ? { grantId: cleanGrant } : {}),
 			});
+		},
+		async guestShareTyping(active: boolean, name?: string): Promise<void> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			await channel.call("share.typing", { active: Boolean(active), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
+		},
+		async guestShareSeen(taskId: number, name?: string): Promise<void> {
+			if (!channel || channel.isClosed || state.status !== "live" || snapshot?.role !== "chat") return;
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			await channel.call("share.seen", { taskId: Math.floor(taskId), ...(cleanName ? { name: cleanName } : {}) }).catch(() => {});
 		},
 		call: deny,
 		use: deny,

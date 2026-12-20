@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, MouthIcon, MouthOffIcon, PencilIcon, PlayIcon, QuoteIcon, RadioIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckCheckIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, MouthIcon, MouthOffIcon, PencilIcon, PlayIcon, QuoteIcon, RadioIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { InlineSoundBars } from "@/components/inline-meter";
 import { Sound } from "@/components/sound";
@@ -1290,13 +1290,25 @@ async function branchMenu(tab: Tab, task: number): Promise<void> {
 	if (picked === "branch" || picked === "worktree") await store.branch(tab.agent, tab.session, task, picked === "worktree");
 }
 
+/** Full sidebar-sized circular avatar for human guests so humans (round + bubble) are unmistakable from bots (rounded-square). */
+function RoomHumanAvatar({ name }: { name: string }) {
+	return (
+		<span
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
+			aria-hidden="true"
+		>
+			{name.slice(0, 1).toUpperCase()}
+		</span>
+	);
+}
+
 /** One item of a conversation, drawn as what it is. */
-export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
-	const body = rowContent(item, tab, last, openQuestions, answer, absorbed);
+export const Row = memo(function Row({ item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt }: { item: Item; v: number; tab: Tab; /** The owner's last message that can be taken back: the one the shortcut takes back. */ last?: boolean; openQuestions?: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] } }) {
+	const body = rowContent(item, tab, last, openQuestions, answer, absorbed, isRoom, seenReceipt);
 	return body ? <LightboxGroupProvider groupId={String(item.id)}>{body}</LightboxGroupProvider> : null;
 });
 
-function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean): ReactNode {
+function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolean, answer?: Extract<Item, { t: "user" }>, absorbed?: boolean, isRoom?: boolean, seenReceipt?: { seenBy: string[] }): ReactNode {
 	switch (item.t) {
 		case "user": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
@@ -1315,19 +1327,33 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
 					/>
 				) : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
+			const receiptNode =
+				seenReceipt && !steer && queuedTask === undefined ? (
+					<span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+						{seenReceipt.seenBy.length > 0 ? (
+							<>
+								<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
+								<span>Seen by {seenReceipt.seenBy.join(", ")}</span>
+							</>
+						) : (
+							<>
+								<CheckIcon className="size-3" aria-hidden="true" />
+								<span>Sent</span>
+							</>
+						)}
+					</span>
+				) : undefined;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Guests only</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : receiptNode} actions={userActions} />;
 		}
 		case "guest": {
 			const chat = tab.kind === "chat";
 			return (
 				<Message align="start" data-item="guest" data-task={item.task}>
 					<MessageContent>
-						<MessageHeader className="flex items-center gap-1.5">
-							<span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-secondary-foreground" aria-hidden="true">
-								{item.name.slice(0, 1).toUpperCase()}
-							</span>
+						<MessageHeader className="flex items-center gap-2">
+							<RoomHumanAvatar name={item.name} />
 							<span className="font-medium text-foreground">{item.name}</span>
-							<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Guest</Badge>
+							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
 						</MessageHeader>
 						<Bubble align="start" variant="outline">
@@ -1361,13 +1387,13 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 				<Marker variant="separator" data-item="join" className="my-1 justify-center text-xs">
 					<span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground">
 						{isRemoteAgent ? (
-							<AgentAvatar agent={{ id: p.name, color: p.color, initials: p.initials }} size="xs" />
+							<AgentAvatar agent={{ id: p.name, color: p.color, initials: p.initials }} size="xs" className="ring-1 ring-border/70" />
 						) : (
 							<RadioIcon className="size-3 text-info" aria-hidden="true" />
 						)}
 						<MarkerContent>
 							{isRemoteAgent
-								? `${p.name}${p.hostName ? ` (${p.hostName})` : ""} joined · sandboxed`
+								? `${p.name}${p.hostName ? ` (${p.hostName}'s agent)` : ""} joined · sandboxed`
 								: `${p.name} joined via live reference`}
 						</MarkerContent>
 					</span>
@@ -1378,41 +1404,61 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			const touches = item.designTouches;
-			const where = { agent: item.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
 			const responder = item.responder;
-			const localAgentInfo = responder?.kind === "local-agent" ? store.agent(responder.name) : undefined;
-			const responderAvatar = responder
+			const isRemoteBot = responder?.kind === "remote-agent";
+			const isOtherLocalBot = responder?.kind === "local-agent";
+			const where = {
+				agent: isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent,
+				session: isOtherLocalBot ? undefined : tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined,
+			};
+			const ownAgentInfo = store.agent(isOtherLocalBot ? (responder.agentId ?? responder.name) : item.agent);
+			const showBotHeader = Boolean(responder || isRoom);
+			const botAvatar = responder
 				? {
 						id: responder.name,
-						color: responder.color ?? localAgentInfo?.color,
-						initials: responder.initials ?? localAgentInfo?.initials,
-						main: localAgentInfo?.main,
+						color: responder.color ?? ownAgentInfo?.color,
+						initials: responder.initials ?? ownAgentInfo?.initials,
+						main: !isRemoteBot && Boolean(ownAgentInfo?.main),
 					}
-				: undefined;
+				: ownAgentInfo ?? { id: item.agent };
+			const botName = responder?.name ?? item.agent;
 			const bodyNode = <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />;
 			return (
-				<Message data-item="answer" data-responder={responder?.kind} data-quote-task={item.task} data-quote-part="answer">
+				<Message data-item="answer" data-responder={responder?.kind ?? (isRoom ? "host-agent" : undefined)} data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						{responder && responderAvatar ? (
-							<MessageHeader className="flex items-center gap-1.5">
-								<AgentAvatar agent={responderAvatar} size="xs" />
-								<span className="font-medium text-foreground">{responder.name}</span>
-								{responder.kind === "remote-agent" ? (
-									<Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground">
+						{showBotHeader ? (
+							<MessageHeader className="mb-1 flex items-center gap-2">
+								<AgentAvatar
+									agent={botAvatar}
+									size="sm"
+									className={isRemoteBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
+								/>
+								<span className="font-medium text-foreground">{botName}</span>
+								{isRemoteBot ? (
+									<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
 										<ShieldCheckIcon className="size-3 text-info" />
-										<span>{responder.hostName ? `${responder.hostName} · ` : ""}{responder.sandboxed ? "sandboxed" : "guest agent"}</span>
+										<span>
+											{responder.hostName ? `${responder.hostName}'s agent` : "Remote agent"}
+											{responder.sandboxed ? " · sandboxed" : ""}
+										</span>
 									</Badge>
 								) : (
-									<Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
-										{responder.sandboxed ? "sandboxed" : "local agent"}
-									</Badge>
+									<>
+										<Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+											Your agent
+										</Badge>
+										{responder?.sandboxed ? (
+											<Badge variant="outline" className="h-5 gap-1 px-1.5 text-[10px] font-normal text-muted-foreground">
+												<ShieldCheckIcon className="size-2.5 text-info" />
+												sandboxed
+											</Badge>
+										) : null}
+									</>
 								)}
 							</MessageHeader>
 						) : null}
-						{responder?.kind === "remote-agent" ? (
-							<Bubble align="start" variant="outline" className="max-w-full">
-								<BubbleContent className="max-w-full">{bodyNode}</BubbleContent>
-							</Bubble>
+						{isRemoteBot ? (
+							<div className="border-l-2 border-info/55 pl-3.5">{bodyNode}</div>
 						) : (
 							bodyNode
 						)}
@@ -1571,12 +1617,12 @@ const ZERO_VERSION = () => 0;
  * updates in place instead of unmounting and remounting the DOM (preserving selection, `<details>`,
  * Mermaid diagrams, and scroll layout with zero flash).
  */
-const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean }) {
+const TranscriptRow = memo(function TranscriptRow({ item, v, tab, live, last, stickyAnchor, openQuestions, answer, answerV, absorbed, isRoom, seenReceipt }: { item: Item; v: number; tab: Tab; live: boolean; last: boolean; stickyAnchor?: boolean; openQuestions: boolean; answer?: Extract<Item, { t: "user" }>; answerV?: number; absorbed?: boolean; isRoom?: boolean; seenReceipt?: { seenBy: string[] } }) {
 	useSyncExternalStore(live ? tab.streamModel.subscribe : NOOP_SUBSCRIBE, live ? tab.streamModel.version : ZERO_VERSION);
 	if (item.t === "approval" && item.state === "open" && isPick(item.req)) return null;
 	return (
 		<ChatScrollItem messageId={String(item.id)} data-last-user-anchor={stickyAnchor ? "" : undefined}>
-			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} />
+			<Row item={item} v={item.v || v} tab={tab} last={last} openQuestions={openQuestions} answer={answer} answerV={answerV} absorbed={absorbed} isRoom={isRoom} seenReceipt={seenReceipt} />
 		</ChatScrollItem>
 	);
 });
@@ -2842,6 +2888,33 @@ export function Conversation({ tab }: { tab: Tab }) {
 		window.addEventListener("dragend", clear);
 		return () => (window.removeEventListener("drop", clear), window.removeEventListener("dragend", clear));
 	}, [fileDrop]);
+	const isRoom = Boolean(
+		chat &&
+			!tab.isDraft &&
+			(store.hasChatGuests(tab.agent, tab.session) ||
+				tab.items.some((it) => it.t === "guest" || it.t === "join" || (it.t === "answer" && Boolean(it.responder)))),
+	);
+	const latestRoomTaskId = (() => {
+		if (!isRoom) return 0;
+		let maxId = 0;
+		for (const it of tab.items) {
+			const tid = "task" in it && typeof it.task === "number" ? it.task : 0;
+			if (tid > maxId) maxId = tid;
+		}
+		return maxId;
+	})();
+	useEffect(() => {
+		if (!isRoom || store.active !== tab || latestRoomTaskId <= 0) return;
+		store.sendHostSeen(tab.agent, tab.session, latestRoomTaskId);
+	}, [isRoom, tab, tab.agent, tab.session, latestRoomTaskId, store.active]);
+	const guestSeenStates = isRoom ? store.seenInRoom(tab.key).filter((x) => Boolean(x.grantId)) : [];
+	const lastOwnerTaskId = lastOwnerItem?.task;
+	const lastOwnerSeenReceipt =
+		isRoom && lastOwnerTaskId !== undefined
+			? {
+					seenBy: guestSeenStates.filter((x) => x.taskId >= lastOwnerTaskId).map((x) => x.who),
+				}
+			: undefined;
 	const jumpToFirstPrompt = firstPrompt && loaded ? () => {
 		setShownCount(Infinity);
 		setJumpPromptId(firstPrompt.id);
@@ -2962,6 +3035,8 @@ export function Conversation({ tab }: { tab: Tab }) {
 													answer={match?.answer}
 													answerV={match?.answer.v}
 													absorbed={match?.absorbed}
+													isRoom={isRoom}
+													seenReceipt={isLast && item.t === "user" ? lastOwnerSeenReceipt : undefined}
 												/>
 											</Fragment>
 										);

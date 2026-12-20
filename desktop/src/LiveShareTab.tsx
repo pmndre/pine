@@ -1,9 +1,11 @@
 // Live Guest Tab (`tab.kind === "live-share"`): renders a P2P-shared conversation hosted on
 // another Pine ("viewer" read-only or "chat" with unlocked guest composer and editable display name).
-import { ArrowUpIcon, CheckIcon, ChevronRightIcon, CircleCheckIcon, LogOutIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react";
+import { ArrowUpIcon, CheckCheckIcon, CheckIcon, ChevronRightIcon, CircleCheckIcon, LogOutIcon, RadioIcon, RefreshCwIcon, ShieldCheckIcon, TriangleAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { LightboxGalleryProvider } from "@/components/image-lightbox";
+import { Pulse } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -12,7 +14,7 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Marker, MarkerContent } from "@/components/ui/marker";
-import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
+import { Message, MessageContent, MessageFooter, MessageHeader } from "@/components/ui/message";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -26,7 +28,7 @@ import { matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/l
 function HostInitial({ name }: { name: string }) {
 	return (
 		<span
-			className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-secondary-foreground"
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
 			aria-hidden="true"
 		>
 			{name.slice(0, 1).toUpperCase()}
@@ -109,13 +111,14 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const connectError = s.liveShareErrors.get(shareId);
 
 	const [draft, setDraft] = useState("");
-	const [sending, setSending] = useState(false);
-	const [statusNote, setStatusNote] = useState<string | undefined>();
+	const [inFlight, setInFlight] = useState(0);
 	const [pickIdx, setPickIdx] = useState(0);
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const endRef = useRef<HTMLDivElement>(null);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const typingTimer = useRef<number | undefined>(undefined);
+	const wasTyping = useRef(false);
 
 	useEffect(() => {
 		setNameDraft(s.guestDisplayName);
@@ -124,10 +127,58 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const turns: GuestShareTurn[] = snapshot?.turns ?? [];
 	const turnCount = turns.length;
 	const lastAnswerLen = turns.at(-1)?.answer?.length ?? 0;
+	const latestTaskId = turns.reduce((max, t) => (t.taskId > max ? t.taskId : max), 0);
+	const isActiveTab = s.active === tab;
 
 	useEffect(() => {
 		endRef.current?.scrollIntoView({ block: "end" });
 	}, [turnCount, lastAnswerLen]);
+
+	// Send read receipt when viewing the latest turns while online in a chat room.
+	useEffect(() => {
+		if (!share || !isActiveTab || !share.online || share.revoked || share.role !== "chat" || latestTaskId <= 0) return;
+		store.sendLiveShareSeen(share.id, latestTaskId);
+	}, [share?.id, share?.online, share?.revoked, share?.role, isActiveTab, latestTaskId]);
+
+	// Relay typing status (throttled in store, auto-clears after 3.2 s idle).
+	useEffect(() => {
+		if (!share || !share.online || share.revoked || share.role !== "chat") {
+			if (wasTyping.current && share) {
+				wasTyping.current = false;
+				store.sendLiveShareTyping(share.id, false);
+			}
+			return;
+		}
+		if (typingTimer.current !== undefined) window.clearTimeout(typingTimer.current);
+		if (draft.trim()) {
+			wasTyping.current = true;
+			store.sendLiveShareTyping(share.id, true);
+			typingTimer.current = window.setTimeout(() => {
+				typingTimer.current = undefined;
+				wasTyping.current = false;
+				store.sendLiveShareTyping(share.id, false);
+			}, 3200);
+		} else if (wasTyping.current) {
+			wasTyping.current = false;
+			store.sendLiveShareTyping(share.id, false);
+		}
+		return () => {
+			if (typingTimer.current !== undefined) {
+				window.clearTimeout(typingTimer.current);
+				typingTimer.current = undefined;
+			}
+		};
+	}, [share?.id, share?.online, share?.revoked, share?.role, draft]);
+
+	useEffect(
+		() => () => {
+			if (wasTyping.current && share) {
+				wasTyping.current = false;
+				store.sendLiveShareTyping(share.id, false);
+			}
+		},
+		[share?.id],
+	);
 
 	if (!share) {
 		return (
@@ -224,46 +275,58 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 		inputRef.current?.focus();
 	};
 
-	const submit = async () => {
+	const submit = () => {
 		const clean = draft.trim();
-		if (!clean || sending || !canChat) return;
-		setSending(true);
-		setStatusNote(undefined);
-		try {
-			if (clean.startsWith("@")) {
-				// 1. Explicit owner-qualified local agent (`@main:antoine`) or non-clashing local agent
-				const localHandles = localMentionOptions.flatMap((a) => [a.qualifiedHandle, a.handle]);
-				const matchedLocal = parseAddressedMention(clean, localHandles);
-				const localOpt = matchedLocal
-					? localMentionOptions.find(
-							(a) =>
-								a.qualifiedHandle.toLowerCase() === matchedLocal.handle.toLowerCase() ||
-								a.handle.toLowerCase() === matchedLocal.handle.toLowerCase(),
-						)
-					: undefined;
-				// Check if typed handle explicitly targeted an external room agent (`@dev:paul` or `@dev`)
-				const matchedRoom = matchRoomAgent(clean, externalRoomAgents);
-
-				if (localOpt && matchedLocal?.body && (!matchedRoom || matchedLocal.handle.includes(":"))) {
-					setDraft("");
-					setStatusNote(`Running @${localOpt.id} locally…`);
-					await store.runLocalAgentInLiveShare(share.id, localOpt.id, matchedLocal.body);
-					return;
-				}
-				if (matchedRoom && matchedRoom.body) {
-					setDraft("");
-					setStatusNote(`Asking @${matchedRoom.agent.handle}…`);
-					await store.askLiveRoomAgent(share.id, matchedRoom.agent.id, matchedRoom.body, matchedRoom.agent.grantId);
-					return;
-				}
-			}
-			const ok = await store.sendLiveShareMessage(share.id, clean);
-			if (ok) setDraft("");
-		} finally {
-			setSending(false);
-			setStatusNote(undefined);
+		if (!clean || !canChat || !online) return;
+		if (wasTyping.current) {
+			wasTyping.current = false;
+			store.sendLiveShareTyping(share.id, false);
 		}
+		if (clean.startsWith("@")) {
+			// 1. Explicit owner-qualified local agent (`@main:antoine`) or non-clashing local agent
+			const localHandles = localMentionOptions.flatMap((a) => [a.qualifiedHandle, a.handle]);
+			const matchedLocal = parseAddressedMention(clean, localHandles);
+			const localOpt = matchedLocal
+				? localMentionOptions.find(
+						(a) =>
+							a.qualifiedHandle.toLowerCase() === matchedLocal.handle.toLowerCase() ||
+							a.handle.toLowerCase() === matchedLocal.handle.toLowerCase(),
+					)
+				: undefined;
+			// Check if typed handle explicitly targeted an external room agent (`@dev:paul` or `@dev`)
+			const matchedRoom = matchRoomAgent(clean, externalRoomAgents);
+
+			if (localOpt && matchedLocal?.body && (!matchedRoom || matchedLocal.handle.includes(":"))) {
+				setDraft("");
+				setInFlight((n) => n + 1);
+				void store.runLocalAgentInLiveShare(share.id, localOpt.id, matchedLocal.body).finally(() => setInFlight((n) => Math.max(0, n - 1)));
+				return;
+			}
+			if (matchedRoom && matchedRoom.body) {
+				setDraft("");
+				setInFlight((n) => n + 1);
+				void store
+					.askLiveRoomAgent(share.id, matchedRoom.agent.id, matchedRoom.body, matchedRoom.agent.grantId)
+					.finally(() => setInFlight((n) => Math.max(0, n - 1)));
+				return;
+			}
+		}
+		setDraft("");
+		setInFlight((n) => n + 1);
+		void store.sendLiveShareMessage(share.id, clean).finally(() => setInFlight((n) => Math.max(0, n - 1)));
 	};
+
+	const roomKey = `live:${share.id}`;
+	const typers = s.typingInRoom(roomKey).filter((t) => t.grantId !== share.grantId);
+	const workingAgents = s.workingAgentsInRoom(roomKey);
+	const seenStates = s.seenInRoom(roomKey).filter((x) => x.grantId !== share.grantId);
+	const lastMyTaskId = (() => {
+		for (let i = turns.length - 1; i >= 0; i--) {
+			const t = turns[i];
+			if (t.kind === "guest" && t.participant?.grantId && t.participant.grantId === share.grantId) return t.taskId;
+		}
+		return undefined;
+	})();
 
 	const saveDisplayName = async () => {
 		const clean = nameDraft.trim();
@@ -323,6 +386,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 			</div>
 
 			{/* Transcript */}
+			<LightboxGalleryProvider>
 			<ScrollArea className="min-h-0 flex-1">
 				<div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-5 py-6">
 					<Marker variant="separator" className="justify-center text-xs">
@@ -387,6 +451,8 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								const isMe = Boolean(turn.participant?.grantId && turn.participant.grantId === share.grantId);
 								const senderName = turn.participant?.name ?? "Guest";
 								if (isMe) {
+									const isLastMine = turn.taskId === lastMyTaskId;
+									const seenBy = isLastMine ? seenStates.filter((x) => x.taskId >= turn.taskId).map((x) => x.who) : [];
 									return (
 										<Message key={`g:${turn.taskId}`} align="end">
 											<MessageContent>
@@ -395,6 +461,21 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 														<LinkedText text={turn.prompt} />
 													</BubbleContent>
 												</Bubble>
+												{isLastMine ? (
+													<MessageFooter className="justify-end gap-1 px-0 text-[11px] text-muted-foreground">
+														{seenBy.length > 0 ? (
+															<>
+																<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
+																<span>Seen by {seenBy.join(", ")}</span>
+															</>
+														) : (
+															<>
+																<CheckIcon className="size-3" aria-hidden="true" />
+																<span>Sent</span>
+															</>
+														)}
+													</MessageFooter>
+												) : null}
 											</MessageContent>
 										</Message>
 									);
@@ -402,10 +483,10 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								return (
 									<Message key={`g:${turn.taskId}`} align="start">
 										<MessageContent>
-											<MessageHeader className="flex items-center gap-1.5">
+											<MessageHeader className="flex items-center gap-2">
 												<HostInitial name={senderName} />
 												<span className="font-medium text-foreground">{senderName}</span>
-												<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Guest</Badge>
+												<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 											</MessageHeader>
 											<Bubble align="start" variant="outline">
 												<BubbleContent className="whitespace-pre-wrap select-text">
@@ -421,10 +502,10 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								return (
 									<Message key={`r:${turn.taskId}`} align="start">
 										<MessageContent>
-											<MessageHeader className="flex items-center gap-1.5">
+											<MessageHeader className="flex items-center gap-2">
 												<HostInitial name={hostName} />
 												<span className="font-medium text-foreground">{hostName}</span>
-												<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Host</Badge>
+												<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
 											</MessageHeader>
 											<Bubble align="start" variant="outline">
 												<BubbleContent className="whitespace-pre-wrap select-text">
@@ -437,23 +518,32 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							}
 
 							const responder = turn.responder;
+							const isMyBot = responder?.kind === "remote-agent" && responder.grantId === share.grantId;
+							const localMatch = isMyBot ? s.agent(responder.name) : undefined;
 							const speakerAvatar = responder
-								? { id: responder.name, color: responder.color, initials: responder.initials }
+								? {
+										id: responder.name,
+										color: responder.color ?? localMatch?.color,
+										initials: responder.initials ?? localMatch?.initials,
+										main: isMyBot && Boolean(localMatch?.main),
+									}
 								: agentInfo;
 							const speakerName = responder?.name ?? agentInfo.id;
+							const ownerLabel = responder?.kind === "remote-agent" ? (responder.hostName || hostName) : hostName;
 							const textEntries = turn.entries.filter((e) => e.kind === "text" && e.text).map((e) => e.text!).join("");
 							const answerText = turn.answer || textEntries;
 							const hasToolEntries = turn.entries.some((e) => e.kind === "tool");
+							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries;
 
 							return (
 								<div key={`t:${turn.taskId}`} className="flex flex-col gap-4">
 									{turn.prompt ? (
 										<Message align="start">
 											<MessageContent>
-												<MessageHeader className="flex items-center gap-1.5">
+												<MessageHeader className="flex items-center gap-2">
 													<HostInitial name={hostName} />
 													<span className="font-medium text-foreground">{hostName}</span>
-													<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Host</Badge>
+													<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Host</Badge>
 												</MessageHeader>
 												<Bubble align="start" variant="outline">
 													<BubbleContent className="whitespace-pre-wrap select-text">
@@ -476,32 +566,46 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										</Message>
 									) : null}
 
-									{hasToolEntries || answerText || turn.status === "running" || turn.status === "failed" ? (
+									{hasToolEntries || answerText || showThinking || turn.status === "failed" ? (
 										<Message align="start">
 											<MessageContent>
-												<MessageHeader className="flex items-center gap-1.5">
-													<AgentAvatar agent={speakerAvatar} size="xs" />
+												<MessageHeader className="mb-1 flex items-center gap-2">
+													<AgentAvatar
+														agent={speakerAvatar}
+														size="sm"
+														className={!isMyBot ? "ring-1 ring-border/80 bg-secondary/70" : undefined}
+													/>
 													<span className="font-medium text-foreground">{speakerName}</span>
-													{responder?.kind === "remote-agent" ? (
-														<Badge variant="outline" className="h-4 gap-1 px-1.5 text-[10px] font-normal text-muted-foreground">
-															<ShieldCheckIcon className="size-2.5 text-info" />
-															{responder.hostName ? `${responder.hostName} · ` : ""}sandboxed
+													{isMyBot ? (
+														<Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+															Your agent
 														</Badge>
 													) : (
-														<span className="text-xs text-muted-foreground">· {hostName}&apos;s agent</span>
+														<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
+															<ShieldCheckIcon className="size-3 text-info" />
+															<span>
+																{ownerLabel}&apos;s agent{responder?.sandboxed ? " · sandboxed" : ""}
+															</span>
+														</Badge>
 													)}
 												</MessageHeader>
-												<TurnTools shareId={share.id} entries={turn.entries} />
-												{answerText ? (
-													<Markdown text={answerText} live={turn.status === "running"} />
-												) : turn.status === "running" ? (
-													<div className="flex items-center gap-2 text-xs text-muted-foreground">
-														<Spinner className="size-3.5" />
-														<span>Thinking…</span>
-													</div>
-												) : turn.status === "failed" ? (
-													<div className="text-xs text-destructive">Failed{turn.error ? `: ${turn.error}` : ""}</div>
-												) : null}
+												<div className={cn(!isMyBot && "border-l-2 border-info/55 pl-3.5")}>
+													<TurnTools shareId={share.id} entries={turn.entries} />
+													{answerText ? (
+														<Markdown
+															text={answerText}
+															live={turn.status === "running"}
+															where={{ agent: speakerName, shareId: share.id, id: `live:${share.id}:${turn.taskId}` }}
+														/>
+													) : showThinking ? (
+														<div className="flex items-center gap-2 text-xs text-muted-foreground">
+															<Pulse className="size-1.5" />
+															<span>Working…</span>
+														</div>
+													) : turn.status === "failed" ? (
+														<div className="text-xs text-destructive">Failed{turn.error ? `: ${turn.error}` : ""}</div>
+													) : null}
+												</div>
 											</MessageContent>
 										</Message>
 									) : null}
@@ -512,6 +616,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 					<div ref={endRef} />
 				</div>
 			</ScrollArea>
+			</LightboxGalleryProvider>
 
 			{/* Guest composer / footer */}
 			<div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-3">
@@ -538,10 +643,10 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 													active ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
 												)}
 											>
-												<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" />
-												<span className="font-medium">@{a.handle}</span>
+												<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" className="ring-1 ring-border/70" />
+												<span className="shrink-0 whitespace-nowrap font-medium">@{a.handle}</span>
 												<span className="min-w-0 flex-1 truncate text-muted-foreground">
-													{a.ownerName} · {a.online ? "in room · sandboxed" : "offline"}
+													{a.ownerName}&apos;s agent · {a.online ? "in room · sandboxed" : "offline"}
 												</span>
 											</button>
 										);
@@ -557,7 +662,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 											)}
 										>
 											<AgentAvatar agent={{ id: choice.id, color: choice.color, initials: choice.initials, main: choice.main }} size="xs" />
-											<span className="font-medium">@{choice.handle}</span>
+											<span className="shrink-0 whitespace-nowrap font-medium">@{choice.handle}</span>
 											<span className="min-w-0 flex-1 truncate text-muted-foreground">
 												{choice.alreadyInRoom ? "Your agent · in room" : "Your agent · invite into room"}
 											</span>
@@ -566,15 +671,38 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								})}
 							</div>
 						) : null}
+						{typers.length > 0 || workingAgents.length > 0 ? (
+							<div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground">
+								{workingAgents.map((w) => (
+									<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
+										<Pulse className="size-1.5" />
+										<span>
+											<span className="font-medium text-foreground/85">{w.agent}</span>
+											{w.ownerName ? ` (${w.ownerName})` : ""} is working…
+										</span>
+									</span>
+								))}
+								{typers.length > 0 ? (
+									<span className="inline-flex items-center gap-1.5">
+										<span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden="true" />
+										<span>
+											{typers.length === 1
+												? `${typers[0].who} is typing…`
+												: `${typers.map((t) => t.who).join(", ")} are typing…`}
+										</span>
+									</span>
+								) : null}
+							</div>
+						) : null}
 						<InputGroup className="rounded-xl bg-muted/30">
 							<InputGroupTextarea
 								ref={inputRef}
 								rows={1}
 								value={draft}
-								disabled={sending}
+								disabled={!online}
 								placeholder={
 									online
-										? `Message room, @${externalRoomAgents[0]?.handle ?? agentInfo.id}, or @your-agent…`
+										? `Message room · @ to invite or address agents`
 										: `${hostName} is offline — reconnect to send`
 								}
 								className="max-h-40 p-3 leading-snug"
@@ -609,23 +737,23 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 									}
 									if (submitsOnEnter(e, false)) {
 										e.preventDefault();
-										void submit();
+										submit();
 									}
 								}}
 							/>
 							<InputGroupAddon align="block-end" className="justify-between px-2.5 pb-2">
 								<span className="truncate text-[11px] text-muted-foreground">
-									{statusNote || `Type @ to ask ${hostName}'s agents (sandboxed) or bring your own into this room.`}
+									Type @ to invite your agents or address any agent directly.
 								</span>
 								<InputGroupButton
 									size="icon-sm"
 									variant={draft.trim() && online ? "default" : "ghost"}
 									className="rounded-full"
-									disabled={!draft.trim() || sending || !online}
+									disabled={!draft.trim() || !online}
 									aria-label="Send message"
-									onClick={() => void submit()}
+									onClick={() => submit()}
 								>
-									{sending ? <Spinner /> : <ArrowUpIcon />}
+									{inFlight > 0 && !draft.trim() ? <Spinner /> : <ArrowUpIcon />}
 								</InputGroupButton>
 							</InputGroupAddon>
 						</InputGroup>

@@ -31,12 +31,12 @@ function inviteLabel(role: ShareRole): string {
 function ShareCreateBody({
 	agent,
 	session,
-	isDraft,
+	tab,
 	share,
 }: {
 	agent: string;
 	session: string;
-	isDraft?: boolean;
+	tab?: Tab;
 	share?: ConversationShareSummary;
 }) {
 	const [chatMode, setChatMode] = useState<ShareRole>(() =>
@@ -47,20 +47,20 @@ function ShareCreateBody({
 	const ShareGlyph = shareIcon();
 
 	const createLink = async () => {
-		if (creating || isDraft) return;
+		if (creating) return;
 		setCreating(true);
 		try {
-			await store.createAndCopyShareLink(agent, session, chatMode);
+			await store.createAndCopyShareLink(agent, session, chatMode, tab);
 		} finally {
 			setCreating(false);
 		}
 	};
 
 	const createAndNativeShare = async (el: HTMLButtonElement | null) => {
-		if (creating || isDraft) return;
+		if (creating) return;
 		setCreating(true);
 		try {
-			const inv = await store.createAndCopyShareLink(agent, session, chatMode);
+			const inv = await store.createAndCopyShareLink(agent, session, chatMode, tab);
 			if (inv) {
 				await shareUrl(inv.link, { title: store.titleOf(agent, session), anchor: anchorOf(el) });
 			}
@@ -79,7 +79,7 @@ function ShareCreateBody({
 		{
 			mode: "chat",
 			title: "Can chat",
-			desc: "Chat here and @ agents in this room (sandboxed)",
+			desc: "Chat here and bring agents into the room (sandboxed)",
 			icon: MessageSquareIcon,
 		},
 	];
@@ -89,9 +89,7 @@ function ShareCreateBody({
 			<div className="flex flex-col gap-0.5 px-3.5 pt-3 pb-2">
 				<div className="text-xs font-medium text-foreground">Share this chat</div>
 				<div className="text-xs text-muted-foreground">
-					{isDraft
-						? "Send a first message to share this chat live over P2P."
-						: "Opens live in Pine or any browser. P2P encrypted."}
+					Opens live in Pine or any browser. P2P encrypted.
 				</div>
 			</div>
 
@@ -105,7 +103,6 @@ function ShareCreateBody({
 							type="button"
 							role="radio"
 							aria-checked={selected}
-							disabled={isDraft}
 							onClick={() => setChatMode(opt.mode)}
 							className={cn(
 								"flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
@@ -128,7 +125,7 @@ function ShareCreateBody({
 					size="sm"
 					variant="secondary"
 					className="flex-1 justify-center"
-					disabled={creating || isDraft}
+					disabled={creating}
 					onClick={() => void createLink()}
 				>
 					{creating ? <Spinner data-icon="inline-start" /> : <Link2Icon data-icon="inline-start" />}
@@ -141,7 +138,7 @@ function ShareCreateBody({
 								<Button
 									size="icon-sm"
 									variant="outline"
-									disabled={creating || isDraft}
+									disabled={creating}
 									aria-label="Create and share link"
 									onClick={(e) => void createAndNativeShare(e.currentTarget)}
 								/>
@@ -198,6 +195,16 @@ function ParticipantsBody({
 		}
 	};
 
+	const removeAgent = async (targetAgent: string, grantId?: string) => {
+		const key = `agent:${grantId ?? "host"}:${targetAgent}`;
+		setBusyId(key);
+		try {
+			await store.removeRoomAgent(agent, session, targetAgent, grantId);
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
 	const stopChat = async () => {
 		if (!share) return;
 		setStopping(true);
@@ -228,6 +235,7 @@ function ParticipantsBody({
 					{/* Other local host agents brought into this chat via @mention */}
 					{extraHostAgents.map((a) => {
 						const info = s.agent(a.id) ?? { id: a.id, color: a.color, initials: a.initials };
+						const rowKey = `agent:host:${a.id}`;
 						return (
 							<div key={`host:${a.id}`} className="flex items-center gap-2">
 								<AgentAvatar agent={info} size="xs" />
@@ -235,25 +243,47 @@ function ParticipantsBody({
 									<div className="truncate text-xs font-medium text-foreground">@{a.handle}</div>
 									<div className="truncate text-[11px] text-muted-foreground">Your agent · in room</div>
 								</div>
+								<Button
+									variant="ghost"
+									size="xs"
+									disabled={busyId === rowKey}
+									className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+									onClick={() => void removeAgent(a.id)}
+								>
+									{busyId === rowKey ? <Spinner /> : "Remove"}
+								</Button>
 							</div>
 						);
 					})}
 
 					{/* Guest-brought remote agents */}
-					{guestAgents.map((a) => (
-						<div key={`guest:${a.grantId}:${a.id}`} className="flex items-center gap-2">
-							<AgentAvatar
-								agent={{ id: a.id, color: a.color, initials: a.initials }}
-								size="xs"
-							/>
-							<div className="min-w-0 flex-1">
-								<div className="truncate text-xs font-medium text-foreground">@{a.handle}</div>
-								<div className="truncate text-[11px] text-muted-foreground">
-									{a.ownerName} · {a.online ? "sandboxed · live" : "offline"}
+					{guestAgents.map((a) => {
+						const rowKey = `agent:${a.grantId ?? ""}:${a.id}`;
+						return (
+							<div key={`guest:${a.grantId}:${a.id}`} className="flex items-center gap-2">
+								<AgentAvatar
+									agent={{ id: a.id, color: a.color, initials: a.initials }}
+									size="xs"
+									className="ring-1 ring-border/70"
+								/>
+								<div className="min-w-0 flex-1">
+									<div className="truncate text-xs font-medium text-foreground">@{a.handle}</div>
+									<div className="truncate text-[11px] text-muted-foreground">
+										{a.ownerName}&apos;s agent · {a.online ? "sandboxed · live" : "offline"}
+									</div>
 								</div>
+								<Button
+									variant="ghost"
+									size="xs"
+									disabled={busyId === rowKey}
+									className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+									onClick={() => void removeAgent(a.id, a.grantId)}
+								>
+									{busyId === rowKey ? <Spinner /> : "Remove"}
+								</Button>
 							</div>
-						</div>
-					))}
+						);
+					})}
 
 					{/* Connected human guests */}
 					{grants.map((g) => (
@@ -418,7 +448,7 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 					<ShareCreateBody
 						agent={tab.agent}
 						session={tab.session}
-						isDraft={tab.isDraft}
+						tab={tab}
 						share={share}
 					/>
 				</SheetContent>
@@ -436,7 +466,7 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 				<ShareCreateBody
 					agent={tab.agent}
 					session={tab.session}
-					isDraft={tab.isDraft}
+					tab={tab}
 					share={share}
 				/>
 			</PopoverContent>

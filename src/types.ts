@@ -132,6 +132,10 @@ export interface TaskMeta {
 	responder?: ChatParticipantMeta;
 	/** Participant join marker (`kind: "join"`). */
 	joinEvent?: ChatParticipantMeta;
+	/** Plain owner message in a shared chat room: owning agent may silently NO_REPLY or ROUTE:@<handle> without showing a Working spinner until it commits. */
+	ambient?: boolean;
+	/** Owner explicitly @-addressed the session's own agent (forces a reply, skips NO_REPLY). */
+	directMention?: boolean;
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;

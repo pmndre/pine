@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxLabel, ComboboxList, ComboboxSeparator, useComboboxAnchor } from "@/components/ui/combobox";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
+import { Pulse } from "@/components/pulse";
 import { Spinner } from "@/components/ui/spinner";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
 import { ComposerShareButton } from "@/components/share-popover";
@@ -47,6 +47,96 @@ import { activeSkillsFor, ghostSuggestion, isSkillInvocation, isSkillSubmenu, se
 
 const PTT_HOLD_MS = 300;
 const REAL_MIC_BAR_PLATFORMS = new Set(["darwin", "android", "ios"]);
+
+/** Strip lightweight markdown markers (`**Snatch**`, `` `code` ``, `[text](url)`) for clean single-line picker descriptions. */
+function plainAbout(raw: string | undefined): string {
+	if (!raw) return "";
+	return raw
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+		.replace(/[*_`~#]+/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** Relays host typing status and renders live `typing…` / room-agent `working…` presence above the composer. */
+function SharedRoomPresenceBar({ tab, draft }: { tab: Tab; draft: string }) {
+	useModel(store);
+	const hasGuests = tab.kind === "chat" && !tab.isDraft && store.hasChatGuests(tab.agent, tab.session);
+	const idleTimer = useRef<number | undefined>(undefined);
+	const wasTyping = useRef(false);
+
+	useEffect(() => {
+		if (!hasGuests) {
+			if (wasTyping.current) {
+				wasTyping.current = false;
+				store.sendHostTyping(tab.agent, tab.session, false);
+			}
+			return;
+		}
+		if (idleTimer.current !== undefined) window.clearTimeout(idleTimer.current);
+		if (draft.trim()) {
+			wasTyping.current = true;
+			store.sendHostTyping(tab.agent, tab.session, true);
+			idleTimer.current = window.setTimeout(() => {
+				idleTimer.current = undefined;
+				wasTyping.current = false;
+				store.sendHostTyping(tab.agent, tab.session, false);
+			}, 3200);
+		} else if (wasTyping.current) {
+			wasTyping.current = false;
+			store.sendHostTyping(tab.agent, tab.session, false);
+		}
+		return () => {
+			if (idleTimer.current !== undefined) {
+				window.clearTimeout(idleTimer.current);
+				idleTimer.current = undefined;
+			}
+		};
+	}, [hasGuests, tab.agent, tab.session, draft]);
+
+	useEffect(
+		() => () => {
+			if (wasTyping.current) {
+				wasTyping.current = false;
+				store.sendHostTyping(tab.agent, tab.session, false);
+			}
+		},
+		[tab.agent, tab.session],
+	);
+
+	if (tab.kind !== "chat" || tab.isDraft) return null;
+	const typers = store.typingInRoom(tab.key).filter((t) => Boolean(t.grantId));
+	const working = store.workingAgentsInRoom(tab.key);
+	if (!typers.length && !working.length) return null;
+	const typingLabel =
+		typers.length === 1
+			? `${typers[0].who} is typing…`
+			: typers.length > 1
+				? `${typers.map((t) => t.who).join(", ")} are typing…`
+				: undefined;
+	return (
+		<div
+			data-slot="room-presence"
+			className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground"
+		>
+			{working.map((w) => (
+				<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
+					<Pulse className="size-1.5" />
+					<span>
+						<span className="font-medium text-foreground/85">{w.agent}</span>
+						{w.ownerName ? ` (${w.ownerName})` : ""} is working…
+					</span>
+				</span>
+			))}
+			{typingLabel ? (
+				<span className="inline-flex items-center gap-1.5">
+					<span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden="true" />
+					<span>{typingLabel}</span>
+				</span>
+			) : null}
+		</div>
+	);
+}
 
 type MicHoldState = { pointerId: number; startedAt: number; wasActive: boolean; isPtt: boolean; timer?: ReturnType<typeof setTimeout> };
 
@@ -748,7 +838,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					agentSuggestions.push({
 						value: `agent:local:${a.id}`,
 						label: a.id,
-						about: a.id === tab.agent ? "this chat" : (a.description?.trim() || "local agent"),
+						about: a.id === tab.agent ? "this chat" : (plainAbout(a.description) || "local agent"),
 						group: "agent",
 						agentItem: { id: a.id, color: a.color, initials: a.initials, main: a.main },
 					});
@@ -1241,6 +1331,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 						</ScrollContent>
 					</ScrollArea>
 				) : null}
+				<SharedRoomPresenceBar tab={tab} draft={text} />
 				<InputGroup ref={anchor} className={cn("overflow-hidden md:[&_[data-slot=input-group-control]]:text-read md:[&_[data-slot=composer-ghost]]:text-read", dropState && "ring-2 ring-info/70")}>
 					{voice !== "off" ? (
 						<DictationStrip
@@ -1496,15 +1587,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										? ""
 										: card?.placeholder
 										? card.placeholder
-										: tab.replyTarget?.kind === "room"
-											? `Message guests only (${tab.agent} won't run)…`
-											: tab.replyTarget?.kind === "guest-agent"
-												? (() => {
-													const gt = tab.replyTarget;
-													const rem = store.roomGuestAgents(tab.agent, tab.session).find((a) => a.grantId === gt.grantId && a.id === gt.agent);
-													return rem ? `Ask @${rem.handle} (${rem.ownerName})…` : `Message ${tab.agent}…`;
-												})()
-												: tab.draftSetup?.loop === "goal"
+										: tab.draftSetup?.loop === "goal"
 											? "What should the agent achieve? It works until a judge says the goal is met"
 											: tab.draftSetup?.loop === "swarm"
 												? "Describe the job for sub-agents to split, execute, and verify…"
@@ -1514,7 +1597,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
 														: tab.busy
 															? `Say something to ${tab.agent} · /btw for a side question`
-															: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
+															: !isPeer && tab.kind === "chat" && !tab.isDraft && store.hasChatGuests(tab.agent, tab.session)
+																? "Message room · @ to invite or address agents"
+																: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
@@ -1559,11 +1644,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 													<ComboboxGroup data-group="agents">
 														<ComboboxLabel>Agents</ComboboxLabel>
 														{agentItems.map((s) => (
-															<ComboboxItem key={s.value} value={s} index={idx++}>
-																{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" /> : null}
+															<ComboboxItem key={s.value} value={s} index={idx++} className="gap-2">
+																{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" className={s.agentItem.remote ? "ring-1 ring-border/70" : undefined} /> : null}
 																{s.agentItem?.remote ? <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden="true" /> : null}
-																<span data-part="label" className="min-w-0 shrink truncate font-medium">@{s.label}</span>
-																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+																<span data-part="label" className="shrink-0 whitespace-nowrap font-medium">@{s.label}</span>
+																{s.about ? <span className="min-w-0 flex-1 truncate text-muted-foreground">{s.about}</span> : null}
 															</ComboboxItem>
 														))}
 													</ComboboxGroup>
@@ -1645,57 +1730,6 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 								</TooltipContent>
 							</HoverTooltip>
 							{!isPeer && tab.kind === "chat" && !untrusted ? <ComposerShareButton tab={tab} /> : null}
-							{!isPeer && tab.kind === "chat" && !untrusted ? (() => {
-								const hasGuests = !tab.isDraft && store.hasChatGuests(tab.agent, tab.session);
-								const remotes = tab.isDraft ? [] : store.roomGuestAgents(tab.agent, tab.session);
-								if (!hasGuests && !remotes.length) return null;
-								const activeTarget = tab.replyTarget;
-								const activeVal =
-									activeTarget?.kind === "room" && hasGuests
-										? "room"
-										: activeTarget?.kind === "guest-agent" && remotes.some((r) => r.grantId === activeTarget.grantId && r.id === activeTarget.agent)
-											? `guest:${activeTarget.grantId}:${activeTarget.agent}`
-											: "self";
-								return (
-									<ToggleGroup
-										aria-label="Send message to"
-										size="sm"
-										spacing={0}
-										variant="outline"
-										className="h-7 shrink-0"
-										value={[activeVal]}
-										onValueChange={(vals) => {
-											const v = vals[0];
-											if (!v) return;
-											if (v === "room") tab.replyTarget = { kind: "room" };
-											else if (v.startsWith("guest:")) {
-												const rest = v.slice("guest:".length);
-												const sep = rest.indexOf(":");
-												if (sep > 0) {
-													tab.replyTarget = { kind: "guest-agent", grantId: rest.slice(0, sep), agent: rest.slice(sep + 1) };
-												}
-											} else tab.replyTarget = undefined;
-											tab.touch();
-										}}
-									>
-										<ToggleGroupItem value="self" className="h-7 text-xs">
-											{tab.agent}
-										</ToggleGroupItem>
-										{hasGuests ? (
-											<ToggleGroupItem value="room" className="h-7 gap-1 text-xs" title={`Reply to guests without running ${tab.agent}`}>
-												<UsersIcon className="size-3!" />
-												<span>Guests only</span>
-											</ToggleGroupItem>
-										) : null}
-										{remotes.map((r) => (
-											<ToggleGroupItem key={`${r.grantId}:${r.id}`} value={`guest:${r.grantId}:${r.id}`} disabled={!r.online} className="h-7 gap-1.5 text-xs">
-												<span className={cn("size-1.5 rounded-full", r.online ? "bg-add" : "bg-muted-foreground/40")} aria-hidden="true" />
-												<span>{r.handle}</span>
-											</ToggleGroupItem>
-										))}
-									</ToggleGroup>
-								);
-							})() : null}
 							{tainted ? (
 								<div ref={trustMark} className="flex min-w-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>
