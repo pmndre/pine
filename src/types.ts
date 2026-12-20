@@ -212,6 +212,8 @@ export interface TaskMeta {
 	bridgedIds?: number[];
 	/** Safe P2P share media refs (`share:<file>`) attached to a guest message. */
 	shareMedia?: string[];
+	/** Tool-returned image ids (`data/media/tool/<id>`) forwarded from an invited local agent turn into this room turn. */
+	toolImages?: string[];
 }
 
 /** Summary produced when `compact` shortened the conversation. */

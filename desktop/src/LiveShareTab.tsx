@@ -660,8 +660,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							const ownerLabel = responder?.kind === "remote-agent" ? (responder.hostName || hostName) : hostName;
 							const textEntries = turn.entries.filter((e) => e.kind === "text" && e.text).map((e) => e.text!).join("");
 							const answerText = turn.answer || textEntries;
+							const answerImages = turn.answerImages ?? [];
 							const hasToolEntries = turn.entries.some((e) => e.kind === "tool");
-							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries;
+							const showThinking = turn.status === "running" && !turn.silentStart && !answerText && !hasToolEntries && answerImages.length === 0;
 
 							return (
 								<LightboxGroupProvider key={`t:${turn.taskId}`} groupId={`live:${share.id}:t:${turn.taskId}`}>
@@ -694,7 +695,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 										</Message>
 									) : null}
 
-									{hasToolEntries || answerText || showThinking || turn.status === "failed" ? (
+									{hasToolEntries || answerImages.length > 0 || answerText || showThinking || turn.status === "failed" ? (
 										<Message align="start">
 											<MessageContent>
 												<MessageHeader className="mb-1 flex items-center gap-2">
@@ -719,6 +720,15 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 												</MessageHeader>
 												<div className={cn(!isMyBot && "border-l-2 border-info/55 pl-3.5")}>
 													<TurnTools shareId={share.id} entries={turn.entries} />
+													{answerImages.length > 0 ? (
+														<div className="mb-2 flex flex-wrap gap-2">
+															{answerImages.map((ref) => (
+																<div className={MEDIA.box.image} key={ref}>
+																	<ImageLightbox src={media.remoteShare(share.id, ref)} alt="Generated image" ariaLabel="Enlarge generated image" />
+																</div>
+															))}
+														</div>
+													) : null}
 													{answerText ? (
 														<Markdown
 															text={answerText}

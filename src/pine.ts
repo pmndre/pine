@@ -261,7 +261,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			postGuestMessage: (o) => agents.postGuestMessage(o),
-			onGuestRoomMessage: (o) => agents.fanOutAmbientRoomAgents(o.agent, o.session, o.text, { speaker: o.guestName, fromGuestGrantId: o.grantId }),
+			resetRoomChain: (agentId, session) => agents.resetRoomChain(agentId, session),
+			onGuestRoomMessage: (o) =>
+				agents.fanOutAmbientRoomAgents(o.agent, o.session, o.text, {
+					speaker: o.guestName,
+					fromGuestGrantId: o.grantId,
+					onlyMentioned: o.onlyMentioned,
+					excludeKeys: o.excludeKeys,
+					allowOwnGrant: o.allowOwnGrant,
+					generation: o.generation,
+				}),
+			onRoomAgentReplied: (o) => agents.chainRoomAgentReply(o),
 			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
 			onGuestJoined: (grant) => {
 				if (grant.role === "chat" && grant.session) {
@@ -311,6 +321,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			},
 			redact: (text) => redactor.text(text),
 			readAgentMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
+			readToolImage: (id) => agents.toolImage(id),
 			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, roomInstruction, ambient, onSpoke, signal }) =>
 				agents.askGuestAgent({
 					agent,

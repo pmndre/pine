@@ -25,13 +25,14 @@ import {
 	MAX_SHARE_MESSAGE_BYTES,
 	projectGuestTranscript,
 	rewriteHostMarkdownMedia,
+	sanitizeGuestLiveEvent,
 	sniffShareMedia,
 	type GuestSnapshot,
 	type GuestStreamEvent,
 	type ShareDataProvider,
 	ShareManager,
 } from "../src/shares.ts";
-import { Bus, openDb } from "../src/store.ts";
+import { Bus, openDb, TaskStore } from "../src/store.ts";
 import type { Task, TranscriptEntry } from "../src/types.ts";
 import { createLogger } from "../src/util.ts";
 
@@ -971,6 +972,84 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 				directMention: true,
 			});
 			assert.ok(directPrompt.includes("do not return NO_REPLY"));
+
+			// Tool-image allowlisting on live `done` and `tool` (`phase: "end"`) events strictly rejects traversal IDs
+			const toolEnd = sanitizeGuestLiveEvent(
+				{
+					id: 1,
+					seq: 1,
+					ts: 2000,
+					hops: 0,
+					topic: "agent/dev/tool",
+					source: "agent:dev",
+					trust: "owner",
+					payload: {
+						task: 77,
+						session: "share-ok",
+						phase: "end",
+						tool: "media",
+						ok: true,
+						ms: 42,
+						preview: "ok",
+						images: ["77-call_1-0", "../escape", "bad/slash"],
+					},
+				},
+				{ agent: "dev", session: "share-ok" },
+			);
+			assert.equal(toolEnd?.event.kind, "tool_done");
+			assert.deepEqual(toolEnd?.event.images, ["tool:77-call_1-0"]);
+			assert.deepEqual(toolEnd?.mediaRefs, ["tool:77-call_1-0"]);
+
+			const doneWithToolImgs = sanitizeGuestLiveEvent(
+				{
+					id: 2,
+					seq: 2,
+					ts: 2001,
+					hops: 0,
+					topic: "agent/dev/done",
+					source: "shares",
+					trust: "owner",
+					payload: {
+						task: 78,
+						session: "share-ok",
+						text: "Cookie ready",
+						toolImages: ["78-call_2-0", "../../secret", "a:b"],
+					},
+				},
+				{ agent: "dev", session: "share-ok" },
+			);
+			assert.deepEqual(doneWithToolImgs?.event.answerImages, ["tool:78-call_2-0"]);
+			assert.deepEqual(doneWithToolImgs?.mediaRefs, ["tool:78-call_2-0"]);
+
+			// TaskStore.insert persists result/started/finished so room-agent replies survive reads & snapshots
+			const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-taskstore-insert-"));
+			try {
+				const db = openDb(dbDir);
+				const store = new TaskStore(db);
+				const inserted = store.insert({
+					agent: "main",
+					session: "share-ok",
+					kind: "prompt",
+					prompt: "",
+					status: "done",
+					priority: 0,
+					created: 1000,
+					started: 1001,
+					finished: 1002,
+					result: "O on 1! Your turn, @main!",
+					hops: 0,
+					depth: 0,
+					meta: { trust: "untrusted", responder: { kind: "remote-agent", name: "pine-social" }, toolImages: ["9-c-0"] },
+				});
+				const fetched = store.get(inserted.id);
+				assert.equal(fetched?.result, "O on 1! Your turn, @main!");
+				assert.equal(fetched?.started, 1001);
+				assert.equal(fetched?.finished, 1002);
+				assert.deepEqual(fetched?.meta.toolImages, ["9-c-0"]);
+				db.close();
+			} finally {
+				fs.rmSync(dbDir, { recursive: true, force: true });
+			}
 		} finally {
 			f.cleanup();
 		}

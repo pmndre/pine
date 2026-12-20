@@ -4,7 +4,14 @@ import type { GuestShareEntry, GuestShareSnapshot, GuestShareStreamEvent } from 
 /** Apply one incremental live stream event onto a guest snapshot (returns a new snapshot object). */
 export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShareStreamEvent): GuestShareSnapshot {
 	const turns = snapshot.turns.map((t) =>
-		t.taskId === ev.taskId ? { ...t, entries: t.entries.map((e) => ({ ...e })), images: [...t.images] } : t,
+		t.taskId === ev.taskId
+			? {
+					...t,
+					entries: t.entries.map((e) => ({ ...e })),
+					images: [...t.images],
+					...(t.answerImages ? { answerImages: [...t.answerImages] } : {}),
+				}
+			: t,
 	);
 	let turn = turns.find((t) => t.taskId === ev.taskId);
 	let running = snapshot.running;
@@ -129,6 +136,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 			turn.silentStart = undefined;
 			turn.status = "done";
 			if (ev.text !== undefined) turn.answer = ev.text;
+			if (ev.answerImages?.length) turn.answerImages = [...ev.answerImages];
 			if (ev.responder && !turn.responder) turn.responder = ev.responder;
 			running = turns.some((t) => (t.status === "running" || t.status === "queued") && !t.silentStart);
 			break;

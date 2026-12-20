@@ -97,10 +97,22 @@ export function formatHotRoomInstruction(opts: {
 	ambient: boolean;
 	speakerName?: string;
 	directMention?: boolean;
+	finalHop?: boolean;
 }): string {
 	const roomLabel = opts.roomTitle ? `"${opts.roomTitle}"` : "this shared chat";
 	if (opts.directMention) {
-		return `[Shared room ${roomLabel} — you (${opts.myName}) were directly @-addressed. Reply directly; do not return NO_REPLY.]`;
+		const otherHandles = (opts.roomAgents ?? [])
+			.filter((a) => a.id.toLowerCase() !== opts.myName.toLowerCase() || a.ownerName !== opts.myOwner)
+			.map((a) => `@${a.handle} (${a.ownerName}'s agent)`)
+			.join(", ");
+		const by = opts.speakerName ? ` by ${opts.speakerName}` : "";
+		const othersNote = otherHandles
+			? ` Other agents in room: ${otherHandles}. To hand the next turn to another agent, @-mention their handle (stop @-mentioning once finished).`
+			: "";
+		const capNote = opts.finalHop
+			? " This is the last automatic agent hop for this exchange — wrap up without @-mentioning another agent."
+			: "";
+		return `[Shared room ${roomLabel} — you (${opts.myName}) were directly @-addressed${by}. Reply directly; do not return NO_REPLY.${othersNote}${capNote}]`;
 	}
 	const humans = [opts.hostName, ...(opts.guests ?? [])].filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
 	const roster = (opts.roomAgents ?? [])

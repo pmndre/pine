@@ -807,6 +807,19 @@ export class HttpServer {
 				const inSharedChat = Boolean(this.shares?.hasChatGuests(parts[1], sessionName));
 				if (inSharedChat) this.shares?.setHostTyping(parts[1], sessionName, false);
 				const speaker = os.hostname().replace(/\.local$/i, "");
+				const mentionedHandles = extractMentionedHandles(body.prompt);
+				// Admit any local host agents the owner explicitly @-mentioned in a shared room (including secondary mentions like "@main and @deepseek ...").
+				if (inSharedChat && mentionedHandles.length) {
+					const localIds = Object.keys(this.cfg.agents);
+					for (const h of mentionedHandles) {
+						const base = h.split(":")[0].toLowerCase();
+						const match = localIds.find((id) => id.toLowerCase() === base);
+						if (match && match !== parts[1]) this.shares?.allowHostAgentInRoom(parts[1], sessionName, match);
+					}
+				}
+				// When the owner @-mentions multiple agents in one sentence (e.g. "@main and @pine-social play tic tac toe"), keep the full sentence intact so the primary agent sees the complete instruction.
+				if (mentionedHandles.length > 1) cleanPrompt = body.prompt;
+				const roomGen = inSharedChat ? this.manager.resetRoomChain(parts[1], sessionName) : undefined;
 
 				if (target) {
 					const task = this.manager.submitAddressedTurn({
@@ -816,14 +829,41 @@ export class HttpServer {
 						shown: body.prompt,
 						target,
 					});
-					// If the message also @-mentioned other room agents (e.g. "@dev and @pine-social ..."), wake them after this primary target finishes so they see its reply.
+					// After this primary addressed target finishes, honor any @mentions in its reply (bounded agent-to-agent hops) plus any remaining secondary @mentions from the owner's prompt (deduped).
 					if (inSharedChat && target.kind !== "room") {
 						const excludeKey =
 							target.kind === "local-agent"
 								? `host::${target.agent}`
 								: `guest:${target.grantId}:${target.agent}`;
+						const speakerName =
+							target.kind === "local-agent"
+								? `${target.agent} (${speaker}'s agent)`
+								: `${target.agent} (${roomGuests.find((g) => g.grantId === target.grantId && g.id === target.agent)?.ownerName ?? "remote"}'s agent)`;
+						const sourceTrust: "owner" | "untrusted" = target.kind === "local-agent" ? "owner" : "untrusted";
+						const grantId = target.kind === "guest-agent" ? target.grantId : undefined;
 						void this.manager.wait(task.id).then(
-							() => this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, onlyMentioned: true, excludeKey }),
+							(res) => {
+								const chained =
+									res.status === "done" && res.text
+										? this.manager.chainRoomAgentReply({
+												agent: parts[1],
+												session: sessionName,
+												text: res.text,
+												speakerKey: excludeKey,
+												speakerName,
+												sourceTrust,
+												grantId,
+												generation: roomGen,
+											})
+										: new Set<string>();
+								const excludeKeys = new Set<string>([excludeKey, ...chained]);
+								this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, {
+									speaker,
+									onlyMentioned: true,
+									excludeKeys,
+									generation: roomGen,
+								});
+							},
 							() => {},
 						);
 					}
@@ -835,7 +875,7 @@ export class HttpServer {
 				// Recognize mid-sentence @<own-agent> mentions (e.g. "hey @main your move") as direct mentions too.
 				if (inSharedChat && !directMention) {
 					const ownLower = parts[1].toLowerCase();
-					const mentioned = extractMentionedHandles(body.prompt).map((h) => h.toLowerCase());
+					const mentioned = mentionedHandles.map((h) => h.toLowerCase());
 					if (mentioned.some((h) => h === ownLower || h.startsWith(`${ownLower}:`))) {
 						directMention = true;
 					}
@@ -845,15 +885,51 @@ export class HttpServer {
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
 				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined, ...(ambient ? { ambient: true } : {}), ...(directMention ? { directMention: true } : {}) });
 				if (inSharedChat) {
+					const ownKey = `host::${parts[1]}`;
 					if (directMention) {
-						// Multi-@mention (e.g. "@main and @pine-social you two play tic tac toe"): wake secondary mentioned agents right after `main` answers so they see `main`'s move.
+						// Multi-@mention (e.g. "@main and @pine-social you two play tic tac toe, @deepseek bake a cookie"):
+						// honor @mentions in `main`'s reply first (passing `main`'s move), then wake any remaining secondary @mentions from the owner's prompt once.
 						void this.manager.wait(task.id).then(
-							() => this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, onlyMentioned: true }),
+							(res) => {
+								const chained =
+									res.status === "done" && res.text
+										? this.manager.chainRoomAgentReply({
+												agent: parts[1],
+												session: sessionName,
+												text: res.text,
+												speakerKey: ownKey,
+												speakerName: `${parts[1]} (${speaker}'s agent)`,
+												sourceTrust: "owner",
+												generation: roomGen,
+											})
+										: new Set<string>();
+								this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, {
+									speaker,
+									onlyMentioned: true,
+									excludeKeys: chained,
+									generation: roomGen,
+								});
+							},
 							() => {},
 						);
 					} else {
-						// Plain room message (or mid-sentence @mention of another room agent like "um ... @pine-social"): fan out now.
-						this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker });
+						// Plain room message (or mid-sentence @mention of another room agent): fan out now, and if `main` decides to speak and @-mentions another room agent, chain that too.
+						this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, generation: roomGen });
+						void this.manager.wait(task.id).then(
+							(res) => {
+								if (res.status !== "done" || !res.text) return;
+								this.manager.chainRoomAgentReply({
+									agent: parts[1],
+									session: sessionName,
+									text: res.text,
+									speakerKey: ownKey,
+									speakerName: `${parts[1]} (${speaker}'s agent)`,
+									sourceTrust: "owner",
+									generation: roomGen,
+								});
+							},
+							() => {},
+						);
 					}
 				}
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });

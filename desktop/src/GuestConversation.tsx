@@ -392,6 +392,7 @@ const GuestTurnView = memo(function GuestTurnView({
 	const isLive = turn.status === "running" || turn.status === "queued";
 	const segments = segmentTurnEntries(turn);
 	const images = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
+	const answerImages = (turn.answerImages ?? []).map((ref, idx) => ({ name: `generated-${idx + 1}`, url: guestMediaUrl(ref) }));
 	const speakerAvatar = turn.responder
 		? { id: turn.responder.name, color: turn.responder.color, initials: turn.responder.initials }
 		: agentInfo;
@@ -433,6 +434,35 @@ const GuestTurnView = memo(function GuestTurnView({
 					)}
 				</ChatScrollItem>
 			) : null}
+			{answerImages.length > 0 && segments.length === 0 ? (
+				<ChatScrollItem key={`ai-${turn.taskId}`} messageId={`ai-${turn.taskId}`}>
+					<Message data-item="answer">
+						<MessageContent>
+							{canChat || turn.responder ? (
+								<MessageHeader className="mb-1 flex items-center gap-2">
+									<AgentAvatar agent={speakerAvatar} size="sm" className="ring-1 ring-border/80 bg-secondary/70" />
+									<span className="font-medium text-foreground">{speakerName}</span>
+									<Badge variant="outline" className="h-5 gap-1 border-info/35 bg-info/5 px-1.5 text-[11px] font-normal text-foreground/80">
+										<ShieldCheckIcon className="size-3 text-info" />
+										<span>
+											{speakerOwner}&apos;s agent{turn.responder?.sandboxed ? " · sandboxed" : ""}
+										</span>
+									</Badge>
+								</MessageHeader>
+							) : null}
+							<div className={cn(canChat && "border-l-2 border-info/55 pl-3.5")}>
+								<div className="mb-2 flex flex-wrap gap-2">
+									{answerImages.map((img) => (
+										<div className={MEDIA.box.image} key={img.url}>
+											<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
+										</div>
+									))}
+								</div>
+							</div>
+						</MessageContent>
+					</Message>
+				</ChatScrollItem>
+			) : null}
 			{segments.map((seg, i) => {
 				const lastSeg = i === segments.length - 1;
 				if (seg.kind === "work") {
@@ -459,6 +489,15 @@ const GuestTurnView = memo(function GuestTurnView({
 									</MessageHeader>
 								) : null}
 								<div className={cn(canChat && "border-l-2 border-info/55 pl-3.5")}>
+									{i === 0 && answerImages.length > 0 ? (
+										<div className="mb-2 flex flex-wrap gap-2">
+											{answerImages.map((img) => (
+												<div className={MEDIA.box.image} key={img.url}>
+													<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
+												</div>
+											))}
+										</div>
+									) : null}
 									<Markdown
 										text={seg.text}
 										live={isLive && lastSeg}
@@ -470,7 +509,7 @@ const GuestTurnView = memo(function GuestTurnView({
 					</ChatScrollItem>
 				);
 			})}
-			{isLive && !turn.silentStart && segments.length === 0 ? (
+			{isLive && !turn.silentStart && segments.length === 0 && answerImages.length === 0 ? (
 				<ChatScrollItem messageId={`p-${turn.taskId}`}>
 					<Trace>
 						<TraceLine status="running">

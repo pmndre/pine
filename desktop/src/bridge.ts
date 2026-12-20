@@ -127,6 +127,7 @@ export interface GuestShareTurn {
 	images: string[];
 	entries: GuestShareEntry[];
 	answer?: string;
+	answerImages?: string[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;
@@ -160,6 +161,7 @@ export interface GuestShareStreamEvent {
 	ms?: number;
 	result?: string;
 	images?: string[];
+	answerImages?: string[];
 	error?: string;
 	participant?: ChatParticipantMeta;
 	responder?: ChatParticipantMeta;

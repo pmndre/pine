@@ -1437,7 +1437,21 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 					}
 				: ownAgentInfo ?? { id: item.agent };
 			const botName = responder?.name ?? item.agent;
-			const bodyNode = <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />;
+			const answerImages = item.images ?? [];
+			const bodyNode = (
+				<>
+					{answerImages.length > 0 ? (
+						<div className="mb-2 flex flex-wrap gap-2">
+							{answerImages.map((img) => (
+								<div className={MEDIA.box.image} key={img.url}>
+									<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge generated image" />
+								</div>
+							))}
+						</div>
+					) : null}
+					{item.text ? <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} /> : null}
+				</>
+			);
 			return (
 				<Message data-item="answer" data-responder={responder?.kind ?? (isRoom ? "host-agent" : undefined)} data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
