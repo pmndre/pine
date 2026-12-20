@@ -76,6 +76,14 @@ export const METHODS = {
 		}
 		return true;
 	},
+	/** Post a guest chat message to a `role === "chat"` shared conversation (`share.post`). */
+	guestSharePost: (args: unknown[]) =>
+		args.length >= 1 &&
+		args.length <= 2 &&
+		typeof args[0] === "string" &&
+		args[0].trim().length > 0 &&
+		args[0].length <= 8192 &&
+		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

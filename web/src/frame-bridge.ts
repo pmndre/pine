@@ -98,6 +98,7 @@ export function frameBridge(parent: Target, self: MessageSource): FrameBridge {
 		saveText: (name: string, text: string) => ask("saveText", name, text),
 		download: (url: string, body: unknown, suggestedName?: string) => ask("download", url, body, suggestedName),
 		share: (item: OutgoingShare) => ask<ShareOutcome>("share", item),
+		guestSharePost: (text: string, name?: string) => ask<{ ok: boolean; taskId: number; ts: number }>("guestSharePost", text, name),
 		// What only the desktop app has, refused or done nothing.
 		reveal: async () => {},
 		notify: async () => {},

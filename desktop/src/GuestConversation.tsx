@@ -1,6 +1,6 @@
-// Read-only P2P guest view of a shared conversation.
+// Live P2P guest view of a shared conversation (viewer read-only or interactive chat).
 // Runs inside the web client's opaque `sandbox="allow-scripts"` iframe and reuses Pine's real
-// transcript, Markdown (CLEAN sanitization), Lightbox, ChatScroll, and disabled Composer chrome.
+// transcript, Markdown (CLEAN sanitization), Lightbox, ChatScroll, and Composer chrome.
 import {
 	ArchiveIcon,
 	ArrowUpIcon,
@@ -10,6 +10,7 @@ import {
 	FolderIcon,
 	GitBranchIcon,
 	Link2OffIcon,
+	MessageSquareIcon,
 	PlusIcon,
 	RefreshCwIcon,
 	ShieldIcon,
@@ -26,12 +27,14 @@ import { Logo } from "@/components/logo";
 import { Printed } from "@/components/printed";
 import { Pulse, STEPPED_TRACE_TITLE as STEPPED } from "@/components/pulse";
 import { Badge } from "@/components/ui/badge";
+import { Bubble, BubbleContent } from "@/components/ui/bubble";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
-import { Message, MessageContent } from "@/components/ui/message";
+import { Message, MessageContent, MessageHeader } from "@/components/ui/message";
 import { Spinner } from "@/components/ui/spinner";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
@@ -39,8 +42,8 @@ import { cn } from "@/lib/utils";
 import { bridge, type GuestShareEntry, type GuestShareSnapshot, type GuestShareState, type GuestShareTurn } from "./bridge.ts";
 import { OwnerTurn } from "./Conversation.tsx";
 import { applyGuestShareEvent } from "./guest-share-state.ts";
-import { ImageLightbox, Markdown, MEDIA } from "./markdown.tsx";
-import { baseName, cleanThought, oneLine, plural, short, took } from "./text.ts";
+import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
+import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
 
 const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
@@ -205,8 +208,19 @@ function segmentTurnEntries(turn: GuestShareTurn): TurnSegment[] {
 	return segments;
 }
 
-const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTurn }) {
-	if (turn.kind === "join" && turn.joinEvent) {
+const GuestTurnView = memo(function GuestTurnView({
+	turn,
+	myShareId,
+	hostName,
+	canChat,
+}: {
+	turn: GuestShareTurn;
+	myShareId: string;
+	hostName: string;
+	canChat: boolean;
+}) {
+	if (turn.kind === "join") {
+		if (!turn.joinEvent) return null;
 		const jp = turn.joinEvent;
 		const text = jp.kind === "remote-agent"
 			? `${jp.name}${jp.hostName ? ` (${jp.hostName})` : ""} joined · sandboxed`
@@ -220,9 +234,56 @@ const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTu
 		);
 	}
 	if (turn.kind === "guest") {
+		const isMe = Boolean(turn.participant?.grantId && turn.participant.grantId === myShareId);
+		const senderName = turn.participant?.name ?? "Guest";
+		if (isMe) {
+			return (
+				<ChatScrollItem messageId={`g-${turn.taskId}`}>
+					<OwnerTurn text={turn.prompt} />
+				</ChatScrollItem>
+			);
+		}
 		return (
 			<ChatScrollItem messageId={`g-${turn.taskId}`}>
-				<OwnerTurn text={turn.prompt} from={`${turn.participant?.name ?? "Guest"} · Guest`} />
+				<Message align="start">
+					<MessageContent>
+						<MessageHeader className="flex items-center gap-1.5">
+							<span className="font-medium text-foreground">{senderName}</span>
+							<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Guest</Badge>
+						</MessageHeader>
+						<Bubble align="start" variant="outline">
+							<BubbleContent className="whitespace-pre-wrap select-text">
+								<LinkedText text={turn.prompt} />
+							</BubbleContent>
+						</Bubble>
+					</MessageContent>
+				</Message>
+			</ChatScrollItem>
+		);
+	}
+	if (turn.kind === "room") {
+		if (canChat) {
+			return (
+				<ChatScrollItem messageId={`r-${turn.taskId}`}>
+					<Message align="start">
+						<MessageContent>
+							<MessageHeader className="flex items-center gap-1.5">
+								<span className="font-medium text-foreground">{hostName}</span>
+								<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Host</Badge>
+							</MessageHeader>
+							<Bubble align="start" variant="outline">
+								<BubbleContent className="whitespace-pre-wrap select-text">
+									<LinkedText text={turn.prompt} />
+								</BubbleContent>
+							</Bubble>
+						</MessageContent>
+					</Message>
+				</ChatScrollItem>
+			);
+		}
+		return (
+			<ChatScrollItem messageId={`r-${turn.taskId}`}>
+				<OwnerTurn text={turn.prompt} from={`${hostName} · Guests only`} />
 			</ChatScrollItem>
 		);
 	}
@@ -234,7 +295,34 @@ const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTu
 		<LightboxGroupProvider groupId={`turn-${turn.taskId}`}>
 			{turn.prompt || images.length > 0 ? (
 				<ChatScrollItem messageId={`u-${turn.taskId}`}>
-					<OwnerTurn text={turn.prompt} from={turn.kind === "room" ? "Host · Room" : undefined} images={images.length ? images : undefined} />
+					{canChat ? (
+						<Message align="start">
+							<MessageContent>
+								<MessageHeader className="flex items-center gap-1.5">
+									<span className="font-medium text-foreground">{hostName}</span>
+									<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Host</Badge>
+								</MessageHeader>
+								{turn.prompt ? (
+									<Bubble align="start" variant="outline">
+										<BubbleContent className="whitespace-pre-wrap select-text">
+											<LinkedText text={turn.prompt} />
+										</BubbleContent>
+									</Bubble>
+								) : null}
+								{images.length > 0 ? (
+									<div className="flex flex-wrap gap-2 pt-1">
+										{images.map((img) => (
+											<div className={MEDIA.box.image} key={img.url}>
+												<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
+											</div>
+										))}
+									</div>
+								) : null}
+							</MessageContent>
+						</Message>
+					) : (
+						<OwnerTurn text={turn.prompt} images={images.length ? images : undefined} />
+					)}
 				</ChatScrollItem>
 			) : null}
 			{segments.map((seg, i) => {
@@ -369,6 +457,11 @@ function GuestConnectionStatusButton({
 function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
+	const isAgentLink = snapshot.role === "agent";
+	const placeholder = isAgentLink
+		? `Paste this link into Pine to invite @${snapshot.agent.id} into your chat`
+		: "Read-only shared conversation";
+	const modeLabel = isAgentLink ? "Agent link" : "Read-only";
 	return (
 		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
 			<div data-slot="composer" className="@container/bar">
@@ -378,8 +471,8 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 						rows={1}
 						value=""
 						readOnly
-						placeholder="Read-only shared conversation"
-						aria-label="Read-only shared conversation"
+						placeholder={placeholder}
+						aria-label={placeholder}
 						className="min-h-10 resize-none py-2.5 text-sm"
 					/>
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
@@ -443,11 +536,200 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 						data-control="mode"
 						data-value="readonly"
 						className="shrink-0 text-muted-foreground disabled:opacity-75 @max-md/footer:size-6 @max-md/footer:px-0!"
-						aria-label="Mode: Read-only"
+						aria-label={`Mode: ${modeLabel}`}
 					>
 						<ShieldIcon data-icon="inline-start" />
-						<span className="min-w-0 truncate @max-md/footer:hidden">Read-only</span>
+						<span className="min-w-0 truncate @max-md/footer:hidden">{modeLabel}</span>
 					</Button>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+/** Interactive composer for `role === "chat"` links in a web browser. */
+function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; online: boolean }) {
+	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
+	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
+	const [draft, setDraft] = useState("");
+	const [sending, setSending] = useState(false);
+	const [error, setError] = useState<string | undefined>();
+	const [storage, setStorage] = useState<Record<string, string>>(() => bridge.initialState?.prefs.storage ?? {});
+	const [displayName, setDisplayName] = useState<string>(
+		() => bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest",
+	);
+	const [editingName, setEditingName] = useState(false);
+	const [nameDraft, setNameDraft] = useState(displayName);
+
+	useEffect(() => {
+		if (bridge.initialState?.prefs.storage?.["pine.guestName"]) return;
+		void bridge.state().then((app) => {
+			const nextStorage = app.prefs.storage ?? {};
+			setStorage(nextStorage);
+			const saved = nextStorage["pine.guestName"]?.trim();
+			if (saved) {
+				setDisplayName(saved);
+				setNameDraft(saved);
+			}
+		}).catch(() => {});
+	}, []);
+
+	const saveDisplayName = () => {
+		const clean = nameDraft.trim().slice(0, 60);
+		setEditingName(false);
+		if (!clean || clean === displayName) {
+			setNameDraft(displayName);
+			return;
+		}
+		setDisplayName(clean);
+		setNameDraft(clean);
+		const nextStorage = { ...storage, "pine.guestName": clean };
+		setStorage(nextStorage);
+		void bridge.prefs({ storage: nextStorage }).catch(() => {});
+	};
+
+	const submit = async () => {
+		const text = draft.trim();
+		if (!text || sending || !online || !bridge.guestSharePost) return;
+		setSending(true);
+		setError(undefined);
+		try {
+			await bridge.guestSharePost(text, displayName);
+			setDraft("");
+		} catch (e) {
+			setError(e instanceof Error ? e.message : "Could not send message.");
+		} finally {
+			setSending(false);
+		}
+	};
+
+	return (
+		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
+			<div data-slot="composer" className="@container/bar">
+				<InputGroup className="rounded-xl bg-background">
+					<InputGroupTextarea
+						rows={1}
+						value={draft}
+						disabled={!online || sending}
+						placeholder={
+							online
+								? `Message ${snapshot.hostName} & ${snapshot.agent.id}…`
+								: `${snapshot.hostName} is offline — reconnecting…`
+						}
+						aria-label={`Message ${snapshot.hostName} & ${snapshot.agent.id}`}
+						className="min-h-10 max-h-40 resize-none py-2.5 text-sm"
+						onChange={(e) => {
+							setDraft(e.target.value);
+							if (error) setError(undefined);
+						}}
+						onKeyDown={(e) => {
+							const native = e.nativeEvent as KeyboardEvent;
+							if (native.isComposing) return;
+							if (submitsOnEnter(e, false)) {
+								e.preventDefault();
+								void submit();
+							}
+						}}
+					/>
+					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
+						<span className={cn("min-w-0 truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
+							{error || `Messages appear live; only ${snapshot.hostName} runs ${snapshot.agent.id}.`}
+						</span>
+						<InputGroupButton
+							size="icon-sm"
+							variant={draft.trim() && online ? "default" : "ghost"}
+							disabled={!draft.trim() || sending || !online}
+							className="shrink-0 rounded-full @max-sm/bar:size-7"
+							aria-label="Send message"
+							onClick={() => void submit()}
+						>
+							{sending ? <Spinner /> : <ArrowUpIcon />}
+						</InputGroupButton>
+					</InputGroupAddon>
+				</InputGroup>
+			</div>
+			<div data-slot="composer-footer-bar" data-state="chat" className="@container/footer w-full min-w-0">
+				<div className="flex h-6 w-full min-w-0 items-center gap-1 px-1 text-muted-foreground">
+					<Button
+						variant="ghost"
+						size="xs"
+						disabled
+						className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-sm/footer:size-6 @max-sm/footer:px-0!"
+						aria-label={`Folder: ${folderLabel}`}
+					>
+						<FolderIcon data-icon="inline-start" />
+						<span className="min-w-0 truncate @max-sm/footer:hidden">{folderLabel}</span>
+					</Button>
+					{snapshot.branch ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-md/footer:size-6 @max-md/footer:px-0!"
+							aria-label={`Branch: ${snapshot.branch}`}
+						>
+							<GitBranchIcon data-icon="inline-start" />
+							<span className="min-w-0 truncate @max-md/footer:hidden">{snapshot.branch}</span>
+						</Button>
+					) : null}
+					<div aria-hidden="true" className="min-w-0 flex-1" />
+					{modelLabel ? (
+						<Button
+							variant="ghost"
+							size="xs"
+							disabled
+							className="min-w-0 shrink text-muted-foreground disabled:opacity-65 @max-xs/footer:size-6 @max-xs/footer:px-0!"
+							aria-label={`Model: ${snapshot.model}`}
+						>
+							<CpuIcon data-icon="inline-start" />
+							<span className="min-w-0 truncate @max-xs/footer:hidden">{modelLabel}</span>
+						</Button>
+					) : null}
+					<Button
+						variant="ghost"
+						size="xs"
+						disabled
+						data-control="mode"
+						data-value="chat"
+						className="shrink-0 text-muted-foreground disabled:opacity-75 @max-md/footer:size-6 @max-md/footer:px-0!"
+						aria-label="Mode: Can chat"
+					>
+						<MessageSquareIcon data-icon="inline-start" />
+						<span className="min-w-0 truncate @max-md/footer:hidden">Can chat</span>
+					</Button>
+					{editingName ? (
+						<form
+							className="flex shrink-0 items-center gap-1"
+							onSubmit={(e) => {
+								e.preventDefault();
+								saveDisplayName();
+							}}
+						>
+							<Input
+								value={nameDraft}
+								onChange={(e) => setNameDraft(e.target.value)}
+								onBlur={saveDisplayName}
+								autoFocus
+								aria-label="Guest display name"
+								className="h-5 w-28 px-1.5 text-[11px]"
+							/>
+							<Button type="submit" variant="ghost" size="icon-xs" className="size-5" aria-label="Save name">
+								<CheckIcon className="size-3" />
+							</Button>
+						</form>
+					) : (
+						<button
+							type="button"
+							className="shrink-0 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+							title="Click to change your display name"
+							onClick={() => {
+								setNameDraft(displayName);
+								setEditingName(true);
+							}}
+						>
+							as <span className="font-medium text-foreground/85">{displayName}</span>
+						</button>
+					)}
 				</div>
 			</div>
 		</div>
@@ -605,7 +887,15 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 												</Empty>
 											</ChatScrollItem>
 										) : (
-											snapshot.turns.map((turn) => <GuestTurnView key={turn.taskId} turn={turn} />)
+											snapshot.turns.map((turn) => (
+												<GuestTurnView
+													key={turn.taskId}
+													turn={turn}
+													myShareId={snapshot.shareId}
+													hostName={snapshot.hostName}
+													canChat={snapshot.role === "chat"}
+												/>
+											))
 										)}
 									</ChatScrollContent>
 								</ChatScrollViewport>
@@ -613,7 +903,11 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 							</ChatScrollArea>
 						</LightboxGalleryProvider>
 					</ChatScrollProvider>
-					<GuestDisabledComposer snapshot={snapshot} />
+					{snapshot.role === "chat" && typeof bridge.guestSharePost === "function" ? (
+						<GuestComposer snapshot={snapshot} online={state.status === "live"} />
+					) : (
+						<GuestDisabledComposer snapshot={snapshot} />
+					)}
 				</>
 			)}
 		</div>

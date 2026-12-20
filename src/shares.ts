@@ -373,7 +373,8 @@ export function projectGuestTranscript(opts: {
 			allowedMedia.add(ref);
 		}
 
-		const t = provider.transcript(task.id);
+		const isSynthetic = task.kind === "guest" || task.kind === "room" || task.kind === "join";
+		const t = isSynthetic ? undefined : provider.transcript(task.id);
 		const entries: GuestEntry[] = [];
 		if (t && t.task.agent === agent && t.task.session === session) {
 			for (const entry of t.entries) {

@@ -193,7 +193,7 @@ export type GuestShareUpdate =
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
-	/** Present only when opened via a read-only conversation share link (`#share=` / `?shared=`). */
+	/** Present only when opened via a live conversation share link (`#share=` / `?shared=`). */
 	guestShare?: GuestShareState;
 	state: ServiceState;
 	/** Whether the event stream is up. */
@@ -443,8 +443,10 @@ export function orderShareAgents<T extends { id: string }>(agents: readonly T[],
 export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "localDaemons" | "wslDistros" | "wslInstall" | "appMenu" | "copyImage" | "copyFile" | "download" | "share" | AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls> & Partial<Pick<Bridge, AccessCalls | UpdateCalls | BrowserCalls | WindowCalls | VoiceModelCalls | WakeWordCalls>> & {
 	state: () => Promise<AppState>;
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
-	/** Read-only shared conversation updates (web client share links only). */
+	/** Live shared conversation updates (web client share links only). */
 	onGuestShare?: (fn: (update: GuestShareUpdate) => void) => () => void;
+	/** Post a message to a `role === "chat"` shared conversation (web client share links only). */
+	guestSharePost?: (text: string, name?: string) => Promise<{ ok: boolean; taskId: number; ts: number }>;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */

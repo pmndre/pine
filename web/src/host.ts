@@ -814,6 +814,9 @@ export function webBridge(deps: WebBridgeDeps) {
 			const line = await keyLine();
 			return deps.share ? deps.share("This browser's SSH key", line) : deps.clipboard(line);
 		},
+		guestSharePost: async () => {
+			throw new Error("Guest posting is only available in a shared conversation.");
+		},
 		/**
 		 * The network is back, the window regained focus, or visibility changed:
 		 * - When hidden, record when hiding started and wake reconnect loops so they park.

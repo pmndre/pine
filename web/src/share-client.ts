@@ -426,7 +426,7 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 		notify: false,
 		updates: false,
 		...(p.look ? { look: p.look } : {}),
-		storage: p.storage ?? {},
+		storage: { "pine.guestName": device, ...(p.storage ?? {}) },
 	});
 
 	const dropGrant = async (shareId: string | undefined) => {
@@ -501,12 +501,14 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			try {
 				const open = deps.peer(peerId);
 				transport = await open();
+				const savedPrefs = await loadPrefs();
+				const savedName = savedPrefs.storage?.["pine.guestName"]?.trim().slice(0, 60);
 				const auth = await authenticateShareTransport(transport, identity, {
 					expectedPeerId: peerId,
 					expectedHostPublicKey: activeGrant?.hostPublicKey,
 					shareSecret: activeGrant ? undefined : pendingInvite?.secret,
 					shareGrantId: activeGrant?.shareId,
-					device,
+					device: savedName || device,
 				});
 
 				let revokedMidSession = false;
@@ -699,6 +701,21 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 		},
 		saveText(name: string, text: string) {
 			deps.save?.(name, text);
+		},
+		async guestSharePost(text: string, name?: string): Promise<{ ok: boolean; taskId: number; ts: number }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			const trimmed = text.trim();
+			if (!trimmed) throw new Error("Message cannot be empty.");
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			return channel.call<{ ok: boolean; taskId: number; ts: number }>("share.post", {
+				text: trimmed,
+				...(cleanName ? { name: cleanName } : {}),
+			});
 		},
 		call: deny,
 		use: deny,

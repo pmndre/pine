@@ -2808,6 +2808,10 @@ export class AgentManager {
 		const model = task.meta.used?.model ?? this.modelRefOf(task, agent);
 		const thinking = task.meta.used?.thinking ?? this.thinkingOf(task, agent);
 		const spec = { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
+		// Synthetic shared-chat records never invoke the model and must never match earlier branch turns (e.g. join has prompt "").
+		if (task.kind === "guest" || task.kind === "room" || task.kind === "join") {
+			return { task, entries: [], ...spec };
+		}
 		const ephemeral = task.session.startsWith("_t");
 		const dir = ephemeral ? path.join(agent.dir, "sessions", "_tasks", String(task.id)) : path.join(agent.dir, "sessions", task.session);
 		if (task.meta.compact) {

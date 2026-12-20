@@ -587,4 +587,87 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		assert.equal(parseAddressedMention("ask @pine-social later", ["pine-social"]), null);
 		assert.equal(parseAddressedMention("@unknown hello", ["main", "dev"]), null);
 	});
+
+	it("never attaches earlier assistant replies to synthetic join/guest/room turns in snapshots", async () => {
+		const f = fixture();
+		try {
+			// Simulate a buggy transcript lookup that would leak task 1's entries if called for synthetic tasks
+			// (the exact regression when a join task had prompt="" and matched an earlier user turn).
+			const syntheticTasks: Task[] = [
+				makeTask(10, "dev", "share-ok", "hi", "Hey! What are we working on?"),
+				{
+					id: 11,
+					agent: "dev",
+					session: "share-ok",
+					kind: "join",
+					prompt: "",
+					status: "done",
+					priority: 0,
+					created: 1_700_000_011_000,
+					result: "",
+					hops: 0,
+					depth: 0,
+					meta: { joinEvent: { kind: "guest", name: "Chrome on Mac", grantId: "g1" } },
+				},
+				{
+					id: 12,
+					agent: "dev",
+					session: "share-ok",
+					kind: "guest",
+					prompt: "hello from chrome",
+					status: "done",
+					priority: 0,
+					created: 1_700_000_012_000,
+					result: "",
+					hops: 0,
+					depth: 0,
+					meta: { participant: { kind: "guest", name: "Chrome on Mac", grantId: "g1" } },
+				},
+				{
+					id: 13,
+					agent: "dev",
+					session: "share-ok",
+					kind: "room",
+					prompt: "host note to guests",
+					status: "done",
+					priority: 0,
+					created: 1_700_000_013_000,
+					result: "",
+					hops: 0,
+					depth: 0,
+					meta: { participant: { kind: "host", name: "owner" } },
+				},
+			];
+			const leakedTranscriptCalls: number[] = [];
+			const { projectGuestTranscript } = await import("../src/shares.ts");
+			const { snapshot } = projectGuestTranscript({
+				shareId: "g1",
+				role: "chat",
+				agent: "dev",
+				session: "share-ok",
+				provider: {
+					hasAgent: () => true,
+					conversationInfo: () => ({ session: "share-ok", name: "hi" }),
+					listTasks: () => syntheticTasks,
+					transcript: (id) => {
+						leakedTranscriptCalls.push(id);
+						const task = syntheticTasks.find((t) => t.id === id)!;
+						return { task, entries: [{ kind: "text", text: "Hey! What are we working on?" }] };
+					},
+					liveEvents: () => ({ events: [], running: [] }),
+					taskImage: () => undefined,
+					toolImage: () => undefined,
+				},
+			});
+
+			assert.deepEqual(leakedTranscriptCalls, [10], "transcript() must only be called for non-synthetic turns");
+			assert.equal(snapshot.turns.length, 4);
+			assert.equal(snapshot.turns[0].entries.length, 1);
+			assert.deepEqual(snapshot.turns[1].entries, []);
+			assert.deepEqual(snapshot.turns[2].entries, []);
+			assert.deepEqual(snapshot.turns[3].entries, []);
+		} finally {
+			f.cleanup();
+		}
+	});
 });

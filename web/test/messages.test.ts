@@ -107,6 +107,13 @@ test("arguments that are not what a method takes are refused before the bridge s
 		["share", [{ url: "javascript:alert(1)" }]],
 		["share", [{ download: { url: "https://evil.example/a", name: "a.txt" } }]],
 		["share", [{ download: { url: "/x HTTP/1.1\r\nX: 1", name: "a.txt" } }]],
+		["guestSharePost", []],
+		["guestSharePost", [""]],
+		["guestSharePost", ["   "]],
+		["guestSharePost", ["x".repeat(8193)]],
+		["guestSharePost", ["hi", 42]],
+		["guestSharePost", ["hi", "n".repeat(61)]],
+		["guestSharePost", ["hi", "name", "extra"]],
 	];
 	bad.forEach(([method, args], id) => parentOfFrame.postMessage({ pine: "call", id, method, args }, "*"));
 	parentOfFrame.postMessage({ pine: "call", id: 99, method: "call" }, "*");

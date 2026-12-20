@@ -237,13 +237,14 @@ function ShareCreateBody({
 						<div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pt-0.5">
 							{agentGrants.map((g) => (
 								<div key={g.id} className="flex items-center gap-2 rounded-md py-0.5">
-									<span
-										className={cn(
-											"size-2 shrink-0 rounded-full",
-											g.online ? "bg-add" : "bg-muted-foreground/40",
-										)}
-										aria-hidden="true"
-									/>
+									<span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
+										<span
+											className={cn(
+												"size-2 rounded-full",
+												g.online ? "bg-add" : "bg-muted-foreground/40",
+											)}
+										/>
+									</span>
 									<div className="min-w-0 flex-1">
 										<div className="truncate text-xs font-medium text-foreground">{g.device}</div>
 										<div className="truncate text-[11px] text-muted-foreground">
@@ -278,7 +279,9 @@ function ShareCreateBody({
 								const cachedLink = store.lastCreatedInviteLinks.get(inv.id);
 								return (
 									<div key={inv.id} className="flex items-center gap-2 rounded-md py-0.5">
-										<ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden="true">
+											<ClockIcon className="size-3.5" />
+										</span>
 										<div className="min-w-0 flex-1">
 											<div className="truncate text-xs font-medium text-foreground">
 												{inviteLabel(inv.role, agent)}
@@ -337,10 +340,12 @@ function ShareCreateBody({
 							variant="ghost"
 							size="sm"
 							disabled={stopping}
-							className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
+							className="w-full justify-start gap-2 border-0 px-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
 							onClick={() => void stopAgentShare()}
 						>
-							{stopping ? <Spinner data-icon="inline-start" /> : agentGrants.length ? <Link2OffIcon data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+							<span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
+								{stopping ? <Spinner className="size-3.5" /> : agentGrants.length ? <Link2OffIcon className="size-3.5" /> : <Trash2Icon className="size-3.5" />}
+							</span>
 							Stop sharing {agent}
 						</Button>
 					</div>
@@ -454,13 +459,14 @@ function ParticipantsBody({
 					{/* Connected human guests */}
 					{grants.map((g) => (
 						<div key={g.id} className="flex items-center gap-2">
-							<span
-								className={cn(
-									"size-2 shrink-0 rounded-full",
-									g.online ? "bg-add" : "bg-muted-foreground/40",
-								)}
-								aria-hidden="true"
-							/>
+							<span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
+								<span
+									className={cn(
+										"size-2 rounded-full",
+										g.online ? "bg-add" : "bg-muted-foreground/40",
+									)}
+								/>
+							</span>
 							<div className="min-w-0 flex-1">
 								<div className="truncate text-xs font-medium text-foreground">{g.device}</div>
 								<div className="truncate text-[11px] text-muted-foreground">
@@ -499,7 +505,9 @@ function ParticipantsBody({
 								const cachedLink = store.lastCreatedInviteLinks.get(inv.id);
 								return (
 									<div key={inv.id} className="flex items-center gap-2 rounded-md py-0.5">
-										<ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden="true">
+											<ClockIcon className="size-3.5" />
+										</span>
 										<div className="min-w-0 flex-1">
 											<div className="truncate text-xs font-medium text-foreground">
 												{inviteLabel(inv.role, agent)}
@@ -558,10 +566,12 @@ function ParticipantsBody({
 							variant="ghost"
 							size="sm"
 							disabled={stopping}
-							className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
+							className="w-full justify-start gap-2 border-0 px-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
 							onClick={() => void stopChat()}
 						>
-							{stopping ? <Spinner data-icon="inline-start" /> : grants.length ? <Link2OffIcon data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+							<span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
+								{stopping ? <Spinner className="size-3.5" /> : grants.length ? <Link2OffIcon className="size-3.5" /> : <Trash2Icon className="size-3.5" />}
+							</span>
 							Stop sharing chat
 						</Button>
 					</div>
