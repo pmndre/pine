@@ -37,7 +37,7 @@ stays strictly for your own machines.
 | Mode (`role`) | What the recipient gets |
 |---|---|
 | `viewer` | Live read-only view of this single conversation (`share.snapshot`, `share.media`, `share.event`). Opens as a guest tab under **Live · Shared with you** in Pine, or in a browser fallback. |
-| `chat` | Live guest chat in this conversation (`share.post`, up to 8 KB per message, 30 messages/hour per grant). Guest messages appear in the thread without automatically waking your agent; switch between `Room` (human-only) and your agent in the composer, or click **Ask `<agent>`** on a guest turn. |
+| `chat` | Live guest chat in this conversation (`share.post`, up to 8 KB per message, 30 messages/hour per grant). Guest messages appear in the thread without automatically waking your agent; once a guest joins, you can switch between your agent and `Guests only` in the composer, or click **Ask `<agent>`** on a guest turn. |
 | `agent` | Invites your agent as a live participant in someone else's chat (`share.ask`, 30 requests/hour). Works even from a blank draft tab. Each guest runs in an isolated `share-<grantId>~u` untrusted session with zero tools, zero MCP servers, zero extensions, and only public persona files (`AGENTS.md` and `SOUL.md`, never `USER.md`, `MEMORY.md`, `TOOLS.md`, project folders, or `.env`). |
 
 All live references run directly peer-to-peer over WebRTC (`pine-peer`) with mutual Ed25519 keys.

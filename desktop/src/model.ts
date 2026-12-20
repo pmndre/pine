@@ -3619,7 +3619,7 @@ export class Store extends Model {
 	hasChatGuests(agent: string, session: string): boolean {
 		const s = this.shares.get(`${agent}:${session}`);
 		if (!s) return false;
-		return s.grants.some((g) => g.role === "chat") || s.invites.some((inv) => inv.role === "chat");
+		return s.grants.some((g) => g.role === "chat");
 	}
 
 	attachedRemoteAgents(agent: string, session: string): RemoteShareSummary[] {

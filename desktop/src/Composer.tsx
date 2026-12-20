@@ -1494,7 +1494,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										: card?.placeholder
 										? card.placeholder
 										: tab.replyTarget?.kind === "room"
-											? `Message room (guests see this; ${tab.agent} stays idle)…`
+											? `Message guests only (${tab.agent} won't run)…`
 											: tab.replyTarget?.kind === "remote-agent"
 												? (() => {
 													const rem = store.remoteShareOf(tab.replyTarget.shareId);
@@ -1654,7 +1654,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											: "self";
 								return (
 									<ToggleGroup
-										aria-label="Message recipient"
+										aria-label="Send message to"
 										size="sm"
 										spacing={0}
 										variant="outline"
@@ -1669,15 +1669,15 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											tab.touch();
 										}}
 									>
-										{hasGuests ? (
-											<ToggleGroupItem value="room" className="h-7 gap-1 text-xs">
-												<UsersIcon className="size-3!" />
-												<span>Room</span>
-											</ToggleGroupItem>
-										) : null}
 										<ToggleGroupItem value="self" className="h-7 text-xs">
 											{tab.agent}
 										</ToggleGroupItem>
+										{hasGuests ? (
+											<ToggleGroupItem value="room" className="h-7 gap-1 text-xs" title={`Reply to guests without running ${tab.agent}`}>
+												<UsersIcon className="size-3!" />
+												<span>Guests only</span>
+											</ToggleGroupItem>
+										) : null}
 										{remotes.map((r) => (
 											<ToggleGroupItem key={r.id} value={`remote:${r.id}`} className="h-7 gap-1.5 text-xs">
 												<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
