@@ -768,21 +768,22 @@ export class HttpServer {
 				}
 				let cleanPrompt = body.prompt;
 				let directMention = false;
+				const hasAttachments = Array.isArray(body.attachments) && body.attachments.length > 0;
 				const roomGuests = this.shares?.roomGuestAgents(parts[1], sessionName) ?? [];
 				if (!target && body.prompt.trimStart().startsWith("@")) {
 					const matchedGuest = matchRoomAgent(body.prompt, roomGuests);
-					if (matchedGuest && matchedGuest.body && matchedGuest.agent.grantId) {
+					if (matchedGuest && (matchedGuest.body || hasAttachments) && matchedGuest.agent.grantId) {
 						target = { kind: "guest-agent", grantId: matchedGuest.agent.grantId, agent: matchedGuest.agent.id };
-						cleanPrompt = matchedGuest.body;
+						cleanPrompt = matchedGuest.body || "See attached image.";
 					} else {
 						const localHandles = Object.keys(this.cfg.agents);
 						const matchedLocal = parseAddressedMention(body.prompt, localHandles);
-						if (matchedLocal && matchedLocal.body) {
+						if (matchedLocal && (matchedLocal.body || hasAttachments)) {
 							if (matchedLocal.handle !== parts[1]) {
 								target = { kind: "local-agent", agent: matchedLocal.handle };
-								cleanPrompt = matchedLocal.body;
+								cleanPrompt = matchedLocal.body || "See attached image.";
 							} else {
-								cleanPrompt = matchedLocal.body;
+								cleanPrompt = matchedLocal.body || "See attached image.";
 								directMention = true;
 							}
 						}
@@ -795,12 +796,14 @@ export class HttpServer {
 				} else if (target?.kind === "local-agent") {
 					const matched = parseAddressedMention(body.prompt, [target.agent]);
 					if (matched?.body) cleanPrompt = matched.body;
+					else if (hasAttachments && !cleanPrompt.trim()) cleanPrompt = "See attached image.";
 				} else if (target?.kind === "guest-agent") {
 					const gt = target;
 					const g = roomGuests.find((a) => a.grantId === gt.grantId && a.id === gt.agent);
 					if (g) {
 						const matched = matchRoomAgent(body.prompt, [g]);
 						if (matched?.body) cleanPrompt = matched.body;
+						else if (hasAttachments && !cleanPrompt.trim()) cleanPrompt = "See attached image.";
 					}
 				}
 
@@ -828,6 +831,7 @@ export class HttpServer {
 						prompt: cleanPrompt,
 						shown: body.prompt,
 						target,
+						...(hasAttachments ? { attachments: body.attachments } : {}),
 					});
 					// After this primary addressed target finishes, honor any @mentions in its reply (bounded agent-to-agent hops) plus any remaining secondary @mentions from the owner's prompt (deduped).
 					if (inSharedChat && target.kind !== "room") {

@@ -260,6 +260,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			redact: (text) => redactor.text(text),
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
+			roomImageRefs: (agentId, session, o) => agents.recentRoomImageRefs(agentId, session, o),
 			postGuestMessage: (o) => agents.postGuestMessage(o),
 			resetRoomChain: (agentId, session) => agents.resetRoomChain(agentId, session),
 			onGuestRoomMessage: (o) =>
@@ -309,6 +310,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		log: log.child("remote-shares"),
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			canSee: (agentId) => agents.agentCanSee(agentId),
 			agentMeta: (agentId) => {
 				const a = cfg.agents[agentId];
 				if (!a) return undefined;
@@ -322,7 +324,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			redact: (text) => redactor.text(text),
 			readAgentMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
 			readToolImage: (id) => agents.toolImage(id),
-			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, roomInstruction, ambient, onSpoke, signal }) =>
+			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, roomInstruction, images, ambient, onSpoke, signal }) =>
 				agents.askGuestAgent({
 					agent,
 					grantId: roomId,
@@ -330,6 +332,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 					text,
 					...(roomContext ? { roomContext } : {}),
 					...(roomInstruction ? { roomInstruction } : {}),
+					...(images?.length ? { images } : {}),
 					...(ambient ? { ambient } : {}),
 					...(onSpoke ? { onSpoke } : {}),
 					signal,

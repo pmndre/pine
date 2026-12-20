@@ -59,6 +59,28 @@ const GUEST_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export const SHARE_MEDIA_FILE_RE = /^[A-Za-z0-9_-]{8,64}\.[a-z0-9]{2,5}$/;
 const MARKDOWN_MEDIA_RE = /!\[([^\]\r\n]*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g;
+const ROOM_IMAGE_REF_RE = /^(?:share:[A-Za-z0-9_-]{8,64}\.(?:png|jpg|jpeg|webp|gif)|task:\d+:\d+|tool:[A-Za-z0-9_-]{1,120}|ws:[A-Za-z0-9_-]{8,32}\.(?:png|jpg|jpeg|webp|gif))$/;
+
+/** Extract safe raster image refs (`share:<file>` / `ws:<hash>.<ext>`) embedded as `![...](__pine_share__/...)` in markdown. */
+export function extractShareMediaRefsFromText(text: string): string[] {
+	if (!text || !text.includes(SHARE_MEDIA_PREFIX)) return [];
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const m of text.matchAll(MARKDOWN_MEDIA_RE)) {
+		const cleanTarget = m[2].replace(/^<|>$/g, "");
+		if (!cleanTarget.startsWith(SHARE_MEDIA_PREFIX)) continue;
+		const token = cleanTarget.slice(SHARE_MEDIA_PREFIX.length);
+		const ref = token.startsWith("ws-") ? `ws:${token.slice(3)}` : `share:${token}`;
+		if (!ROOM_IMAGE_REF_RE.test(ref) || seen.has(ref)) continue;
+		seen.add(ref);
+		out.push(ref);
+	}
+	return out;
+}
+
+function isSteerPlaceholder(text: string | undefined): boolean {
+	return Boolean(text && /^steered into task #\d+$/.test(text.trim()));
+}
 
 /**
  * Magic-byte sniffer for safe P2P shared media (raster images, video, audio ONLY).
@@ -372,6 +394,8 @@ export interface ShareDataProvider {
 	roomHostAgents?(agent: string, session: string): string[];
 	/** Bounded, redacted excerpt of recent messages in `(agent, session)` passed as untrusted context to sandboxed room replies. */
 	roomContext?(agent: string, session: string): string;
+	/** Recent safe raster image refs (`task:<id>:<idx>`, `share:<file>`, `tool:<id>`) in `(agent, session)` for vision-capable room agents. */
+	roomImageRefs?(agent: string, session: string, opts?: { maxImages?: number }): string[];
 	/** Record a human guest message into a `"chat"` shared conversation. */
 	postGuestMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string; media?: string[] }): { taskId: number; ts: number };
 	/** Fan out an ambient plain human message to hot room agents (strict NO_REPLY default, loop-proof). */
@@ -420,6 +444,7 @@ export interface ShareDataProvider {
 		text: string;
 		roomContext?: string;
 		roomInstruction?: string;
+		mediaRefs?: string[];
 		ambient?: boolean;
 		onSpoke?: () => void;
 		signal: AbortSignal;
@@ -690,7 +715,7 @@ export function projectGuestTranscript(opts: {
 			}
 		}
 
-		const rawAnswer = typeof task.result === "string" && task.result.length > 0 && !silent(task.result) ? (redact ? redact(task.result) : task.result) : undefined;
+		const rawAnswer = typeof task.result === "string" && task.result.length > 0 && !silent(task.result) && !isSteerPlaceholder(task.result) ? (redact ? redact(task.result) : task.result) : undefined;
 		const answer = rawAnswer
 			? rewriteHostMarkdownMedia(rawAnswer, {
 					speakerAgent,
@@ -1362,6 +1387,7 @@ export class ShareManager {
 		from: string;
 		roomContext?: string;
 		roomInstruction?: string;
+		mediaRefs?: string[];
 		ambient?: boolean;
 		signal?: AbortSignal;
 	}): Promise<{ answer: string; silent?: boolean; agent: string; hostName: string; agentMeta?: ShareAgentMeta }> {
@@ -1377,6 +1403,14 @@ export class ShareManager {
 		const liveConn = set ? [...set].find((c) => !c.channel.isClosed) : undefined;
 		if (!liveConn) {
 			throw new PeerError("offline", `${opts.remoteAgent} (${grant.device}) is offline right now`);
+		}
+		const cleanMediaRefs: string[] = [];
+		for (const ref of opts.mediaRefs ?? []) {
+			if (cleanMediaRefs.length >= 3) break;
+			if (!ROOM_IMAGE_REF_RE.test(ref) || ref.startsWith("ws:")) continue;
+			if (cleanMediaRefs.includes(ref)) continue;
+			liveConn.allowedMedia.add(ref);
+			cleanMediaRefs.push(ref);
 		}
 		if (!opts.ambient) {
 			this.setRoomAgentWorking(opts.agent, opts.session, {
@@ -1395,6 +1429,7 @@ export class ShareManager {
 					from: opts.from,
 					...(opts.roomContext ? { context: opts.roomContext } : {}),
 					...(opts.roomInstruction ? { instruction: opts.roomInstruction } : {}),
+					...(cleanMediaRefs.length ? { mediaRefs: cleanMediaRefs } : {}),
 					...(opts.ambient ? { ambient: true } : {}),
 				},
 				opts.signal,
@@ -2086,7 +2121,11 @@ export class ShareManager {
 					throw new PeerError("forbidden", `agent "${requestedAgent}" is not in this shared chat`);
 				}
 				const roomContext = this.provider.roomContext?.(current.agent, current.session);
-				const fullPromptText = `@${entry.handle} ${rawText}`;
+				const rawLower = rawText.trimStart().toLowerCase();
+				const fullPromptText =
+					rawLower.startsWith(`@${entry.handle.toLowerCase()}`) || rawLower.startsWith(`@${entry.qualifiedHandle.toLowerCase()}`)
+						? rawText
+						: `@${entry.handle} ${rawText}`;
 				this.provider.postGuestMessage?.({
 					agent: current.agent,
 					session: current.session,
@@ -2096,6 +2135,7 @@ export class ShareManager {
 				});
 				const gen = this.provider.resetRoomChain?.(current.agent, current.session);
 				const roomTitle = this.provider.conversationInfo(current.agent, current.session)?.name ?? current.session;
+				const roomMediaRefs = this.provider.roomImageRefs?.(current.agent, current.session) ?? [];
 				const roomInstruction = formatHotRoomInstruction({
 					myName: entry.id,
 					myOwner: entry.ownerName,
@@ -2121,6 +2161,7 @@ export class ShareManager {
 							text: rawText,
 							...(roomContext ? { roomContext } : {}),
 							roomInstruction,
+							...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
 							signal,
 						});
 						const answer = this.provider.redact ? this.provider.redact(res.answer) : res.answer;
@@ -2192,6 +2233,7 @@ export class ShareManager {
 					from: current.device,
 					...(roomContext ? { roomContext } : {}),
 					roomInstruction,
+					...(roomMediaRefs.length ? { mediaRefs: roomMediaRefs } : {}),
 					signal,
 				});
 				const posted = this.provider.postRoomAgentTurn?.({

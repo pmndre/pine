@@ -23,7 +23,7 @@ import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
 import { store, type Tab, useModel } from "./model.ts";
 import { submitsOnEnter, plural, took } from "./text.ts";
-import { matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
+import { extractMentionedHandles, matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
 
 const MAX_GUEST_ATTACHMENTS = 4;
 const MAX_GUEST_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -365,6 +365,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 			store.sendLiveShareTyping(share.id, false);
 		}
 		if (clean.startsWith("@") && queuedMedia.length === 0) {
+			const multiMention = extractMentionedHandles(clean).length > 1;
 			// 1. Explicit owner-qualified local agent (`@main:antoine`) or non-clashing local agent
 			const localHandles = localMentionOptions.flatMap((a) => [a.qualifiedHandle, a.handle]);
 			const matchedLocal = parseAddressedMention(clean, localHandles);
@@ -381,14 +382,16 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 			if (localOpt && matchedLocal?.body && (!matchedRoom || matchedLocal.handle.includes(":"))) {
 				setDraft("");
 				setInFlight((n) => n + 1);
-				void store.runLocalAgentInLiveShare(share.id, localOpt.id, matchedLocal.body).finally(() => setInFlight((n) => Math.max(0, n - 1)));
+				const promptBody = multiMention ? clean : matchedLocal.body;
+				void store.runLocalAgentInLiveShare(share.id, localOpt.id, promptBody).finally(() => setInFlight((n) => Math.max(0, n - 1)));
 				return;
 			}
 			if (matchedRoom && matchedRoom.body) {
 				setDraft("");
 				setInFlight((n) => n + 1);
+				const promptBody = multiMention ? clean : matchedRoom.body;
 				void store
-					.askLiveRoomAgent(share.id, matchedRoom.agent.id, matchedRoom.body, matchedRoom.agent.grantId)
+					.askLiveRoomAgent(share.id, matchedRoom.agent.id, promptBody, matchedRoom.agent.grantId)
 					.finally(() => setInFlight((n) => Math.max(0, n - 1)));
 				return;
 			}

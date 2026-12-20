@@ -30,19 +30,25 @@ import {
 	cleanDeviceName,
 	DEFAULT_SHARE_AMBIENT_RATE,
 	DEFAULT_SHARE_ASK_RATE,
+	extractShareMediaRefsFromText,
 	type GuestShareInfo,
 	type GuestSnapshot,
 	type GuestStreamEvent,
 	MAX_SHARE_MEDIA_BYTES,
 	MAX_SHARE_MESSAGE_BYTES,
 	type ShareAgentMeta,
+	sniffShareMedia,
 } from "./shares.ts";
 import { silent } from "./silent.ts";
 import type { Bus } from "./store.ts";
+import type { ImageRef } from "./types.ts";
 import { errText, type Logger } from "./util.ts";
 
 const MARKDOWN_MEDIA_RE = /!\[([^\]\r\n]*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g;
 const MAX_MEDIA_UPLOADS_PER_TURN = 4;
+const MAX_ROOM_CONTEXT_IMAGES = 3;
+const MAX_ROOM_CONTEXT_IMAGE_BYTES = 4 * 1024 * 1024;
+const RASTER_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export interface RemoteShareRecord {
 	id: string;
@@ -84,6 +90,7 @@ export interface RemoteShareSummary {
 
 export interface RemoteShareProvider {
 	hasAgent(agent: string): boolean;
+	canSee?(agent: string): boolean;
 	agentMeta?(agent: string): ShareAgentMeta | undefined;
 	redact?(text: string): string;
 	/** Read a safe media file strictly confined to `agent`'s own workspace/designs/session folder for upload to a shared room. */
@@ -99,6 +106,7 @@ export interface RemoteShareProvider {
 		from: string;
 		roomContext?: string;
 		roomInstruction?: string;
+		images?: ImageRef[];
 		ambient?: boolean;
 		onSpoke?: () => void;
 		signal: AbortSignal;
@@ -112,6 +120,7 @@ export interface RemoteShareProvider {
 		text: string;
 		snapshot?: GuestSnapshot;
 		roomInstruction?: string;
+		images?: ImageRef[];
 		ambient?: boolean;
 		onSpoke?: () => void;
 	}): Promise<{ answer: string; taskId: number; silent?: boolean; toolImages?: string[] }>;
@@ -501,6 +510,13 @@ export class RemoteShareManager {
 				const from = typeof p.from === "string" && p.from.trim() ? cleanDeviceName(p.from) : rec.hostName;
 				const roomContext = typeof p.context === "string" && p.context.trim() ? p.context.slice(-4000) : undefined;
 				const roomInstruction = typeof p.instruction === "string" && p.instruction.trim() ? p.instruction.slice(0, 2400) : undefined;
+				const rawMediaRefs = Array.isArray(p.mediaRefs)
+					? p.mediaRefs.filter((r): r is string => typeof r === "string" && r.length > 0 && r.length <= 160).slice(0, MAX_ROOM_CONTEXT_IMAGES)
+					: [];
+				const images =
+					rawMediaRefs.length && this.provider.canSee?.(agentId)
+						? await this.fetchRoomImages(channel, rawMediaRefs)
+						: [];
 				let markedWorking = false;
 				const markWorking = () => {
 					if (markedWorking || channel.isClosed) return;
@@ -517,6 +533,7 @@ export class RemoteShareManager {
 						from,
 						...(roomContext ? { roomContext } : {}),
 						...(roomInstruction ? { roomInstruction } : {}),
+						...(images.length ? { images } : {}),
 						...(isAmbient ? { ambient: true, onSpoke: markWorking } : {}),
 						signal,
 					});
@@ -712,6 +729,72 @@ export class RemoteShareManager {
 		return { file: res.file, ref: res.ref, urlToken: res.urlToken, mime: res.mime };
 	}
 
+	/** Collect up to `maxImages` recent safe image refs from `extraRefs` + the last 6 turns of `snapshot` (oldest to newest). */
+	private snapshotRecentImageRefs(
+		snapshot: GuestSnapshot | undefined,
+		extraRefs?: ReadonlyArray<string>,
+		maxImages = MAX_ROOM_CONTEXT_IMAGES,
+	): string[] {
+		const newest: string[] = [];
+		const seen = new Set<string>();
+		const push = (ref: string) => {
+			if (newest.length >= maxImages || !ref || seen.has(ref)) return;
+			if (!/^(?:share:|task:|tool:|ws:)/.test(ref)) return;
+			seen.add(ref);
+			newest.push(ref);
+		};
+		for (const r of [...(extraRefs ?? [])].reverse()) push(r);
+		const turns = (snapshot?.turns ?? []).filter((t) => t.kind !== "join").slice(-6).reverse();
+		for (const turn of turns) {
+			if (newest.length >= maxImages) break;
+			const replyText = [
+				turn.answer ?? "",
+				...(turn.entries ?? []).filter((e) => e.kind === "text" && e.text).map((e) => e.text!),
+			].join("\n");
+			for (const ref of extractShareMediaRefsFromText(replyText).reverse()) push(ref);
+			for (const ref of [...(turn.answerImages ?? [])].reverse()) push(ref);
+			for (const e of [...(turn.entries ?? [])].reverse()) {
+				if (e.kind === "tool" && e.images?.length) {
+					for (const ref of [...e.images].reverse()) push(ref);
+				}
+			}
+			for (const ref of [...(turn.images ?? [])].reverse()) push(ref);
+		}
+		return newest.reverse();
+	}
+
+	/** Fetch bounded, magic-byte-verified raster images over `share.media` (`w: 1280`) for a vision-capable room agent. */
+	private async fetchRoomImages(
+		channel: PeerChannel,
+		refs: ReadonlyArray<string>,
+		maxImages = MAX_ROOM_CONTEXT_IMAGES,
+	): Promise<ImageRef[]> {
+		if (!refs.length || channel.isClosed) return [];
+		const out: ImageRef[] = [];
+		const seen = new Set<string>();
+		for (const ref of refs) {
+			if (out.length >= maxImages || channel.isClosed) break;
+			if (!ref || seen.has(ref)) continue;
+			seen.add(ref);
+			try {
+				const res = await channel.call<{ mime?: string; dataBase64?: string }>(
+					"share.media",
+					{ ref, w: 1280 },
+					AbortSignal.timeout(15_000),
+				);
+				if (typeof res?.dataBase64 !== "string" || !res.dataBase64) continue;
+				const bytes = Buffer.from(res.dataBase64, "base64");
+				if (!bytes.length || bytes.length > MAX_ROOM_CONTEXT_IMAGE_BYTES) continue;
+				const sniffed = sniffShareMedia(bytes);
+				if (!sniffed || !RASTER_IMAGE_MIMES.has(sniffed.mime)) continue;
+				out.push({ mimeType: sniffed.mime, data: bytes.toString("base64") });
+			} catch {
+				// Best-effort: skip unavailable/non-image refs without failing the turn.
+			}
+		}
+		return out;
+	}
+
 	/** Post a human guest message into a `"chat"` remote share, and let any local brought agents hear it (hot, strict NO_REPLY default). */
 	async post(id: string, text: string, media?: string[]): Promise<{ ok: boolean; taskId: number; ts: number }> {
 		const rec = this.shares.get(id);
@@ -725,14 +808,16 @@ export class RemoteShareManager {
 			...(cleanMedia?.length ? { media: cleanMedia } : {}),
 		});
 		// Hot local brought agents hear their owner's room messages (direct if @-mentioned anywhere in text, else strict NO_REPLY ambient).
-		if (text.trim() && rec.broughtAgents?.length && this.provider?.runLocalAgentInRoom) {
+		if ((text.trim() || cleanMedia?.length) && rec.broughtAgents?.length && this.provider?.runLocalAgentInRoom) {
+			const effectiveText = text.trim() || "See attached image.";
 			const mentioned = new Set(extractMentionedHandles(text).map((h) => h.toLowerCase()));
 			for (const localAgent of rec.broughtAgents.slice(0, 4)) {
 				if (!this.provider.hasAgent(localAgent)) continue;
 				const lower = localAgent.toLowerCase();
 				const isDirect = mentioned.has(lower) || [...mentioned].some((m) => m.startsWith(`${lower}:`));
-				if (text.startsWith("@") && !isDirect) continue;
-				void this.runAmbientLocalAgent(rec, channel, localAgent, text, isDirect);
+				if (text.trimStart().startsWith("@") && !isDirect) continue;
+				if (!text.trim() && !isDirect) continue;
+				void this.runAmbientLocalAgent(rec, channel, localAgent, effectiveText, isDirect, cleanMedia);
 			}
 		}
 		return res;
@@ -751,13 +836,15 @@ export class RemoteShareManager {
 		localAgent: string,
 		text: string,
 		directMention = false,
+		extraMediaRefs?: string[],
 	): Promise<void> {
-		if (!this.provider?.runLocalAgentInRoom || channel.isClosed) return;
+		if (!this.provider?.runLocalAgentInRoom) return;
+		let activeChannel = channel;
 		let markedWorking = false;
 		const markWorking = () => {
-			if (markedWorking || channel.isClosed) return;
+			if (markedWorking || activeChannel.isClosed) return;
 			markedWorking = true;
-			channel.notify("share.agent_working", { agent: localAgent, active: true });
+			activeChannel.notify("share.agent_working", { agent: localAgent, active: true });
 		};
 		if (directMention) markWorking();
 		const roomInstruction = formatHotRoomInstruction({
@@ -772,6 +859,11 @@ export class RemoteShareManager {
 			speakerName: this.guestDisplayName,
 		});
 		try {
+			const mediaRefs = this.snapshotRecentImageRefs(rec.lastSnapshot, extraMediaRefs);
+			const images =
+				mediaRefs.length && this.provider.canSee?.(localAgent)
+					? await this.fetchRoomImages(activeChannel, mediaRefs)
+					: [];
 			const localRes = await this.provider.runLocalAgentInRoom({
 				shareId: rec.id,
 				hostName: rec.hostName,
@@ -780,6 +872,7 @@ export class RemoteShareManager {
 				text,
 				snapshot: rec.lastSnapshot,
 				roomInstruction,
+				...(images.length ? { images } : {}),
 				ambient: !directMention,
 				...(directMention ? {} : { onSpoke: markWorking }),
 			});
@@ -790,19 +883,23 @@ export class RemoteShareManager {
 				}
 				return;
 			}
+			// Re-acquire channel if the WebRTC connection hiccuped during a long tool/image-generation turn.
+			if (activeChannel.isClosed) {
+				activeChannel = await this.ensureChannel(rec);
+			}
 			const rawAns = silent(localRes.answer) ? "" : localRes.answer;
 			const redacted = this.provider.redact ? this.provider.redact(rawAns) : rawAns;
-			const withWsMedia = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, channel);
-			const answer = await this.uploadToolImages(withWsMedia, localRes.toolImages, channel);
-			if (!channel.isClosed && answer.trim()) {
-				await channel.call("share.post_agent", { agent: localAgent, answer });
+			const withWsMedia = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, activeChannel);
+			const answer = await this.uploadToolImages(withWsMedia, localRes.toolImages, activeChannel);
+			if (!activeChannel.isClosed && answer.trim()) {
+				await activeChannel.call("share.post_agent", { agent: localAgent, answer });
 			}
 		} catch (err) {
 			if (directMention) this.reportAsyncError(rec.id, `@${localAgent}`, err);
-			else this.log?.debug?.(`ambient local agent ${localAgent} skipped: ${errText(err)}`);
+			else this.log?.warn?.(`ambient local agent ${localAgent} failed: ${errText(err)}`);
 		} finally {
-			if (markedWorking && !channel.isClosed) {
-				channel.notify("share.agent_working", { agent: localAgent, active: false });
+			if (markedWorking && !activeChannel.isClosed) {
+				activeChannel.notify("share.agent_working", { agent: localAgent, active: false });
 			}
 		}
 	}
@@ -894,8 +991,11 @@ export class RemoteShareManager {
 		this.save();
 		this.emitChanged(id);
 
+		const postText = text.trimStart().toLowerCase().startsWith(`@${localAgent.toLowerCase()}`)
+			? text
+			: `@${localAgent} ${text}`;
 		await channel.call("share.post", {
-			text: `@${localAgent} ${text}`,
+			text: postText,
 			name: this.guestDisplayName,
 			addressed: true,
 		});
@@ -908,7 +1008,8 @@ export class RemoteShareManager {
 		localAgent: string,
 		text: string,
 	): Promise<{ ok: boolean; answer: string; taskId: number }> {
-		channel.notify("share.agent_working", { agent: localAgent, active: true });
+		let activeChannel = channel;
+		activeChannel.notify("share.agent_working", { agent: localAgent, active: true });
 		try {
 			const roomInstruction = formatHotRoomInstruction({
 				myName: localAgent,
@@ -920,6 +1021,11 @@ export class RemoteShareManager {
 				directMention: true,
 				speakerName: this.guestDisplayName,
 			});
+			const mediaRefs = this.snapshotRecentImageRefs(rec.lastSnapshot);
+			const images =
+				mediaRefs.length && this.provider?.canSee?.(localAgent)
+					? await this.fetchRoomImages(activeChannel, mediaRefs)
+					: [];
 			const localRes = await this.provider!.runLocalAgentInRoom!({
 				shareId: rec.id,
 				hostName: rec.hostName,
@@ -928,16 +1034,20 @@ export class RemoteShareManager {
 				text,
 				snapshot: rec.lastSnapshot,
 				roomInstruction,
+				...(images.length ? { images } : {}),
 			});
 			const hasToolImages = Boolean(localRes.toolImages?.length);
 			if ((localRes.silent || !localRes.answer.trim()) && !hasToolImages) {
 				throw new PeerError("internal", `${localAgent} returned an empty reply`);
 			}
+			if (activeChannel.isClosed) {
+				activeChannel = await this.ensureChannel(rec);
+			}
 			const rawAns = silent(localRes.answer) ? "" : localRes.answer;
 			const redacted = this.provider!.redact ? this.provider!.redact(rawAns) : rawAns;
-			const withWsMedia = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, channel);
-			const answer = await this.uploadToolImages(withWsMedia, localRes.toolImages, channel);
-			await channel.call("share.post_agent", {
+			const withWsMedia = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, activeChannel);
+			const answer = await this.uploadToolImages(withWsMedia, localRes.toolImages, activeChannel);
+			await activeChannel.call("share.post_agent", {
 				agent: localAgent,
 				answer,
 			});
@@ -945,8 +1055,8 @@ export class RemoteShareManager {
 			this.save();
 			return { ok: true, answer, taskId: localRes.taskId };
 		} finally {
-			if (!channel.isClosed) {
-				channel.notify("share.agent_working", { agent: localAgent, active: false });
+			if (!activeChannel.isClosed) {
+				activeChannel.notify("share.agent_working", { agent: localAgent, active: false });
 			}
 		}
 	}
