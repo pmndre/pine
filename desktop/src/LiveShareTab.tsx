@@ -465,7 +465,7 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 						title={`Hosted on ${hostName}`}
 					>
 						<span className="flex items-center gap-0.5">
-							<span className="inline-flex size-4 items-center justify-center rounded-full bg-secondary text-[9px] font-semibold text-secondary-foreground" aria-hidden="true">
+							<span className="inline-flex size-4 items-center justify-center rounded-[4px] bg-secondary text-[9px] font-semibold text-secondary-foreground" aria-hidden="true">
 								{hostName.slice(0, 1).toUpperCase()}
 							</span>
 							<AgentAvatar agent={agentInfo} size="xs" />
@@ -811,10 +811,12 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 							</div>
 						) : null}
 						{typers.length > 0 || workingAgents.length > 0 ? (
-							<div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground">
+							<div className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
 								{workingAgents.map((w) => (
 									<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
-										<Pulse className="size-1.5" />
+										<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
+											<Pulse className="size-1.5" />
+										</span>
 										<span>
 											<span className="font-medium text-foreground/85">{w.agent}</span>
 											{w.ownerName ? ` (${w.ownerName})` : ""} is working…
@@ -823,7 +825,9 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								))}
 								{typers.length > 0 ? (
 									<span className="inline-flex items-center gap-1.5">
-										<span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden="true" />
+										<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
+											<span className="size-1.5 animate-pulse rounded-full bg-info" />
+										</span>
 										<span>
 											{typers.length === 1
 												? `${typers[0].who} is typing…`

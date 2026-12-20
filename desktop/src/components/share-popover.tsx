@@ -6,6 +6,7 @@ import { useState } from "react";
 import { cn } from "cn";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
+import { Avatar, AvatarBadge, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -222,13 +223,15 @@ function ParticipantsBody({
 				<div className="text-xs font-medium text-muted-foreground">
 					In this chat
 				</div>
-				<div className="flex max-h-64 flex-col gap-2 overflow-y-auto pt-1">
+				<div className="flex max-h-64 flex-col gap-2.5 overflow-y-auto pt-1 pb-0.5">
 					{/* Host primary agent */}
-					<div className="flex items-center gap-2">
-						<AgentAvatar agent={hostAgentInfo} size="xs" />
+					<div className="flex items-center gap-2.5">
+						<AgentAvatar agent={hostAgentInfo} size="default">
+							<AvatarBadge className="bg-add ring-popover" aria-label="Online" />
+						</AgentAvatar>
 						<div className="min-w-0 flex-1">
-							<div className="truncate text-xs font-medium text-foreground">{agent}</div>
-							<div className="truncate text-[11px] text-muted-foreground">Host agent</div>
+							<div className="truncate text-xs leading-4 font-medium text-foreground">{agent}</div>
+							<div className="truncate text-[11px] leading-4 text-muted-foreground">Host agent</div>
 						</div>
 					</div>
 
@@ -237,11 +240,13 @@ function ParticipantsBody({
 						const info = s.agent(a.id) ?? { id: a.id, color: a.color, initials: a.initials };
 						const rowKey = `agent:host:${a.id}`;
 						return (
-							<div key={`host:${a.id}`} className="flex items-center gap-2">
-								<AgentAvatar agent={info} size="xs" />
+							<div key={`host:${a.id}`} className="flex items-center gap-2.5">
+								<AgentAvatar agent={info} size="default">
+									<AvatarBadge className="bg-add ring-popover" aria-label="Online" />
+								</AgentAvatar>
 								<div className="min-w-0 flex-1">
-									<div className="truncate text-xs font-medium text-foreground">@{a.handle}</div>
-									<div className="truncate text-[11px] text-muted-foreground">Your agent · in room</div>
+									<div className="truncate text-xs leading-4 font-medium text-foreground">@{a.handle}</div>
+									<div className="truncate text-[11px] leading-4 text-muted-foreground">Your agent · in room</div>
 								</div>
 								<Button
 									variant="ghost"
@@ -260,16 +265,20 @@ function ParticipantsBody({
 					{guestAgents.map((a) => {
 						const rowKey = `agent:${a.grantId ?? ""}:${a.id}`;
 						return (
-							<div key={`guest:${a.grantId}:${a.id}`} className="flex items-center gap-2">
+							<div key={`guest:${a.grantId}:${a.id}`} className="flex items-center gap-2.5">
 								<AgentAvatar
 									agent={{ id: a.id, color: a.color, initials: a.initials }}
-									size="xs"
-									className="ring-1 ring-border/70"
-								/>
+									size="default"
+								>
+									<AvatarBadge
+										className={cn("ring-popover", a.online ? "bg-add" : "bg-destructive")}
+										aria-label={a.online ? "Online" : "Offline"}
+									/>
+								</AgentAvatar>
 								<div className="min-w-0 flex-1">
-									<div className="truncate text-xs font-medium text-foreground">@{a.handle}</div>
-									<div className="truncate text-[11px] text-muted-foreground">
-										{a.ownerName}&apos;s agent · {a.online ? "sandboxed · live" : "offline"}
+									<div className="truncate text-xs leading-4 font-medium text-foreground">@{a.handle}</div>
+									<div className="truncate text-[11px] leading-4 text-muted-foreground">
+										{a.ownerName}&apos;s agent · {a.online ? "sandboxed" : "offline"}
 									</div>
 								</div>
 								<Button
@@ -287,18 +296,19 @@ function ParticipantsBody({
 
 					{/* Connected human guests */}
 					{grants.map((g) => (
-						<div key={g.id} className="flex items-center gap-2">
-							<span className="grid size-4 shrink-0 place-items-center" aria-hidden="true">
-								<span
-									className={cn(
-										"size-2 rounded-full",
-										g.online ? "bg-add" : "bg-muted-foreground/40",
-									)}
+						<div key={g.id} className="flex items-center gap-2.5">
+							<Avatar size="default" className="rounded-lg after:rounded-lg">
+								<AvatarFallback className="rounded-lg bg-secondary text-xs font-semibold text-secondary-foreground">
+									{g.device.slice(0, 1).toUpperCase()}
+								</AvatarFallback>
+								<AvatarBadge
+									className={cn("ring-popover", g.online ? "bg-add" : "bg-destructive")}
+									aria-label={g.online ? "Online" : "Offline"}
 								/>
-							</span>
+							</Avatar>
 							<div className="min-w-0 flex-1">
-								<div className="truncate text-xs font-medium text-foreground">{g.device}</div>
-								<div className="truncate text-[11px] text-muted-foreground">
+								<div className="truncate text-xs leading-4 font-medium text-foreground">{g.device}</div>
+								<div className="truncate text-[11px] leading-4 text-muted-foreground">
 									{roleLabel(g.role)} · {g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
 								</div>
 							</div>
@@ -329,19 +339,19 @@ function ParticipantsBody({
 						<div className="text-xs font-medium text-muted-foreground">
 							{plural(invites.length, "unused invite link")}
 						</div>
-						<div className="flex max-h-36 flex-col gap-1.5 overflow-y-auto pt-0.5">
+						<div className="flex max-h-36 flex-col gap-2 overflow-y-auto pt-1">
 							{invites.map((inv) => {
 								const cachedLink = store.lastCreatedInviteLinks.get(inv.id);
 								return (
-									<div key={inv.id} className="flex items-center gap-2 rounded-md py-0.5">
-										<span className="grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden="true">
-											<ClockIcon className="size-3.5" />
+									<div key={inv.id} className="flex items-center gap-2.5 rounded-md py-0.5">
+										<span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground" aria-hidden="true">
+											<ClockIcon className="size-4" />
 										</span>
 										<div className="min-w-0 flex-1">
-											<div className="truncate text-xs font-medium text-foreground">
+											<div className="truncate text-xs leading-4 font-medium text-foreground">
 												{inviteLabel(inv.role)}
 											</div>
-											<div className="truncate text-[11px] text-muted-foreground">
+											<div className="truncate text-[11px] leading-4 text-muted-foreground">
 												Not opened yet · expires {until(inv.expiresAt)}
 											</div>
 										</div>
@@ -519,7 +529,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 				{grants.slice(0, Math.max(0, 2 - guestAgents.length)).map((g) => (
 					<span
 						key={g.id}
-						className="inline-flex size-4 items-center justify-center rounded-full bg-secondary text-[9px] font-semibold text-secondary-foreground"
+						className="inline-flex size-4 items-center justify-center rounded-[4px] bg-secondary text-[9px] font-semibold text-secondary-foreground"
 						aria-hidden="true"
 					>
 						{g.device.slice(0, 1).toUpperCase()}
@@ -559,7 +569,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverTrigger render={trigger} />
-			<PopoverContent align="end" className="w-72 p-0">
+			<PopoverContent align="end" className="w-80 p-0">
 				<ParticipantsBody
 					agent={agent}
 					session={session}

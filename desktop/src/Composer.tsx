@@ -117,11 +117,13 @@ function SharedRoomPresenceBar({ tab, draft }: { tab: Tab; draft: string }) {
 	return (
 		<div
 			data-slot="room-presence"
-			className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs text-muted-foreground"
+			className="flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
 		>
 			{working.map((w) => (
 				<span key={`${w.grantId ?? "host"}:${w.agent}`} className="inline-flex items-center gap-1.5">
-					<Pulse className="size-1.5" />
+					<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
+						<Pulse className="size-1.5" />
+					</span>
 					<span>
 						<span className="font-medium text-foreground/85">{w.agent}</span>
 						{w.ownerName ? ` (${w.ownerName})` : ""} is working…
@@ -130,7 +132,9 @@ function SharedRoomPresenceBar({ tab, draft }: { tab: Tab; draft: string }) {
 			))}
 			{typingLabel ? (
 				<span className="inline-flex items-center gap-1.5">
-					<span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden="true" />
+					<span className="grid size-3.5 shrink-0 place-items-center" aria-hidden="true">
+						<span className="size-1.5 animate-pulse rounded-full bg-info" />
+					</span>
 					<span>{typingLabel}</span>
 				</span>
 			) : null}
