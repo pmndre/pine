@@ -1,7 +1,6 @@
-// Unified Share popover (desktop) / bottom Sheet (mobile) for live references:
-// - Two clear top-level tabs: "This chat" (View only / Can chat) vs "<agent> agent" (sandboxed guest agent).
-// - `ComposerShareButton`: quiet icon button next to `+` in the composer.
-// - `ConversationShareControl`: header participants pill when a chat has active shares, unused links, or invited remote agents.
+// Live-reference sharing controls, split into two distinct jobs with zero duplication:
+// - `ComposerShareButton` (next to `+` in the composer): create invite links ("This chat" vs "<agent> agent").
+// - `ConversationShareControl` (header chip): view and manage who is participating in this chat.
 import { BotIcon, CheckIcon, ClockIcon, CopyIcon, EyeIcon, Link2Icon, Link2OffIcon, MessageSquareIcon, RadioIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "cn";
@@ -32,13 +31,13 @@ function inviteLabel(role: ShareRole, agent: string): string {
 	return role === "chat" ? "Chat link" : role === "agent" ? `${agent} agent link` : "View-only link";
 }
 
-function ShareManagerBody({
+/** Composer Share popover body: create links for "This chat" or "<agent> agent". */
+function ShareCreateBody({
 	agent,
 	session,
 	isDraft,
 	share,
 	agentShare,
-	attachedRemotes,
 	onClose,
 }: {
 	agent: string;
@@ -46,7 +45,6 @@ function ShareManagerBody({
 	isDraft?: boolean;
 	share?: ConversationShareSummary;
 	agentShare?: ConversationShareSummary;
-	attachedRemotes: RemoteShareSummary[];
 	onClose: () => void;
 }) {
 	const [scope, setScope] = useState<ShareScope>(isDraft ? "agent" : "chat");
@@ -63,7 +61,8 @@ function ShareManagerBody({
 		if (isDraft && scope !== "agent") setScope("agent");
 	}, [isDraft, scope]);
 
-	const activeRole: ShareRole = scope === "agent" ? "agent" : chatMode;
+	const isAgentScope = scope === "agent";
+	const activeRole: ShareRole = isAgentScope ? "agent" : chatMode;
 
 	const createLink = async () => {
 		if (creating) return;
@@ -106,35 +105,19 @@ function ShareManagerBody({
 		}
 	};
 
-	const removeRemote = async (id: string) => {
-		setBusyId(id);
-		try {
-			await store.leaveLiveShare(id);
-		} finally {
-			setBusyId(undefined);
-		}
-	};
-
-	const stopScope = async () => {
+	const stopAgentShare = async () => {
+		if (!agentShare) return;
 		setStopping(true);
 		try {
-			if (scope === "agent") {
-				if (agentShare) await store.stopSharing(agent, "");
-			} else if (share) {
-				await store.stopSharing(agent, session);
-			}
+			await store.stopSharing(agent, "");
 			onClose();
 		} finally {
 			setStopping(false);
 		}
 	};
 
-	const isAgentScope = scope === "agent";
-	const visibleGrants = isAgentScope ? (agentShare?.grants ?? []) : (share?.grants ?? []);
-	const visibleRemotes = isAgentScope ? [] : attachedRemotes;
-	const visibleInvites = isAgentScope ? (agentShare?.invites ?? []) : (share?.invites ?? []);
-	const hasParticipants = visibleGrants.length > 0 || visibleRemotes.length > 0;
-	const activeScopeShare = isAgentScope ? agentShare : share;
+	const agentGrants = agentShare?.grants ?? [];
+	const agentInvites = agentShare?.invites ?? [];
 
 	const chatOptions: Array<{ mode: ChatShareMode; title: string; desc: string; icon: typeof EyeIcon }> = [
 		{
@@ -243,17 +226,16 @@ function ShareManagerBody({
 				) : null}
 			</div>
 
-			{hasParticipants ? (
+			{/* Agent-level shares have no conversation header chip, so their connected guests & links live on the agent tab. */}
+			{isAgentScope && agentGrants.length > 0 ? (
 				<>
 					<Separator />
 					<div className="flex flex-col gap-1 px-3.5 py-2.5">
 						<div className="text-xs font-medium text-muted-foreground">
-							{isAgentScope
-								? `Connected to ${agent} (${visibleGrants.length})`
-								: `In this chat (${visibleGrants.length + visibleRemotes.length})`}
+							Connected to {agent} ({agentGrants.length})
 						</div>
-						<div className="flex max-h-48 flex-col gap-1.5 overflow-y-auto pt-0.5">
-							{visibleGrants.map((g) => (
+						<div className="flex max-h-40 flex-col gap-1.5 overflow-y-auto pt-0.5">
+							{agentGrants.map((g) => (
 								<div key={g.id} className="flex items-center gap-2 rounded-md py-0.5">
 									<span
 										className={cn(
@@ -265,7 +247,7 @@ function ShareManagerBody({
 									<div className="min-w-0 flex-1">
 										<div className="truncate text-xs font-medium text-foreground">{g.device}</div>
 										<div className="truncate text-[11px] text-muted-foreground">
-											{roleLabel(g.role, agent)} · {g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
+											{g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
 										</div>
 									</div>
 									<Button
@@ -279,43 +261,20 @@ function ShareManagerBody({
 									</Button>
 								</div>
 							))}
-							{visibleRemotes.map((r) => (
-								<div key={r.id} className="flex items-center gap-2 rounded-md py-0.5">
-									<AgentAvatar
-										agent={{ id: r.remoteAgent, color: r.agentMeta?.color, initials: r.agentMeta?.initials }}
-										size="xs"
-									/>
-									<div className="min-w-0 flex-1">
-										<div className="truncate text-xs font-medium text-foreground">@{r.remoteAgent}</div>
-										<div className="truncate text-[11px] text-muted-foreground">
-											{r.hostName} · sandboxed
-										</div>
-									</div>
-									<Button
-										variant="ghost"
-										size="xs"
-										disabled={busyId === r.id}
-										className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
-										onClick={() => void removeRemote(r.id)}
-									>
-										{busyId === r.id ? <Spinner /> : "Remove"}
-									</Button>
-								</div>
-							))}
 						</div>
 					</div>
 				</>
 			) : null}
 
-			{visibleInvites.length > 0 ? (
+			{isAgentScope && agentInvites.length > 0 ? (
 				<>
 					<Separator />
 					<div className="flex flex-col gap-1 px-3.5 py-2.5">
 						<div className="text-xs font-medium text-muted-foreground">
-							{plural(visibleInvites.length, "unused invite link")}
+							{plural(agentInvites.length, "unused invite link")}
 						</div>
-						<div className="flex max-h-36 flex-col gap-1.5 overflow-y-auto pt-0.5">
-							{visibleInvites.map((inv) => {
+						<div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto pt-0.5">
+							{agentInvites.map((inv) => {
 								const cachedLink = store.lastCreatedInviteLinks.get(inv.id);
 								return (
 									<div key={inv.id} className="flex items-center gap-2 rounded-md py-0.5">
@@ -370,7 +329,7 @@ function ShareManagerBody({
 				</>
 			) : null}
 
-			{activeScopeShare ? (
+			{isAgentScope && agentShare ? (
 				<>
 					<Separator />
 					<div className="p-2">
@@ -379,10 +338,10 @@ function ShareManagerBody({
 							size="sm"
 							disabled={stopping}
 							className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
-							onClick={() => void stopScope()}
+							onClick={() => void stopAgentShare()}
 						>
-							{stopping ? <Spinner data-icon="inline-start" /> : visibleGrants.length ? <Link2OffIcon data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
-							{isAgentScope ? `Stop sharing ${agent}` : "Stop sharing chat"}
+							{stopping ? <Spinner data-icon="inline-start" /> : agentGrants.length ? <Link2OffIcon data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+							Stop sharing {agent}
 						</Button>
 					</div>
 				</>
@@ -391,7 +350,228 @@ function ShareManagerBody({
 	);
 }
 
-/** Composer Share button right beside `+`: opens the 2-tab Share popover/sheet ("This chat" / "<agent> agent"). */
+/** Header Participants popover body: strictly who is in this chat, plus unused chat links and stop-sharing. */
+function ParticipantsBody({
+	agent,
+	session,
+	share,
+	attachedRemotes,
+	onClose,
+}: {
+	agent: string;
+	session: string;
+	share?: ConversationShareSummary;
+	attachedRemotes: RemoteShareSummary[];
+	onClose: () => void;
+}) {
+	const s = useModel(store);
+	const [busyId, setBusyId] = useState<string | undefined>();
+	const [stopping, setStopping] = useState(false);
+
+	const grants = share?.grants ?? [];
+	const invites = share?.invites ?? [];
+	const hostAgentInfo = s.agent(agent) ?? { id: agent };
+
+	const revokeGrant = async (id: string) => {
+		setBusyId(id);
+		try {
+			await store.revokeShareGrant(id);
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const revokeInvite = async (id: string) => {
+		setBusyId(id);
+		try {
+			await store.revokeShareInvite(id);
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const removeRemote = async (id: string) => {
+		setBusyId(id);
+		try {
+			await store.leaveLiveShare(id);
+		} finally {
+			setBusyId(undefined);
+		}
+	};
+
+	const stopChat = async () => {
+		if (!share) return;
+		setStopping(true);
+		try {
+			await store.stopSharing(agent, session);
+			onClose();
+		} finally {
+			setStopping(false);
+		}
+	};
+
+	return (
+		<div className="flex flex-col text-sm">
+			<div className="flex flex-col gap-1 px-3.5 py-3">
+				<div className="text-xs font-medium text-muted-foreground">
+					In this chat
+				</div>
+				<div className="flex max-h-56 flex-col gap-2 overflow-y-auto pt-1">
+					{/* Host agent */}
+					<div className="flex items-center gap-2">
+						<AgentAvatar agent={hostAgentInfo} size="xs" />
+						<div className="min-w-0 flex-1">
+							<div className="truncate text-xs font-medium text-foreground">{agent}</div>
+							<div className="truncate text-[11px] text-muted-foreground">Host agent</div>
+						</div>
+					</div>
+
+					{/* Invited remote agents */}
+					{attachedRemotes.map((r) => (
+						<div key={r.id} className="flex items-center gap-2">
+							<AgentAvatar
+								agent={{ id: r.remoteAgent, color: r.agentMeta?.color, initials: r.agentMeta?.initials }}
+								size="xs"
+							/>
+							<div className="min-w-0 flex-1">
+								<div className="truncate text-xs font-medium text-foreground">@{r.remoteAgent}</div>
+								<div className="truncate text-[11px] text-muted-foreground">
+									{r.hostName} · sandboxed
+								</div>
+							</div>
+							<Button
+								variant="ghost"
+								size="xs"
+								disabled={busyId === r.id}
+								className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+								onClick={() => void removeRemote(r.id)}
+							>
+								{busyId === r.id ? <Spinner /> : "Remove"}
+							</Button>
+						</div>
+					))}
+
+					{/* Connected human guests */}
+					{grants.map((g) => (
+						<div key={g.id} className="flex items-center gap-2">
+							<span
+								className={cn(
+									"size-2 shrink-0 rounded-full",
+									g.online ? "bg-add" : "bg-muted-foreground/40",
+								)}
+								aria-hidden="true"
+							/>
+							<div className="min-w-0 flex-1">
+								<div className="truncate text-xs font-medium text-foreground">{g.device}</div>
+								<div className="truncate text-[11px] text-muted-foreground">
+									{roleLabel(g.role, agent)} · {g.online ? "Live now" : `Last seen ${ago(g.lastSeenAt)}`}
+								</div>
+							</div>
+							<Button
+								variant="ghost"
+								size="xs"
+								disabled={busyId === g.id}
+								className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+								onClick={() => void revokeGrant(g.id)}
+							>
+								{busyId === g.id ? <Spinner /> : "Revoke"}
+							</Button>
+						</div>
+					))}
+
+					{grants.length === 0 && attachedRemotes.length === 0 ? (
+						<div className="text-xs text-muted-foreground">
+							No guests have joined yet.
+						</div>
+					) : null}
+				</div>
+			</div>
+
+			{invites.length > 0 ? (
+				<>
+					<Separator />
+					<div className="flex flex-col gap-1 px-3.5 py-2.5">
+						<div className="text-xs font-medium text-muted-foreground">
+							{plural(invites.length, "unused invite link")}
+						</div>
+						<div className="flex max-h-36 flex-col gap-1.5 overflow-y-auto pt-0.5">
+							{invites.map((inv) => {
+								const cachedLink = store.lastCreatedInviteLinks.get(inv.id);
+								return (
+									<div key={inv.id} className="flex items-center gap-2 rounded-md py-0.5">
+										<ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
+										<div className="min-w-0 flex-1">
+											<div className="truncate text-xs font-medium text-foreground">
+												{inviteLabel(inv.role, agent)}
+											</div>
+											<div className="truncate text-[11px] text-muted-foreground">
+												Not opened yet · expires {until(inv.expiresAt)}
+											</div>
+										</div>
+										{cachedLink ? (
+											<HoverTooltip>
+												<TooltipTrigger
+													render={
+														<Button
+															variant="ghost"
+															size="icon-xs"
+															aria-label="Copy link"
+															onClick={() => void store.copyText(cachedLink, "Link copied.")}
+														/>
+													}
+												>
+													<CopyIcon />
+												</TooltipTrigger>
+												<TooltipContent>Copy link</TooltipContent>
+											</HoverTooltip>
+										) : null}
+										<HoverTooltip>
+											<TooltipTrigger
+												render={
+													<Button
+														variant="ghost"
+														size="icon-xs"
+														disabled={busyId === inv.id}
+														aria-label="Cancel unused invite link"
+														className="text-muted-foreground hover:text-destructive"
+														onClick={() => void revokeInvite(inv.id)}
+													/>
+												}
+											>
+												{busyId === inv.id ? <Spinner /> : <XIcon />}
+											</TooltipTrigger>
+											<TooltipContent>Cancel</TooltipContent>
+										</HoverTooltip>
+									</div>
+								);
+							})}
+						</div>
+					</div>
+				</>
+			) : null}
+
+			{share ? (
+				<>
+					<Separator />
+					<div className="p-2">
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={stopping}
+							className="w-full justify-start text-destructive hover:bg-destructive/10 hover:text-destructive"
+							onClick={() => void stopChat()}
+						>
+							{stopping ? <Spinner data-icon="inline-start" /> : grants.length ? <Link2OffIcon data-icon="inline-start" /> : <Trash2Icon data-icon="inline-start" />}
+							Stop sharing chat
+						</Button>
+					</div>
+				</>
+			) : null}
+		</div>
+	);
+}
+
+/** Composer Share button right beside `+`: opens the 2-tab link creator ("This chat" / "<agent> agent"). */
 export function ComposerShareButton({ tab }: { tab: Tab }) {
 	const s = useModel(store);
 	const isMobile = useIsMobile();
@@ -431,13 +611,12 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 						<SheetTitle>Share</SheetTitle>
 						<SheetDescription>Share this chat or share this agent over P2P</SheetDescription>
 					</SheetHeader>
-					<ShareManagerBody
+					<ShareCreateBody
 						agent={tab.agent}
 						session={tab.session}
 						isDraft={tab.isDraft}
 						share={share}
 						agentShare={agentShare}
-						attachedRemotes={attachedRemotes}
 						onClose={() => setOpen(false)}
 					/>
 				</SheetContent>
@@ -452,13 +631,12 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 				<TooltipContent side="bottom">Share chat or agent</TooltipContent>
 			</HoverTooltip>
 			<PopoverContent side="top" align="start" className="w-80 p-0">
-				<ShareManagerBody
+				<ShareCreateBody
 					agent={tab.agent}
 					session={tab.session}
 					isDraft={tab.isDraft}
 					share={share}
 					agentShare={agentShare}
-					attachedRemotes={attachedRemotes}
 					onClose={() => setOpen(false)}
 				/>
 			</PopoverContent>
@@ -466,13 +644,12 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 	);
 }
 
-/** Header participants pill + Popover/Sheet for an actively shared chat or chat with invited remote agents. */
+/** Header participants chip: strictly lists who is in this chat and lets you revoke/remove or stop sharing. */
 export function ConversationShareControl({ agent, session }: { agent: string; session: string }) {
 	const s = useModel(store);
 	const isMobile = useIsMobile();
 	const [open, setOpen] = useState(false);
 	const share = s.shareOf(agent, session);
-	const agentShare = s.agentShareOf(agent);
 	const attachedRemotes = s.attachedRemoteAgents(agent, session);
 	const target = s.sharePopoverTarget;
 
@@ -506,7 +683,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 			variant="ghost"
 			size="xs"
 			data-slot="share-pill"
-			aria-label={`Participants: ${label}. Manage sharing`}
+			aria-label={`In this chat: ${label}`}
 			className="h-6 shrink-0 gap-1.5 rounded-full border border-border/60 bg-muted/50 px-2 text-xs text-muted-foreground hover:text-foreground"
 		>
 			<span className="flex items-center gap-0.5">
@@ -544,14 +721,13 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 				<SheetTrigger render={trigger} />
 				<SheetContent side="bottom" showCloseButton={false} className="gap-0 p-0">
 					<SheetHeader className="sr-only">
-						<SheetTitle>Participants &amp; sharing</SheetTitle>
-						<SheetDescription>Manage guests, invited agents, and invite links</SheetDescription>
+						<SheetTitle>In this chat</SheetTitle>
+						<SheetDescription>Participants and invite links for this chat</SheetDescription>
 					</SheetHeader>
-					<ShareManagerBody
+					<ParticipantsBody
 						agent={agent}
 						session={session}
 						share={share}
-						agentShare={agentShare}
 						attachedRemotes={attachedRemotes}
 						onClose={() => setOpen(false)}
 					/>
@@ -563,12 +739,11 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
 			<PopoverTrigger render={trigger} />
-			<PopoverContent align="end" className="w-80 p-0">
-				<ShareManagerBody
+			<PopoverContent align="end" className="w-72 p-0">
+				<ParticipantsBody
 					agent={agent}
 					session={session}
 					share={share}
-					agentShare={agentShare}
 					attachedRemotes={attachedRemotes}
 					onClose={() => setOpen(false)}
 				/>
