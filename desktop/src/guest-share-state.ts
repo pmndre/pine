@@ -17,7 +17,7 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 				prompt: ev.prompt ?? "",
 				at: ev.ts,
 				status: "done",
-				images: [],
+				images: ev.images ? [...ev.images] : [],
 				entries: [],
 				...(ev.participant ? { participant: ev.participant } : {}),
 				...(ev.joinEvent ? { joinEvent: ev.joinEvent } : {}),

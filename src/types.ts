@@ -208,6 +208,10 @@ export interface TaskMeta {
 	stats?: { input: number; output: number; cached?: number; reasoning?: number; turns: number; tools: string[]; ms: number; context?: ContextUse; timing?: CallTiming; cost?: CostUse };
 	/** Timestamp when an ephemeral session was restored from Pine's trash, resetting its ephemeral retention clock. */
 	restoredAt?: number;
+	/** Task ids of guest/room/responder turns already bridged into this prompt (prevents misses and duplicates across async finishes). */
+	bridgedIds?: number[];
+	/** Safe P2P share media refs (`share:<file>`) attached to a guest message. */
+	shareMedia?: string[];
 }
 
 /** Summary produced when `compact` shortened the conversation. */

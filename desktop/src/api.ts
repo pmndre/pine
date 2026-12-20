@@ -198,7 +198,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
+	meta: { images?: unknown[]; shareMedia?: string[]; label?: string; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -1563,7 +1563,10 @@ export const api = {
 	remoteShare: (id: string) => get<RemoteShareSummary>(`/shares/remote/${e(id)}`),
 	remoteShareRedeem: (body: { link: string; displayName?: string }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
 	remoteShareConnect: (id: string) => post<RemoteShareSummary>("/shares/remote/connect", { id }),
-	remoteShareSend: (id: string, text: string) => post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/send", { id, text }),
+	remoteShareSend: (id: string, text: string, media?: string[]) =>
+		post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/send", { id, text, ...(media?.length ? { media } : {}) }),
+	remoteShareUpload: (id: string, data: string) =>
+		post<{ file: string; ref: string; urlToken: string; mime: string }>("/shares/remote/upload", { id, data }),
 	remoteShareAsk: (id: string, agent: string, text: string, grantId?: string) =>
 		post<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>("/shares/remote/ask", {
 			id,

@@ -8,6 +8,7 @@ import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "
 import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
+import { MediaThumbs } from "./media-thumbs.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
@@ -252,6 +253,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			toolImage: (id) => agents.toolImage(id),
 			workspaceMedia: (agentId, file, session) => agents.workspaceMediaForShare(agentId, file, session),
 			probeWorkspaceMedia: (agentId, file, session) => agents.probeWorkspaceMediaForShare(agentId, file, session),
+			resizeMedia: (() => {
+				const thumbs = new MediaThumbs(cfg.dataDir);
+				return (pic, width) => thumbs.variant(pic, width);
+			})(),
 			redact: (text) => redactor.text(text),
 			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
 			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),

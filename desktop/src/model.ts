@@ -216,7 +216,7 @@ export interface OwnerImage {
 export type Item = Base &
 	(
 		| { t: "user"; text: string; from?: string; files?: string[]; images?: OwnerImage[]; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; /** The owner's message as a task, to branch from and to go back to. */ task?: number; /** When it was sent. */ at?: number; /** It was given to work that was running (`into`), as task `task`: when that work read it. */ steer?: Steer; /** Owner message sent only to guests in a shared room without waking the local agent. */ roomOnly?: boolean }
-		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number }
+		| { t: "guest"; task: number; text: string; name: string; grantId?: string; at?: number; images?: Array<{ name: string; url: string }> }
 		| { t: "join"; task: number; participant: ChatParticipantMeta; at?: number }
 		| { t: "answer"; task: number; agent: string; text: string; live: boolean; /** Participant metadata when an invited local or remote agent answered in this thread. */ responder?: ChatParticipantMeta; /** Design artboards/zones/exports touched by this turn. */ designTouches?: DesignTouch[]; /** When it finished. */ at?: number; /** It arrived while the owner was looking at its conversation: its first sound plays by itself, once. */ arrived?: { heard: boolean } }
 		| { t: "work"; parts: Part[]; done: boolean; open?: boolean; startedAt: number; ms?: number }
@@ -3950,11 +3950,22 @@ export class Store extends Model {
 		}
 	}
 
-	async sendLiveShareMessage(id: string, text: string): Promise<boolean> {
-		const clean = text.trim();
-		if (!clean) return false;
+	async uploadLiveShareMedia(id: string, dataBase64: string): Promise<{ file: string; ref: string; urlToken: string; mime: string } | undefined> {
+		if (!dataBase64) return undefined;
 		try {
-			await api.remoteShareSend(id, clean);
+			return await api.remoteShareUpload(id, dataBase64);
+		} catch (err) {
+			this.flash(`Could not attach image: ${errText(err)}`, "warn", 4500);
+			return undefined;
+		}
+	}
+
+	async sendLiveShareMessage(id: string, text: string, mediaRefs?: string[]): Promise<boolean> {
+		const clean = text.trim();
+		const cleanMedia = mediaRefs?.filter((m) => m.startsWith("share:")).slice(0, 4);
+		if (!clean && !cleanMedia?.length) return false;
+		try {
+			await api.remoteShareSend(id, clean, cleanMedia);
 			return true;
 		} catch (err) {
 			this.flash(`Could not send: ${errText(err)}`, "warn", 4500);
@@ -7886,7 +7897,18 @@ export class Store extends Model {
 			return;
 		}
 		if (t.kind === "guest") {
-			tab.add({ t: "guest", task: t.id, text: t.prompt, name: t.meta?.participant?.name ?? "Guest", grantId: t.meta?.participant?.grantId, at: t.created });
+			const guestImages = (t.meta?.shareMedia ?? [])
+				.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:"))
+				.map((ref, i) => ({ name: `attached image ${i + 1}`, url: media.share(ref.slice("share:".length)) }));
+			tab.add({
+				t: "guest",
+				task: t.id,
+				text: t.prompt,
+				name: t.meta?.participant?.name ?? "Guest",
+				grantId: t.meta?.participant?.grantId,
+				at: t.created,
+				...(guestImages.length ? { images: guestImages } : {}),
+			});
 			return;
 		}
 		if (t.kind === "room") {
@@ -12820,7 +12842,9 @@ export class Store extends Model {
 		}
 
 		// Which conversations are at work or waiting for a model slot, also those no tab shows: the side bar says so beside each agent.
-		if (kind === "queued" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
+		// Internal sandboxed guest-share sessions (`share-<grantId>-<agent>~u`) stay hidden from the owner's sidebar and unread badges.
+		const isInternalShareSession = typeof p.session === "string" && p.session.startsWith("share-") && p.session.endsWith("~u");
+		if (kind === "queued" && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && !isInternalShareSession) {
 			const q = queuedTask(p, e.ts);
 			if (isConversationTurn(p)) {
 				const key = `${p.agent}:${p.session}`;
@@ -12838,7 +12862,7 @@ export class Store extends Model {
 		if (kind === "started" || kind === "done" || kind === "failed" || kind === "withdrawn") {
 			if (typeof p.task === "number") this.clearQueued(p.task);
 		}
-		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number") {
+		if (isConversationTurn(p) && typeof p.agent === "string" && typeof p.session === "string" && typeof p.task === "number" && !isInternalShareSession) {
 			const key = `${p.agent}:${p.session}`;
 			if (kind === "started") {
 				this.invalidatePreview(p.agent, p.session);
@@ -12924,6 +12948,11 @@ export class Store extends Model {
 			const key = `${p.agent}:${p.session}`;
 			const guestName = String(p.participant?.name ?? "Guest");
 			const text = String(p.prompt ?? "");
+			const guestImages = Array.isArray(p.images)
+				? p.images
+						.filter((ref: unknown): ref is string => typeof ref === "string" && ref.startsWith("share:"))
+						.map((ref: string, i: number) => ({ name: `attached image ${i + 1}`, url: media.share(ref.slice("share:".length)) }))
+				: [];
 			const isFront = this.active?.kind === "chat" && this.active.agent === p.agent && this.active.session === p.session;
 			for (const tab of this.tabs) {
 				if (tab.kind !== "chat" || tab.agent !== p.agent || tab.session !== p.session || !allow(tab)) continue;
@@ -12935,12 +12964,13 @@ export class Store extends Model {
 					name: guestName,
 					grantId: typeof p.participant?.grantId === "string" ? p.participant.grantId : undefined,
 					at,
+					...(guestImages.length ? { images: guestImages } : {}),
 				});
 				if (tab !== this.active) tab.unread = true;
 				this.dirty.add(tab).add(this);
 			}
 			const title = this.titleOf(p.agent, p.session);
-			const preview = short(oneLine(text), 120);
+			const preview = short(oneLine(text || (guestImages.length ? "[Image]" : "")), 120);
 			if (!isFront) {
 				this.ended.set(key, "unread");
 				this.dirty.add(this);

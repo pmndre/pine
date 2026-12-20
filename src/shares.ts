@@ -29,6 +29,7 @@ import {
 import { normalizeMeetService } from "./peer-pairing.ts";
 import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, RateLimiter, type RemoteHello } from "./peer-protocol.ts";
 import { isUntrustedSession } from "./references.ts";
+import { parseThumbWidth, type ThumbWidth } from "./media-thumbs.ts";
 import { silent } from "./silent.ts";
 import type { Bus } from "./store.ts";
 import type { PineEvent, Task, TranscriptEntry } from "./types.ts";
@@ -359,6 +360,8 @@ export interface ShareDataProvider {
 	workspaceMedia?(agent: string, file: string, session?: string): { mime: string; ext: string; bytes: Buffer } | undefined;
 	/** Lightweight metadata probe for `workspaceMedia` (returns `{ mime, ext }` without buffering bytes on transcript projection). */
 	probeWorkspaceMedia?(agent: string, file: string, session?: string): { mime: string; ext: string } | undefined;
+	/** Optional host-side raster image resizer (`MediaThumbs.variant`) for fast preview transfers over WebRTC. */
+	resizeMedia?(pic: { mime: string; bytes: Buffer }, width: ThumbWidth): Promise<{ mime: string; bytes: Buffer }>;
 	redact?(text: string): string;
 	hostName?(): string;
 	/** Host local agent ids currently participating in `(agent, session)` (always starts with `agent`). */
@@ -366,7 +369,7 @@ export interface ShareDataProvider {
 	/** Bounded, redacted excerpt of recent messages in `(agent, session)` passed as untrusted context to sandboxed room replies. */
 	roomContext?(agent: string, session: string): string;
 	/** Record a human guest message into a `"chat"` shared conversation. */
-	postGuestMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string }): { taskId: number; ts: number };
+	postGuestMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string; media?: string[] }): { taskId: number; ts: number };
 	/** Fan out an ambient plain human message to hot room agents (strict NO_REPLY default, loop-proof). */
 	onGuestRoomMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string }): void;
 	/** Record a completed room-agent reply (host sandboxed reply or guest-brought agent reply) into `(agent, session)`. */
@@ -447,13 +450,17 @@ export function shareIneligibilityReason(session: string, info?: ShareConversati
 	return undefined;
 }
 
-function stripPineNote(text: string): string {
-	return text.replace(/<pine-note>[\s\S]*?<\/pine-note>\s*/g, "").trim();
+function stripInternalPromptNotes(text: string): string {
+	return text
+		.replace(/<pine-note>[\s\S]*?<\/pine-note>\s*/g, "")
+		.replace(/\s*\[files attached by your owner, saved in your workspace:[^\]]*\]/g, "")
+		.replace(/\s*\[your owner points at [^\]]*\]/g, "")
+		.trim();
 }
 
 function sanitizeText(text: unknown, redact?: (s: string) => string): string | undefined {
 	if (typeof text !== "string") return undefined;
-	const cleaned = stripPineNote(text);
+	const cleaned = stripInternalPromptNotes(text);
 	return redact ? redact(cleaned) : cleaned;
 }
 
@@ -492,6 +499,11 @@ export function sanitizeGuestLiveEvent(
 					allowedSet.add(ref);
 					return ref;
 				});
+		} else if (kind === "guest_message") {
+			images = p.images
+				.filter((ref): ref is string => typeof ref === "string" && ref.startsWith("share:") && SHARE_MEDIA_FILE_RE.test(ref.slice("share:".length)))
+				.slice(0, 4);
+			for (const ref of images) allowedSet.add(ref);
 		}
 	}
 
@@ -582,6 +594,14 @@ export function projectGuestTranscript(opts: {
 			const ref = `task:${task.id}:${i}`;
 			taskImages.push(ref);
 			allowedMedia.add(ref);
+		}
+		if (Array.isArray(task.meta?.shareMedia)) {
+			for (const ref of task.meta.shareMedia) {
+				if (typeof ref === "string" && ref.startsWith("share:") && SHARE_MEDIA_FILE_RE.test(ref.slice("share:".length))) {
+					taskImages.push(ref);
+					allowedMedia.add(ref);
+				}
+			}
 		}
 
 		const responder = task.meta?.responder;
@@ -687,6 +707,154 @@ export function projectGuestTranscript(opts: {
 		allowedMedia,
 		wsMedia,
 	};
+}
+
+/** Pure incremental reducer to keep a `GuestSnapshot` up to date as `share.event` notifications arrive. */
+export function applyGuestStreamEvent(snapshot: GuestSnapshot, ev: GuestStreamEvent): GuestSnapshot {
+	const turns = snapshot.turns.map((t) =>
+		t.taskId === ev.taskId ? { ...t, entries: t.entries.map((e) => ({ ...e })), images: [...t.images] } : t,
+	);
+	let turn = turns.find((t) => t.taskId === ev.taskId);
+	let running = snapshot.running;
+
+	if (ev.kind === "guest_message" || ev.kind === "room_message" || ev.kind === "join_event") {
+		if (!turn) {
+			turns.push({
+				taskId: ev.taskId,
+				kind: ev.kind === "guest_message" ? "guest" : ev.kind === "room_message" ? "room" : "join",
+				prompt: ev.prompt ?? "",
+				at: ev.ts,
+				status: "done",
+				images: ev.images ? [...ev.images] : [],
+				entries: [],
+				...(ev.participant ? { participant: ev.participant } : {}),
+				...(ev.joinEvent ? { joinEvent: ev.joinEvent } : {}),
+			});
+		}
+		return { ...snapshot, running, turns };
+	}
+
+	if (ev.kind === "started") {
+		running = !ev.silentStart;
+		if (!turn) {
+			turn = {
+				taskId: ev.taskId,
+				prompt: ev.prompt ?? "",
+				at: ev.ts,
+				status: "running",
+				images: ev.images ? [...ev.images] : [],
+				entries: [],
+				...(ev.responder ? { responder: ev.responder } : {}),
+				...(ev.silentStart ? { silentStart: true } : {}),
+			};
+			turns.push(turn);
+		} else {
+			turn.status = "running";
+			if (ev.prompt !== undefined && !turn.prompt) turn.prompt = ev.prompt;
+			if (ev.images?.length) turn.images = [...ev.images];
+			if (ev.responder && !turn.responder) turn.responder = ev.responder;
+			if (ev.silentStart) turn.silentStart = true;
+		}
+		return { ...snapshot, running, turns };
+	}
+
+	if (!turn) {
+		turn = {
+			taskId: ev.taskId,
+			prompt: ev.prompt ?? "",
+			at: ev.ts,
+			status: "running",
+			images: ev.images ? [...ev.images] : [],
+			entries: [],
+			...(ev.responder ? { responder: ev.responder } : {}),
+		};
+		turns.push(turn);
+	}
+
+	switch (ev.kind) {
+		case "delta": {
+			turn.silentStart = undefined;
+			const text = ev.text ?? "";
+			const last = turn.entries[turn.entries.length - 1];
+			if (last && last.kind === "text") last.text = (last.text ?? "") + text;
+			else turn.entries.push({ kind: "text", text });
+			running = true;
+			break;
+		}
+		case "thinking": {
+			const text = ev.text ?? "";
+			const last = turn.entries[turn.entries.length - 1];
+			if (last && last.kind === "thinking") last.text = (last.text ?? "") + text;
+			else turn.entries.push({ kind: "thinking", text });
+			if (!turn.silentStart) running = true;
+			break;
+		}
+		case "tool": {
+			turn.silentStart = undefined;
+			turn.entries.push({ kind: "tool", tool: ev.tool ?? "", subject: ev.subject });
+			running = true;
+			break;
+		}
+		case "tool_done": {
+			let target: GuestEntry | undefined;
+			for (let i = turn.entries.length - 1; i >= 0; i--) {
+				const e = turn.entries[i];
+				if (e.kind === "tool" && e.ok === undefined && (!ev.tool || e.tool === ev.tool)) {
+					target = e;
+					break;
+				}
+			}
+			if (target) {
+				target.ok = ev.ok ?? true;
+				target.ms = ev.ms;
+				if (ev.result !== undefined) target.result = ev.result;
+				if (ev.images?.length) target.images = [...ev.images];
+			} else {
+				turn.entries.push({
+					kind: "tool",
+					tool: ev.tool ?? "",
+					subject: ev.subject,
+					ok: ev.ok ?? true,
+					ms: ev.ms,
+					result: ev.result,
+					images: ev.images ? [...ev.images] : undefined,
+				});
+			}
+			break;
+		}
+		case "message": {
+			if (ev.text) {
+				const last = turn.entries[turn.entries.length - 1];
+				if (last && last.kind === "text") last.text = ev.text;
+				else turn.entries.push({ kind: "text", text: ev.text });
+			}
+			break;
+		}
+		case "done": {
+			turn.silentStart = undefined;
+			turn.status = "done";
+			if (ev.text !== undefined) turn.answer = ev.text;
+			if (ev.responder && !turn.responder) turn.responder = ev.responder;
+			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
+			break;
+		}
+		case "failed": {
+			turn.silentStart = undefined;
+			turn.status = "failed";
+			turn.error = ev.error ?? "Failed";
+			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
+			break;
+		}
+		case "cancelled": {
+			turn.silentStart = undefined;
+			turn.status = "cancelled";
+			running = turns.some((t) => (t.status === "running" || t.status === "pending") && !t.silentStart);
+			break;
+		}
+	}
+
+	const boundedTurns = turns.length > MAX_SNAPSHOT_TASKS ? turns.slice(-MAX_SNAPSHOT_TASKS) : turns;
+	return { ...snapshot, running, turns: boundedTurns };
 }
 
 export type PendingGuestAuth =
@@ -1701,10 +1869,16 @@ export class ShareManager {
 				if (!ref || !conn.allowedMedia.has(ref)) {
 					throw new PeerError("forbidden", "media not allowed for this shared conversation");
 				}
-				const pic = this.resolveAllowedMedia(current, ref, conn);
+				let pic = this.resolveAllowedMedia(current, ref, conn);
 				if (!pic) throw new PeerError("forbidden", "media unavailable");
 				if (pic.bytes.length > MAX_SHARE_MEDIA_BYTES) {
 					throw new PeerError("bad_request", "media exceeds size limit");
+				}
+				const width = parseThumbWidth(p.w !== undefined ? String(p.w) : undefined);
+				if (width && this.provider.resizeMedia && pic.mime.startsWith("image/")) {
+					try {
+						pic = await this.provider.resizeMedia(pic, width);
+					} catch {}
 				}
 				return { mime: pic.mime, dataBase64: pic.bytes.toString("base64") };
 			}
@@ -1723,6 +1897,7 @@ export class ShareManager {
 				}
 				const bytes = Buffer.from(b64, "base64");
 				const saved = this.saveShareMedia(current.agent, current.session, bytes);
+				conn.allowedMedia.add(saved.ref);
 				return { ok: true, file: saved.file, ref: saved.ref, urlToken: saved.urlToken, mime: saved.mime };
 			}
 			if (method === "share.typing" || method === "share.seen" || method === "share.agent_working") {
@@ -1741,7 +1916,16 @@ export class ShareManager {
 				}
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 				const rawText = typeof p.text === "string" ? p.text.trim() : "";
-				if (!rawText) throw new PeerError("bad_request", "message text is required");
+				const rawMedia = Array.isArray(p.media) ? p.media : [];
+				const mediaRefs: string[] = [];
+				for (const item of rawMedia.slice(0, 4)) {
+					if (typeof item !== "string" || !item.startsWith("share:")) continue;
+					const file = item.slice("share:".length);
+					if (!SHARE_MEDIA_FILE_RE.test(file) || !this.readShareMedia(file)) continue;
+					mediaRefs.push(item);
+					conn.allowedMedia.add(item);
+				}
+				if (!rawText && mediaRefs.length === 0) throw new PeerError("bad_request", "message text is required");
 				if (Buffer.byteLength(rawText, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
 					throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
 				}
@@ -1763,9 +1947,10 @@ export class ShareManager {
 					grantId: current.id,
 					guestName: current.device,
 					text: rawText,
+					...(mediaRefs.length ? { media: mediaRefs } : {}),
 				});
 				// Fan out plain human room messages to hot room agents (unless caller marked it addressed, e.g. @agent prompt).
-				const skipAmbient = Boolean(p.addressed) || rawText.startsWith("@");
+				const skipAmbient = Boolean(p.addressed) || !rawText || rawText.startsWith("@");
 				if (!skipAmbient) {
 					try {
 						this.provider.onGuestRoomMessage?.({

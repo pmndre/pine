@@ -14,6 +14,7 @@ import {
 	DEFAULT_SHARE_ASK_RATE,
 	DEFAULT_SHARE_MSG_RATE,
 	MAX_SHARE_MESSAGE_BYTES,
+	projectGuestTranscript,
 	rewriteHostMarkdownMedia,
 	sniffShareMedia,
 	type GuestSnapshot,
@@ -835,6 +836,46 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			const fetched = await chatConn.clientChannel.call<{ mime: string; dataBase64: string }>("share.media", { ref: up.ref });
 			assert.equal(fetched.mime, "image/png");
 			assert.equal(Buffer.from(fetched.dataBase64, "base64").equals(png), true);
+			// Guest can post an image-only message using their uploaded ref; forged/non-existent refs are dropped and rejected when text is empty
+			const postedImg = await chatConn.clientChannel.call<{ ok: boolean; taskId: number }>("share.post", { text: "", media: [up.ref] });
+			assert.equal(postedImg.ok, true);
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.post", { text: "", media: ["share:missing123456.png", "task:1:0"] }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+			// Internal host attachment notes must never leak into guest snapshots
+			const { snapshot: cleanSnap } = projectGuestTranscript({
+				shareId: "s-clean",
+				role: "chat",
+				agent: "dev",
+				session: "share-ok",
+				provider: {
+					hasAgent: () => true,
+					conversationInfo: () => ({ session: "share-ok", name: "Clean" }),
+					listTasks: () => [
+						{
+							id: 50,
+							agent: "dev",
+							session: "share-ok",
+							kind: "prompt",
+							prompt: "check this\n\n[files attached by your owner, saved in your workspace: inbox/secret-shot.png; the images are also shown to you]",
+							status: "done",
+							priority: 0,
+							created: 1000,
+							finished: 1001,
+							result: "looks good",
+							hops: 0,
+							depth: 0,
+							meta: { trust: "owner" },
+						},
+					],
+					transcript: () => undefined,
+					liveEvents: () => ({ events: [], running: [] }),
+					taskImage: () => undefined,
+					toolImage: () => undefined,
+				},
+			});
+			assert.equal(cleanSnap.turns[0].prompt, "check this");
 			chatConn.clientChannel.close();
 		} finally {
 			f.cleanup();

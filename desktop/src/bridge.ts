@@ -451,8 +451,10 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	onPrefs?: (fn: (prefs: Prefs) => void) => () => void;
 	/** Live shared conversation updates (web client share links only). */
 	onGuestShare?: (fn: (update: GuestShareUpdate) => void) => () => void;
-	/** Post a message to a `role === "chat"` shared conversation (web client share links only). */
-	guestSharePost?: (text: string, name?: string) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	/** Post a message (and optional uploaded `share:<file>` media refs) to a `role === "chat"` shared conversation (web client share links only). */
+	guestSharePost?: (text: string, name?: string, media?: string[]) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	/** Upload an image/media attachment (base64 bytes) to a `role === "chat"` shared conversation (web client share links only). */
+	guestShareUpload?: (dataBase64: string) => Promise<{ ok: boolean; file: string; ref: string; urlToken: string; mime: string }>;
 	/** Ask a room agent in a `role === "chat"` shared conversation (runs sandboxed on that agent's Pine). */
 	guestShareAsk?: (agent: string, text: string, name?: string, grantId?: string) => Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>;
 	/** Send ephemeral typing indicator in a `role === "chat"` shared conversation (web client share links only). */

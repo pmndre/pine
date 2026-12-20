@@ -247,7 +247,7 @@ function ParticipantsBody({
 									variant="ghost"
 									size="xs"
 									disabled={busyId === rowKey}
-									className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+									className="w-16 shrink-0 justify-start text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
 									onClick={() => void removeAgent(a.id)}
 								>
 									{busyId === rowKey ? <Spinner /> : "Remove"}
@@ -276,7 +276,7 @@ function ParticipantsBody({
 									variant="ghost"
 									size="xs"
 									disabled={busyId === rowKey}
-									className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+									className="w-16 shrink-0 justify-start text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
 									onClick={() => void removeAgent(a.id, a.grantId)}
 								>
 									{busyId === rowKey ? <Spinner /> : "Remove"}
@@ -306,7 +306,7 @@ function ParticipantsBody({
 								variant="ghost"
 								size="xs"
 								disabled={busyId === g.id}
-								className="shrink-0 text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
+								className="w-16 shrink-0 justify-start text-destructive/80 hover:bg-destructive/10 hover:text-destructive"
 								onClick={() => void revokeGrant(g.id)}
 							>
 								{busyId === g.id ? <Spinner /> : "Revoke"}

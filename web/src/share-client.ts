@@ -684,19 +684,28 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			if (!target.startsWith(SHARE_MEDIA_PREFIX)) {
 				throw new Error("Media path not allowed in shared view.");
 			}
+			const raw = target.slice(SHARE_MEDIA_PREFIX.length);
+			const qIdx = raw.indexOf("?");
+			const refPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+			const queryPart = qIdx >= 0 ? raw.slice(qIdx + 1) : "";
 			let ref: string;
 			try {
-				ref = decodeURIComponent(target.slice(SHARE_MEDIA_PREFIX.length));
+				ref = decodeURIComponent(refPart);
 			} catch {
 				throw new Error("Invalid media reference.");
 			}
 			if (!MEDIA_REF_RE.test(ref)) {
 				throw new Error("Invalid media reference.");
 			}
+			const wRaw = queryPart ? new URLSearchParams(queryPart).get("w") : null;
+			const wNum = wRaw && /^(320|640|960|1280|1920)$/.test(wRaw) ? Number(wRaw) : undefined;
 			if (!channel || channel.isClosed) {
 				throw new Error("Shared conversation is offline.");
 			}
-			const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", { ref });
+			const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", {
+				ref,
+				...(wNum ? { w: wNum } : {}),
+			});
 			if (!res || typeof res.mime !== "string" || typeof res.dataBase64 !== "string") {
 				throw new Error("Invalid media response.");
 			}
@@ -708,7 +717,17 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 		saveText(name: string, text: string) {
 			deps.save?.(name, text);
 		},
-		async guestSharePost(text: string, name?: string): Promise<{ ok: boolean; taskId: number; ts: number }> {
+		async guestShareUpload(dataBase64: string): Promise<{ ok: boolean; file: string; ref: string; urlToken: string; mime: string }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			if (!dataBase64) throw new Error("Media payload is required.");
+			return channel.call("share.upload_media", { dataBase64 });
+		},
+		async guestSharePost(text: string, name?: string, media?: string[]): Promise<{ ok: boolean; taskId: number; ts: number }> {
 			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
 				throw new Error("Shared conversation is offline.");
 			}
@@ -716,11 +735,13 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 				throw new Error("This shared conversation is read-only.");
 			}
 			const trimmed = text.trim();
-			if (!trimmed) throw new Error("Message cannot be empty.");
+			const cleanMedia = Array.isArray(media) ? media.filter((m) => typeof m === "string" && m.startsWith("share:")).slice(0, 4) : [];
+			if (!trimmed && !cleanMedia.length) throw new Error("Message cannot be empty.");
 			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
 			return channel.call<{ ok: boolean; taskId: number; ts: number }>("share.post", {
 				text: trimmed,
 				...(cleanName ? { name: cleanName } : {}),
+				...(cleanMedia.length ? { media: cleanMedia } : {}),
 			});
 		},
 		async guestShareAsk(

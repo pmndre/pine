@@ -657,9 +657,11 @@ export class HttpServer {
 					if (parts.length === 4 && parts[3] === "media") {
 						const ref = q.get("ref") ?? "";
 						if (!ref) throw new HttpError(400, "ref required");
+						res.setTimeout(0);
+						const reqWidth = parseThumbWidth(q.get("w"));
 						try {
-							const pic = await this.remoteShares.fetchMedia(parts[2], ref);
-							return sendPicture(pic, q.get("w"));
+							const pic = await this.remoteShares.fetchMedia(parts[2], ref, reqWidth);
+							return sendPicture(pic, reqWidth ? null : q.get("w"));
 						} catch (err) {
 							if (err instanceof PeerError) {
 								const status = err.code === "bad_request" ? 400 : err.code === "forbidden" ? 403 : err.code === "offline" ? 503 : 500;
@@ -711,12 +713,13 @@ export class HttpServer {
 			// A message may carry attached files; everything else stays small.
 			const isPrompt = parts[0] === "agents" && parts[2] === "prompt" && parts.length === 3;
 			const isPeerChat = url.pathname === "/peers/chat";
+			const isShareUpload = url.pathname === "/shares/remote/upload";
 			// (So does a file's text from an editor or imported design file: room for JSON/base64.)
 			const isFile =
 				(parts[0] === "agents" && parts[2] === "view" && parts[3] === "write" && parts.length === 4) ||
 				(parts[0] === "home" && parts[1] === "write" && parts.length === 2) ||
 				(parts[0] === "agents" && parts[2] === "design" && (parts[3] === "import-file" || (parts[3] === "frame" && parts[4] === "write")));
-			const body = (await this.json(req, isPrompt || isPeerChat || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
+			const body = (await this.json(req, isPrompt || isPeerChat || isShareUpload || isFile ? 64 * MAX_BODY : MAX_BODY)) as any;
 			const changed = await this.owner.post(parts, body, () => res.setTimeout(0));
 			if (changed !== undefined) return send(200, changed);
 			if (url.pathname === "/images/fetch") {
@@ -1571,11 +1574,24 @@ export class HttpServer {
 						res.setTimeout(0);
 						return send(200, await this.remoteShares.connect(body.id));
 					}
+					if (url.pathname === "/shares/remote/upload") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.data !== "string" || !body.data) {
+							throw new HttpError(400, "id and base64 data required");
+						}
+						res.setTimeout(0);
+						const bytes = Buffer.from(body.data, "base64");
+						return send(200, await this.remoteShares.uploadMedia(body.id, bytes));
+					}
 					if (url.pathname === "/shares/remote/send") {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
-						if (typeof body.id !== "string" || typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "id and text required");
+						const text = typeof body.text === "string" ? body.text.trim() : "";
+						const mediaRefs = Array.isArray(body.media)
+							? body.media.filter((m: unknown): m is string => typeof m === "string" && m.startsWith("share:")).slice(0, 4)
+							: undefined;
+						if (typeof body.id !== "string" || (!text && !mediaRefs?.length)) throw new HttpError(400, "id and text or media required");
 						res.setTimeout(0);
-						return send(200, await this.remoteShares.post(body.id, body.text.trim()));
+						return send(200, await this.remoteShares.post(body.id, text, mediaRefs));
 					}
 					if (url.pathname === "/shares/remote/ask") {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");

@@ -57,10 +57,34 @@ import {
 	slugifyOwner,
 } from "../../src/live-links.ts";
 
+const MAX_GUEST_ATTACHMENTS = 4;
+const MAX_GUEST_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_GUEST_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+interface PendingBrowserImage {
+	id: string;
+	name: string;
+	previewUrl: string;
+	dataBase64: string;
+}
+
+function readBrowserImageBase64(file: File): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => {
+			const res = typeof reader.result === "string" ? reader.result : "";
+			const comma = res.indexOf(",");
+			resolve(comma >= 0 ? res.slice(comma + 1) : res);
+		};
+		reader.onerror = () => reject(new Error("Could not read image"));
+		reader.readAsDataURL(file);
+	});
+}
+
 function GuestHumanAvatar({ name }: { name: string }) {
 	return (
 		<span
-			className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
 			aria-hidden="true"
 		>
 			{name.slice(0, 1).toUpperCase()}
@@ -262,53 +286,80 @@ const GuestTurnView = memo(function GuestTurnView({
 	if (turn.kind === "guest") {
 		const isMe = Boolean(turn.participant?.grantId && turn.participant.grantId === myShareId);
 		const senderName = turn.participant?.name ?? "Guest";
+		const guestImages = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
 		if (isMe) {
 			return (
+				<LightboxGroupProvider groupId={`guest-turn-${turn.taskId}`}>
+					<ChatScrollItem messageId={`g-${turn.taskId}`}>
+						<Message align="end">
+							<MessageContent>
+								{turn.prompt ? (
+									<Bubble align="end" variant="muted">
+										<BubbleContent className="whitespace-pre-wrap select-text">
+											<LinkedText text={turn.prompt} />
+										</BubbleContent>
+									</Bubble>
+								) : null}
+								{guestImages.length > 0 ? (
+									<div className="flex flex-wrap justify-end gap-2 pt-1">
+										{guestImages.map((img) => (
+											<div className={MEDIA.box.image} key={img.url}>
+												<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
+											</div>
+										))}
+									</div>
+								) : null}
+								{seenReceipt ? (
+									<MessageFooter className="justify-end gap-1 px-0 text-[11px] text-muted-foreground">
+										{seenReceipt.seenBy.length > 0 ? (
+											<>
+												<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
+												<span>Seen by {seenReceipt.seenBy.join(", ")}</span>
+											</>
+										) : (
+											<>
+												<CheckIcon className="size-3" aria-hidden="true" />
+												<span>Sent</span>
+											</>
+										)}
+									</MessageFooter>
+								) : null}
+							</MessageContent>
+						</Message>
+					</ChatScrollItem>
+				</LightboxGroupProvider>
+			);
+		}
+		return (
+			<LightboxGroupProvider groupId={`guest-turn-${turn.taskId}`}>
 				<ChatScrollItem messageId={`g-${turn.taskId}`}>
-					<Message align="end">
+					<Message align="start">
 						<MessageContent>
-							<Bubble align="end" variant="muted">
-								<BubbleContent className="whitespace-pre-wrap select-text">
-									<LinkedText text={turn.prompt} />
-								</BubbleContent>
-							</Bubble>
-							{seenReceipt ? (
-								<MessageFooter className="justify-end gap-1 px-0 text-[11px] text-muted-foreground">
-									{seenReceipt.seenBy.length > 0 ? (
-										<>
-											<CheckCheckIcon className="size-3.5 text-info" aria-hidden="true" />
-											<span>Seen by {seenReceipt.seenBy.join(", ")}</span>
-										</>
-									) : (
-										<>
-											<CheckIcon className="size-3" aria-hidden="true" />
-											<span>Sent</span>
-										</>
-									)}
-								</MessageFooter>
+							<MessageHeader className="flex items-center gap-2">
+								<GuestHumanAvatar name={senderName} />
+								<span className="font-medium text-foreground">{senderName}</span>
+								<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
+							</MessageHeader>
+							{turn.prompt ? (
+								<Bubble align="start" variant="outline">
+									<BubbleContent className="whitespace-pre-wrap select-text">
+										<LinkedText text={turn.prompt} />
+									</BubbleContent>
+								</Bubble>
+							) : null}
+							{guestImages.length > 0 ? (
+								<div className="flex flex-wrap gap-2 pt-1">
+									{guestImages.map((img) => (
+										<div className={MEDIA.box.image} key={img.url}>
+											<ImageLightbox src={img.url} ariaLabel="Enlarge image" />
+										</div>
+									))}
+								</div>
 							) : null}
 						</MessageContent>
 					</Message>
 				</ChatScrollItem>
-			);
-		}
-		return (
-			<ChatScrollItem messageId={`g-${turn.taskId}`}>
-				<Message align="start">
-					<MessageContent>
-						<MessageHeader className="flex items-center gap-2">
-							<GuestHumanAvatar name={senderName} />
-							<span className="font-medium text-foreground">{senderName}</span>
-							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
-						</MessageHeader>
-						<Bubble align="start" variant="outline">
-							<BubbleContent className="whitespace-pre-wrap select-text">
-								<LinkedText text={turn.prompt} />
-							</BubbleContent>
-						</Bubble>
-					</MessageContent>
-				</Message>
-			</ChatScrollItem>
+			</LightboxGroupProvider>
 		);
 	}
 	if (turn.kind === "room") {
@@ -626,6 +677,8 @@ function GuestComposer({
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
 	const [draft, setDraft] = useState("");
+	const [pendingMedia, setPendingMedia] = useState<PendingBrowserImage[]>([]);
+	const [dragOver, setDragOver] = useState(false);
 	const [inFlight, setInFlight] = useState(0);
 	const [error, setError] = useState<string | undefined>();
 	const [pickIdx, setPickIdx] = useState(0);
@@ -636,9 +689,68 @@ function GuestComposer({
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(displayName);
 	const inputRef = useRef<HTMLTextAreaElement>(null);
+	const fileInputRef = useRef<HTMLInputElement>(null);
 	const typingTimer = useRef<number | undefined>(undefined);
 	const wasTyping = useRef(false);
 	const lastTypingAt = useRef(0);
+	const pendingUrlsRef = useRef<Set<string>>(new Set());
+
+	useEffect(() => {
+		const urls = pendingUrlsRef.current;
+		return () => {
+			for (const url of urls) URL.revokeObjectURL(url);
+			urls.clear();
+		};
+	}, []);
+
+	const addFiles = async (files: Iterable<File>) => {
+		const incoming: PendingBrowserImage[] = [];
+		for (const file of files) {
+			if (!ALLOWED_GUEST_IMAGE_TYPES.has(file.type)) {
+				setError(`Unsupported file type (${file.type || file.name}). Use PNG, JPEG, GIF, or WebP.`);
+				continue;
+			}
+			if (file.size === 0 || file.size > MAX_GUEST_IMAGE_BYTES) {
+				setError(`${file.name} exceeds the 10 MB attachment limit.`);
+				continue;
+			}
+			try {
+				const dataBase64 = await readBrowserImageBase64(file);
+				const previewUrl = URL.createObjectURL(file);
+				pendingUrlsRef.current.add(previewUrl);
+				incoming.push({
+					id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+					name: file.name || "image.png",
+					previewUrl,
+					dataBase64,
+				});
+			} catch {
+				setError(`Could not read ${file.name}.`);
+			}
+		}
+		if (!incoming.length) return;
+		setError(undefined);
+		setPendingMedia((prev) => {
+			const room = Math.max(0, MAX_GUEST_ATTACHMENTS - prev.length);
+			const accepted = incoming.slice(0, room);
+			for (const dropped of incoming.slice(room)) {
+				URL.revokeObjectURL(dropped.previewUrl);
+				pendingUrlsRef.current.delete(dropped.previewUrl);
+			}
+			return [...prev, ...accepted];
+		});
+	};
+
+	const removePendingMedia = (id: string) => {
+		setPendingMedia((prev) => {
+			const hit = prev.find((item) => item.id === id);
+			if (hit) {
+				URL.revokeObjectURL(hit.previewUrl);
+				pendingUrlsRef.current.delete(hit.previewUrl);
+			}
+			return prev.filter((item) => item.id !== id);
+		});
+	};
 
 	useEffect(() => {
 		onDisplayNameChange?.(displayName);
@@ -739,22 +851,49 @@ function GuestComposer({
 
 	const submit = () => {
 		const text = draft.trim();
-		if (!text || !online || !bridge.guestSharePost) return;
+		const queuedMedia = pendingMedia;
+		if ((!text && queuedMedia.length === 0) || !online || !bridge.guestSharePost) return;
 		if (wasTyping.current) {
 			wasTyping.current = false;
 			bridge.guestShareTyping?.(false, displayName);
 		}
 		setError(undefined);
 		setDraft("");
+		if (queuedMedia.length > 0) setPendingMedia([]);
 		setInFlight((n) => n + 1);
-		const matched = matchRoomAgent(text, roomAgents);
-		const run =
-			matched && matched.body && typeof bridge.guestShareAsk === "function"
-				? bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId)
-				: bridge.guestSharePost(text, displayName);
-		void run
-			.catch((e) => setError(e instanceof Error ? e.message : "Could not send message."))
-			.finally(() => setInFlight((n) => Math.max(0, n - 1)));
+		if (queuedMedia.length === 0) {
+			const matched = matchRoomAgent(text, roomAgents);
+			const run =
+				matched && matched.body && typeof bridge.guestShareAsk === "function"
+					? bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId)
+					: bridge.guestSharePost(text, displayName);
+			void run
+				.catch((e) => setError(e instanceof Error ? e.message : "Could not send message."))
+				.finally(() => setInFlight((n) => Math.max(0, n - 1)));
+			return;
+		}
+		void (async () => {
+			try {
+				const uploadedRefs: string[] = [];
+				if (bridge.guestShareUpload) {
+					for (const item of queuedMedia) {
+						const up = await bridge.guestShareUpload(item.dataBase64);
+						if (up?.ref) uploadedRefs.push(up.ref);
+					}
+				}
+				if (text || uploadedRefs.length > 0) {
+					await bridge.guestSharePost!(text, displayName, uploadedRefs.length ? uploadedRefs : undefined);
+				}
+			} catch (e) {
+				setError(e instanceof Error ? e.message : "Could not send message.");
+			} finally {
+				for (const item of queuedMedia) {
+					URL.revokeObjectURL(item.previewUrl);
+					pendingUrlsRef.current.delete(item.previewUrl);
+				}
+				setInFlight((n) => Math.max(0, n - 1));
+			}
+		})();
 	};
 
 	return (
@@ -809,7 +948,50 @@ function GuestComposer({
 						))}
 					</div>
 				) : null}
-				<InputGroup className="rounded-xl bg-background">
+				<input
+					ref={fileInputRef}
+					type="file"
+					accept="image/png,image/jpeg,image/gif,image/webp"
+					multiple
+					className="hidden"
+					onChange={(e) => {
+						if (e.target.files?.length) void addFiles(e.target.files);
+						e.target.value = "";
+					}}
+				/>
+				<InputGroup
+					className={cn("rounded-xl bg-background transition-colors", dragOver && "ring-2 ring-info/60")}
+					onDragOver={(e) => {
+						if (!online || !bridge.guestShareUpload) return;
+						e.preventDefault();
+						setDragOver(true);
+					}}
+					onDragLeave={() => setDragOver(false)}
+					onDrop={(e) => {
+						e.preventDefault();
+						setDragOver(false);
+						if (!online || !bridge.guestShareUpload) return;
+						const files = Array.from(e.dataTransfer.files ?? []);
+						if (files.length) void addFiles(files);
+					}}
+				>
+					{pendingMedia.length > 0 ? (
+						<div className="flex flex-wrap gap-2 px-3 pt-2.5">
+							{pendingMedia.map((item) => (
+								<div key={item.id} className="group relative size-14 overflow-hidden rounded-lg border border-border/70 bg-muted/30">
+									<img src={item.previewUrl} alt={item.name} className="size-full object-cover" />
+									<button
+										type="button"
+										aria-label={`Remove ${item.name}`}
+										onClick={() => removePendingMedia(item.id)}
+										className="absolute top-0.5 right-0.5 grid size-4 place-items-center rounded-full bg-background/85 text-foreground shadow-xs hover:bg-background"
+									>
+										<XIcon className="size-2.5" />
+									</button>
+								</div>
+							))}
+						</div>
+					) : null}
 					<InputGroupTextarea
 						ref={inputRef}
 						rows={1}
@@ -826,6 +1008,20 @@ function GuestComposer({
 							setDraft(e.target.value);
 							setPickIdx(0);
 							if (error) setError(undefined);
+						}}
+						onPaste={(e) => {
+							if (!online || !bridge.guestShareUpload) return;
+							const files: File[] = [];
+							for (const item of Array.from(e.clipboardData?.items ?? [])) {
+								if (item.kind === "file" && item.type.startsWith("image/")) {
+									const f = item.getAsFile();
+									if (f) files.push(f);
+								}
+							}
+							if (files.length) {
+								e.preventDefault();
+								void addFiles(files);
+							}
 						}}
 						onKeyDown={(e) => {
 							const native = e.nativeEvent as KeyboardEvent;
@@ -859,18 +1055,33 @@ function GuestComposer({
 						}}
 					/>
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
-						<span className={cn("min-w-0 truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
-							{error || `Type @ to address an agent directly (sandboxed).`}
-						</span>
+						<div className="flex min-w-0 items-center gap-1.5">
+							{bridge.guestShareUpload ? (
+								<InputGroupButton
+									size="icon-sm"
+									variant="ghost"
+									disabled={!online || pendingMedia.length >= MAX_GUEST_ATTACHMENTS}
+									className="shrink-0 rounded-full @max-sm/bar:size-7"
+									aria-label="Attach image"
+									title="Attach image (PNG, JPEG, GIF, WebP)"
+									onClick={() => fileInputRef.current?.click()}
+								>
+									<PlusIcon className="size-4" />
+								</InputGroupButton>
+							) : null}
+							<span className={cn("min-w-0 truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
+								{error || `Type @ to address an agent directly (sandboxed).`}
+							</span>
+						</div>
 						<InputGroupButton
 							size="icon-sm"
-							variant={draft.trim() && online ? "default" : "ghost"}
-							disabled={!draft.trim() || !online}
+							variant={(draft.trim() || pendingMedia.length > 0) && online ? "default" : "ghost"}
+							disabled={(!draft.trim() && pendingMedia.length === 0) || !online}
 							className="shrink-0 rounded-full @max-sm/bar:size-7"
 							aria-label="Send message"
 							onClick={() => submit()}
 						>
-							{inFlight > 0 && !draft.trim() ? <Spinner /> : <ArrowUpIcon />}
+							{inFlight > 0 && !draft.trim() && pendingMedia.length === 0 ? <Spinner /> : <ArrowUpIcon />}
 						</InputGroupButton>
 					</InputGroupAddon>
 				</InputGroup>

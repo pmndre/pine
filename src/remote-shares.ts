@@ -25,6 +25,7 @@ import {
 import { authenticateChannel, PeerChannel, PeerError, type PeerIdentity, RateLimiter } from "./peer-protocol.ts";
 import { dialWebRtcPeer } from "./peer-transport.ts";
 import {
+	applyGuestStreamEvent,
 	cleanDeviceName,
 	DEFAULT_SHARE_AMBIENT_RATE,
 	DEFAULT_SHARE_ASK_RATE,
@@ -579,6 +580,9 @@ export class RemoteShareManager {
 				if (method === "share.event" && params && typeof params === "object") {
 					const ev = params as GuestStreamEvent;
 					rec.lastSeenAt = this.now();
+					if (rec.lastSnapshot) {
+						rec.lastSnapshot = applyGuestStreamEvent(rec.lastSnapshot, ev);
+					}
 					this.bus?.publish("pine/remote-share-event", { id, kind: "event", event: ev }, { source: "shares", persist: false });
 				}
 			},
@@ -664,18 +668,37 @@ export class RemoteShareManager {
 		ch.notify("share.seen", { taskId: Math.floor(taskId), name: this.guestDisplayName });
 	}
 
+	/** Upload an image/media attachment to a `"chat"` remote share (magic-byte validated by host). */
+	async uploadMedia(id: string, bytes: Buffer): Promise<{ file: string; ref: string; urlToken: string; mime: string }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!bytes.length || bytes.length > MAX_SHARE_MEDIA_BYTES) {
+			throw new PeerError("bad_request", `media exceeds ${MAX_SHARE_MEDIA_BYTES} byte limit`);
+		}
+		const channel = await this.ensureChannel(rec);
+		const res = await channel.call<{ ok?: boolean; file: string; ref: string; urlToken: string; mime: string }>("share.upload_media", {
+			dataBase64: bytes.toString("base64"),
+		});
+		rec.lastSeenAt = this.now();
+		this.save();
+		return { file: res.file, ref: res.ref, urlToken: res.urlToken, mime: res.mime };
+	}
+
 	/** Post a human guest message into a `"chat"` remote share, and let any local brought agents hear it (hot, strict NO_REPLY default). */
-	async post(id: string, text: string): Promise<{ ok: boolean; taskId: number; ts: number }> {
+	async post(id: string, text: string, media?: string[]): Promise<{ ok: boolean; taskId: number; ts: number }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
+		const cleanMedia = media?.filter((m) => typeof m === "string" && m.startsWith("share:")).slice(0, 4);
 		const res = await channel.call<{ ok: boolean; taskId: number; ts: number }>("share.post", {
 			text,
 			name: this.guestDisplayName,
+			...(cleanMedia?.length ? { media: cleanMedia } : {}),
 		});
 		// Hot local brought agents hear their owner's plain room messages (strict NO_REPLY default, zero phantom Working).
-		if (!text.startsWith("@") && rec.broughtAgents?.length && this.provider?.runLocalAgentInRoom) {
+		if (text.trim() && !text.startsWith("@") && rec.broughtAgents?.length && this.provider?.runLocalAgentInRoom) {
 			for (const localAgent of rec.broughtAgents.slice(0, 4)) {
 				if (!this.provider.hasAgent(localAgent)) continue;
 				void this.runAmbientLocalAgent(rec, channel, localAgent, text);
@@ -841,12 +864,15 @@ export class RemoteShareManager {
 		}
 	}
 
-	/** Fetch an allowlisted media item from a connected `"viewer"` or `"chat"` remote share. */
-	async fetchMedia(id: string, ref: string): Promise<{ mime: string; bytes: Buffer }> {
+	/** Fetch an allowlisted media item from a connected `"viewer"` or `"chat"` remote share (optional host-side thumbnail width). */
+	async fetchMedia(id: string, ref: string, width?: number): Promise<{ mime: string; bytes: Buffer }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		const channel = await this.ensureChannel(rec);
-		const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", { ref });
+		const res = await channel.call<{ mime: string; dataBase64: string }>("share.media", {
+			ref,
+			...(width ? { w: width } : {}),
+		});
 		const bytes = Buffer.from(res.dataBase64, "base64");
 		if (bytes.length > MAX_SHARE_MEDIA_BYTES) throw new PeerError("bad_request", "media exceeds size limit");
 		return { mime: res.mime, bytes };

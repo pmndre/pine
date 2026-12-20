@@ -1290,11 +1290,11 @@ async function branchMenu(tab: Tab, task: number): Promise<void> {
 	if (picked === "branch" || picked === "worktree") await store.branch(tab.agent, tab.session, task, picked === "worktree");
 }
 
-/** Full sidebar-sized circular avatar for human guests so humans (round + bubble) are unmistakable from bots (rounded-square). */
+/** Full sidebar-sized squircle avatar for human guests (matching Pine's AgentAvatar corner radius). */
 function RoomHumanAvatar({ name }: { name: string }) {
 	return (
 		<span
-			className="inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
+			className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-secondary text-xs font-semibold text-secondary-foreground ring-1 ring-border/70"
 			aria-hidden="true"
 		>
 			{name.slice(0, 1).toUpperCase()}
@@ -1347,6 +1347,8 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 		}
 		case "guest": {
 			const chat = tab.kind === "chat";
+			const hasText = Boolean(item.text.trim());
+			const guestImages = item.images ?? [];
 			return (
 				<Message align="start" data-item="guest" data-task={item.task}>
 					<MessageContent>
@@ -1356,26 +1358,39 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 							<Badge variant="outline" className="h-4.5 px-1.5 text-[10px] font-normal">Guest</Badge>
 							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
 						</MessageHeader>
-						<Bubble align="start" variant="outline">
-							<BubbleContent className="whitespace-pre-wrap select-text">
-								<LinkedText text={item.text} />
-							</BubbleContent>
-						</Bubble>
-						<MessageFooter className="gap-1.5 px-0">
-							{chat ? (
-								<Button
-									variant="ghost"
-									size="xs"
-									data-action="ask-agent-about-guest"
-									className="text-muted-foreground hover:text-foreground"
-									onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
-								>
-									<ReplyIcon data-icon="inline-start" />
-									Ask {tab.agent}
-								</Button>
-							) : null}
-							<CopyMessageButton text={item.text} />
-						</MessageFooter>
+						{hasText ? (
+							<Bubble align="start" variant="outline">
+								<BubbleContent className="whitespace-pre-wrap select-text">
+									<LinkedText text={item.text} />
+								</BubbleContent>
+							</Bubble>
+						) : null}
+						{guestImages.length > 0 ? (
+							<div className="flex flex-wrap gap-2 pt-1">
+								{guestImages.map((img) => (
+									<div className={MEDIA.box.image} key={img.url}>
+										<ImageLightbox src={img.url} alt={img.name} ariaLabel="Enlarge image" />
+									</div>
+								))}
+							</div>
+						) : null}
+						{hasText ? (
+							<MessageFooter className="gap-1.5 px-0">
+								{chat ? (
+									<Button
+										variant="ghost"
+										size="xs"
+										data-action="ask-agent-about-guest"
+										className="text-muted-foreground hover:text-foreground"
+										onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
+									>
+										<ReplyIcon data-icon="inline-start" />
+										Ask {tab.agent}
+									</Button>
+								) : null}
+								<CopyMessageButton text={item.text} />
+							</MessageFooter>
+						) : null}
 					</MessageContent>
 				</Message>
 			);
@@ -1444,9 +1459,11 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 									</Badge>
 								) : (
 									<>
-										<Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
-											Your agent
-										</Badge>
+										{isRoom ? (
+											<Badge variant="secondary" className="h-5 px-1.5 text-[11px] font-normal text-muted-foreground">
+												Your agent
+											</Badge>
+										) : null}
 										{responder?.sandboxed ? (
 											<Badge variant="outline" className="h-5 gap-1 px-1.5 text-[10px] font-normal text-muted-foreground">
 												<ShieldCheckIcon className="size-2.5 text-info" />
@@ -2892,7 +2909,12 @@ export function Conversation({ tab }: { tab: Tab }) {
 		chat &&
 			!tab.isDraft &&
 			(store.hasChatGuests(tab.agent, tab.session) ||
-				tab.items.some((it) => it.t === "guest" || it.t === "join" || (it.t === "answer" && Boolean(it.responder)))),
+				tab.items.some(
+					(it) =>
+						it.t === "guest" ||
+						it.t === "join" ||
+						(it.t === "answer" && it.responder?.kind === "remote-agent"),
+				)),
 	);
 	const latestRoomTaskId = (() => {
 		if (!isRoom) return 0;

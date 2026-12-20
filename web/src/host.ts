@@ -817,6 +817,9 @@ export function webBridge(deps: WebBridgeDeps) {
 		guestSharePost: async () => {
 			throw new Error("Guest posting is only available in a shared conversation.");
 		},
+		guestShareUpload: async () => {
+			throw new Error("Guest media uploads are only available in a shared conversation.");
+		},
 		guestShareAsk: async () => {
 			throw new Error("Asking a room agent is only available in a shared conversation.");
 		},
