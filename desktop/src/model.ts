@@ -1046,8 +1046,6 @@ export class Store extends Model {
 	liveShareErrors = new Map<string, string>();
 	sharesEnabled = false;
 	sharesWebrtc = false;
-	/** Signal for `ConversationShareControl` to open its popover/sheet after "Manage Sharing…" in the sidebar. */
-	sharePopoverTarget?: { agent: string; session: string; nonce: number };
 	/** Session-only cache of freshly created invite links (for re-copying from the popover; daemon stores hashes only). */
 	lastCreatedInviteLinks = new Map<string, string>();
 	/** All skills known to the daemon, kept fresh for `/skill:` composer autocomplete. */
@@ -3842,12 +3840,6 @@ export class Store extends Model {
 			await this.refreshShares();
 			this.flash("Stopped sharing this conversation.");
 		});
-	}
-
-	async openShareManager(agent: string, session: string): Promise<void> {
-		await this.openTab(agent, session);
-		this.sharePopoverTarget = { agent, session, nonce: Date.now() };
-		this.touch();
 	}
 
 	/** Open an existing or fresh direct owner chat tab with a remote peer agent (`<agent>@<peer>`). */

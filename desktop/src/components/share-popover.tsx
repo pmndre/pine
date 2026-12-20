@@ -190,7 +190,7 @@ function ShareCreateBody({
 
 				<TabsContent value="agent" className="flex flex-col">
 					<div className="px-3.5 pb-3 text-xs leading-relaxed text-muted-foreground">
-						Let someone drop <span className="font-medium text-foreground">{agent}</span> into their own chat to ask it questions or clone its setup. Does not share this conversation, your memory, tools, or files.
+						Let someone invite <span className="font-medium text-foreground">{agent}</span> into their chat. Shares its persona (<code className="text-[11px]">AGENTS.md</code>, <code className="text-[11px]">SOUL.md</code>), skills, and integration names — read-only, with no access to your chats, memory, files, tools, or keys.
 					</div>
 				</TabsContent>
 			</Tabs>
@@ -651,14 +651,6 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 	const [open, setOpen] = useState(false);
 	const share = s.shareOf(agent, session);
 	const attachedRemotes = s.attachedRemoteAgents(agent, session);
-	const target = s.sharePopoverTarget;
-
-	useEffect(() => {
-		if (target && target.agent === agent && target.session === session) {
-			store.sharePopoverTarget = undefined;
-			setOpen(true);
-		}
-	}, [target, agent, session]);
 
 	const hasShare = Boolean(share && (share.grants.length > 0 || share.invites.length > 0));
 	const hasRemotes = attachedRemotes.length > 0;

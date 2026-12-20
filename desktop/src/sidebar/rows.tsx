@@ -288,8 +288,6 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 	const branch = c.worktree?.branch ?? (c.folder ? store.folderGit(c.folder)?.branch : undefined);
 	const showIn = SHOW_IN[store.platform] ?? SHOW_IN.darwin;
 	const shareable = Boolean(agent && !isUntrustedSession(c.session));
-	const canLinkShare = Boolean(shareable && !isEphemeral(c));
-	const isShared = Boolean(agent && store.isShared(agent, c.session));
 	const activeChat = store.active?.kind === "chat" ? store.active : undefined;
 	const canRefHere = Boolean(shareable && activeChat && !(activeChat.agent === agent && activeChat.session === c.session));
 	const canShare = Boolean(agent && c.tasks && canShareText());
@@ -305,8 +303,7 @@ export function conversationItems(c: Conv, agent?: string): MenuEntry[] {
 		...(dir ? [{ id: "copy-path", label: "Copy Path" }] : []),
 		...(shareable ? [{ id: "copy-reference", label: "Copy Reference" }] : []),
 		...(canRefHere ? [{ id: "reference-here", label: "Reference Here" }] : []),
-		...(canLinkShare && isShared ? [{ id: "manage-sharing", label: "Manage Sharing…" }, { id: "copy-share-link", label: "Copy New Share Link" }] : canLinkShare ? [{ id: "copy-share-link", label: "Copy Share Link" }] : []),
-		...(canShare ? [{ id: "share", label: "Share…" }] : []),
+		...(canShare ? [{ id: "share", label: "Share as Markdown…" }] : []),
 		...(!store.remote && dir ? [{ id: "reveal", label: showIn }] : []),
 		...(hasCopySection ? [{ id: "sep-manage", label: "", separator: true }] : []),
 		{ id: "rename", label: "Rename…" },
@@ -331,8 +328,6 @@ export async function conversationPicked(agent: string, c: Conv, picked: string 
 	if (picked === "copy-path" && dir) await s.copyText(dir, "Copied the path.");
 	if (picked === "copy-reference") await s.copyReference(agent, c.session);
 	if (picked === "reference-here") s.referenceHere([{ agent, session: c.session }]);
-	if (picked === "copy-share-link") await s.createAndCopyShareLink(agent, c.session);
-	if (picked === "manage-sharing") await s.openShareManager(agent, c.session);
 	if (picked === "share") await shareConversation(agent, c.session, false);
 	if (picked === "reveal" && dir) void bridge.reveal(dir);
 	if (picked?.startsWith("zone:")) await zonePicked([{ agent, session: c.session }], picked);
