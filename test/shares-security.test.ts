@@ -7,7 +7,10 @@ import path from "node:path";
 import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
-import { type GuestSnapshot, type GuestStreamEvent, type ShareDataProvider, ShareManager } from "../src/shares.ts";
+import { guestShareInstructionPaths, guestShareProfile, isGuestShareSession } from "../src/agents.ts";
+import { parseAddressedMention, parseLiveShareLink } from "../src/live-links.ts";
+import { RemoteShareManager } from "../src/remote-shares.ts";
+import { DEFAULT_SHARE_MSG_RATE, MAX_SHARE_MESSAGE_BYTES, type GuestSnapshot, type GuestStreamEvent, type ShareDataProvider, ShareManager } from "../src/shares.ts";
 import { Bus, openDb } from "../src/store.ts";
 import type { Task, TranscriptEntry } from "../src/types.ts";
 import { createLogger } from "../src/util.ts";
@@ -96,8 +99,13 @@ function fixture() {
 		],
 	]);
 
+	const postedGuestMessages: Array<{ agent: string; session: string; grantId: string; guestName: string; text: string }> = [];
+	const askedGuestAgent: Array<{ agent: string; grantId: string; guestName: string; text: string }> = [];
+	const joinedGrants: string[] = [];
+
 	const provider: ShareDataProvider = {
 		hasAgent: (a) => a === "dev" || a === "finance",
+		agentMeta: (a) => ({ id: a, color: "#4f86f7", description: `${a} agent` }),
 		conversationInfo: (agent, session) => {
 			if (agent === "dev" && session === "share-ok") return { session, name: "Shared thread", folder: "/Users/owner/code/pine", model: "claude-sonnet" };
 			if (agent === "dev" && session === "share-renamed") return { session, name: "Renamed thread" };
@@ -116,6 +124,19 @@ function fixture() {
 		taskImage: (taskId, idx) => (taskId === 1 && idx === 0 ? { mime: "image/png", bytes: Buffer.from("PNG1") } : taskId === 2 && idx === 0 ? { mime: "image/png", bytes: Buffer.from("SECRET_PNG") } : undefined),
 		toolImage: (id) => (id === "tool-img-1" ? { mime: "image/png", bytes: Buffer.from("TOOL1") } : id === "tool-img-private" ? { mime: "image/png", bytes: Buffer.from("PRIVATE_TOOL") } : undefined),
 		hostName: () => "Test Mac",
+		redact: (text) => text.replace(/TOP_SECRET_KEY/g, "[REDACTED]"),
+		postGuestMessage: (opts) => {
+			postedGuestMessages.push(opts);
+			const taskId = 100 + postedGuestMessages.length;
+			return { taskId, ts: now };
+		},
+		onGuestJoined: (grant) => {
+			joinedGrants.push(grant.id);
+		},
+		askGuestAgent: async (opts) => {
+			askedGuestAgent.push({ agent: opts.agent, grantId: opts.grantId, guestName: opts.guestName, text: opts.text });
+			return { answer: `Reply from ${opts.agent} (leak check: TOP_SECRET_KEY)`, taskId: 200 + askedGuestAgent.length };
+		},
 	};
 
 	const shares = new ShareManager({ dataDir: dir, bus, now: () => now, provider });
@@ -166,6 +187,9 @@ function fixture() {
 		shares,
 		hostId,
 		guestId,
+		postedGuestMessages,
+		askedGuestAgent,
+		joinedGrants,
 		connectGuest,
 		advance: (ms: number) => {
 			now += ms;
@@ -362,5 +386,204 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		} finally {
 			f.cleanup();
 		}
+	});
+
+	it("enforces viewer/chat/agent role capabilities, payload caps, rate limits, and redaction", async () => {
+		const f = fixture();
+		try {
+			const baseOpts = { service: "https://pine.example", peerId: f.hostId.peerId };
+
+			// 1. viewer role: cannot call share.post or share.ask
+			const viewerInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "viewer" });
+			const viewerConn = await f.connectGuest({ secret: viewerInv.link.split(".").pop()!, expectedHostPeerId: f.hostId.peerId });
+			await assert.rejects(
+				() => viewerConn.clientChannel.call("share.post", { text: "hello" }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			await assert.rejects(
+				() => viewerConn.clientChannel.call("share.ask", { text: "hello" }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			viewerConn.clientChannel.close();
+
+			// 2. chat role: share.post works, share.ask forbidden, size cap & rate limit enforced
+			const chatInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "chat" });
+			const chatGuest = generatePeerIdentity();
+			const chatConn = await f.connectGuest({ secret: chatInv.link.split(".").pop()!, identity: chatGuest, expectedHostPeerId: f.hostId.peerId, device: "abernier" });
+			assert.equal(f.joinedGrants.length, 1);
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.ask", { text: "run tools" }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.post", { text: "x".repeat(MAX_SHARE_MESSAGE_BYTES + 1) }),
+				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
+			);
+			for (let i = 0; i < DEFAULT_SHARE_MSG_RATE; i++) {
+				const res = await chatConn.clientChannel.call<{ ok: boolean; taskId: number }>("share.post", { text: `msg ${i}`, name: "abernier" });
+				assert.equal(res.ok, true);
+			}
+			assert.equal(f.postedGuestMessages.length, DEFAULT_SHARE_MSG_RATE);
+			assert.equal(f.askedGuestAgent.length, 0); // guest messages never wake host agent
+			// 31st message in same hour fails with rate_limited
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.post", { text: "over limit" }),
+				(err: unknown) => err instanceof PeerError && err.code === "rate_limited",
+			);
+			// Advancing clock 1 hour resets rate window
+			f.advance(60 * 60 * 1000 + 1);
+			const afterReset = await chatConn.clientChannel.call<{ ok: boolean }>("share.post", { text: "after window" });
+			assert.equal(afterReset.ok, true);
+			chatConn.clientChannel.close();
+
+			// 3. agent role: works with empty session (draft tab), share.ask redacts secrets, share.post & share.media forbidden
+			const agentInv = f.shares.createInvite("dev", "", { ...baseOpts, role: "agent" });
+			const agentGuest = generatePeerIdentity();
+			const agentConn = await f.connectGuest({ secret: agentInv.link.split(".").pop()!, identity: agentGuest, expectedHostPeerId: f.hostId.peerId, device: "paul" });
+			await assert.rejects(
+				() => agentConn.clientChannel.call("share.post", { text: "nope" }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			await assert.rejects(
+				() => agentConn.clientChannel.call("share.media", { ref: "task:1:0" }),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+			const reply = await agentConn.clientChannel.call<{ answer: string; agent: string }>("share.ask", { text: "how are you configured?" });
+			assert.equal(reply.agent, "dev");
+			assert.ok(reply.answer.includes("[REDACTED]"));
+			assert.ok(!reply.answer.includes("TOP_SECRET_KEY"));
+			assert.equal(f.askedGuestAgent.length, 1);
+
+			// Revocation immediately blocks share.ask mid-session
+			const agentShare = f.shares.list({ agent: "dev" }).find((s) => s.session === "");
+			assert.ok(agentShare?.grants[0]);
+			f.shares.revokeGrant(agentShare!.grants[0].id);
+			await assert.rejects(
+				() => agentConn.clientChannel.call("share.ask", { text: "after revoke" }),
+				PeerError,
+			);
+		} finally {
+			f.cleanup();
+		}
+	});
+
+	it("locks guestShare agent runs to zero tools/MCPs and excludes USER.md, MEMORY.md, and TOOLS.md", () => {
+		const profile = guestShareProfile();
+		assert.deepEqual(profile.tools, []);
+		assert.deepEqual(profile.mcp, {});
+		assert.deepEqual(profile.delegates, []);
+		assert.deepEqual(profile.publish, []);
+		assert.equal(profile.subagents, false);
+		assert.equal(profile.stateWrite, false);
+		assert.equal(profile.board, false);
+		assert.equal(profile.leaf, true);
+
+		const paths = guestShareInstructionPaths({ dir: "/home/.pine/agents/social", workspace: "/home/.pine/agents/social/workspace" });
+		assert.deepEqual(paths, [
+			"/home/.pine/agents/social/AGENTS.md",
+			"/home/.pine/agents/social/workspace/AGENTS.md",
+			"/home/.pine/agents/social/workspace/SOUL.md",
+		]);
+		for (const forbidden of ["USER.md", "MEMORY.md", "TOOLS.md"]) {
+			assert.ok(!paths.some((p) => p.endsWith(forbidden)), `guestShareInstructionPaths must never include ${forbidden}`);
+		}
+
+		assert.equal(isGuestShareSession("share-abc123~u"), true);
+		assert.equal(isGuestShareSession("share-abc123"), false);
+		assert.equal(isGuestShareSession("main~u"), false);
+	});
+
+	it("redeems, reconnects, posts, asks, and handles revocation end-to-end via RemoteShareManager", async () => {
+		const f = fixture();
+		const guestDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-remote-shares-test-"));
+		const guestDb = openDb(guestDir);
+		const guestBus = new Bus(guestDb, createLogger("error", "bus", () => {}));
+		try {
+			const remote = new RemoteShareManager({
+				dataDir: guestDir,
+				bus: guestBus,
+				identity: f.guestId,
+				dial: async (_service, targetPeerId) => {
+					assert.equal(targetPeerId, f.hostId.peerId);
+					const [clientStream, serverStream] = duplexPair();
+					void (async () => {
+						const auth = await authenticateChannel(serverStream, f.hostId, (remoteInfo) => f.shares.prepareGuestAuth(remoteInfo));
+						const grant = f.shares.commitGuestAuth(auth.meta);
+						f.shares.attachGuestChannel(grant, serverStream, auth.reader);
+					})().catch(() => {
+						if (!serverStream.destroyed) serverStream.destroy();
+					});
+					return clientStream;
+				},
+			});
+
+			// 1. Chat live reference
+			const chatInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat" });
+			const redeemedChat = await remote.redeem(chatInv.link, { displayName: "abernier" });
+			assert.equal(redeemedChat.role, "chat");
+			assert.equal(redeemedChat.online, true);
+			assert.equal(redeemedChat.snapshot?.turns.length, 1);
+
+			const sent = await remote.post(redeemedChat.id, "hello from guest pine");
+			assert.equal(sent.ok, true);
+			assert.equal(f.postedGuestMessages.at(-1)?.text, "hello from guest pine");
+
+			// Host revocation marks remote share revoked
+			f.shares.revokeGrant(redeemedChat.grantId);
+			await assert.rejects(() => remote.connect(redeemedChat.id), PeerError);
+			assert.equal(remote.get(redeemedChat.id)?.revoked, true);
+
+			// 2. Agent live reference attached to a local chat
+			const agentInv = f.shares.createInvite("dev", "", { service: "https://pine.example", peerId: f.hostId.peerId, role: "agent" });
+			const redeemedAgent = await remote.redeem(agentInv.link, {
+				attachTo: { agent: "main", session: "setup" },
+			});
+			assert.equal(redeemedAgent.role, "agent");
+			assert.equal(remote.attachedTo("main", "setup").length, 1);
+			const asked = await remote.ask(redeemedAgent.id, "what skills do you use?");
+			assert.equal(asked.agent, "dev");
+			assert.ok(asked.answer.includes("[REDACTED]"));
+
+			// Separate storage: never creates peers.json
+			assert.equal(fs.existsSync(path.join(guestDir, "peers", "peers.json")), false);
+			assert.equal(fs.existsSync(path.join(guestDir, "shares", "remote.json")), true);
+			remote.stop();
+		} finally {
+			guestDb.close();
+			fs.rmSync(guestDir, { recursive: true, force: true });
+			f.cleanup();
+		}
+	});
+
+	it("parses live share links and leading @-mentions deterministically", () => {
+		const validPeerId = "A".repeat(43);
+		const validSecret = "s".repeat(22);
+		const webLink = parseLiveShareLink(`https://pine.example/#share=${validPeerId}.${validSecret}`);
+		assert.deepEqual(webLink, {
+			service: "https://pine.example",
+			peerId: validPeerId,
+			secret: validSecret,
+		});
+
+		const protoLink = parseLiveShareLink(`pine://live#pine.example.${validPeerId}.${validSecret}`);
+		assert.deepEqual(protoLink, {
+			service: "https://pine.example",
+			peerId: validPeerId,
+			secret: validSecret,
+		});
+
+		assert.equal(parseLiveShareLink("https://pine.example/#pair=123.456"), null);
+		assert.equal(parseLiveShareLink("just some normal text"), null);
+
+		assert.deepEqual(parseAddressedMention("@pine-social hey clone me", ["pine-social", "main"]), {
+			handle: "pine-social",
+			body: "hey clone me",
+		});
+		assert.deepEqual(parseAddressedMention("  @Main create it", ["main", "dev"]), {
+			handle: "main",
+			body: "create it",
+		});
+		assert.equal(parseAddressedMention("ask @pine-social later", ["pine-social"]), null);
+		assert.equal(parseAddressedMention("@unknown hello", ["main", "dev"]), null);
 	});
 });

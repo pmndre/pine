@@ -1,30 +1,34 @@
-// Read-only live conversation sharing over P2P WebRTC PeerChannels.
+// Live P2P conversation & agent sharing over WebRTC PeerChannels.
 //
 // Owns:
 // - Share store (<dataDir>/shares/shares.json, atomic write, mode 0600)
 // - Single-use 24 h invite links (only SHA-256 hash persisted; constant-time verification)
-// - Per-browser Ed25519 viewer grants (strictly scoped to one (agent, session))
-// - Isolated guest PeerChannel handler (only `ping`, `share.snapshot`, `share.media`)
-// - Transcript projector & per-conversation media allowlist
+// - Per-guest Ed25519 grants strictly scoped to one (agent, session) or sandboxed agent share
+// - Isolated guest PeerChannel handler (`ping`, `share.info`, `share.snapshot`, `share.media`,
+//   plus `share.post` for `"chat"` and `share.ask` for `"agent"` grants)
+// - Transcript projector, per-grant rate limiter, & per-conversation media allowlist
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
+import { type ChatParticipantMeta, isShareRole, type ShareRole } from "./live-links.ts";
 import { normalizeMeetService } from "./peer-pairing.ts";
-import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, type RemoteHello } from "./peer-protocol.ts";
+import { type FrameReader, PeerChannel, PeerError, peerIdFromPublicKey, RateLimiter, type RemoteHello } from "./peer-protocol.ts";
 import { isUntrustedSession } from "./references.ts";
 import type { Bus } from "./store.ts";
 import type { PineEvent, Task, TranscriptEntry } from "./types.ts";
 import type { Logger } from "./util.ts";
 
-export type ShareRole = "viewer";
+export type { ShareRole };
 
 export const SHARE_INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_INVITES_PER_CONV = 10;
 export const MAX_GRANTS_PER_CONV = 25;
 export const MAX_GRANTS_GLOBAL = 200;
 export const MAX_SHARE_MEDIA_BYTES = 10 * 1024 * 1024;
+export const MAX_SHARE_MESSAGE_BYTES = 8 * 1024;
+export const DEFAULT_SHARE_MSG_RATE = 30;
 const MAX_SNAPSHOT_TASKS = 80;
 const SHARE_SECRET_RE = /^[A-Za-z0-9_-]{22}$/;
 
@@ -109,8 +113,16 @@ export interface GuestEntry {
 	images?: string[];
 }
 
+export interface ShareAgentMeta {
+	id: string;
+	color?: string;
+	initials?: string;
+	description?: string;
+}
+
 export interface GuestTurn {
 	taskId: number;
+	kind?: Task["kind"];
 	prompt: string;
 	at: number;
 	status: Task["status"];
@@ -119,12 +131,27 @@ export interface GuestTurn {
 	entries: GuestEntry[];
 	answer?: string;
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
 }
 
 export interface GuestStreamEvent {
 	seq?: number;
 	ts: number;
-	kind: "started" | "delta" | "thinking" | "tool" | "tool_done" | "message" | "done" | "failed" | "cancelled";
+	kind:
+		| "started"
+		| "delta"
+		| "thinking"
+		| "tool"
+		| "tool_done"
+		| "message"
+		| "done"
+		| "failed"
+		| "cancelled"
+		| "guest_message"
+		| "room_message"
+		| "join_event";
 	taskId: number;
 	prompt?: string;
 	text?: string;
@@ -136,13 +163,26 @@ export interface GuestStreamEvent {
 	result?: string;
 	images?: string[];
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
+}
+
+export interface GuestShareInfo {
+	shareId: string;
+	role: ShareRole;
+	title: string;
+	hostName: string;
+	agent: ShareAgentMeta;
+	session: string;
 }
 
 export interface GuestSnapshot {
 	shareId: string;
+	role?: ShareRole;
 	title: string;
 	hostName: string;
-	agent: { id: string };
+	agent: ShareAgentMeta;
 	session: string;
 	model?: string;
 	folder?: string;
@@ -164,6 +204,7 @@ export interface ShareConversationInfo {
 
 export interface ShareDataProvider {
 	hasAgent(agent: string): boolean;
+	agentMeta?(agent: string): ShareAgentMeta | undefined;
 	conversationInfo(agent: string, session: string): ShareConversationInfo | undefined;
 	listTasks(agent: string, session: string, limit: number): Task[];
 	transcript(taskId: number): { task: Task; entries: TranscriptEntry[] } | undefined;
@@ -172,6 +213,12 @@ export interface ShareDataProvider {
 	toolImage(id: string): { mime: string; bytes: Buffer } | undefined;
 	redact?(text: string): string;
 	hostName?(): string;
+	/** Record a human guest message into a `"chat"` shared conversation (never auto-runs host agent). */
+	postGuestMessage?(opts: { agent: string; session: string; grantId: string; guestName: string; text: string }): { taskId: number; ts: number };
+	/** Called once when a new `"chat"` guest grant is first minted so the host thread records a join marker. */
+	onGuestJoined?(grant: ShareGrantRecord): void;
+	/** Run an isolated sandboxed `~u` guest turn on an `"agent"` share (`share-<grantId>~u`). */
+	askGuestAgent?(opts: { agent: string; grantId: string; guestName: string; text: string; signal: AbortSignal }): Promise<{ answer: string; taskId: number }>;
 }
 
 const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
@@ -184,6 +231,9 @@ const SAFE_LIVE_KINDS = new Set<GuestStreamEvent["kind"]>([
 	"done",
 	"failed",
 	"cancelled",
+	"guest_message",
+	"room_message",
+	"join_event",
 ]);
 
 function atomicWrite(file: string, content: string, mode = 0o600): void {
@@ -283,6 +333,9 @@ export function sanitizeGuestLiveEvent(
 		...(typeof p.result === "string" ? { result: redact ? redact(p.result) : p.result } : {}),
 		...(images?.length ? { images } : {}),
 		...(typeof p.error === "string" ? { error: redact ? redact(p.error) : p.error } : {}),
+		...(p.participant && typeof p.participant === "object" ? { participant: p.participant as ChatParticipantMeta } : {}),
+		...(p.responder && typeof p.responder === "object" ? { responder: p.responder as ChatParticipantMeta } : {}),
+		...(p.joinEvent && typeof p.joinEvent === "object" ? { joinEvent: p.joinEvent as ChatParticipantMeta } : {}),
 	};
 	return { event: out, mediaRefs };
 }
@@ -294,11 +347,12 @@ export function sanitizeGuestLiveEvent(
  */
 export function projectGuestTranscript(opts: {
 	shareId: string;
+	role?: ShareRole;
 	agent: string;
 	session: string;
 	provider: ShareDataProvider;
 }): { snapshot: GuestSnapshot; allowedMedia: Set<string> } {
-	const { shareId, agent, session, provider } = opts;
+	const { shareId, role = "viewer", agent, session, provider } = opts;
 	const redact = provider.redact;
 	const allowedMedia = new Set<string>();
 	const info = provider.conversationInfo(agent, session);
@@ -355,6 +409,7 @@ export function projectGuestTranscript(opts: {
 
 		turns.push({
 			taskId: task.id,
+			...(task.kind !== "prompt" ? { kind: task.kind } : {}),
 			prompt,
 			at: task.created,
 			status: task.status,
@@ -362,6 +417,9 @@ export function projectGuestTranscript(opts: {
 			entries,
 			...(answer ? { answer } : {}),
 			...(error ? { error } : {}),
+			...(task.meta?.participant ? { participant: task.meta.participant } : {}),
+			...(task.meta?.responder ? { responder: task.meta.responder } : {}),
+			...(task.meta?.joinEvent ? { joinEvent: task.meta.joinEvent } : {}),
 		});
 	}
 
@@ -376,13 +434,15 @@ export function projectGuestTranscript(opts: {
 
 	const hostName = cleanDeviceName(provider.hostName?.() ?? os.hostname().replace(/\.local$/, ""));
 	const folderName = info?.folder ? path.basename(info.folder) : undefined;
+	const agentMeta = provider.agentMeta?.(agent) ?? { id: agent };
 
 	return {
 		snapshot: {
 			shareId,
-			title: info?.name || session,
+			role,
+			title: info?.name || (role === "agent" ? agentMeta.id : session),
 			hostName,
-			agent: { id: agent },
+			agent: agentMeta,
 			session,
 			...(info?.model ? { model: info.model } : {}),
 			...(folderName ? { folder: folderName } : {}),
@@ -396,13 +456,14 @@ export function projectGuestTranscript(opts: {
 }
 
 export type PendingGuestAuth =
-	| { kind: "invite"; inviteId: string; agent: string; session: string; publicKey: string; guestId: string; device: string }
+	| { kind: "invite"; inviteId: string; role: ShareRole; agent: string; session: string; publicKey: string; guestId: string; device: string }
 	| { kind: "grant"; grantId: string; publicKey: string; device?: string };
 
 interface ActiveGuestConnection {
 	grantId: string;
 	agent: string;
 	session: string;
+	role: ShareRole;
 	channel: PeerChannel;
 	allowedMedia: Set<string>;
 	unsubBus?: () => void;
@@ -419,6 +480,7 @@ export class ShareManager {
 	private invites = new Map<string, ShareInviteRecord>();
 	private grants = new Map<string, ShareGrantRecord>();
 	private liveByGrant = new Map<string, Set<ActiveGuestConnection>>();
+	private rateLimiter: RateLimiter;
 
 	constructor(opts: { dataDir: string; bus?: Bus; log?: Logger; now?: () => number; provider?: ShareDataProvider }) {
 		this.dir = path.join(opts.dataDir, "shares");
@@ -427,6 +489,7 @@ export class ShareManager {
 		this.log = opts.log;
 		this.now = opts.now ?? (() => Date.now());
 		this.provider = opts.provider;
+		this.rateLimiter = new RateLimiter(this.now);
 		this.load();
 	}
 
@@ -450,7 +513,7 @@ export class ShareManager {
 					typeof inv.expiresAt === "number" &&
 					inv.expiresAt > t
 				) {
-					this.invites.set(inv.id, { ...inv, role: "viewer" });
+					this.invites.set(inv.id, { ...inv, role: isShareRole(inv.role) ? inv.role : "viewer" });
 				}
 			}
 			for (const g of parsed.grants ?? []) {
@@ -462,7 +525,7 @@ export class ShareManager {
 					typeof g.publicKey === "string" &&
 					typeof g.guestId === "string"
 				) {
-					this.grants.set(g.id, { ...g, role: "viewer", device: cleanDeviceName(g.device) });
+					this.grants.set(g.id, { ...g, role: isShareRole(g.role) ? g.role : "viewer", device: cleanDeviceName(g.device) });
 				}
 			}
 		} catch (err) {
@@ -555,20 +618,25 @@ export class ShareManager {
 		return [...byConv.values()];
 	}
 
-	/** Owner-only: create a single-use 24 h read-only share invite link. */
-	createInvite(agent: string, session: string, opts: { service: string; peerId: string }): CreatedShareInvite {
+	/** Owner-only: create a single-use 24 h live-reference share invite link (`viewer`, `chat`, or `agent`). */
+	createInvite(agent: string, session: string, opts: { service: string; peerId: string; role?: ShareRole }): CreatedShareInvite {
 		if (!this.provider) throw new PeerError("internal", "share provider is not configured");
 		if (!this.provider.hasAgent(agent)) throw new PeerError("bad_request", `unknown agent "${agent}"`);
-		const info = this.provider.conversationInfo(agent, session);
-		const ineligible = shareIneligibilityReason(session, info);
-		if (ineligible) throw new PeerError("bad_request", ineligible);
-		if (!info) {
-			const tasks = this.provider.listTasks(agent, session, 1);
-			if (!tasks.length) throw new PeerError("bad_request", `conversation "${session}" does not exist`);
+		const role: ShareRole = opts.role && isShareRole(opts.role) ? opts.role : "viewer";
+		const targetSession = role === "agent" ? "" : session;
+
+		if (role !== "agent") {
+			const info = this.provider.conversationInfo(agent, targetSession);
+			const ineligible = shareIneligibilityReason(targetSession, info);
+			if (ineligible) throw new PeerError("bad_request", ineligible);
+			if (!info) {
+				const tasks = this.provider.listTasks(agent, targetSession, 1);
+				if (!tasks.length) throw new PeerError("bad_request", `conversation "${targetSession}" does not exist`);
+			}
 		}
 
 		this.pruneExpiredInvites();
-		const activeForConv = [...this.invites.values()].filter((i) => i.agent === agent && i.session === session).length;
+		const activeForConv = [...this.invites.values()].filter((i) => i.agent === agent && i.session === targetSession).length;
 		if (activeForConv >= MAX_INVITES_PER_CONV) {
 			throw new PeerError("bad_request", `at most ${MAX_INVITES_PER_CONV} pending share links per conversation`);
 		}
@@ -580,22 +648,22 @@ export class ShareManager {
 		const rec: ShareInviteRecord = {
 			id,
 			agent,
-			session,
-			role: "viewer",
+			session: targetSession,
+			role,
 			secretHash: hashShareSecret(secret),
 			createdAt,
 			expiresAt,
 		};
 		this.invites.set(id, rec);
 		this.save();
-		this.emitChanged(agent, session);
+		this.emitChanged(agent, targetSession);
 
 		const service = normalizeMeetService(opts.service);
 		return {
 			id,
 			agent,
-			session,
-			role: "viewer",
+			session: targetSession,
+			role,
 			link: `${service}/#share=${opts.peerId}.${secret}`,
 			createdAt,
 			expiresAt,
@@ -743,20 +811,22 @@ export class ShareManager {
 		}
 	}
 
-	/** Periodic cleanup: drop expired invites and grants pointing to deleted conversations. */
+	/** Periodic cleanup: drop expired invites and grants pointing to deleted conversations/agents. */
 	prune(exists: (agent: string, session: string) => boolean): { expiredInvites: number; orphanGrants: number } {
 		const t = this.now();
 		let expiredInvites = 0;
 		let orphanGrants = 0;
+		const alive = (role: ShareRole, agent: string, session: string) =>
+			role === "agent" ? Boolean(this.provider?.hasAgent(agent)) : exists(agent, session);
 		for (const [id, inv] of [...this.invites]) {
-			if (inv.expiresAt <= t || !exists(inv.agent, inv.session)) {
+			if (inv.expiresAt <= t || !alive(inv.role, inv.agent, inv.session)) {
 				this.invites.delete(id);
 				expiredInvites++;
 			}
 		}
 		const orphanGrantIds: string[] = [];
 		for (const [id, g] of [...this.grants]) {
-			if (!exists(g.agent, g.session)) {
+			if (!alive(g.role, g.agent, g.session)) {
 				this.grants.delete(id);
 				orphanGrantIds.push(id);
 				orphanGrants++;
@@ -811,6 +881,7 @@ export class ShareManager {
 			return {
 				kind: "invite",
 				inviteId: matched.id,
+				role: matched.role,
 				agent: matched.agent,
 				session: matched.session,
 				publicKey: remote.publicKey,
@@ -863,7 +934,7 @@ export class ShareManager {
 				id: crypto.randomBytes(12).toString("base64url"),
 				agent: inv.agent,
 				session: inv.session,
-				role: "viewer",
+				role: inv.role,
 				publicKey: pending.publicKey,
 				guestId: pending.guestId,
 				device: pending.device,
@@ -872,6 +943,11 @@ export class ShareManager {
 			};
 			this.grants.set(grant.id, grant);
 			this.save();
+			if (grant.role === "chat") {
+				try {
+					this.provider?.onGuestJoined?.(grant);
+				} catch {}
+			}
 			this.emitChanged(grant.agent, grant.session);
 			return grant;
 		}
@@ -887,19 +963,25 @@ export class ShareManager {
 	}
 
 	/**
-	 * Attach an isolated read-only guest `PeerChannel`.
-	 * Only `ping`, `share.snapshot`, and `share.media` are registered. Every other method returns `forbidden`.
+	 * Attach an isolated guest `PeerChannel` scoped strictly by `grant.role`:
+	 * - `"viewer"`: `ping`, `share.info`, `share.snapshot`, `share.media`
+	 * - `"chat"`: viewer methods + `share.post` (rate-limited; never auto-runs host agent)
+	 * - `"agent"`: `ping`, `share.info`, `share.snapshot` (own `share-<grantId>~u` only), `share.ask` (rate-limited, sandboxed)
 	 */
 	attachGuestChannel(grant: ShareGrantRecord, stream: Duplex, reader: FrameReader): PeerChannel {
+		const isolatedSession = grant.role === "agent" ? `share-${grant.id}~u` : grant.session;
 		const conn: ActiveGuestConnection = {
 			grantId: grant.id,
 			agent: grant.agent,
-			session: grant.session,
+			session: isolatedSession,
+			role: grant.role,
 			channel: undefined as unknown as PeerChannel,
 			allowedMedia: new Set<string>(),
 		};
 
-		const channel = new PeerChannel(stream, reader, async (method, params) => {
+		const hostNameOf = () => cleanDeviceName(this.provider?.hostName?.() ?? os.hostname().replace(/\.local$/, ""));
+
+		const channel = new PeerChannel(stream, reader, async (method, params, signal) => {
 			// Always check live grant table so revocation applies immediately even mid-session.
 			const current = this.grants.get(grant.id);
 			if (!current) {
@@ -908,20 +990,39 @@ export class ShareManager {
 				throw new PeerError("forbidden", "share_revoked");
 			}
 			if (method === "ping") {
-				return { ok: true, shareId: current.id, ts: this.now() };
+				return { ok: true, shareId: current.id, role: current.role, agent: current.agent, session: current.session, ts: this.now() };
+			}
+			if (method === "share.info") {
+				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
+				const agentMeta = this.provider.agentMeta?.(current.agent) ?? { id: current.agent };
+				const info = current.role === "agent" ? undefined : this.provider.conversationInfo(current.agent, current.session);
+				const out: GuestShareInfo = {
+					shareId: current.id,
+					role: current.role,
+					title: current.role === "agent" ? agentMeta.id : info?.name || current.session,
+					hostName: hostNameOf(),
+					agent: agentMeta,
+					session: current.session,
+				};
+				return out;
 			}
 			if (method === "share.snapshot") {
 				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
+				const targetSession = current.role === "agent" ? `share-${current.id}~u` : current.session;
 				const { snapshot, allowedMedia } = projectGuestTranscript({
 					shareId: current.id,
+					role: current.role,
 					agent: current.agent,
-					session: current.session,
+					session: targetSession,
 					provider: this.provider,
 				});
-				conn.allowedMedia = allowedMedia;
+				conn.allowedMedia = current.role === "agent" ? new Set<string>() : allowedMedia;
 				return snapshot;
 			}
 			if (method === "share.media") {
+				if (current.role === "agent") {
+					throw new PeerError("forbidden", "media access is not allowed on an agent share channel");
+				}
 				if (!this.provider) throw new PeerError("internal", "share provider is not configured");
 				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
 				const ref = typeof p.ref === "string" ? p.ref : "";
@@ -934,6 +1035,78 @@ export class ShareManager {
 					throw new PeerError("bad_request", "media exceeds size limit");
 				}
 				return { mime: pic.mime, dataBase64: pic.bytes.toString("base64") };
+			}
+			if (method === "share.post") {
+				if (current.role !== "chat") {
+					throw new PeerError("forbidden", "this shared conversation is read-only");
+				}
+				if (!this.provider?.postGuestMessage) {
+					throw new PeerError("internal", "guest posting is not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const rawText = typeof p.text === "string" ? p.text.trim() : "";
+				if (!rawText) throw new PeerError("bad_request", "message text is required");
+				if (Buffer.byteLength(rawText, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
+					throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(current.id, DEFAULT_SHARE_MSG_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				}
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				if (guestName !== current.device) {
+					current.device = guestName;
+					this.save();
+					this.emitChanged(current.agent, current.session);
+				}
+				const res = this.provider.postGuestMessage({
+					agent: current.agent,
+					session: current.session,
+					grantId: current.id,
+					guestName: current.device,
+					text: rawText,
+				});
+				return { ok: true, taskId: res.taskId, ts: res.ts };
+			}
+			if (method === "share.ask") {
+				if (current.role !== "agent") {
+					throw new PeerError("forbidden", "share.ask is only allowed on agent share channels");
+				}
+				if (!this.provider?.askGuestAgent) {
+					throw new PeerError("internal", "guest agent replies are not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const rawText = typeof p.text === "string" ? p.text.trim() : "";
+				if (!rawText) throw new PeerError("bad_request", "message text is required");
+				if (Buffer.byteLength(rawText, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
+					throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(current.id, DEFAULT_SHARE_MSG_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				}
+				const guestName = typeof p.name === "string" && p.name.trim() ? cleanDeviceName(p.name) : current.device;
+				if (guestName !== current.device) {
+					current.device = guestName;
+					this.save();
+					this.emitChanged(current.agent, current.session);
+				}
+				const res = await this.provider.askGuestAgent({
+					agent: current.agent,
+					grantId: current.id,
+					guestName: current.device,
+					text: rawText,
+					signal,
+				});
+				const answer = this.provider.redact ? this.provider.redact(res.answer) : res.answer;
+				const agentMeta = this.provider.agentMeta?.(current.agent) ?? { id: current.agent };
+				return {
+					answer,
+					taskId: res.taskId,
+					agent: current.agent,
+					hostName: hostNameOf(),
+					agentMeta,
+				};
 			}
 			throw new PeerError("forbidden", `method "${method}" is not allowed on a shared conversation channel`);
 		});
@@ -953,14 +1126,16 @@ export class ShareManager {
 				if (channel.isClosed) return;
 				const projected = sanitizeGuestLiveEvent(ev, { agent: conn.agent, session: conn.session }, this.provider?.redact);
 				if (!projected) return;
-				for (const ref of projected.mediaRefs) conn.allowedMedia.add(ref);
-				if (projected.event.kind === "started") {
-					// Add any task-attached image refs from the newly created task record.
-					const task = this.provider?.transcript(projected.event.taskId)?.task;
-					if (task && task.agent === conn.agent && task.session === conn.session && Array.isArray(task.meta?.images)) {
-						const refs = task.meta.images.map((_, idx) => `task:${task.id}:${idx}`);
-						for (const r of refs) conn.allowedMedia.add(r);
-						if (refs.length) projected.event.images = refs;
+				if (conn.role !== "agent") {
+					for (const ref of projected.mediaRefs) conn.allowedMedia.add(ref);
+					if (projected.event.kind === "started") {
+						// Add any task-attached image refs from the newly created task record.
+						const task = this.provider?.transcript(projected.event.taskId)?.task;
+						if (task && task.agent === conn.agent && task.session === conn.session && Array.isArray(task.meta?.images)) {
+							const refs = task.meta.images.map((_, idx) => `task:${task.id}:${idx}`);
+							for (const r of refs) conn.allowedMedia.add(r);
+							if (refs.length) projected.event.images = refs;
+						}
 					}
 				}
 				channel.notify("share.event", projected.event);

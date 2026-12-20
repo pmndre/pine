@@ -206,6 +206,26 @@ function segmentTurnEntries(turn: GuestShareTurn): TurnSegment[] {
 }
 
 const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTurn }) {
+	if (turn.kind === "join" && turn.joinEvent) {
+		const jp = turn.joinEvent;
+		const text = jp.kind === "remote-agent"
+			? `${jp.name}${jp.hostName ? ` (${jp.hostName})` : ""} joined · sandboxed`
+			: `${jp.name} joined via live reference`;
+		return (
+			<ChatScrollItem messageId={`j-${turn.taskId}`}>
+				<Marker variant="separator" className="justify-center text-xs">
+					<MarkerContent>{text}</MarkerContent>
+				</Marker>
+			</ChatScrollItem>
+		);
+	}
+	if (turn.kind === "guest") {
+		return (
+			<ChatScrollItem messageId={`g-${turn.taskId}`}>
+				<OwnerTurn text={turn.prompt} from={`${turn.participant?.name ?? "Guest"} · Guest`} />
+			</ChatScrollItem>
+		);
+	}
 	const isLive = turn.status === "running" || turn.status === "queued";
 	const segments = segmentTurnEntries(turn);
 	const images = turn.images.map((ref, idx) => ({ name: `image-${idx + 1}`, url: guestMediaUrl(ref) }));
@@ -214,7 +234,7 @@ const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTu
 		<LightboxGroupProvider groupId={`turn-${turn.taskId}`}>
 			{turn.prompt || images.length > 0 ? (
 				<ChatScrollItem messageId={`u-${turn.taskId}`}>
-					<OwnerTurn text={turn.prompt} images={images.length ? images : undefined} />
+					<OwnerTurn text={turn.prompt} from={turn.kind === "room" ? "Host · Room" : undefined} images={images.length ? images : undefined} />
 				</ChatScrollItem>
 			) : null}
 			{segments.map((seg, i) => {
@@ -230,6 +250,16 @@ const GuestTurnView = memo(function GuestTurnView({ turn }: { turn: GuestShareTu
 					<ChatScrollItem key={`a-${turn.taskId}-${i}`} messageId={`a-${turn.taskId}-${i}`}>
 						<Message data-item="answer">
 							<MessageContent>
+								{i === 0 && turn.responder ? (
+									<div className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+										<span className="font-medium text-foreground">{turn.responder.name}</span>
+										{turn.responder.kind === "remote-agent" ? (
+											<span>· {turn.responder.hostName ? `${turn.responder.hostName} · ` : ""}sandboxed</span>
+										) : (
+											<span>· local agent</span>
+										)}
+									</div>
+								) : null}
 								<Markdown text={seg.text} live={isLive && lastSeg} />
 							</MessageContent>
 						</Message>

@@ -1,7 +1,7 @@
 // Where the owner writes: the message, the files that go with it, and under it what the
 // conversation runs on (folder, model, reasoning, mode), each a click away.
 import { Combobox as ComboboxPrimitive } from "@base-ui/react";
-import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArchiveIcon, ArrowRightToLineIcon, ArrowUpIcon, ClockIcon, EyeIcon, LayoutTemplateIcon, MessageCircleQuestionIcon, MessageSquareIcon, MicIcon, PlusIcon, ShieldCheckIcon, SquareIcon, UsersIcon, XIcon } from "lucide-react";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Attachment as Chip, AttachmentAction, AttachmentActions, AttachmentGroup, AttachmentContent, AttachmentDescription, AttachmentMedia, AttachmentTitle, AttachmentTrigger } from "@/components/ui/attachment";
 import { Badge } from "@/components/ui/badge";
@@ -10,7 +10,10 @@ import { Combobox, ComboboxContent, ComboboxGroup, ComboboxItem, ComboboxLabel, 
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Kbd } from "@/components/ui/kbd";
 import { Spinner } from "@/components/ui/spinner";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { AgentAvatar } from "@/components/agent-avatar";
 import { ComposerFooterBar, DraftLoopStrip } from "@/components/composer-footer-bar";
+import { ComposerShareButton } from "@/components/share-popover";
 import { ConversationChip } from "@/components/conversation-chip";
 import { DesignChip, sentDesignChipProps } from "@/components/design-chip";
 import { fileIconOf } from "@/components/file-icon";
@@ -191,8 +194,10 @@ interface Suggestion {
 	about?: string;
 	/** Namespace step ending in `:` (`/skill:`, `/skill:<pack>:`): inserts without a trailing space and opens the next level. */
 	submenu?: boolean;
-	/** `@` completion group: `"design"`, `"conversation"`, or `"file"`. */
-	group?: "design" | "conversation" | "file";
+	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
+	group?: "agent" | "design" | "conversation" | "file";
+	/** Target participant agent when `group === "agent"`. */
+	agentItem?: { id: string; color?: string; initials?: string; main?: boolean; remote?: boolean; shareId?: string; hostName?: string };
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
 	/** Target Design frame when `group === "design"`. */
@@ -711,6 +716,41 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		if (mention) {
 			const query = mention[1].split("#")[0];
 			const q = query.toLowerCase();
+			const agentSuggestions: Suggestion[] = [];
+			if (!isPeer && tab.kind === "chat") {
+				for (const r of store.attachedRemoteAgents(tab.agent, tab.session)) {
+					if (q && !r.remoteAgent.toLowerCase().includes(q) && !r.hostName.toLowerCase().includes(q)) continue;
+					agentSuggestions.push({
+						value: `agent:remote:${r.id}`,
+						label: r.remoteAgent,
+						about: `${r.hostName} · sandboxed`,
+						group: "agent",
+						agentItem: {
+							id: r.remoteAgent,
+							color: r.agentMeta?.color,
+							initials: r.agentMeta?.initials,
+							remote: true,
+							shareId: r.id,
+							hostName: r.hostName,
+						},
+					});
+				}
+				const localList = [...store.agents].sort((a, b) => {
+					if (a.id === tab.agent && b.id !== tab.agent) return 1;
+					if (b.id === tab.agent && a.id !== tab.agent) return -1;
+					return a.id.localeCompare(b.id);
+				});
+				for (const a of localList) {
+					if (q && !a.id.toLowerCase().includes(q) && !(a.description ?? "").toLowerCase().includes(q)) continue;
+					agentSuggestions.push({
+						value: `agent:local:${a.id}`,
+						label: a.id,
+						about: a.id === tab.agent ? "this chat" : (a.description?.trim() || "local agent"),
+						group: "agent",
+						agentItem: { id: a.id, color: a.color, initials: a.initials, main: a.main },
+					});
+				}
+			}
 			const convs: Suggestion[] = store.referenceCandidates(tab, query).slice(0, 8).map((c) => ({
 				value: `conv:${c.agent}:${c.session}`,
 				label: c.title,
@@ -728,8 +768,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 				seen.add(value);
 				attached.push({ value, label: a.name, about: "attached", group: "file" });
 			}
+			const topAgents = agentSuggestions.slice(0, 6);
 			setKind("file");
-			setItems([...attached, ...convs].slice(0, 14));
+			setItems([...topAgents, ...attached, ...convs].slice(0, 14));
 			const id = findId.current;
 			findTimer.current = setTimeout(async () => {
 				const [found, wsRes] = await Promise.all([
@@ -765,13 +806,15 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 					if (designs.length >= 6) break;
 				}
 				const fileList = [...attached, ...files];
-				const keepDesigns = Math.min(designs.length, 4);
-				const keepConvs = Math.min(convs.length, 5);
-				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepDesigns - keepConvs));
+				const keepAgents = Math.min(topAgents.length, 5);
+				const keepDesigns = Math.min(designs.length, 3);
+				const keepConvs = Math.min(convs.length, 4);
+				const takeFiles = Math.min(fileList.length, Math.max(0, 14 - keepAgents - keepDesigns - keepConvs));
 				const next = [
+					...topAgents.slice(0, keepAgents),
 					...fileList.slice(0, takeFiles),
 					...designs.slice(0, keepDesigns),
-					...convs.slice(0, Math.max(0, 14 - takeFiles - keepDesigns)),
+					...convs.slice(0, Math.max(0, 14 - keepAgents - takeFiles - keepDesigns)),
 				];
 				if (next.length) {
 					setKind("file");
@@ -820,6 +863,19 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		const before = text.slice(0, cursor);
 		const after = text.slice(cursor);
 		const activeKind = forcedKind ?? kind;
+		if (s.group === "agent" && s.agentItem) {
+			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
+			const inserted = `${lead}@${s.agentItem.id} `;
+			const whole = inserted + after;
+			if (tab.replyTarget?.kind === "room") {
+				tab.replyTarget = undefined;
+				tab.touch();
+			}
+			set(whole);
+			close();
+			focusAt(el, whole, inserted.length);
+			return;
+		}
 		if ((s.group === "design" && s.designRef) || (s.group === "conversation" && s.ref)) {
 			if (s.group === "design" && s.designRef) tab.addDesignRef(s.designRef);
 			else if (s.ref) store.addReference(tab, s.ref);
@@ -1437,7 +1493,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										? ""
 										: card?.placeholder
 										? card.placeholder
-										: tab.draftSetup?.loop === "goal"
+										: tab.replyTarget?.kind === "room"
+											? `Message room (guests see this; ${tab.agent} stays idle)…`
+											: tab.replyTarget?.kind === "remote-agent"
+												? (() => {
+													const rem = store.remoteShareOf(tab.replyTarget.shareId);
+													return rem ? `Ask @${rem.remoteAgent} (${rem.hostName})…` : `Message ${tab.agent}…`;
+												})()
+												: tab.draftSetup?.loop === "goal"
 											? "What should the agent achieve? It works until a judge says the goal is met"
 											: tab.draftSetup?.loop === "swarm"
 												? "Describe the job for sub-agents to split, execute, and verify…"
@@ -1447,7 +1510,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 														? `Message ${tab.agent} (pauses goal) · /btw asks without pausing`
 														: tab.busy
 															? `Say something to ${tab.agent} · /btw for a side question`
-															: `Message ${tab.agent} · / for commands · @ for files and conversations`
+															: `Message ${tab.agent} · / for commands · @ for agents, files and conversations`
 								}
 								onChange={(e) => {
 									// A key that types ends the listening: what was heard stays, and nothing more is put into the input.
@@ -1481,12 +1544,27 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							<ComboboxList>
 								{kind === "file" ? (
 									(() => {
-										const fileItems = items.filter((s) => s.group !== "conversation" && s.group !== "design");
+										const agentItems = items.filter((s) => s.group === "agent");
+										const fileItems = items.filter((s) => s.group !== "agent" && s.group !== "conversation" && s.group !== "design");
 										const designItems = items.filter((s) => s.group === "design");
 										const convItems = items.filter((s) => s.group === "conversation");
 										let idx = 0;
 										return (
 											<>
+												{agentItems.length ? (
+													<ComboboxGroup data-group="agents">
+														<ComboboxLabel>Agents</ComboboxLabel>
+														{agentItems.map((s) => (
+															<ComboboxItem key={s.value} value={s} index={idx++}>
+																{s.agentItem ? <AgentAvatar agent={s.agentItem} size="xs" /> : null}
+																{s.agentItem?.remote ? <span className="size-1.5 shrink-0 rounded-full bg-add" aria-hidden="true" /> : null}
+																<span data-part="label" className="min-w-0 shrink truncate font-medium">@{s.label}</span>
+																{s.about ? <span className="truncate text-muted-foreground">{s.about}</span> : null}
+															</ComboboxItem>
+														))}
+													</ComboboxGroup>
+												) : null}
+												{agentItems.length && (fileItems.length || designItems.length || convItems.length) ? <ComboboxSeparator /> : null}
 												{fileItems.length ? (
 													<ComboboxGroup data-group="files">
 														<ComboboxLabel>Files</ComboboxLabel>
@@ -1562,6 +1640,53 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 									{tainted ? "Attach" : "Attach or drop files"}
 								</TooltipContent>
 							</HoverTooltip>
+							{!isPeer && tab.kind === "chat" && !untrusted ? <ComposerShareButton tab={tab} /> : null}
+							{!isPeer && tab.kind === "chat" && !untrusted ? (() => {
+								const hasGuests = !tab.isDraft && store.hasChatGuests(tab.agent, tab.session);
+								const remotes = tab.isDraft ? [] : store.attachedRemoteAgents(tab.agent, tab.session);
+								if (!hasGuests && !remotes.length) return null;
+								const activeTarget = tab.replyTarget;
+								const activeVal =
+									activeTarget?.kind === "room" && hasGuests
+										? "room"
+										: activeTarget?.kind === "remote-agent" && remotes.some((r) => r.id === activeTarget.shareId)
+											? `remote:${activeTarget.shareId}`
+											: "self";
+								return (
+									<ToggleGroup
+										aria-label="Message recipient"
+										size="sm"
+										spacing={0}
+										variant="outline"
+										className="h-7 shrink-0"
+										value={[activeVal]}
+										onValueChange={(vals) => {
+											const v = vals[0];
+											if (!v) return;
+											if (v === "room") tab.replyTarget = { kind: "room" };
+											else if (v.startsWith("remote:")) tab.replyTarget = { kind: "remote-agent", shareId: v.slice("remote:".length) };
+											else tab.replyTarget = undefined;
+											tab.touch();
+										}}
+									>
+										{hasGuests ? (
+											<ToggleGroupItem value="room" className="h-7 gap-1 text-xs">
+												<UsersIcon className="size-3!" />
+												<span>Room</span>
+											</ToggleGroupItem>
+										) : null}
+										<ToggleGroupItem value="self" className="h-7 text-xs">
+											{tab.agent}
+										</ToggleGroupItem>
+										{remotes.map((r) => (
+											<ToggleGroupItem key={r.id} value={`remote:${r.id}`} className="h-7 gap-1.5 text-xs">
+												<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
+												<span>{r.remoteAgent}</span>
+											</ToggleGroupItem>
+										))}
+									</ToggleGroup>
+								);
+							})() : null}
 							{tainted ? (
 								<div ref={trustMark} className="flex min-w-0 items-center gap-1 @max-sm/bar:gap-0.5" data-mark="tainted">
 									<HoverTooltip>

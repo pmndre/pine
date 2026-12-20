@@ -1,6 +1,7 @@
 import type { Level } from "./config.ts";
 import type { CallTiming } from "./util.ts";
 import type { DesignTouch, SentDesignChip } from "./design.ts";
+import type { ChatParticipantMeta } from "./live-links.ts";
 import type { SentQuote } from "./quotes.ts";
 import type { SentReference } from "./references.ts";
 /** Where a handler's answer should go: an event on `topic` whose payload is `payload` plus `text`. */
@@ -47,7 +48,7 @@ export interface PublishOptions {
 }
 
 export type TaskStatus = "pending" | "running" | "done" | "failed" | "cancelled";
-export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify";
+export type TaskKind = "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
 
 export interface ImageRef {
 	/** Absolute file path, or base64 data when `data` is set. */
@@ -123,6 +124,14 @@ export interface TaskMeta {
 	from?: { agent: string; session: string; label?: string };
 	/** Name of the remote peer when this task arrived via Pine-to-Pine `delegate`. */
 	peerFrom?: string;
+	/** Isolated guest-agent turn started over a `Share agent` live reference (`~u`, zero tools, strict privacy wall). */
+	guestShare?: true;
+	/** Sender attribution for a guest room turn (`kind: "guest"` or `kind: "room"`). */
+	participant?: ChatParticipantMeta;
+	/** Responder attribution when a prompt in this chat was answered by an invited local or remote agent. */
+	responder?: ChatParticipantMeta;
+	/** Participant join marker (`kind: "join"`). */
+	joinEvent?: ChatParticipantMeta;
 	label?: string;
 	/** Source key used to coalesce bursts of background events from the same source regardless of topic/label variation. */
 	sourceKey?: string;

@@ -9,6 +9,23 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 	let turn = turns.find((t) => t.taskId === ev.taskId);
 	let running = snapshot.running;
 
+	if (ev.kind === "guest_message" || ev.kind === "room_message" || ev.kind === "join_event") {
+		if (!turn) {
+			turns.push({
+				taskId: ev.taskId,
+				kind: ev.kind === "guest_message" ? "guest" : ev.kind === "room_message" ? "room" : "join",
+				prompt: ev.prompt ?? "",
+				at: ev.ts,
+				status: "done",
+				images: [],
+				entries: [],
+				...(ev.participant ? { participant: ev.participant } : {}),
+				...(ev.joinEvent ? { joinEvent: ev.joinEvent } : {}),
+			});
+		}
+		return { ...snapshot, running, turns };
+	}
+
 	if (ev.kind === "started") {
 		running = true;
 		if (!turn) {
@@ -19,12 +36,14 @@ export function applyGuestShareEvent(snapshot: GuestShareSnapshot, ev: GuestShar
 				status: "running",
 				images: ev.images ? [...ev.images] : [],
 				entries: [],
+				...(ev.responder ? { responder: ev.responder } : {}),
 			};
 			turns.push(turn);
 		} else {
 			turn.status = "running";
 			if (ev.prompt !== undefined && !turn.prompt) turn.prompt = ev.prompt;
 			if (ev.images?.length) turn.images = [...ev.images];
+			if (ev.responder && !turn.responder) turn.responder = ev.responder;
 		}
 		return { ...snapshot, running, turns };
 	}

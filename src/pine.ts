@@ -4,13 +4,14 @@ import path from "node:path";
 import { Agent, type Dispatcher, getGlobalDispatcher, Pool, setGlobalDispatcher } from "undici";
 import { AgentManager, NO_MODEL } from "./agents.ts";
 import { Boards } from "./boards.ts";
-import { loadConfig, PINE_ROOT, type PineConfig, sharedFiles } from "./config.ts";
+import { loadConfig, PINE_ROOT, type PineConfig, purposeOf, sharedFiles } from "./config.ts";
 import { seedBundledMcp } from "./mcp-config.ts";
 import { modelOrigins } from "./models.ts";
 import { HttpServer } from "./http.ts";
 import { settleModel } from "./owner.ts";
 import { PeerManager } from "./peers.ts";
 import { PushService } from "./push.ts";
+import { RemoteShareManager } from "./remote-shares.ts";
 import { ShareManager } from "./shares.ts";
 import type { CompleteOptions } from "./router.ts";
 import { Router } from "./router.ts";
@@ -38,6 +39,7 @@ export interface Pine {
 	peers: PeerManager;
 	push: PushService;
 	shares: ShareManager;
+	remoteShares: RemoteShareManager;
 	/** What pine has to tell or ask its owner at a start. */
 	notices: Notices;
 	http?: HttpServer;
@@ -217,6 +219,17 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		log: log.child("shares"),
 		provider: {
 			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			agentMeta: (agentId) => {
+				const a = cfg.agents[agentId];
+				if (!a) return undefined;
+				const desc = purposeOf(a) || a.description || undefined;
+				return {
+					id: a.id,
+					...(a.color ? { color: a.color } : {}),
+					...(a.initials ? { initials: a.initials } : {}),
+					...(desc ? { description: desc } : {}),
+				};
+			},
 			conversationInfo: (agentId, session) => {
 				if (!cfg.agents[agentId]) return undefined;
 				const conv = agents.conversations(agentId, { ephemeral: true }).find((c) => c.session === session);
@@ -237,10 +250,29 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			taskImage: (taskId, idx) => agents.taskImage(taskId, idx),
 			toolImage: (id) => agents.toolImage(id),
 			redact: (text) => redactor.text(text),
+			postGuestMessage: (o) => agents.postGuestMessage(o),
+			onGuestJoined: (grant) => {
+				if (grant.role === "chat" && grant.session) {
+					agents.recordJoinEvent({
+						agent: grant.agent,
+						session: grant.session,
+						participant: { kind: "guest", name: grant.device, grantId: grant.id },
+					});
+				}
+			},
+			askGuestAgent: (o) => agents.askGuestAgent(o),
 		},
 	});
 	startup.defer(() => shares.stop());
+	const remoteShares = new RemoteShareManager({
+		dataDir: cfg.dataDir,
+		identity: peers.identity,
+		bus,
+		log: log.child("remote-shares"),
+	});
+	startup.defer(() => remoteShares.stop());
 	agents.shares = shares;
+	agents.remoteShares = remoteShares;
 	peers.setShareManager(shares);
 	peers.setDelegateExecutor((call) => agents.runPeerDelegate(call));
 	let http: HttpServer | undefined;
@@ -303,7 +335,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	startup.defer(() => stopping.abort());
 
 	if (cfg.http && opts.http !== false) {
-		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, log: log.child("http"), token, notices, tidy: runTidy });
+		http = new HttpServer({ cfg, bus, state, tasks, manager: agents, approvals, sources, schedules: timers, router, peers, push, shares, remoteShares, log: log.child("http"), token, notices, tidy: runTidy });
 		await http.start();
 		const loopbackHost = cfg.http.host === "0.0.0.0" || cfg.http.host === "::" ? "127.0.0.1" : cfg.http.host;
 		peers.setControlTarget({ base: `http://${loopbackHost}:${cfg.http.port}`, token, home: cfg.home, version: pineVersion() });
@@ -327,7 +359,7 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 	const running = startup.move();
 	let stopped: Promise<void> | undefined;
 	return {
-		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, shares, notices, http, token, warnings, complete,
+		cfg, bus, state, tasks, agents, approvals, sources, schedules: timers, peers, push, shares, remoteShares, notices, http, token, warnings, complete,
 		stop: () => (stopped ??= running.disposeAsync()),
 	};
 }

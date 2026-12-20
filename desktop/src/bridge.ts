@@ -1,4 +1,5 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
+import type { ChatParticipantMeta, ShareRole } from "../../src/live-links.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -119,19 +120,35 @@ export interface GuestShareEntry {
 
 export interface GuestShareTurn {
 	taskId: number;
+	kind?: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
 	prompt: string;
 	at: number;
-	status: "queued" | "running" | "done" | "failed" | "cancelled";
+	status: "pending" | "queued" | "running" | "done" | "failed" | "cancelled";
 	images: string[];
 	entries: GuestShareEntry[];
 	answer?: string;
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
 }
 
 export interface GuestShareStreamEvent {
 	seq?: number;
 	ts: number;
-	kind: "started" | "delta" | "thinking" | "tool" | "tool_done" | "message" | "done" | "failed" | "cancelled";
+	kind:
+		| "started"
+		| "delta"
+		| "thinking"
+		| "tool"
+		| "tool_done"
+		| "message"
+		| "done"
+		| "failed"
+		| "cancelled"
+		| "guest_message"
+		| "room_message"
+		| "join_event";
 	taskId: number;
 	prompt?: string;
 	text?: string;
@@ -143,13 +160,17 @@ export interface GuestShareStreamEvent {
 	result?: string;
 	images?: string[];
 	error?: string;
+	participant?: ChatParticipantMeta;
+	responder?: ChatParticipantMeta;
+	joinEvent?: ChatParticipantMeta;
 }
 
 export interface GuestShareSnapshot {
 	shareId: string;
+	role?: ShareRole;
 	title: string;
 	hostName: string;
-	agent: { id: string };
+	agent: { id: string; color?: string; initials?: string; description?: string };
 	session: string;
 	model?: string;
 	folder?: string;

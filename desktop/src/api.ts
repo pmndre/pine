@@ -4,6 +4,8 @@ import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as bu
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
+import type { ChatParticipantMeta, PromptTarget, ShareRole } from "../../src/live-links.ts";
+import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
 
@@ -186,7 +188,7 @@ export interface Task {
 	id: number;
 	agent: string;
 	session: string;
-	kind: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify";
+	kind: "event" | "prompt" | "delegate" | "thread" | "subagent" | "notify" | "guest" | "room" | "join";
 	prompt: string;
 	status: "pending" | "running" | "done" | "failed" | "cancelled";
 	created: number;
@@ -196,7 +198,7 @@ export interface Task {
 	error?: string;
 	parent?: number;
 	depth: number;
-	meta: { images?: unknown[]; label?: string; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[] };
+	meta: { images?: unknown[]; label?: string; model?: string; thinking?: string; used?: { model?: string; thinking?: string }; steered?: number; read?: number; before?: string; compact?: boolean; compaction?: CompactionMeta; suggestedReply?: string; chain?: string[]; from?: { agent: string; session: string; label?: string }; stats?: Stats; trust?: string; quotes?: SentQuote[]; references?: SentReference[]; designChips?: SentDesignChip[]; designTouches?: DesignTouch[]; body?: string; /** The questions the turn asked its owner (`question`), in call order. */ asked?: AskedQuestion[]; participant?: ChatParticipantMeta; responder?: ChatParticipantMeta; joinEvent?: ChatParticipantMeta; guestShare?: true };
 }
 
 export interface TranscriptEntry {
@@ -1303,7 +1305,7 @@ export const api = {
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),
 	// `via`: the answer is read in this app, where a shell code block has a Run button; the agent is told so. The button runs it
 	// in a terminal of this computer, so an agent of another machine's pine is not told (`runs`: false): it has no terminal here.
-	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[], designChips?: SentDesignChip[]) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(designChips?.length ? { designChips } : {}), ...(runs ? { via: "app" } : {}) }),
+	prompt: (agent: string, prompt: string, session: string, attachments?: Array<{ name: string; data: string }>, whenBusy: "steer" | "queue" = "steer", mentions?: string[], quotes?: SentQuote[], runs = true, references?: SentReference[], designChips?: SentDesignChip[], target?: PromptTarget) => post<{ task: number; steered?: number }>(`${a(agent)}/prompt`, { prompt, session, wait: false, attachments, whenBusy, mentions, quotes, ...(references?.length ? { references } : {}), ...(designChips?.length ? { designChips } : {}), ...(runs ? { via: "app" } : {}), ...(target ? { target } : {}) }),
 	transcript: (task: number, full = false) => get<{ task: Task; entries: TranscriptEntry[]; model?: string; thinking?: string }>(`/tasks/${task}/transcript${full ? "?full=1" : ""}`),
 	cancel: (task: number) => post<{ cancelled: boolean }>(`/tasks/${task}/cancel`),
 	sendNow: (task: number) => post<{ sent: boolean }>(`/tasks/${task}/now`),
@@ -1548,10 +1550,16 @@ export const api = {
 	peersCancelChat: (peer: string, agent: string, session: string) => post<{ cancelled: boolean }>("/peers/chat/cancel", { peer, agent, session }),
 	peersDeleteChat: (peer: string, agent: string, session: string) => post<{ deleted: boolean }>("/peers/chat/delete", { peer, agent, session }),
 	shares: () => get<SharesResponse>("/shares"),
-	shareInvite: (agent: string, session: string) => post<CreatedShareInvite>("/shares/invite", { agent, session }),
+	shareInvite: (agent: string, session: string, role: ShareRole = "viewer") => post<CreatedShareInvite>("/shares/invite", { agent, session, role }),
 	shareRevokeInvite: (id: string) => post<{ ok: boolean }>("/shares/invite/revoke", { id }),
 	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
 	shareStop: (agent: string, session: string) => post<{ ok: boolean; revokedGrants: number; revokedInvites: number }>("/shares/stop", { agent, session }),
+	remoteShare: (id: string) => get<RemoteShareSummary>(`/shares/remote/${e(id)}`),
+	remoteShareRedeem: (body: { link: string; displayName?: string; attachTo?: { agent: string; session: string } }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
+	remoteShareConnect: (id: string) => post<RemoteShareSummary>("/shares/remote/connect", { id }),
+	remoteShareSend: (id: string, text: string) => post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/send", { id, text }),
+	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
+	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 };
 
 export type PeerTrust = "owner" | "untrusted";
@@ -1659,11 +1667,20 @@ export interface DirectPeerMessage {
 	ts: number;
 }
 
+export type { ChatParticipantMeta, PromptTarget, ShareRole };
+
+export interface ShareAgentMeta {
+	id: string;
+	color?: string;
+	initials?: string;
+	description?: string;
+}
+
 export interface ShareInviteSummary {
 	id: string;
 	agent: string;
 	session: string;
-	role: "viewer";
+	role: ShareRole;
 	createdAt: number;
 	expiresAt: number;
 }
@@ -1672,7 +1689,7 @@ export interface ShareGrantSummary {
 	id: string;
 	agent: string;
 	session: string;
-	role: "viewer";
+	role: ShareRole;
 	guestId: string;
 	device: string;
 	createdAt: number;
@@ -1688,17 +1705,37 @@ export interface ConversationShareSummary {
 	onlineCount: number;
 }
 
+export interface RemoteShareSummary {
+	id: string;
+	role: ShareRole;
+	grantId: string;
+	hostPeerId: string;
+	hostName: string;
+	remoteAgent: string;
+	remoteSession: string;
+	title: string;
+	agentMeta?: ShareAgentMeta;
+	attachedTo?: { agent: string; session: string };
+	addedAt: number;
+	lastSeenAt: number;
+	online: boolean;
+	revoked?: boolean;
+	snapshot?: GuestShareSnapshot;
+}
+
 export interface SharesResponse {
 	enabled: boolean;
 	webrtc: boolean;
 	shares: ConversationShareSummary[];
+	remote?: RemoteShareSummary[];
+	displayName?: string;
 }
 
 export interface CreatedShareInvite {
 	id: string;
 	agent: string;
 	session: string;
-	role: "viewer";
+	role: ShareRole;
 	link: string;
 	createdAt: number;
 	expiresAt: number;
@@ -1752,6 +1789,8 @@ export const media = {
 	/** An image frame inside a session's or agent's design workspace. */
 	designAsset: (agent: string, workspace: string, file: string, v?: number, opts?: { session?: string; scope?: DesignScope }) =>
 		`${MEDIA_BASE}${a(agent)}/design/asset?workspace=${e(workspace)}&file=${e(file)}${opts?.scope ? `&scope=${e(opts.scope)}` : ""}${opts?.session ? `&session=${e(opts.session)}` : ""}${v ? `&v=${v}` : ""}`,
+	/** An allowlisted image fetched over P2P from a remote live share. */
+	remoteShare: (id: string, ref: string) => `${MEDIA_BASE}/shares/remote/${e(id)}/media?ref=${e(ref)}`,
 };
 
 export { MEDIA_THUMB_WIDTHS, type MediaThumbWidth };

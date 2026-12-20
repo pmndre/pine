@@ -26,15 +26,33 @@ switcher or the command palette) without requiring SSH. The local daemon proxies
 Control API calls and `/events/stream` SSE events over the mutual-Ed25519 `PeerChannel`
 (`/peers/proxy/<name>/...`).
 
-## Read-only conversation sharing
+## Live references and guest sharing
 
-Share a single eligible conversation with any modern browser via a single-use 24 h P2P link
-(`https://<service>/#share=<peerId>.<secret>`). Right-click a conversation in the sidebar and pick
-**Copy Share Link** (or use `POST /shares/invite`). The guest browser pairs its own Ed25519 key over
-WebRTC (`pine-peer`) and receives strictly scoped read-only `share.snapshot` / `share.media` /
-`share.event` updates for that conversation alone — zero server storage, zero daemon tokens, and
-immediate revocation via the conversation's `Shared` header pill or `POST /shares/grant/revoke`.
-Untrusted (`~u`), ephemeral, and direct peer conversations cannot be shared.
+Share a live conversation or a sandboxed agent with someone else using the Share button next to `+`
+in the composer (or `POST /shares/invite`). Every invite is a single-use 24-hour P2P link
+(`https://<service>/#share=<peerId>.<secret>`). Drop the link into any Pine chat, or open it in a
+browser. No accounts, friend lists, or peer permission sheets are involved, and **Settings > Pair**
+stays strictly for your own machines.
+
+| Mode (`role`) | What the recipient gets |
+|---|---|
+| `viewer` | Live read-only view of this single conversation (`share.snapshot`, `share.media`, `share.event`). Opens as a guest tab under **Live · Shared with you** in Pine, or in a browser fallback. |
+| `chat` | Live guest chat in this conversation (`share.post`, up to 8 KB per message, 30 messages/hour per grant). Guest messages appear in the thread without automatically waking your agent; switch between `Room` (human-only) and your agent in the composer, or click **Ask `<agent>`** on a guest turn. |
+| `agent` | Invites your agent as a live participant in someone else's chat (`share.ask`, 30 requests/hour). Works even from a blank draft tab. Each guest runs in an isolated `share-<grantId>~u` untrusted session with zero tools, zero MCP servers, zero extensions, and only public persona files (`AGENTS.md` and `SOUL.md`, never `USER.md`, `MEMORY.md`, `TOOLS.md`, project folders, or `.env`). |
+
+All live references run directly peer-to-peer over WebRTC (`pine-peer`) with mutual Ed25519 keys.
+Redeemed remote references live in `data/shares/remote.json` (separate from `data/peers/peers.json`).
+Revoke any guest, remove an invited remote agent, or stop sharing at any time from the header
+participants pill or `POST /shares/grant/revoke` / `POST /shares/stop`. Untrusted (`~u`), ephemeral,
+and direct peer conversations can't be shared.
+
+## Mentioning agents with `@`
+
+Type `@` in any chat composer to address an invited remote agent or another local agent alongside
+files, designs, and conversations. Sending `@<agent> <message>` runs that agent and places its reply
+directly in the thread under its own avatar and badge (`local agent` or `<host> · sandboxed`). When
+you later reply to the conversation's main agent, it sees recent guest and invited-agent turns since
+its last message, with external guest and remote-agent text clearly marked as untrusted data.
 
 ## Peer settings (`pine.json` & `data/peers/peers.json`)
 

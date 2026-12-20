@@ -3,7 +3,7 @@
 // The parts are shadcn's chat components, composed the way its AI Elements pages show: the thread
 // is Message Scroller, a turn is Message (and Bubble for the owner's), the work of a turn is Trace
 // (Task, Tool, Reasoning, Subagent and Plan), a request is an Item (Confirmation), a note is a Marker.
-import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, MouthIcon, MouthOffIcon, PencilIcon, PlayIcon, QuoteIcon, ReplyIcon, SearchIcon, SettingsIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, BookmarkIcon, BrainIcon, CheckIcon, ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CircleDotIcon, CircleIcon, ClockIcon, CpuIcon, FoldVerticalIcon, GitBranchIcon, InfoIcon, ListChecksIcon, type LucideIcon, MoreHorizontalIcon, MouthIcon, MouthOffIcon, PencilIcon, PlayIcon, QuoteIcon, RadioIcon, ReplyIcon, SearchIcon, SettingsIcon, ShieldCheckIcon, SquareIcon, StarIcon, TargetIcon, TriangleAlertIcon, CopyIcon, Undo2Icon, UsersIcon, XIcon } from "lucide-react";
 import { Fragment, memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { InlineSoundBars } from "@/components/inline-meter";
 import { Sound } from "@/components/sound";
@@ -387,6 +387,7 @@ function OwnerTurnDetails({
 	compact?: boolean;
 }) {
 	const body = text ?? "";
+	const leadingMention = !compact ? body.match(/^(@[a-zA-Z0-9._-]+)(\s+[\s\S]*)$/) : null;
 	const imageSize = compact ? "xs" : undefined;
 	const hasRefsOrDesigns = Boolean(references?.length || designChips?.length);
 	let pinIdx = 0;
@@ -470,7 +471,14 @@ function OwnerTurnDetails({
 					<Bubble align="end" variant="muted">
 						<BubbleContent className="whitespace-pre-wrap select-text">
 							{quotesNode}
-							<LinkedText text={body} where={where} />
+							{leadingMention ? (
+								<>
+									<span className="font-medium text-info">{leadingMention[1]}</span>
+									<LinkedText text={leadingMention[2]} where={where} />
+								</>
+							) : (
+								<LinkedText text={body} where={where} />
+							)}
 						</BubbleContent>
 					</Bubble>
 				)
@@ -1307,17 +1315,107 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 						onBranch={task !== undefined ? () => void (tab.folder ? branchMenu(tab, task) : store.branch(tab.agent, tab.session, task)) : undefined}
 					/>
 				) : undefined;
-			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined ? undefined : () => void branchMenu(tab, task)} footer={steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
+			return <OwnerTurn text={item.text} from={item.from} files={item.files} images={item.images} references={item.references} onOpenReference={(ref) => void store.openTab(ref.agent, ref.session)} designChips={item.designChips} onOpenDesignChip={tab.kind === "chat" ? (chip) => store.focusDesignTarget(tab, { workspace: chip.workspace, scope: chip.scope, file: chip.file || undefined, nodeId: chip.nodeId, selector: chip.selector, lines: chip.lines, source: chip.source }) : undefined} quotes={item.quotes} quoteTask={task ?? steer?.task} onQuote={chat ? (q) => q.source && store.showQuote(tab.key, q.source) : undefined} where={{ agent: tab.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined }} menu={task === undefined || item.roomOnly ? undefined : () => void branchMenu(tab, task)} footer={item.roomOnly ? <span className="inline-flex items-center gap-1 text-xs text-muted-foreground"><UsersIcon className="size-3" />Sent to room</span> : steer ? <SteerLine tab={tab} steer={steer} /> : queuedTask !== undefined ? <QueuedLine tab={tab} task={queuedTask} editable={task !== undefined} /> : undefined} actions={userActions} />;
+		}
+		case "guest": {
+			const chat = tab.kind === "chat";
+			return (
+				<Message align="start" data-item="guest" data-task={item.task}>
+					<MessageContent>
+						<MessageHeader className="flex items-center gap-1.5">
+							<span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-secondary-foreground" aria-hidden="true">
+								{item.name.slice(0, 1).toUpperCase()}
+							</span>
+							<span className="font-medium text-foreground">{item.name}</span>
+							<Badge variant="outline" className="h-4 px-1.5 text-[10px]">Guest</Badge>
+							{item.at ? <span className="text-xs text-muted-foreground">{ago(item.at)}</span> : null}
+						</MessageHeader>
+						<Bubble align="start" variant="outline">
+							<BubbleContent className="whitespace-pre-wrap select-text">
+								<LinkedText text={item.text} />
+							</BubbleContent>
+						</Bubble>
+						<MessageFooter className="gap-1.5 px-0">
+							{chat ? (
+								<Button
+									variant="ghost"
+									size="xs"
+									data-action="ask-agent-about-guest"
+									className="text-muted-foreground hover:text-foreground"
+									onClick={() => store.askAgentAboutGuest(tab, item.name, item.text)}
+								>
+									<ReplyIcon data-icon="inline-start" />
+									Ask {tab.agent}
+								</Button>
+							) : null}
+							<CopyMessageButton text={item.text} />
+						</MessageFooter>
+					</MessageContent>
+				</Message>
+			);
+		}
+		case "join": {
+			const p = item.participant;
+			const isRemoteAgent = p.kind === "remote-agent";
+			return (
+				<Marker variant="separator" data-item="join" className="my-1 justify-center text-xs">
+					<span className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-xs text-muted-foreground">
+						{isRemoteAgent ? (
+							<AgentAvatar agent={{ id: p.name, color: p.color, initials: p.initials }} size="xs" />
+						) : (
+							<RadioIcon className="size-3 text-info" aria-hidden="true" />
+						)}
+						<MarkerContent>
+							{isRemoteAgent
+								? `${p.name}${p.hostName ? ` (${p.hostName})` : ""} joined · sandboxed`
+								: `${p.name} joined via live reference`}
+						</MarkerContent>
+					</span>
+				</Marker>
+			);
 		}
 		case "answer": {
 			const chat = tab.kind === "chat" || tab.kind === "peer-chat";
 			const hasActions = !item.live && Boolean(item.text.trim() || item.at);
 			const touches = item.designTouches;
 			const where = { agent: item.agent, session: tab.kind === "chat" ? tab.session : tab.kind === "peer-chat" ? tab.viewSession : undefined };
+			const responder = item.responder;
+			const localAgentInfo = responder?.kind === "local-agent" ? store.agent(responder.name) : undefined;
+			const responderAvatar = responder
+				? {
+						id: responder.name,
+						color: responder.color ?? localAgentInfo?.color,
+						initials: responder.initials ?? localAgentInfo?.initials,
+						main: localAgentInfo?.main,
+					}
+				: undefined;
+			const bodyNode = <Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />;
 			return (
-				<Message data-item="answer" data-quote-task={item.task} data-quote-part="answer">
+				<Message data-item="answer" data-responder={responder?.kind} data-quote-task={item.task} data-quote-part="answer">
 					<MessageContent>
-						<Markdown text={item.text} live={item.live} where={{ ...where, id: `${tab.id}:${item.id}`, arrived: item.arrived }} />
+						{responder && responderAvatar ? (
+							<MessageHeader className="flex items-center gap-1.5">
+								<AgentAvatar agent={responderAvatar} size="xs" />
+								<span className="font-medium text-foreground">{responder.name}</span>
+								{responder.kind === "remote-agent" ? (
+									<Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground">
+										<ShieldCheckIcon className="size-3 text-info" />
+										<span>{responder.hostName ? `${responder.hostName} · ` : ""}sandboxed</span>
+									</Badge>
+								) : (
+									<Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
+										local agent
+									</Badge>
+								)}
+							</MessageHeader>
+						) : null}
+						{responder?.kind === "remote-agent" ? (
+							<Bubble align="start" variant="outline" className="max-w-full">
+								<BubbleContent className="max-w-full">{bodyNode}</BubbleContent>
+							</Bubble>
+						) : (
+							bodyNode
+						)}
 						{touches?.length ? (
 							<AttachmentGroup
 								className="mt-2 flex-wrap overflow-x-visible mask-none"
