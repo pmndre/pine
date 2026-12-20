@@ -51,7 +51,7 @@ import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
-import { isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
+import { extractMentionedHandles, isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
@@ -806,6 +806,7 @@ export class HttpServer {
 
 				const inSharedChat = Boolean(this.shares?.hasChatGuests(parts[1], sessionName));
 				if (inSharedChat) this.shares?.setHostTyping(parts[1], sessionName, false);
+				const speaker = os.hostname().replace(/\.local$/i, "");
 
 				if (target) {
 					const task = this.manager.submitAddressedTurn({
@@ -815,17 +816,45 @@ export class HttpServer {
 						shown: body.prompt,
 						target,
 					});
+					// If the message also @-mentioned other room agents (e.g. "@dev and @pine-social ..."), wake them after this primary target finishes so they see its reply.
+					if (inSharedChat && target.kind !== "room") {
+						const excludeKey =
+							target.kind === "local-agent"
+								? `host::${target.agent}`
+								: `guest:${target.grantId}:${target.agent}`;
+						void this.manager.wait(task.id).then(
+							() => this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, onlyMentioned: true, excludeKey }),
+							() => {},
+						);
+					}
 					if (target.kind === "room" || body.wait === false) return send(202, { task: task.id });
 					res.setTimeout(0);
 					return send(200, await this.manager.wait(task.id));
 				}
 
+				// Recognize mid-sentence @<own-agent> mentions (e.g. "hey @main your move") as direct mentions too.
+				if (inSharedChat && !directMention) {
+					const ownLower = parts[1].toLowerCase();
+					const mentioned = extractMentionedHandles(body.prompt).map((h) => h.toLowerCase());
+					if (mentioned.some((h) => h === ownLower || h.startsWith(`${ownLower}:`))) {
+						directMention = true;
+					}
+				}
+
 				const ambient = inSharedChat && !directMention;
 				// "steer": if the conversation is working, the message goes into that work instead of waiting behind it.
 				const task = this.manager.submit({ agent: parts[1], prompt: cleanPrompt, shown: cleanPrompt !== body.prompt ? body.prompt : undefined, session: body.session, trust: "owner", kind: "prompt", priority: 10, attachments: Array.isArray(body.attachments) ? body.attachments : undefined, whenBusy: body.whenBusy === "steer" ? "steer" : undefined, mentions: Array.isArray(body.mentions) ? body.mentions : undefined, quotes: quotes?.length ? quotes : undefined, references: references?.length ? references : undefined, designChips: designChips?.length ? designChips : undefined, via: body.via === "app" ? "app" : undefined, ...(ambient ? { ambient: true } : {}), ...(directMention ? { directMention: true } : {}) });
-				if (ambient) {
-					const speaker = os.hostname().replace(/\.local$/i, "");
-					this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, cleanPrompt, { speaker });
+				if (inSharedChat) {
+					if (directMention) {
+						// Multi-@mention (e.g. "@main and @pine-social you two play tic tac toe"): wake secondary mentioned agents right after `main` answers so they see `main`'s move.
+						void this.manager.wait(task.id).then(
+							() => this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker, onlyMentioned: true }),
+							() => {},
+						);
+					} else {
+						// Plain room message (or mid-sentence @mention of another room agent like "um ... @pine-social"): fan out now.
+						this.manager.fanOutAmbientRoomAgents(parts[1], sessionName, body.prompt, { speaker });
+					}
 				}
 				if (body.wait === false) return send(202, { task: task.id, steered: task.meta.steered });
 				res.setTimeout(0);
@@ -1598,6 +1627,14 @@ export class HttpServer {
 						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
 							throw new HttpError(400, "id, agent, and text required");
 						}
+						if (body.wait === false) {
+							void this.remoteShares
+								.askRoomAgent(body.id, body.agent.trim(), body.text.trim(), {
+									...(typeof body.grantId === "string" && body.grantId.trim() ? { grantId: body.grantId.trim() } : {}),
+								})
+								.catch((err) => this.remoteShares?.reportAsyncError(body.id, `@${body.agent.trim()}`, err));
+							return send(202, { ok: true });
+						}
 						res.setTimeout(0);
 						return send(
 							200,
@@ -1610,6 +1647,10 @@ export class HttpServer {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
 						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
 							throw new HttpError(400, "id, agent, and text required");
+						}
+						if (body.wait === false) {
+							await this.remoteShares.startLocalAgent(body.id, body.agent.trim(), body.text.trim());
+							return send(202, { ok: true });
 						}
 						res.setTimeout(0);
 						return send(200, await this.remoteShares.runLocalAgent(body.id, body.agent.trim(), body.text.trim()));

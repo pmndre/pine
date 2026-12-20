@@ -276,6 +276,50 @@ export function matchRoomAgent(
 	return { agent: found, body: (match[2] ?? "").trim() };
 }
 
+/**
+ * Extract all `@<handle>` tokens anywhere in `text` (preceded by start-of-string, whitespace, or
+ * opening punctuation — never emails like `a@b.com`), stripping trailing sentence punctuation.
+ */
+export function extractMentionedHandles(text: string): string[] {
+	if (!text.includes("@")) return [];
+	const seen = new Set<string>();
+	const out: string[] = [];
+	const re = /(?:^|[\s([{"'`])@([A-Za-z0-9][A-Za-z0-9._:-]{0,63})/g;
+	for (const match of text.matchAll(re)) {
+		const cleaned = match[1].replace(/[.,!?;:]+$/, "");
+		if (!cleaned) continue;
+		const key = cleaned.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(cleaned);
+	}
+	return out;
+}
+
+/** Match every `RoomAgentInfo` explicitly `@`-mentioned anywhere in `text` (in mention order, deduplicated). */
+export function matchMentionedRoomAgents(
+	text: string,
+	agents: ReadonlyArray<RoomAgentInfo>,
+): RoomAgentInfo[] {
+	const handles = extractMentionedHandles(text);
+	if (!handles.length || !agents.length) return [];
+	const seen = new Set<string>();
+	const out: RoomAgentInfo[] = [];
+	for (const raw of handles) {
+		const typed = raw.toLowerCase();
+		const found =
+			agents.find((a) => a.qualifiedHandle.toLowerCase() === typed) ??
+			agents.find((a) => a.handle.toLowerCase() === typed) ??
+			agents.find((a) => a.id.toLowerCase() === typed);
+		if (!found) continue;
+		const key = `${found.owner}:${found.grantId ?? ""}:${found.id}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(found);
+	}
+	return out;
+}
+
 /** Check whether a value is a valid `ShareRole`. */
 export function isShareRole(value: unknown): value is ShareRole {
 	return value === "viewer" || value === "chat";

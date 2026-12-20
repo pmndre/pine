@@ -1949,8 +1949,8 @@ export class ShareManager {
 					text: rawText,
 					...(mediaRefs.length ? { media: mediaRefs } : {}),
 				});
-				// Fan out plain human room messages to hot room agents (unless caller marked it addressed, e.g. @agent prompt).
-				const skipAmbient = Boolean(p.addressed) || !rawText || rawText.startsWith("@");
+				// Fan out human room messages to room agents (only skip when caller already ran the addressed turn via `addressed: true`).
+				const skipAmbient = Boolean(p.addressed) || !rawText;
 				if (!skipAmbient) {
 					try {
 						this.provider.onGuestRoomMessage?.({

@@ -8,7 +8,16 @@ import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
 import { guestShareInstructionPaths, guestShareProfile, isGuestShareSession } from "../src/agents.ts";
-import { buildRoomAgents, formatHotRoomInstruction, matchRoomAgent, parseAddressedMention, parseLiveShareLink, SHARE_MEDIA_PREFIX } from "../src/live-links.ts";
+import {
+	buildRoomAgents,
+	extractMentionedHandles,
+	formatHotRoomInstruction,
+	matchMentionedRoomAgents,
+	matchRoomAgent,
+	parseAddressedMention,
+	parseLiveShareLink,
+	SHARE_MEDIA_PREFIX,
+} from "../src/live-links.ts";
 import { RemoteShareManager } from "../src/remote-shares.ts";
 import {
 	DEFAULT_SHARE_ASK_RATE,
@@ -689,6 +698,14 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		assert.equal(roster[2].handle, "main:antoine");
 		assert.equal(matchRoomAgent("@dev:paul hi", roster)?.agent.id, "dev");
 		assert.equal(matchRoomAgent("@main:antoine clone it", roster)?.agent.grantId, "g1");
+		assert.deepEqual(
+			extractMentionedHandles("@main:paul and @main:antoine play tic tac toe, email foo@bar.com, um ... @dev!"),
+			["main:paul", "main:antoine", "dev"],
+		);
+		assert.deepEqual(
+			matchMentionedRoomAgents("um ... @main:antoine and @dev?", roster).map((a) => a.handle),
+			["main:antoine", "dev"],
+		);
 	});
 
 	it("never attaches earlier assistant replies to synthetic join/guest/room turns in snapshots", async () => {

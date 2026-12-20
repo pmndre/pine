@@ -1568,14 +1568,15 @@ export const api = {
 	remoteShareUpload: (id: string, data: string) =>
 		post<{ file: string; ref: string; urlToken: string; mime: string }>("/shares/remote/upload", { id, data }),
 	remoteShareAsk: (id: string, agent: string, text: string, grantId?: string) =>
-		post<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>("/shares/remote/ask", {
+		post<{ ok: boolean; answer?: string; taskId?: number; agent?: string; hostName?: string }>("/shares/remote/ask", {
 			id,
 			agent,
 			text,
+			wait: false,
 			...(grantId ? { grantId } : {}),
 		}),
 	remoteShareRunLocal: (id: string, agent: string, text: string) =>
-		post<{ ok: boolean; answer: string; taskId: number }>("/shares/remote/run-local", { id, agent, text }),
+		post<{ ok: boolean; answer?: string; taskId?: number }>("/shares/remote/run-local", { id, agent, text, wait: false }),
 	remoteShareTyping: (id: string, active: boolean) => post<{ ok: boolean }>("/shares/remote/typing", { id, active }),
 	remoteShareSeen: (id: string, taskId: number) => post<{ ok: boolean }>("/shares/remote/seen", { id, taskId }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),

@@ -12674,6 +12674,10 @@ export class Store extends Model {
 		if (e.topic === "pine/remote-share-event" && typeof p?.id === "string") {
 			const id = p.id as string;
 			const cur = this.liveShareSnapshots.get(id);
+			if (p.kind === "error" && typeof p.message === "string" && p.message) {
+				this.flash(p.message, "warn", 6000);
+				return;
+			}
 			if (p.kind === "presence" && p.presence && typeof p.presence === "object") {
 				this.applyRoomPresence(`live:${id}`, p.presence as SharePresenceEvent);
 				return;
@@ -13221,9 +13225,18 @@ export class Store extends Model {
 			return;
 		}
 		// A message sent to another conversation runs live in that conversation's own tab (depth 0) AND as a child in the caller tab (depth > 0).
-		const own = this.tabs.find((t) => t.kind === "chat" && t.agent === p.agent && t.session === p.session && t.roots.has(p.task));
-		if (own && allow(own)) this.live(own, kind, p, 0);
-		else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
+		// Completed shared-room replies (`postRoomAgentTurn`) publish `done` with `responder` without a prior `started` event, so attach them directly to the matching open tab.
+		const own = this.tabs.find(
+			(t) =>
+				t.kind === "chat" &&
+				t.agent === p.agent &&
+				t.session === p.session &&
+				(t.roots.has(p.task) || (kind === "done" && Boolean(p.responder))),
+		);
+		if (own && allow(own)) {
+			if (kind === "done" && p.responder) own.roots.add(p.task);
+			this.live(own, kind, p, 0);
+		} else if (!own && (kind === "done" || kind === "failed") && isConversationTurn(p)) void this.refreshConversations(p.agent);
 		const caller = this.tabFor(p);
 		if (caller && caller !== own && allow(caller)) this.live(caller, kind, p, p.depth ?? 0);
 	}

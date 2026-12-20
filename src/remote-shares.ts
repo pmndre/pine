@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
+	extractMentionedHandles,
 	formatHotRoomInstruction,
 	isShareRole,
 	parseLiveShareLink,
@@ -697,14 +698,25 @@ export class RemoteShareManager {
 			name: this.guestDisplayName,
 			...(cleanMedia?.length ? { media: cleanMedia } : {}),
 		});
-		// Hot local brought agents hear their owner's plain room messages (strict NO_REPLY default, zero phantom Working).
-		if (text.trim() && !text.startsWith("@") && rec.broughtAgents?.length && this.provider?.runLocalAgentInRoom) {
+		// Hot local brought agents hear their owner's room messages (direct if @-mentioned anywhere in text, else strict NO_REPLY ambient).
+		if (text.trim() && rec.broughtAgents?.length && this.provider?.runLocalAgentInRoom) {
+			const mentioned = new Set(extractMentionedHandles(text).map((h) => h.toLowerCase()));
 			for (const localAgent of rec.broughtAgents.slice(0, 4)) {
 				if (!this.provider.hasAgent(localAgent)) continue;
-				void this.runAmbientLocalAgent(rec, channel, localAgent, text);
+				const lower = localAgent.toLowerCase();
+				const isDirect = mentioned.has(lower) || [...mentioned].some((m) => m.startsWith(`${lower}:`));
+				if (text.startsWith("@") && !isDirect) continue;
+				void this.runAmbientLocalAgent(rec, channel, localAgent, text, isDirect);
 			}
 		}
 		return res;
+	}
+
+	/** Surface an asynchronous room-agent failure to the guest UI and daemon log. */
+	reportAsyncError(id: string, label: string, err: unknown): void {
+		const msg = `${label}: ${errText(err)}`;
+		this.log?.warn?.(`remote share ${id} ${msg}`);
+		this.bus?.publish("pine/remote-share-event", { id, kind: "error", message: msg }, { source: "shares", persist: false });
 	}
 
 	private async runAmbientLocalAgent(
@@ -712,6 +724,7 @@ export class RemoteShareManager {
 		channel: PeerChannel,
 		localAgent: string,
 		text: string,
+		directMention = false,
 	): Promise<void> {
 		if (!this.provider?.runLocalAgentInRoom || channel.isClosed) return;
 		let markedWorking = false;
@@ -720,6 +733,7 @@ export class RemoteShareManager {
 			markedWorking = true;
 			channel.notify("share.agent_working", { agent: localAgent, active: true });
 		};
+		if (directMention) markWorking();
 		const roomInstruction = formatHotRoomInstruction({
 			myName: localAgent,
 			myOwner: this.guestDisplayName,
@@ -727,7 +741,8 @@ export class RemoteShareManager {
 			hostName: rec.hostName,
 			guests: [this.guestDisplayName],
 			roomAgents: rec.lastSnapshot?.agents,
-			ambient: true,
+			ambient: !directMention,
+			directMention,
 			speakerName: this.guestDisplayName,
 		});
 		try {
@@ -739,17 +754,23 @@ export class RemoteShareManager {
 				text,
 				snapshot: rec.lastSnapshot,
 				roomInstruction,
-				ambient: true,
-				onSpoke: markWorking,
+				ambient: !directMention,
+				...(directMention ? {} : { onSpoke: markWorking }),
 			});
-			if (localRes.silent || silent(localRes.answer) || !localRes.answer.trim()) return;
+			if (localRes.silent || silent(localRes.answer) || !localRes.answer.trim()) {
+				if (directMention) {
+					this.reportAsyncError(rec.id, `@${localAgent}`, new Error("agent returned an empty reply"));
+				}
+				return;
+			}
 			const redacted = this.provider.redact ? this.provider.redact(localRes.answer) : localRes.answer;
 			const answer = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, channel);
 			if (!channel.isClosed) {
 				await channel.call("share.post_agent", { agent: localAgent, answer });
 			}
 		} catch (err) {
-			this.log?.debug?.(`ambient local agent ${localAgent} skipped: ${errText(err)}`);
+			if (directMention) this.reportAsyncError(rec.id, `@${localAgent}`, err);
+			else this.log?.debug?.(`ambient local agent ${localAgent} skipped: ${errText(err)}`);
 		} finally {
 			if (markedWorking && !channel.isClosed) {
 				channel.notify("share.agent_working", { agent: localAgent, active: false });
@@ -791,6 +812,18 @@ export class RemoteShareManager {
 	}
 
 	/**
+	 * Join `localAgent` to a `"chat"` room, post the owner's `@localAgent ...` prompt synchronously,
+	 * and kick off the local agent run + `share.post_agent` asynchronously (avoids 30 s HTTP timeouts).
+	 */
+	async startLocalAgent(id: string, localAgent: string, text: string): Promise<{ ok: boolean }> {
+		const { rec, channel } = await this.prepareLocalAgentRun(id, localAgent, text);
+		void this.finishLocalAgentRun(rec, channel, localAgent, text).catch((err) => {
+			this.reportAsyncError(id, `@${localAgent}`, err);
+		});
+		return { ok: true };
+	}
+
+	/**
 	 * Bring one of the local owner's own agents into a `"chat"` room, run it locally with owner trust
 	 * & approvals, and post its redacted reply into the room (making it symmetrically `@`-able by others in the room).
 	 */
@@ -799,6 +832,15 @@ export class RemoteShareManager {
 		localAgent: string,
 		text: string,
 	): Promise<{ ok: boolean; answer: string; taskId: number }> {
+		const { rec, channel } = await this.prepareLocalAgentRun(id, localAgent, text);
+		return this.finishLocalAgentRun(rec, channel, localAgent, text);
+	}
+
+	private async prepareLocalAgentRun(
+		id: string,
+		localAgent: string,
+		text: string,
+	): Promise<{ rec: RemoteShareRecord; channel: PeerChannel }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
 		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
@@ -828,7 +870,15 @@ export class RemoteShareManager {
 			name: this.guestDisplayName,
 			addressed: true,
 		});
+		return { rec, channel };
+	}
 
+	private async finishLocalAgentRun(
+		rec: RemoteShareRecord,
+		channel: PeerChannel,
+		localAgent: string,
+		text: string,
+	): Promise<{ ok: boolean; answer: string; taskId: number }> {
 		channel.notify("share.agent_working", { agent: localAgent, active: true });
 		try {
 			const roomInstruction = formatHotRoomInstruction({
@@ -839,8 +889,8 @@ export class RemoteShareManager {
 				ambient: false,
 				directMention: true,
 			});
-			const localRes = await this.provider.runLocalAgentInRoom({
-				shareId: id,
+			const localRes = await this.provider!.runLocalAgentInRoom!({
+				shareId: rec.id,
 				hostName: rec.hostName,
 				roomTitle: rec.title,
 				agent: localAgent,
@@ -848,8 +898,11 @@ export class RemoteShareManager {
 				snapshot: rec.lastSnapshot,
 				roomInstruction,
 			});
-			const redacted = this.provider.redact ? this.provider.redact(localRes.answer) : localRes.answer;
-			const answer = await this.uploadAnswerMedia(redacted, localAgent, `room-${id}`, channel);
+			if (localRes.silent || !localRes.answer.trim()) {
+				throw new PeerError("internal", `${localAgent} returned an empty reply`);
+			}
+			const redacted = this.provider!.redact ? this.provider!.redact(localRes.answer) : localRes.answer;
+			const answer = await this.uploadAnswerMedia(redacted, localAgent, `room-${rec.id}`, channel);
 			await channel.call("share.post_agent", {
 				agent: localAgent,
 				answer,

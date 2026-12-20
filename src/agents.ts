@@ -61,7 +61,7 @@ import { type HandedFile, handedText, placeFiles } from "./handover.ts";
 import type { IncomingDelegateCall, PeerManager } from "./peers.ts";
 import { type GuestSnapshot, MAX_HOT_ROOM_AGENTS, MAX_SHARE_MEDIA_BYTES, type ShareManager, sniffShareMedia } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
-import { type ChatParticipantMeta, formatHotRoomInstruction, type PromptTarget } from "./live-links.ts";
+import { type ChatParticipantMeta, formatHotRoomInstruction, matchMentionedRoomAgents, type PromptTarget } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import { webOptions as searchOptions } from "./search.ts";
 import type { SourceHost } from "./sources.ts";
@@ -8663,6 +8663,13 @@ export class AgentManager {
 	private sharedTurnsBridge(agentId: string, session: string, excludeTaskId?: number): { note: string; ids: number[] } {
 		const recent = this.tasks.list({ agent: agentId, session, limit: 60 }).reverse();
 		const alreadyBridged = new Set<number>();
+		// When re-checking for late-arriving turns right before `execute()`, keep everything already bridged at `submit()`.
+		if (excludeTaskId !== undefined) {
+			const selfBridged = this.tasks.get(excludeTaskId)?.meta?.bridgedIds;
+			if (Array.isArray(selfBridged)) {
+				for (const id of selfBridged) alreadyBridged.add(id);
+			}
+		}
 		let lastLegacyOwn: Task | undefined;
 		for (const t of recent) {
 			if (t.id === excludeTaskId) continue;
@@ -9034,15 +9041,21 @@ export class AgentManager {
 	}
 
 	/**
-	 * Fan out a plain human message in a shared `"chat"` room to all other hot room agents
-	 * (strict NO_REPLY default, zero phantom Working spinner until an agent speaks, loop-proof:
-	 * never invoked on agent replies).
+	 * Fan out a human message in a shared `"chat"` room to other room agents:
+	 * - Any room agent explicitly `@`-mentioned anywhere in `text` runs with `directMention: true` (`ambient: false`, forced reply).
+	 * - Other room agents (when `!opts.onlyMentioned`) run with `ambient: true` (strict `NO_REPLY` default, zero phantom Working spinner).
+	 * Loop-proof: never invoked on agent replies.
 	 */
 	fanOutAmbientRoomAgents(
 		agentId: string,
 		session: string,
 		text: string,
-		opts: { speaker: string; fromGuestGrantId?: string },
+		opts: {
+			speaker: string;
+			fromGuestGrantId?: string;
+			onlyMentioned?: boolean;
+			excludeKey?: string;
+		},
 	): void {
 		if (!this.shares || !text.trim()) return;
 		const roster = this.shares.roomAgents(agentId, session);
@@ -9052,13 +9065,20 @@ export class AgentManager {
 		const guests = this.shares.guestNames(agentId, session);
 		const isFromGuest = Boolean(opts.fromGuestGrantId);
 
-		// For guest plain messages, guard ambient fan-out with a dedicated hourly cap.
-		if (isFromGuest && !this.shares.consumeAmbientRate(agentId, session)) return;
+		const keyOf = (a: { owner: string; grantId?: string; id: string }) => `${a.owner}:${a.grantId ?? ""}:${a.id}`;
+		const mentioned = matchMentionedRoomAgents(text, roster);
+		const directKeys = new Set(mentioned.map(keyOf));
+
+		// For guest plain messages without direct mentions, guard ambient fan-out with a dedicated hourly cap.
+		if (isFromGuest && !directKeys.size && !this.shares.consumeAmbientRate(agentId, session)) return;
 
 		const candidates = roster
 			.filter((a) => {
+				const k = keyOf(a);
+				if (opts.excludeKey && k === opts.excludeKey) return false;
+				if (opts.onlyMentioned && !directKeys.has(k)) return false;
 				if (a.owner === "host") {
-					// When owner spoke, the primary owning agent `agentId` is already running directly via submit(ambient: true).
+					// When owner spoke, the primary owning agent `agentId` is already running directly via submit().
 					if (!isFromGuest && a.id === agentId) return false;
 					return Boolean(this.cfg.agents[a.id]);
 				}
@@ -9073,6 +9093,7 @@ export class AgentManager {
 		const roomContext = this.roomContextForGuest(agentId, session);
 
 		for (const candidate of candidates) {
+			const isDirect = directKeys.has(keyOf(candidate));
 			const roomInstruction = formatHotRoomInstruction({
 				myName: candidate.id,
 				myOwner: candidate.ownerName,
@@ -9080,7 +9101,8 @@ export class AgentManager {
 				hostName,
 				guests,
 				roomAgents: roster,
-				ambient: true,
+				ambient: !isDirect,
+				directMention: isDirect,
 				speakerName: opts.speaker,
 			});
 
@@ -9097,6 +9119,7 @@ export class AgentManager {
 							marked = true;
 							this.shares?.setRoomAgentWorking(agentId, session, { agentId: targetCfg.id, ownerName: hostName, active: true });
 						};
+						if (isDirect) markWorking();
 						try {
 							const res = await this.askGuestAgent({
 								agent: targetCfg.id,
@@ -9105,8 +9128,8 @@ export class AgentManager {
 								text,
 								roomContext,
 								roomInstruction,
-								ambient: true,
-								onSpoke: markWorking,
+								ambient: !isDirect,
+								...(isDirect ? {} : { onSpoke: markWorking }),
 								signal: AbortSignal.timeout(90_000),
 							});
 							if (res.silent || silent(res.answer) || !res.answer.trim()) return;
@@ -9127,7 +9150,8 @@ export class AgentManager {
 								trust: "untrusted",
 							});
 						} catch (err) {
-							this.log.debug(`ambient host agent ${targetCfg.id} skipped: ${errText(err)}`);
+							if (isDirect) this.log.warn(`room host agent ${targetCfg.id} failed: ${errText(err)}`);
+							else this.log.debug(`ambient host agent ${targetCfg.id} skipped: ${errText(err)}`);
 						} finally {
 							if (marked) {
 								this.shares?.setRoomAgentWorking(agentId, session, { agentId: targetCfg.id, ownerName: hostName, active: false });
@@ -9135,7 +9159,7 @@ export class AgentManager {
 						}
 					})();
 				} else {
-					// Owner-triggered other local host agent (already invited to this room): runs with owner trust, drops NO_REPLY silently.
+					// Owner-triggered other local host agent (already invited to this room): runs with owner trust.
 					void (async () => {
 						let marked = false;
 						const markWorking = () => {
@@ -9143,6 +9167,7 @@ export class AgentManager {
 							marked = true;
 							this.shares?.setRoomAgentWorking(agentId, session, { agentId: targetCfg.id, ownerName: hostName, active: true });
 						};
+						if (isDirect) markWorking();
 						const recap = this.recentTranscriptForInvited(agentId, session, 0);
 						const parts: string[] = [roomInstruction];
 						if (recap) parts.push(`[Recent messages in shared room "${roomTitle}":\n${recap}]`);
@@ -9154,20 +9179,22 @@ export class AgentManager {
 							shown: text,
 							kind: "delegate",
 							trust: "owner",
-							priority: 5,
-							ambient: true,
+							priority: isDirect ? 10 : 5,
+							ambient: !isDirect,
 							label: truncate(`Room ${roomTitle}: ${text}`, 80),
 						});
 						let unsub: (() => void) | undefined;
-						unsub = this.bus.subscribe(`agent/${targetCfg.id}/#`, (ev) => {
-							const tail = ev.topic.split("/")[2];
-							if (tail !== "delta" && tail !== "tool") return;
-							const p = ev.payload as Record<string, unknown> | undefined;
-							if (p?.task !== child.id) return;
-							unsub?.();
-							unsub = undefined;
-							markWorking();
-						});
+						if (!isDirect) {
+							unsub = this.bus.subscribe(`agent/${targetCfg.id}/#`, (ev) => {
+								const tail = ev.topic.split("/")[2];
+								if (tail !== "delta" && tail !== "tool") return;
+								const p = ev.payload as Record<string, unknown> | undefined;
+								if (p?.task !== child.id) return;
+								unsub?.();
+								unsub = undefined;
+								markWorking();
+							});
+						}
 						try {
 							const res = await this.wait(child.id);
 							if (res.status !== "done" || silent(res.text) || !res.text.trim()) return;
@@ -9186,7 +9213,8 @@ export class AgentManager {
 								trust: "owner",
 							});
 						} catch (err) {
-							this.log.debug(`ambient local agent ${targetCfg.id} skipped: ${errText(err)}`);
+							if (isDirect) this.log.warn(`room local agent ${targetCfg.id} failed: ${errText(err)}`);
+							else this.log.debug(`ambient local agent ${targetCfg.id} skipped: ${errText(err)}`);
 						} finally {
 							unsub?.();
 							if (marked) {
@@ -9198,7 +9226,7 @@ export class AgentManager {
 				continue;
 			}
 
-			// Guest-brought remote agent: reverse RPC `guest.ask` with `ambient: true` (sandboxed on guest's Pine).
+			// Guest-brought remote agent: reverse RPC `guest.ask` (sandboxed on guest's Pine).
 			if (candidate.grantId) {
 				const grantId = candidate.grantId;
 				void (async () => {
@@ -9212,7 +9240,7 @@ export class AgentManager {
 							from: opts.speaker,
 							roomContext,
 							roomInstruction,
-							ambient: true,
+							ambient: !isDirect,
 							signal: AbortSignal.timeout(90_000),
 						});
 						if (res.silent || silent(res.answer) || !res.answer.trim()) return;
@@ -9233,7 +9261,8 @@ export class AgentManager {
 							trust: "untrusted",
 						});
 					} catch (err) {
-						this.log.debug(`ambient guest agent ${candidate.id} skipped: ${errText(err)}`);
+						if (isDirect) this.log.warn(`room guest agent ${candidate.id} failed: ${errText(err)}`);
+						else this.log.debug(`ambient guest agent ${candidate.id} skipped: ${errText(err)}`);
 					}
 				})();
 			}
