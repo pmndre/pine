@@ -3614,6 +3614,36 @@ export class Store extends Model {
 		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
 	}
 
+	/** Live participants currently connected to `(agent, session)` (human guests + online attached remote agents). */
+	sessionLiveCount(agent: string, session: string): number {
+		const guests = this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
+		const remotes = this.attachedRemoteAgents(agent, session).filter((r) => r.online).length;
+		return guests + remotes;
+	}
+
+	/** Whether `(agent, session)` has any active share, pending invite, or attached remote agent. */
+	sessionHasShared(agent: string, session: string): boolean {
+		return this.isShared(agent, session) || this.attachedRemoteAgents(agent, session).length > 0;
+	}
+
+	/** Live participants across an agent's sessions (optionally scoped to `sessions`) plus any live agent-level guests. */
+	agentLiveCount(agent: string, sessions?: string[]): number {
+		const allowed = sessions ? new Set(sessions) : undefined;
+		let total = this.shares.get(`${agent}:`)?.onlineCount ?? 0;
+		for (const share of this.shares.values()) {
+			if (share.agent !== agent || !share.session) continue;
+			if (allowed && !allowed.has(share.session)) continue;
+			total += share.onlineCount;
+		}
+		for (const r of this.remoteShares) {
+			if (r.role !== "agent" || r.revoked || !r.online) continue;
+			if (r.attachedTo?.agent !== agent) continue;
+			if (allowed && !allowed.has(r.attachedTo.session)) continue;
+			total += 1;
+		}
+		return total;
+	}
+
 	hasChatGuests(agent: string, session: string): boolean {
 		const s = this.shares.get(`${agent}:${session}`);
 		if (!s) return false;

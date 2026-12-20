@@ -588,10 +588,9 @@ export function ComposerShareButton({ tab }: { tab: Tab }) {
 	const [open, setOpen] = useState(false);
 	const share = tab.isDraft ? undefined : s.shareOf(tab.agent, tab.session);
 	const agentShare = s.agentShareOf(tab.agent);
-	const attachedRemotes = tab.isDraft ? [] : s.attachedRemoteAgents(tab.agent, tab.session);
 	const hasLive = Boolean(
-		(share && (share.onlineCount > 0 || share.grants.length > 0)) ||
-			attachedRemotes.length > 0,
+		(!tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0) ||
+			(agentShare?.onlineCount ?? 0) > 0,
 	);
 
 	const trigger = (
@@ -667,7 +666,7 @@ export function ConversationShareControl({ agent, session }: { agent: string; se
 	if (!hasShare && !hasRemotes) return null;
 
 	const grants = share?.grants ?? [];
-	const hasOnline = (share?.onlineCount ?? 0) > 0 || attachedRemotes.length > 0;
+	const hasOnline = s.sessionLiveCount(agent, session) > 0;
 	const names: string[] = [agent];
 	for (const r of attachedRemotes) names.push(r.remoteAgent);
 	for (const g of grants) names.push(g.device);
