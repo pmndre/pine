@@ -50,7 +50,7 @@ import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
 import type { RemoteShareManager } from "./remote-shares.ts";
-import { isShareRole, parseAddressedMention, type PromptTarget } from "./live-links.ts";
+import { isShareRole, matchRoomAgent, parseAddressedMention, type PromptTarget } from "./live-links.ts";
 import { PeerError } from "./peer-protocol.ts";
 import type { PushService } from "./push.ts";
 import { pineVersion } from "./service.ts";
@@ -764,22 +764,19 @@ export class HttpServer {
 					const t = body.target as Record<string, unknown>;
 					if (t.kind === "room") target = { kind: "room" };
 					else if (t.kind === "local-agent" && typeof t.agent === "string" && t.agent.trim()) target = { kind: "local-agent", agent: t.agent.trim() };
-					else if (t.kind === "remote-agent" && typeof t.shareId === "string" && t.shareId.trim()) target = { kind: "remote-agent", shareId: t.shareId.trim() };
-					else throw new HttpError(400, "invalid prompt target");
+					else if (t.kind === "guest-agent" && typeof t.grantId === "string" && t.grantId.trim() && typeof t.agent === "string" && t.agent.trim()) {
+						target = { kind: "guest-agent", grantId: t.grantId.trim(), agent: t.agent.trim() };
+					} else throw new HttpError(400, "invalid prompt target");
 				}
 				let cleanPrompt = body.prompt;
-				const attachedRemotes = this.remoteShares?.attachedTo(parts[1], sessionName) ?? [];
+				const roomGuests = this.shares?.roomGuestAgents(parts[1], sessionName) ?? [];
 				if (!target && body.prompt.trimStart().startsWith("@")) {
-					const remoteHandles = attachedRemotes.map((r) => r.remoteAgent);
-					const localHandles = Object.keys(this.cfg.agents);
-					const matchedRemote = parseAddressedMention(body.prompt, remoteHandles);
-					if (matchedRemote && matchedRemote.body) {
-						const rem = attachedRemotes.find((r) => r.remoteAgent.toLowerCase() === matchedRemote.handle.toLowerCase());
-						if (rem) {
-							target = { kind: "remote-agent", shareId: rem.id };
-							cleanPrompt = matchedRemote.body;
-						}
+					const matchedGuest = matchRoomAgent(body.prompt, roomGuests);
+					if (matchedGuest && matchedGuest.body && matchedGuest.agent.grantId) {
+						target = { kind: "guest-agent", grantId: matchedGuest.agent.grantId, agent: matchedGuest.agent.id };
+						cleanPrompt = matchedGuest.body;
 					} else {
+						const localHandles = Object.keys(this.cfg.agents);
 						const matchedLocal = parseAddressedMention(body.prompt, localHandles);
 						if (matchedLocal && matchedLocal.body) {
 							if (matchedLocal.handle !== parts[1]) {
@@ -797,11 +794,11 @@ export class HttpServer {
 				} else if (target?.kind === "local-agent") {
 					const matched = parseAddressedMention(body.prompt, [target.agent]);
 					if (matched?.body) cleanPrompt = matched.body;
-				} else if (target?.kind === "remote-agent") {
-					const shareId = target.shareId;
-					const rem = attachedRemotes.find((r) => r.id === shareId);
-					if (rem) {
-						const matched = parseAddressedMention(body.prompt, [rem.remoteAgent]);
+				} else if (target?.kind === "guest-agent") {
+					const gt = target;
+					const g = roomGuests.find((a) => a.grantId === gt.grantId && a.id === gt.agent);
+					if (g) {
+						const matched = matchRoomAgent(body.prompt, [g]);
 						if (matched?.body) cleanPrompt = matched.body;
 					}
 				}
@@ -1511,10 +1508,10 @@ export class HttpServer {
 				try {
 					if (url.pathname === "/shares/invite") {
 						const role = body.role === undefined ? "viewer" : isShareRole(body.role) ? body.role : undefined;
-						if (!role) throw new HttpError(400, 'role must be "viewer", "chat", or "agent"');
+						if (!role) throw new HttpError(400, 'role must be "viewer" or "chat"');
 						if (typeof body.agent !== "string" || !body.agent) throw new HttpError(400, "agent required");
 						const session = typeof body.session === "string" ? body.session : "";
-						if (role !== "agent" && !session) throw new HttpError(400, "session required");
+						if (!session) throw new HttpError(400, "session required");
 						const host = this.peers.ensureMeetHostForShares();
 						const invite = this.shares.createInvite(body.agent, session, { ...host, role });
 						return send(200, invite);
@@ -1534,31 +1531,10 @@ export class HttpServer {
 					if (url.pathname === "/shares/remote/redeem") {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
 						if (typeof body.link !== "string" || !body.link.trim()) throw new HttpError(400, "link required");
-						const attachTo =
-							body.attachTo && typeof body.attachTo === "object" && typeof body.attachTo.agent === "string" && typeof body.attachTo.session === "string"
-								? { agent: body.attachTo.agent, session: body.attachTo.session }
-								: undefined;
 						res.setTimeout(0);
 						const item = await this.remoteShares.redeem(body.link, {
 							...(typeof body.displayName === "string" && body.displayName.trim() ? { displayName: body.displayName } : {}),
-							...(attachTo ? { attachTo } : {}),
 						});
-						if (item.role === "agent" && item.attachedTo && this.cfg.agents[item.attachedTo.agent]) {
-							this.manager.recordJoinEvent({
-								agent: item.attachedTo.agent,
-								session: item.attachedTo.session,
-								participant: {
-									kind: "remote-agent",
-									name: item.remoteAgent,
-									agentId: item.remoteAgent,
-									hostName: item.hostName,
-									shareId: item.id,
-									...(item.agentMeta?.color ? { color: item.agentMeta.color } : {}),
-									...(item.agentMeta?.initials ? { initials: item.agentMeta.initials } : {}),
-									sandboxed: true,
-								},
-							});
-						}
 						return send(200, item);
 					}
 					if (url.pathname === "/shares/remote/connect") {
@@ -1572,6 +1548,27 @@ export class HttpServer {
 						if (typeof body.id !== "string" || typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "id and text required");
 						res.setTimeout(0);
 						return send(200, await this.remoteShares.post(body.id, body.text.trim()));
+					}
+					if (url.pathname === "/shares/remote/ask") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "id, agent, and text required");
+						}
+						res.setTimeout(0);
+						return send(
+							200,
+							await this.remoteShares.askRoomAgent(body.id, body.agent.trim(), body.text.trim(), {
+								...(typeof body.grantId === "string" && body.grantId.trim() ? { grantId: body.grantId.trim() } : {}),
+							}),
+						);
+					}
+					if (url.pathname === "/shares/remote/run-local") {
+						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");
+						if (typeof body.id !== "string" || typeof body.agent !== "string" || !body.agent.trim() || typeof body.text !== "string" || !body.text.trim()) {
+							throw new HttpError(400, "id, agent, and text required");
+						}
+						res.setTimeout(0);
+						return send(200, await this.remoteShares.runLocalAgent(body.id, body.agent.trim(), body.text.trim()));
 					}
 					if (url.pathname === "/shares/remote/leave") {
 						if (!this.remoteShares) throw new HttpError(404, "remote shares unavailable");

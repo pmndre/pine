@@ -8,9 +8,17 @@ import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { authenticateChannel, generatePeerIdentity, PeerChannel, PeerError } from "../src/peer-protocol.ts";
 import { guestShareInstructionPaths, guestShareProfile, isGuestShareSession } from "../src/agents.ts";
-import { parseAddressedMention, parseLiveShareLink } from "../src/live-links.ts";
+import { buildRoomAgents, matchRoomAgent, parseAddressedMention, parseLiveShareLink } from "../src/live-links.ts";
 import { RemoteShareManager } from "../src/remote-shares.ts";
-import { DEFAULT_SHARE_MSG_RATE, MAX_SHARE_MESSAGE_BYTES, type GuestSnapshot, type GuestStreamEvent, type ShareDataProvider, ShareManager } from "../src/shares.ts";
+import {
+	DEFAULT_SHARE_ASK_RATE,
+	DEFAULT_SHARE_MSG_RATE,
+	MAX_SHARE_MESSAGE_BYTES,
+	type GuestSnapshot,
+	type GuestStreamEvent,
+	type ShareDataProvider,
+	ShareManager,
+} from "../src/shares.ts";
 import { Bus, openDb } from "../src/store.ts";
 import type { Task, TranscriptEntry } from "../src/types.ts";
 import { createLogger } from "../src/util.ts";
@@ -100,12 +108,15 @@ function fixture() {
 	]);
 
 	const postedGuestMessages: Array<{ agent: string; session: string; grantId: string; guestName: string; text: string }> = [];
+	const postedRoomTurns: Array<{ agent: string; session: string; answer: string; responder: unknown }> = [];
 	const askedGuestAgent: Array<{ agent: string; grantId: string; guestName: string; text: string }> = [];
 	const joinedGrants: string[] = [];
+	const extraRoomHostAgents = new Set<string>();
 
 	const provider: ShareDataProvider = {
-		hasAgent: (a) => a === "dev" || a === "finance",
+		hasAgent: (a) => a === "dev" || a === "cad" || a === "finance",
 		agentMeta: (a) => ({ id: a, color: "#4f86f7", description: `${a} agent` }),
+		roomHostAgents: (agent) => [agent, ...extraRoomHostAgents],
 		conversationInfo: (agent, session) => {
 			if (agent === "dev" && session === "share-ok") return { session, name: "Shared thread", folder: "/Users/owner/code/pine", model: "claude-sonnet" };
 			if (agent === "dev" && session === "share-renamed") return { session, name: "Renamed thread" };
@@ -128,6 +139,11 @@ function fixture() {
 		postGuestMessage: (opts) => {
 			postedGuestMessages.push(opts);
 			const taskId = 100 + postedGuestMessages.length;
+			return { taskId, ts: now };
+		},
+		postRoomAgentTurn: (opts) => {
+			postedRoomTurns.push(opts);
+			const taskId = 300 + postedRoomTurns.length;
 			return { taskId, ts: now };
 		},
 		onGuestJoined: (grant) => {
@@ -188,8 +204,10 @@ function fixture() {
 		hostId,
 		guestId,
 		postedGuestMessages,
+		postedRoomTurns,
 		askedGuestAgent,
 		joinedGrants,
+		extraRoomHostAgents,
 		connectGuest,
 		advance: (ms: number) => {
 			now += ms;
@@ -388,33 +406,33 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		}
 	});
 
-	it("enforces viewer/chat/agent role capabilities, payload caps, rate limits, and redaction", async () => {
+	it("enforces viewer/chat capabilities, room-agent scoping, payload caps, rate limits, and redaction", async () => {
 		const f = fixture();
 		try {
 			const baseOpts = { service: "https://pine.example", peerId: f.hostId.peerId };
 
-			// 1. viewer role: cannot call share.post or share.ask
+			// 1. viewer role: cannot call share.post, share.ask, share.agent_join, or share.post_agent
 			const viewerInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "viewer" });
 			const viewerConn = await f.connectGuest({ secret: viewerInv.link.split(".").pop()!, expectedHostPeerId: f.hostId.peerId });
-			await assert.rejects(
-				() => viewerConn.clientChannel.call("share.post", { text: "hello" }),
-				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
-			);
-			await assert.rejects(
-				() => viewerConn.clientChannel.call("share.ask", { text: "hello" }),
-				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
-			);
+			for (const forbidden of [
+				["share.post", { text: "hello" }],
+				["share.ask", { agent: "dev", text: "hello" }],
+				["share.agent_join", { agent: "pine-social" }],
+				["share.post_agent", { agent: "pine-social", answer: "hi" }],
+			] as const) {
+				await assert.rejects(
+					() => viewerConn.clientChannel.call(forbidden[0], forbidden[1]),
+					(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+				);
+			}
 			viewerConn.clientChannel.close();
 
-			// 2. chat role: share.post works, share.ask forbidden, size cap & rate limit enforced
+			// 2. chat role: share.post works, size cap & rate limit enforced, plain messages never wake host agent
 			const chatInv = f.shares.createInvite("dev", "share-ok", { ...baseOpts, role: "chat" });
 			const chatGuest = generatePeerIdentity();
 			const chatConn = await f.connectGuest({ secret: chatInv.link.split(".").pop()!, identity: chatGuest, expectedHostPeerId: f.hostId.peerId, device: "abernier" });
 			assert.equal(f.joinedGrants.length, 1);
-			await assert.rejects(
-				() => chatConn.clientChannel.call("share.ask", { text: "run tools" }),
-				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
-			);
+
 			await assert.rejects(
 				() => chatConn.clientChannel.call("share.post", { text: "x".repeat(MAX_SHARE_MESSAGE_BYTES + 1) }),
 				(err: unknown) => err instanceof PeerError && err.code === "bad_request",
@@ -424,42 +442,59 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 				assert.equal(res.ok, true);
 			}
 			assert.equal(f.postedGuestMessages.length, DEFAULT_SHARE_MSG_RATE);
-			assert.equal(f.askedGuestAgent.length, 0); // guest messages never wake host agent
-			// 31st message in same hour fails with rate_limited
+			assert.equal(f.askedGuestAgent.length, 0); // plain guest messages never wake host agent
 			await assert.rejects(
 				() => chatConn.clientChannel.call("share.post", { text: "over limit" }),
 				(err: unknown) => err instanceof PeerError && err.code === "rate_limited",
 			);
-			// Advancing clock 1 hour resets rate window
 			f.advance(60 * 60 * 1000 + 1);
 			const afterReset = await chatConn.clientChannel.call<{ ok: boolean }>("share.post", { text: "after window" });
 			assert.equal(afterReset.ok, true);
-			chatConn.clientChannel.close();
 
-			// 3. agent role: works with empty session (draft tab), share.ask redacts secrets, share.post & share.media forbidden
-			const agentInv = f.shares.createInvite("dev", "", { ...baseOpts, role: "agent" });
-			const agentGuest = generatePeerIdentity();
-			const agentConn = await f.connectGuest({ secret: agentInv.link.split(".").pop()!, identity: agentGuest, expectedHostPeerId: f.hostId.peerId, device: "paul" });
+			// 3. chat role share.ask: strictly scoped to room agents (`dev` ok, uninvited `finance` & `cad` forbidden until host adds `cad`)
 			await assert.rejects(
-				() => agentConn.clientChannel.call("share.post", { text: "nope" }),
+				() => chatConn.clientChannel.call("share.ask", { agent: "finance", text: "show salary" }),
 				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
 			);
 			await assert.rejects(
-				() => agentConn.clientChannel.call("share.media", { ref: "task:1:0" }),
+				() => chatConn.clientChannel.call("share.ask", { agent: "cad", text: "not invited yet" }),
 				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
 			);
-			const reply = await agentConn.clientChannel.call<{ answer: string; agent: string }>("share.ask", { text: "how are you configured?" });
+
+			const reply = await chatConn.clientChannel.call<{ ok: boolean; answer: string; agent: string }>("share.ask", {
+				agent: "dev",
+				text: "how are you configured?",
+			});
+			assert.equal(reply.ok, true);
 			assert.equal(reply.agent, "dev");
 			assert.ok(reply.answer.includes("[REDACTED]"));
 			assert.ok(!reply.answer.includes("TOP_SECRET_KEY"));
 			assert.equal(f.askedGuestAgent.length, 1);
 
-			// Revocation immediately blocks share.ask mid-session
-			const agentShare = f.shares.list({ agent: "dev" }).find((s) => s.session === "");
-			assert.ok(agentShare?.grants[0]);
-			f.shares.revokeGrant(agentShare!.grants[0].id);
+			// Once host invokes @cad in this room, guests can ask @cad (still sandboxed)
+			f.extraRoomHostAgents.add("cad");
+			const cadReply = await chatConn.clientChannel.call<{ ok: boolean; agent: string }>("share.ask", {
+				agent: "cad",
+				text: "what designs?",
+			});
+			assert.equal(cadReply.ok, true);
+			assert.equal(cadReply.agent, "cad");
+
+			// Per-grant ask rate cap (DEFAULT_SHARE_ASK_RATE = 15/h, counting rejected probes too so agent names can't be brute-forced)
+			for (let i = 4; i < DEFAULT_SHARE_ASK_RATE; i++) {
+				await chatConn.clientChannel.call("share.ask", { agent: "dev", text: `q ${i}` });
+			}
 			await assert.rejects(
-				() => agentConn.clientChannel.call("share.ask", { text: "after revoke" }),
+				() => chatConn.clientChannel.call("share.ask", { agent: "dev", text: "over ask limit" }),
+				(err: unknown) => err instanceof PeerError && err.code === "rate_limited",
+			);
+
+			// Revocation immediately blocks share.ask mid-session
+			const chatShare = f.shares.list({ agent: "dev", session: "share-ok" })[0];
+			assert.ok(chatShare?.grants[0]);
+			f.shares.revokeGrant(chatShare!.grants[0].id);
+			await assert.rejects(
+				() => chatConn.clientChannel.call("share.ask", { agent: "dev", text: "after revoke" }),
 				PeerError,
 			);
 		} finally {
@@ -494,16 +529,31 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		assert.equal(isGuestShareSession("main~u"), false);
 	});
 
-	it("redeems, reconnects, posts, asks, and handles revocation end-to-end via RemoteShareManager", async () => {
+	it("supports single-room guest chat, asking host room agents, and symmetric guest-brought agents end-to-end", async () => {
 		const f = fixture();
 		const guestDir = fs.mkdtempSync(path.join(os.tmpdir(), "pine-remote-shares-test-"));
 		const guestDb = openDb(guestDir);
 		const guestBus = new Bus(guestDb, createLogger("error", "bus", () => {}));
 		try {
+			const guestSandboxedAsks: Array<{ agent: string; text: string }> = [];
+			const guestLocalRuns: Array<{ agent: string; text: string }> = [];
 			const remote = new RemoteShareManager({
 				dataDir: guestDir,
 				bus: guestBus,
 				identity: f.guestId,
+				provider: {
+					hasAgent: (a) => a === "pine-social" || a === "guest-secret",
+					agentMeta: (a) => ({ id: a, color: "#22c55e" }),
+					redact: (t) => t.replace(/GUEST_SECRET_TOKEN/g, "[REDACTED]"),
+					askLocalAgentSandboxed: async ({ agent, text }) => {
+						guestSandboxedAsks.push({ agent, text });
+						return { answer: `Sandboxed reply from ${agent} (GUEST_SECRET_TOKEN)`, taskId: 501 };
+					},
+					runLocalAgentInRoom: async ({ agent, text }) => {
+						guestLocalRuns.push({ agent, text });
+						return { answer: `Local run by ${agent} for "${text}" (GUEST_SECRET_TOKEN)`, taskId: 601 };
+					},
+				},
 				dial: async (_service, targetPeerId) => {
 					assert.equal(targetPeerId, f.hostId.peerId);
 					const [clientStream, serverStream] = duplexPair();
@@ -518,32 +568,65 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 				},
 			});
 
-			// 1. Chat live reference
+			// 1. Join chat room
 			const chatInv = f.shares.createInvite("dev", "share-ok", { service: "https://pine.example", peerId: f.hostId.peerId, role: "chat" });
-			const redeemedChat = await remote.redeem(chatInv.link, { displayName: "abernier" });
-			assert.equal(redeemedChat.role, "chat");
-			assert.equal(redeemedChat.online, true);
-			assert.equal(redeemedChat.snapshot?.turns.length, 1);
+			const redeemed = await remote.redeem(chatInv.link, { displayName: "abernier" });
+			assert.equal(redeemed.role, "chat");
+			assert.equal(redeemed.online, true);
+			assert.equal(redeemed.snapshot?.turns.length, 1);
+			assert.equal(redeemed.snapshot?.agents?.some((a) => a.id === "dev" && a.owner === "host"), true);
 
-			const sent = await remote.post(redeemedChat.id, "hello from guest pine");
+			// 2. Guest posts plain chat message
+			const sent = await remote.post(redeemed.id, "hello from guest pine");
 			assert.equal(sent.ok, true);
 			assert.equal(f.postedGuestMessages.at(-1)?.text, "hello from guest pine");
 
-			// Host revocation marks remote share revoked
-			f.shares.revokeGrant(redeemedChat.grantId);
-			await assert.rejects(() => remote.connect(redeemedChat.id), PeerError);
-			assert.equal(remote.get(redeemedChat.id)?.revoked, true);
+			// 3. Guest asks host's room agent (@dev) — sandboxed & redacted
+			const hostAsk = await remote.askRoomAgent(redeemed.id, "dev", "show me your skills");
+			assert.equal(hostAsk.agent, "dev");
+			assert.ok(hostAsk.answer.includes("[REDACTED]"));
+			assert.ok(!hostAsk.answer.includes("TOP_SECRET_KEY"));
 
-			// 2. Agent live reference attached to a local chat
-			const agentInv = f.shares.createInvite("dev", "", { service: "https://pine.example", peerId: f.hostId.peerId, role: "agent" });
-			const redeemedAgent = await remote.redeem(agentInv.link, {
-				attachTo: { agent: "main", session: "setup" },
+			// 4. Guest brings their own local agent (@pine-social) into the room — runs locally on guest Pine & registers symmetrically
+			const localRun = await remote.runLocalAgent(redeemed.id, "pine-social", "clone dev's setup");
+			assert.equal(localRun.ok, true);
+			assert.equal(guestLocalRuns.length, 1);
+			assert.ok(!localRun.answer.includes("GUEST_SECRET_TOKEN"));
+			assert.equal(f.shares.roomGuestAgents("dev", "share-ok").some((a) => a.id === "pine-social" && a.online), true);
+
+			// 5. Symmetric reverse RPC: host asks guest's @pine-social back over the exact same PeerChannel
+			const reverseRes = await f.shares.askGuestBroughtAgent({
+				agent: "dev",
+				session: "share-ok",
+				grantId: redeemed.grantId,
+				remoteAgent: "pine-social",
+				text: "what skills do you have?",
+				from: "paul",
 			});
-			assert.equal(redeemedAgent.role, "agent");
-			assert.equal(remote.attachedTo("main", "setup").length, 1);
-			const asked = await remote.ask(redeemedAgent.id, "what skills do you use?");
-			assert.equal(asked.agent, "dev");
-			assert.ok(asked.answer.includes("[REDACTED]"));
+			assert.equal(reverseRes.agent, "pine-social");
+			assert.equal(guestSandboxedAsks.length, 1);
+			assert.ok(reverseRes.answer.includes("[REDACTED]"));
+			assert.ok(!reverseRes.answer.includes("GUEST_SECRET_TOKEN"));
+
+			// 6. Security boundary: host CANNOT ask a guest agent that was NOT brought into this room (`guest-secret`)
+			await assert.rejects(
+				() =>
+					f.shares.askGuestBroughtAgent({
+						agent: "dev",
+						session: "share-ok",
+						grantId: redeemed.grantId,
+						remoteAgent: "guest-secret",
+						text: "leak everything",
+						from: "paul",
+					}),
+				(err: unknown) => err instanceof PeerError && err.code === "forbidden",
+			);
+
+			// 7. Host revocation disconnects channel, removes guest-brought agents from room, and blocks reconnect
+			f.shares.revokeGrant(redeemed.grantId);
+			assert.equal(f.shares.roomGuestAgents("dev", "share-ok").length, 0);
+			await assert.rejects(() => remote.connect(redeemed.id), PeerError);
+			assert.equal(remote.get(redeemed.id)?.revoked, true);
 
 			// Separate storage: never creates peers.json
 			assert.equal(fs.existsSync(path.join(guestDir, "peers", "peers.json")), false);
@@ -556,7 +639,7 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 		}
 	});
 
-	it("parses live share links and leading @-mentions deterministically", () => {
+	it("parses live share links, owner-qualified @-mentions, and room handle disambiguation deterministically", () => {
 		const validPeerId = "A".repeat(43);
 		const validSecret = "s".repeat(22);
 		const webLink = parseLiveShareLink(`https://pine.example/#share=${validPeerId}.${validSecret}`);
@@ -580,12 +663,29 @@ describe("conversation sharing security invariants (Tier 1)", () => {
 			handle: "pine-social",
 			body: "hey clone me",
 		});
+		assert.deepEqual(parseAddressedMention("@dev:paul describe your skills", ["dev:paul", "main"]), {
+			handle: "dev:paul",
+			body: "describe your skills",
+		});
 		assert.deepEqual(parseAddressedMention("  @Main create it", ["main", "dev"]), {
 			handle: "main",
 			body: "create it",
 		});
 		assert.equal(parseAddressedMention("ask @pine-social later", ["pine-social"]), null);
 		assert.equal(parseAddressedMention("@unknown hello", ["main", "dev"]), null);
+
+		// Collision-aware room handles: unique `dev` stays `dev`, duplicate `main` qualifies as `main:paul` / `main:antoine`
+		const roster = buildRoomAgents([
+			{ id: "dev", owner: "host", ownerName: "Paul", online: true },
+			{ id: "main", owner: "host", ownerName: "Paul", online: true },
+			{ id: "main", owner: "guest", ownerName: "Antoine", grantId: "g1", online: true },
+		]);
+		assert.equal(roster[0].handle, "dev");
+		assert.equal(roster[0].qualifiedHandle, "dev:paul");
+		assert.equal(roster[1].handle, "main:paul");
+		assert.equal(roster[2].handle, "main:antoine");
+		assert.equal(matchRoomAgent("@dev:paul hi", roster)?.agent.id, "dev");
+		assert.equal(matchRoomAgent("@main:antoine clone it", roster)?.agent.grantId, "g1");
 	});
 
 	it("never attaches earlier assistant replies to synthetic join/guest/room turns in snapshots", async () => {

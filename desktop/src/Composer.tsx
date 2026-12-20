@@ -197,7 +197,7 @@ interface Suggestion {
 	/** `@` completion group: `"agent"`, `"design"`, `"conversation"`, or `"file"`. */
 	group?: "agent" | "design" | "conversation" | "file";
 	/** Target participant agent when `group === "agent"`. */
-	agentItem?: { id: string; color?: string; initials?: string; main?: boolean; remote?: boolean; shareId?: string; hostName?: string };
+	agentItem?: { id: string; handle?: string; color?: string; initials?: string; main?: boolean; remote?: boolean; grantId?: string; hostName?: string; online?: boolean };
 	/** Target reference when `group === "conversation"`. */
 	ref?: SentReference;
 	/** Target Design frame when `group === "design"`. */
@@ -718,20 +718,23 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 			const q = query.toLowerCase();
 			const agentSuggestions: Suggestion[] = [];
 			if (!isPeer && tab.kind === "chat") {
-				for (const r of store.attachedRemoteAgents(tab.agent, tab.session)) {
-					if (q && !r.remoteAgent.toLowerCase().includes(q) && !r.hostName.toLowerCase().includes(q)) continue;
+				for (const r of store.roomGuestAgents(tab.agent, tab.session)) {
+					if (q && !r.handle.toLowerCase().includes(q) && !r.id.toLowerCase().includes(q) && !r.ownerName.toLowerCase().includes(q)) continue;
 					agentSuggestions.push({
-						value: `agent:remote:${r.id}`,
-						label: r.remoteAgent,
-						about: `${r.hostName} · sandboxed`,
+						value: `agent:guest:${r.grantId ?? ""}:${r.id}`,
+						label: r.handle,
+						about: `${r.ownerName} · ${r.online ? "sandboxed" : "offline"}`,
 						group: "agent",
+						disabled: !r.online,
 						agentItem: {
-							id: r.remoteAgent,
-							color: r.agentMeta?.color,
-							initials: r.agentMeta?.initials,
+							id: r.id,
+							handle: r.handle,
+							color: r.color,
+							initials: r.initials,
 							remote: true,
-							shareId: r.id,
-							hostName: r.hostName,
+							grantId: r.grantId,
+							hostName: r.ownerName,
+							online: r.online,
 						},
 					});
 				}
@@ -865,7 +868,7 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 		const activeKind = forcedKind ?? kind;
 		if (s.group === "agent" && s.agentItem) {
 			const lead = before.replace(/(?:^|\s)@[^\s@]*$/, (m) => (/^\s/.test(m) ? m[0] : ""));
-			const inserted = `${lead}@${s.agentItem.id} `;
+			const inserted = `${lead}@${s.agentItem.handle ?? s.agentItem.id} `;
 			const whole = inserted + after;
 			if (tab.replyTarget?.kind === "room") {
 				tab.replyTarget = undefined;
@@ -1495,10 +1498,11 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 										? card.placeholder
 										: tab.replyTarget?.kind === "room"
 											? `Message guests only (${tab.agent} won't run)…`
-											: tab.replyTarget?.kind === "remote-agent"
+											: tab.replyTarget?.kind === "guest-agent"
 												? (() => {
-													const rem = store.remoteShareOf(tab.replyTarget.shareId);
-													return rem ? `Ask @${rem.remoteAgent} (${rem.hostName})…` : `Message ${tab.agent}…`;
+													const gt = tab.replyTarget;
+													const rem = store.roomGuestAgents(tab.agent, tab.session).find((a) => a.grantId === gt.grantId && a.id === gt.agent);
+													return rem ? `Ask @${rem.handle} (${rem.ownerName})…` : `Message ${tab.agent}…`;
 												})()
 												: tab.draftSetup?.loop === "goal"
 											? "What should the agent achieve? It works until a judge says the goal is met"
@@ -1643,14 +1647,14 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 							{!isPeer && tab.kind === "chat" && !untrusted ? <ComposerShareButton tab={tab} /> : null}
 							{!isPeer && tab.kind === "chat" && !untrusted ? (() => {
 								const hasGuests = !tab.isDraft && store.hasChatGuests(tab.agent, tab.session);
-								const remotes = tab.isDraft ? [] : store.attachedRemoteAgents(tab.agent, tab.session);
+								const remotes = tab.isDraft ? [] : store.roomGuestAgents(tab.agent, tab.session);
 								if (!hasGuests && !remotes.length) return null;
 								const activeTarget = tab.replyTarget;
 								const activeVal =
 									activeTarget?.kind === "room" && hasGuests
 										? "room"
-										: activeTarget?.kind === "remote-agent" && remotes.some((r) => r.id === activeTarget.shareId)
-											? `remote:${activeTarget.shareId}`
+										: activeTarget?.kind === "guest-agent" && remotes.some((r) => r.grantId === activeTarget.grantId && r.id === activeTarget.agent)
+											? `guest:${activeTarget.grantId}:${activeTarget.agent}`
 											: "self";
 								return (
 									<ToggleGroup
@@ -1664,8 +1668,13 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											const v = vals[0];
 											if (!v) return;
 											if (v === "room") tab.replyTarget = { kind: "room" };
-											else if (v.startsWith("remote:")) tab.replyTarget = { kind: "remote-agent", shareId: v.slice("remote:".length) };
-											else tab.replyTarget = undefined;
+											else if (v.startsWith("guest:")) {
+												const rest = v.slice("guest:".length);
+												const sep = rest.indexOf(":");
+												if (sep > 0) {
+													tab.replyTarget = { kind: "guest-agent", grantId: rest.slice(0, sep), agent: rest.slice(sep + 1) };
+												}
+											} else tab.replyTarget = undefined;
 											tab.touch();
 										}}
 									>
@@ -1679,9 +1688,9 @@ export function Composer({ tab, host, fileDrop }: { tab: Tab; host?: ComposerCar
 											</ToggleGroupItem>
 										) : null}
 										{remotes.map((r) => (
-											<ToggleGroupItem key={r.id} value={`remote:${r.id}`} className="h-7 gap-1.5 text-xs">
-												<span className="size-1.5 rounded-full bg-add" aria-hidden="true" />
-												<span>{r.remoteAgent}</span>
+											<ToggleGroupItem key={`${r.grantId}:${r.id}`} value={`guest:${r.grantId}:${r.id}`} disabled={!r.online} className="h-7 gap-1.5 text-xs">
+												<span className={cn("size-1.5 rounded-full", r.online ? "bg-add" : "bg-muted-foreground/40")} aria-hidden="true" />
+												<span>{r.handle}</span>
 											</ToggleGroupItem>
 										))}
 									</ToggleGroup>

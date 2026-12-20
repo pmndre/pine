@@ -4,7 +4,7 @@ import { MEDIA_THUMB_WIDTHS, mediaSrcSet as buildMediaSrcSet, mediaVariant as bu
 import type { ThemeEntry } from "./theme.ts";
 import type { SentQuote } from "../../src/quotes.ts";
 import type { SentReference } from "../../src/references.ts";
-import type { ChatParticipantMeta, PromptTarget, ShareRole } from "../../src/live-links.ts";
+import type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { GuestShareSnapshot } from "./bridge.ts";
 import type { DesignFrameLayout, DesignPreset, DesignScope, DesignSelection, DesignState, DesignTouch, DesignWorkspaceInfo, SentDesignChip } from "../../src/design.ts";
 import type { Bookmark, NewBookmark } from "../../src/bookmarks.ts";
@@ -1555,9 +1555,18 @@ export const api = {
 	shareRevokeGrant: (id: string) => post<{ ok: boolean }>("/shares/grant/revoke", { id }),
 	shareStop: (agent: string, session: string) => post<{ ok: boolean; revokedGrants: number; revokedInvites: number }>("/shares/stop", { agent, session }),
 	remoteShare: (id: string) => get<RemoteShareSummary>(`/shares/remote/${e(id)}`),
-	remoteShareRedeem: (body: { link: string; displayName?: string; attachTo?: { agent: string; session: string } }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
+	remoteShareRedeem: (body: { link: string; displayName?: string }) => post<RemoteShareSummary>("/shares/remote/redeem", body),
 	remoteShareConnect: (id: string) => post<RemoteShareSummary>("/shares/remote/connect", { id }),
 	remoteShareSend: (id: string, text: string) => post<{ ok: boolean; taskId: number; ts: number }>("/shares/remote/send", { id, text }),
+	remoteShareAsk: (id: string, agent: string, text: string, grantId?: string) =>
+		post<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>("/shares/remote/ask", {
+			id,
+			agent,
+			text,
+			...(grantId ? { grantId } : {}),
+		}),
+	remoteShareRunLocal: (id: string, agent: string, text: string) =>
+		post<{ ok: boolean; answer: string; taskId: number }>("/shares/remote/run-local", { id, agent, text }),
 	remoteShareLeave: (id: string) => post<{ ok: boolean }>("/shares/remote/leave", { id }),
 	remoteShareProfile: (displayName: string) => post<{ displayName: string }>("/shares/remote/profile", { displayName }),
 };
@@ -1667,7 +1676,7 @@ export interface DirectPeerMessage {
 	ts: number;
 }
 
-export type { ChatParticipantMeta, PromptTarget, ShareRole };
+export type { ChatParticipantMeta, GuestBroughtAgent, PromptTarget, RoomAgentInfo, ShareRole };
 
 export interface ShareAgentMeta {
 	id: string;
@@ -1695,6 +1704,7 @@ export interface ShareGrantSummary {
 	createdAt: number;
 	lastSeenAt: number;
 	online: boolean;
+	broughtAgents?: GuestBroughtAgent[];
 }
 
 export interface ConversationShareSummary {
@@ -1703,6 +1713,7 @@ export interface ConversationShareSummary {
 	invites: ShareInviteSummary[];
 	grants: ShareGrantSummary[];
 	onlineCount: number;
+	roomAgents?: RoomAgentInfo[];
 }
 
 export interface RemoteShareSummary {
@@ -1715,7 +1726,7 @@ export interface RemoteShareSummary {
 	remoteSession: string;
 	title: string;
 	agentMeta?: ShareAgentMeta;
-	attachedTo?: { agent: string; session: string };
+	broughtAgents?: string[];
 	addedAt: number;
 	lastSeenAt: number;
 	online: boolean;

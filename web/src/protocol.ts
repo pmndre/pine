@@ -84,6 +84,18 @@ export const METHODS = {
 		args[0].trim().length > 0 &&
 		args[0].length <= 8192 &&
 		(args[1] === undefined || (typeof args[1] === "string" && args[1].length <= 60)),
+	/** Ask a room agent in a `role === "chat"` shared conversation (`share.ask`, sandboxed on the agent's Pine). */
+	guestShareAsk: (args: unknown[]) =>
+		args.length >= 2 &&
+		args.length <= 4 &&
+		typeof args[0] === "string" &&
+		args[0].trim().length > 0 &&
+		args[0].length <= 64 &&
+		typeof args[1] === "string" &&
+		args[1].trim().length > 0 &&
+		args[1].length <= 8192 &&
+		(args[2] === undefined || (typeof args[2] === "string" && args[2].length <= 60)) &&
+		(args[3] === undefined || (typeof args[3] === "string" && args[3].length <= 64)),
 } satisfies Record<string, (args: unknown[]) => boolean>;
 
 export type Method = keyof typeof METHODS;

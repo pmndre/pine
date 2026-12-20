@@ -1,25 +1,29 @@
-// Caller-side manager for redeemed Pine live references (<dataDir>/shares/remote.json, mode 0600).
+// Caller-side manager for redeemed Pine live shared rooms (<dataDir>/shares/remote.json, mode 0600).
 //
 // Strictly isolated from `peers.json` (Settings > Pair stays your own machines only).
 // Owns:
 // - Redeeming single-use live reference links (`#share=` or `pine://live#`) over WebRTC P2P
 // - Reconnecting with saved Ed25519 grants (`shareGrantId`), caching snapshots for offline read
 // - Forwarding live `share.event`, `share.meta`, and `share.revoked` notifications to the daemon Bus
-// - Routing `share.post` (guest room messages) and `share.ask` (invited remote-agent turns)
+// - Routing `share.post` (guest room messages), `share.ask` (asking room agents), `share.agent_join` /
+//   `share.post_agent` (bringing your own local agents into the room), and reverse `guest.ask`
+//   (answering room questions addressed to agents you brought into that room, strictly sandboxed)
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Duplex } from "node:stream";
-import { isShareRole, parseLiveShareLink, type ShareRole } from "./live-links.ts";
-import { authenticateChannel, PeerChannel, PeerError, type PeerIdentity } from "./peer-protocol.ts";
+import { isShareRole, parseLiveShareLink, type RoomAgentInfo, type ShareRole } from "./live-links.ts";
+import { authenticateChannel, PeerChannel, PeerError, type PeerIdentity, RateLimiter } from "./peer-protocol.ts";
 import { dialWebRtcPeer } from "./peer-transport.ts";
 import {
 	cleanDeviceName,
+	DEFAULT_SHARE_ASK_RATE,
 	type GuestShareInfo,
 	type GuestSnapshot,
 	type GuestStreamEvent,
 	MAX_SHARE_MEDIA_BYTES,
+	MAX_SHARE_MESSAGE_BYTES,
 	type ShareAgentMeta,
 } from "./shares.ts";
 import type { Bus } from "./store.ts";
@@ -37,8 +41,8 @@ export interface RemoteShareRecord {
 	remoteSession: string;
 	title: string;
 	agentMeta?: ShareAgentMeta;
-	/** Local conversation this remote agent joined as a participant (when `role === "agent"`). */
-	attachedTo?: { agent: string; session: string };
+	/** Local agents this Pine has explicitly introduced into this shared chat room. */
+	broughtAgents?: string[];
 	addedAt: number;
 	lastSeenAt: number;
 	revoked?: boolean;
@@ -55,12 +59,37 @@ export interface RemoteShareSummary {
 	remoteSession: string;
 	title: string;
 	agentMeta?: ShareAgentMeta;
-	attachedTo?: { agent: string; session: string };
+	broughtAgents?: string[];
 	addedAt: number;
 	lastSeenAt: number;
 	online: boolean;
 	revoked?: boolean;
 	snapshot?: GuestSnapshot;
+}
+
+export interface RemoteShareProvider {
+	hasAgent(agent: string): boolean;
+	agentMeta?(agent: string): ShareAgentMeta | undefined;
+	redact?(text: string): string;
+	/** Run an isolated sandboxed `~u` reply for a local agent that this guest explicitly brought into a shared room. */
+	askLocalAgentSandboxed?(opts: {
+		agent: string;
+		roomId: string;
+		hostName: string;
+		text: string;
+		from: string;
+		roomContext?: string;
+		signal: AbortSignal;
+	}): Promise<{ answer: string; taskId: number }>;
+	/** Run the local owner's own agent on their machine (with owner trust & approvals) for a room turn. */
+	runLocalAgentInRoom?(opts: {
+		shareId: string;
+		hostName: string;
+		roomTitle: string;
+		agent: string;
+		text: string;
+		snapshot?: GuestSnapshot;
+	}): Promise<{ answer: string; taskId: number }>;
 }
 
 interface RemoteShareStoreFile {
@@ -96,6 +125,8 @@ export class RemoteShareManager {
 	private log?: Logger;
 	private now: () => number;
 	private dial: RemoteShareDialer;
+	private provider?: RemoteShareProvider;
+	private rateLimiter: RateLimiter;
 
 	private shares = new Map<string, RemoteShareRecord>();
 	private live = new Map<string, PeerChannel>();
@@ -109,6 +140,7 @@ export class RemoteShareManager {
 		log?: Logger;
 		now?: () => number;
 		dial?: RemoteShareDialer;
+		provider?: RemoteShareProvider;
 	}) {
 		this.dir = path.join(opts.dataDir, "shares");
 		this.file = path.join(this.dir, "remote.json");
@@ -117,8 +149,14 @@ export class RemoteShareManager {
 		this.log = opts.log;
 		this.now = opts.now ?? (() => Date.now());
 		this.dial = opts.dial ?? ((service, peerId, label) => dialWebRtcPeer(service, peerId, label));
+		this.provider = opts.provider;
+		this.rateLimiter = new RateLimiter(this.now);
 		this.guestDisplayName = defaultGuestName();
 		this.load();
+	}
+
+	setProvider(provider: RemoteShareProvider): void {
+		this.provider = provider;
 	}
 
 	private load(): void {
@@ -137,14 +175,19 @@ export class RemoteShareManager {
 					typeof s.service === "string" &&
 					typeof s.hostPeerId === "string" &&
 					typeof s.hostPublicKey === "string" &&
-					typeof s.remoteAgent === "string"
+					typeof s.remoteAgent === "string" &&
+					isShareRole(s.role)
 				) {
+					const broughtAgents = Array.isArray(s.broughtAgents)
+						? s.broughtAgents.filter((a): a is string => typeof a === "string" && a.length > 0)
+						: undefined;
 					this.shares.set(s.id, {
 						...s,
-						role: isShareRole(s.role) ? s.role : "viewer",
+						role: s.role,
 						hostName: cleanDeviceName(s.hostName),
 						remoteSession: typeof s.remoteSession === "string" ? s.remoteSession : "",
 						title: typeof s.title === "string" && s.title ? s.title : s.remoteAgent,
+						...(broughtAgents?.length ? { broughtAgents } : {}),
 					});
 				}
 			}
@@ -194,7 +237,7 @@ export class RemoteShareManager {
 			remoteSession: rec.remoteSession,
 			title: rec.title,
 			...(rec.agentMeta ? { agentMeta: rec.agentMeta } : {}),
-			...(rec.attachedTo ? { attachedTo: rec.attachedTo } : {}),
+			...(rec.broughtAgents?.length ? { broughtAgents: rec.broughtAgents } : {}),
 			addedAt: rec.addedAt,
 			lastSeenAt: rec.lastSeenAt,
 			online: this.isOnline(rec.id),
@@ -214,16 +257,10 @@ export class RemoteShareManager {
 		return rec ? this.toSummary(rec, true) : undefined;
 	}
 
-	attachedTo(agent: string, session: string): RemoteShareSummary[] {
-		return [...this.shares.values()]
-			.filter((r) => r.role === "agent" && !r.revoked && r.attachedTo?.agent === agent && r.attachedTo?.session === session)
-			.map((r) => this.toSummary(r, false));
-	}
-
 	/** Redeem a single-use live reference link over WebRTC P2P and persist the scoped remote grant. */
 	async redeem(
 		link: string,
-		opts: { displayName?: string; attachTo?: { agent: string; session: string } } = {},
+		opts: { displayName?: string } = {},
 	): Promise<RemoteShareSummary> {
 		const parsed = parseLiveShareLink(link);
 		if (!parsed) throw new PeerError("bad_request", "not a valid live reference link");
@@ -266,7 +303,8 @@ export class RemoteShareManager {
 				// Older daemon supporting only read-only `share.snapshot`.
 			}
 			const snapshot = await channel.call<GuestSnapshot>("share.snapshot");
-			const role: ShareRole = info?.role ?? snapshot.role ?? "viewer";
+			const rawRole = info?.role ?? snapshot.role;
+			const role: ShareRole = isShareRole(rawRole) ? rawRole : "viewer";
 			const grantId = info?.shareId || snapshot.shareId;
 			if (!grantId) throw new PeerError("internal", "host returned no share grant id");
 
@@ -283,7 +321,6 @@ export class RemoteShareManager {
 				remoteSession: info?.session ?? snapshot.session,
 				title: info?.title || snapshot.title || snapshot.agent.id,
 				agentMeta: info?.agent ?? snapshot.agent,
-				...(role === "agent" && opts.attachTo ? { attachedTo: { ...opts.attachTo } } : {}),
 				addedAt: t,
 				lastSeenAt: t,
 				lastSnapshot: snapshot,
@@ -367,6 +404,21 @@ export class RemoteShareManager {
 				rec.lastSeenAt = this.now();
 				this.save();
 				this.emitChanged(rec.id);
+				// Re-announce any local agents already introduced to this room so the host refreshes metadata/online state.
+				if (rec.role === "chat" && rec.broughtAgents?.length) {
+					for (const agentId of rec.broughtAgents) {
+						if (this.provider && !this.provider.hasAgent(agentId)) continue;
+						const meta = this.provider?.agentMeta?.(agentId);
+						void channel
+							.call("share.agent_join", {
+								agent: agentId,
+								...(meta?.color ? { color: meta.color } : {}),
+								...(meta?.initials ? { initials: meta.initials } : {}),
+								...(meta?.description ? { description: meta.description } : {}),
+							})
+							.catch(() => {});
+					}
+				}
 				return channel;
 			} catch (err) {
 				stream.destroy();
@@ -389,8 +441,48 @@ export class RemoteShareManager {
 		const channel = new PeerChannel(
 			stream,
 			reader,
-			async () => {
-				throw new PeerError("forbidden", "guest channel does not accept incoming RPCs");
+			async (method, params, signal) => {
+				if (method !== "guest.ask") {
+					throw new PeerError("forbidden", `method "${method}" is not allowed on a guest room channel`);
+				}
+				const rec = this.shares.get(id);
+				if (!rec || rec.revoked || rec.role !== "chat") {
+					throw new PeerError("forbidden", "this shared room does not accept agent questions");
+				}
+				if (!this.provider?.askLocalAgentSandboxed) {
+					throw new PeerError("internal", "sandboxed agent replies are not configured");
+				}
+				const p = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+				const agentId = typeof p.agent === "string" ? p.agent.trim() : "";
+				if (!agentId || !rec.broughtAgents?.includes(agentId)) {
+					throw new PeerError("forbidden", `agent "${agentId}" has not joined this shared room`);
+				}
+				if (!this.provider.hasAgent(agentId)) {
+					throw new PeerError("forbidden", `agent "${agentId}" is not available`);
+				}
+				const rawText = typeof p.text === "string" ? p.text.trim() : "";
+				if (!rawText) throw new PeerError("bad_request", "message text is required");
+				if (Buffer.byteLength(rawText, "utf8") > MAX_SHARE_MESSAGE_BYTES) {
+					throw new PeerError("bad_request", `message exceeds ${MAX_SHARE_MESSAGE_BYTES} byte limit`);
+				}
+				const rate = this.rateLimiter.consume(`guest-ask:${id}`, DEFAULT_SHARE_ASK_RATE);
+				if (!rate.ok) {
+					throw new PeerError("rate_limited", "rate limit exceeded; try again later");
+				}
+				const from = typeof p.from === "string" && p.from.trim() ? cleanDeviceName(p.from) : rec.hostName;
+				const roomContext = typeof p.context === "string" && p.context.trim() ? p.context.slice(0, 4000) : undefined;
+				const res = await this.provider.askLocalAgentSandboxed({
+					agent: agentId,
+					roomId: id,
+					hostName: rec.hostName,
+					text: rawText,
+					from,
+					...(roomContext ? { roomContext } : {}),
+					signal,
+				});
+				const answer = this.provider.redact ? this.provider.redact(res.answer) : res.answer;
+				const agentMeta = this.provider.agentMeta?.(agentId) ?? { id: agentId };
+				return { answer, agent: agentId, agentMeta };
 			},
 			(method, params) => {
 				const rec = this.shares.get(id);
@@ -405,10 +497,24 @@ export class RemoteShareManager {
 				}
 				if (method === "share.meta" && params && typeof params === "object") {
 					const m = params as Record<string, unknown>;
-					if (typeof m.title === "string" && m.title) rec.title = m.title;
+					const title = typeof m.title === "string" && m.title ? m.title : undefined;
+					const agents = Array.isArray(m.agents) ? (m.agents as RoomAgentInfo[]) : undefined;
+					if (title) rec.title = title;
 					if (typeof m.agent === "string" && m.agent) rec.remoteAgent = m.agent;
 					if (typeof m.session === "string") rec.remoteSession = m.session;
+					if (rec.lastSnapshot) {
+						rec.lastSnapshot = {
+							...rec.lastSnapshot,
+							...(title ? { title } : {}),
+							...(agents ? { agents } : {}),
+						};
+					}
 					this.save();
+					this.bus?.publish(
+						"pine/remote-share-event",
+						{ id, kind: "meta", ...(title ? { title } : {}), ...(agents ? { agents } : {}) },
+						{ source: "shares", persist: false },
+					);
 					this.emitChanged(id);
 					return;
 				}
@@ -442,27 +548,93 @@ export class RemoteShareManager {
 		});
 	}
 
-	/** Send a message to an invited `"agent"` remote share and await its sandboxed reply. */
-	async ask(
+	/** Ask an agent participating in a `"chat"` room (runs sandboxed & read-only on that agent's Pine). */
+	async askRoomAgent(
 		id: string,
+		agent: string,
 		text: string,
-		signal?: AbortSignal,
-	): Promise<{ answer: string; taskId: number; agent: string; hostName: string; agentMeta?: ShareAgentMeta }> {
+		opts: { grantId?: string; signal?: AbortSignal } = {},
+	): Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string; agentMeta?: ShareAgentMeta }> {
 		const rec = this.shares.get(id);
 		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "agent") throw new PeerError("forbidden", "this live reference does not accept agent questions");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
 		const channel = await this.ensureChannel(rec);
 		const res = await channel.call<{
+			ok: boolean;
 			answer: string;
 			taskId: number;
 			agent: string;
 			hostName: string;
 			agentMeta?: ShareAgentMeta;
-		}>("share.ask", { text, name: this.guestDisplayName }, signal);
+		}>(
+			"share.ask",
+			{
+				agent,
+				...(opts.grantId ? { grantId: opts.grantId } : {}),
+				text,
+				name: this.guestDisplayName,
+			},
+			opts.signal,
+		);
 		rec.lastSeenAt = this.now();
-		if (res.agentMeta) rec.agentMeta = res.agentMeta;
 		this.save();
 		return res;
+	}
+
+	/**
+	 * Bring one of the local owner's own agents into a `"chat"` room, run it locally with owner trust
+	 * & approvals, and post its redacted reply into the room (making it symmetrically `@`-able by others in the room).
+	 */
+	async runLocalAgent(
+		id: string,
+		localAgent: string,
+		text: string,
+	): Promise<{ ok: boolean; answer: string; taskId: number }> {
+		const rec = this.shares.get(id);
+		if (!rec) throw new PeerError("bad_request", "live reference not found");
+		if (rec.role !== "chat") throw new PeerError("forbidden", "this live reference is read-only");
+		if (!this.provider?.hasAgent(localAgent) || !this.provider.runLocalAgentInRoom) {
+			throw new PeerError("bad_request", `unknown local agent "${localAgent}"`);
+		}
+		const channel = await this.ensureChannel(rec);
+		const meta = this.provider.agentMeta?.(localAgent);
+		const joined = await channel.call<{ ok: boolean; agents?: RoomAgentInfo[] }>("share.agent_join", {
+			agent: localAgent,
+			...(meta?.color ? { color: meta.color } : {}),
+			...(meta?.initials ? { initials: meta.initials } : {}),
+			...(meta?.description ? { description: meta.description } : {}),
+		});
+		if (!rec.broughtAgents) rec.broughtAgents = [];
+		if (!rec.broughtAgents.includes(localAgent)) {
+			rec.broughtAgents.push(localAgent);
+		}
+		if (joined?.agents && rec.lastSnapshot) {
+			rec.lastSnapshot = { ...rec.lastSnapshot, agents: joined.agents };
+		}
+		this.save();
+		this.emitChanged(id);
+
+		await channel.call("share.post", {
+			text: `@${localAgent} ${text}`,
+			name: this.guestDisplayName,
+		});
+
+		const localRes = await this.provider.runLocalAgentInRoom({
+			shareId: id,
+			hostName: rec.hostName,
+			roomTitle: rec.title,
+			agent: localAgent,
+			text,
+			snapshot: rec.lastSnapshot,
+		});
+		const answer = this.provider.redact ? this.provider.redact(localRes.answer) : localRes.answer;
+		await channel.call("share.post_agent", {
+			agent: localAgent,
+			answer,
+		});
+		rec.lastSeenAt = this.now();
+		this.save();
+		return { ok: true, answer, taskId: localRes.taskId };
 	}
 
 	/** Fetch an allowlisted media item from a connected `"viewer"` or `"chat"` remote share. */
@@ -474,17 +646,6 @@ export class RemoteShareManager {
 		const bytes = Buffer.from(res.dataBase64, "base64");
 		if (bytes.length > MAX_SHARE_MEDIA_BYTES) throw new PeerError("bad_request", "media exceeds size limit");
 		return { mime: res.mime, bytes };
-	}
-
-	/** Attach (or re-attach) an `"agent"` remote share to a local conversation. */
-	attachToConversation(id: string, agent: string, session: string): RemoteShareSummary {
-		const rec = this.shares.get(id);
-		if (!rec) throw new PeerError("bad_request", "live reference not found");
-		if (rec.role !== "agent") throw new PeerError("bad_request", "only shared agents can be invited into a conversation");
-		rec.attachedTo = { agent, session };
-		this.save();
-		this.emitChanged(id);
-		return this.toSummary(rec, false);
 	}
 
 	/** Leave and forget a remote share immediately, closing any open DataChannel. */
@@ -502,15 +663,13 @@ export class RemoteShareManager {
 		return true;
 	}
 
-	/** Lifecycle: migrate attached remote agents when a local conversation is renamed. */
-	renameSession(agent: string, from: string, to: string): void {
-		if (from === to) return;
+	/** Lifecycle: drop a deleted local agent from any rooms it had joined. */
+	eraseAgent(agent: string): void {
 		let changed = false;
 		for (const rec of this.shares.values()) {
-			if (rec.attachedTo?.agent === agent && rec.attachedTo.session === from) {
-				rec.attachedTo = { agent, session: to };
-				changed = true;
-			}
+			if (!rec.broughtAgents?.includes(agent)) continue;
+			rec.broughtAgents = rec.broughtAgents.filter((a) => a !== agent);
+			changed = true;
 		}
 		if (changed) {
 			this.save();
@@ -518,33 +677,14 @@ export class RemoteShareManager {
 		}
 	}
 
-	/** Lifecycle: detach/leave invited remote agents when a local conversation is removed or moved. */
-	removeSession(agent: string, session: string): void {
-		const ids: string[] = [];
-		for (const rec of this.shares.values()) {
-			if (rec.attachedTo?.agent === agent && rec.attachedTo.session === session) ids.push(rec.id);
-		}
-		for (const id of ids) this.leave(id);
-	}
-
-	/** Lifecycle: detach/leave invited remote agents when a local agent is erased. */
-	eraseAgent(agent: string): void {
-		const ids: string[] = [];
-		for (const rec of this.shares.values()) {
-			if (rec.attachedTo?.agent === agent) ids.push(rec.id);
-		}
-		for (const id of ids) this.leave(id);
-	}
-
-	/** Lifecycle: migrate attached remote agents when a local agent is renamed. */
+	/** Lifecycle: rename a local agent in any rooms it had joined. */
 	renameAgent(from: string, to: string): void {
 		if (from === to) return;
 		let changed = false;
 		for (const rec of this.shares.values()) {
-			if (rec.attachedTo?.agent === from) {
-				rec.attachedTo = { agent: to, session: rec.attachedTo.session };
-				changed = true;
-			}
+			if (!rec.broughtAgents?.includes(from)) continue;
+			rec.broughtAgents = rec.broughtAgents.map((a) => (a === from ? to : a));
+			changed = true;
 		}
 		if (changed) {
 			this.save();

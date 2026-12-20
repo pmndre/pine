@@ -19,7 +19,8 @@ import {
 	UnplugIcon,
 	XIcon,
 } from "lucide-react";
-import { Fragment, memo, useEffect, useState } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { AgentAvatar } from "@/components/agent-avatar";
 import { ChatScrollArea, ChatScrollButton, ChatScrollContent, ChatScrollItem, ChatScrollProvider, ChatScrollViewport } from "@/components/chat-scroll";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { LightboxGalleryProvider, LightboxGroupProvider } from "@/components/image-lightbox";
@@ -45,6 +46,7 @@ import { applyGuestShareEvent } from "./guest-share-state.ts";
 import { ImageLightbox, LinkedText, Markdown, MEDIA } from "./markdown.tsx";
 import { baseName, cleanThought, oneLine, plural, short, submitsOnEnter, took } from "./text.ts";
 import { applyLook } from "./theme.ts";
+import { matchRoomAgent, type RoomAgentInfo, slugifyOwner } from "../../src/live-links.ts";
 
 const TRANSCRIPT = "mx-auto max-w-3xl px-7 pt-7 pb-[min(3rem,100cqh-4.75rem)] [&_[data-slot=bubble-content]]:text-read [&_[data-slot=message]]:text-read";
 
@@ -457,11 +459,8 @@ function GuestConnectionStatusButton({
 function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
-	const isAgentLink = snapshot.role === "agent";
-	const placeholder = isAgentLink
-		? `Paste this link into Pine to invite @${snapshot.agent.id} into your chat`
-		: "Read-only shared conversation";
-	const modeLabel = isAgentLink ? "Agent link" : "Read-only";
+	const placeholder = "Read-only shared conversation";
+	const modeLabel = "Read-only";
 	return (
 		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
 			<div data-slot="composer" className="@container/bar">
@@ -547,19 +546,55 @@ function GuestDisabledComposer({ snapshot }: { snapshot: GuestShareSnapshot }) {
 	);
 }
 
-/** Interactive composer for `role === "chat"` links in a web browser. */
+/** Interactive composer for `role === "chat"` links in a web browser (supports messaging and `@` asking room agents). */
 function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; online: boolean }) {
 	const folderLabel = snapshot.folder ? baseName(snapshot.folder) : "Agent workspace";
 	const modelLabel = snapshot.model ? snapshot.model.split("/").pop() ?? snapshot.model : undefined;
 	const [draft, setDraft] = useState("");
 	const [sending, setSending] = useState(false);
+	const [statusNote, setStatusNote] = useState<string | undefined>();
 	const [error, setError] = useState<string | undefined>();
+	const [pickIdx, setPickIdx] = useState(0);
 	const [storage, setStorage] = useState<Record<string, string>>(() => bridge.initialState?.prefs.storage ?? {});
 	const [displayName, setDisplayName] = useState<string>(
 		() => bridge.initialState?.prefs.storage?.["pine.guestName"]?.trim() || "Guest",
 	);
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(displayName);
+	const inputRef = useRef<HTMLTextAreaElement>(null);
+
+	const roomAgents: RoomAgentInfo[] = snapshot.agents?.length
+		? snapshot.agents
+		: [
+				{
+					id: snapshot.agent.id,
+					handle: snapshot.agent.id,
+					qualifiedHandle: `${snapshot.agent.id}:${slugifyOwner(snapshot.hostName)}`,
+					owner: "host",
+					ownerName: snapshot.hostName,
+					online: true,
+					color: snapshot.agent.color,
+					initials: snapshot.agent.initials,
+				},
+			];
+
+	const mentionMatch = /^@([^\s@]*)$/.exec(draft);
+	const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+	const mentionChoices = mentionQuery === null
+		? []
+		: roomAgents.filter(
+				(a) =>
+					!mentionQuery ||
+					a.handle.toLowerCase().includes(mentionQuery) ||
+					a.qualifiedHandle.toLowerCase().includes(mentionQuery) ||
+					a.ownerName.toLowerCase().includes(mentionQuery),
+			);
+
+	const chooseAgent = (a: RoomAgentInfo) => {
+		setDraft(`@${a.handle} `);
+		setPickIdx(0);
+		inputRef.current?.focus();
+	};
 
 	useEffect(() => {
 		if (bridge.initialState?.prefs.storage?.["pine.guestName"]) return;
@@ -593,38 +628,97 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 		if (!text || sending || !online || !bridge.guestSharePost) return;
 		setSending(true);
 		setError(undefined);
+		setStatusNote(undefined);
 		try {
-			await bridge.guestSharePost(text, displayName);
-			setDraft("");
+			const matched = matchRoomAgent(text, roomAgents);
+			if (matched && matched.body && typeof bridge.guestShareAsk === "function") {
+				setDraft("");
+				setStatusNote(`Asking @${matched.agent.handle}…`);
+				await bridge.guestShareAsk(matched.agent.id, matched.body, displayName, matched.agent.grantId);
+			} else {
+				await bridge.guestSharePost(text, displayName);
+				setDraft("");
+			}
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Could not send message.");
 		} finally {
 			setSending(false);
+			setStatusNote(undefined);
 		}
 	};
 
 	return (
 		<div className="mx-auto flex w-full max-w-200 shrink-0 flex-col gap-1 px-4 pt-1 pb-2">
-			<div data-slot="composer" className="@container/bar">
+			<div data-slot="composer" className="relative @container/bar">
+				{mentionChoices.length > 0 ? (
+					<div
+						role="listbox"
+						aria-label="Ask an agent in this room"
+						className="absolute right-0 bottom-full left-0 z-20 mb-1.5 max-h-48 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs shadow-md"
+					>
+						{mentionChoices.map((a, i) => (
+							<button
+								key={`${a.owner}:${a.grantId ?? ""}:${a.id}`}
+								type="button"
+								disabled={!a.online}
+								onMouseDown={(e) => (e.preventDefault(), chooseAgent(a))}
+								className={cn(
+									"flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors disabled:opacity-45",
+									i === Math.min(pickIdx, mentionChoices.length - 1) ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
+								)}
+							>
+								<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" />
+								<span className="font-medium">@{a.handle}</span>
+								<span className="min-w-0 flex-1 truncate text-muted-foreground">
+									{a.ownerName} · {a.online ? "sandboxed" : "offline"}
+								</span>
+							</button>
+						))}
+					</div>
+				) : null}
 				<InputGroup className="rounded-xl bg-background">
 					<InputGroupTextarea
+						ref={inputRef}
 						rows={1}
 						value={draft}
 						disabled={!online || sending}
 						placeholder={
 							online
-								? `Message ${snapshot.hostName} & ${snapshot.agent.id}…`
+								? `Message room or @${roomAgents[0]?.handle ?? snapshot.agent.id}…`
 								: `${snapshot.hostName} is offline — reconnecting…`
 						}
 						aria-label={`Message ${snapshot.hostName} & ${snapshot.agent.id}`}
 						className="min-h-10 max-h-40 resize-none py-2.5 text-sm"
 						onChange={(e) => {
 							setDraft(e.target.value);
+							setPickIdx(0);
 							if (error) setError(undefined);
 						}}
 						onKeyDown={(e) => {
 							const native = e.nativeEvent as KeyboardEvent;
 							if (native.isComposing) return;
+							if (mentionChoices.length > 0) {
+								if (e.key === "ArrowDown") {
+									e.preventDefault();
+									setPickIdx((i) => (i + 1) % mentionChoices.length);
+									return;
+								}
+								if (e.key === "ArrowUp") {
+									e.preventDefault();
+									setPickIdx((i) => (i - 1 + mentionChoices.length) % mentionChoices.length);
+									return;
+								}
+								if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+									e.preventDefault();
+									chooseAgent(mentionChoices[Math.min(pickIdx, mentionChoices.length - 1)]);
+									return;
+								}
+								if (e.key === "Escape") {
+									e.preventDefault();
+									setDraft("");
+									return;
+								}
+							}
 							if (submitsOnEnter(e, false)) {
 								e.preventDefault();
 								void submit();
@@ -633,7 +727,7 @@ function GuestComposer({ snapshot, online }: { snapshot: GuestShareSnapshot; onl
 					/>
 					<InputGroupAddon align="block-end" className="min-w-0 justify-between gap-2 @max-sm/bar:gap-1.5 @max-sm/bar:px-2">
 						<span className={cn("min-w-0 truncate text-[11px]", error ? "text-destructive" : "text-muted-foreground")}>
-							{error || `Messages appear live; only ${snapshot.hostName} runs ${snapshot.agent.id}.`}
+							{error || statusNote || `Type @ to ask an agent in this room (sandboxed).`}
 						</span>
 						<InputGroupButton
 							size="icon-sm"
@@ -762,6 +856,7 @@ export function GuestConversation({ initial }: { initial: GuestShareState }) {
 						...(update.title !== undefined ? { title: update.title } : {}),
 						...(update.agent !== undefined ? { agent: { id: update.agent } } : {}),
 						...(update.session !== undefined ? { session: update.session } : {}),
+						...(update.agents !== undefined ? { agents: update.agents } : {}),
 					};
 					return { ...prev, snapshot: nextSnap };
 				});

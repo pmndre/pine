@@ -530,21 +530,23 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 						return;
 					}
 					if (method === "share.meta" && snapshot && params && typeof params === "object") {
-						const p = params as { title?: unknown; agent?: unknown; session?: unknown };
+						const p = params as { title?: unknown; agent?: unknown; session?: unknown; agents?: unknown };
 						const title = typeof p.title === "string" ? p.title : undefined;
 						const agent = typeof p.agent === "string" ? p.agent : undefined;
 						const session = typeof p.session === "string" ? p.session : undefined;
+						const agents = Array.isArray(p.agents) ? (p.agents as GuestShareSnapshot["agents"]) : undefined;
 						snapshot = {
 							...snapshot,
 							...(title !== undefined ? { title } : {}),
 							...(agent !== undefined ? { agent: { id: agent } } : {}),
 							...(session !== undefined ? { session } : {}),
+							...(agents !== undefined ? { agents } : {}),
 						};
 						if (activeGrant && title) {
 							activeGrant = { ...activeGrant, title };
 							void deps.store.set(grantStoreKey(activeGrant.shareId), activeGrant).catch(() => {});
 						}
-						emit("guestShare", { kind: "meta", title, agent, session } satisfies GuestShareUpdate);
+						emit("guestShare", { kind: "meta", title, agent, session, agents } satisfies GuestShareUpdate);
 					}
 				});
 
@@ -715,6 +717,30 @@ export function guestShareBridge(deps: GuestShareBridgeDeps): Served & { wake():
 			return channel.call<{ ok: boolean; taskId: number; ts: number }>("share.post", {
 				text: trimmed,
 				...(cleanName ? { name: cleanName } : {}),
+			});
+		},
+		async guestShareAsk(
+			agent: string,
+			text: string,
+			name?: string,
+			grantId?: string,
+		): Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }> {
+			if (!channel || channel.isClosed || state.status !== "live" || !snapshot) {
+				throw new Error("Shared conversation is offline.");
+			}
+			if (snapshot.role !== "chat") {
+				throw new Error("This shared conversation is read-only.");
+			}
+			const cleanAgent = agent.trim();
+			const trimmed = text.trim();
+			if (!cleanAgent || !trimmed) throw new Error("Agent and message are required.");
+			const cleanName = typeof name === "string" && name.trim() ? name.trim().slice(0, 60) : undefined;
+			const cleanGrant = typeof grantId === "string" && grantId.trim() ? grantId.trim() : undefined;
+			return channel.call("share.ask", {
+				agent: cleanAgent,
+				text: trimmed,
+				...(cleanName ? { name: cleanName } : {}),
+				...(cleanGrant ? { grantId: cleanGrant } : {}),
 			});
 		},
 		call: deny,

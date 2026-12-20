@@ -1400,11 +1400,11 @@ function rowContent(item: Item, tab: Tab, last?: boolean, openQuestions?: boolea
 								{responder.kind === "remote-agent" ? (
 									<Badge variant="outline" className="h-5 gap-1 px-1.5 text-[11px] font-normal text-muted-foreground">
 										<ShieldCheckIcon className="size-3 text-info" />
-										<span>{responder.hostName ? `${responder.hostName} · ` : ""}sandboxed</span>
+										<span>{responder.hostName ? `${responder.hostName} · ` : ""}{responder.sandboxed ? "sandboxed" : "guest agent"}</span>
 									</Badge>
 								) : (
 									<Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-muted-foreground">
-										local agent
+										{responder.sandboxed ? "sandboxed" : "local agent"}
 									</Badge>
 								)}
 							</MessageHeader>

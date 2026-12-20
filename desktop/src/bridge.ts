@@ -1,5 +1,5 @@
 // What the page has of the world outside itself: the bridge the preload script exposes.
-import type { ChatParticipantMeta, ShareRole } from "../../src/live-links.ts";
+import type { ChatParticipantMeta, RoomAgentInfo, ShareRole } from "../../src/live-links.ts";
 import type { Bridge } from "../electron/preload.ts";
 import type { NearbyFound } from "./machines.ts";
 import type { Look } from "./theme.ts";
@@ -177,6 +177,7 @@ export interface GuestShareSnapshot {
 	branch?: string;
 	running: boolean;
 	turns: GuestShareTurn[];
+	agents?: RoomAgentInfo[];
 }
 
 export type GuestShareState =
@@ -189,7 +190,7 @@ export type GuestShareState =
 export type GuestShareUpdate =
 	| { kind: "state"; state: GuestShareState }
 	| { kind: "event"; event: GuestShareStreamEvent }
-	| { kind: "meta"; title?: string; agent?: string; session?: string };
+	| { kind: "meta"; title?: string; agent?: string; session?: string; agents?: RoomAgentInfo[] };
 
 /** What the bridge's `state()` answers when the page starts. */
 export interface AppState {
@@ -447,6 +448,8 @@ export type PageBridge = Omit<Bridge, "state" | "mediaBase" | "termFocus" | "loc
 	onGuestShare?: (fn: (update: GuestShareUpdate) => void) => () => void;
 	/** Post a message to a `role === "chat"` shared conversation (web client share links only). */
 	guestSharePost?: (text: string, name?: string) => Promise<{ ok: boolean; taskId: number; ts: number }>;
+	/** Ask a room agent in a `role === "chat"` shared conversation (runs sandboxed on that agent's Pine). */
+	guestShareAsk?: (agent: string, text: string, name?: string, grantId?: string) => Promise<{ ok: boolean; answer: string; taskId: number; agent: string; hostName: string }>;
 	/** Other running local pine daemons on this computer, discovered via `pine list --json`. The desktop app's only. */
 	localDaemons?: Bridge["localDaemons"];
 	/** WSL on Windows: its distributions, and the pine the app carries brought into one. The desktop app's only. */

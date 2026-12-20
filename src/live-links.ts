@@ -1,12 +1,36 @@
 // Pure live-reference link parsing, participant attribution types, and `@` agent-mention helpers.
 // Zero Node imports so both the daemon (`src/`) and renderers (`desktop/src/`, `web/`, `mobile/`) share it.
 
-export type ShareRole = "viewer" | "chat" | "agent";
+export type ShareRole = "viewer" | "chat";
 
 export interface ParsedLiveShareLink {
 	service: string;
 	peerId: string;
 	secret: string;
+}
+
+export interface GuestBroughtAgent {
+	id: string;
+	color?: string;
+	initials?: string;
+	description?: string;
+	joinedAt?: number;
+}
+
+export interface RoomAgentInfo {
+	id: string;
+	/** Short `@` handle (`dev`), or `dev:paul` when two participants in the room share the same agent id. */
+	handle: string;
+	/** Always-unique owner-qualified `@` handle (`dev:paul`). */
+	qualifiedHandle: string;
+	owner: "host" | "guest";
+	ownerName: string;
+	/** Set when `owner === "guest"`. */
+	grantId?: string;
+	online: boolean;
+	color?: string;
+	initials?: string;
+	description?: string;
 }
 
 export interface ChatParticipantMeta {
@@ -16,7 +40,7 @@ export interface ChatParticipantMeta {
 	agentId?: string;
 	/** Remote host display name for remote agents or guest rooms. */
 	hostName?: string;
-	/** Grant id on the host (for guests) or local remote-share id (for remote agents). */
+	/** Grant id on the host (for guests or guest-brought agents). */
 	shareId?: string;
 	grantId?: string;
 	color?: string;
@@ -27,7 +51,7 @@ export interface ChatParticipantMeta {
 export type PromptTarget =
 	| { kind: "room" }
 	| { kind: "local-agent"; agent: string }
-	| { kind: "remote-agent"; shareId: string };
+	| { kind: "guest-agent"; grantId: string; agent: string };
 
 const PEER_ID_RE = /^[A-Za-z0-9_-]{43}$/;
 const SHARE_SECRET_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -84,10 +108,65 @@ export function parseLiveShareLink(raw: string): ParsedLiveShareLink | null {
 	}
 }
 
+/** Turn a host or guest display name into a short handle qualifier (e.g. `"Paul's Mac"` -> `"paul-s-mac"`). */
+export function slugifyOwner(name: string): string {
+	const clean = name
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, 24);
+	return clean || "peer";
+}
+
+/**
+ * Build a room's deduplicated agent roster with collision-aware `@` handles:
+ * unique agent ids use `@<id>` (`@dev`), while collisions automatically qualify as `@<id>:<owner>`
+ * (`@main:paul`, `@main:antoine`). `qualifiedHandle` is always accepted alongside `handle`.
+ */
+export function buildRoomAgents(
+	entries: ReadonlyArray<{
+		id: string;
+		owner: "host" | "guest";
+		ownerName: string;
+		grantId?: string;
+		online: boolean;
+		color?: string;
+		initials?: string;
+		description?: string;
+	}>,
+): RoomAgentInfo[] {
+	const counts = new Map<string, number>();
+	for (const e of entries) {
+		const k = e.id.toLowerCase();
+		counts.set(k, (counts.get(k) ?? 0) + 1);
+	}
+	const usedQualified = new Map<string, number>();
+	return entries.map((e) => {
+		const slug = slugifyOwner(e.ownerName);
+		const baseQualified = `${e.id}:${slug}`;
+		const seen = usedQualified.get(baseQualified.toLowerCase()) ?? 0;
+		usedQualified.set(baseQualified.toLowerCase(), seen + 1);
+		const qualifiedHandle = seen === 0 ? baseQualified : `${baseQualified}-${seen + 1}`;
+		const duplicate = (counts.get(e.id.toLowerCase()) ?? 0) > 1;
+		return {
+			id: e.id,
+			handle: duplicate ? qualifiedHandle : e.id,
+			qualifiedHandle,
+			owner: e.owner,
+			ownerName: e.ownerName,
+			...(e.grantId ? { grantId: e.grantId } : {}),
+			online: e.online,
+			...(e.color ? { color: e.color } : {}),
+			...(e.initials ? { initials: e.initials } : {}),
+			...(e.description ? { description: e.description } : {}),
+		};
+	});
+}
+
 /**
  * Parse a leading `@<handle>` mention at the start of a message against a list of known participant handles
- * (local agent ids or invited remote agent handles). Returns the matched handle (with original casing from
- * `knownHandles`) and the remaining message body, or `null` if the message does not start with a known `@handle`.
+ * (local agent ids or owner-qualified handles like `dev:paul`). Returns the matched handle (with original
+ * casing from `knownHandles`) and the remaining message body, or `null` if not addressed to a known handle.
  */
 export function parseAddressedMention(
 	text: string,
@@ -95,7 +174,7 @@ export function parseAddressedMention(
 ): { handle: string; body: string } | null {
 	const trimmed = text.trimStart();
 	if (!trimmed.startsWith("@")) return null;
-	const match = /^@([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?:\s+([\s\S]*)|$)/.exec(trimmed);
+	const match = /^@([A-Za-z0-9][A-Za-z0-9._:-]{0,63})(?:\s+([\s\S]*)|$)/.exec(trimmed);
 	if (!match) return null;
 	const typed = match[1].toLowerCase();
 	const found = knownHandles.find((h) => h.toLowerCase() === typed);
@@ -103,7 +182,24 @@ export function parseAddressedMention(
 	return { handle: found, body: (match[2] ?? "").trim() };
 }
 
+/** Match a leading `@<handle>` mention against a room's `RoomAgentInfo[]` (accepts both `handle` and `qualifiedHandle`). */
+export function matchRoomAgent(
+	text: string,
+	agents: ReadonlyArray<RoomAgentInfo>,
+): { agent: RoomAgentInfo; body: string } | null {
+	const trimmed = text.trimStart();
+	if (!trimmed.startsWith("@")) return null;
+	const match = /^@([A-Za-z0-9][A-Za-z0-9._:-]{0,63})(?:\s+([\s\S]*)|$)/.exec(trimmed);
+	if (!match) return null;
+	const typed = match[1].toLowerCase();
+	const found =
+		agents.find((a) => a.qualifiedHandle.toLowerCase() === typed) ??
+		agents.find((a) => a.handle.toLowerCase() === typed);
+	if (!found) return null;
+	return { agent: found, body: (match[2] ?? "").trim() };
+}
+
 /** Check whether a value is a valid `ShareRole`. */
 export function isShareRole(value: unknown): value is ShareRole {
-	return value === "viewer" || value === "chat" || value === "agent";
+	return value === "viewer" || value === "chat";
 }

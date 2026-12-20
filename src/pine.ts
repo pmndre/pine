@@ -250,7 +250,10 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 			taskImage: (taskId, idx) => agents.taskImage(taskId, idx),
 			toolImage: (id) => agents.toolImage(id),
 			redact: (text) => redactor.text(text),
+			roomHostAgents: (agentId, session) => agents.roomHostAgents(agentId, session),
+			roomContext: (agentId, session) => agents.roomContextForGuest(agentId, session),
 			postGuestMessage: (o) => agents.postGuestMessage(o),
+			postRoomAgentTurn: (o) => agents.postRoomAgentTurn(o),
 			onGuestJoined: (grant) => {
 				if (grant.role === "chat" && grant.session) {
 					agents.recordJoinEvent({
@@ -259,6 +262,22 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 						participant: { kind: "guest", name: grant.device, grantId: grant.id },
 					});
 				}
+			},
+			onAgentJoined: ({ agent, session, grantId, guestName, remoteAgent }) => {
+				agents.recordJoinEvent({
+					agent,
+					session,
+					participant: {
+						kind: "remote-agent",
+						name: remoteAgent.id,
+						agentId: remoteAgent.id,
+						hostName: guestName,
+						grantId,
+						...(remoteAgent.color ? { color: remoteAgent.color } : {}),
+						...(remoteAgent.initials ? { initials: remoteAgent.initials } : {}),
+						sandboxed: true,
+					},
+				});
 			},
 			askGuestAgent: (o) => agents.askGuestAgent(o),
 		},
@@ -269,6 +288,30 @@ export async function startPine(opts: { home?: string; config?: PineConfig; log?
 		identity: peers.identity,
 		bus,
 		log: log.child("remote-shares"),
+		provider: {
+			hasAgent: (agentId) => Boolean(cfg.agents[agentId]),
+			agentMeta: (agentId) => {
+				const a = cfg.agents[agentId];
+				if (!a) return undefined;
+				return {
+					id: a.id,
+					...(a.color ? { color: a.color } : {}),
+					...(a.initials ? { initials: a.initials } : {}),
+					...(a.description ? { description: a.description } : {}),
+				};
+			},
+			redact: (text) => redactor.text(text),
+			askLocalAgentSandboxed: ({ agent, roomId, text, from, roomContext, signal }) =>
+				agents.askGuestAgent({
+					agent,
+					grantId: roomId,
+					guestName: from,
+					text,
+					...(roomContext ? { roomContext } : {}),
+					signal,
+				}),
+			runLocalAgentInRoom: (o) => agents.runLocalAgentInRoom(o),
+		},
 	});
 	startup.defer(() => remoteShares.stop());
 	agents.shares = shares;

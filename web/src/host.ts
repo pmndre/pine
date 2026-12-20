@@ -817,6 +817,9 @@ export function webBridge(deps: WebBridgeDeps) {
 		guestSharePost: async () => {
 			throw new Error("Guest posting is only available in a shared conversation.");
 		},
+		guestShareAsk: async () => {
+			throw new Error("Asking a room agent is only available in a shared conversation.");
+		},
 		/**
 		 * The network is back, the window regained focus, or visibility changed:
 		 * - When hidden, record when hiding started and wake reconnect loops so they park.

@@ -16,11 +16,12 @@ import { Message, MessageContent, MessageHeader } from "@/components/ui/message"
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
 import { Trace, TraceCollapsible, TraceCollapsibleContent, TraceCollapsibleTrigger, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { media } from "./api.ts";
+import { media, type RoomAgentInfo } from "./api.ts";
 import type { GuestShareEntry, GuestShareTurn } from "./bridge.ts";
 import { LinkedText, Markdown } from "./markdown.tsx";
 import { store, type Tab, useModel } from "./model.ts";
 import { submitsOnEnter, plural, took } from "./text.ts";
+import { matchRoomAgent, parseAddressedMention, slugifyOwner } from "../../src/live-links.ts";
 
 function HostInitial({ name }: { name: string }) {
 	return (
@@ -109,9 +110,12 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 
 	const [draft, setDraft] = useState("");
 	const [sending, setSending] = useState(false);
+	const [statusNote, setStatusNote] = useState<string | undefined>();
+	const [pickIdx, setPickIdx] = useState(0);
 	const [editingName, setEditingName] = useState(false);
 	const [nameDraft, setNameDraft] = useState(s.guestDisplayName);
 	const endRef = useRef<HTMLDivElement>(null);
+	const inputRef = useRef<HTMLTextAreaElement>(null);
 
 	useEffect(() => {
 		setNameDraft(s.guestDisplayName);
@@ -153,16 +157,111 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 	const canChat = role === "chat" && !share.revoked;
 	const online = share.online && !share.revoked;
 	const displayName = s.guestDisplayName || "Guest";
+	const myOwnerSlug = slugifyOwner(displayName);
+
+	const roomAgents: RoomAgentInfo[] = snapshot?.agents?.length
+		? snapshot.agents
+		: [
+				{
+					id: agentInfo.id,
+					handle: agentInfo.id,
+					qualifiedHandle: `${agentInfo.id}:${slugifyOwner(hostName)}`,
+					owner: "host",
+					ownerName: hostName,
+					online: true,
+					color: agentInfo.color,
+					initials: agentInfo.initials,
+				},
+			];
+
+	const externalRoomAgents = roomAgents.filter((a) => !(a.owner === "guest" && a.grantId === share.grantId));
+	const localMentionOptions = s.agents.map((a) => {
+		const clashes = externalRoomAgents.some((r) => r.id.toLowerCase() === a.id.toLowerCase());
+		const qualified = `${a.id}:${myOwnerSlug}`;
+		return {
+			kind: "local" as const,
+			id: a.id,
+			handle: clashes ? qualified : a.id,
+			qualifiedHandle: qualified,
+			color: a.color,
+			initials: a.initials,
+			main: a.main,
+			alreadyInRoom: Boolean(share.broughtAgents?.includes(a.id)),
+		};
+	});
+
+	type MentionChoice =
+		| { kind: "room"; agent: RoomAgentInfo }
+		| { kind: "local"; id: string; handle: string; qualifiedHandle: string; color?: string; initials?: string; main?: boolean; alreadyInRoom: boolean };
+
+	const mentionMatch = canChat ? /^@([^\s@]*)$/.exec(draft) : null;
+	const mentionQuery = mentionMatch ? mentionMatch[1].toLowerCase() : null;
+	const mentionChoices: MentionChoice[] = mentionQuery === null
+		? []
+		: [
+				...externalRoomAgents
+					.filter(
+						(a) =>
+							!mentionQuery ||
+							a.handle.toLowerCase().includes(mentionQuery) ||
+							a.qualifiedHandle.toLowerCase().includes(mentionQuery) ||
+							a.ownerName.toLowerCase().includes(mentionQuery),
+					)
+					.map((agent) => ({ kind: "room" as const, agent })),
+				...localMentionOptions
+					.filter(
+						(a) =>
+							!mentionQuery ||
+							a.handle.toLowerCase().includes(mentionQuery) ||
+							a.qualifiedHandle.toLowerCase().includes(mentionQuery),
+					),
+			];
+
+	const chooseMention = (choice: MentionChoice) => {
+		const handle = choice.kind === "room" ? choice.agent.handle : choice.handle;
+		setDraft(`@${handle} `);
+		setPickIdx(0);
+		inputRef.current?.focus();
+	};
 
 	const submit = async () => {
 		const clean = draft.trim();
 		if (!clean || sending || !canChat) return;
 		setSending(true);
+		setStatusNote(undefined);
 		try {
+			if (clean.startsWith("@")) {
+				// 1. Explicit owner-qualified local agent (`@main:antoine`) or non-clashing local agent
+				const localHandles = localMentionOptions.flatMap((a) => [a.qualifiedHandle, a.handle]);
+				const matchedLocal = parseAddressedMention(clean, localHandles);
+				const localOpt = matchedLocal
+					? localMentionOptions.find(
+							(a) =>
+								a.qualifiedHandle.toLowerCase() === matchedLocal.handle.toLowerCase() ||
+								a.handle.toLowerCase() === matchedLocal.handle.toLowerCase(),
+						)
+					: undefined;
+				// Check if typed handle explicitly targeted an external room agent (`@dev:paul` or `@dev`)
+				const matchedRoom = matchRoomAgent(clean, externalRoomAgents);
+
+				if (localOpt && matchedLocal?.body && (!matchedRoom || matchedLocal.handle.includes(":"))) {
+					setDraft("");
+					setStatusNote(`Running @${localOpt.id} locally…`);
+					await store.runLocalAgentInLiveShare(share.id, localOpt.id, matchedLocal.body);
+					return;
+				}
+				if (matchedRoom && matchedRoom.body) {
+					setDraft("");
+					setStatusNote(`Asking @${matchedRoom.agent.handle}…`);
+					await store.askLiveRoomAgent(share.id, matchedRoom.agent.id, matchedRoom.body, matchedRoom.agent.grantId);
+					return;
+				}
+			}
 			const ok = await store.sendLiveShareMessage(share.id, clean);
 			if (ok) setDraft("");
 		} finally {
 			setSending(false);
+			setStatusNote(undefined);
 		}
 	};
 
@@ -417,18 +516,97 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 			{/* Guest composer / footer */}
 			<div className="mx-auto w-full max-w-3xl shrink-0 px-4 pt-1 pb-3">
 				{canChat ? (
-					<div className="flex flex-col gap-1.5">
+					<div className="relative flex flex-col gap-1.5">
+						{mentionChoices.length > 0 ? (
+							<div
+								role="listbox"
+								aria-label="Mention an agent"
+								className="absolute right-0 bottom-full left-0 z-20 mb-1.5 max-h-56 overflow-y-auto rounded-xl border border-border bg-popover p-1 text-xs shadow-md"
+							>
+								{mentionChoices.map((choice, i) => {
+									const active = i === Math.min(pickIdx, mentionChoices.length - 1);
+									if (choice.kind === "room") {
+										const a = choice.agent;
+										return (
+											<button
+												key={`room:${a.owner}:${a.grantId ?? ""}:${a.id}`}
+												type="button"
+												disabled={!a.online}
+												onMouseDown={(e) => (e.preventDefault(), chooseMention(choice))}
+												className={cn(
+													"flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors disabled:opacity-45",
+													active ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
+												)}
+											>
+												<AgentAvatar agent={{ id: a.id, color: a.color, initials: a.initials }} size="xs" />
+												<span className="font-medium">@{a.handle}</span>
+												<span className="min-w-0 flex-1 truncate text-muted-foreground">
+													{a.ownerName} · {a.online ? "in room · sandboxed" : "offline"}
+												</span>
+											</button>
+										);
+									}
+									return (
+										<button
+											key={`local:${choice.id}`}
+											type="button"
+											onMouseDown={(e) => (e.preventDefault(), chooseMention(choice))}
+											className={cn(
+												"flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors",
+												active ? "bg-muted text-foreground" : "text-foreground/90 hover:bg-muted/60",
+											)}
+										>
+											<AgentAvatar agent={{ id: choice.id, color: choice.color, initials: choice.initials, main: choice.main }} size="xs" />
+											<span className="font-medium">@{choice.handle}</span>
+											<span className="min-w-0 flex-1 truncate text-muted-foreground">
+												{choice.alreadyInRoom ? "Your agent · in room" : "Your agent · invite into room"}
+											</span>
+										</button>
+									);
+								})}
+							</div>
+						) : null}
 						<InputGroup className="rounded-xl bg-muted/30">
 							<InputGroupTextarea
+								ref={inputRef}
 								rows={1}
 								value={draft}
 								disabled={sending}
-								placeholder={online ? `Message ${hostName} & ${agentInfo.id}…` : `${hostName} is offline — reconnect to send`}
+								placeholder={
+									online
+										? `Message room, @${externalRoomAgents[0]?.handle ?? agentInfo.id}, or @your-agent…`
+										: `${hostName} is offline — reconnect to send`
+								}
 								className="max-h-40 p-3 leading-snug"
-								onChange={(e) => setDraft(e.target.value)}
+								onChange={(e) => {
+									setDraft(e.target.value);
+									setPickIdx(0);
+								}}
 								onKeyDown={(e) => {
 									const native = e.nativeEvent as KeyboardEvent;
 									if (native.isComposing) return;
+									if (mentionChoices.length > 0) {
+										if (e.key === "ArrowDown") {
+											e.preventDefault();
+											setPickIdx((i) => (i + 1) % mentionChoices.length);
+											return;
+										}
+										if (e.key === "ArrowUp") {
+											e.preventDefault();
+											setPickIdx((i) => (i - 1 + mentionChoices.length) % mentionChoices.length);
+											return;
+										}
+										if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+											e.preventDefault();
+											chooseMention(mentionChoices[Math.min(pickIdx, mentionChoices.length - 1)]);
+											return;
+										}
+										if (e.key === "Escape") {
+											e.preventDefault();
+											setDraft("");
+											return;
+										}
+									}
 									if (submitsOnEnter(e, false)) {
 										e.preventDefault();
 										void submit();
@@ -436,8 +614,8 @@ export function LiveShareTab({ tab }: { tab: Tab }) {
 								}}
 							/>
 							<InputGroupAddon align="block-end" className="justify-between px-2.5 pb-2">
-								<span className="text-[11px] text-muted-foreground">
-									Guest messages appear live; {hostName} controls {agentInfo.id}.
+								<span className="truncate text-[11px] text-muted-foreground">
+									{statusNote || `Type @ to ask ${hostName}'s agents (sandboxed) or bring your own into this room.`}
 								</span>
 								<InputGroupButton
 									size="icon-sm"

@@ -3605,41 +3605,29 @@ export class Store extends Model {
 		return this.shares.get(`${agent}:${session}`);
 	}
 
-	agentShareOf(agent: string): ConversationShareSummary | undefined {
-		return this.shares.get(`${agent}:`);
-	}
-
 	isShared(agent: string, session: string): boolean {
 		const s = this.shares.get(`${agent}:${session}`);
 		return Boolean(s && (s.grants.length > 0 || s.invites.length > 0));
 	}
 
-	/** Live participants currently connected to `(agent, session)` (human guests + online attached remote agents). */
+	/** Live participants currently connected to `(agent, session)`. */
 	sessionLiveCount(agent: string, session: string): number {
-		const guests = this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
-		const remotes = this.attachedRemoteAgents(agent, session).filter((r) => r.online).length;
-		return guests + remotes;
+		return this.shares.get(`${agent}:${session}`)?.onlineCount ?? 0;
 	}
 
-	/** Whether `(agent, session)` has any active share, pending invite, or attached remote agent. */
+	/** Whether `(agent, session)` has any active share or pending invite. */
 	sessionHasShared(agent: string, session: string): boolean {
-		return this.isShared(agent, session) || this.attachedRemoteAgents(agent, session).length > 0;
+		return this.isShared(agent, session);
 	}
 
-	/** Live participants across an agent's sessions (optionally scoped to `sessions`) plus any live agent-level guests. */
+	/** Live participants across an agent's sessions (optionally scoped to `sessions`). */
 	agentLiveCount(agent: string, sessions?: string[]): number {
 		const allowed = sessions ? new Set(sessions) : undefined;
-		let total = this.shares.get(`${agent}:`)?.onlineCount ?? 0;
+		let total = 0;
 		for (const share of this.shares.values()) {
 			if (share.agent !== agent || !share.session) continue;
 			if (allowed && !allowed.has(share.session)) continue;
 			total += share.onlineCount;
-		}
-		for (const r of this.remoteShares) {
-			if (r.role !== "agent" || r.revoked || !r.online) continue;
-			if (r.attachedTo?.agent !== agent) continue;
-			if (allowed && !allowed.has(r.attachedTo.session)) continue;
-			total += 1;
 		}
 		return total;
 	}
@@ -3650,10 +3638,10 @@ export class Store extends Model {
 		return s.grants.some((g) => g.role === "chat");
 	}
 
-	attachedRemoteAgents(agent: string, session: string): RemoteShareSummary[] {
-		return this.remoteShares.filter(
-			(r) => r.role === "agent" && !r.revoked && r.attachedTo?.agent === agent && r.attachedTo?.session === session,
-		);
+	/** Guest-brought remote agents participating in `(agent, session)` (symmetric room sharing). */
+	roomGuestAgents(agent: string, session: string): import("./api.ts").RoomAgentInfo[] {
+		const s = this.shares.get(`${agent}:${session}`);
+		return (s?.roomAgents ?? []).filter((a) => a.owner === "guest");
 	}
 
 	liveRooms(): RemoteShareSummary[] {
@@ -3666,24 +3654,21 @@ export class Store extends Model {
 
 	async createAndCopyShareLink(agent: string, session: string, role: ShareRole = "viewer"): Promise<CreatedShareInvite | undefined> {
 		try {
-			const effectiveSession = role === "agent" ? "" : session;
-			const invite = await api.shareInvite(agent, effectiveSession, role);
+			const invite = await api.shareInvite(agent, session, role);
 			this.lastCreatedInviteLinks.set(invite.id, invite.link);
 			const copied = await navigator.clipboard.writeText(invite.link).then(
 				() => true,
 				() => false,
 			);
 			void this.refreshShares();
-			const title = role === "agent" ? agent : this.titleOf(agent, session);
+			const title = this.titleOf(agent, session);
 			const roleDesc =
 				role === "chat"
-					? "Single-use · chat guest · expires in 24 h"
-					: role === "agent"
-						? `Single-use · sandboxed ${agent} agent · expires in 24 h`
-						: "Single-use · read-only · expires in 24 h";
+					? "Single-use · chat & @ agents in this room · expires in 24 h"
+					: "Single-use · read-only · expires in 24 h";
 			const canShare = Boolean(this.shareSupport && typeof bridge.share === "function");
 			toast.add({
-				title: copied ? "Live reference copied" : "Live reference created",
+				title: copied ? "Chat link copied" : "Chat link created",
 				description: roleDesc,
 				type: "success",
 				timeout: 6000,
@@ -3703,8 +3688,8 @@ export class Store extends Model {
 			const msg = errText(err);
 			const needsPeers = /enable peer|peers\.enabled/i.test(msg);
 			toast.add({
-				title: "Could not create live reference",
-				description: needsPeers ? "Enable P2P peers in Settings > Pair to share live references." : msg,
+				title: "Could not create chat link",
+				description: needsPeers ? "Enable P2P peers in Settings > Pair to share live chats." : msg,
 				type: "warning",
 				timeout: 6500,
 				...(needsPeers
@@ -3720,43 +3705,27 @@ export class Store extends Model {
 		}
 	}
 
-	async redeemLiveShare(link: string, opts?: { attachTo?: { agent: string; session: string }; draftTab?: Tab }): Promise<RemoteShareSummary | undefined> {
+	async redeemLiveShare(link: string): Promise<RemoteShareSummary | undefined> {
 		try {
 			const redeemed = await api.remoteShareRedeem({
 				link,
 				...(this.guestDisplayName ? { displayName: this.guestDisplayName } : {}),
-				...(opts?.attachTo ? { attachTo: opts.attachTo } : {}),
 			});
 			if (redeemed.snapshot) {
 				this.liveShareSnapshots.set(redeemed.id, redeemed.snapshot);
 			}
 			await this.refreshShares();
-			if (redeemed.role === "agent") {
-				if (opts?.draftTab?.draftSetup) {
-					opts.draftTab.draftSetup = undefined;
-					opts.draftTab.draftProbe = undefined;
-					this.saveTabs();
-					opts.draftTab.touch();
-				}
-				toast.add({
-					title: `${redeemed.remoteAgent} joined`,
-					description: `${redeemed.hostName} · sandboxed · mention @${redeemed.remoteAgent} to ask`,
-					type: "success",
-					timeout: 5000,
-				});
-			} else {
-				await this.openLiveShareTab(redeemed.id);
-				toast.add({
-					title: `Joined ${redeemed.hostName}'s chat`,
-					description: redeemed.role === "chat" ? "Live P2P chat · you can reply directly" : "Live P2P read-only view",
-					type: "success",
-					timeout: 4500,
-				});
-			}
+			await this.openLiveShareTab(redeemed.id);
+			toast.add({
+				title: `Joined ${redeemed.hostName}'s chat`,
+				description: redeemed.role === "chat" ? "Live P2P chat · type @ to ask or invite agents" : "Live P2P read-only view",
+				type: "success",
+				timeout: 4500,
+			});
 			return redeemed;
 		} catch (err) {
 			toast.add({
-				title: "Could not open live reference",
+				title: "Could not open chat link",
 				description: errText(err),
 				type: "warning",
 				timeout: 6000,
@@ -3813,6 +3782,31 @@ export class Store extends Model {
 			return true;
 		} catch (err) {
 			this.flash(`Could not send: ${errText(err)}`, "warn", 4500);
+			return false;
+		}
+	}
+
+	async askLiveRoomAgent(id: string, agent: string, text: string, grantId?: string): Promise<boolean> {
+		const clean = text.trim();
+		if (!clean) return false;
+		try {
+			await api.remoteShareAsk(id, agent, clean, grantId);
+			return true;
+		} catch (err) {
+			this.flash(`Could not ask @${agent}: ${errText(err)}`, "warn", 5000);
+			return false;
+		}
+	}
+
+	async runLocalAgentInLiveShare(id: string, localAgent: string, text: string): Promise<boolean> {
+		const clean = text.trim();
+		if (!clean) return false;
+		try {
+			await api.remoteShareRunLocal(id, localAgent, clean);
+			await this.refreshShares();
+			return true;
+		} catch (err) {
+			this.flash(`Could not run @${localAgent}: ${errText(err)}`, "warn", 5000);
 			return false;
 		}
 	}
@@ -7732,7 +7726,7 @@ export class Store extends Model {
 		} else if (t.kind === "notify") {
 			tab.add({ ...pineNote(t.meta?.label, t.meta?.body), steered: t.meta?.steered !== undefined || undefined, at: t.created, ...waits });
 			for (const img of images) tab.add({ t: "media", kind: "image", ...img, ...waits });
-		} else {
+		} else if (t.prompt || t.meta?.body || images.length || t.meta?.quotes?.length || t.meta?.references?.length || t.meta?.designChips?.length) {
 			tab.add({ t: "user", ...ownerText({ prompt: t.prompt, quotes: t.meta?.quotes, references: t.meta?.references, designChips: t.meta?.designChips, body: t.meta?.body }), ...(images.length ? { images } : {}), from: t.kind === "prompt" ? undefined : t.kind === "thread" ? threadFrom(t.meta?.from, t.agent) : t.kind, task: t.kind === "prompt" && t.meta?.trust === "owner" && steeredInto === undefined ? t.id : undefined, at: t.created, steer: steeredInto === undefined ? undefined : { task: t.id, into: steeredInto, read: replayedRead ? undefined : t.meta?.read, at: t.created }, ...waits });
 		}
 		// It was read by work that was already running; the final outcome of that work lands below its last read steered message.
@@ -7975,8 +7969,7 @@ export class Store extends Model {
 	pasteReferences(tab: Tab, text: string): boolean {
 		const live = parseLiveShareLink(text);
 		if (live) {
-			const attachTo = tab.kind === "chat" ? { agent: tab.agent, session: tab.session } : undefined;
-			void this.redeemLiveShare(text.trim(), { attachTo, draftTab: tab.isDraft ? tab : undefined });
+			void this.redeemLiveShare(text.trim());
 			return true;
 		}
 		const parsed = parseReferenceUrls(text);
@@ -12476,22 +12469,36 @@ export class Store extends Model {
 		if (e.topic === "pine/sidebar") return void this.refreshSidebar();
 		if (e.topic === "pine/shares") return void this.refreshShares();
 		if (e.topic === "pine/remote-shares") return void this.refreshShares();
-		if (e.topic === "pine/remote-share-event" && typeof p?.id === "string" && p.event && typeof p.event === "object") {
+		if (e.topic === "pine/remote-share-event" && typeof p?.id === "string") {
 			const id = p.id as string;
 			const cur = this.liveShareSnapshots.get(id);
-			if (cur) {
-				const next = applyGuestShareEvent(cur, p.event as GuestShareStreamEvent);
+			if (p.kind === "meta" && cur) {
+				const next = {
+					...cur,
+					...(typeof p.title === "string" && p.title ? { title: p.title } : {}),
+					...(Array.isArray(p.agents) ? { agents: p.agents as import("./api.ts").RoomAgentInfo[] } : {}),
+				};
 				this.liveShareSnapshots.set(id, next);
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) this.dirty.add(open);
+				this.dirty.add(this);
+				return;
 			}
-			const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
-			if (open) {
-				if (this.active !== open && (p.event.kind === "done" || p.event.kind === "guest_message" || p.event.kind === "room_message")) {
-					open.unread = true;
+			if (p.event && typeof p.event === "object") {
+				if (cur) {
+					const next = applyGuestShareEvent(cur, p.event as GuestShareStreamEvent);
+					this.liveShareSnapshots.set(id, next);
 				}
-				this.dirty.add(open);
+				const open = this.tabs.find((t) => t.kind === "live-share" && t.liveShareId === id);
+				if (open) {
+					if (this.active !== open && (p.event.kind === "done" || p.event.kind === "guest_message" || p.event.kind === "room_message")) {
+						open.unread = true;
+					}
+					this.dirty.add(open);
+				}
+				this.dirty.add(this);
+				return;
 			}
-			this.dirty.add(this);
-			return;
 		}
 		if (ns === "peer") {
 			if (e.topic === "peer/nearby-request" && p?.id && p?.code) {
