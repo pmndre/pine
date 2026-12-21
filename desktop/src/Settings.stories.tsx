@@ -553,8 +553,9 @@ export const ImportAgent: Story = {
 		const prev = window.pine.call;
 		window.pine.call = async (method, url, body) => {
 			if (method === "POST" && url === "/agents/import") {
-				const req = (body ?? {}) as { id?: string; dryRun?: boolean };
+				const req = (body ?? {}) as { id?: string; dryRun?: boolean; env?: Record<string, string> };
 				const disabled = { sources: ["release-feed"], routes: ["notify-release"], schedules: ["weekly-digest"] };
+				const missingEnv = req.env?.R2_API_KEY ? [] : ["R2_API_KEY"];
 				return {
 					ok: true,
 					status: 200,
@@ -566,7 +567,7 @@ export const ImportAgent: Story = {
 						skills: ["pr-reel", "release-notes"],
 						mcpServers: ["github", "r2-upload"],
 						requiredEnv: ["GITHUB_TOKEN", "R2_API_KEY"],
-						missingEnv: ["R2_API_KEY"],
+						missingEnv,
 						automations: disabled,
 						disabledItems: disabled,
 						dryRun: req.dryRun === true,
@@ -585,7 +586,8 @@ export const ImportAgent: Story = {
 		await waitFor(async () => {
 			await expect(document.body.querySelector("[data-find=agent-import-preview]")).not.toBeNull();
 		});
-		await expect(body.getByText(/R2_API_KEY/)).toBeInTheDocument();
+		const secretInput = await body.findByLabelText("R2_API_KEY");
+		await expect(secretInput).toHaveAttribute("type", "password");
 		await expect(body.getByRole("button", { name: "Import" })).toBeInTheDocument();
 	},
 };
