@@ -1,4 +1,4 @@
-import { ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, MessageSquarePlusIcon, PlusIcon, SendIcon, VariableIcon, XIcon } from "lucide-react";
 import { type CSSProperties, memo, type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Badge } from "@/components/ui/badge";
@@ -14,14 +14,22 @@ import {
 	InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { HtmlNode } from "../../../src/design.ts";
-import { parseCssColor } from "../../../src/design-tokens.ts";
+import { extractCssVarRef, parseCssColor } from "../../../src/design-tokens.ts";
 import { isHexColor, normalizeHex } from "./types.ts";
+
+export interface BindableToken {
+	name: string;
+	value: string;
+	resolvedValue: string;
+	kind: "color" | "dimension" | "font" | "shadow" | "other";
+}
 
 const CHECKER_TILE = "color-mix(in srgb, var(--muted-foreground) 28%, transparent)";
 const CHECKERBOARD_STYLE: CSSProperties = {
@@ -78,12 +86,145 @@ export const MasonryItem = memo(function MasonryItem({
 	);
 });
 
+const TokenPicker = memo(function TokenPicker({
+	label,
+	value,
+	tokens,
+	fallbackValue,
+	onSelect,
+}: {
+	label: string;
+	value: string;
+	tokens: readonly BindableToken[];
+	fallbackValue?: string;
+	onSelect: (value: string) => void;
+}) {
+	const [open, setOpen] = useState(false);
+	const boundName = extractCssVarRef(value);
+	const boundToken = boundName ? tokens.find((t) => t.name === boundName) : undefined;
+	const detachValue = boundToken ? (boundToken.resolvedValue || boundToken.value) : (fallbackValue ?? "");
+
+	const trigger = (
+		<InputGroupButton
+			size="icon-xs"
+			data-slot="token-picker-trigger"
+			data-bound={boundName ? "" : undefined}
+			aria-label={boundName ? `${label}: bound to ${boundName}` : `Bind ${label.toLowerCase()} to token`}
+			className={cn(
+				boundName
+					? "bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
+					: "text-muted-foreground hover:text-foreground",
+			)}
+		>
+			<VariableIcon />
+		</InputGroupButton>
+	);
+
+	return (
+		<Popover open={open} onOpenChange={setOpen}>
+			<HoverTooltip disabled={open}>
+				<TooltipTrigger render={<PopoverTrigger render={trigger} />} />
+				<TooltipContent>{boundName ? `Bound: ${boundName}` : "Bind token"}</TooltipContent>
+			</HoverTooltip>
+			<PopoverContent
+				align="end"
+				className="w-56 gap-1 p-1"
+				// Stop portal-bubbled clicks from hitting InputGroupAddon's focus-input handler.
+				onClick={(e) => e.stopPropagation()}
+			>
+				<div className="flex items-center justify-between gap-1.5 border-b border-border/60 px-1.5 py-1">
+					<span
+						className={cn(
+							"min-w-0 truncate text-[11px] font-medium text-muted-foreground",
+							boundName && "font-mono text-foreground",
+						)}
+						title={boundName ? `Bound: ${boundName}` : "Tokens"}
+					>
+						{boundName ? `Bound: ${boundName}` : "Tokens"}
+					</span>
+					{boundName ? (
+						<Button
+							type="button"
+							variant="ghost"
+							size="xs"
+							className="shrink-0"
+							onClick={() => {
+								onSelect(detachValue);
+								setOpen(false);
+							}}
+						>
+							Detach
+						</Button>
+					) : null}
+				</div>
+				<div className="flex max-h-52 flex-col gap-0.5 overflow-y-auto" role="listbox" aria-label="CSS tokens">
+					{tokens.map((tok) => {
+						const active = tok.name === boundName;
+						const preview = tok.resolvedValue || tok.value;
+						const isTransparent = !preview || preview.toLowerCase() === "transparent";
+						return (
+							<button
+								key={tok.name}
+								type="button"
+								role="option"
+								aria-selected={active}
+								data-action-row=""
+								data-token-option={tok.name}
+								title={`${tok.name}: ${preview}`}
+								onClick={() => {
+									onSelect(`var(${tok.name})`);
+									setOpen(false);
+								}}
+								className={cn(
+									"flex min-h-6 w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent",
+									active && "bg-accent font-medium",
+								)}
+							>
+								{tok.kind === "color" ? (
+									<span aria-hidden className="size-3.5 shrink-0 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
+										{!isTransparent ? <span className="block size-full" style={{ backgroundColor: preview }} /> : null}
+									</span>
+								) : null}
+								<span className="min-w-0 flex-1 truncate font-mono text-xs">{tok.name}</span>
+								<span className="max-w-20 shrink-0 truncate font-mono text-[10px] text-muted-foreground">{preview}</span>
+								{active ? <CheckIcon className="size-3.5 shrink-0 text-primary" /> : null}
+							</button>
+						);
+					})}
+				</div>
+			</PopoverContent>
+		</Popover>
+	);
+});
+
+const TokenPickerAddon = memo(function TokenPickerAddon({
+	label,
+	value,
+	tokens,
+	fallbackValue,
+	onSelect,
+}: {
+	label: string;
+	value: string;
+	tokens?: readonly BindableToken[];
+	fallbackValue?: string;
+	onSelect: (value: string) => void;
+}) {
+	if (!tokens || tokens.length === 0) return null;
+	return (
+		<InputGroupAddon align="inline-end" className="py-0 pr-0.5 pl-0 has-[>button]:mr-0">
+			<TokenPicker label={label} value={value} tokens={tokens} fallbackValue={fallbackValue} onSelect={onSelect} />
+		</InputGroupAddon>
+	);
+});
+
 /** Color swatch + CSS color input. Debounces disk commits during color-picker drags while updating live at 0ms. */
 export const ColorInput = memo(function ColorInput({
 	label,
 	value,
 	swatchValue,
 	clearable,
+	tokens,
 	onLive,
 	onCommit,
 	className,
@@ -92,6 +233,7 @@ export const ColorInput = memo(function ColorInput({
 	value: string;
 	swatchValue?: string;
 	clearable?: boolean;
+	tokens?: BindableToken[];
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
 	className?: string;
@@ -125,8 +267,28 @@ export const ColorInput = memo(function ColorInput({
 
 	useEffect(() => () => flush(), [flush]);
 
-	const effectiveSwatch = (swatchValue && draft.trim() === value.trim() ? swatchValue : draft).trim();
+	const applyValue = (next: string) => {
+		if (timerRef.current !== undefined) {
+			window.clearTimeout(timerRef.current);
+			timerRef.current = undefined;
+		}
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		draftRef.current = trimmed;
+		onLive?.(trimmed);
+		if (trimmed !== committedRef.current) {
+			committedRef.current = trimmed;
+			onCommit(trimmed);
+		}
+	};
+
+	const boundName = extractCssVarRef(draft);
+	const boundToken = boundName ? tokens?.find((t) => t.name === boundName) : undefined;
+	const fallbackSwatch = swatchValue && draft.trim() === value.trim() ? swatchValue : undefined;
+	const effectiveSwatch = (boundToken?.resolvedValue || fallbackSwatch || draft).trim();
 	const isTransparent = !effectiveSwatch || effectiveSwatch.toLowerCase() === "transparent";
+	const hasTokens = Boolean(tokens && tokens.length > 0);
+	const showClear = Boolean(clearable && !isTransparent);
 
 	return (
 		<div className={cn("relative flex min-w-0 flex-col gap-1", className)}>
@@ -159,32 +321,33 @@ export const ColorInput = memo(function ColorInput({
 						}
 					}}
 				/>
-				{clearable && !isTransparent ? (
-					<InputGroupAddon align="inline-end" className="py-0 pr-0.5 pl-0 has-[>button]:mr-0">
-						<HoverTooltip>
-							<TooltipTrigger
-								render={
-									<InputGroupButton
-										size="icon-xs"
-										aria-label={`Clear ${label.toLowerCase()}`}
-										onClick={() => {
-											if (timerRef.current !== undefined) {
-												window.clearTimeout(timerRef.current);
-												timerRef.current = undefined;
-											}
-											setDraft("transparent");
-											draftRef.current = "transparent";
-											committedRef.current = "transparent";
-											onLive?.("transparent");
-											onCommit("transparent");
-										}}
-									/>
-								}
-							>
-								<XIcon />
-							</TooltipTrigger>
-							<TooltipContent>Set transparent</TooltipContent>
-						</HoverTooltip>
+				{showClear || hasTokens ? (
+					<InputGroupAddon align="inline-end" className="gap-0.5 py-0 pr-0.5 pl-0 has-[>button]:mr-0">
+						{showClear ? (
+							<HoverTooltip>
+								<TooltipTrigger
+									render={
+										<InputGroupButton
+											size="icon-xs"
+											aria-label={`Clear ${label.toLowerCase()}`}
+											onClick={() => applyValue("transparent")}
+										/>
+									}
+								>
+									<XIcon />
+								</TooltipTrigger>
+								<TooltipContent>Set transparent</TooltipContent>
+							</HoverTooltip>
+						) : null}
+						{hasTokens && tokens ? (
+							<TokenPicker
+								label={label}
+								value={draft}
+								tokens={tokens}
+								fallbackValue={fallbackSwatch}
+								onSelect={applyValue}
+							/>
+						) : null}
 					</InputGroupAddon>
 				) : null}
 			</InputGroup>
@@ -214,6 +377,7 @@ export const AffixInput = memo(function AffixInput({
 	label,
 	value,
 	placeholder,
+	tokens,
 	onLive,
 	onCommit,
 	className,
@@ -222,6 +386,7 @@ export const AffixInput = memo(function AffixInput({
 	label: string;
 	value: string;
 	placeholder?: string;
+	tokens?: BindableToken[];
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
 	className?: string;
@@ -230,6 +395,12 @@ export const AffixInput = memo(function AffixInput({
 	useEffect(() => setDraft(value), [value]);
 	const commit = () => {
 		const trimmed = draft.trim();
+		if (trimmed !== value) onCommit(trimmed);
+	};
+	const applyToken = (next: string) => {
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		onLive?.(trimmed);
 		if (trimmed !== value) onCommit(trimmed);
 	};
 	return (
@@ -254,6 +425,7 @@ export const AffixInput = memo(function AffixInput({
 					}
 				}}
 			/>
+			<TokenPickerAddon label={label} value={draft} tokens={tokens} onSelect={applyToken} />
 		</InputGroup>
 	);
 });
@@ -262,6 +434,7 @@ export const PropInput = memo(function PropInput({
 	label,
 	value,
 	placeholder,
+	tokens,
 	onLive,
 	onCommit,
 	className,
@@ -269,6 +442,7 @@ export const PropInput = memo(function PropInput({
 	label: string;
 	value: string;
 	placeholder?: string;
+	tokens?: BindableToken[];
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
 	className?: string;
@@ -279,28 +453,58 @@ export const PropInput = memo(function PropInput({
 		const trimmed = draft.trim();
 		if (trimmed !== value) onCommit(trimmed);
 	};
+	const applyToken = (next: string) => {
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		onLive?.(trimmed);
+		if (trimmed !== value) onCommit(trimmed);
+	};
 	const fieldId = useId();
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", className)}>
 			<Label htmlFor={fieldId} className="text-xs font-normal wrap-anywhere text-muted-foreground">{label}</Label>
-			<Input
-				id={fieldId}
-				aria-label={label}
-				value={draft}
-				placeholder={placeholder}
-				className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
-				onChange={(e) => {
-					setDraft(e.target.value);
-					onLive?.(e.target.value.trim());
-				}}
-				onBlur={commit}
-				onKeyDown={(e) => {
-					if (e.key === "Enter") {
-						e.preventDefault();
-						e.currentTarget.blur();
-					}
-				}}
-			/>
+			{tokens?.length ? (
+				<InputGroup className="h-7 rounded-md">
+					<InputGroupInput
+						id={fieldId}
+						aria-label={label}
+						value={draft}
+						placeholder={placeholder}
+						className="h-full min-w-0 py-0 font-mono md:text-xs"
+						onChange={(e) => {
+							setDraft(e.target.value);
+							onLive?.(e.target.value.trim());
+						}}
+						onBlur={commit}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault();
+								e.currentTarget.blur();
+							}
+						}}
+					/>
+					<TokenPickerAddon label={label} value={draft} tokens={tokens} onSelect={applyToken} />
+				</InputGroup>
+			) : (
+				<Input
+					id={fieldId}
+					aria-label={label}
+					value={draft}
+					placeholder={placeholder}
+					className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
+					onChange={(e) => {
+						setDraft(e.target.value);
+						onLive?.(e.target.value.trim());
+					}}
+					onBlur={commit}
+					onKeyDown={(e) => {
+						if (e.key === "Enter") {
+							e.preventDefault();
+							e.currentTarget.blur();
+						}
+					}}
+				/>
+			)}
 		</div>
 	);
 });
@@ -443,6 +647,7 @@ export const FourSideInput = memo(function FourSideInput({
 	shorthand,
 	sides,
 	placeholder,
+	tokens,
 	onLive,
 	onCommit,
 	className,
@@ -451,6 +656,7 @@ export const FourSideInput = memo(function FourSideInput({
 	shorthand: string;
 	sides: ReadonlyArray<{ key: string; prefix: string; short: string; value: string }>;
 	placeholder: string;
+	tokens?: BindableToken[];
 	onLive: (prop: string, v: string) => void;
 	onCommit: (styles: Record<string, string | null>) => void;
 	className?: string;
@@ -463,6 +669,12 @@ export const FourSideInput = memo(function FourSideInput({
 		const trimmed = draft.trim();
 		if (trimmed !== shorthand) onCommit({ [propName]: trimmed || null });
 	};
+	const applyToken = (next: string) => {
+		const trimmed = next.trim();
+		setDraft(trimmed);
+		onLive(propName, trimmed);
+		if (trimmed !== shorthand) onCommit({ [propName]: trimmed || null });
+	};
 	return (
 		<div className={cn("flex min-w-0 flex-col gap-1", expanded && "col-span-full", className)}>
 			<div className="flex items-center justify-between gap-1">
@@ -472,23 +684,46 @@ export const FourSideInput = memo(function FourSideInput({
 				</Button>
 			</div>
 			{!expanded ? (
-				<Input
-					aria-label={label}
-					value={draft}
-					placeholder={placeholder}
-					className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
-					onChange={(e) => {
-						setDraft(e.target.value);
-						onLive(propName, e.target.value.trim());
-					}}
-					onBlur={commit}
-					onKeyDown={(e) => {
-						if (e.key === "Enter") {
-							e.preventDefault();
-							e.currentTarget.blur();
-						}
-					}}
-				/>
+				tokens?.length ? (
+					<InputGroup className="h-7 rounded-md">
+						<InputGroupInput
+							aria-label={label}
+							value={draft}
+							placeholder={placeholder}
+							className="h-full min-w-0 py-0 font-mono md:text-xs"
+							onChange={(e) => {
+								setDraft(e.target.value);
+								onLive(propName, e.target.value.trim());
+							}}
+							onBlur={commit}
+							onKeyDown={(e) => {
+								if (e.key === "Enter") {
+									e.preventDefault();
+									e.currentTarget.blur();
+								}
+							}}
+						/>
+						<TokenPickerAddon label={label} value={draft} tokens={tokens} onSelect={applyToken} />
+					</InputGroup>
+				) : (
+					<Input
+						aria-label={label}
+						value={draft}
+						placeholder={placeholder}
+						className="h-7 w-full rounded-md py-0 font-mono md:text-xs"
+						onChange={(e) => {
+							setDraft(e.target.value);
+							onLive(propName, e.target.value.trim());
+						}}
+						onBlur={commit}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") {
+								e.preventDefault();
+								e.currentTarget.blur();
+							}
+						}}
+					/>
+				)
 			) : (
 				<div className="grid grid-cols-2 gap-2 @sm/sec:grid-cols-4">
 					{sides.map((s) => (
@@ -498,6 +733,7 @@ export const FourSideInput = memo(function FourSideInput({
 							label={`${label} ${s.short}`}
 							value={s.value}
 							placeholder={placeholder}
+							tokens={tokens}
 							onLive={(v) => onLive(s.key, v)}
 							onCommit={(v) => onCommit({ [s.key]: v || null })}
 						/>

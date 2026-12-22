@@ -69,12 +69,20 @@ All frames of the active workspace render together on one pan/zoom canvas.
 - **Inspector tabs** (resizable panel on the right, or below when narrow):
   - **Style**: focused frame label, size preset, and `W×H`, plus element **Content & Attributes**
     (`class`, `src`, `alt`, `href`, `target`, `placeholder`, `type`), **Layout & Spacing**,
-    **Typography**, **Fill & Background**, and **Border & Radius**.
+    **Typography**, **Fill & Background**, and **Border & Radius**. When the frame defines CSS
+    tokens, color, spacing, radius, typography, shadow, and gradient controls support one-click
+    **token binding** (`var(--token)` with live resolved swatches and detach).
   - **Layers**: DOM tree for the focused HTML frame (reorder, duplicate, delete).
-  - **Tokens**: live editor for `:root` CSS custom properties (`--*`) with full W3C DTCG 2025.10
-    Format + Color Module `.tokens.json` **Import** and **Export** (compatible with the 2022 draft
-    and Figma Variables JSON via `$extensions["com.figma.codeSyntax"].WEB`), including resolved color
-    swatches for wide-gamut colors and `var(--*)` aliases:
+  - **Tokens**: live editor for CSS custom properties (`--*`) across `:root` and theme modes, with
+    full W3C DTCG 2025.10 Format + Color + Resolver Module (`.tokens.json` / `.resolver.json`)
+    **Import** and **Export** (compatible with the 2022 draft and Figma Variables JSON via
+    `$extensions["com.figma.codeSyntax"].WEB`), including resolved color swatches for wide-gamut
+    colors and `var(--*)` aliases:
+    - **Modes & W3C DTCG Resolver 2025.10**: auto-detects CSS theme modes (`:root`,
+      `.dark`/`.light`, `[data-theme="..."]`, `[data-mode="..."]`,
+      `@media (prefers-color-scheme: ...)`) with a live mode switcher and per-mode edits; imports
+      and exports `.resolver.json` (`version: "2025.10"`, `sets`, `modifiers`, `contexts`,
+      `resolutionOrder`) alongside `.tokens.json`.
     - **Color spaces (14)**: `srgb`, `oklch`, `oklab`, `display-p3`, `lch`, `lab`, `hwb`, `hsl`,
       `srgb-linear`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz-d65`, `xyz-d50`, with CSS Color 4
       round-trips and 6-digit sRGB `hex` fallback.
