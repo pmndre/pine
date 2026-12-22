@@ -11,6 +11,7 @@ import {
 	type DtcgColorValue,
 	type ParsedCssColor,
 	formatCssColor,
+	formatHexInOriginalSpace,
 	isCssColor,
 	parseCssColor,
 	parseDtcgColorObject,
@@ -20,6 +21,7 @@ import {
 export {
 	DTCG_COLOR_SPACES,
 	formatCssColor,
+	formatHexInOriginalSpace,
 	isCssColor,
 	parseCssColor,
 	parseDtcgColorObject,

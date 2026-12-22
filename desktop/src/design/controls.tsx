@@ -21,7 +21,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type { HtmlNode } from "../../../src/design.ts";
-import { extractCssVarRef, parseCssColor } from "../../../src/design-tokens.ts";
+import { extractCssVarRef, formatHexInOriginalSpace, parseCssColor } from "../../../src/design-tokens.ts";
 import { isHexColor, normalizeHex } from "./types.ts";
 
 export interface BindableToken {
@@ -241,6 +241,7 @@ export const ColorInput = memo(function ColorInput({
 	const [draft, setDraft] = useState(value);
 	const fieldId = useId();
 	const pickerRef = useRef<HTMLInputElement>(null);
+	const pickerOriginRef = useRef<string>("");
 	const draftRef = useRef(value);
 	const committedRef = useRef(value);
 	const onCommitRef = useRef(onCommit);
@@ -295,7 +296,14 @@ export const ColorInput = memo(function ColorInput({
 			<Label htmlFor={fieldId} className="text-xs font-normal wrap-anywhere text-muted-foreground">{label}</Label>
 			<InputGroup className="h-7 rounded-md">
 				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-0.5 has-[>button]:ml-0">
-					<InputGroupButton size="icon-xs" aria-label={`Pick ${label.toLowerCase()}`} onClick={() => pickerRef.current?.click()}>
+					<InputGroupButton
+						size="icon-xs"
+						aria-label={`Pick ${label.toLowerCase()}`}
+						onClick={() => {
+							pickerOriginRef.current = draftRef.current;
+							pickerRef.current?.click();
+						}}
+					>
 						<span aria-hidden className="size-4 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
 							{!isTransparent ? <span className="block size-full" style={{ backgroundColor: effectiveSwatch }} /> : null}
 						</span>
@@ -359,14 +367,18 @@ export const ColorInput = memo(function ColorInput({
 				className="pointer-events-none absolute bottom-1.5 left-1.5 size-4 opacity-0"
 				value={parseCssColor(effectiveSwatch)?.hex ?? (isHexColor(effectiveSwatch) ? normalizeHex(effectiveSwatch) : "#000000")}
 				onChange={(e) => {
-					const next = e.target.value;
+					const origin = pickerOriginRef.current || draftRef.current;
+					const next = formatHexInOriginalSpace(e.target.value, origin);
 					setDraft(next);
 					draftRef.current = next;
 					onLive?.(next);
 					if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
 					timerRef.current = window.setTimeout(flush, 180);
 				}}
-				onBlur={flush}
+				onBlur={() => {
+					pickerOriginRef.current = "";
+					flush();
+				}}
 			/>
 		</div>
 	);

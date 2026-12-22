@@ -132,6 +132,18 @@ function mulMat3(m: Mat3, v: Vec3): Vec3 {
 	];
 }
 
+function invMat3(m: Mat3): Mat3 {
+	const [a, b, c] = m[0];
+	const [d, e, f] = m[1];
+	const [g, h, i] = m[2];
+	const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+	return [
+		[(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+		[(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+		[(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det],
+	];
+}
+
 // ---- CSS Color 4 transfer functions & matrices -------------------------------------------------
 // Exact rational/64-bit constants from W3C CSS Color Module Level 4 (`conversions.js`).
 
@@ -889,4 +901,174 @@ export function formatCssColor(color: ParsedCssColor): string {
 	}
 
 	return `color(${color.colorSpace} ${fmtComp(c0)} ${fmtComp(c1)} ${fmtComp(c2)}${alphaSuffix})`;
+}
+
+// ---- sRGB -> original CSS color space (for native <input type="color"> format preservation) ----
+
+const M_XYZ_D65_TO_LIN_P3 = invMat3(M_LIN_P3_TO_XYZ_D65);
+const M_XYZ_D65_TO_LIN_A98 = invMat3(M_LIN_A98_TO_XYZ_D65);
+const M_XYZ_D50_TO_LIN_PROPHOTO = invMat3(M_LIN_PROPHOTO_TO_XYZ_D50);
+const M_XYZ_D65_TO_LIN_REC2020 = invMat3(M_LIN_REC2020_TO_XYZ_D65);
+const M_D65_TO_D50 = invMat3(M_D50_TO_D65);
+
+const round4 = (n: number): number => {
+	const r = Math.round(n * 1e4) / 1e4;
+	return Object.is(r, -0) ? 0 : r;
+};
+
+const round2 = (n: number): number => {
+	const r = Math.round(n * 100) / 100;
+	return Object.is(r, -0) ? 0 : r;
+};
+
+function linearToA98(rgb: Vec3): Vec3 {
+	return [
+		(rgb[0] < 0 ? -1 : 1) * Math.pow(Math.abs(rgb[0]), 256 / 563),
+		(rgb[1] < 0 ? -1 : 1) * Math.pow(Math.abs(rgb[1]), 256 / 563),
+		(rgb[2] < 0 ? -1 : 1) * Math.pow(Math.abs(rgb[2]), 256 / 563),
+	];
+}
+
+function linearToProPhotoChannel(val: number): number {
+	const sign = val < 0 ? -1 : 1;
+	const abs = Math.abs(val);
+	if (abs >= 1 / 512) return sign * Math.pow(abs, 1 / 1.8);
+	return 16 * val;
+}
+
+function linearToProPhoto(rgb: Vec3): Vec3 {
+	return [linearToProPhotoChannel(rgb[0]), linearToProPhotoChannel(rgb[1]), linearToProPhotoChannel(rgb[2])];
+}
+
+function linearToRec2020(rgb: Vec3): Vec3 {
+	return [
+		(rgb[0] < 0 ? -1 : 1) * Math.pow(Math.abs(rgb[0]), 1 / 2.4),
+		(rgb[1] < 0 ? -1 : 1) * Math.pow(Math.abs(rgb[1]), 1 / 2.4),
+		(rgb[2] < 0 ? -1 : 1) * Math.pow(Math.abs(rgb[2]), 1 / 2.4),
+	];
+}
+
+function srgbToHsl(rgb: Vec3): Vec3 {
+	const [r, g, b] = rgb;
+	const max = Math.max(r, g, b);
+	const min = Math.min(r, g, b);
+	const d = max - min;
+	const l = (max + min) / 2;
+	if (d <= 1e-6) return [0, 0, l * 100];
+	const s = d / (1 - Math.abs(2 * l - 1));
+	let h = 0;
+	if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+	else if (max === g) h = ((b - r) / d + 2) * 60;
+	else h = ((r - g) / d + 4) * 60;
+	return [normalizeHue(h), s * 100, l * 100];
+}
+
+function srgbToHwb(rgb: Vec3): Vec3 {
+	const [h] = srgbToHsl(rgb);
+	const w = Math.min(rgb[0], rgb[1], rgb[2]) * 100;
+	const b = (1 - Math.max(rgb[0], rgb[1], rgb[2])) * 100;
+	return [h, w, b];
+}
+
+function xyzD50ToLab(xyz: Vec3): Vec3 {
+	const f = (t: number) => (t > LAB_EPSILON ? Math.cbrt(t) : (LAB_KAPPA * t + 16) / 116);
+	const fx = f(xyz[0] / D50[0]);
+	const fy = f(xyz[1] / D50[1]);
+	const fz = f(xyz[2] / D50[2]);
+	return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function labToLch(lab: Vec3): Vec3 {
+	const c = Math.hypot(lab[1], lab[2]);
+	if (c <= 1e-6) return [lab[0], 0, 0];
+	let h = (Math.atan2(lab[2], lab[1]) * 180) / Math.PI;
+	if (h < 0) h += 360;
+	return [lab[0], c, normalizeHue(h)];
+}
+
+/**
+ * Re-encodes a `#rrggbb` color from a native `<input type="color">` back into the CSS color
+ * syntax/space and alpha of `originalCss` (e.g. `oklch(...)`, `oklab(...)`, `hsl(...)`,
+ * `color(display-p3 ...)`, or `rgba(...)`). Returns `hex` directly when `originalCss` is
+ * opaque hex/named, `transparent`, a `var(...)` alias, or unparseable.
+ */
+export function formatHexInOriginalSpace(hex: string, originalCss: string | undefined): string {
+	const picked = parseCssColor(hex);
+	if (!picked) return hex;
+	const rawOrig = (originalCss ?? "").trim();
+	if (!rawOrig) return picked.hex;
+	const orig = parseCssColor(rawOrig);
+	if (!orig) return picked.hex;
+
+	// Preserve translucency, except when coming from fully `transparent` (`alpha === 0`).
+	const alpha = orig.a > 0 && orig.a < 1 ? round6(orig.a) : 1;
+	const alphaSuffix = alpha < 1 ? ` / ${alpha}` : "";
+	const rgb: Vec3 = [picked.r, picked.g, picked.b];
+	const linSrgb = srgbToLinear(rgb);
+	const xyzD65 = mulMat3(M_LIN_SRGB_TO_XYZ_D65, linSrgb);
+
+	if (/^hsla?\(/i.test(rawOrig)) {
+		const [h, s, l] = srgbToHsl(rgb);
+		return `hsl(${round2(h)} ${round2(s)}% ${round2(l)}%${alphaSuffix})`;
+	}
+
+	if (orig.colorSpace === "oklch") {
+		const [l, c, h] = oklabToOklch(xyzD65ToOklab(xyzD65));
+		const fallbackH = typeof orig.components[2] === "number" ? orig.components[2] : 0;
+		const hue = Number.isNaN(h) ? fallbackH : h;
+		return `oklch(${round4(l)} ${round4(c)} ${round2(normalizeHue(hue))}${alphaSuffix})`;
+	}
+	if (orig.colorSpace === "oklab") {
+		const [l, a, b] = xyzD65ToOklab(xyzD65);
+		return `oklab(${round4(l)} ${round4(a)} ${round4(b)}${alphaSuffix})`;
+	}
+	if (orig.colorSpace === "hwb") {
+		const [h, w, b] = srgbToHwb(rgb);
+		return `hwb(${round2(h)} ${round2(w)}% ${round2(b)}%${alphaSuffix})`;
+	}
+	if (orig.colorSpace === "lab" || orig.colorSpace === "lch") {
+		const lab = xyzD50ToLab(mulMat3(M_D65_TO_D50, xyzD65));
+		if (orig.colorSpace === "lab") {
+			return `lab(${round2(lab[0])} ${round2(lab[1])} ${round2(lab[2])}${alphaSuffix})`;
+		}
+		const [l, c, h] = labToLch(lab);
+		return `lch(${round2(l)} ${round2(c)} ${round2(h)}${alphaSuffix})`;
+	}
+	if (/^color\(/i.test(rawOrig)) {
+		let out: Vec3;
+		switch (orig.colorSpace) {
+			case "srgb":
+				out = rgb;
+				break;
+			case "srgb-linear":
+				out = linSrgb;
+				break;
+			case "display-p3":
+				out = linearToSrgb(mulMat3(M_XYZ_D65_TO_LIN_P3, xyzD65));
+				break;
+			case "a98-rgb":
+				out = linearToA98(mulMat3(M_XYZ_D65_TO_LIN_A98, xyzD65));
+				break;
+			case "prophoto-rgb":
+				out = linearToProPhoto(mulMat3(M_XYZ_D50_TO_LIN_PROPHOTO, mulMat3(M_D65_TO_D50, xyzD65)));
+				break;
+			case "rec2020":
+				out = linearToRec2020(mulMat3(M_XYZ_D65_TO_LIN_REC2020, xyzD65));
+				break;
+			case "xyz-d65":
+				out = xyzD65;
+				break;
+			case "xyz-d50":
+				out = mulMat3(M_D65_TO_D50, xyzD65);
+				break;
+			default:
+				out = rgb;
+		}
+		return `color(${orig.colorSpace} ${round4(out[0])} ${round4(out[1])} ${round4(out[2])}${alphaSuffix})`;
+	}
+
+	if (alpha < 1) {
+		return formatSrgbHexOrRgba(picked, alpha);
+	}
+	return picked.hex;
 }
