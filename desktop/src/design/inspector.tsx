@@ -45,7 +45,7 @@ import {
 	type ParsedHtml,
 	parseInlineStyle,
 } from "../../../src/design.ts";
-import { isCssColor } from "../../../src/design-tokens.ts";
+import { isCssColor, resolveCssTokenValue } from "../../../src/design-tokens.ts";
 import {
 	AffixInput,
 	ColorInput,
@@ -1053,8 +1053,16 @@ export const DesignInspector = memo(function DesignInspector({
 							) : null}
 							{activeTokens.length && activeFile ? (
 								(() => {
-									const colorTokens = activeTokens.filter((t) => isCssColor(t.value));
-									const otherTokens = activeTokens.filter((t) => !isCssColor(t.value));
+									const resolvedTokens = activeTokens.map((tok) => ({
+										tok,
+										resolved: resolveCssTokenValue(activeTokens, tok.value),
+									}));
+									const colorTokens = resolvedTokens.filter(
+										({ tok, resolved }) => isCssColor(tok.value) || isCssColor(resolved.value),
+									);
+									const otherTokens = resolvedTokens.filter(
+										({ tok, resolved }) => !isCssColor(tok.value) && !isCssColor(resolved.value),
+									);
 									const showGroupLabels = colorTokens.length > 0 && otherTokens.length > 0;
 									const sourceFiles = [...new Set(activeTokens.map((t) => t.file ?? activeFile))];
 									return (
@@ -1101,11 +1109,16 @@ export const DesignInspector = memo(function DesignInspector({
 														<span className="text-[11px] font-medium text-muted-foreground">Colors</span>
 													) : null}
 													<div className="grid grid-cols-1 gap-2 @[250px]/inspector:grid-cols-2 @md/inspector:grid-cols-3 @2xl/inspector:grid-cols-4">
-														{colorTokens.map((tok) => (
+														{colorTokens.map(({ tok, resolved }) => (
 															<ColorInput
 																key={`${tok.file ?? ""}:${tok.name}`}
 																label={tok.name}
 																value={tok.value}
+																swatchValue={
+																	resolved.resolvedFrom || resolved.value !== tok.value.trim()
+																		? resolved.value
+																		: undefined
+																}
 																onCommit={(v) =>
 																	v &&
 																	onApplyPatch(activeFile, {
@@ -1126,7 +1139,7 @@ export const DesignInspector = memo(function DesignInspector({
 														<span className="text-[11px] font-medium text-muted-foreground">Values</span>
 													) : null}
 													<div className="grid grid-cols-1 gap-2 @sm/inspector:grid-cols-2 @xl/inspector:grid-cols-3">
-														{otherTokens.map((tok) => (
+														{otherTokens.map(({ tok }) => (
 															<PropInput
 																key={`${tok.file ?? ""}:${tok.name}`}
 																label={tok.name}

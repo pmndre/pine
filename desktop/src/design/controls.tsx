@@ -78,10 +78,11 @@ export const MasonryItem = memo(function MasonryItem({
 	);
 });
 
-/** Color swatch + hex input. Debounces disk commits during color-picker drags while updating live at 0ms. */
+/** Color swatch + CSS color input. Debounces disk commits during color-picker drags while updating live at 0ms. */
 export const ColorInput = memo(function ColorInput({
 	label,
 	value,
+	swatchValue,
 	clearable,
 	onLive,
 	onCommit,
@@ -89,6 +90,7 @@ export const ColorInput = memo(function ColorInput({
 }: {
 	label: string;
 	value: string;
+	swatchValue?: string;
 	clearable?: boolean;
 	onLive?: (v: string) => void;
 	onCommit: (v: string) => void;
@@ -123,8 +125,8 @@ export const ColorInput = memo(function ColorInput({
 
 	useEffect(() => () => flush(), [flush]);
 
-	const trimmed = draft.trim();
-	const isTransparent = !trimmed || trimmed.toLowerCase() === "transparent";
+	const effectiveSwatch = (swatchValue && draft.trim() === value.trim() ? swatchValue : draft).trim();
+	const isTransparent = !effectiveSwatch || effectiveSwatch.toLowerCase() === "transparent";
 
 	return (
 		<div className={cn("relative flex min-w-0 flex-col gap-1", className)}>
@@ -133,7 +135,7 @@ export const ColorInput = memo(function ColorInput({
 				<InputGroupAddon align="inline-start" className="py-0 pr-0 pl-0.5 has-[>button]:ml-0">
 					<InputGroupButton size="icon-xs" aria-label={`Pick ${label.toLowerCase()}`} onClick={() => pickerRef.current?.click()}>
 						<span aria-hidden className="size-4 overflow-hidden rounded-xs border border-border/80" style={CHECKERBOARD_STYLE}>
-							{!isTransparent ? <span className="block size-full" style={{ backgroundColor: trimmed }} /> : null}
+							{!isTransparent ? <span className="block size-full" style={{ backgroundColor: effectiveSwatch }} /> : null}
 						</span>
 					</InputGroupButton>
 				</InputGroupAddon>
@@ -192,7 +194,7 @@ export const ColorInput = memo(function ColorInput({
 				tabIndex={-1}
 				aria-hidden="true"
 				className="pointer-events-none absolute bottom-1.5 left-1.5 size-4 opacity-0"
-				value={parseCssColor(draft)?.hex ?? (isHexColor(draft) ? normalizeHex(draft) : "#000000")}
+				value={parseCssColor(effectiveSwatch)?.hex ?? (isHexColor(effectiveSwatch) ? normalizeHex(effectiveSwatch) : "#000000")}
 				onChange={(e) => {
 					const next = e.target.value;
 					setDraft(next);

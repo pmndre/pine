@@ -1406,7 +1406,8 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 
 			const changedCssFiles = Object.keys(nextCssByFile);
 			if (!htmlRes.changed && !changedCssFiles.length) {
-				store.flash(`Imported ${parsed.tokens.length} tokens from ${filename} (already up to date)`, "good", 2400);
+				const skipNote = parsed.skipped.length ? `, ${parsed.skipped.length} skipped` : "";
+				store.flash(`Imported ${parsed.tokens.length} tokens from ${filename} (already up to date${skipNote})`, "good", 2400);
 				return { ok: true };
 			}
 
