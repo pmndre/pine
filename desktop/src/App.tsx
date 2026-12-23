@@ -2036,7 +2036,7 @@ function NoTab() {
 				<Empty className="flex-none p-0">
 					<EmptyHeader>
 						<EmptyMedia variant="icon"><MessageSquareIcon /></EmptyMedia>
-						<EmptyTitle>No tab is open</EmptyTitle>
+						<EmptyTitle>Start a conversation</EmptyTitle>
 						<EmptyDescription>Open something from the sidebar, or start something new.</EmptyDescription>
 					</EmptyHeader>
 					<EmptyContent className="flex-row flex-wrap justify-center">
