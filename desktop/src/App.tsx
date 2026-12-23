@@ -371,7 +371,7 @@ export function Sidebar() {
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
-	const railPresence = useAnimatedPresence(railOpen, 220);
+	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "transform" : "width");
 	return (
 		<SidebarRoot
 			collapsible={isMobile ? "offcanvas" : "none"}
@@ -380,24 +380,38 @@ export function Sidebar() {
 			{/* Shared 48px drag bar across both the favorites rail and the sidebar list: the two-line toggle button
 			    stays anchored right beside the macOS window buttons so all four cycle clicks happen in place. */}
 			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				<SidebarCycleButton className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
-				{!isMobile && <HistoryNav noDrag />}
-				{activity}
+				{isMobile ? (
+					<div
+						data-slot="mobile-sidebar-lead"
+						data-rail-state={railPresence.shown ? "open" : "closed"}
+						className="flex flex-none items-center"
+					>
+						<SidebarCycleButton tooltipSide="bottom" tooltipAlign="start" />
+					</div>
+				) : (
+					<>
+						<SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
+						<HistoryNav noDrag />
+					</>
+				)}
+				{isMobile ? <div className="flex min-w-0 flex-1 items-center pl-[52px]">{activity}</div> : activity}
 			</SidebarHeader>
 			<div className="flex min-h-0 min-w-0 flex-1">
 				<div
 					data-slot="favorites-rail-shell"
+					data-rail-mobile-sheet={isMobile ? "" : undefined}
 					data-state={railPresence.shown ? "open" : "closed"}
 					inert={!railOpen ? true : undefined}
-					style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="flex min-h-0 flex-none overflow-hidden"
-					onTransitionEnd={railPresence.onTransitionEnd}
+					style={isMobile ? undefined : { width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
+					className={cn("flex min-h-0 flex-none overflow-hidden", isMobile && "w-[52px]")}
+					onTransitionEnd={isMobile ? undefined : railPresence.onTransitionEnd}
 				>
 					{railPresence.mounted ? (
 						<div
 							data-slot="favorites-rail-inner"
 							data-state={railPresence.shown ? "open" : "closed"}
 							className="flex min-h-0 w-[52px] flex-none"
+							onTransitionEnd={isMobile ? railPresence.onTransitionEnd : undefined}
 						>
 							<FavoritesRail mobile={isMobile} />
 						</div>
@@ -1793,7 +1807,7 @@ function DockArea({
 	// standalone rail seated behind the mobile Sheet too so enabling it takes effect immediately without
 	// waiting for the Sheet to close (and dismissing the Sheet never jumps or reflows the chat).
 	const showRail = Boolean(narrow && railOnly);
-	const mobileRail = useAnimatedPresence(showRail, 220);
+	const mobileRail = useAnimatedPresence(showRail, 220, "transform");
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
 	const [room, setRoom] = useState<{ width: number; height: number }>();
@@ -1906,10 +1920,10 @@ function DockArea({
 			{narrow ? (
 				<div
 					data-slot="favorites-rail-shell"
+					data-rail-composited=""
 					data-state={mobileRail.shown ? "open" : "closed"}
 					inert={!showRail || (isMobile && openMobile) ? true : undefined}
-					style={{ width: mobileRail.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="absolute top-12 bottom-0 left-0 flex overflow-hidden"
+					className="absolute top-12 bottom-0 left-0 z-10 flex w-[52px] overflow-hidden"
 					onTransitionEnd={mobileRail.onTransitionEnd}
 				>
 					{mobileRail.mounted ? (
@@ -1928,7 +1942,6 @@ function DockArea({
 					key={b.key}
 					id={!sheets ? (b.item === PANE.code ? "code-panel" : b.item === PANE.view ? "view-panel" : undefined) : undefined}
 					data-slot={sheets ? "room" : "group-body"}
-					data-rail-animated={sheets && narrow ? "" : undefined}
 					data-group={b.g?.id}
 					data-index={b.g ? groups.indexOf(b.g) : undefined}
 					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
@@ -1941,7 +1954,7 @@ function DockArea({
 							: b.rect
 								? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height }
 								: narrow
-									? { paddingLeft: mobileRail.shown ? FAVORITES_RAIL_WIDTH : GAP }
+									? { paddingLeft: showRail ? FAVORITES_RAIL_WIDTH : GAP }
 									: undefined
 					}
 					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
@@ -2252,7 +2265,7 @@ function DesktopWorkspaceLayout() {
 	const column = s.sidebar;
 	const rail = s.favoritesRail;
 	const columnPresence = useAnimatedPresence(column, 220);
-	const railPresence = useAnimatedPresence(rail, 220);
+	const railPresence = useAnimatedPresence(rail, 220, "transform");
 
 	const savedSideWidth = Math.min(SIDE_MAX, Math.max(SIDE_MIN, s.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)));
 	const [preferredWidth, setPreferredWidth] = useState(savedSideWidth);
@@ -2323,13 +2336,13 @@ function DesktopWorkspaceLayout() {
 					) : null}
 				</div>
 
-				<div className="flex min-h-0 min-w-0 flex-1">
+				<div className="relative flex min-h-0 min-w-0 flex-1">
 					<div
 						data-slot="favorites-rail-shell"
+						data-rail-composited=""
 						data-state={railPresence.shown ? "open" : "closed"}
 						inert={!rail ? true : undefined}
-						style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-						className="flex min-h-0 flex-none overflow-hidden"
+						className="absolute inset-y-0 left-0 flex w-[52px] flex-none overflow-hidden"
 						onTransitionEnd={railPresence.onTransitionEnd}
 					>
 						{railPresence.mounted ? (
@@ -2346,6 +2359,7 @@ function DesktopWorkspaceLayout() {
 					<div
 						data-slot="sidebar-list-shell"
 						data-state={columnPresence.shown ? "open" : "closed"}
+						data-rail-offset={railPresence.shown || undefined}
 						data-resizing={resizing || undefined}
 						inert={!column ? true : undefined}
 						style={{ width: columnPresence.shown ? sideWidth : 0 }}
