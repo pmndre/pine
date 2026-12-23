@@ -31,4 +31,4 @@ substitute `<branch>`.
 
 ## Model
 
-<!-- Required: name the exact AI model(s) used to produce this PR (e.g. `claude-opus-4-6`, `gpt-5.4`, optionally with the harness/tool), or `none` if written without AI. -->
+<!-- Required: exact AI model, version, and reasoning effort used to produce this PR (e.g. `claude-opus-4-6` (effort: high), `gpt-5.4` (effort: xhigh), optionally with the harness/tool), or `none` if written without AI. -->
