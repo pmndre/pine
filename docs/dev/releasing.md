@@ -43,8 +43,8 @@ there would stand in for all the commits it brought.
 A release from `main` also gets the Pine app, attached to its GitHub release as a disk image
 for each kind of Mac, with what the app updates itself from: the app zipped after notarisation
 (`Pine-<version>-<arch>.zip`) and its Squirrel.Mac feed (`Pine-<arch>.json`, made by
-`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` and `app-x64` in
-`release.yml` (calling `release-mac.yml`, with `app-x64` waiting for `app-arm64` so Apple Silicon builds and uploads first): `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
+`desktop/scripts/update-feed.ts`, tested in `desktop/test/update-feed.test.ts`). The jobs `app-arm64` (`macos-26`, with `app-arm64-fallback` retrying once on `macos-15` if GitHub drops the job in the runner queue) and `app-x64` (`macos-26-intel`) in
+`release.yml` call `release-mac.yml`. `app-x64` runs only after Apple Silicon succeeds so an arm64 runner outage never publishes an asymmetric x64-only release, and on `main` `testflight` also waits for `app-arm64` so they do not compete for a macOS arm64 runner slot. On a manual repair without `replace=true`, `release-mac.yml`'s `check` job inspects the release on Linux first and skips building whichever architecture already has all three assets. Each macOS build runs `desktop/scripts/pack.mjs --dmg`, then Apple's own check of the signed app, then the upload. The job does not start the app:
 `smoke.mjs` drives its window, and a test that drives the window does not belong in a release,
 where a renamed part of the page holds back the disk images of an app that runs. Run it on a
 Mac of your own before a release that changed how the app is packed or its page is built

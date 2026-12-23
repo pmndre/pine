@@ -26,7 +26,45 @@ permissions:
   contents: read
 
 jobs:
+  # On a manual repair without replace=true, check on Linux first whether all three assets for this
+  # architecture are already on the release. Skipping the macOS job avoids claiming a scarce macOS
+  # runner (and avoids blocking an x64-only repair if arm64 runners are saturated) while keeping
+  # existing release hashes untouched.
+  check:
+    if: ${{ !inputs.clobber }}
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.assets.outputs.needed }}
+    env:
+      VERSION: ${{ inputs.version }}
+      ARCH: ${{ inputs.arch }}
+    steps:
+      - id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::\"$VERSION\" is not the version of a release (like 0.38.0)."
+            exit 1
+          fi
+          have="$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          missing=""
+          for name in "Pine-$VERSION-$ARCH.dmg" "Pine-$VERSION-$ARCH.zip" "Pine-$ARCH.json"; do
+            if ! printf '%s\n' "$have" | grep -Fxq "$name"; then
+              missing="$missing $name"
+            fi
+          done
+          if [ -z "$missing" ]; then
+            echo "::notice::Kept as they were: Pine-$VERSION-$ARCH.dmg, Pine-$VERSION-$ARCH.zip and Pine-$ARCH.json are on v$VERSION already (replace=true replaces them)."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Missing on v$VERSION:$missing"
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
   mac:
+    needs: check
+    if: always() && !cancelled() && (needs.check.result == 'skipped' || (needs.check.result == 'success' && needs.check.outputs.needed == 'true'))
     runs-on: ${{ inputs.runner }}
     environment: release
     permissions:
@@ -74,11 +112,25 @@ jobs:
           node-version: 24 # also the Node the app carries
           package-manager-cache: false
       - if: steps.signing.outputs.ready == 'true'
-        name: Use the newest Xcode on the runner
+        name: Use the newest released Xcode on the runner
         # pine's helpers are built here, and the voice helper uses the speech recognition of macOS 26
-        # where a Mac has it: that takes the macOS 26 SDK, which the runner's default Xcode is too old for.
+        # where a Mac has it: that takes the macOS 26 SDK, which older default Xcodes lack.
         run: |
-          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          released=""
+          any=""
+          for candidate in /Applications/Xcode_*.app; do
+            [ -d "$candidate" ] || continue
+            real="$(cd "$candidate" 2>/dev/null && pwd -P)"
+            [ -n "$real" ] || continue
+            any="$(printf '%s\n%s\n' "$any" "$real")"
+            if printf '%s\n' "$real" | grep -viEq 'beta|_rc|release[_ -]?candidate'; then
+              released="$(printf '%s\n%s\n' "$released" "$real")"
+            fi
+          done
+          xcode="$(printf '%s\n' "$released" | awk 'NF' | sort -V | uniq | tail -1)"
+          if [ -z "$xcode" ]; then
+            xcode="$(printf '%s\n' "$any" | awk 'NF' | sort -V | uniq | tail -1)"
+          fi
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           sdk="$(DEVELOPER_DIR="$xcode/Contents/Developer" xcrun --sdk macosx --show-sdk-version)"
           echo "$xcode, macOS SDK $sdk"

@@ -194,11 +194,30 @@ jobs:
           TESTFLIGHT_LINK: ${{ vars.TESTFLIGHT_LINK }}
 
   # The Pine app of a release, once for each kind of Mac, on a runner of that kind: Apple Silicon
-  # (arm64) runs and uploads first so Intel (x64) never claims a macOS runner slot ahead of it.
+  # (arm64) runs and uploads first on macos-26 so Intel (x64) never claims a macOS runner slot
+  # ahead of it. If GitHub cancels the arm64 job in the queue due to runner capacity constraints
+  # (needs.app-arm64.result == 'cancelled' while the workflow itself was not cancelled),
+  # app-arm64-fallback retries once on macos-15. Intel (app-x64) runs only after arm64 succeeded
+  # (or was skipped by release-mac.yml's early check on a manual repair because arm64 assets are
+  # already on the release), so an arm64 runner outage never publishes an asymmetric x64-only release.
   app-arm64:
     needs: release
     # After a release from main, or by hand for a release there already is (the release job is then skipped).
     if: always() && !cancelled() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',mac,'))
+    permissions:
+      contents: write # the disk image, the zip and the feed go to the release
+    uses: ./.github/workflows/release-mac.yml
+    with:
+      arch: arm64
+      runner: macos-26
+      version: ${{ inputs.version || needs.release.outputs.version }}
+      ref: ${{ inputs.version && format('v{0}', inputs.version) || github.sha }}
+      clobber: ${{ github.event_name == 'push' || inputs.replace }}
+    secrets: inherit
+
+  app-arm64-fallback:
+    needs: [release, app-arm64]
+    if: always() && !cancelled() && needs.app-arm64.result == 'cancelled' && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',mac,'))
     permissions:
       contents: write # the disk image, the zip and the feed go to the release
     uses: ./.github/workflows/release-mac.yml
@@ -211,14 +230,14 @@ jobs:
     secrets: inherit
 
   app-x64:
-    needs: [release, app-arm64]
-    if: always() && !cancelled() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',mac,'))
+    needs: [release, app-arm64, app-arm64-fallback]
+    if: always() && !cancelled() && (needs.app-arm64.result == 'success' || needs.app-arm64-fallback.result == 'success') && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.channel == 'latest') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',mac,'))
     permissions:
       contents: write # the disk image, the zip and the feed go to the release
     uses: ./.github/workflows/release-mac.yml
     with:
       arch: x64
-      runner: macos-15-intel
+      runner: macos-26-intel
       version: ${{ inputs.version || needs.release.outputs.version }}
       ref: ${{ inputs.version && format('v{0}', inputs.version) || github.sha }}
       clobber: ${{ github.event_name == 'push' || inputs.replace }}
@@ -855,16 +874,17 @@ jobs:
   # The iOS app on TestFlight (mobile/scripts/upload.ts): signed by the maintainer's Apple team,
   # uploaded to App Store Connect and distributed by mobile/scripts/testflight.ts. A release from
   # main goes to the external group with the public link and to Beta App Review, a preview from next
-  # to the internal group. Nothing waits for it: a failed upload holds back neither npm nor the
-  # other apps.
+  # to the internal group. On main, waits for app-arm64 so it does not compete for a macOS arm64
+  # runner slot (skipped immediately on next and -f apps=ios), and still runs regardless of arm64's
+  # outcome. Nothing waits for it: a failed upload holds back neither npm nor the other apps.
   testflight:
-    needs: release
+    needs: [release, app-arm64, app-arm64-fallback]
     # After every release and every preview (a commit that says [skip release] gives no version), or
     # by hand for a release there already is. A build App Store Connect has already is not uploaded
     # again, and is distributed as it is.
     # A signing trial is the Windows jobs alone; a run by hand that names its apps builds this one
     # only when it names ios.
-    if: always() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.version != '') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',ios,'))
+    if: always() && !cancelled() && !inputs.signing_trial && (github.event_name == 'workflow_dispatch' || needs.release.outputs.version != '') && (!inputs.apps || contains(format(',{0},', inputs.apps), ',ios,'))
     concurrency:
       group: testflight-${{ github.ref_name }}
       cancel-in-progress: false
