@@ -12227,9 +12227,9 @@ export class Store extends Model {
 	}
 
 	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
-	activateFavorite(fav: SidebarFavorite): void {
-		const wasClosed = !this.sidebar;
-		if (wasClosed) {
+	activateFavorite(fav: SidebarFavorite, opts?: { closed?: boolean }): void {
+		const wasClosed = opts?.closed ?? !this.sidebar;
+		if (wasClosed && !this.sidebar) {
 			this.sidebar = true;
 			if (typeof bridge.windowLayout !== "function") localStorage.setItem("pine.sidebar", "shown");
 		}

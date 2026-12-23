@@ -63,7 +63,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
-import { SidebarCycleButton } from "@/components/sidebar-toggle";
+import { applyMobileSidebarState, nextSidebarCycleState, SidebarCycleButton } from "@/components/sidebar-toggle";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
@@ -376,7 +376,6 @@ export function Sidebar() {
 		<SidebarRoot
 			collapsible={isMobile ? "offcanvas" : "none"}
 			className="w-full min-w-0 bg-transparent text-sm"
-			style={isMobile && railOpen ? ({ "--sidebar-width-mobile": "21rem" } as React.CSSProperties) : undefined}
 		>
 			{/* Shared 48px drag bar across both the favorites rail and the sidebar list: the two-line toggle button
 			    stays anchored right beside the macOS window buttons so all four cycle clicks happen in place. */}
@@ -1790,8 +1789,10 @@ function DockArea({
 }) {
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// In wide mode the favorites rail lives in the unified left sidebar shell; only narrow mode hosts a standalone rail here.
-	const showRail = narrow && railOnly && !(isMobile && openMobile);
+	// In wide mode the favorites rail lives in the unified left sidebar shell; in narrow mode keep the
+	// standalone rail seated behind the mobile Sheet too so enabling it takes effect immediately without
+	// waiting for the Sheet to close (and dismissing the Sheet never jumps or reflows the chat).
+	const showRail = Boolean(narrow && railOnly);
 	const mobileRail = useAnimatedPresence(showRail, 220);
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
@@ -1906,7 +1907,7 @@ function DockArea({
 				<div
 					data-slot="favorites-rail-shell"
 					data-state={mobileRail.shown ? "open" : "closed"}
-					inert={!showRail ? true : undefined}
+					inert={!showRail || (isMobile && openMobile) ? true : undefined}
 					style={{ width: mobileRail.shown ? FAVORITES_RAIL_WIDTH : 0 }}
 					className="absolute top-12 bottom-0 left-0 flex overflow-hidden"
 					onTransitionEnd={mobileRail.onTransitionEnd}
@@ -1982,25 +1983,14 @@ function DockArea({
 function SidebarSignals() {
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// The menu's Toggle Sidebar (⌘B) follows the same 4-step cycle as clicking the sidebar button.
+	// The menu's Toggle Sidebar (⌘B) follows the same cycle as clicking the sidebar button.
 	useSignal("sidebar", () => {
 		if (!isMobile) {
 			s.cycleSidebar();
 			return;
 		}
 		const state = s.sidebarCycleState(openMobile);
-		if (state === 0) {
-			s.setFavoritesRail(false);
-			setOpenMobile(true);
-		} else if (state === 1) {
-			s.setFavoritesRail(true);
-		} else if (state === 2) {
-			s.setFavoritesRail(true);
-			setOpenMobile(false);
-		} else {
-			s.setFavoritesRail(false);
-			setOpenMobile(false);
-		}
+		applyMobileSidebarState(nextSidebarCycleState(state, true), (open) => s.setFavoritesRail(open), setOpenMobile);
 	});
 	// The sheet of a narrow window is put away once another tab comes to the front (from the sheet, the palette,
 	// a menu), and when the window gets wide. A click on the conversation already in front puts it away too (ConversationRow).

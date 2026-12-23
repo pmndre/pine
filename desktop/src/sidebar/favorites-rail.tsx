@@ -274,7 +274,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 													reorder.isDragging && "scale-105 cursor-grabbing shadow-md ring-1 ring-ring/40",
 												)}
 												onClick={() => {
-													s.activateFavorite(fav);
+													s.activateFavorite(fav, { closed: standalone });
 													onActivate?.();
 												}}
 												onContextMenu={(e) => void onTileContextMenu(e, fav, index)}
