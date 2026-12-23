@@ -26,7 +26,7 @@ npm run desktop:test     # Desktop pure-Node & renderer-security tests
 
 Run `npm --prefix desktop run check` and `npm --prefix web run check` as well when touching `desktop/src/` (the same renderer page powers desktop, web, and mobile).
 
-Optional contributor/agent skills pinned in `skills-lock.json` (`branchstat`, `device-reel`, `ui-mockup`) can be restored on demand with `npm run skills:install`.
+Optional contributor/agent skills pinned in `skills-lock.json` (`branchstat`, `device-reel`, `pr-evidence`, `ui-mockup`) can be restored on demand with `npm run skills:install`.
 
 ## UI changes (`desktop/src/`)
 
@@ -37,6 +37,6 @@ Optional contributor/agent skills pinned in `skills-lock.json` (`branchstat`, `d
 
 ## Pull requests
 
-- Target `next` and fill out [.github/pull_request_template.md](.github/pull_request_template.md).
+- Target `next` and fill out [.github/pull_request_template.md](.github/pull_request_template.md), including `## Model` (exact AI model, version, and reasoning effort used, or `none` if written without AI).
 - For visible UI changes, include clean before/after captures on fixture data.
 - Read [TESTS.md](TESTS.md) before adding tests: keep changes focused and avoid browser/timing-race tests.
