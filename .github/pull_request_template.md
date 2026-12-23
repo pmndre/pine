@@ -4,6 +4,9 @@
 
 ## Evidence
 
+> [!WARNING]
+> **Not verified end-to-end yet.** Replace this notice with what you verified in real execution (manual check, smoke run, or throwaway `.scratch/` proof), or remove it for non-behavioral changes.
+
 <!--
 - Visual (UI changes — desktop, mobile, web, TUI): follow `desktop/DESIGN.md` (and
   `desktop/AGENTS.md#shared-conversation-surfaces` for conversation UI), update Storybook stories,
@@ -12,9 +15,7 @@
   Note `no-visual-change` if UI files changed only in non-visual logic. GitHub Releases and
   `npm run changelog` only include `pr-reel`-marked reels (see `docs/dev/releasing.md` for
   `changelog-ignore` / `changelog-ignore-pr`); static captures stay in the PR for review only.
-- Checks & E2E proof: commands run and results (`npm run check`, `npm test`,
-  `npm run desktop:test`), plus concise pre-merge `.scratch/` end-to-end proof scenarios and
-  results (or `no-runtime-change` for pure docs/comment/config PRs).
+- Checks: commands run and results (e.g. `npm run check`, `npm test`, `npm run desktop:test`).
 -->
 
 ## Merge Danger
