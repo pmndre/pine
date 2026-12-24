@@ -21,12 +21,13 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
+import { FACES, faceOf } from "@/components/agent-face";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Pulse } from "@/components/pulse";
 import { SideSheet } from "@/components/side-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import type { ViewHappening, ViewTarget } from "../../src/view-kit.ts";
+import type { ViewFace, ViewHappening, ViewTarget } from "../../src/view-kit.ts";
 import { api } from "./api.ts";
 import { boardLabel, taskLine, TaskProgress } from "./Board.tsx";
 import { Entry } from "./Conversation.tsx";
@@ -90,6 +91,11 @@ store.taps.add((batch) => {
 
 const PALETTE = AGENT_COLORS.map((c) => c.hex);
 const colorOf = (agent: string) => colorFor(world.places.get(agent), PALETTE);
+/** The shape a view draws an agent in: its avatar's, where the owner chose one. */
+const viewFaceOf = (id: string): ViewFace | undefined => {
+	const face = faceOf(store.agent(id)?.shape);
+	return face && FACES[face];
+};
 
 /**
  * The world, drawn again as it changes, but four times a second at most: while agents write, the daemon
@@ -491,7 +497,7 @@ function ViewFrame({ id, sel, pick }: { id: string; sel: Sel; pick: (s: Sel) => 
 			const s = live.current.sel;
 			return s?.k === "agent" ? { agent: s.id } : s?.k === "job" ? { work: s.id } : s?.k === "board" ? { board: s.id, ...(s.task !== undefined ? { task: s.task } : {}) } : undefined;
 		};
-		const stateNow = () => viewStateOf(world, { colorOf, holdings, selected: target(), dark: document.documentElement.classList.contains("dark"), focused: store.focused });
+		const stateNow = () => viewStateOf(world, { colorOf, faceOf: viewFaceOf, holdings, selected: target(), dark: document.documentElement.classList.contains("dark"), focused: store.focused });
 		const post = (m: unknown) => f.contentWindow?.postMessage(m, "*");
 		let loaded = false;
 		let sent = 0;
@@ -593,7 +599,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you: {j.ask!.summary}
 							</button>
@@ -608,7 +614,7 @@ function NeedsYou({ pick }: { pick: (s: Sel) => void }) {
 				<Item key={j.id} size="xs" className="py-1">
 					<ItemContent className="min-w-0">
 						<ItemTitle className="w-full min-w-0">
-							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="xs" />
+							<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="xs" />
 							<button type="button" className="truncate text-start" onClick={() => pick({ k: "job", id: j.id })}>
 								<b>{j.agent}</b> asks you {j.questions === 1 ? "a question" : `${j.questions} questions`}
 							</button>
@@ -705,7 +711,7 @@ function AgentDetailLive({ id, now, pick }: { id: string; now: number; pick: (s:
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, main: store.agent(id)?.main }} size="sm" />
+				<AgentAvatar agent={{ id, color: colorOf(id), initials: store.agent(id)?.initials, shape: store.agent(id)?.shape, main: store.agent(id)?.main }} size="sm" />
 				<span className="min-w-0 text-sm font-medium">{id}</span>
 				{a.main ? <Badge variant="secondary">main</Badge> : null}
 				<ModeBadge mode={a.mode} />
@@ -852,7 +858,7 @@ function JobDetail({ j, now, pick }: { j: Job; now: number; pick: (s: Sel) => vo
 	return (
 		<>
 			<div className="flex items-center gap-2">
-				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, main: store.agent(j.agent)?.main }} size="sm" />
+				<AgentAvatar agent={{ id: j.agent, color: colorOf(j.agent), initials: store.agent(j.agent)?.initials, shape: store.agent(j.agent)?.shape, main: store.agent(j.agent)?.main }} size="sm" />
 				<span className="min-w-0 flex-1 text-sm font-medium">{j.label || "(no text)"}</span>
 				<Button variant="outline" size="xs" data-action="open" onClick={() => openJob(j)}><ExternalLinkIcon data-icon="inline-start" />Open</Button>
 				<Button variant="ghost" size="icon-xs" aria-label="Back to activity" data-action="back" onClick={() => pick(undefined)}><XIcon /></Button>
