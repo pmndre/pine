@@ -5,6 +5,7 @@ import { HoverTooltip } from "@/components/hover-tooltip";
 import { InlineSoundBars } from "@/components/inline-meter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Separator } from "@/components/ui/separator";
@@ -24,6 +25,18 @@ export function ReadAloudInlineBars({ loading = false, stopOnHover = true, class
 			stopOnHover={stopOnHover}
 			className={className}
 		/>
+	);
+}
+
+/** Continuous Read Aloud as an item of the chat menu. */
+export function ReadAloudItem({ tab }: { tab: Tab }) {
+	const snap = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	if (!supportsSpeech(store.platform)) return null;
+	return (
+		<DropdownMenuCheckboxItem data-window-menu="read-aloud" checked={snap.continuousTab === tab} closeOnClick onCheckedChange={() => readAloud.toggleContinuous(tab)}>
+			<Volume2Icon />
+			Read answers aloud
+		</DropdownMenuCheckboxItem>
 	);
 }
 
@@ -81,7 +94,7 @@ export function ReadAloudComposerButton({
 						<InputGroupButton
 							variant="secondary"
 							size="sm"
-							className="h-8 max-w-36 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground @max-sm/bar:size-7 @max-sm/bar:px-0"
+							className="h-8 max-w-36 gap-1.5 rounded-full px-2 text-xs text-muted-foreground hover:text-foreground @max-sm/bar:size-7 @max-sm/bar:px-0"
 							data-action="read-aloud"
 							data-state={elsewhere.speaking ? "elsewhere-speaking" : "elsewhere-armed"}
 							aria-label={ariaLabel}
@@ -133,6 +146,8 @@ export function ReadAloudComposerButton({
 		);
 	}
 
+	// Beside the list of agents it is turned on in the chat menu (`ReadAloudItem`): here only while it is on, to stop it.
+	if (!on) return null;
 	const label = on ? "Stop read aloud" : "Read aloud";
 	return (
 		<HoverTooltip>
@@ -141,7 +156,7 @@ export function ReadAloudComposerButton({
 					<InputGroupButton
 						size="icon-sm"
 						variant={on ? "secondary" : "ghost"}
-						className={cn("@max-sm/bar:size-7", speaking && "group/audio")}
+						className={cn("rounded-full max-md:size-9 md:@max-sm/bar:size-7", speaking && "group/audio")}
 						data-action="read-aloud"
 						data-state={speaking ? "speaking" : on ? "armed" : "off"}
 						aria-pressed={on}

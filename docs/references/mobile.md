@@ -1,6 +1,6 @@
 # The phone app
 
-**Pine** for Android (8+, API 26+) and iOS/iPadOS (17+, arm64) brings the Pine desktop interface ([desktop.md](desktop.md)) to phones and tablets in light or dark mode. No daemon runs on the phone: the native app talks to pine's control API on another machine over SSH, or over a direct peer-to-peer WebRTC tunnel carrying SSH when paired with the Pine desktop app.
+**Pine** for Android (8+, API 26+) and iOS/iPadOS (17+, arm64) brings the Pine desktop interface ([desktop.md](desktop.md)) to phones and tablets in light or dark mode, in the system's font on an iPhone and in Inter, its closest free match, on Android. No daemon runs on the phone: the native app talks to pine's control API on another machine over SSH, or over a direct peer-to-peer WebRTC tunnel carrying SSH when paired with the Pine desktop app.
 
 ## Getting it
 
@@ -12,6 +12,13 @@ Releases live at <https://github.com/pmndre/pine/releases/latest>.
 | Pine Remote (App Store) | iOS / iPadOS 17+ | Free at <https://apps.apple.com/app/id6841558109>. Identical to TestFlight and shares its Keychain key, but may lag TestFlight during App Store review |
 | TestFlight link | iOS / iPadOS 17+ | On every GitHub release page. No computer, Developer Mode, or 7-day renewal; builds expire after 90 days (replaced by updates) |
 | `Pine-<version>.ipa` | iOS / iPadOS 17+ | Unsigned IPA uploaded manually when available. Sign with your own Apple ID via AltStore or Sideloadly, trust the developer cert in **Settings > General > VPN & Device Management**, and enable **Settings > Privacy & Security > Developer Mode**. Free Apple IDs expire every 7 days (paid accounts last 1 year) |
+
+## Screens
+
+| Screen | What it holds |
+|---|---|
+| List of agents | Where the app opens. On top Pine's menu (its logo: Events, Files, Settings, Manual, machines), **Expand all chats**, the search, **Attention** and `+`. The `+` beside an agent starts a conversation with it, and the arrow shows those it has. A section's name folds it and then counts its agents. Hold an agent or a conversation for its menu |
+| Chat | The arrow (or Android's back button) goes back to the list; its number counts the other conversations with something for you. The middle names the agent and the conversation. `…` is the chat's menu, with the **Panel**. `+` beside the message opens a row to attach files and to change folder, model and mode. `…` beside a message has reply, copy, quote and the rest |
 
 ## The phone's key
 
@@ -107,6 +114,7 @@ Pine delivers end-to-end encrypted system notifications to Android (FCM HTTP v1)
 | End-to-end encryption | Every alert, dismissal, and Android Live Update payload is sealed by your daemon (`X25519 + HKDF-SHA256 + AES-256-GCM`) to the phone's device key and decrypted natively (`PineMessagingService` on Android, `PineNotifyService` on iOS). The relay holds zero tokens, zero keys, and logs no bodies |
 | Inline actions | **Approvals** offer `Allow`, `Always here` (omitted for Hard Red Lines / tainted sessions), and `Deny` after device unlock. **Questions** offer up to 3 quick-choice buttons plus inline text reply; **finished turns** offer inline reply. Actions travel E2E-sealed and Ed25519-signed over the paired host's relay socket (falling back to opening Pine if the Mac is offline) |
 | Smart suppression | Finished/error alerts are silenced while Pine Desktop is focused; approvals and questions wait 8 seconds before pushing to mobile. Resolving an alert on Desktop, TUI, or Telegram sends a silent `dismiss` push to clear the phone banner |
+| Fewer notifications | **Settings > General > Appearance > Phone notifications** set to **Only what needs you** keeps permission requests, questions and errors, and drops finished answers and live progress, on every phone (`ui.phoneAlerts`). To silence one agent altogether, hold it in the list and choose **Mute notifications** |
 | Live progress | **iOS Live Activities** (Lock Screen & Dynamic Island) and **Android 16 Live Updates** (`Notification.ProgressStyle` for 1 promotable run, styled `Notification.BigTextStyle` for 2+ promotable runs) consolidate promotable owner runs (`todo`, `goal`, `swarm`, `approval`, `question`) into **at most one promoted live card per host** (including runs already active when a phone registers). Plain working turns (> 5 s without steps or attention) stay excluded from promoted slots and never duplicate promoted runs (shown separately in a quiet collapsible `Silent` group on Android, one clickable child per session; omitted on iOS until `done`). Because Apple delivers Live Activity pushes directly to SpringBoard without passing through the Notification Service Extension, iOS Live Activities carry only minimal non-sensitive telemetry (agent name, initials, step count, timer — never prompts, commands, or answers) |
 
 ## Mobile input and limits

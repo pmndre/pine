@@ -298,6 +298,24 @@ export type UiSidebarFavorite =
 	| { id: string; kind: "folder"; folder: string; label?: string; code?: string; color?: string }
 	| { id: string; kind: "view"; label: string; icon?: string; initials?: string; color?: string; lens: "all" | "work" | "automations"; scope?: string[]; folder?: string; group?: string[]; filters?: string[] };
 
+/** What the owner's apps call themselves and the logo they wear, synced across devices via `/ui/brand`; empty is pine's own. */
+export interface UiBrand {
+	name?: string;
+	/** A small raster picture as a `data:` URL. */
+	logo?: string;
+	/** How much of it the foot of the side bar shows; both without one. */
+	show?: "logo" | "none";
+}
+
+/** Sanitizes the brand before storing or serving it: a short name, and a picture that is one (no SVG, which can carry more than a picture). */
+export function cleanUiBrand(raw: unknown): UiBrand {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+	const r = raw as Record<string, unknown>;
+	const name = typeof r.name === "string" ? r.name.replace(/\p{Cc}/gu, " ").trim().slice(0, 40).trim() : "";
+	const logo = typeof r.logo === "string" && r.logo.length <= 100_000 && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(r.logo) ? r.logo : undefined;
+	return { ...(name ? { name } : {}), ...(logo ? { logo } : {}), ...(r.show === "logo" || r.show === "none" ? { show: r.show } : {}) };
+}
+
 /** Durable owner sidebar configuration synced across devices via `/ui/sidebar` (ephemeral navigation stays local). */
 export interface UiSidebar {
 	colored?: Record<string, string>;
@@ -312,6 +330,10 @@ export interface UiSidebar {
 	grouped?: Record<string, string>;
 	sorted?: Record<string, string>;
 	favorites?: UiSidebarFavorite[];
+	/** The agents in the order the owner gave them; one not named comes after. */
+	agentOrder?: string[];
+	/** An agent's conversations in the order the owner gave them, by agent; one not named is newer, and comes before. */
+	chatOrder?: Record<string, string[]>;
 }
 
 const UI_FAV_ICONS = new Set(["inbox", "layers", "sparkles", "zap", "star", "clock", "folder", "filter", "bot", "bookmark"]);
@@ -405,6 +427,19 @@ function cleanUiViewMap(raw: unknown): Record<string, string> | undefined {
 	return Object.keys(out).length ? out : undefined;
 }
 
+const cleanOrder = (raw: unknown, longest: number): string[] =>
+	Array.isArray(raw) ? [...new Set(raw.filter((v): v is string => typeof v === "string" && v.length > 0 && v.length <= longest && !v.includes("\0")))].slice(0, 500) : [];
+
+function cleanChatOrder(raw: unknown): Record<string, string[]> | undefined {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+	const out: Array<[string, string[]]> = [];
+	for (const [agent, list] of Object.entries(raw as Record<string, unknown>).slice(0, 500)) {
+		const order = agent && agent.length <= 200 && !agent.includes("\0") ? cleanOrder(list, 200) : [];
+		if (order.length) out.push([agent, order]);
+	}
+	return out.length ? Object.fromEntries(out) : undefined;
+}
+
 /** Sanitizes synced sidebar configuration before storing or serving it. */
 export function cleanUiSidebar(raw: unknown): UiSidebar {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -468,6 +503,8 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 	const grouped = cleanUiViewMap(r.grouped);
 	const sorted = cleanUiViewMap(r.sorted);
 	const favorites = cleanUiFavorites(r.favorites);
+	const agentOrder = cleanOrder(r.agentOrder, 200);
+	const chatOrder = cleanChatOrder(r.chatOrder);
 	return {
 		...(colored ? { colored } : {}),
 		...(named ? { named } : {}),
@@ -481,6 +518,8 @@ export function cleanUiSidebar(raw: unknown): UiSidebar {
 		...(grouped ? { grouped } : {}),
 		...(sorted ? { sorted } : {}),
 		...(favorites !== undefined ? { favorites } : {}),
+		...(agentOrder.length ? { agentOrder } : {}),
+		...(chatOrder ? { chatOrder } : {}),
 	};
 }
 
@@ -4487,6 +4526,18 @@ export class AgentManager {
 		this.kv.set("ui:sidebar", next);
 		this.sidebarChanged();
 		return { sidebar: next };
+	}
+
+	uiBrand(): { brand: UiBrand } {
+		return { brand: cleanUiBrand(this.kv.get<unknown>("ui:brand")) };
+	}
+
+	/** Saves the brand and notifies connected UIs so other devices follow. */
+	saveUiBrand(raw: unknown): { brand: UiBrand } {
+		const brand = cleanUiBrand(raw);
+		this.kv.set("ui:brand", brand);
+		this.bus.publish("pine/brand", {}, { persist: false, source: "pine" });
+		return { brand };
 	}
 
 	/** Everything a UI needs to open a conversation besides its task history, gathered in one round-trip. */

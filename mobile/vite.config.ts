@@ -30,6 +30,7 @@ const page = path.resolve(here, "../desktop");
 // A dialog with a list to pick from (the model picker) opens a third of the way down, which puts its
 // list under the keyboard once the owner taps into its field: it rises as far as the keyboard needs,
 // never above the status bar, and its list shortens where even that is not enough.
+// A phone's list keeps clear of the home indicator itself.
 // Android needs none of it: there Capacitor pads the WebView by the system bars.
 const safeArea = `
 #root {
@@ -37,6 +38,9 @@ const safeArea = `
 }
 #root:has([data-slot="room"], > div > [data-slot="scroll-area"]) {
 	padding-bottom: 0;
+}
+[data-slot="phone-list"] {
+	padding-bottom: env(safe-area-inset-bottom);
 }
 [data-slot="room"] {
 	padding-bottom: calc(0.375rem - min(0.375rem, env(safe-area-inset-bottom)));
@@ -73,10 +77,22 @@ const safeArea = `
 	padding-left: env(safe-area-inset-left);
 }
 `;
+// The page is drawn in the system's own font, San Francisco on a Mac and an iPhone. Android's is Roboto, wider and set
+// differently, and San Francisco may not be shipped: the app brings Inter, the next in the page's list (OFL), as its
+// variable font, so that a phone reads like the desktop.
+const inter = path.join(here, "node_modules/@fontsource-variable/inter/index.css");
+const android = `
+@theme static {
+	--font-sans: "Inter Variable", "Inter", system-ui, sans-serif;
+}
+`;
 const sources = (platform: Platform): Plugin => ({
 	name: "pine-mobile-sources",
 	enforce: "pre",
-	transform: (code, id) => (id === path.join(page, "src/index.css") ? `${code}\n@source "${page}";\n${platform === "ios" ? safeArea : ""}` : undefined),
+	transform: (code, id) => {
+		if (id !== path.join(page, "src/index.css")) return undefined;
+		return `${platform === "ios" ? "" : `@import "${inter}";\n`}${code}\n@source "${page}";\n${platform === "ios" ? safeArea : android}`;
+	},
 });
 
 // Capacitor's local server serves the page and sends no header of pine's, so the policy the app's

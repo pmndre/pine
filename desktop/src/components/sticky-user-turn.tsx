@@ -1,6 +1,6 @@
 import { cn } from "cn";
 import { ClockIcon, MessageSquareIcon, PaperclipIcon, QuoteIcon, ReplyIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useRef } from "react";
 import { opening } from "@/components/quote-chip";
 import { SCROLL_LIST_CLASS, ScrollContent } from "@/components/scroll-content";
 import { Badge } from "@/components/ui/badge";
@@ -27,6 +27,8 @@ export interface StickyUserTurnProps {
 	onJump: () => void;
 	/** Forces the stuck view visible without scroll observation (Storybook). */
 	alwaysVisible?: boolean;
+	/** Another brand color for it: the agent's. */
+	style?: CSSProperties;
 	/** Starts expanded in-place (Storybook). */
 	defaultExpanded?: boolean;
 	className?: string;
@@ -143,6 +145,7 @@ export function StickyUserTurn({
 	details,
 	onJump,
 	alwaysVisible = false,
+	style,
 	defaultExpanded = false,
 	className,
 }: StickyUserTurnProps) {
@@ -561,6 +564,7 @@ export function StickyUserTurn({
 			data-always-visible={alwaysVisible ? "" : undefined}
 			aria-hidden={!alwaysVisible || undefined}
 			className={cn("pointer-events-none absolute inset-x-0 top-0 z-10 pt-4", className)}
+			style={style}
 		>
 			<div className="mx-auto flex w-full max-w-3xl justify-end px-7">
 				<div
@@ -577,7 +581,7 @@ export function StickyUserTurn({
 						ref={bubbleRef}
 						data-slot="sticky-user-bubble"
 						onClick={handleBubbleClick}
-						className="relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent bg-muted text-read leading-relaxed text-foreground"
+						className={cn("relative flex w-fit max-w-full min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-transparent text-read leading-relaxed", "bg-primary text-primary-foreground [--muted-foreground:color-mix(in_srgb,var(--primary-foreground)_75%,transparent)] [&_a]:text-primary-foreground [&_a]:underline")}
 					>
 						{isPlainTextOnly ? (
 							<ScrollArea data-sticky-scroll={canExpand ? "" : undefined} className={EXPANDED_SCROLL_CLASS}>

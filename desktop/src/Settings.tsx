@@ -62,9 +62,12 @@ import { PairPage } from "./PairPage.tsx";
 import { peerAliasFromHost } from "./Peers.tsx";
 import { ACTION_GRID, Control, CONTROL, DialogFields, Disclosure, Failed, FLUSH_LIST, LIST, Page, PageTabPanel, PageTabs, PICKER, Section, SECTION_ACTION, SELECT_ACTION_GRID, SettingsDialog as DialogContent, SettingsItem, SettingsRows, Wrapped } from "./settings-parts.tsx";
 export { SettingsItem } from "./settings-parts.tsx";
-import { subscriber } from "./lenses.ts";
+import { BRAND_NAME, type BrandShow, logoFrom, MAX_BRAND_NAME } from "./brand.ts";
+import { BrandLogo } from "@/components/brand";
+import { subscriber } from "./entries.ts";
 import { changed, DECIDE_ANSWERS, goTo, LISTS, OPENED, openThing, routeKept, routeOf, routeSaid, span, wakes } from "./things.ts";
-import { type Entry, entries, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
+import { agentTabOf, entries, type Entry, GENERAL_DEFAULT_KEYS, LABELS, type Lists, NAV_GROUPS, search, settingTitle, TIMEOUT_KEYS } from "./settings-index.ts";
+import { AgentWork } from "./AgentWork.tsx";
 import { providerAbout, providerName, providerWords, SUBSCRIPTIONS } from "./providers.ts";
 import { CLEANUP_FIELDS, type CleanupKey, foldersChange, foldersText, numberChange, protectChange, sizeText, TIDY, tidySummary } from "./cleanup-fields.ts";
 import { TrashSection } from "./TrashSection.tsx";
@@ -92,8 +95,8 @@ const SECTIONS: Array<{ id: string; label: string; icon: LucideIcon }> = NAV_GRO
  */
 export const offersAccess = (s: { local: boolean; remote?: string; service?: { host?: string } }) => s.local && !s.remote && !s.service?.host && typeof bridge.access === "function";
 
-/** Every section is always listed in the sidebar navigation. */
-const offeredSections = (_s: { local: boolean; remote?: string; service?: { host?: string } }) => SECTIONS;
+/** The sections in the navigation. Agents is not one: each agent's settings open from the agent. */
+const OFFERED = SECTIONS.filter((x) => x.id !== "agents");
 
 /** Remember each page's selected tab between visits, including jumps from search. */
 class SectionTabs extends Model {
@@ -108,11 +111,14 @@ class SectionTabs extends Model {
 	}
 }
 const SECTION_TABS = new SectionTabs();
+const SHARED_TAB = { id: "shared", label: "Shared instructions" };
 const GENERAL_TABS = [
 	{ id: "appearance", label: "Appearance" },
 	{ id: "defaults", label: "Agent defaults" },
 	{ id: "app", label: "App & pine" },
+	SHARED_TAB,
 ];
+/** Without an Agents page, the instructions all agents share are here. */
 const MODEL_TABS = [
 	{ id: "providers", label: "Providers" },
 	{ id: "acp", label: "Coding agents (ACP)" },
@@ -225,7 +231,7 @@ function AgentsOwn({ own, find, about }: { own: Array<[string, string, string?]>
 						<SettingsItem
 							variant="default"
 							render={<button type="button" />}
-							onClick={() => goTo({ section: "agents", agent, tab: "capabilities", find: `[data-find="agent-${part ?? find}"]` })}
+							onClick={() => goTo({ section: "agents", agent, tab: agentTabOf(part ?? find), find: `[data-find="agent-${part ?? find}"]` })}
 							media={<AgentAvatar agent={store.agent(agent) ?? { id: agent }} size="sm" />}
 							title={agent}
 							description={what}
@@ -439,7 +445,7 @@ function SettingRow({ s, models, reload, hint }: { s: Setting; models?: string[]
 
 function General() {
 	const s = useModel(store);
-	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : "appearance", GENERAL_TABS.map((t) => t.id));
+	const [tab, setTab] = useSettingsTab("general", s.settingsSection === "app" ? "app" : s.settingsSection === "instructions" ? "shared" : "appearance", GENERAL_TABS.map((t) => t.id));
 	useModel(LISTS);
 	const overview = useLoad(() => api.overview(), [LISTS.v]);
 	const settings = useLoad(() => api.settings());
@@ -457,6 +463,7 @@ function General() {
 	const field = useId();
 	const notes = overview.data ? [...overview.data.warnings, ...overview.data.modelNotes] : [];
 	const toolCalls = settings.data?.find((x) => x.key === "ui.toolCalls");
+	const phoneAlerts = settings.data?.find((x) => x.key === "ui.phoneAlerts");
 	const replySuggestions = settings.data?.find((x) => x.key === "defaults.replySuggestions");
 	const quickDefaults = settings.data ? GENERAL_DEFAULT_KEYS.map((k) => settings.data!.find((x) => x.key === k)).filter((x): x is Setting => Boolean(x)) : undefined;
 	const modelList = models.data ?? (models.error ? [] : undefined);
@@ -487,29 +494,12 @@ function General() {
 
 	const appearance = (
 		<PageTabPanel value="appearance">
+			<BrandSection />
 			<Section title="Window and sidebar">
 				<SettingsRows>
 					<ThemePicker />
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowBackdropField /> : null}
 					{s.windowAppearance && materialsFor(s.platform).length ? <WindowOpacityField /> : null}
-					<Field orientation="responsive" data-find="sidebar-layout">
-						<FieldContent>
-							<FieldLabel htmlFor={`${field}-sidebar-layout`}>Sidebar layout</FieldLabel>
-						</FieldContent>
-						<Control>
-							<Choose
-								id={`${field}-sidebar-layout`}
-								row
-								value={s.sidebarLayout}
-								items={[
-									{ value: "curved", label: "Curved rail" },
-									{ value: "tree", label: "Straight rail" },
-									{ value: "flush", label: "Flush" },
-								]}
-								onChange={(sidebarLayout) => void setPref({ sidebarLayout })}
-							/>
-						</Control>
-					</Field>
 					<Field orientation="horizontal" data-find="hover-previews">
 						<FieldContent>
 							<FieldLabel htmlFor={`${field}-hover-previews`}>Preview conversations on hover</FieldLabel>
@@ -575,6 +565,7 @@ function General() {
 							<Switch id={`${field}-notify`} checked={s.prefs.notify} onCheckedChange={(notify) => void setPref({ notify })} />
 						</Field>
 					)}
+					{phoneAlerts ? <SettingRow s={phoneAlerts} reload={settings.reload} /> : null}
 				</SettingsRows>
 			</Section>
 
@@ -731,6 +722,7 @@ function General() {
 			{appearance}
 			{defaults}
 			{app}
+			<PageTabPanel value="shared"><SharedInstructions /></PageTabPanel>
 		</Page>
 	);
 }
@@ -973,6 +965,8 @@ const AGENT_TABS = [
 	{ id: "instructions", label: "Instructions" },
 	{ id: "permissions", label: "Permissions" },
 	{ id: "capabilities", label: "Capabilities" },
+	{ id: "automations", label: "Automations" },
+	{ id: "work", label: "Work" },
 	{ id: "cleanup", label: "Cleanup" },
 ];
 
@@ -988,7 +982,7 @@ function AgentPageSkeleton({ tab, setTab }: { tab: string; setTab: (tab: string)
 			<PageTabPanel value={tab} data-slot="agent-page-skeleton">
 				{tab === "instructions" ? (
 					<Section title="Instructions" about={instructionsAbout}><FilesSkeleton /></Section>
-				) : tab === "capabilities" ? (
+				) : tab === "capabilities" || tab === "automations" || tab === "work" ? (
 					<Section flush><SettingsItemsSkeleton /></Section>
 				) : tab === "overview" ? (
 					<Section title="Model & behavior"><SettingsRows>{Array.from({ length: 5 }, (_, i) => <FieldSkeleton key={i} />)}</SettingsRows></Section>
@@ -1012,7 +1006,7 @@ function CleanupInput({ id, error, ...props }: ComponentProps<typeof Input> & { 
 	);
 }
 
-function AgentPage({ id, back }: { id: string; back: () => void }) {
+function AgentPage({ id, back }: { id: string; /** Back to the list of agents, where Settings has one. */ back?: () => void }) {
 	const s = useModel(store);
 	useModel(DISK);
 	useModel(LISTS);
@@ -1039,7 +1033,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		const agent = s.agent(id);
 		return (
 			<Page
-				back={{ label: "Agents", onClick: back }}
+				back={back && { label: "Agents", onClick: back }}
 				title={<span className="flex min-h-8 items-center gap-2">{agent ? <AgentAvatar agent={agent} /> : null}{id}</span>}
 				lead={agent && agentLead(agent)}
 				actions={!detail.error && <Skeleton className="h-8 w-42" />}
@@ -1068,7 +1062,10 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 		await store.refreshAgents();
 	};
 	const remove = async () => {
-		if (await store.removeAgent(id)) back();
+		const page = store.active;
+		if (!(await store.removeAgent(id))) return;
+		if (back) back();
+		else if (page?.kind === "settings") store.closeTab(page);
 	};
 	const addFolder = async (kind: "read" | "write") => {
 		const dir = await store.chooseFolder(kind === "write" ? `Choose a folder ${id} may read and change` : `Choose a folder ${id} may read`);
@@ -1187,7 +1184,7 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 	const dirtyTabs: Record<string, boolean> = { overview: overviewDirty, instructions: instructionsDirty, permissions: permissionsDirty, cleanup: "cleanup" in change || anyCleanBad };
 	return (
 		<Page
-			back={{ label: "Agents", onClick: back }}
+			back={back && { label: "Agents", onClick: back }}
 			title={<AgentHeading id={d.id} color={(store.agent(d.id) ?? d).color} initials={(store.agent(d.id) ?? d).initials} />}
 			lead={agentLead(d)}
 			actions={<Button variant="outline" data-action="open-conversation" onClick={() => void store.openTab(id, "main")}><MessageSquareIcon data-icon="inline-start" />Open conversation</Button>}
@@ -1470,9 +1467,16 @@ function AgentPage({ id, back }: { id: string; back: () => void }) {
 					<McpList agent={d.id} />
 					<SkillList agent={d.id} workspace={d.workspace} />
 					<ExtensionList agent={d.id} />
+				</PageTabPanel>
+
+				<PageTabPanel value="automations" className="gap-0 divide-y [&>section]:py-4 [&>section:first-child]:pt-0 [&>section:last-child]:pb-0">
 					<Sources agent={d.id} />
 					<Schedules agent={d.id} />
 					<Routes agent={d.id} />
+				</PageTabPanel>
+
+				<PageTabPanel value="work">
+					<AgentWork agent={d.id} />
 				</PageTabPanel>
 
 				<PageTabPanel value="cleanup">
@@ -1592,7 +1596,7 @@ function Agents() {
 		["list", "shared"],
 		s.settingsFind?.tab ?? (s.settingsSection === "instructions" ? "shared" : undefined),
 	);
-	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={() => setOpen(undefined)} />;
+	if (open && s.agents.some((a) => a.id === open)) return <AgentPage key={open} id={open} back={s.agentSettings() ? undefined : () => setOpen(undefined)} />;
 	return (
 		<Page
 			title="Agents"
@@ -4744,6 +4748,76 @@ function WindowOpacityField() {
 	);
 }
 
+/** The name and logo the app wears in place of pine's: at the foot of the side bar, in the window's title and on the screens it starts with. */
+function BrandSection() {
+	const s = useModel(store);
+	const id = useId();
+	const picker = useRef<HTMLInputElement>(null);
+	const [name, setName] = useState<string>();
+	const [error, setError] = useState<string>();
+	const commit = () => {
+		if (name !== undefined && name.trim() !== (s.brand.name ?? "")) void s.setBrand({ name });
+		setName(undefined);
+	};
+	const choose = async (file: File | undefined) => {
+		if (!file) return;
+		setError(undefined);
+		try {
+			await s.setBrand({ logo: await logoFrom(file) });
+		} catch (e) {
+			setError(e instanceof Error ? e.message : String(e));
+		}
+	};
+	const shows: Array<{ value: BrandShow; label: string }> = [
+		{ value: "both", label: "Logo and name" },
+		{ value: "logo", label: "Logo only" },
+		{ value: "none", label: "Nothing" },
+	];
+	return (
+		<Section title="Branding">
+			<SettingsRows>
+				<Field orientation="responsive" data-find="brand-name">
+					<FieldContent>
+						<FieldLabel htmlFor={`${id}-name`}>App name</FieldLabel>
+					</FieldContent>
+					<Control>
+						<Input id={`${id}-name`} className={CONTROL} maxLength={MAX_BRAND_NAME} placeholder={BRAND_NAME} value={name ?? s.brand.name ?? ""} onChange={(e) => setName(e.target.value)} onBlur={commit} onKeyDown={(e) => (e.key === "Enter" ? commit() : e.key === "Escape" ? setName(undefined) : undefined)} />
+					</Control>
+				</Field>
+				<Field orientation="responsive" data-find="brand-logo" data-invalid={error ? true : undefined}>
+					<FieldContent>
+						<FieldTitle>Logo</FieldTitle>
+						{error ? <FieldError>{error}</FieldError> : null}
+					</FieldContent>
+					<Control>
+						<BrandLogo className="size-7" />
+						{s.brand.logo ? <Button variant="outline" size="sm" data-action="reset-logo" onClick={() => (setError(undefined), void s.setBrand({ logo: undefined }))}>Reset</Button> : null}
+						<Button variant="outline" size="sm" data-action="choose-logo" onClick={() => picker.current?.click()}>Choose…</Button>
+						<input ref={picker} type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" aria-label="Logo file" hidden onChange={(e) => (void choose(e.target.files?.[0]), (e.target.value = ""))} />
+					</Control>
+				</Field>
+				<Field orientation="responsive" data-find="brand-show">
+					<FieldContent>
+						<FieldLabel htmlFor={`${id}-show`}>Show in the sidebar</FieldLabel>
+					</FieldContent>
+					<Control>
+						<Select items={shows} value={s.brand.show ?? "both"} onValueChange={(show) => show && void s.setBrand({ show })}>
+							<SelectTrigger size="sm" id={`${id}-show`} className={PICKER}>
+								<SelectValue />
+							</SelectTrigger>
+							<SelectContent alignItemWithTrigger={false} align="end" className={LIST}>
+								<SelectGroup>
+									{shows.map((x) => <SelectItem key={x.value} value={x.value} data-value={x.value}>{x.label}</SelectItem>)}
+								</SelectGroup>
+							</SelectContent>
+						</Select>
+					</Control>
+				</Field>
+			</SettingsRows>
+		</Section>
+	);
+}
+
 /**
  * The theme of the window: a VS Code color theme from the themes folder of pine's home, chosen as
  * pine's setting `ui.theme`. The colors are pine's (theme.ts): the page draws nothing a file says
@@ -5320,11 +5394,13 @@ export function useSettingsIndex(on: boolean): Entry[] {
 		return () => void (live = false);
 	}, [on]);
 	const access = offersAccess(s);
-	return useMemo(
+	const all = useMemo(
 		() => entries({ local: s.local, updates: s.updates, selfUpdate: s.selfUpdate, access, windowAppearance: Boolean(s.windowAppearance), mobilePush: Boolean(bridge.pushStatus) }, { ...lists, agents: s.agents, machines: s.prefs.hosts.map((host) => ({ host, name: s.nameOf(host) })) }),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[lists, s.agents, s.prefs.hosts, s.local, s.updates, s.selfUpdate, access, s.windowAppearance],
 	);
+	// The shared instructions are on General where there is no Agents page (`OFFERED`).
+	return useMemo(() => all.map((e) => (e.id === "place:shared-instructions" ? { ...e, path: [LABELS.general, SHARED_TAB.label], place: { ...e.place, section: "general" } } : e)), [all]);
 }
 
 /** What fits the words, as a page of its own in place of the page that was open. */
@@ -5402,7 +5478,7 @@ function SettingsSearch({ field, query, setQuery, keys, narrow }: { field: React
 
 export function Settings() {
 	const s = useModel(store);
-	const sections = offeredSections(s);
+	const sections = OFFERED;
 	const offered = new Set(sections.map((x) => x.id));
 	// Legacy section names open where they live now: App → General, Instructions → Agents, Security/Limits → Safety & Limits, Cleanup → Storage, Environments/Browser access/Peers → Pair.
 	const current = s.settingsSection;
@@ -5410,7 +5486,7 @@ export function Settings() {
 		current === "app"
 			? "general"
 			: current === "instructions"
-				? "agents"
+				? "general"
 				: current === "security" || current === "limits"
 					? "safety"
 					: current === "cleanup"
@@ -5418,11 +5494,13 @@ export function Settings() {
 						: current === "environments" || current === "access" || current === "peers"
 							? "pair"
 							: current;
-	const section = offered.has(asked) ? asked : "general";
+	// An agent's own page, opened from the agent: no navigation and no search of Settings around it.
+	const alone = s.agentSettings() !== undefined;
+	const section = alone || offered.has(asked) ? asked : "general";
 	const [query, setQuery] = useState("");
 	const [visited, setVisited] = useState<string[]>([]);
 	if (!visited.includes(section)) setVisited([...visited, section]);
-	const searching = query.trim() !== "";
+	const searching = !alone && query.trim() !== "";
 	const index = useSettingsIndex(searching);
 	const found = useMemo(() => search(index, query), [index, query]);
 	const hits = new Set(found.map((e) => e.place.section));
@@ -5488,7 +5566,7 @@ export function Settings() {
 			{/* A provider of its own, as in Manual.tsx and shadcn's sidebar in a dialog: the page needs one where no app side bar is around it (Storybook).
 			    Its ⌘B listener changes nothing here (open is fixed and the side bar cannot collapse); the app's provider still gets the key. */}
 			<SidebarProvider open className="min-h-0 w-full min-w-0 flex-1">
-				<SidebarRoot collapsible="none" className="hidden w-53 flex-none border-r bg-muted @3xl/settings:flex">
+				{alone ? null : <SidebarRoot collapsible="none" className="hidden w-53 flex-none border-r bg-muted @3xl/settings:flex">
 					<SidebarHeader className="px-2.5 pt-4 pb-0">
 						<SettingsSearch field={wideField} query={query} setQuery={setQuery} keys={keys} />
 					</SidebarHeader>
@@ -5519,11 +5597,11 @@ export function Settings() {
 							</ScrollContent>
 						</ScrollArea>
 					</SidebarContent>
-				</SidebarRoot>
+				</SidebarRoot>}
 
 				<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 					{/* Narrower than desktop sidebar (mobile / narrow panel): search and grouped section picker above the page, matching Manual.tsx. */}
-					<div className="grid flex-none grid-cols-1 items-center gap-2 border-b px-4 py-2.5 @min-[19rem]/settings:grid-cols-2 @lg/settings:px-8 @3xl/settings:hidden">
+					{alone ? null : <div className="grid flex-none grid-cols-1 items-center gap-2 border-b px-4 py-2.5 @min-[19rem]/settings:grid-cols-2 @lg/settings:px-8 @3xl/settings:hidden">
 						<SettingsSearch field={narrowField} query={query} setQuery={setQuery} keys={keys} narrow />
 						<Select
 							value={section}
@@ -5544,7 +5622,7 @@ export function Settings() {
 								))}
 							</SelectContent>
 						</Select>
-					</div>
+					</div>}
 
 					<div className="flex min-h-0 min-w-0 flex-1">
 						{/* A page that was open stays mounted while hidden (React's Activity), with what it loaded and where it was

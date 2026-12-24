@@ -9,7 +9,7 @@ import path from "node:path";
 import { askProblem, type AskQuestions } from "./ask.ts";
 import { whereIs } from "./decisions.ts";
 import { removeTrashAgent, renameTrashAgent } from "./cleanup.ts";
-import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
+import { listenProblem, ownListens, publishProblem, replyProblem, type AgentConfig, CLEANUP_KEYS, cleanupOf, DEFAULT_MODE, RUN_LIMITS, isProtected, sweepFolder, TIDY, type Tidy, delegatesText, isColor, isInitials, isScroll, loadConfig, mainAgentId, MAX_MODEL_RUNS, MODEL_KEY, modelLimit, type Mode, MODES, PINE_ROOT, SERVER_KEY, type PineConfig, RESERVED_TOPICS, type RouteConfig, SUBAGENT_WAITS, type SubagentWait, PHONE_ALERTS, TOOL_CALLS, trashDir, trashMetaFile, UNATTENDED_APPROVALS, unsandboxed } from "./config.ts";
 import { renameEnv, secretName, unsetEnv } from "./env-file.ts";
 import { introducedKey } from "./hatch.ts";
 import { DEFAULT_THEME, listThemes } from "./themes.ts";
@@ -572,7 +572,7 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 	}
 	const ui = store.kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === id)) store.kv.set("ui:tabs", { ...ui, tabs: ui.tabs.filter((t) => t.agent !== id) });
-	const sidebar = store.kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	const sidebar = store.kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string>; agentOrder?: string[]; chatOrder?: Record<string, string[]> }>("ui:sidebar");
 	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
 		let dirty = false;
 		const next = { ...sidebar };
@@ -593,6 +593,14 @@ export function eraseAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; b
 				else delete next[field];
 				dirty = true;
 			}
+		}
+		if (next.agentOrder?.includes(id)) {
+			next.agentOrder = next.agentOrder.filter((x) => x !== id);
+			dirty = true;
+		}
+		if (next.chatOrder && Object.hasOwn(next.chatOrder, id)) {
+			next.chatOrder = Object.fromEntries(Object.entries(next.chatOrder).filter(([k]) => k !== id));
+			dirty = true;
 		}
 		if (dirty) store.kv.set("ui:sidebar", next);
 	}
@@ -801,7 +809,7 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 	}
 	const ui = kv.get<{ tabs?: Array<{ agent: string }> }>("ui:tabs");
 	if (ui && Array.isArray(ui.tabs) && ui.tabs.some((t) => t.agent === from)) kv.set("ui:tabs", { ...ui, tabs: ui.tabs.map((t) => (t.agent === from ? { ...t, agent: to } : t)) });
-	const sidebar = kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string> }>("ui:sidebar");
+	const sidebar = kv.get<{ colored?: Record<string, string>; grouped?: Record<string, string>; sorted?: Record<string, string>; agentOrder?: string[]; chatOrder?: Record<string, string[]> }>("ui:sidebar");
 	if (sidebar && typeof sidebar === "object" && !Array.isArray(sidebar)) {
 		let dirty = false;
 		const next = { ...sidebar };
@@ -827,6 +835,14 @@ export function renameAgent(cfg: PineConfig, store: { kv: Kv; tasks: TaskStore; 
 				}),
 			);
 			next[field] = renamed;
+		}
+		if (next.agentOrder?.includes(from)) {
+			next.agentOrder = next.agentOrder.map((x) => (x === from ? to : x));
+			dirty = true;
+		}
+		if (next.chatOrder && Object.hasOwn(next.chatOrder, from)) {
+			next.chatOrder = Object.fromEntries(Object.entries(next.chatOrder).map(([k, v]) => [k === from ? to : k, v]));
+			dirty = true;
 		}
 		if (dirty) kv.set("ui:sidebar", next);
 	}
@@ -1298,7 +1314,7 @@ export const SETTINGS: Record<string, Setting> = {
 	"defaults.replySuggestions": { title: "Ghost reply suggestions", about: "When on (the default), agents suggest a short follow-up reply at the end of their answer with no extra turn, shown as Tab-acceptable ghost text in the composer.", kind: "boolean", now: (c) => String(c.defaults.replySuggestions), live: true },
 	"defaults.browser": {
 		title: "Browser",
-		about: "Which web browser agents use in your conversations.\npine: Pine's built-in browser, separate from your personal logins and blocked from your local network.\nchrome: your own Chrome, Brave, or Edge browser when running with Pine's extension, using a tab group with your logins. You can also ask an agent to switch browsers mid-conversation.",
+		about: "Which web browser agents use in your conversations.\npine: Pine's built-in browser, separate from your personal logins and blocked from your local network.\nchrome: your own Chrome, Brave, or Edge browser when running with Pine's extension, using a tab group with your logins. Links you click in the app's conversations then open in your own browser too. You can also ask an agent to switch browsers mid-conversation.",
 		kind: { one: ["pine", "chrome"] },
 		now: (c) => c.defaults.browser ?? "pine",
 		live: true,
@@ -1382,6 +1398,14 @@ export const SETTINGS: Record<string, Setting> = {
 		about: "How much tool activity you see while an agent is working (in the Pine app, terminal, and web client). Once the turn finishes, all tool calls fold into one summary line.\ncompact: shows only the single summary line.\nstandard: shows the summary line plus the last six tool calls.\nextended: shows the summary line plus every tool call.",
 		kind: { one: TOOL_CALLS },
 		now: (c) => c.ui.toolCalls,
+		live: true,
+	},
+	"ui.phoneAlerts": {
+		title: "Phone notifications",
+		about: "What Pine sends to your phones as notifications.\nall: also finished answers and the progress of running work.\nimportant: only permission requests, questions, and errors.",
+		kind: { one: PHONE_ALERTS },
+		labels: { all: "Everything", important: "Only what needs you" },
+		now: (c) => c.ui.phoneAlerts,
 		live: true,
 	},
 	"providers.hidden": {

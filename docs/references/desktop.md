@@ -72,6 +72,14 @@ On macOS (from Applications) and Linux (`.deb`), first launch symlinks `pine` in
 Otherwise use **Pine > pine in a Terminal…** or **Settings > General** (which also manages/removes
 the link). Windows installs `pine.cmd` onto user `PATH`.
 
+## Your own name and logo
+
+**Settings > General > Appearance > Branding** replaces Pine's name and logo at the foot of the
+sidebar, in the window title, and on the start screens, on every app connected to this pine. Leave the
+name empty or press **Reset** for Pine's own; **Show in the sidebar** picks logo and name, logo only,
+or nothing. The app icon and the name in the system's menus stay as installed. The version is in
+**Settings > General > App & pine**.
+
 ## Daemon connection
 
 Pine calls `pine service` ([commands.md](commands.md)) on startup:
@@ -96,92 +104,39 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 `Pine <folder>` to open a conversation in that folder. The app badge counts conversations waiting
 for you across connected machines.
 
-- **Top bar**: Left side leads with the sidebar button (`⌘B`), pinned beside the window buttons so
-  it doesn't jump between clicks. Its icon previews the next layout. Click it to cycle through all
-  four views — content only, sidebar, sidebar + favorites rail, rail only, and back (right-click to
-  jump straight to any state). Beside it sit **Back / Forward** history buttons (`⌘[` / `⌘]` on
-  macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse side buttons, macOS
-  three-finger swipe, and right-click on either button for a searchable previous/next history list)
-  and the borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer
-  > pulsing grey working > queued: spaced unstacked when room allows, stacked when tighter, and
-  collapsing to `+N` with an **Activity** grid popover — including a one-click **Clear new** action
-  when unread answers are present — only when overflowing), with open drag space between them. Right
-  of the tab bar sits the **window menu (`☰`)** opening **Code panel** (`⌥⌘B`), **View** (`⇧⌘O`),
-  **Events**, **Files**, **Settings** (`⌘,`), and **Manual** (plus app menus on Linux/Windows).
-- **Favorites rail**: A 52 px icon strip beside the conversation list (and inside the mobile drawer)
-  for one-click access to pinned **agents**, **folders**, and **saved sidebar views** (lens, scope,
-  folder, grouping, and filters). Tiles show unread counts and working dots, drag to reorder, and
-  open the sidebar if clicked from rail-only mode. Click an active tile again to clear the filter,
-  or right-click to edit, update a view, or unpin. Use `+` at the bottom to save the current view or
-  pin agents, folders, and presets — synced across devices via `/ui/sidebar`.
-- **Sidebar footer**: Displays update notices, older-pine warnings, and the environment/machine
-  switcher (adapts to sidebar width). View and Manual live in `☰`, not the footer.
+- **Top bar**: The sidebar button (`⌘B`) shows and hides the sidebar. Beside it sit **Back / Forward**
+  history buttons (`⌘[` / `⌘]` on macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on
+  macOS, mouse side buttons, macOS three-finger swipe, and right-click on either button for a
+  searchable history list). The middle names the conversation in front; a click on it opens its
+  agent's conversations in the sidebar. At the right are **Attention**, a bell that counts what waits
+  for you, the button that shows and hides the **Panel** (`⌥⌘B`), and the chat's `…` menu: **Share
+  chat…**, **Read answers aloud**, rename, pin, branch, archive, remove, and the rest of the
+  conversation's menu.
+- **Sidebar**: Lists each agent once, with its last message. A click opens what needs you, else its
+  newest conversation. The arrow shows its conversations under it, closed at first: pinned ones with a
+  star, then the newest, and **Archived**. The `+` starts a new one. The button beside search expands or
+  collapses those of all agents. Right-click an agent to pin it to the top, move it to a section of your
+  own, or open **Agent settings**, a page of its own with its sources, schedules, routes, boards, goals
+  and swarms. Drag an agent or a
+  conversation to change its place (or `Alt`+`↑`/`↓` on it): an agent among the pinned ones, in a section,
+  or among the rest; a conversation among its agent's. New conversations come on top; **Newest chats
+  first** in the agent's menu drops the order. A click on a section's name folds it. Pins and the order sync across devices via `/ui/sidebar`;
+  sections are kept per device.
+- **Search** (`🔍`): finds conversations of every agent by title or by what was said, the newest first.
+- **Pine's menu** (`☰`, at the foot of the sidebar): **View** (`⇧⌘O`), **Events**, **Files**,
+  **Settings** (`⌘,`), **Manual**, the environments, and app menus on Linux/Windows.
+- **Sidebar footer**: Displays update notices, older-pine warnings, and Pine's menu with the
+  environment/machine switcher (adapts to sidebar width).
 
-### Sidebar lenses
+### An agent's and a conversation's menu
 
-One compact toolbar row below the title bar holds the **lens dropdown** joined with the **agent
-picker** (`ButtonGroup`), followed by a **search button** (`🔍`) that opens an inline search field
-below the toolbar (with an `×` button to clear and remove it), the lens's primary `+` action, and
-the **view menu** (agent filter scope persists across lenses, and per-lens grouping, sort, and
-filters persist per window separately for All agents and each single agent):
-
-| Lens | Contents | Group by | Filters | Primary action |
-|---|---|---|---|---|
-| `Conversations` | Conversations by agent, folder, or time (default) | `Agent` (default; `Folder` when 1 agent), `Folder`, `Time` | `Unread`, `Working`, `Pinned` | `New conversation` (`⌘T`): lazy draft tab (asks which agent first when several are shown) |
-| `Work` | Boards, step lists (`todos`), goals, and swarms | `Kind` (default), `Agent` | `Active`, `Needs you` | `New work`: Goal, Swarm, or Board task in the unified draft screen |
-| `Automations` | Sources, schedules, routes, and recently woken threads | `Kind` (default), `Agent` | `With errors` | `New automation`: opens Source, Schedule, or Route dialog directly (pre-fills scoped agent) |
-
-- **Multi-level Group by & Sort by**: In the toolbar's view menu, check any combination of grouping
-  levels or sort criteria (`Last used` default, `Name`, `Active` for conversations calling for
-  attention/working) — checked boxes show their priority (`1`, `2`, `3`, …) and move to the top,
-  unchecking all selects `None`, and dragging checked items (or `Alt+↑`/`Alt+↓` via keyboard)
-  reorders them. **Sort by** also sets Descending/Ascending direction.
-- **Compact sidebar layouts**: **Layout** in the view menu (synced with **Settings > General >
-  Sidebar layout**) switches between `Curved rail`, `Straight rail`, and `Flush` (flush-left for
-  wider titles).
-- **Agent picker**: Selects All agents, a single agent, or a subset (`⌘`-click / checkbox / `⌘↩`
-  toggles without closing), with inline search and **New agent…**.
-- **Color menus & row actions**: Hovering or focusing a section row shows `+` (opens a lazy draft
-  for that agent or folder) and `⋯`. Right-click or `⋯` on an **agent** offers New Conversation,
-  Open a Folder…, Rename…, **Avatar…** (avatar color & 1–2 char initials), **Mute / Turn On
-  Notifications**, Agent Settings…, and Remove… (non-main). On a **folder**: New Conversation, New
-  Worktree, Rename…, **Color…** (tints the folder section), Pin/Unpin.
-- **Rename in place**: Double-click a conversation row to edit its name where it stands; `Enter`
-  or clicking away confirms, `Esc` keeps the old name.
-- **Active sub-agents**: Running sub-tasks (sub-agents and one-off delegated runs) nest directly
-  under their parent conversation row with a pulsing dot and live elapsed timer; click to inspect
-  in a tab; they disappear when finished.
-- **GitHub PR/CI badges & branch stacks**: Folder headers and worktree rows show branch name,
-  ahead/behind (`↑↓`), uncommitted/diff counts (`+added −removed`), GitHub PR pill (`#number`
-  colored by open/merged/closed/draft with a 6px CI dot for passing/failing/pending), and branch
-  stack position (`index/size`, `parent ← branch`). Narrow sidebars progressively shed lower-priority
-  git metadata first.
-- **Status marks**: `!` (needs approval/question), pulsing dot (working), queued badge (waiting for
-  a free model slot, showing spot in line and busy slots), red cross (failed since last viewed), dot
-  (new unread answer). Folded sections bubble up inner marks.
-- **Multi-select, drag-and-drop & zones**: `⌘`-click toggles and `⇧`-click selects ranges for batch
-  Worktree actions, Pin, Move to Zone, Move to Agent, Archive, or Remove. Drag conversations or selections
-  onto agents (confirms transfer, or unzones/unarchives the agent's own threads), Pinned, Archive
-  (revealed as a translucent empty Archive drop well with a green check icon while dragging, then kept subdued
-  gray with a green check icon and auto-cleaned after `cleanup.archiveDays`), any custom zone, or the ephemeral `+ New zone`
-  slot (creates an auto-named zone immediately, renameable inline on double-click or from its menu;
-  set a custom zone's color and single-emoji icon via **Style…**).
-  Zones follow **Global defaults** out of the box (mirroring the sidebar's grouping, sort, filters,
-  rails, and alignment) and adhere to sidebar search. Open any zone's `⋯` menu (or right-click its
-  header) for per-zone **Group by**, **Sort by**, **Show**, **Layout**, and **Global defaults**
-  (checked by default, greying out those four options; uncheck it to customize that zone on its
-  own). Custom zones stay hidden at rest when empty (appearing during drags), are cross-agent,
-  mutually exclusive with Pinned and Archive, default to **Only show in zone** (configurable
-  independently in each zone's menu, including Pinned, or toggled across all zones at once via the
-  tri-state **Only show in zones** master toggle in the sidebar's `≡` menu; toggle **Show Archive**
-  there to hide Archive at rest while keeping its drag drop target active, and **Show Ephemeral** to
-  hide ephemeral `_t...` sessions from the sidebar list), support optional section colors, and keep
-  conversations intact when removed. Reorder zones (including Pinned and Archive) by dragging their
-  headers or pressing `Alt+↑`/`Alt+↓`. Section colors, custom folder names, pinned folders,
-  per-zone view settings, zone fold state (Pinned, Archive, and custom zones), Pinned/default
-  **Only show in zone** flags, **Show Archive**, **Show Ephemeral**, and group/sort preferences sync
-  across devices through the daemon (`/ui/sidebar`); ephemeral navigation state (active lens,
-  non-zone folded sections, active filters, and agent scope) stays local to each window/device.
+- **Agent** (right-click): new conversation, open a folder, pin, move to a section, pause subscriptions
+  and schedules, rename, **Avatar…** (color or 1–2 char initials), mute or turn on notifications,
+  settings, remove.
+- **Conversation** (right-click): open (also in a new window), branch (also into a worktree), worktree
+  actions, copy branch, path or reference, **Reference Here**, share as Markdown, show in the file
+  manager, rename, **Move to Agent**, pin, archive, remove. Archived ones are deleted after
+  `cleanup.archiveDays`.
 
 ### Tabs, windows, and responsive layout
 
@@ -195,10 +150,11 @@ filters persist per window separately for All agents and each single agent):
   tabs), Split Right/Down, Move to New Window, Pin. Drag a conversation tab outside all windows to
   pop it into a new window; drag between windows on the same pine.
 - **Multiple windows**: `⌘N` opens a window; `⇧⌘W` closes it. Quitting restores window bounds,
-  open tabs (Conversations, Settings, Files, Events, Manual), split groups, active code panel view,
+  open tabs (Conversations, Settings, Files, Events, Manual), split groups, active panel view,
   and scroll positions.
 - **Narrow viewports**: Shrinks down to 360 px. Below 1024 px, tabs use one row and Code/View open
-  as right sheets; below 768 px, the sidebar becomes a left sheet (`⌘B`); below 640 px, sheets take
+  as right sheets; below 768 px,
+  as on a phone, the list of agents and the chat are a screen each (see [mobile.md](mobile.md#screens)); below 640 px, sheets take
   full width; below ~720 px, Settings navigation moves to a top bar. Zoom with `⌘+`, `⌘-`, `⌘0`.
 - **Search**: `⌘K` (command palette) searches the last 1,000 tasks across agents, tabs, projects,
   worktrees, agents, settings, commands, and manual sections (`↩`/`⇧↩` step through matches).
@@ -208,16 +164,20 @@ filters persist per window separately for All agents and each single agent):
 
 ### Header, scrolling, and transcript
 
-- **Breadcrumb header**: Displays a clickable path (`parent branch › title`), **Read aloud** toggle,
-  bookmark count, and context usage. Where a conversation works (folder, branch, and worktree
-  actions) lives in the permanent footer bar below the composer.
-- **First-prompt hover card**: Hovering or focusing the conversation title opens a HoverCard with
-  the full opening prompt, timestamp, quotes, and attachments whenever it contains unseen text or
-  media; clicking jumps back to the first message.
-- **Context & subscription usage**: Hover the context percentage for cache share, speed, and (on
-  Claude Pro/Max or ChatGPT sign-ins) 5-hour and weekly plan limits with reset times. At ≥ 65% the
-  limiting window shows in yellow beside the percentage (red at ≥ 85%).
-- **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, code panel, hover cards)
+- **Header line**: Only where it has something to say: a branch's path (`parent › title`), steps, live
+  sharing, or bookmarks. Where a conversation works (folder, branch, and worktree actions) is in the
+  footer bar below the composer.
+- **Context & subscription usage**: Hover the context percentage under the composer, beside the
+  mode, for tokens, cost, cache share, speed, and (on Claude Pro/Max or ChatGPT sign-ins) 5-hour and
+  weekly plan limits with reset times. At ≥ 65% the limiting window shows in yellow in place of the
+  percentage (red at ≥ 85%). A task's page has it in its header.
+- **GitHub PR and CI state**: the preview card of a conversation and the Changes view name its branch,
+  pull request (`#number`, open, merged, closed or draft), CI state and branch stack.
+- **Messages**: Both sides are in bubbles, yours in the agent's color where it has one and else in the
+  theme's brand color. **Reply** and a `…` menu (copy, quote, read aloud, branch, **Undo from
+  here…**) stand beside each message. The last is [`/undo`](coding.md) to that message: everything after
+  it goes too, with its file changes, and `/redo` brings it back until you send another message.
+- **Scroll fades & scrollbars**: Scrollable areas (sidebar, transcript, panel, hover cards)
   apply soft edge scroll fades and auto-hiding custom scrollbars (native overlay scrollbar on
   WebKit/iOS). Scrolling up locks position and shows a jump-to-bottom button.
 - **Message actions**: Hover/focus messages for timestamp, **Read aloud** (one-shot playback of that
@@ -231,8 +191,7 @@ filters persist per window separately for All agents and each single agent):
   to jump), **Reply** (inline per-quote reply), or **Bookmark** (private saved list; survives
   renames and carries to branches).
 - **Conversation references**: Attach up to 10 other conversations as chips above the composer via
-  sidebar right-click (**Copy Reference**, **Reference Here**, or multi-select **Reference N
-  Here**), dragging a sidebar conversation or open chat tab onto the composer, pasting
+  sidebar right-click (**Copy Reference**, **Reference Here**), pasting
   `pine://conversation/<agent>/<session>` URL(s), or typing `@` (with **Files** above
   **Conversations**). Hover a chip for a last-message preview; click to open it. Only the reference
   is sent (not the transcript), granting scoped read-only `read_conversation` access from the
@@ -252,7 +211,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 | **Stash** (`⇧⌘S` / `/stash`) | Saves current draft, quotes, replies, conversation references, and attachments as a badge above the input. Click to restore (auto-stashing current text). Clears on app quit. |
 | **Dictate** (`⌃R` / `/voice [lang]`) | Local on-device speech-to-text into the composer: tap `Mic` to toggle, or press and hold (> 300 ms) for push-to-talk (`never auto-sent`; releasing leaves text in the draft; `↩` or typing stops; `esc` discards), with live level meter and `Undo`/`Redo`. Starting dictation silences active Read Aloud playback without turning continuous mode off. Uses this computer's microphone even on remote pines. |
 | **Wake word** | Opt-in on-device keyword spotter (**Settings > General > Wake word**, also offered once above the composer after using dictation, macOS and Linux) backed by `sherpa-onnx` phoneme Zipformer KWS (~31 MB archive downloaded on demand, ~5 MB extracted on disk, SHA-256-verified, Apache-2.0, 100% offline). Listens while a Pine window is visible, pauses automatically during dictation, Read Aloud, or system sleep/lock, and opens dictation in the active chat on `"Hey Pine"` (default) or `"Pine"` (`never auto-sent`). |
-| **Read aloud** | Toggle beside the mic in the composer (exclusive to one conversation per device across tabs and windows) to stream replies sentence-by-sentence via local OS TTS (`say` on macOS, `System.Speech` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux) or an optional on-device neural voice pack (**Supertonic 2** / **Supertonic 3**, downloaded on demand in **Settings > General > Speech voice**, SHA-256-verified, capped at 300 MB in app-private storage, 100% offline with automatic fallback to OS TTS), plus remote messages with a speaker prefix, `Question` cards, and a short alert on blocking approvals (tool calls and thinking are skipped). The active conversation's tab shows live audio bars while speaking or a speaker icon while armed; other tabs and sibling desktop windows replace the composer toggle with a compact jump button naming that agent (click to jump back; hover to **Switch here**, **Open**, or **Stop**). Click **Read aloud** on any message bubble for one-shot playback. |
+| **Read aloud** | **Read answers aloud** in the chat menu (the composer has a button only while it is on) (exclusive to one conversation per device across tabs and windows) to stream replies sentence-by-sentence via local OS TTS (`say` on macOS, `System.Speech` on Windows, `spd-say`/`espeak-ng`/`espeak` on Linux) or an optional on-device neural voice pack (**Supertonic 2** / **Supertonic 3**, downloaded on demand in **Settings > General > Speech voice**, SHA-256-verified, capped at 300 MB in app-private storage, 100% offline with automatic fallback to OS TTS), plus remote messages with a speaker prefix, `Question` cards, and a short alert on blocking approvals (tool calls and thinking are skipped). The active conversation's tab shows live audio bars while speaking or a speaker icon while armed; other tabs and sibling desktop windows replace the composer toggle with a compact jump button naming that agent (click to jump back; hover to **Switch here**, **Open**, or **Stop**). Click **Read aloud** on any message bubble for one-shot playback. |
 | **Send** / **Stop** / **Queued** | `↩` sends (steers active run with **send now**, **edit**, **cancel** before read); `⌥↩` queues for after current run; `⇧↩` newline; `↑`/`↓` input history; `esc` or Stop cancels active work; `/` commands; `@` files and conversations. When waiting for a free agent/model slot, a live queued indicator shows position in line and busy slots (on tab, sidebar, and composer) and can be cancelled or withdrawn immediately. |
 
 ### Question cards and approvals
@@ -307,7 +266,7 @@ below the input before sending. Closing an unsent draft leaves no empty session 
 - **Native sharing**: On macOS (`ShareMenu`), iOS/iPadOS (`UIActivityViewController`), Android
   (`ACTION_SEND` / `ACTION_SEND_MULTIPLE` via `FileProvider`), and browsers with the Web Share API
   (files when `navigator.canShare({ files })` holds), Pine exposes **Share** on messages, media
-  context menus, the lightbox, non-secret files in the Code panel and Home files, conversations
+  context menus, the lightbox, non-secret files in the panel and Home files, conversations
   (sidebar context menu or `/share [full]`), and Markdown links. Share controls are
   hidden on platforms without a native share sheet.
 
@@ -318,23 +277,24 @@ All TUI commands ([tui.md](tui.md)) work in the composer and palette:
 | Command / Shortcut | Action |
 |---|---|
 | `/untaint` | Clear outside-content mark (**Trust thread**) without resetting. |
-| `/code [tab\|off]` / `⌥⌘B` | Toggle Code panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
-| `/terminal` / `` ⌃` `` | Open Terminal tab in Code panel. |
-| `/browser` / `⇧⌘B` | Open Browser tab in Code panel. |
-| `/design [ws\|off]` / `⇧⌘U` | Open Design tab in Code panel ([design.md](design.md)). |
+| `/code [tab\|off]` / `⌥⌘B` | Toggle the panel (`changes`, `base`, `turn`, `files`, `terminal`, `browser`, `design`, `agent`, `running`, `board`, `off`). |
+| `/terminal` / `` ⌃` `` | Open Terminal tab in the panel. |
+| `/browser` / `⇧⌘B` | Open Browser tab in the panel. |
+| `/design [ws\|off]` / `⇧⌘U` | Open Design tab in the panel ([design.md](design.md)). |
 | `/stash` / `⇧⌘S` | Stash current draft. |
 | `/share [full]` | Share the current conversation as Markdown via the native share sheet (`full` includes thinking and tool output; shown only where native sharing is supported). |
 | `/voice [lang]` / `⌃R` | Toggle local dictation. |
 | `/emit <topic> [json]` | Publish an event (`/emit` alone opens a form). |
-| `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette and Work lens `New work`). |
+| `/new-goal`, `/new-swarm`, `/new-board-task` | Open a fresh unified draft in Goal, Swarm, or Board task mode (also in palette). |
 | `⌘T`, `⇧⌘T`, `⌘O`, `⌥⌘T` | New conversation draft (reuses untouched blank draft / pick agent upfront / pre-filled with folder / in worktree). |
 | `⌘[` / `⌘]` (`Alt+←` / `Alt+→`) | Go back / forward in navigation history (also `⌃-` / `⌃⇧-` on macOS and mouse side buttons). |
 | `⌘1`–`⌘9`, `⌃⇥`, `⌘K`, `⌘,` | Switch tabs, next tab, command palette, Settings. |
 
-## Code panel and home files
+## The panel and home files
 
-The Code panel (`⌥⌘B`) follows the most recently active conversation's folder (or workspace). Active
-agent steps show at the top. Tabs appear in this order:
+The panel (`⌥⌘B`) follows the most recently active conversation's folder (or workspace). Active
+agent steps show at the top. Its tabs are the top row of its own column. Tabs appear in this
+order:
 
 | Tab | Contents |
 |---|---|
@@ -343,7 +303,7 @@ agent steps show at the top. Tabs appear in this order:
 | `Terminal` | Local login shell (`$SHELL`, PowerShell on Windows) in the folder. Hidden on remote pines. |
 | `Browser` | Conversation's embedded browser (`⇧⌘B`; "The browser"). |
 | `Design` | Multi-frame HTML/image design canvas (`⇧⌘U`; [design.md](design.md)). |
-| `Agent` | Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`MEMORY.md` read-only), and **Manage** links to Settings. |
+| `Agent` | (Only for another machine's agent.) Editable purpose, model, reasoning, mode; delegates, skills, MCP servers, sources, schedules, routes, inline instruction editors (`MEMORY.md` read-only), and **Manage** links to Settings. |
 | `Running` | Conditional (shown while background commands run or `/code running`): port links, tail output, Stop. |
 | `Board` | Conditional (shown when a board exists or `/code board`): tasks by state, inline answers for blocked tasks, Take back / Reopen / Done / Remove, notes, add task, Clear ([boards.md](boards.md)). |
 
@@ -375,7 +335,7 @@ update) back to the conversation.
 
 ## The browser
 
-The Code panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
+The panel's **Browser** tab (`⇧⌘B`, `/browser`) shares pages and logins with the agent's
 browser tools without spawning a separate window.
 
 - **Local vs remote**: Renders the live page locally; on remote pines, mobile, or web it streams
@@ -421,12 +381,12 @@ The daemon validates and saves changes. Settings that need a restart are marked 
 | Group | Page | What you configure |
 |---|---|---|
 | Core | `Models` | **Providers**: missing-model alerts, browser OAuth subscriptions, API keys, Hide/Show per provider (`providers.hidden`), **More options** to replace a key or sign out, collapsible local model servers (auto-detects Ping including offline `~/.ping` models, Pinecone, llama.cpp, Ollama, and LM Studio in **Connect a server**; per-server **Refresh** and **More options** → **Remove server**; per-model concurrency `limits.models`). Change **Default model** (`defaults.model`) at the bottom of this tab. **Coding agents (ACP)**: install, sign in to, refresh or remove Agent Client Protocol CLIs ([acp.md](acp.md)). **Decision models**: typed-question models for routes. |
-| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, sources, schedules, routes), and **Cleanup** (per-agent overrides). |
+| Core | `Agents` | Shared home instructions (`AGENTS.md`, `TOOLS.md`, `USER.md`) and per-agent pages with tabs: **Overview** (avatar/initials, name, model/reasoning, scroll behavior, `subagents.wait`, `standardSkills`, per-agent notifications, workspace & `designs/` path/clear), **Instructions** (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, read-only `MEMORY.md`), **Permissions** (mode, shell net, built-ins, delegates, route `listen` list, extra folders), **Capabilities** (skills + writable skill folders, MCP, extensions), **Automations** (sources, schedules, routes), **Work** (boards including shared ones, goals, swarms, step lists), and **Cleanup** (per-agent overrides). |
 | Capabilities | `Tools & Web` | **Web search** (`defaults.search`, Brave/Keenable API keys validated on save), **Browser** (`defaults.browser`, browser install, Chrome/Brave/Edge extension), and shared **MCP servers** (+ **Agents' own** links). |
 | Capabilities | `Skills` | **Standard skills** (`defaults.standardSkills` for `~/.agents/skills` and project `.agents/skills` / `.claude/skills`), shared skills (create/edit/delete), and **Agents' own** links. |
 | Capabilities | `Extensions` | Installed extensions (check updates, install from npm/git/path, remove) and **In pi** migration list ([extensions.md](extensions.md)). |
 | Capabilities | `Events` | Sub-tabs for shared **Sources** (typed forms + secret fields, subscribe/remove), **Schedules**, and **Routes** (read-only if using advanced features). |
-| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Sidebar layout** (`Curved rail`/`Straight rail`/`Flush`), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
+| System | `General` | **Appearance**: theme, window blur/backdrop and background opacity (macOS Off/Subtle/Medium/Strong, Windows 11 Off/Mica/Acrylic, Linux transparent compositor toggle), **Speech language**, **Speech voice** (downloadable Supertonic 2 / 3 on-device neural packs, up to 300 MB total), **Wake word** (opt-in `"Hey Pine"` / `"Pine"` on-device spotter on macOS/Linux), notifications, worktree default, `ui.toolCalls`, `defaults.replySuggestions` (press Tab to accept a suggested reply). **Agent defaults**: `defaults.model`, `defaults.mode`, `defaults.thinking`. **App & pine**: updates, daemon status and restart, Keep pine running, and **System & CLI** for the `pine` command and home folder. |
 | System | `Safety & Limits` | **Security & approvals** (`security.*`), **Saved permissions** (global and per-agent ordered `allow`/`ask`/`deny` rules), **Limits & timeouts** (`limits.*`, `defaults.bashTimeoutSec`, `defaults.taskTimeoutSec`), and **More agent defaults** (`defaults.subagentWait`, `defaults.introduce`, goal/swarm judges). |
 | System | `Storage` | **Disk usage**: per-agent breakdown (conversations, sub-agent history, workspace, **designs**, temp, caches, trash) with **Clear** (incl. Designs), **Tidy now**, **Review workspaces**, pine DB/log, and abandoned worktrees (Fold/Discard). **Trash**: inspect/restore/delete `~/.pine/trash/<agent>`. **Cleanup rules**: global `cleanup.*` rules including `cleanup.designDays` ([cleanup.md](cleanup.md)). |
 | System | `Environments` | Switch, save, add, or forget local pine homes and SSH/WSL machines. |
@@ -442,7 +402,7 @@ allowed, no `include`, max 2 MB) and sync via `ui.theme`. Pick a light theme for
 
 | Built-in themes | Kind |
 |---|---|
-| `pmndre` (default), `one-dark-pro`, `dracula`, `tokyo-night`, `catppuccin-mocha`, `nord`, `github-dark`, `gruvbox-dark` | Dark |
+| `pmndre` (default), `neutral-dark` (grey, pmndre's code colors), `one-dark-pro`, `dracula`, `tokyo-night`, `catppuccin-mocha`, `nord`, `github-dark`, `gruvbox-dark` | Dark |
 | `github-light`, `one-light`, `catppuccin-latte`, `solarized-light`, `rose-pine-dawn` | Light |
 
 An optional `"pine"` object overrides exact UI tokens (`#rrggbb` / `#rrggbbaa`): `bg`, `surface`,
@@ -453,7 +413,7 @@ An optional `"pine"` object overrides exact UI tokens (`#rrggbb` / `#rrggbbaa`):
 
 ## Environments: local homes and remote machines
 
-Each window connects to one pine daemon, shown in the sidebar footer (version for default home,
+Each window connects to one pine daemon, shown in the sidebar footer (nothing extra for default home,
 folder name for another local home, or host name remotely).
 
 - **Local homes**: Other running `--home` daemons (`pine list`) appear under **Running on this
@@ -523,7 +483,7 @@ tested immediately on save; password stored encrypted; direct connections still 
 |---|---|
 | Daemon token isolation | Token stays in Electron's main process; the renderer page has no token and no direct filesystem/process access. |
 | Markdown sanitization | Strips scripts, styles, forms, frames, raw `<svg>`, media tags, and `javascript:` URLs. Small `data:` images (png/jpeg/gif/webp) and sanitized Mermaid SVGs render safely. |
-| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links open in the conversation browser, local links in your browser (`⌘`/`⌥`-click opens any link externally). |
+| Visible links | Prints the destination URL beside any link whose label differs; only `http`/`https` open. Web links open in the conversation browser, or in your own browser when `defaults.browser` is `chrome`; local links always open in your browser (`⌘`/`⌥`-click opens any link externally). |
 | Zero auto-fetch | Remote images, videos, and audio never auto-load; clicking fetches through the daemon's private-network SSRF guard. |
 | Electron permissions | `pagePermits` allows only **`clipboard-sanitized-write`** (Copy buttons/terminal) and user-gesture **`fullscreen`** (inline `<video>` fullscreen), strictly for the app's own main frame at its own origin. Camera, microphone, geolocation, clipboard read, `automatic-fullscreen`, notifications, iframes, and browser tabs are all refused. |
 | Notifications | Only shown when no Pine window is focused; stripped of control/bidi characters and markdown; action buttons attach only to plain pending approvals (never inputs, sign-ins, or Always-here on critical/tainted actions). |
