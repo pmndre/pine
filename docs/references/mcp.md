@@ -174,6 +174,18 @@ The guard proxy blocks loopback, private, and link-local addresses (unless owner
 - **Uploads (`browser_file_upload`, `browser_drop`):** available in owner conversations only (never in outside runs). Relative and `~` paths are resolved against the conversation folder, checked against the agent's read roots (prompting in sandboxed modes when outside the workspace), pine's own secrets/config stay closed outside `bypass`, and protected host credentials (`~/.ssh`, `~/.aws`, etc.) ask for confirmation outside `bypass`.
 - **Downloads:** files downloaded in Pine's browser, the Pine app's embedded browser, or Pine in Chrome are saved read-only under `data/downloads/<agent>/` (pruned after `cleanup.scratchDays`) and reported with their path in the tool result. Copy a downloaded file into your workspace if you need to edit it.
 
+### Password vault: signing in without seeing the password
+
+Settings > **Vault** connects Bitwarden or Vaultwarden (`https` only; on a Mac a certificate of your own works once its authority is trusted in Keychain Access). The first time, pine downloads Bitwarden's own program (`bw`, about 46 MB, checked by its checksum) into its home; a `bw` of yours is not used. On a Mac the Vault page says when there is a newer version, and **Update** installs it once Bitwarden's signature on it was checked; elsewhere a newer one comes with pine. You type the master password there; pine does not keep it. The vault stays open until you lock it or pine stops, and has to be unlocked after each start. Pine then lists the vaults (your own and each organisation's), folders and collections of the account, all off; agents can use the logins of those you turn on and no others; logins with "master password re-prompt" are left out.
+
+`mcp__browser__browser_login(username?, password?, submit?, login?)` signs in on the open page. `username`, `password` and `submit` are references from the page text, never the values. A page that asks for the username first takes two calls. `login` names one where several fit.
+
+- Owner conversations only, never sub-agents or outside runs, and only where `browser_evaluate` is not available. A conversation that was open when the vault was connected gets the tool the next time it starts.
+- You are asked with the site and the account; **Always allow** saves a `browser:login` rule for that agent, site and account. Scheduled runs need such a rule.
+- A login is offered on its saved host and hosts below it, with the same scheme and port. Without `https` only on this computer. A field in a frame of another site is refused, and so is a password field that shows its text.
+- pine sends the form and empties the password field if the page kept it. The password is replaced by `[password]` in everything the browser tells the agent.
+- Not covered: two-step codes, captchas and passkeys (yours to give, with `browser_show`), new logins, Windows. After signing in, the agent can do what the account can, so leave out banks. A site sees what is typed into it.
+
 ### Browser input: shortcuts, holds and gestures
 
 Use `browser_press_key` for a single key or shortcut, such as `Shift+Tab` or `ControlOrMeta+a`. `ControlOrMeta` means Command on Mac and Control elsewhere. For a Shift-click on an element, use `browser_click` with `modifiers: ["Shift"]`. These act on the web page, not the address bar, browser menus or desktop.
