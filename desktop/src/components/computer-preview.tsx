@@ -42,7 +42,7 @@ export function ComputerPreviewCard({
 			data-active={active ? "" : undefined}
 			variant="outline"
 			size="sm"
-			className="max-w-md flex-nowrap bg-card"
+			className="max-w-lg flex-nowrap items-stretch gap-3 bg-card p-2.5"
 		>
 			<button
 				type="button"
@@ -50,20 +50,29 @@ export function ComputerPreviewCard({
 				disabled={!onFocus}
 				onClick={onFocus}
 				aria-label={`Bring ${app} to front`}
-				className="relative h-16 w-26 shrink-0 overflow-hidden rounded-md border bg-muted/60 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-default"
+				className="relative h-28 w-44 shrink-0 overflow-hidden rounded-md border bg-muted/60 outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-default sm:w-48"
 			>
 				{frameSrc ? (
-					<img src={frameSrc} alt={`${app} preview`} className="size-full object-cover" />
+					<img src={frameSrc} alt={`${app} preview`} className="size-full object-cover object-top" />
 				) : (
 					<canvas
 						ref={canvasRef}
-						className={cn("size-full object-cover", !hasFrame && "hidden")}
+						className={cn("size-full object-cover object-top", !hasFrame && "hidden")}
 					/>
 				)}
 				{!showFrame ? (
-					<div className="flex size-full items-center justify-center gap-1.5 text-muted-foreground">
-						{active ? <Spinner className="size-3.5" /> : <AppWindowIcon className="size-4" />}
+					<div className="flex size-full items-center justify-center text-muted-foreground">
+						{active ? <Spinner className="size-4" /> : <AppWindowIcon className="size-5" />}
 					</div>
+				) : null}
+				{active ? (
+					<span
+						aria-hidden
+						className={cn(
+							"pointer-events-none absolute top-2 left-2 size-2 rounded-full ring-2 ring-background/70 motion-safe:animate-pulse",
+							mode === "foreground" ? "bg-primary" : "bg-info",
+						)}
+					/>
 				) : null}
 				{showFrame && pointer ? (
 					<span
@@ -83,15 +92,15 @@ export function ComputerPreviewCard({
 					</span>
 				) : null}
 			</button>
-			<ItemContent className="min-w-0">
+			<ItemContent className="min-w-0 justify-center py-0.5">
 				<ItemTitle className="max-w-full gap-1.5">
 					<AppWindowIcon className="size-3.5 shrink-0 text-muted-foreground" />
 					<span className="truncate">{app}</span>
 				</ItemTitle>
-				<ItemDescription className="line-clamp-1 text-xs">{caption}</ItemDescription>
+				<ItemDescription className="line-clamp-2 text-xs">{caption}</ItemDescription>
 			</ItemContent>
 			{onFocus ? (
-				<ItemActions className="shrink-0">
+				<ItemActions className="shrink-0 self-start">
 					<HoverTooltip>
 						<TooltipTrigger
 							render={
@@ -126,18 +135,23 @@ export function ComputerPreviewSlot({ tab }: { tab: Tab }) {
 	const drawnRef = useRef(drawn);
 	drawnRef.current = drawn;
 
-	// Poll /agents/:id/computer only while computer-use is active, plus one settling fetch right after the turn ends.
+	// Poll /agents/:id/computer while active, plus settle once after finishing so the final frame lands.
 	useEffect(() => {
 		if (!visible) return;
 		let over = false;
 		let timer: number | undefined;
+		let settleTries = 0;
 		const fetchOnce = () => {
 			void api.computer(tab.agent, tab.session).then(
 				(next) => {
 					if (over) return;
 					setState(next);
 					if (active) store.syncComputerMode(tab, next.mode, next.app);
-					if (active || next.active) timer = window.setTimeout(fetchOnce, 450);
+					if (active || next.active) {
+						timer = window.setTimeout(fetchOnce, 450);
+					} else if (!next.hasFrame && settleTries++ < 4) {
+						timer = window.setTimeout(fetchOnce, 400);
+					}
 				},
 				() => {
 					if (!over && active) timer = window.setTimeout(fetchOnce, 1000);
@@ -151,11 +165,12 @@ export function ComputerPreviewSlot({ tab }: { tab: Tab }) {
 		};
 	}, [visible, active, tab.agent, tab.session, tab.codeTick]);
 
-	// Stream JPEG frames onto the canvas while active (single-flight Image loop, stops immediately when idle or hidden).
+	// Stream JPEG frames onto the canvas as soon as computer-use is active or a frame is available.
 	const hasFrame = Boolean(state?.hasFrame);
 	const streaming = visible && (active || Boolean(state?.active));
+	const shouldLoad = visible && (streaming || hasFrame);
 	useEffect(() => {
-		if (!visible || !hasFrame) return;
+		if (!shouldLoad) return;
 		let cancelled = false;
 		let n = 0;
 		let timer: number | undefined;
@@ -181,7 +196,7 @@ export function ComputerPreviewSlot({ tab }: { tab: Tab }) {
 			}
 			schedule(250);
 		};
-		img.onerror = () => schedule(drawnRef.current ? 750 : 350);
+		img.onerror = () => schedule(drawnRef.current ? 750 : 300);
 		load();
 		return () => {
 			cancelled = true;
@@ -189,7 +204,7 @@ export function ComputerPreviewSlot({ tab }: { tab: Tab }) {
 			img.onload = img.onerror = null;
 			img.removeAttribute("src");
 		};
-	}, [visible, hasFrame, streaming, tab.agent, tab.session]);
+	}, [shouldLoad, streaming, hasFrame, tab.agent, tab.session]);
 
 	if (!visible || !app) return null;
 

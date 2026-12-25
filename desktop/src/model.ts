@@ -516,7 +516,7 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 }
 
 /** Tools of the bundled app-control ("computer") server that inspect or operate an app/screen (excluding passive `apps` listing). */
-const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+export const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
 /** Tools that always require frontmost focus / global HID input rather than background AX steering. */
 const COMPUTER_FOREGROUND_TOOL = /(^|__|_)app_(move|drag|scroll|key|input)$/;
 
