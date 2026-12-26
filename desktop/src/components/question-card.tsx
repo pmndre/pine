@@ -1,12 +1,13 @@
 import { Questionnaire as QuestionnairePrimitive } from "@shadcn/react/questionnaire";
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, ImageOffIcon, MessageCircleQuestionIcon, Undo2Icon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, CornerDownRightIcon, EyeIcon, FilmIcon, ImageOffIcon, MessageCircleQuestionIcon, PauseIcon, PlayIcon, Undo2Icon, Volume2Icon, XIcon } from "lucide-react";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useMemo, useReducer, useRef, useState } from "react";
 import { LightboxDialog, type LightboxSlideEntry } from "@/components/image-lightbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { CardFooter } from "@/components/ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { HoverTooltip } from "@/components/hover-tooltip";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemSeparator, ItemTitle } from "@/components/ui/item";
 import { ScrollContent } from "@/components/scroll-content";
@@ -30,43 +31,141 @@ import {
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { type AskedQuestion, mediaSrcSet } from "../api.ts";
-import { answerText, questionLabel, questionNumbers, safeQuestionImagePath } from "../questions.ts";
+import { answerText, questionLabel, questionMediaKind, questionNumbers, type QuestionMediaKind } from "../questions.ts";
 
 export { answerText, questionNumbers };
 
-/** Maps a validated local image path from a question option to a displayable URL (e.g. `media.workspace`). */
-export type QuestionImageResolver = (path: string) => string | undefined;
+/** Maps a validated local media path from a question option to a displayable URL (e.g. `media.workspace`). */
+export type QuestionMediaResolver = (path: string) => string | undefined;
 
-function resolveOptionImage(image: string | undefined, resolveImage?: QuestionImageResolver): string | undefined {
-	const safe = safeQuestionImagePath(image);
-	return safe && resolveImage ? resolveImage(safe) : undefined;
+type QuestionChoiceOption = { label: string; description?: string; media?: string; image?: string };
+type ResolvedOptionMedia = { kind: QuestionMediaKind; src: string };
+
+function resolveOptionMedia(option: Pick<QuestionChoiceOption, "media" | "image">, resolveMedia?: QuestionMediaResolver): ResolvedOptionMedia | undefined {
+	const raw = option.media ?? option.image;
+	const kind = questionMediaKind(raw);
+	if (!kind || !resolveMedia) return undefined;
+	const src = resolveMedia(raw!.trim());
+	return src ? { kind, src } : undefined;
 }
 
-function hasOptionImages(options: AskedQuestion["options"], resolveImage?: QuestionImageResolver): boolean {
-	return Boolean(resolveImage && options?.some((o) => Boolean(resolveOptionImage(o.image, resolveImage))));
+function hasOptionMedia(options: AskedQuestion["options"], resolveMedia?: QuestionMediaResolver): boolean {
+	return Boolean(resolveMedia && options?.some((o) => Boolean(resolveOptionMedia(o, resolveMedia))));
 }
 
-function buildOptionSlides(
-	options: ReadonlyArray<{ label: string; description?: string; image?: string }>,
-	resolveImage?: QuestionImageResolver,
-): { slides: LightboxSlideEntry[]; optionIndexBySlide: number[]; slideIndexByOption: Map<number, number> } {
-	const slides: LightboxSlideEntry[] = [];
-	const optionIndexBySlide: number[] = [];
-	const slideIndexByOption = new Map<number, number>();
+interface VideoSlideEntry {
+	src: string;
+	title: string;
+	optionIndex: number;
+}
+
+function buildOptionMediaCollections(
+	options: ReadonlyArray<QuestionChoiceOption>,
+	resolveMedia?: QuestionMediaResolver,
+): {
+	imageSlides: LightboxSlideEntry[];
+	imageOptionBySlide: number[];
+	imageSlideByOption: Map<number, number>;
+	videoSlides: VideoSlideEntry[];
+	videoSlideByOption: Map<number, number>;
+} {
+	const imageSlides: LightboxSlideEntry[] = [];
+	const imageOptionBySlide: number[] = [];
+	const imageSlideByOption = new Map<number, number>();
+	const videoSlides: VideoSlideEntry[] = [];
+	const videoSlideByOption = new Map<number, number>();
 	for (let n = 0; n < options.length; n++) {
 		const o = options[n];
-		const src = resolveOptionImage(o.image, resolveImage);
-		if (!src) continue;
-		const slideIdx = slides.length;
-		slideIndexByOption.set(n, slideIdx);
-		optionIndexBySlide.push(n);
-		slides.push({
-			src,
-			title: o.description ? `${n + 1}. ${o.label} · ${o.description}` : `${n + 1}. ${o.label}`,
-			alt: o.description ? `${o.label} — ${o.description}` : o.label,
-		});
+		const resolved = resolveOptionMedia(o, resolveMedia);
+		if (!resolved) continue;
+		const title = o.description ? `${n + 1}. ${o.label} · ${o.description}` : `${n + 1}. ${o.label}`;
+		if (resolved.kind === "image") {
+			imageSlideByOption.set(n, imageSlides.length);
+			imageOptionBySlide.push(n);
+			imageSlides.push({
+				src: resolved.src,
+				title,
+				alt: o.description ? `${o.label} — ${o.description}` : o.label,
+			});
+		} else if (resolved.kind === "video") {
+			videoSlideByOption.set(n, videoSlides.length);
+			videoSlides.push({ src: resolved.src, title, optionIndex: n });
+		}
 	}
-	return { slides, optionIndexBySlide, slideIndexByOption };
+	return { imageSlides, imageOptionBySlide, imageSlideByOption, videoSlides, videoSlideByOption };
+}
+
+/** Single-active audio playback across option cards & chips so previewing option B pauses option A. */
+let activeOptionAudio: { id: string; audio: HTMLAudioElement } | undefined;
+const optionAudioListeners = new Set<() => void>();
+const notifyOptionAudio = () => optionAudioListeners.forEach((fn) => fn());
+
+function stopOptionAudio(): void {
+	const current = activeOptionAudio;
+	if (!current) return;
+	activeOptionAudio = undefined;
+	current.audio.onended = current.audio.onerror = null;
+	current.audio.pause();
+	try {
+		current.audio.currentTime = 0;
+	} catch {
+		// audio not loaded
+	}
+	notifyOptionAudio();
+}
+
+function playOptionAudio(id: string, audio: HTMLAudioElement): void {
+	if (activeOptionAudio && activeOptionAudio.audio !== audio) stopOptionAudio();
+	if (!activeOptionAudio) {
+		const entry = { id, audio };
+		activeOptionAudio = entry;
+		const finish = () => activeOptionAudio === entry && stopOptionAudio();
+		audio.onended = finish;
+		audio.onerror = finish;
+	}
+	void audio.play().catch(() => {});
+	notifyOptionAudio();
+}
+
+const formatAudioClock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+
+function useOptionAudio(src: string) {
+	const id = useId();
+	const [, redraw] = useReducer((n: number) => n + 1, 0);
+	const [audio, setAudio] = useState<HTMLAudioElement>();
+
+	useEffect(() => {
+		const el = Object.assign(new Audio(), { preload: "metadata", src });
+		const events = ["loadedmetadata", "durationchange", "play", "playing", "pause", "timeupdate", "ended", "error"];
+		for (const ev of events) el.addEventListener(ev, redraw);
+		optionAudioListeners.add(redraw);
+		setAudio(el);
+		return () => {
+			for (const ev of events) el.removeEventListener(ev, redraw);
+			optionAudioListeners.delete(redraw);
+			if (activeOptionAudio?.audio === el) stopOptionAudio();
+			el.removeAttribute("src");
+			el.load();
+		};
+	}, [src]);
+
+	const active = Boolean(audio && activeOptionAudio?.audio === audio);
+	const playing = Boolean(active && audio && !audio.paused);
+	const failed = Boolean(audio?.error);
+	const duration = audio && Number.isFinite(audio.duration) ? audio.duration : undefined;
+	const currentTime = active && audio ? Math.min(audio.currentTime, duration ?? Infinity) : 0;
+
+	const toggle = () => {
+		if (!audio || failed) return;
+		if (playing) {
+			audio.pause();
+			notifyOptionAudio();
+		} else {
+			playOptionAudio(id, audio);
+		}
+	};
+
+	return { playing, active, failed, duration, currentTime, toggle };
 }
 
 function OptionImage({ src, alt, sizes, className, iconClassName }: { src: string; alt: string; sizes?: string; className?: string; iconClassName?: string }) {
@@ -82,46 +181,230 @@ function OptionImage({ src, alt, sizes, className, iconClassName }: { src: strin
 	return <img src={src} srcSet={mediaSrcSet(src)} sizes={sizes} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(true)} className={className} />;
 }
 
+function OptionVideoThumb({ src, className, iconClassName }: { src: string; className?: string; iconClassName?: string }) {
+	const [failed, setFailed] = useState(false);
+	useEffect(() => setFailed(false), [src]);
+	if (failed) {
+		return (
+			<span className="flex size-full items-center justify-center bg-muted/40 text-muted-foreground/50">
+				<FilmIcon className={iconClassName ?? "size-5"} aria-hidden="true" />
+			</span>
+		);
+	}
+	return <video src={src} muted playsInline preload="metadata" onError={() => setFailed(true)} className={className} />;
+}
+
+function OptionAudioDeck({ src, label, compact }: { src: string; label: string; compact: boolean }) {
+	const { playing, active, failed, duration, currentTime, toggle } = useOptionAudio(src);
+	const progress = duration && duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+	const clock = failed
+		? "Unavailable"
+		: active
+			? `${formatAudioClock(currentTime)}${duration ? ` / ${formatAudioClock(duration)}` : ""}`
+			: duration
+				? formatAudioClock(duration)
+				: "Audio";
+	return (
+		<div
+			data-slot="option-audio-deck"
+			data-playing={playing ? "" : undefined}
+			className={cn(
+				"flex size-full flex-col justify-end gap-2 px-3 pb-2.5",
+				compact ? "pt-7" : "pt-8",
+			)}
+		>
+			<div className="flex items-center gap-2">
+				<Button
+					type="button"
+					variant={playing ? "default" : "outline"}
+					size="icon-sm"
+					disabled={failed}
+					data-action={playing ? "option-audio-pause" : "option-audio-play"}
+					aria-label={`${playing ? "Pause" : "Play"} ${label}`}
+					onClick={toggle}
+					className="size-8 shrink-0 rounded-full"
+				>
+					{playing ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
+				</Button>
+				<div className="flex min-w-0 flex-1 flex-col gap-1">
+					<div className="flex items-center gap-1 text-[11px] text-muted-foreground">
+						<Volume2Icon className="size-3 shrink-0" aria-hidden="true" />
+						<span className="truncate tabular-nums">{clock}</span>
+					</div>
+					<div className="h-1.5 w-full overflow-hidden rounded-full bg-muted-foreground/20">
+						<div className="h-full rounded-full bg-primary transition-[width] duration-150 ease-linear" style={{ width: `${progress}%` }} />
+					</div>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function OptionAudioButton({ src, label, size }: { src: string; label: string; size: "chip" | "detail" }) {
+	const { playing, failed, toggle } = useOptionAudio(src);
+	return (
+		<button
+			type="button"
+			disabled={failed}
+			data-action={playing ? "option-audio-pause" : "option-audio-play"}
+			aria-label={`${playing ? "Pause" : "Play"} ${label}`}
+			onClick={(e) => {
+				e.stopPropagation();
+				toggle();
+			}}
+			className={cn(
+				"inline-flex shrink-0 cursor-pointer items-center justify-center border border-border/60 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+				playing ? "border-primary bg-primary text-primary-foreground" : "bg-muted/50 text-foreground hover:bg-muted",
+				size === "chip" ? "size-5 rounded-[4px]" : "size-8 rounded",
+			)}
+		>
+			{playing ? (
+				<PauseIcon className={size === "chip" ? "size-3" : "size-3.5"} aria-hidden="true" />
+			) : (
+				<PlayIcon className={size === "chip" ? "size-3" : "size-3.5"} aria-hidden="true" />
+			)}
+		</button>
+	);
+}
+
+function VideoPreviewDialog({
+	slides,
+	initialIndex,
+	onOpenChange,
+	renderFooterAction,
+}: {
+	slides: readonly VideoSlideEntry[];
+	initialIndex: number;
+	onOpenChange: (open: boolean) => void;
+	renderFooterAction?: (optionIndex: number, close: () => void) => React.ReactNode;
+}) {
+	const [index, setIndex] = useState(initialIndex);
+	const slide = slides[index] ?? slides[0];
+
+	useEffect(() => {
+		setIndex(initialIndex);
+	}, [initialIndex]);
+
+	useEffect(() => {
+		stopOptionAudio();
+	}, [index]);
+
+	useEffect(() => {
+		if (slides.length <= 1) return;
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "ArrowLeft") {
+				e.preventDefault();
+				setIndex((i) => (i - 1 + slides.length) % slides.length);
+			} else if (e.key === "ArrowRight") {
+				e.preventDefault();
+				setIndex((i) => (i + 1) % slides.length);
+			}
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, [slides.length]);
+
+	if (!slide) return null;
+	const close = () => onOpenChange(false);
+
+	return (
+		<Dialog open onOpenChange={onOpenChange}>
+			<DialogContent data-slot="video-preview-dialog" className="flex max-h-[90dvh] w-full flex-col gap-3 sm:max-w-3xl">
+				<DialogHeader className="pe-8">
+					<DialogTitle className="truncate text-sm font-medium">{slide.title}</DialogTitle>
+				</DialogHeader>
+				<div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden rounded-lg border border-border/60 bg-black">
+					<video
+						key={slide.src}
+						src={slide.src}
+						controls
+						autoPlay
+						playsInline
+						className="max-h-[65dvh] w-full object-contain"
+					/>
+				</div>
+				<DialogFooter className="flex-row items-center justify-between gap-2 sm:justify-between">
+					<div className="flex items-center gap-1.5">
+						{slides.length > 1 ? (
+							<>
+								<Button
+									type="button"
+									size="icon-xs"
+									variant="outline"
+									aria-label="Previous video"
+									onClick={() => setIndex((i) => (i - 1 + slides.length) % slides.length)}
+								>
+									<ChevronLeftIcon />
+								</Button>
+								<span className="px-1 text-xs text-muted-foreground tabular-nums">
+									{index + 1} / {slides.length}
+								</span>
+								<Button
+									type="button"
+									size="icon-xs"
+									variant="outline"
+									aria-label="Next video"
+									onClick={() => setIndex((i) => (i + 1) % slides.length)}
+								>
+									<ChevronRightIcon />
+								</Button>
+							</>
+						) : null}
+					</div>
+					<div className="flex items-center gap-2">
+						{renderFooterAction?.(slide.optionIndex, close)}
+					</div>
+				</DialogFooter>
+			</DialogContent>
+		</Dialog>
+	);
+}
+
 /**
- * Horizontal image-option strip inside a `QuestionnaireItem`: uses a native shadcn `ScrollArea`
+ * Horizontal media-option strip inside a `QuestionnaireItem`: uses a native shadcn `ScrollArea`
  * with `scroll-fade-x` (zero vertical scroll), displays option numbers in the top-right badge,
- * opens Pine's fullscreen `LightboxDialog` when clicking an image (with direct selection in the
- * lightbox footer), and toggles selection when clicking the footer or pressing `1`–`9`.
+ * supports local images (opens Pine's fullscreen `LightboxDialog` with direct selection), videos
+ * (muted frame preview + `VideoPreviewDialog` with playback controls and direct selection), and
+ * audio clips (inline single-active play/pause deck), while toggling selection via the footer or `1`–`9`.
  */
-export function ImageChoiceStrip({
+export function MediaChoiceStrip({
 	options,
 	multiSelect,
-	resolveImage,
+	resolveMedia,
 	controlled = false,
 	valueBase = 1,
 	isSelected,
 	defaultSelected,
 	onChoiceChange,
-	onSelectFromLightbox,
+	onSelectFromPreview,
 }: {
-	options: ReadonlyArray<{ label: string; description?: string; image?: string }>;
+	options: ReadonlyArray<QuestionChoiceOption>;
 	multiSelect?: boolean;
-	resolveImage: QuestionImageResolver;
+	resolveMedia: QuestionMediaResolver;
 	controlled?: boolean;
 	valueBase?: 0 | 1;
 	isSelected: (optionIndex: number) => boolean;
 	defaultSelected?: (optionIndex: number) => boolean;
 	onChoiceChange: (optionIndex: number, checked: boolean) => void;
-	onSelectFromLightbox: (optionIndex: number) => void;
+	onSelectFromPreview: (optionIndex: number) => void;
 }) {
 	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-	const { slides, optionIndexBySlide, slideIndexByOption } = useMemo(
-		() => buildOptionSlides(options, resolveImage),
-		[options, resolveImage],
+	const [videoIndex, setVideoIndex] = useState<number | null>(null);
+	const { imageSlides, imageOptionBySlide, imageSlideByOption, videoSlides, videoSlideByOption } = useMemo(
+		() => buildOptionMediaCollections(options, resolveMedia),
+		[options, resolveMedia],
 	);
+	const resolvedList = useMemo(() => options.map((o) => resolveOptionMedia(o, resolveMedia)), [options, resolveMedia]);
+	const allAudio = resolvedList.some((m) => m?.kind === "audio") && resolvedList.every((m) => !m || m.kind === "audio");
 
 	return (
 		<>
 			<ScrollArea className="-m-[3px] flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-x">
 				<QuestionnaireChoices className="flex w-full gap-2 pb-1">
 					{options.map((o, n) => {
-						const imgUrl = resolveOptionImage(o.image, resolveImage);
-						const slideIdx = slideIndexByOption.get(n);
+						const mediaItem = resolvedList[n];
+						const imgSlideIdx = imageSlideByOption.get(n);
+						const vidSlideIdx = videoSlideByOption.get(n);
 						const choiceProps = controlled
 							? { checked: isSelected(n) }
 							: { defaultChecked: defaultSelected?.(n) || undefined };
@@ -133,7 +416,8 @@ export function ImageChoiceStrip({
 								{...choiceProps}
 								onChange={(e) => onChoiceChange(n, e.target.checked)}
 								data-slot="questionnaire-choice"
-								data-image-choice=""
+								data-media-choice=""
+								data-media-kind={mediaItem?.kind ?? "none"}
 								data-recommended={n === 0 && !multiSelect ? "" : undefined}
 								className={cn(
 									"group/questionnaire-choice relative flex min-w-[148px] max-w-[220px] flex-1 basis-[148px] flex-col overflow-hidden rounded-lg border border-input bg-card text-start text-sm transition-colors outline-none select-none sm:min-w-[156px] sm:basis-[156px]",
@@ -142,21 +426,43 @@ export function ImageChoiceStrip({
 									"data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50",
 								)}
 							>
-								<div className="relative aspect-[4/3] w-full shrink-0 overflow-hidden border-b border-border/60 bg-muted/40">
-									{imgUrl && slideIdx !== undefined ? (
+								<div className={cn("relative w-full shrink-0 overflow-hidden border-b border-border/60 bg-muted/40", allAudio ? "h-24" : "aspect-[4/3]")}>
+									{mediaItem?.kind === "image" && imgSlideIdx !== undefined ? (
 										<button
 											type="button"
 											aria-label={`View ${o.label} full size`}
-											onClick={() => setLightboxIndex(slideIdx)}
+											onClick={() => setLightboxIndex(imgSlideIdx)}
 											className="group/thumb relative block size-full cursor-zoom-in overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
 										>
 											<OptionImage
-												src={imgUrl}
+												src={mediaItem.src}
 												alt={o.label}
 												sizes="220px"
 												className="size-full object-cover transition-transform duration-200 group-hover/thumb:scale-[1.03]"
 											/>
 										</button>
+									) : mediaItem?.kind === "video" && vidSlideIdx !== undefined ? (
+										<button
+											type="button"
+											aria-label={`Play ${o.label}`}
+											onClick={() => setVideoIndex(vidSlideIdx)}
+											className="group/thumb relative block size-full cursor-pointer overflow-hidden bg-black/80 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+										>
+											<OptionVideoThumb
+												src={mediaItem.src}
+												className="size-full object-cover transition-transform duration-200 group-hover/thumb:scale-[1.03]"
+											/>
+											<span
+												aria-hidden="true"
+												className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 transition-colors group-hover/thumb:bg-black/25"
+											>
+												<span className="flex size-9 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white backdrop-blur-sm">
+													<PlayIcon className="ms-0.5 size-4 fill-current" />
+												</span>
+											</span>
+										</button>
+									) : mediaItem?.kind === "audio" ? (
+										<OptionAudioDeck src={mediaItem.src} label={o.label} compact={allAudio} />
 									) : (
 										<div className="flex size-full items-center justify-center text-muted-foreground/40">
 											<ImageOffIcon className="size-5" aria-hidden="true" />
@@ -218,16 +524,16 @@ export function ImageChoiceStrip({
 				</QuestionnaireChoices>
 				<ScrollBar orientation="horizontal" />
 			</ScrollArea>
-			{lightboxIndex !== null && slides.length > 0 ? (
+			{lightboxIndex !== null && imageSlides.length > 0 ? (
 				<LightboxDialog
 					open
 					onOpenChange={(open) => {
 						if (!open) setLightboxIndex(null);
 					}}
-					slides={slides}
+					slides={imageSlides}
 					initialIndex={lightboxIndex}
 					renderFooterAction={(slideIdx, close) => {
-						const optIdx = optionIndexBySlide[slideIdx];
+						const optIdx = imageOptionBySlide[slideIdx];
 						if (optIdx === undefined) return null;
 						const active = isSelected(optIdx);
 						return (
@@ -236,7 +542,33 @@ export function ImageChoiceStrip({
 								variant={active ? "secondary" : "default"}
 								data-action="lightbox-select-option"
 								onClick={() => {
-									if (multiSelect || !active) onSelectFromLightbox(optIdx);
+									if (multiSelect || !active) onSelectFromPreview(optIdx);
+									if (!multiSelect) close();
+								}}
+							>
+								{active ? <CheckIcon data-icon="inline-start" /> : null}
+								{active ? "Selected" : `Select #${optIdx + 1}`}
+							</Button>
+						);
+					}}
+				/>
+			) : null}
+			{videoIndex !== null && videoSlides.length > 0 ? (
+				<VideoPreviewDialog
+					slides={videoSlides}
+					initialIndex={videoIndex}
+					onOpenChange={(open) => {
+						if (!open) setVideoIndex(null);
+					}}
+					renderFooterAction={(optIdx, close) => {
+						const active = isSelected(optIdx);
+						return (
+							<Button
+								size="xs"
+								variant={active ? "secondary" : "default"}
+								data-action="video-select-option"
+								onClick={() => {
+									if (multiSelect || !active) onSelectFromPreview(optIdx);
 									if (!multiSelect) close();
 								}}
 							>
@@ -548,7 +880,7 @@ const aboutOf = (q: AskedQuestion, from: string) => [q.header, from].filter(Bool
  * question without options says to answer by typing. With `outside`, a quiet line says that the
  * conversation has read outside content, which the questions may come from.
  */
-export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, resolveImage, onDraftChange, onSend }: {
+export function QuestionsCard({ questions, numbers, from, outside, autoFocus, initialPicked, initialTyped, initialItem, fold, resolveMedia, onDraftChange, onSend }: {
 	questions: AskedQuestion[];
 	/** Each question's number in its turn (`questionNumbers`), which the answer names; by default their order here. */
 	numbers?: number[];
@@ -566,8 +898,8 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 	initialItem?: number;
 	/** The button that folds the card away, at the top right beside the progress. */
 	fold?: React.ReactNode;
-	/** Resolves a validated local option image path to a displayable URL (e.g. `media.workspace`). */
-	resolveImage?: QuestionImageResolver;
+	/** Resolves a validated local option media path to a displayable URL (e.g. `media.workspace`). */
+	resolveMedia?: QuestionMediaResolver;
 	/** Called after each option toggle, input edit, skip, or step change so the composer chip tray stays in sync. */
 	onDraftChange?: (picked: number[][], typed: (string | undefined)[], item: number) => void;
 	onSend: (text: string) => void;
@@ -651,11 +983,11 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 						</QuestionnaireTitle>
 						<QuestionnaireDescription>{aboutOf(q, from)}</QuestionnaireDescription>
 						{q.options?.length ? (
-							resolveImage && hasOptionImages(q.options, resolveImage) ? (
-								<ImageChoiceStrip
+							resolveMedia && hasOptionMedia(q.options, resolveMedia) ? (
+								<MediaChoiceStrip
 									options={q.options}
 									multiSelect={q.multiSelect}
-									resolveImage={resolveImage}
+									resolveMedia={resolveMedia}
 									defaultSelected={(n) => Boolean(initialPicked?.[i]?.includes(n + 1))}
 									isSelected={(n) =>
 										Boolean(
@@ -671,7 +1003,7 @@ export function QuestionsCard({ questions, numbers, from, outside, autoFocus, in
 										}
 										bumpDraft();
 									}}
-									onSelectFromLightbox={(n) => {
+									onSelectFromPreview={(n) => {
 										fieldsetRefs.current[i]
 											?.querySelector<HTMLInputElement>(`input[data-slot="questionnaire-choice-input"][value="${n + 1}"]`)
 											?.click();
@@ -845,7 +1177,7 @@ export function AskedLines({ questions, numbers, ...props }: React.ComponentProp
  * or turned off in Settings: each an Item with its number and the question ("Q<n> · ...", as
  * `AskedLines` numbers it), its few words and who asks, and its options with what each means.
  */
-export function AskedInFull({ questions, numbers, from, resolveImage, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string; resolveImage?: QuestionImageResolver }) {
+export function AskedInFull({ questions, numbers, from, resolveMedia, ...props }: React.ComponentProps<typeof ItemGroup> & { questions: AskedQuestion[]; numbers?: number[]; from: string; resolveMedia?: QuestionMediaResolver }) {
 	return (
 		<ItemGroup {...props}>
 			{questions.map((q, i) => (
@@ -854,7 +1186,7 @@ export function AskedInFull({ questions, numbers, from, resolveImage, ...props }
 					<ItemContent className="min-w-0 wrap-anywhere">
 						<ItemTitle className="line-clamp-none max-w-full whitespace-pre-wrap select-text">{questionLabel(numbers?.[i] ?? i + 1)} · {q.question}</ItemTitle>
 						<ItemDescription className="line-clamp-none">{aboutOf(q, from)}</ItemDescription>
-						<OptionDetails question={q} resolveImage={resolveImage} />
+						<OptionDetails question={q} resolveMedia={resolveMedia} />
 					</ItemContent>
 				</Item>
 			))}
@@ -862,37 +1194,57 @@ export function AskedInFull({ questions, numbers, from, resolveImage, ...props }
 	);
 }
 
-function OptionDetails({ question, resolveImage, onInspectImage }: { question: AskedQuestion; resolveImage?: QuestionImageResolver; onInspectImage?: (optionIndex: number) => void }) {
+function OptionDetails({ question, resolveMedia, onInspectMedia }: { question: AskedQuestion; resolveMedia?: QuestionMediaResolver; onInspectMedia?: (optionIndex: number) => void }) {
 	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-	const { slides, slideIndexByOption } = useMemo(
-		() => buildOptionSlides(question.options ?? [], resolveImage),
-		[question.options, resolveImage],
+	const [videoIndex, setVideoIndex] = useState<number | null>(null);
+	const { imageSlides, imageSlideByOption, videoSlides, videoSlideByOption } = useMemo(
+		() => buildOptionMediaCollections(question.options ?? [], resolveMedia),
+		[question.options, resolveMedia],
 	);
 	if (!question.options?.length) return null;
 	const inspect = (n: number) => {
-		if (onInspectImage) {
-			onInspectImage(n);
+		if (onInspectMedia) {
+			onInspectMedia(n);
 			return;
 		}
-		const slideIdx = slideIndexByOption.get(n);
-		if (slideIdx !== undefined) setLightboxIndex(slideIdx);
+		const imgIdx = imageSlideByOption.get(n);
+		if (imgIdx !== undefined) {
+			setLightboxIndex(imgIdx);
+			return;
+		}
+		const vidIdx = videoSlideByOption.get(n);
+		if (vidIdx !== undefined) setVideoIndex(vidIdx);
 	};
 	return (
 		<>
 			<ol className="flex flex-col gap-1.5 wrap-anywhere select-text">
 				{question.options.map((o, n) => {
-					const imgUrl = resolveOptionImage(o.image, resolveImage);
+					const mediaItem = resolveOptionMedia(o, resolveMedia);
 					return (
 						<li key={n} data-recommended={n === 0 && !question.multiSelect ? "" : undefined} className="flex items-center gap-2">
-							{imgUrl ? (
+							{mediaItem?.kind === "image" ? (
 								<button
 									type="button"
 									aria-label={`View ${o.label} full size`}
 									onClick={() => inspect(n)}
 									className="size-8 shrink-0 cursor-zoom-in overflow-hidden rounded border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring"
 								>
-									<OptionImage src={imgUrl} alt={o.label} sizes="36px" className="size-full object-cover" iconClassName="size-3.5" />
+									<OptionImage src={mediaItem.src} alt={o.label} sizes="36px" className="size-full object-cover" iconClassName="size-3.5" />
 								</button>
+							) : mediaItem?.kind === "video" ? (
+								<button
+									type="button"
+									aria-label={`Play ${o.label}`}
+									onClick={() => inspect(n)}
+									className="relative size-8 shrink-0 cursor-pointer overflow-hidden rounded border border-border/60 bg-black/80 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+								>
+									<OptionVideoThumb src={mediaItem.src} className="size-full object-cover" iconClassName="size-3.5" />
+									<span aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/30 text-white">
+										<PlayIcon className="ms-0.5 size-3 fill-current" />
+									</span>
+								</button>
+							) : mediaItem?.kind === "audio" ? (
+								<OptionAudioButton src={mediaItem.src} label={o.label} size="detail" />
 							) : null}
 							<span className="min-w-0">
 								<span className="font-medium">{n + 1}. {o.label}</span>
@@ -903,14 +1255,23 @@ function OptionDetails({ question, resolveImage, onInspectImage }: { question: A
 					);
 				})}
 			</ol>
-			{!onInspectImage && lightboxIndex !== null && slides.length > 0 ? (
+			{!onInspectMedia && lightboxIndex !== null && imageSlides.length > 0 ? (
 				<LightboxDialog
 					open
 					onOpenChange={(open) => {
 						if (!open) setLightboxIndex(null);
 					}}
-					slides={slides}
+					slides={imageSlides}
 					initialIndex={lightboxIndex}
+				/>
+			) : null}
+			{!onInspectMedia && videoIndex !== null && videoSlides.length > 0 ? (
+				<VideoPreviewDialog
+					slides={videoSlides}
+					initialIndex={videoIndex}
+					onOpenChange={(open) => {
+						if (!open) setVideoIndex(null);
+					}}
 				/>
 			) : null}
 		</>
@@ -923,15 +1284,15 @@ function AnsweredChoiceChip({
 	chosen,
 	multiple,
 	recommended,
-	imageSrc,
-	onInspectImage,
+	mediaItem,
+	onInspectMedia,
 }: {
-	option: { label: string; description?: string; image?: string };
+	option: QuestionChoiceOption;
 	chosen: boolean;
 	multiple?: boolean;
 	recommended?: boolean;
-	imageSrc?: string;
-	onInspectImage?: () => void;
+	mediaItem?: ResolvedOptionMedia;
+	onInspectMedia?: () => void;
 }) {
 	const chip = (
 		<span
@@ -954,18 +1315,32 @@ function AnsweredChoiceChip({
 			>
 				{chosen ? (multiple ? <CheckIcon className="size-2.5 stroke-[2.75]" /> : <span className="size-1.5 rounded-full bg-current" />) : null}
 			</span>
-			{imageSrc ? (
+			{mediaItem?.kind === "image" ? (
 				<button
 					type="button"
 					aria-label={`View ${option.label} full size`}
 					onClick={(e) => {
 						e.stopPropagation();
-						onInspectImage?.();
+						onInspectMedia?.();
 					}}
 					className="size-5 shrink-0 cursor-zoom-in overflow-hidden rounded-[4px] border border-border/60 bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-ring"
 				>
-					<OptionImage src={imageSrc} alt="" sizes="24px" className="size-full object-cover" iconClassName="size-3" />
+					<OptionImage src={mediaItem.src} alt="" sizes="24px" className="size-full object-cover" iconClassName="size-3" />
 				</button>
+			) : mediaItem?.kind === "video" ? (
+				<button
+					type="button"
+					aria-label={`Play ${option.label}`}
+					onClick={(e) => {
+						e.stopPropagation();
+						onInspectMedia?.();
+					}}
+					className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[4px] border border-border/60 bg-muted/50 text-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+				>
+					<FilmIcon className="size-3" aria-hidden="true" />
+				</button>
+			) : mediaItem?.kind === "audio" ? (
+				<OptionAudioButton src={mediaItem.src} label={option.label} size="chip" />
 			) : null}
 			<span>{option.label}</span>
 		</span>
@@ -980,21 +1355,27 @@ function AnsweredChoiceChip({
 	);
 }
 
-function AnsweredChoiceList({ question, num, chosen, custom, resolveImage }: { question: AskedQuestion; num: number; chosen: ReadonlyArray<number>; custom?: string; resolveImage?: QuestionImageResolver }) {
+function AnsweredChoiceList({ question, num, chosen, custom, resolveMedia }: { question: AskedQuestion; num: number; chosen: ReadonlyArray<number>; custom?: string; resolveMedia?: QuestionMediaResolver }) {
 	const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-	const { slides, slideIndexByOption } = useMemo(
-		() => buildOptionSlides(question.options ?? [], resolveImage),
-		[question.options, resolveImage],
+	const [videoIndex, setVideoIndex] = useState<number | null>(null);
+	const { imageSlides, imageSlideByOption, videoSlides, videoSlideByOption } = useMemo(
+		() => buildOptionMediaCollections(question.options ?? [], resolveMedia),
+		[question.options, resolveMedia],
 	);
 	if (!question.options?.length && !custom) return null;
 	const inspectOption = (optionIndex: number) => {
-		const slideIdx = slideIndexByOption.get(optionIndex);
-		if (slideIdx !== undefined) setLightboxIndex(slideIdx);
+		const imgIdx = imageSlideByOption.get(optionIndex);
+		if (imgIdx !== undefined) {
+			setLightboxIndex(imgIdx);
+			return;
+		}
+		const vidIdx = videoSlideByOption.get(optionIndex);
+		if (vidIdx !== undefined) setVideoIndex(vidIdx);
 	};
 	const chips = (
 		<div className="flex min-w-0 flex-wrap gap-1.5" role="list">
 			{question.options?.map((o, n) => {
-				const imageSrc = resolveOptionImage(o.image, resolveImage);
+				const mediaItem = resolveOptionMedia(o, resolveMedia);
 				return (
 					<AnsweredChoiceChip
 						key={n}
@@ -1002,8 +1383,8 @@ function AnsweredChoiceList({ question, num, chosen, custom, resolveImage }: { q
 						chosen={chosen.includes(n + 1)}
 						multiple={question.multiSelect}
 						recommended={n === 0 && !question.multiSelect}
-						imageSrc={imageSrc}
-						onInspectImage={imageSrc ? () => inspectOption(n) : undefined}
+						mediaItem={mediaItem}
+						onInspectMedia={mediaItem && mediaItem.kind !== "audio" ? () => inspectOption(n) : undefined}
 					/>
 				);
 			})}
@@ -1019,22 +1400,34 @@ function AnsweredChoiceList({ question, num, chosen, custom, resolveImage }: { q
 			) : null}
 		</div>
 	);
-	const lightbox =
-		lightboxIndex !== null && slides.length > 0 ? (
-			<LightboxDialog
-				open
-				onOpenChange={(open) => {
-					if (!open) setLightboxIndex(null);
-				}}
-				slides={slides}
-				initialIndex={lightboxIndex}
-			/>
-		) : null;
+	const dialogs = (
+		<>
+			{lightboxIndex !== null && imageSlides.length > 0 ? (
+				<LightboxDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) setLightboxIndex(null);
+					}}
+					slides={imageSlides}
+					initialIndex={lightboxIndex}
+				/>
+			) : null}
+			{videoIndex !== null && videoSlides.length > 0 ? (
+				<VideoPreviewDialog
+					slides={videoSlides}
+					initialIndex={videoIndex}
+					onOpenChange={(open) => {
+						if (!open) setVideoIndex(null);
+					}}
+				/>
+			) : null}
+		</>
+	);
 	if (!question.options?.length || (question.multiSelect && !question.options.some((o) => o.description))) {
 		return (
 			<>
 				{chips}
-				{lightbox}
+				{dialogs}
 			</>
 		);
 	}
@@ -1047,10 +1440,10 @@ function AnsweredChoiceList({ question, num, chosen, custom, resolveImage }: { q
 					<ChevronDownIcon data-icon="inline-end" className="group-aria-expanded/button:rotate-180" />
 				</CollapsibleTrigger>
 				<CollapsibleContent className="w-full">
-					<OptionDetails question={question} resolveImage={resolveImage} onInspectImage={inspectOption} />
+					<OptionDetails question={question} resolveMedia={resolveMedia} onInspectMedia={inspectOption} />
 				</CollapsibleContent>
 			</Collapsible>
-			{lightbox}
+			{dialogs}
 		</>
 	);
 }
@@ -1098,7 +1491,7 @@ export function AnsweredQuestions({
 	exact,
 	onEdit,
 	editTip,
-	resolveImage,
+	resolveMedia,
 	className,
 	...props
 }: React.ComponentProps<typeof ItemGroup> & {
@@ -1116,8 +1509,8 @@ export function AnsweredQuestions({
 	onEdit?: (questionIndex?: number) => void;
 	/** Tooltip content explaining that changing rewinds this answer and everything after it. */
 	editTip?: React.ReactNode;
-	/** Resolves a validated local option image path to a displayable URL (e.g. `media.workspace`). */
-	resolveImage?: QuestionImageResolver;
+	/** Resolves a validated local option media path to a displayable URL (e.g. `media.workspace`). */
+	resolveMedia?: QuestionMediaResolver;
 }) {
 	if (!questions.length) return null;
 	if (questions.length === 1) {
@@ -1142,7 +1535,7 @@ export function AnsweredQuestions({
 							</div>
 							{onEdit ? <ChangeAnswerButton label="Change" aria={`Change answer to ${questionLabel(num)}`} tip={editTip} onClick={() => onEdit(0)} /> : null}
 						</div>
-						<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={typed?.[0]?.trim() || undefined} resolveImage={resolveImage} />
+						<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={typed?.[0]?.trim() || undefined} resolveMedia={resolveMedia} />
 					</ItemContent>
 				</Item>
 			</ItemGroup>
@@ -1199,7 +1592,7 @@ export function AnsweredQuestions({
 										) : null}
 									</div>
 								</div>
-								<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={custom} resolveImage={resolveImage} />
+								<AnsweredChoiceList question={q} num={num} chosen={chosen} custom={custom} resolveMedia={resolveMedia} />
 							</ItemContent>
 						</Item>
 					</div>

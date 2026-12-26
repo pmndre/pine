@@ -168,7 +168,7 @@ export const Answered: Story = {
 const swatch = (bg: string, fg: string, title: string) =>
 	`data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 240"><rect width="320" height="240" fill="${bg}"/><circle cx="240" cy="70" r="64" fill="${fg}" opacity="0.22"/><rect x="28" y="162" width="150" height="14" rx="7" fill="${fg}" opacity="0.85"/><rect x="28" y="186" width="96" height="10" rx="5" fill="${fg}" opacity="0.45"/><text x="28" y="64" font-family="system-ui,sans-serif" font-size="22" font-weight="600" fill="${fg}">${title}</text></svg>`)}`;
 
-const STORY_IMAGES: Record<string, string> = {
+const STORY_MEDIA: Record<string, string> = {
 	"hero-editorial.png": swatch("#f5f0e8", "#1f1d1a", "Editorial"),
 	"hero-kinetic.png": swatch("#18181b", "#f4f4f5", "Kinetic"),
 	"hero-mineral.png": swatch("#e6ece8", "#1c2d25", "Mineral"),
@@ -183,18 +183,21 @@ const STORY_IMAGES: Record<string, string> = {
 	"shot-08.png": swatch("#164e63", "#cffafe", "Shot 08"),
 	"shot-09.png": swatch("#701a75", "#fae8ff", "Shot 09"),
 	"shot-10.png": swatch("#451a03", "#fef3c7", "Shot 10"),
+	"voice-warm.wav": "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA",
+	"voice-crisp.wav": "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA",
+	"voice-calm.wav": "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA",
 };
 
-const resolveStoryImage = (file: string) => STORY_IMAGES[file];
+const resolveStoryMedia = (file: string) => STORY_MEDIA[file];
 
 const heroDirection: AskedQuestion = {
 	question: "Which visual direction should we lock for the hero card?",
 	header: "Direction",
 	options: [
-		{ label: "Editorial", description: "Warm paper grain, crisp serif display", image: "hero-editorial.png" },
-		{ label: "Kinetic", description: "Dark high-contrast studio lighting", image: "hero-kinetic.png" },
-		{ label: "Mineral", description: "Muted sage surface, calm hierarchy", image: "hero-mineral.png" },
-		{ label: "Warm", description: "Amber accent wash, soft cards", image: "hero-warm.png" },
+		{ label: "Editorial", description: "Warm paper grain, crisp serif display", media: "hero-editorial.png" },
+		{ label: "Kinetic", description: "Dark high-contrast studio lighting", media: "hero-kinetic.png" },
+		{ label: "Mineral", description: "Muted sage surface, calm hierarchy", media: "hero-mineral.png" },
+		{ label: "Warm", description: "Amber accent wash, soft cards", media: "hero-warm.png" },
 	],
 };
 
@@ -205,18 +208,29 @@ const tenShots: AskedQuestion = {
 	options: Array.from({ length: 10 }, (_, i) => ({
 		label: `Frame ${String(i + 1).padStart(2, "0")}`,
 		description: i % 2 === 0 ? "Wide hero angle" : "Close-up detail pass",
-		image: `shot-${String(i + 1).padStart(2, "0")}.png`,
+		media: `shot-${String(i + 1).padStart(2, "0")}.png`,
 	})),
 };
 
-/** Visual choice questions: horizontal scroll-area strip with number badges, click image for fullscreen lightbox comparison, click footer to select. */
-export const ImageChoices: Story = {
+const voiceTakes: AskedQuestion = {
+	question: "Which narration voice take fits the demo best?",
+	header: "Voice",
+	options: [
+		{ label: "Warm studio", description: "Close mic, measured pace", media: "voice-warm.wav" },
+		{ label: "Crisp neutral", description: "Clear broadcast delivery", media: "voice-crisp.wav" },
+		{ label: "Calm narrative", description: "Lower cadence, gentle tone", media: "voice-calm.wav" },
+	],
+};
+
+/** Media choice questions: horizontal scroll-area strip with number badges, fullscreen image/video preview, inline audio playback, and click-footer selection. */
+export const MediaChoices: Story = {
 	render: () => (
 		<div className="flex flex-col gap-6">
-			<QuestionsCard questions={[heroDirection]} from="dev asks" fold={fold} resolveImage={resolveStoryImage} onSend={() => {}} />
-			<QuestionsCard questions={[tenShots]} from="dev asks" fold={fold} resolveImage={resolveStoryImage} onSend={() => {}} />
-			<AnsweredQuestions questions={[heroDirection, tenShots]} from="dev asks" picked={[[2], [1, 4, 8]]} exact resolveImage={resolveStoryImage} onEdit={() => {}} />
-			<AskedInFull questions={[heroDirection]} from="dev asks" resolveImage={resolveStoryImage} />
+			<QuestionsCard questions={[heroDirection]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<QuestionsCard questions={[voiceTakes]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<QuestionsCard questions={[tenShots]} from="dev asks" fold={fold} resolveMedia={resolveStoryMedia} onSend={() => {}} />
+			<AnsweredQuestions questions={[heroDirection, voiceTakes, tenShots]} from="dev asks" picked={[[2], [1], [1, 4, 8]]} exact resolveMedia={resolveStoryMedia} onEdit={() => {}} />
+			<AskedInFull questions={[heroDirection, voiceTakes]} from="dev asks" resolveMedia={resolveStoryMedia} />
 		</div>
 	),
 };

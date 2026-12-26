@@ -1508,7 +1508,8 @@ function questionText(q: AskedQuestion, n: number, hint?: string): string {
 	const header = String(q.header ?? "").trim();
 	const lines = [`${c.accent("?")} ${c.accent(`Q${n}`)} ${header ? `${c.inverse(` ${asText(header)} `)} ` : ""}${c.bold(asText(q.question))}`];
 	(q.options ?? []).forEach((option, i) => {
-		lines.push(`   ${i + 1}  ${asText(option.label)}${option.image ? c.gray(` [${asText(option.image)}]`) : ""}`);
+		const mediaRef = option.media;
+		lines.push(`   ${i + 1}  ${asText(option.label)}${mediaRef ? c.gray(` [${asText(mediaRef)}]`) : ""}`);
 		if (option.description) lines.push(c.gray(`      ${asText(option.description)}`));
 	});
 	if (hint) lines.push(c.gray(`  ${hint}`));

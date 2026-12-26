@@ -417,25 +417,33 @@ test("approvals: a request says as values what its reason warns of, and routine 
 	await h.close();
 });
 
-test("questionOptions: accepts local raster image paths and >6 options, drops URLs and non-image paths", () => {
+test("questionOptions: accepts local image/video/audio media paths (and image alias) and >6 options, drops URLs and unsupported paths", () => {
 	const raw = [
-		{ label: "One", image: "designs/v1/hero.png" },
+		{ label: "One", media: "designs/v1/hero.png" },
 		{ label: "Two", image: "shots/frame.webp" },
-		{ label: "Three", image: "https://evil.example/track.png" },
-		{ label: "Four", image: "http://127.0.0.1/secret.png" },
-		{ label: "Five", image: "//evil.example/proto.png" },
-		{ label: "Six", image: "data:image/png;base64,AAAA" },
-		{ label: "Seven", image: "javascript:alert(1).png" },
-		{ label: "Eight", image: "file:///etc/passwd.png" },
-		{ label: "Nine", image: "vector.svg" },
-		{ label: "Ten", image: "photo.jpg?token=1" },
-		{ label: "Eleven", image: "bad\x00name.png" },
-		{ label: "Twelve", image: "anim.GIF" },
+		{ label: "Three", media: "https://evil.example/track.png" },
+		{ label: "Four", media: "http://127.0.0.1/secret.mp4" },
+		{ label: "Five", media: "//evil.example/proto.wav" },
+		{ label: "Six", media: "data:image/png;base64,AAAA" },
+		{ label: "Seven", media: "javascript:alert(1).png" },
+		{ label: "Eight", media: "file:///etc/passwd.mp3" },
+		{ label: "Nine", media: "vector.svg" },
+		{ label: "Ten", media: "photo.jpg?token=1" },
+		{ label: "Eleven", media: "bad\x00name.png" },
+		{ label: "Twelve", media: "anim.GIF" },
+		{ label: "Thirteen", media: "clips/intro.mp4" },
+		{ label: "Fourteen", media: "clips/cut.webm" },
+		{ label: "Fifteen", media: "takes/voice.wav" },
+		{ label: "Sixteen", media: "takes/music.mp3" },
 	];
 	const out = questionOptions(raw, undefined);
-	assert.equal(out.length, 12);
-	assert.equal(out[0].image, "designs/v1/hero.png");
-	assert.equal(out[1].image, "shots/frame.webp");
-	for (let i = 2; i <= 10; i++) assert.equal(out[i].image, undefined, `option ${i + 1} must drop unsafe image`);
-	assert.equal(out[11].image, "anim.GIF");
+	assert.equal(out.length, 16);
+	assert.equal(out[0].media, "designs/v1/hero.png");
+	assert.equal(out[1].media, "shots/frame.webp");
+	for (let i = 2; i <= 10; i++) assert.equal(out[i].media, undefined, `option ${i + 1} must drop unsafe media`);
+	assert.equal(out[11].media, "anim.GIF");
+	assert.equal(out[12].media, "clips/intro.mp4");
+	assert.equal(out[13].media, "clips/cut.webm");
+	assert.equal(out[14].media, "takes/voice.wav");
+	assert.equal(out[15].media, "takes/music.mp3");
 });

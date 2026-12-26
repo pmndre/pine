@@ -1,14 +1,26 @@
 import type { AskedQuestion } from "./api.ts";
 
-const QUESTION_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;
-const QUESTION_IMAGE_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+export type QuestionMediaKind = "image" | "video" | "audio";
 
-/** Returns `raw` trimmed if it is a safe local raster image path (never a remote or `data:` URL). */
-export function safeQuestionImagePath(raw?: string): string | undefined {
+const QUESTION_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp)$/i;
+const QUESTION_VIDEO_EXT = /\.(?:mp4|mov|webm|m4v)$/i;
+const QUESTION_AUDIO_EXT = /\.(?:wav|mp3|m4a|ogg|flac|aiff?)$/i;
+const QUESTION_MEDIA_URI = /^(?:[a-z][a-z0-9+.-]+:|\/\/)/i;
+
+/** Classifies a validated local option media path as `"image"`, `"video"`, or `"audio"` (never remote or `data:` URLs). */
+export function questionMediaKind(raw?: string): QuestionMediaKind | undefined {
 	if (!raw) return undefined;
 	const clean = raw.trim();
-	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_IMAGE_URI.test(clean)) return undefined;
-	return QUESTION_IMAGE_EXT.test(clean) ? clean : undefined;
+	if (!clean || clean.length > 500 || /[\x00-\x1f\x7f?#]/.test(clean) || QUESTION_MEDIA_URI.test(clean)) return undefined;
+	if (QUESTION_IMAGE_EXT.test(clean)) return "image";
+	if (QUESTION_VIDEO_EXT.test(clean)) return "video";
+	if (QUESTION_AUDIO_EXT.test(clean)) return "audio";
+	return undefined;
+}
+
+/** Returns `raw` trimmed if it is a safe local image, video, or audio path (never a remote or `data:` URL). */
+export function safeQuestionMediaPath(raw?: string): string | undefined {
+	return questionMediaKind(raw) ? raw!.trim() : undefined;
 }
 
 /** A question's label in the thread and multi-question answers: its number in its turn. */

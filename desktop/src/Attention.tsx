@@ -29,12 +29,12 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { HoverTooltip } from "@/components/hover-tooltip";
-import { ImageChoiceStrip } from "@/components/question-card";
+import { MediaChoiceStrip } from "@/components/question-card";
 import { ScrollContent } from "@/components/scroll-content";
 import { SideSheet } from "@/components/side-sheet";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { type Approval, type KeptQuestion, media } from "./api.ts";
-import { safeQuestionImagePath } from "./questions.ts";
+import { safeQuestionMediaPath } from "./questions.ts";
 import { useTabStrip } from "@/hooks/use-tab-strip";
 import { ApprovalBody, labelParts, Why } from "./ApprovalDialog.tsx";
 import { approvalHeadline } from "./approval-view.ts";
@@ -356,16 +356,16 @@ function QuestionTurnBody({ turn }: { turn: { agent: string; session: string; ta
 			{q.options?.length ? (
 				<Questionnaire key={idx} onSubmit={(e) => e.preventDefault()}>
 					<QuestionnaireItem name="answer" multiple={q.multiSelect} aria-labelledby={questionId}>
-						{q.options.some((opt) => Boolean(safeQuestionImagePath(opt.image))) ? (
-							<ImageChoiceStrip
+						{q.options.some((opt) => Boolean(safeQuestionMediaPath(opt.media ?? opt.image))) ? (
+							<MediaChoiceStrip
 								options={q.options}
 								multiSelect={q.multiSelect}
-								resolveImage={(file) => media.workspace(turn.agent, file, turn.session)}
+								resolveMedia={(file) => media.workspace(turn.agent, file, turn.session)}
 								controlled
 								valueBase={0}
 								isSelected={(optIdx) => sel.includes(optIdx)}
 								onChoiceChange={(optIdx) => toggleOption(optIdx)}
-								onSelectFromLightbox={(optIdx) => toggleOption(optIdx)}
+								onSelectFromPreview={(optIdx) => toggleOption(optIdx)}
 							/>
 						) : (
 							<QuestionnaireChoices>

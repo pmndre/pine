@@ -386,9 +386,12 @@ export default async function telegram(source: SourceApi): Promise<void> {
 			if (source.agent !== undefined && q.agent !== source.agent) return;
 			const chat = ownerChat();
 			if (chat === undefined) return;
-			const options: Array<{ label: string; description?: string; image?: string }> = Array.isArray(q.options) ? q.options : [];
+			const options: Array<{ label: string; description?: string; media?: string; image?: string }> = Array.isArray(q.options) ? q.options : [];
 			const head = `${q.agent} asks${q.header ? ` (${truncate(String(q.header), 12)})` : ""}:\n${truncate(String(q.question), 1200)}`;
-			const list = options.map((x, i) => `${i + 1}. ${truncate(String(x.label), 80)}${x.image ? ` [${truncate(String(x.image), 60)}]` : ""}${x.description ? `: ${truncate(String(x.description), 200)}` : ""}`).join("\n");
+			const list = options.map((x, i) => {
+				const ref = x.media ?? x.image;
+				return `${i + 1}. ${truncate(String(x.label), 80)}${ref ? ` [${truncate(String(ref), 60)}]` : ""}${x.description ? `: ${truncate(String(x.description), 200)}` : ""}`;
+			}).join("\n");
 			// One option is picked with a tap. Where several may be picked, a tap would answer with the first: those are written.
 			const buttons = options.length > 0 && q.multiSelect !== true;
 			const how = buttons ? "Tap an option, or reply to this message to answer in your own words." : options.length ? "Reply to this message to answer: with a number for an option, or in your own words." : "Reply to this message to answer.";

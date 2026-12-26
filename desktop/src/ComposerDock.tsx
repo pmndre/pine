@@ -138,7 +138,7 @@ export interface RailEntry {
 		asked: AskedQuestion[];
 		numbers: number[];
 		outside?: boolean;
-		resolveImage?: (path: string) => string | undefined;
+		resolveMedia?: (path: string) => string | undefined;
 		draft?: { picked: number[][]; typed: (string | undefined)[]; item: number; focusCard?: boolean; nonce: number };
 	};
 }
@@ -278,7 +278,7 @@ export function ComposerRailView({
 							initialPicked={q.draft?.picked}
 							initialTyped={q.draft?.typed}
 							initialItem={q.draft?.item}
-							resolveImage={q.resolveImage ?? ((file) => media.workspace(q.agent, file, q.session))}
+							resolveMedia={q.resolveMedia ?? ((file) => media.workspace(q.agent, file, q.session))}
 							fold={
 								hideFold ? undefined : (
 									<FoldButton
@@ -461,7 +461,7 @@ export function ComposerRailView({
 												initialPicked={q.draft?.picked}
 												initialTyped={q.draft?.typed}
 												initialItem={q.draft?.item}
-												resolveImage={q.resolveImage ?? ((file) => media.workspace(q.agent, file, q.session))}
+												resolveMedia={q.resolveMedia ?? ((file) => media.workspace(q.agent, file, q.session))}
 												onDraftChange={(picked, typed, step) => onDraftChange?.(q.task, picked, typed, step)}
 												onSend={(text) => onSendQuestions?.(text)}
 											/>
