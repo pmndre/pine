@@ -81,12 +81,9 @@ function makeFakeChannels() {
 	});
 
 	const hostBulk: BulkChannel = {
-		label: "pine-bulk",
-		send: () => true,
-		bufferedAmount: () => 0,
+		send: async () => {},
+		buffered: () => 0,
 		onMessage: () => {},
-		onBufferedAmountLow: () => {},
-		onClose: () => {},
 		close: () => {},
 	};
 
@@ -143,7 +140,8 @@ describe("daemon-owned remote access security & migration (ADR 0014)", () => {
 	it("migrates legacy Electron vault idempotently, preserves machineId & paired devices, sets 0600, and keeps secrets out of Bus", async () => {
 		const tmp = makeTempDir("pine-access-daemon-");
 		const db = openDb(path.join(tmp, "pine.sqlite"));
-		const bus = new Bus(db);
+		const log = createLogger("error", "test:access", () => {});
+		const bus = new Bus(db, log);
 		try {
 			// Build a legacy vault with an already-paired phone.
 			const legacyVault = memoryVault();
@@ -156,7 +154,7 @@ describe("daemon-owned remote access security & migration (ADR 0014)", () => {
 			const access = new DaemonAccess({
 				dataDir: tmp,
 				bus,
-				log: createLogger("test:access", "silent"),
+				log,
 				daemon: async () => JSON.stringify({ base: "http://127.0.0.1:1", token: "unused", mode: "attached", started: false, home: tmp }),
 			});
 			try {
@@ -214,7 +212,7 @@ describe("daemon-owned remote access security & migration (ADR 0014)", () => {
 	it("blocks remote native clients from calling POST /access/migrate with 403 (Rule 1)", async () => {
 		const tmp = makeTempDir("pine-access-native-");
 		const db = openDb(path.join(tmp, "pine.sqlite"));
-		const bus = new Bus(db);
+		const bus = new Bus(db, createLogger("error", "test:access", () => {}));
 		try {
 			const store = await AccessStore.open(memoryVault());
 			const dev = makeDeviceKey();
