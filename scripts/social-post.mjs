@@ -910,7 +910,7 @@ export function recordXPostedTweet(relState, { tweetId, url, prNumber, isRoot },
  * Posts a thread (or appends to an existing thread via replyToId) on X.
  * Supports `videoPath` (local video), single `videoUrl` (per-PR reply), or `videoUrls` (compiled multi-reel lead video).
  * @param {{ replyToId?: string | null; posts: Array<{ text: string; videoPath?: string; videoUrl?: string; videoUrls?: string[]; prNumber?: number }> }} xPlan
- * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null; onTweetPosted?: ((event: { tweetId: string; url: string; prNumber: number | null; index: number; isRoot: boolean }) => void | Promise<void>) | null; tweetDelayMs?: number }} opts
+ * @param {{ env: Record<string, string>; tmpDir: string; dryRun: boolean; keepCompiled?: string | null; urlCache?: Map<string, string>; compiledCache?: Map<string, any>; fps?: number; compileOpts?: any; compiledVideo?: { path: string; chapters: any[]; chaptersText: string } | null; onTweetPosted?: ((event: { tweetId: string; url: string; prNumber: number | null; index: number; isRoot: boolean }) => void | Promise<void>) | null; tweetDelayMs?: number; uploadRetryDelayMs?: number }} opts
  */
 async function postToX(
 	xPlan,
