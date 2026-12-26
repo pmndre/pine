@@ -22,7 +22,7 @@ When the user invokes this skill with an optional ref (default: `origin/next`; a
 .agents/skills/pine-try/bin/pine-try --launch
 ```
 
-4. **Never hand the owner manual UI steps** ("open panel X -> import Y -> paste this prompt"). If the owner wants to see or test a feature/demo inside `pine-try`, ask *only* for `--launch` above and say in one line that you will set up and trigger the demo as soon as the window starts.
+4. **Never hand the owner manual UI steps** ("open panel X -> import Y -> paste this prompt"). If the owner wants to see or test a feature/demo inside `pine-try`, ask *only* for `--launch` above and say in one line that you will prepare everything as soon as the window starts.
 
 ## Driving the running `pine-try` instance
 
@@ -35,9 +35,9 @@ As soon as Pine reports that `--launch` is running (do **not** reply `NO_REPLY` 
 # Find the active agent/session in the owner's pine-try window
 .agents/skills/pine-try/bin/pine-try --api GET /ui/tabs
 
-# Prepare Design state or trigger a live turn directly in that open tab
+# Complete 100% of setup (catalogs, files, model override, Design pane state)
 .agents/skills/pine-try/bin/pine-try --api POST /agents/<id>/design '{"session":"<session>","open":true,"scope":"agent","workspace":"<slug>"}'
-.agents/skills/pine-try/bin/pine-try --api POST /agents/<id>/prompt '{"session":"<session>","prompt":"<prompt>","wait":false}'
 ```
 
-When a prompt invokes agent UI tools (such as `design` or `open_file`), the `pine-try` window opens the side panel automatically over SSE — the owner only has to watch.
+- **Static state / verification:** finish the entire flow automatically (including `POST /agents/<id>/prompt`).
+- **Live / transient visual to observe in real time** (e.g. streaming animation, transitions): finish 100% of the upstream setup automatically so zero manual clicks remain, then leave only a **single trigger** (either one ready-to-click `bash` block calling `pine-try --api POST /agents/<id>/prompt '{"session":"<session>","prompt":"...","wait":false}'` or a one-word confirmation) so the owner starts playback once they are looking at the `pine-try` window. When that prompt invokes agent UI tools (`design`, `open_file`), the window opens the side panel automatically over SSE.
