@@ -485,6 +485,8 @@ export interface DraftOptions {
 	zone?: string;
 	/** Reuse an identical untouched blank draft when true (default true). */
 	reuse?: boolean;
+	/** When true, fall back to the repo's HEAD/default branch if `base` no longer exists. */
+	validateBase?: boolean;
 }
 
 function firstQueued(queue: Map<number, QueuedTask> | undefined): QueuedTask | undefined {
@@ -9062,7 +9064,7 @@ export class Store extends Model {
 		if (!tab) return undefined;
 		tab.draftSetup = draftSetup;
 		if (folder) {
-			await this.setDraftFolder(tab, folder, { worktree, base });
+			await this.setDraftFolder(tab, folder, { worktree, base, validateBase: opts.validateBase });
 		}
 		tab.touch();
 		this.touch();
@@ -9092,7 +9094,7 @@ export class Store extends Model {
 	}
 
 	/** Set or clear the candidate folder on an unsent draft and run a read-only Git branch probe. */
-	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string }): Promise<void> {
+	async setDraftFolder(tab: Tab, folder: string | null, opts?: { worktree?: boolean; base?: string; validateBase?: boolean }): Promise<void> {
 		if (tab.kind !== "chat" || !tab.draftSetup || tab.starting) return;
 		const seq = ++tab.draftProbeSeq;
 		const setup = tab.draftSetup;
@@ -9138,7 +9140,8 @@ export class Store extends Model {
 			tab.draftSetup.branches = probed.branches;
 			if (probed.repo) {
 				tab.draftSetup.worktree = opts?.worktree !== undefined ? opts.worktree : this.worktreeByDefault;
-				tab.draftSetup.base = opts?.base ?? probed.head ?? probed.branches[0];
+				const baseValid = !opts?.validateBase || !opts.base || opts.base === probed.head || probed.branches.includes(opts.base);
+				tab.draftSetup.base = (baseValid ? opts?.base : undefined) ?? probed.head ?? probed.branches[0];
 			} else {
 				tab.draftSetup.worktree = false;
 				tab.draftSetup.base = undefined;
@@ -9190,9 +9193,47 @@ export class Store extends Model {
 		return this.openDraft({ ...opts, loop: "board-task" });
 	}
 
-	/** A new conversation: opens the unified lazy draft with smart defaults (scoped > active > main). */
+	/**
+	 * Folder and Git checkout context inherited from the active chat tab when starting a new tab
+	 * via `⌘T` or tab-bar `+` (mirroring terminal `⌘T` cwd inheritance, with zero settings or
+	 * cross-session memory). Returns `{}` when the active tab has no folder or is not a chat.
+	 */
+	private activeTabDraftContext(tab: Tab | undefined): Pick<DraftOptions, "folder" | "worktree" | "base"> {
+		if (!tab || tab.kind !== "chat") return {};
+		if (tab.draftSetup) {
+			const { folder, worktree, base } = tab.draftSetup;
+			if (!folder) return {};
+			return { folder, worktree, ...(worktree && base ? { base } : {}) };
+		}
+		if (tab.worktree?.repo) {
+			const prefix = tab.worktree.path.replace(/[\\/]+$/, "");
+			const hasSub = Boolean(tab.folder && (tab.folder.startsWith(`${prefix}/`) || tab.folder.startsWith(`${prefix}\\`)));
+			const folder = hasSub && tab.folder ? `${tab.worktree.repo.replace(/[\\/]+$/, "")}${tab.folder.slice(prefix.length)}` : tab.worktree.repo;
+			return { folder, worktree: true, ...(tab.worktree.base ? { base: tab.worktree.base } : {}) };
+		}
+		if (tab.folder) return { folder: tab.folder, worktree: false };
+		return {};
+	}
+
+	/**
+	 * A new conversation: opens the unified lazy draft (scoped > active > main).
+	 * When called without an explicit agent (`⌘T` / tab-bar `+`), inherits the active chat tab's
+	 * folder and checkout mode (local vs. worktree + base) if it belongs to the target agent and
+	 * stays within any active `folderFilter` (otherwise `openDraft` uses `folderFilter`).
+	 */
 	async newConversation(agent?: string): Promise<void> {
-		await this.openDraft(agent ? { agent } : undefined);
+		if (agent) {
+			await this.openDraft({ agent });
+			return;
+		}
+		const front = this.active?.kind === "chat" ? this.active : undefined;
+		const sole = this.soleAgent();
+		const raw = front && (!sole || sole.id === front.agent) ? this.activeTabDraftContext(front) : {};
+		const filter = this.folderFilter;
+		const filterRoot = filter?.replace(/[\\/]+$/, "");
+		const inFilter = !filter || Boolean(raw.folder && (raw.folder === filter || raw.folder.startsWith(`${filterRoot}/`) || raw.folder.startsWith(`${filterRoot}\\`)));
+		const inherit = inFilter ? raw : {};
+		await this.openDraft({ ...inherit, ...(inherit.base ? { validateBase: true } : {}) });
 	}
 
 	// ---- groups of conversations -----------------------------------------------------------------
