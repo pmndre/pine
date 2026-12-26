@@ -29,7 +29,7 @@ struct PairedWords {
 
 	var notKnown: String { "This phone is no longer known to \(label). Open Pine on \(label) and add this device again." }
 
-	var cut: String { "Could not connect to \(label). The connection to the computer closed before SSH let this phone in." }
+	var cut: String { "Could not connect to \(label). The connection to the computer closed before authentication finished." }
 }
 
 /** Fast first-attempt ICE/signaling budget before retrying with the full `meet`. */

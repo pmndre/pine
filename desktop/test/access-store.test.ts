@@ -9,12 +9,12 @@ import { AccessStore, keyId, memoryVault, newEd25519Key, parseOpenSshEd25519 } f
 test("access store: a host key is made on first use and kept; the machine id is its SHA-256 in base64url", async () => {
 	const vault = memoryVault();
 	const store = await AccessStore.open(vault);
-	const host = store.hostKey();
-	const parsed = parseOpenSshEd25519(host);
+	assert.ok(vault.text, "the key was handed to the vault");
+	const parsed = parseOpenSshEd25519((JSON.parse(vault.text) as { hostKey: string }).hostKey);
+	assert.ok(parsed.publicBlob.equals(store.publicKey()));
 	const expected = createHash("sha256").update(parsed.publicBlob).digest("base64url");
 	assert.equal(store.machineId(), expected);
 	assert.match(store.machineId(), /^[A-Za-z0-9_-]{43}$/);
-	assert.ok(vault.text, "the key was handed to the vault");
 
 	const again = await AccessStore.open(vault);
 	assert.equal(again.machineId(), store.machineId(), "the same key the next time");

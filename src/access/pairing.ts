@@ -17,42 +17,33 @@ import type { NativePairMode } from "./native-codec.ts";
 import { type AccessStore, cleanName, type Device } from "./store.ts";
 
 /** How long a pairing's code works, from the moment it is opened. */
-export const PAIRING_MS = 2 * 60_000;
+const PAIRING_MS = 2 * 60_000;
 /** How long a pairing request waits for the owner's answer. */
-export const ANSWER_MS = 2 * 60_000;
+const ANSWER_MS = 2 * 60_000;
 /** Wrong codes that close a pairing. */
-export const WRONG_CODES = 5;
+const WRONG_CODES = 5;
 /** The name of a device that gave none that can be shown. */
-export const NO_NAME = "Unnamed device";
+const NO_NAME = "Unnamed device";
 /** The prefix of the id a pairing session has in the access server's reports and for `cut`. */
 export const PAIRING_ID = "pairing:";
 /** How long codeless requests are refused after the owner refused one. */
 export const NEARBY_PAUSE_MS = 30_000;
 /** Refusals of codeless requests within `NEARBY_WINDOW_MS` that suspend the announcement for `NEARBY_SUSPEND_MS`. */
-export const NEARBY_REFUSALS = 3;
+const NEARBY_REFUSALS = 3;
 export const NEARBY_WINDOW_MS = 10 * 60_000;
 export const NEARBY_SUSPEND_MS = 60 * 60_000;
 /** How long a codeless session that was let in has to make its request: its place is the only one. */
-export const NEARBY_REQUEST_MS = 10_000;
+const NEARBY_REQUEST_MS = 10_000;
 /** The least time between two codeless sessions let in, so that one that never asks cannot hold the place without a break. */
 export const NEARBY_GAP_MS = 3_000;
 /** A nonce of the announcement: 16 random bytes, base64url. */
 const NONCE = /^[A-Za-z0-9_-]{22}$/;
 
 /** Why a request did not end in a pairing: the owner said no, time ran out, the device left, the owner closed the pairing. */
-export type Ended = "refused" | "expired" | "closed" | "cancelled";
+type Ended = "refused" | "expired" | "closed" | "cancelled";
 
-/**
- * What the owner is asked about: the device's name as plain text, the four digits its screen shows,
- * and how it came: with a pairing's code (`code`), or from the network without one (`nearby`).
- */
-export interface PairingRequest {
-	/** Which question this is: the owner's answer names it, so that it never goes to another one. */
-	id: string;
-	name: string;
-	code: string;
-	kind?: "code" | "nearby";
-}
+import type { PairingRequest } from "./prefs.ts";
+export type { PairingRequest };
 
 /**
  * The owner's decision: true allows the device. `signal` is aborted when the question no longer
@@ -88,25 +79,25 @@ export interface PairingOptions {
 	now?: () => number;
 }
 
-export interface OpenedPairing {
+interface OpenedPairing {
 	link: string;
 	expires: Date;
 }
 
-export interface NativePairRequest {
+interface NativePairRequest {
 	mode: NativePairMode;
 	secret: string;
 	clientKey: Buffer;
 	name: string;
 }
 
-export interface NativePairCodeInfo {
+interface NativePairCodeInfo {
 	code: string;
 	computer: string;
 	service: string;
 }
 
-export type NativePairOutcome =
+type NativePairOutcome =
 	| { ok: true; name: string }
 	| { ok: false; reason: "refused" | "expired" | "not_let_in" };
 

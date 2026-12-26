@@ -101,11 +101,8 @@ class PairedWords(val label: String) {
 	/** The computer did not take the phone's key: it was removed there. */
 	val notKnown: String get() = "This phone is no longer known to $label. Open Pine on $label and add this device again."
 
-	/** The channel closed before SSH let the phone in. */
-	val cut: String get() = "Could not connect to $label. The connection to the computer closed before SSH let this phone in."
-
-	/** The channel went while `pine service` was asked. */
-	val lost: String get() = "The connection to $label was lost while pine there was asked to start."
+	/** The channel closed before authentication finished. */
+	val cut: String get() = "Could not connect to $label. The connection to the computer closed before authentication finished."
 }
 
 /** The servers that help a connection, as the service's configuration names them (`GET /meet/config`); anything that is not a STUN or TURN address is left out. */
@@ -189,7 +186,6 @@ fun meetingService(service: String): String? = httpsOrigin(service)?.first?.take
  */
 class NativeChannelPair internal constructor(
 	private val channel: NativePeerChannel,
-	private val onClose: () -> Unit = {},
 ) : AutoCloseable {
 	private val controlLock = Object()
 	private val bulkLock = Object()
@@ -262,7 +258,6 @@ class NativeChannelPair internal constructor(
 			bulkPending.clear()
 			bulkLock.notifyAll()
 		}
-		onClose()
 	}
 
 	val controlInput: InputStream = object : InputStream() {

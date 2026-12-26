@@ -11,7 +11,7 @@ import { OFFICIAL_SERVICE } from "../src/machines.ts";
 import type { AccessHostOptions, Cipher } from "../../src/access/host.ts";
 import { type RelayServer, type RelayTry, tryRelay } from "../../src/access/peer.ts";
 import { silentUdpPort, startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
-import { startStandIn } from "../electron/access/stand-in.ts";
+import { startStandIn } from "./support/stand-in.ts";
 import type { Device } from "../../src/access/store.ts";
 
 const folders: string[] = [];

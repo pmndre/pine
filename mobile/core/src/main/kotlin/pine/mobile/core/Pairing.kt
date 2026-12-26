@@ -57,7 +57,7 @@ object PairWords {
 	const val REFUSED = "Your computer refused this phone: nothing was kept. To pair it after all, open Pine on your computer and add this device again."
 	const val EXPIRED = "This pairing link has expired or was used already. Open Pine on your computer and add this device again."
 	const val IMPOSTOR = "The computer that answered is not the one this pairing link names: nothing was trusted. Open Pine on your computer and add this device again."
-	const val CUT = "Could not reach your computer to pair with it. The connection to the computer closed before SSH let this phone in."
+	const val CUT = "Could not reach your computer to pair with it. The connection to the computer closed before pairing finished."
 	const val NOT_A_LINK = "That is not a pairing link this phone can read. Open Pine on your computer and add this device again."
 	const val BUSY = "A pairing is open already: cancel it first."
 	/** A codeless request the computer did not let in: not visible, busy with another request, or pausing after a refusal. */

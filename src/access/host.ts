@@ -1,10 +1,9 @@
 // The access host: what joins the meeting service, the peer connection and the access server.
 // It waits at the meeting service under the host key's fingerprint, proves it owns that key,
-// answers each browser's offer with a peer connection, and hands the data channel to the access
+// answers each browser's offer with a peer connection, and hands the data channels to the access
 // server, which is the only thing that speaks to the browser. The meeting service only passes the
-// few messages that set up the connection; what crosses after is SSH, end to end. No Electron
-// here, so that it runs under plain Node in tests and in the web client's smoke: the app's main
-// process hands it its own daemon, a vault that encrypts, and the admission that adds pairing.
+// few messages that set up the connection; what crosses after is `pine-access-v2` over DTLS/SCTP,
+// end to end. No Electron here, so that it runs under plain Node in tests and in the daemon.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -12,7 +11,10 @@ import { verifyPushAction } from "../push-crypto.ts";
 import { createNativeAccessServer, httpDaemonBackend, MAX_CONNECTIONS, type NativeAccessServer, type NativeBackend, type SessionEvent } from "./native.ts";
 import type { NativePairingHandler } from "./pairing.ts";
 import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
+import { ACCESS_FILE } from "./prefs.ts";
 import { AccessStore, type Vault } from "./store.ts";
+
+export { ACCESS_FILE };
 
 /** The text the computer signs before the challenge and the service's address (the meeting's `PROOF_PREFIX`). */
 const PROOF_PREFIX = "pine-meet-v1";
@@ -34,6 +36,19 @@ export interface Cipher {
 	open(bytes: Buffer): string;
 }
 
+/** Atomically writes a private file (`0600`) inside a `0700` parent folder. */
+export function writeAtomic(file: string, data: string | Buffer): void {
+	mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+	const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+	try {
+		writeFileSync(temp, data, { mode: 0o600 });
+		renameSync(temp, file);
+	} catch (e) {
+		rmSync(temp, { force: true });
+		throw e;
+	}
+}
+
 /** The file of browser access in a data folder: written whole, readable by this user only. */
 export function fileVault(file: string, cipher?: Cipher): Vault {
 	return {
@@ -48,21 +63,10 @@ export function fileVault(file: string, cipher?: Cipher): Vault {
 			return cipher ? cipher.open(bytes) : bytes.toString("utf8");
 		},
 		async save(text) {
-			mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-			const temp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-			try {
-				writeFileSync(temp, cipher ? cipher.seal(text) : text, { mode: 0o600 });
-				renameSync(temp, file);
-			} catch (e) {
-				rmSync(temp, { force: true });
-				throw e;
-			}
+			writeAtomic(file, cipher ? cipher.seal(text) : text);
 		},
 	};
 }
-
-/** The name of the file in the data folder: one name for each form, so that one is never read as the other. */
-export const ACCESS_FILE = { plain: "access.json", sealed: "access.bin" };
 
 /** What a pairing handler is constructed from (`createPairing`). */
 export interface PairingContext {
@@ -99,8 +103,6 @@ export interface AccessHostOptions {
 	retry?: { firstMs?: number; maxMs?: number };
 	/** How long a browser may take to open its channel. */
 	peerTimeoutMs?: number;
-	/** Optional handler for verified, paired-device `push_action` frames (falls back to POST /ui/push/action on `daemon`). */
-	onPushAction?: (action: { deviceId: string; sealed: string; machineId: string }) => Promise<{ status: number; body: Record<string, unknown> }>;
 	/**
 	 * The owner's relay server, without its password, which the host reads from its own store (the
 	 * sealed file): every peer connection reserves an address on it, beside the service's STUN servers.
@@ -284,9 +286,7 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 			return send({ t: "push_action_ack", r, status: 403, body: { ok: false, error: "invalid signature" } });
 		}
 		try {
-			const res = options.onPushAction
-				? await options.onPushAction({ deviceId, sealed, machineId })
-				: await callLocalDaemon("/ui/push/action", { deviceId, sealed, machineId });
+			const res = await callLocalDaemon("/ui/push/action", { deviceId, sealed, machineId });
 			send({ t: "push_action_ack", r, status: res.status, body: res.body });
 		} catch {
 			send({ t: "push_action_ack", r, status: 503, body: { ok: false, error: "daemon unreachable" } });

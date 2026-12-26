@@ -61,9 +61,6 @@ class RemoteService internal constructor(
 	/** Whether it is a computer paired by its link, reached over native WebRTC channels. */
 	val paired: Boolean get() = native != null
 
-	/** Whether this paired connection uses the native two-channel `pine-access-v2` protocol. */
-	val isNative: Boolean get() = native != null
-
 	/** Whether the session still stands. */
 	val isOpen: Boolean get() = native?.isOpen ?: (ssh != null && ssh.isConnected && command?.isOpen == true)
 

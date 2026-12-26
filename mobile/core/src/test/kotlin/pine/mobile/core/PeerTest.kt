@@ -67,7 +67,6 @@ class PeerTest {
 	@Test
 	fun `it reaches a paired computer, reads its service line and calls its daemon through it`() {
 		val s = connected()
-		assertTrue(s.isNative)
 		assertEquals("", s.token)
 		assertEquals(host, s.host)
 		assertEquals("Test Mac", s.label)

@@ -1,7 +1,8 @@
-// A WebRTC peer connection for browser access, and its one data channel as a byte stream: the
-// browser makes the offer and the channel labelled `ssh`, the computer answers (`answer`), and SSH runs
-// over the stream as over a socket. No Electron here, so that it runs under plain Node in tests.
-// The signals are the meeting service's `d` values ({sdp} or {ice}), passed through as they are.
+// A WebRTC peer connection for browser access, and its two native data channels (`pine-control`
+// byte stream + `pine-bulk` framed): the client makes the offer and the computer answers
+// (`answer`), running `pine-access-v2` over DTLS/SCTP. No Electron here, so that it runs under
+// plain Node in tests. The signals are the meeting service's `d` values ({sdp} or {ice}), passed
+// through as they are.
 import net from "node:net";
 import { Duplex } from "node:stream";
 import { lookup } from "node:dns/promises";
@@ -26,10 +27,7 @@ import {
 	plainAddress,
 	releaseNdc,
 	requireDatachannel,
-	SCTP_SETTINGS,
 } from "../webrtc.ts";
-
-export { deprioritizeOverlayCandidate, deprioritizeOverlaySdp, isOverlayHostCandidate, PEER_MTU, PIECE, SCTP_SETTINGS };
 
 /** A message for the other peer, in the shape a browser's RTCPeerConnection gives and takes. */
 export type Signal = { sdp: { type: string; sdp: string } } | { ice: { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null } };
@@ -43,7 +41,8 @@ export interface IceServer {
  * How a connection reached the other peer: inside the same network, directly over IPv4 or IPv6, or
  * through the owner's relay (TURN) server.
  */
-export type PeerPath = "lan" | "ipv4" | "ipv6" | "relay";
+import type { PeerPath, RelayTry } from "./prefs.ts";
+export type { PeerPath, RelayTry };
 
 /**
  * A relay (TURN) server of the owner's own: where it is, and the user name and password it takes.
@@ -59,12 +58,10 @@ export interface RelayServer {
 
 /** Message-framed bulk data channel (`pine-bulk`) with bounded SCTP backpressure. */
 export interface BulkChannel {
-	/** Sends one binary frame (`<= PIECE` bytes), waiting while the channel buffer exceeds `HIGH`. */
+	/** Sends one binary frame (`<= PIECE` bytes), waiting while the channel buffer exceeds `BULK_HIGH`. */
 	send(frame: Buffer | Uint8Array): Promise<void>;
 	/** Registers the handler for incoming binary frames (delivers any frames buffered since open). */
 	onMessage(fn: (frame: Buffer) => void): void;
-	/** How many bytes wait in the channel to be sent. */
-	buffered(): number;
 	/** Ends the channel and peer connection. */
 	close(): void;
 }
@@ -82,8 +79,6 @@ export interface Peer {
 	native: Promise<NativeChannels>;
 	/** The path the connection chose, once it is connected. */
 	path(): PeerPath | undefined;
-	/** How many bytes wait in the channel(s) to be sent. */
-	buffered(): number;
 	/** Ends the connection; the other peer's stream ends with it. */
 	close(): void;
 	/** Settles when the connection is closed, from either side. */
@@ -289,7 +284,6 @@ function start(options: PeerOptions, mode: "answer" | "offer-native"): Peer {
 			const pair = pc.getSelectedCandidatePair();
 			return pair ? pathOfPair(pair) : undefined;
 		},
-		buffered: () => (stream?.buffered() ?? 0) + (bulkStream?.buffered() ?? 0),
 		close: () => close(),
 		closed,
 	};
@@ -314,12 +308,11 @@ export function iceServerOf(relay: RelayServer): IceServerConfig {
 }
 
 /**
- * What a try of a relay found. `usable`: it gave this computer an address. `refused`: it answered
+ * What a try of a relay found (defined in `./prefs.ts`). `usable`: it gave this computer an address. `refused`: it answered
  * and gave none, which a TURN server does when the user name or password is wrong (the library does
  * not say which error the server sent, so another refusal reads the same). `silent`: nothing came
  * back in time. `unknown`: its name was not found. `unavailable`: the library cannot run here.
  */
-export type RelayTry = "usable" | "refused" | "silent" | "unknown" | "unavailable";
 
 /**
  * Tries to reserve an address on a relay: a connection of its own that gathers relay candidates
@@ -404,22 +397,66 @@ function nearby(a: string): boolean {
 	return a === "::1" || /^fe[89ab]/.test(a) || (/^f[cd]/.test(a) && !isOverlayAddress(a));
 }
 
+/** Coordinates `onBufferedAmountLow` with a fallback poll for SCTP drain events. */
+class DrainWatcher {
+	#dc: DataChannel;
+	#closed = false;
+	#waiters: Array<{ threshold: number; wake: () => void }> = [];
+	#poll: ReturnType<typeof setInterval> | undefined;
+
+	constructor(dc: DataChannel, low: number) {
+		this.#dc = dc;
+		dc.setBufferedAmountLowThreshold(low);
+		dc.onBufferedAmountLow(() => this.#check());
+	}
+
+	wait(threshold: number, wake: () => void): void {
+		if (this.#closed) return wake();
+		this.#waiters.push({ threshold, wake });
+		if (!this.#poll) {
+			this.#poll = setInterval(() => this.#check(), DRAIN_POLL_MS);
+			this.#poll.unref?.();
+		}
+	}
+
+	#check(): void {
+		const amount = this.#closed ? 0 : this.#dc.bufferedAmount();
+		const pending = this.#waiters;
+		const stay: typeof pending = [];
+		const ready: Array<() => void> = [];
+		for (const w of pending) {
+			if (this.#closed || amount <= w.threshold) ready.push(w.wake);
+			else stay.push(w);
+		}
+		this.#waiters = stay;
+		if (!stay.length && this.#poll) {
+			clearInterval(this.#poll);
+			this.#poll = undefined;
+		}
+		for (const wake of ready) wake();
+	}
+
+	close(): void {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#check();
+	}
+}
+
 /** A data channel as a byte stream: writes cut into pieces, and held while the channel is full. */
 class ChannelStream extends Duplex {
 	#dc: DataChannel;
+	#drain: DrainWatcher;
 	#onGone: () => void;
-	#waiting: (() => void) | undefined;
-	#poll: ReturnType<typeof setInterval> | undefined;
 	#over = false;
 
 	constructor(dc: DataChannel, onGone: () => void) {
 		super({ allowHalfOpen: false });
 		this.#dc = dc;
+		this.#drain = new DrainWatcher(dc, LOW);
 		this.#onGone = onGone;
-		dc.setBufferedAmountLowThreshold(LOW);
-		dc.onBufferedAmountLow(() => this.#resume());
 		// A data channel cannot be paused: what arrives is held by the stream until it is read.
-		// SSH's own windows and native control framing keep that small.
+		// Native control framing keeps that small.
 		dc.onMessage((msg) => {
 			if (!this.#over) this.push(typeof msg === "string" ? Buffer.from(msg) : Buffer.from(msg as ArrayBuffer));
 		});
@@ -435,28 +472,9 @@ class ChannelStream extends Duplex {
 	gone() {
 		if (this.#over) return;
 		this.#over = true;
-		this.#resume();
+		this.#drain.close();
 		// Ended, not destroyed: what arrived before is still read to the end.
 		this.push(null);
-	}
-
-	#waitDrain(threshold: number, go: () => void) {
-		this.#waiting = go;
-		if (this.#poll) clearInterval(this.#poll);
-		this.#poll = setInterval(() => {
-			if (this.#over || this.#dc.bufferedAmount() <= threshold) this.#resume();
-		}, DRAIN_POLL_MS);
-		this.#poll.unref?.();
-	}
-
-	#resume() {
-		if (this.#poll) {
-			clearInterval(this.#poll);
-			this.#poll = undefined;
-		}
-		const go = this.#waiting;
-		this.#waiting = undefined;
-		go?.();
 	}
 
 	override _read() {}
@@ -468,7 +486,7 @@ class ChannelStream extends Duplex {
 			try {
 				while (at < chunk.length) {
 					if (this.#dc.bufferedAmount() > HIGH) {
-						this.#waitDrain(LOW, next);
+						this.#drain.wait(LOW, next);
 						return;
 					}
 					const piece = chunk.subarray(at, at + PIECE);
@@ -490,13 +508,13 @@ class ChannelStream extends Duplex {
 		// Arm the notification before checking the amount: the native sender drains concurrently.
 		this.#dc.setBufferedAmountLowThreshold(0);
 		if (this.#dc.bufferedAmount() === 0) return finish();
-		this.#waitDrain(0, finish);
+		this.#drain.wait(0, finish);
 	}
 
 	override _destroy(error: Error | null, callback: (e: Error | null) => void) {
 		if (!this.#over) {
 			this.#over = true;
-			this.#resume();
+			this.#drain.close();
 			this.#onGone();
 		}
 		callback(error);
@@ -506,20 +524,18 @@ class ChannelStream extends Duplex {
 /** Framed binary channel (`pine-bulk`) with bounded SCTP backpressure. */
 class NativeBulkChannel implements BulkChannel {
 	#dc: DataChannel;
+	#drain: DrainWatcher;
 	#onGone: () => void;
 	#controlBuffered: () => number;
 	#over = false;
 	#handler: ((frame: Buffer) => void) | undefined;
 	#pending: Buffer[] = [];
-	#waiters: Array<() => void> = [];
-	#poll: ReturnType<typeof setInterval> | undefined;
 
 	constructor(dc: DataChannel, onGone: () => void, controlBuffered: () => number = () => 0) {
 		this.#dc = dc;
+		this.#drain = new DrainWatcher(dc, BULK_LOW);
 		this.#onGone = onGone;
 		this.#controlBuffered = controlBuffered;
-		dc.setBufferedAmountLowThreshold(BULK_LOW);
-		dc.onBufferedAmountLow(() => this.#wake());
 		dc.onMessage((msg) => {
 			if (this.#over) return;
 			const frame = typeof msg === "string" ? Buffer.from(msg) : Buffer.from(msg as ArrayBuffer);
@@ -539,10 +555,6 @@ class NativeBulkChannel implements BulkChannel {
 		}
 	}
 
-	buffered(): number {
-		return this.#over ? 0 : this.#dc.bufferedAmount();
-	}
-
 	close(): void {
 		this.#onGone();
 	}
@@ -551,36 +563,13 @@ class NativeBulkChannel implements BulkChannel {
 		if (this.#over) return;
 		this.#over = true;
 		this.#pending.length = 0;
-		this.#wake();
-	}
-
-	#wake(): void {
-		if (this.#poll) {
-			clearInterval(this.#poll);
-			this.#poll = undefined;
-		}
-		if (!this.#waiters.length) return;
-		const list = this.#waiters;
-		this.#waiters = [];
-		for (const fn of list) fn();
-	}
-
-	#waitDrain(): Promise<void> {
-		return new Promise((resolve) => {
-			this.#waiters.push(resolve);
-			if (!this.#poll) {
-				this.#poll = setInterval(() => {
-					if (this.#over || this.#dc.bufferedAmount() <= BULK_LOW) this.#wake();
-				}, DRAIN_POLL_MS);
-				this.#poll.unref?.();
-			}
-		});
+		this.#drain.close();
 	}
 
 	async send(frame: Buffer | Uint8Array): Promise<void> {
 		if (frame.length > PIECE) throw new Error(`bulk frame exceeds ${PIECE} bytes`);
 		while (!this.#over && (this.#dc.bufferedAmount() > BULK_HIGH || this.#controlBuffered() > 0)) {
-			await this.#waitDrain();
+			await new Promise<void>((resolve) => this.#drain.wait(BULK_LOW, resolve));
 		}
 		if (this.#over) throw new Error("the bulk channel is closed");
 		const buf = Buffer.isBuffer(frame) ? frame : Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength);

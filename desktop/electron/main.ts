@@ -1,7 +1,7 @@
 // The app's main process. It owns three things the page must not: the daemon's token, the
 // operating system (windows, menus, dialogs, notifications), and the child that is the daemon
 // when this app had to start one. The page gets a narrow bridge (preload.ts) and nothing else.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, ShareMenu, shell, systemPreferences, Tray } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, type MenuItemConstructorOptions, nativeImage, nativeTheme, Notification, powerMonitor, protocol, safeStorage, screen, session, ShareMenu, shell, systemPreferences, Tray } from "electron";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,10 +14,9 @@ import { handleReleaseFallback } from "../../src/releases.ts";
 import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools } from "../../src/tui/voice.ts";
 import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
-import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "../../src/access/control.ts";
-import { ACCESS_FILE, type Cipher } from "../../src/access/host.ts";
-import { pairAddress } from "../../src/access/nearby.ts";
-import { startStandIn } from "./access/stand-in.ts";
+import type { AccessControl } from "../../src/access/control.ts";
+import type { Cipher } from "../../src/access/host.ts";
+import { ACCESS_FILE, type AccessChange, type AccessPrefs, type AccessState, pairAddress, parseAccessChange, readAccessPrefs } from "../../src/access/prefs.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
 import { callDaemon, cleanDownloadName, DESIGN_CSP, downloadFromDaemon, followEvents, isDownloadPath, mediaFromDaemon, pageCsp, pagePermits, VIEW_CSP } from "./daemon.ts";
@@ -76,13 +75,6 @@ const isWindows = process.platform === "win32";
  */
 const HEADLESS = Boolean(process.env.PINE_DESKTOP_HEADLESS);
 if (HEADLESS && isMac) app.setActivationPolicy("accessory");
-/**
- * Tests only: browser access runs on its stand-in (access/stand-in.ts), which needs no network;
- * the value is how long its phone waits before it uses a pairing's link, in milliseconds. The
- * keychain is Chromium's mock one then, so that a test never writes into the owner's keychain.
- */
-const ACCESS_STAND_IN = process.env.PINE_DESKTOP_ACCESS_STAND_IN;
-if (ACCESS_STAND_IN !== undefined) app.commandLine.appendSwitch("use-mock-keychain");
 // The agent's browser is in this window (browser-host.ts): what goes around its proxy is switched off for the app.
 for (const [name, value] of BROWSER_SWITCHES) app.commandLine.appendSwitch(name, value);
 
@@ -696,12 +688,6 @@ async function refreshEmbeddedHost(): Promise<void> {
 	await browsers.start().catch(() => {});
 	if (quitting || held.get("") !== local || !browsers.url) return;
 	await callDaemon(local, "POST", "/browser/embedded", { host: browsers.url }).catch(() => {});
-	if (ACCESS_STAND_IN !== undefined && access) {
-		const s = await access.state().catch(() => undefined);
-		if (s?.enabled && s.machineId && s.service) {
-			await callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
-		}
-	}
 }
 
 let focusHeartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -974,7 +960,7 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 			for (const ev of events as Array<{ topic?: string; payload?: Record<string, unknown> }>) {
 				const p = ev?.payload ?? {};
 				const topic = ev?.topic;
-				if (envKey === "" && ACCESS_STAND_IN === undefined && typeof topic === "string" && topic.startsWith("access/")) {
+				if (envKey === "" && typeof topic === "string" && topic.startsWith("access/")) {
 					if (topic === "access/changed") refreshAccess = true;
 					else if (topic === "access/paired") {
 						notifyPaired(typeof p.name === "string" && p.name ? p.name : "Device");
@@ -1050,7 +1036,7 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 		connection: (up) => {
 			entry.connected = up;
 			for (const w of windowsForHost(s.host)) if (w.service === s) sendTo(w, "pine:connection", up);
-			if (up && envKey === "" && ACCESS_STAND_IN === undefined) {
+			if (up && envKey === "") {
 				void syncDaemonAccessOnConnect(s);
 			}
 		},
@@ -1152,12 +1138,8 @@ async function media(request: Request): Promise<Response> {
 
 // ---- browser access ----------------------------------------------------------------------------
 
-/** The keychain's encryption (Electron's safe storage), where it can be used. */
+/** The keychain's encryption (Electron's safe storage), where it can be used (legacy vault migration). */
 function keychain(): Cipher | undefined {
-	// Tests only: Linux without a keyring (a test runner's virtual screen) has the plain store Chromium
-	// falls back to, where a Mac's tests have the mock keychain. For the owner it stays refused: a key
-	// "encrypted" with a password everybody knows is not kept safe.
-	if (ACCESS_STAND_IN !== undefined && process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") safeStorage.setUsePlainTextEncryption(true);
 	if (!safeStorage.isEncryptionAvailable()) return undefined;
 	return { seal: (text) => safeStorage.encryptString(text), open: (bytes) => safeStorage.decryptString(bytes) };
 }
@@ -1198,36 +1180,15 @@ function notifyAsked(request: { name: string; code: string }): void {
 
 /**
  * Browser access client (ADR 0014, Rule 10):
- * - In normal operation, the Pine daemon owns the AccessHost (`src/access/daemon.ts`) so mobile
- *   and web clients stay connected even when Pine Desktop quits; Electron is a thin control-API
- *   client over `/access/*` with one-time automatic migration of legacy `userData/access.bin`.
- * - Under `ACCESS_STAND_IN` (headless desktop smoke tests), runs the local stand-in controller.
+ * The Pine daemon owns the AccessHost (`src/access/daemon.ts`) so mobile and web clients stay
+ * connected even when Pine Desktop quits; Electron is a thin control-API client over `/access/*`
+ * with one-time automatic migration of legacy `userData/access.bin`.
  */
 let access: AccessControl | undefined;
-let accessPowerBlocker: number | undefined;
 let legacyAccessMigrated = false;
 let legacyAccessMigrating: Promise<void> | undefined;
 
-/** Prevents macOS App Nap / OS suspension while Remote Access is actively listening for phones. */
-function syncAccessPowerBlocker(active: boolean): void {
-	if (active) {
-		if (accessPowerBlocker === undefined) {
-			try {
-				accessPowerBlocker = powerSaveBlocker.start("prevent-app-suspension");
-			} catch {}
-		}
-		return;
-	}
-	if (accessPowerBlocker !== undefined) {
-		try {
-			if (powerSaveBlocker.isStarted(accessPowerBlocker)) powerSaveBlocker.stop(accessPowerBlocker);
-		} catch {}
-		accessPowerBlocker = undefined;
-	}
-}
-
 function broadcastAccessState(s: AccessState): void {
-	syncAccessPowerBlocker(s.enabled && s.status !== "off");
 	for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
 }
 
@@ -1243,7 +1204,7 @@ function daemonAccessError(data: unknown, fallback: string): Error {
  * into the daemon's `<home>/data/access/` store so existing paired devices need zero re-pairing.
  */
 async function migrateLegacyAccess(local: Service): Promise<void> {
-	if (legacyAccessMigrated || ACCESS_STAND_IN !== undefined) return;
+	if (legacyAccessMigrated) return;
 	if (legacyAccessMigrating) return legacyAccessMigrating;
 	const work = (async () => {
 		const sealedPath = path.join(app.getPath("userData"), ACCESS_FILE.sealed);
@@ -1286,7 +1247,7 @@ async function migrateLegacyAccess(local: Service): Promise<void> {
 }
 
 async function refreshDaemonAccessState(local?: Service, opts?: { notifyAsked?: boolean }): Promise<AccessState | undefined> {
-	if (quitting || ACCESS_STAND_IN !== undefined) return undefined;
+	if (quitting) return undefined;
 	const svc = local ?? held.get("");
 	if (!svc || svc.host) return undefined;
 	const r = await callDaemon(svc, "GET", "/access/state");
@@ -1325,12 +1286,9 @@ function createDaemonAccessProxy(): AccessControl {
 		},
 		async stop(): Promise<void> {
 			// Never stop the daemon's AccessHost when Electron closes so phones stay connected.
-			syncAccessPowerBlocker(false);
 		},
 		async state(): Promise<AccessState> {
-			const st = await call<AccessState>("GET", "/access/state");
-			syncAccessPowerBlocker(st.enabled && st.status !== "off");
-			return st;
+			return call<AccessState>("GET", "/access/state");
 		},
 		async set(change: AccessChange): Promise<AccessState> {
 			if (typeof change.openAtLogin === "boolean") {
@@ -1367,39 +1325,7 @@ function createDaemonAccessProxy(): AccessControl {
 }
 
 function startAccess(): void {
-	if (ACCESS_STAND_IN !== undefined) {
-		access = createAccessControl({
-			folder: app.getPath("userData"),
-			cipher: keychain,
-			prefs: {
-				read: () => prefs.access,
-				write: (next) => {
-					prefs.access = next;
-					savePrefs();
-				},
-			},
-			daemon: async () => {
-				const s = await hold(undefined);
-				return JSON.stringify({ base: s.base, token: s.token, mode: s.mode, started: s.started, home: s.home, version: s.version });
-			},
-			loginItem: (open) => app.setLoginItemSettings({ openAtLogin: open }),
-			paired: (device) => notifyPaired(device.name),
-			changed: (s) => {
-				broadcastAccessState(s);
-				if (s.enabled && s.machineId && s.service) {
-					const local = held.get("");
-					if (local && !local.host) {
-						void callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
-					}
-				}
-			},
-			asked: notifyAsked,
-			announce: undefined,
-			start: (options) => startStandIn({ ...options, waitMs: Number(ACCESS_STAND_IN) || undefined }),
-		});
-	} else {
-		access = createDaemonAccessProxy();
-	}
+	access = createDaemonAccessProxy();
 	accessStarted = access.start();
 }
 
@@ -1440,26 +1366,10 @@ const pendingAddresses: string[] = [];
 
 /** Where the app is the system's handler of `pine:`: a packed app, or a checkout that asks for it. Never in a test. */
 function registerScheme(): void {
-	if (HEADLESS || ACCESS_STAND_IN !== undefined || process.env.PINE_DESKTOP_DATA) return;
+	if (HEADLESS || process.env.PINE_DESKTOP_DATA) return;
 	if (app.isPackaged) app.setAsDefaultProtocolClient("pine");
 	// From a checkout the program is Electron's, which is given the app's folder to open.
 	else if (process.env.PINE_DESKTOP_PROTOCOL) app.setAsDefaultProtocolClient("pine", process.execPath, [APP_ROOT]);
-}
-
-/** What the page may ask to change, value by value. */
-function accessChange(raw: unknown): AccessChange {
-	const said = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-	const relay = said.relay && typeof said.relay === "object" ? (said.relay as Record<string, unknown>) : undefined;
-	const text = (value: unknown) => (typeof value === "string" ? value.slice(0, 400) : undefined);
-	return {
-		...(typeof said.enabled === "boolean" ? { enabled: said.enabled } : {}),
-		...(typeof said.visible === "boolean" ? { visible: said.visible } : {}),
-		...(typeof said.openAtLogin === "boolean" ? { openAtLogin: said.openAtLogin } : {}),
-		...(typeof said.service === "string" ? { service: said.service.slice(0, 400) } : {}),
-		...(typeof said.testServices === "boolean" ? { testServices: said.testServices } : {}),
-		// The relay's password passes here once, to the sealed file, and is never sent back to the page.
-		...(relay && typeof relay.address === "string" ? { relay: { address: relay.address.slice(0, 400), username: text(relay.username), password: text(relay.password) } } : {}),
-	};
 }
 
 const accessOn = () => {
@@ -2020,7 +1930,6 @@ async function installUpdate(): Promise<void> {
 		...ours.map(([, s]) => s.stop(true)),
 		...others.map(([, s]) => letGo(s)),
 	];
-	syncAccessPowerBlocker(false);
 	if (access) stopping.push(access.stop());
 	await Promise.allSettled(stopping);
 	if (isMac && targetVersion && Notification.isSupported()) {
@@ -2577,7 +2486,7 @@ function wire(): void {
 	});
 	// Browser access: its state, and the owner's changes to it.
 	handle("pine:access", async (w) => accessForWindow(await accessOn().state(), w));
-	handle("pine:access-set", async (w, change: unknown) => accessForWindow(await accessOn().set(accessChange(change)), w));
+	handle("pine:access-set", async (w, change: unknown) => accessForWindow(await accessOn().set(parseAccessChange(change)), w));
 	handle("pine:access-pair", () => accessOn().openPairing());
 	handle("pine:access-cancel", () => accessOn().cancelPairing());
 	// The link of the open pairing, put on the clipboard here: the page is never told the link, so it cannot copy it itself.
@@ -3201,10 +3110,6 @@ else {
 		streams.clear();
 		// The connections to other machines end with the app, and a pine one started there with it.
 		const going = [...held.values()].map(letGo);
-		// Browser access can still own peers when the app only attached to a daemon.
-		// `installUpdate()` already stopped it before calling `updater.install()` so `before-quit`
-		// never prevents `autoUpdater.quitAndInstall()`.
-		syncAccessPowerBlocker(false);
 		if (access && !installing) going.push(access.stop());
 		if (!going.length) return;
 		// A daemon this app started ends with it, as the terminal UI's does: its agents are stopped

@@ -76,10 +76,6 @@ public final class HeldRemote: @unchecked Sendable {
 	private let batch: Duration
 	/** What is kept for a paired computer, read again at each connection (it is paired anew, say). */
 	private let paired: @Sendable () -> PairedComputer?
-	/** Whether the app is currently paused in the background (skip unsolicited background reconnects). */
-	private let isPaused: @Sendable () -> Bool
-	/** Notified when an automatic reconnect (`again`) brings back a live session. */
-	private let onReconnected: @Sendable (RemoteService) -> Void
 	/** Optional owner-level handler when the live session dies (replaces internal `again` so reconnects stay cancellable). */
 	private let onDead: (@Sendable (RemoteService) -> Void)?
 	private let turn = Turn()
@@ -97,8 +93,6 @@ public final class HeldRemote: @unchecked Sendable {
 		retry: Duration = .seconds(1),
 		batch: Duration = .milliseconds(24),
 		paired: @escaping @Sendable () -> PairedComputer? = { nil },
-		isPaused: @escaping @Sendable () -> Bool = { false },
-		onReconnected: @escaping @Sendable (RemoteService) -> Void = { _ in },
 		onDead: (@Sendable (RemoteService) -> Void)? = nil
 	) {
 		self.remote = remote
@@ -108,8 +102,6 @@ public final class HeldRemote: @unchecked Sendable {
 		self.retry = retry
 		self.batch = batch
 		self.paired = paired
-		self.isPaused = isPaused
-		self.onReconnected = onReconnected
 		self.onDead = onDead
 	}
 
@@ -150,7 +142,7 @@ public final class HeldRemote: @unchecked Sendable {
 					guard let self, !self.lock.withLock({ self.stopped }) else { return }
 					if let onDead = self.onDead {
 						onDead(s)
-					} else if !self.isPaused() {
+					} else {
 						Task.detached { await self.again(s) }
 					}
 				}
@@ -162,7 +154,7 @@ public final class HeldRemote: @unchecked Sendable {
 				if let self, !self.lock.withLock({ self.stopped }) {
 					if let onDead = self.onDead {
 						onDead(s)
-					} else if !self.isPaused() {
+					} else {
 						Task.detached { await self.again(s) }
 					}
 				}
@@ -183,16 +175,15 @@ public final class HeldRemote: @unchecked Sendable {
 
 	private func again(_ lost: RemoteService) async {
 		let go = await turn.run { () -> Bool in
-			guard !self.lock.withLock({ self.stopped }), !self.isPaused(), self.service === lost else { return false }
+			guard !self.lock.withLock({ self.stopped }), self.service === lost else { return false }
 			await self.letGo(dead: true)
 			return true
 		}
 		guard go else { return }
 		do {
-			let s = try await ensure()
-			if !lock.withLock({ stopped }) { onReconnected(s) }
+			_ = try await ensure()
 		} catch {
-			if !lock.withLock({ stopped }) && !isPaused() { failed(error) }
+			if !lock.withLock({ stopped }) { failed(error) }
 		}
 	}
 

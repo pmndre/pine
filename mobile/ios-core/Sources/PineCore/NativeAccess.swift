@@ -43,13 +43,6 @@ func blobKeyId(_ blob: Data) -> String {
 	base64UrlEncode(Data(SHA256.hash(data: blob)))
 }
 
-private func base64UrlEncode(_ data: Data) -> String {
-	data.base64EncodedString()
-		.replacingOccurrences(of: "+", with: "-")
-		.replacingOccurrences(of: "/", with: "_")
-		.replacingOccurrences(of: "=", with: "")
-}
-
 private func base64UrlDecode(_ text: String) -> Data? {
 	guard !text.isEmpty else { return nil }
 	var s = text
@@ -157,19 +150,22 @@ private func parseHeaders(_ obj: Any?) -> [String: String] {
 	return out
 }
 
-private func parseJsonBody(_ bytes: [UInt8]) -> Any {
-	if bytes.isEmpty { return [String: Any]() }
-	return (try? JSONSerialization.jsonObject(with: Data(bytes), options: [.fragmentsAllowed])) ?? [String: Any]()
+private struct HostHello {
+	let hostBlob: Data
+	let hostNonce: String
+	let keyId: String
 }
 
-private func cleanMediaRange(_ header: String?) -> String? {
-	guard let header else { return nil }
-	let trimmed = header.trimmingCharacters(in: .whitespaces)
-	return wholeMatch(#"bytes=[0-9]{0,15}-[0-9]{0,15}"#, trimmed) != nil && trimmed != "bytes=-" ? trimmed : nil
-}
-
-private func plainMedia(_ status: Int, _ text: String, _ extra: [String: String] = [:]) -> MediaAnswer {
-	MediaAnswer(status: status, headers: ["content-type": "text/plain; charset=utf-8"].merging(extra) { $1 }, body: .of(Array(text.utf8)))
+private func parseHostHello(_ hello: [String: Any]) -> HostHello? {
+	guard hello["t"] as? String == "hello",
+	      jsonInt(hello["v"]) == NATIVE_VERSION,
+	      let hostKeyB64 = hello["key"] as? String, !hostKeyB64.isEmpty,
+	      let hostNonce = hello["nonce"] as? String, !hostNonce.isEmpty,
+	      let hostBlob = Data(base64Encoded: hostKeyB64),
+	      parseEd25519Blob(hostBlob) != nil else {
+		return nil
+	}
+	return HostHello(hostBlob: hostBlob, hostNonce: hostNonce, keyId: blobKeyId(hostBlob))
 }
 
 /** Incremental `[u32be length][utf8 json]` frame reader over `pine-control`. */
@@ -924,7 +920,7 @@ final class NativeAccessClient: @unchecked Sendable {
 			}
 			let ok = (200...299).contains(reply.status)
 			if reply.type.hasPrefix("application/json") {
-				return CallResult(ok: ok, status: reply.status, data: parseJsonBody(bytes))
+				return CallResult(ok: ok, status: reply.status, data: parsed(bytes))
 			}
 			return CallResult(ok: ok, status: reply.status, data: ["mime": reply.type, "base64": Data(bytes).base64EncodedString()])
 		} catch {
@@ -972,7 +968,7 @@ final class NativeAccessClient: @unchecked Sendable {
 		      MEDIA.contains(where: { wholeMatch($0, path) != nil }),
 		      (search.isEmpty || search.hasPrefix("?")),
 		      !unsafeText(target) else {
-			return plainMedia(404, "not found")
+			return plain(404, "not found")
 		}
 		let id = allocateId()
 		let promise = OneShot<MediaHead>()
@@ -989,7 +985,7 @@ final class NativeAccessClient: @unchecked Sendable {
 			pendingReqs[id] = pending
 			return true
 		}
-		guard registered else { return plainMedia(404, "not found") }
+		guard registered else { return plain(404, "not found") }
 		do {
 			var req: [String: Any] = [
 				"t": "req",
@@ -998,26 +994,26 @@ final class NativeAccessClient: @unchecked Sendable {
 				"url": target,
 				"kind": "media",
 			]
-			if let clean = cleanMediaRange(range) { req["range"] = clean }
+			if let clean = plainRange(range) { req["range"] = clean }
 			try await sendControl(req)
 			let head = try await promise.awaitValue(within: readLimit)
 			if head.status == 416 {
 				head.body.close()
 				var extra = ["accept-ranges": "bytes"]
 				if let cr = head.headers["content-range"] { extra["content-range"] = cr }
-				return plainMedia(416, "not there", extra)
+				return plain(416, "not there", extra)
 			}
 			if head.status == 415 {
 				head.body.close()
-				return plainMedia(415, "not shown")
+				return plain(415, "not shown")
 			}
 			guard (200...299).contains(head.status) else {
 				head.body.close()
-				return plainMedia(404, "not found")
+				return plain(404, "not found")
 			}
 			guard mediaShown(status: head.status, contentType: head.type) == 200 else {
 				head.body.close()
-				return plainMedia(415, "not shown")
+				return plain(415, "not shown")
 			}
 			var headers = mediaHeaders(contentType: head.type, contentLength: head.headers["content-length"])
 			if let ar = head.headers["accept-ranges"] { headers["accept-ranges"] = ar }
@@ -1026,7 +1022,7 @@ final class NativeAccessClient: @unchecked Sendable {
 		} catch {
 			_ = lock.withLock { pendingReqs.removeValue(forKey: id) }
 			cancelReq()
-			return plainMedia(404, "not found")
+			return plain(404, "not found")
 		}
 	}
 
@@ -1166,19 +1162,13 @@ final class NativeAccessClient: @unchecked Sendable {
 
 		do {
 			let reader = ControlFrameReader(pair.controlStream)
-			guard let hello = try await reader.next(),
-			      hello["t"] as? String == "hello",
-			      jsonInt(hello["v"]) == NATIVE_VERSION,
-			      let hostKeyB64 = hello["key"] as? String, !hostKeyB64.isEmpty,
-			      let hostNonce = hello["nonce"] as? String, !hostNonce.isEmpty,
-			      let hostBlob = Data(base64Encoded: hostKeyB64),
-			      parseEd25519Blob(hostBlob) != nil else {
+			guard let helloFrame = try await reader.next(), let hello = parseHostHello(helloFrame) else {
 				throw RemoteError("ssh", words.cut, passing: true)
 			}
-
-			let seenId = blobKeyId(hostBlob)
-			if seenId != machineId {
-				let seenFp = pairedFingerprint(seenId) ?? "SHA256:\(seenId)"
+			let hostBlob = hello.hostBlob
+			let hostNonce = hello.hostNonce
+			if hello.keyId != machineId {
+				let seenFp = pairedFingerprint(hello.keyId) ?? "SHA256:\(hello.keyId)"
 				throw RemoteError("ssh", words.changed(was: expectedFp, seen: seenFp), hostKey: HostKeyRefusal(host: host, port: 0, fingerprint: seenFp, changed: true))
 			}
 
@@ -1239,7 +1229,7 @@ final class NativeAccessClient: @unchecked Sendable {
  * Always closes `pair` before returning.
  */
 func pairNative(
-	pair: NativeChannelPair,
+	pair: any NativeChannels,
 	machineId: String,
 	mode: NativePairMode,
 	secret: String,
@@ -1292,20 +1282,16 @@ func pairNative(
 	var sawHello = false
 	do {
 		let reader = ControlFrameReader(pair.controlStream)
-		guard let hello = try await reader.next() else {
+		guard let helloFrame = try await reader.next() else {
 			if gate.isCancelled || cancel?.isCancelled == true { return .cancelled }
 			return .closed(beforeHello: true)
 		}
 		sawHello = true
-		guard hello["t"] as? String == "hello",
-		      jsonInt(hello["v"]) == NATIVE_VERSION,
-		      let hostKeyB64 = hello["key"] as? String, !hostKeyB64.isEmpty,
-		      let hostNonce = hello["nonce"] as? String, !hostNonce.isEmpty,
-		      let hostBlob = Data(base64Encoded: hostKeyB64),
-		      parseEd25519Blob(hostBlob) != nil,
-		      blobKeyId(hostBlob) == machineId else {
+		guard let hello = parseHostHello(helloFrame), hello.keyId == machineId else {
 			return .impostor
 		}
+		let hostBlob = hello.hostBlob
+		let hostNonce = hello.hostNonce
 
 		let clientNonce = randomNonce()
 		let clientBlob: Data
@@ -1373,6 +1359,8 @@ func pairNative(
 				onCode(code, computer.isEmpty ? nil : computer)
 			} else if t == "pair_end" {
 				if msg["ok"] as? Bool == true {
+					// Never accept `ok: true` without a host-signed `pair_code` proving host key ownership.
+					guard sawCode else { return .impostor }
 					let named = cleanName(msg["name"] as? String ?? "")
 					return .allowed(name: named.isEmpty ? YOUR_COMPUTER : named)
 				}

@@ -87,7 +87,6 @@ struct PeerTests {
 			}
 			let s = try await rig.connected()
 			#expect(s.paired)
-			#expect(s.isNative)
 			#expect(s.host == "paired:\(rig.host.machineId)")
 			#expect(s.label == "Test Mac")
 			#expect(s.token == "")

@@ -9,16 +9,14 @@ import {
 	BULK_DATA,
 	BULK_END,
 	BULK_ERROR,
-	BULK_HEADER_BYTES,
 	BULK_INITIAL_CREDIT,
 	ControlFrameReader,
 	INLINE_LIMIT,
-	MAX_CONTROL_FRAME,
 	MAX_INFLIGHT,
 	NATIVE_PROTOCOL_VERSION,
 	type NativeInfo,
-	type NativePairMode,
 	clientTranscript,
+	concatBytes,
 	decodeBulkFrame,
 	encodeBulkFrame,
 	encodeControlFrame,
@@ -32,45 +30,27 @@ import { cleanName, pairedFingerprint, type PairAnswer } from "./pairing.ts";
 import type { NativeTransport, OpenNativeStream } from "./peer.ts";
 import { daemonPath, MEDIA_MAX } from "./protocol.ts";
 import { base64, publicKeyBlob, SshRefused } from "./ssh.ts";
-import { CALL_MS, gunzipBounded, MediaRefused } from "./tunnel.ts";
-
-export {
-	BULK_ACK_STEP,
-	BULK_CHUNK_MAX,
-	BULK_DATA,
-	BULK_END,
-	BULK_ERROR,
-	BULK_HEADER_BYTES,
-	BULK_INITIAL_CREDIT,
-	INLINE_LIMIT,
-	MAX_CONTROL_FRAME,
-	NATIVE_PROTOCOL_VERSION,
-	type NativeInfo,
-	type NativePairMode,
-	clientTranscript,
-	decodeBulkFrame,
-	encodeBulkFrame,
-	encodeControlFrame,
-	hostPairTranscript,
-	hostTranscript,
-	pairTranscript,
-	parseEd25519Blob,
-};
+import {
+	CALL_MS,
+	callError,
+	checkMediaHead,
+	decodeCallResponse,
+	decodeDownloadResponse,
+	downloadTooLarge,
+	mediaTooLarge,
+	NoAnswer,
+} from "./tunnel.ts";
 
 /** Background `ping`/`pong` heartbeat cadence, timeout, and consecutive miss tolerance. */
-export const PING_INTERVAL_MS = 4_000;
-export const PING_TIMEOUT_MS = 4_000;
+const PING_INTERVAL_MS = 4_000;
+const PING_TIMEOUT_MS = 4_000;
 const PING_MAX_MISSES = 2;
 
 const MAX_CREDIT_GRANT = 4 * 1024 * 1024;
 const AUTH_TIMEOUT_MS = 10_000;
-const RANGE_CHECK = /^bytes=([0-9]{0,15})-([0-9]{0,15})$/;
-const SHOWN_MIME = /^(image|video|audio)\//;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-class NoAnswer extends Error {}
 
 function base64UrlEncode(bytes: Uint8Array): string {
 	return base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -100,7 +80,7 @@ function randomNonce(): string {
 }
 
 /** Stable base64url SHA-256 key id of a 51-byte `ssh-ed25519` public key blob. */
-export async function blobKeyId(blob: Uint8Array): Promise<string> {
+async function blobKeyId(blob: Uint8Array): Promise<string> {
 	const copy = new Uint8Array(blob.length);
 	copy.set(blob);
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", copy));
@@ -127,14 +107,30 @@ async function signEd25519(privateKey: CryptoKey, data: Uint8Array<ArrayBuffer>)
 	return new Uint8Array(await crypto.subtle.sign("Ed25519", privateKey, data));
 }
 
-function joinChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
-	const out = new Uint8Array(total);
-	let at = 0;
-	for (const chunk of chunks) {
-		out.set(chunk, at);
-		at += chunk.length;
+/** Verifies a host `hello` frame against the pinned `machineId` / `expectedFp` before sending any client key. */
+async function verifyHello(
+	msg: Record<string, unknown>,
+	machineId: string,
+	expectedFp: string,
+	forPairing: boolean,
+): Promise<{ hostBlob: Uint8Array<ArrayBuffer>; hostNonce: string; seenFp: string }> {
+	if (msg.v !== NATIVE_PROTOCOL_VERSION || typeof msg.key !== "string" || typeof msg.nonce !== "string" || !msg.nonce || msg.nonce.length > 128) {
+		throw forPairing ? new SshRefused("host-key", "Unexpected pairing hello from computer.") : new Error("unexpected hello frame");
 	}
-	return out;
+	const hostBlob = base64Decode(msg.key);
+	if (!hostBlob || !parseEd25519Blob(hostBlob)) {
+		throw forPairing ? new SshRefused("host-key", "Computer sent an invalid Ed25519 host key.") : new Error("unexpected hello frame");
+	}
+	const seenId = await blobKeyId(hostBlob);
+	const seenFp = pairedFingerprint(seenId);
+	if (seenId !== machineId || seenFp !== expectedFp) {
+		throw new SshRefused(
+			"host-key",
+			forPairing ? "Computer host key did not match the pairing link." : `The server's host key is ${seenFp}, not the confirmed ${expectedFp}.`,
+			seenFp,
+		);
+	}
+	return { hostBlob, hostNonce: msg.nonce, seenFp };
 }
 
 export type NativeConnectOptions = {
@@ -146,38 +142,35 @@ export type NativeConnectOptions = {
 	hostFingerprint?: string;
 	/** Non-extractable WebCrypto Ed25519 device key pair. */
 	key: CryptoKeyPair;
-	/** Handshake timeout after transport opens (ms); default 20 s. */
+	/** Handshake timeout after transport opens (ms); default 10 s. */
 	handshakeMs?: number;
-	/** Background `ping`/`pong` heartbeat interval (ms); default 3 s (0 disables). */
+	/** Background `ping`/`pong` heartbeat interval (ms); default 4 s (0 disables). */
 	pingIntervalMs?: number;
-	/** Background `ping`/`pong` heartbeat timeout (ms); default 6 s. */
+	/** Background `ping`/`pong` heartbeat timeout (ms); default 4 s. */
 	pingTimeoutMs?: number;
 };
 
-export type NativeRequestOptions = {
-	method: "GET" | "POST" | "HEAD";
+type NativeRequestOptions = {
+	method: "GET" | "POST";
 	url: string;
 	body?: unknown;
 	gzip?: boolean;
 	kind?: "api" | "media" | "download";
-	range?: string;
 	max?: number;
 	tooLarge?: () => Error;
 	check?: (head: { status: number; type: string; encoding?: string; length?: number; headers: Record<string, string> }) => void;
 	deadlineMs?: number;
-	signal?: AbortSignal;
 };
 
-export type NativeRawResponse = {
+type NativeRawResponse = {
 	status: number;
 	type: string;
 	encoding?: string;
 	headers: Record<string, string>;
 	body: Uint8Array<ArrayBuffer>;
-	viaBulk: boolean;
 };
 
-export type NativeEventHandlers = {
+type NativeEventHandlers = {
 	after?: number;
 	onLastId?(id: number): void;
 	batch(events: unknown[]): void;
@@ -187,20 +180,11 @@ export type NativeEventHandlers = {
 
 export type NativeAccessClient = {
 	readonly info: NativeInfo;
-	ping(timeoutMs?: number): Promise<number>;
 	probe(timeoutMs?: number): Promise<boolean>;
 	setPaused?(paused: boolean): void;
-	request(req: NativeRequestOptions): Promise<NativeRawResponse>;
 	call(method: string, url: string, body?: unknown, ms?: number): Promise<{ ok: boolean; status: number; data: any }>;
-	media(
-		target: string,
-		options?: { max?: number; range?: string; signal?: AbortSignal; deadlineMs?: number },
-	): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer>; status: number; headers: Record<string, string> }>;
-	download(
-		target: string,
-		body: unknown,
-		options?: { max?: number; signal?: AbortSignal; deadlineMs?: number },
-	): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer>; disposition?: string }>;
+	media(target: string, max?: number): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer> }>;
+	download(target: string, body: unknown, max?: number): Promise<{ type: string; bytes: Uint8Array<ArrayBuffer>; disposition?: string }>;
 	events(signal: AbortSignal, on: NativeEventHandlers): void;
 	close(): void;
 	readonly closed: Promise<void>;
@@ -382,8 +366,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 						type: st.type,
 						encoding: st.encoding,
 						headers: st.headers,
-						body: joinChunks(st.chunks, st.size),
-						viaBulk: true,
+						body: concatBytes(st.chunks, st.size),
 					});
 				}
 			} else if (flags === BULK_ERROR) {
@@ -471,7 +454,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 		const request = (req: NativeRequestOptions): Promise<NativeRawResponse> =>
 			new Promise<NativeRawResponse>((res, rej) => {
 				if (closed) return rej(new Error("native access connection closed"));
-				if (req.signal?.aborted) return rej(req.signal.reason instanceof Error ? req.signal.reason : new Error("request aborted"));
 
 				let rawBody: Uint8Array<ArrayBuffer> | undefined;
 				if (req.body !== undefined) {
@@ -489,18 +471,13 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				let uploadWake: (() => void) | undefined;
 
-				const cleanup = () => {
+				const finish = (err?: Error, value?: NativeRawResponse) => {
+					if (done) return;
+					done = true;
 					if (timer !== undefined) {
 						clearTimeout(timer);
 						timer = undefined;
 					}
-					req.signal?.removeEventListener("abort", onAbort);
-				};
-
-				const finish = (err?: Error, value?: NativeRawResponse) => {
-					if (done) return;
-					done = true;
-					cleanup();
 					const entry = pendingReqs.get(id);
 					pendingReqs.delete(id);
 					if (entry?.streamId !== undefined) activeBulk.delete(entry.streamId);
@@ -521,9 +498,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 					}
 					finish(err);
 				};
-
-				const onAbort = () => cancel(req.signal?.reason instanceof Error ? req.signal.reason : new Error("request aborted"));
-				req.signal?.addEventListener("abort", onAbort, { once: true });
 
 				if (req.deadlineMs !== undefined) {
 					const ms = req.deadlineMs;
@@ -549,7 +523,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 							bodyStream,
 							...(req.gzip ? { gzip: true } : {}),
 							...(req.kind ? { kind: req.kind } : {}),
-							...(req.range ? { range: req.range } : {}),
 						});
 						void (async () => {
 							const creditState: { credit: number; wake?: () => void } = { credit: BULK_INITIAL_CREDIT };
@@ -588,7 +561,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 							...(req.body !== undefined ? { body: req.body } : {}),
 							...(req.gzip ? { gzip: true } : {}),
 							...(req.kind ? { kind: req.kind } : {}),
-							...(req.range ? { range: req.range } : {}),
 						});
 					}
 				} catch (e) {
@@ -600,7 +572,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 			get info() {
 				return info;
 			},
-			ping,
 			async probe(timeoutMs = 1_500): Promise<boolean> {
 				if (closed) return false;
 				try {
@@ -611,7 +582,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 				}
 			},
 			setPaused,
-			request,
 			async call(method: string, url: string, body?: unknown, ms = CALL_MS): Promise<{ ok: boolean; status: number; data: any }> {
 				if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !daemonPath(url)) {
 					return { ok: false, status: 400, data: { error: "not a call of the control API" } };
@@ -619,52 +589,24 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 				if (closed) return { ok: false, status: 0, data: { error: "pine does not answer (connection closed)" } };
 				try {
 					const reply = await request({ method, url, body, gzip: true, kind: "api", deadlineMs: ms, max: MEDIA_MAX });
-					const got = /\bgzip\b/i.test(reply.encoding ?? "") && reply.body.length ? await gunzipBounded(reply.body, MEDIA_MAX) : reply.body;
-					const ok = reply.status >= 200 && reply.status < 300;
-					if (reply.type.startsWith("application/json")) {
-						let data: unknown = {};
-						try {
-							data = JSON.parse(decoder.decode(got));
-						} catch {}
-						return { ok, status: reply.status, data };
-					}
-					return { ok, status: reply.status, data: { mime: reply.type, base64: base64(got) } };
+					return await decodeCallResponse(reply.status, reply.type, reply.encoding, reply.body);
 				} catch (e) {
-					if (e instanceof NoAnswer) {
-						return { ok: false, status: 0, data: { error: `pine does not answer (${e.message}). Its daemon on that machine may be stuck: try again, or Disconnect and connect again.` } };
-					}
-					return { ok: false, status: 0, data: { error: `pine does not answer (${e instanceof Error ? e.message : e})` } };
+					return callError(e);
 				}
 			},
-			async media(target, opts = {}) {
-				const max = opts.max ?? MEDIA_MAX;
-				const rawRange = opts.range?.trim();
-				const cleanRange = rawRange && RANGE_CHECK.test(rawRange) && rawRange !== "bytes=-" ? rawRange : undefined;
-				const tooLarge = () => new MediaRefused(`not shown: it is larger than ${Math.round(max / 1024 / 1024)} MB`);
+			async media(target, max = MEDIA_MAX) {
 				const reply = await request({
 					method: "GET",
 					url: target,
 					kind: "media",
-					range: cleanRange,
 					max,
-					tooLarge,
-					signal: opts.signal,
-					deadlineMs: opts.deadlineMs,
-					check(head) {
-						if (head.status < 200 || head.status > 299) throw new MediaRefused("not found");
-						const lower = head.type.trim().toLowerCase();
-						if (!SHOWN_MIME.test(lower) || lower.startsWith("image/svg")) {
-							throw new MediaRefused("not shown: it is not a picture, a video or a sound");
-						}
-						const len = head.length ?? Number(head.headers["content-length"]);
-						if (Number.isFinite(len) && len > max) throw tooLarge();
-					},
+					tooLarge: () => mediaTooLarge(max),
+					check: (head) => checkMediaHead(head.status, head.type, head.length ?? Number(head.headers["content-length"]), max),
 				});
-				return { type: reply.type, bytes: reply.body, status: reply.status, headers: reply.headers };
+				return { type: reply.type, bytes: reply.body };
 			},
-			async download(target, body, opts = {}) {
-				const max = opts.max ?? MEDIA_MAX;
-				const tooLarge = () => new Error(`download failed: larger than ${Math.round(max / 1024 / 1024)} MB`);
+			async download(target, body, max = MEDIA_MAX) {
+				const tooLarge = () => downloadTooLarge(max);
 				const reply = await request({
 					method: "POST",
 					url: target,
@@ -672,29 +614,12 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 					kind: "download",
 					max,
 					tooLarge,
-					signal: opts.signal,
-					deadlineMs: opts.deadlineMs,
 					check(head) {
 						const len = head.length ?? Number(head.headers["content-length"]);
 						if (Number.isFinite(len) && len > max) throw tooLarge();
 					},
 				});
-				if (reply.status < 200 || reply.status > 299) {
-					let msg = `download failed (HTTP ${reply.status})`;
-					if (reply.type.startsWith("application/json")) {
-						try {
-							const parsed = JSON.parse(decoder.decode(reply.body)) as { error?: unknown };
-							if (typeof parsed.error === "string" && parsed.error) msg = parsed.error;
-						} catch {}
-					}
-					const err = new Error(msg) as Error & { status?: number };
-					err.status = reply.status;
-					throw err;
-				}
-				if (!reply.type.startsWith("application/octet-stream") && !reply.type.startsWith("application/zip")) {
-					throw new Error("the daemon did not return a downloadable file");
-				}
-				return { type: reply.type, bytes: reply.body, disposition: reply.headers["content-disposition"] };
+				return decodeDownloadResponse(reply.status, reply.type, reply.body, reply.headers["content-disposition"]);
 			},
 			events(signal, on) {
 				if (signal.aborted || closed) return;
@@ -785,21 +710,10 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 			if (closed || settled) return;
 			const t = msg.t;
 			if (t === "hello") {
-				if (hostBlob || msg.v !== NATIVE_PROTOCOL_VERSION || typeof msg.key !== "string" || typeof msg.nonce !== "string" || !msg.nonce || msg.nonce.length > 128) {
-					return close(new Error("unexpected hello frame"));
-				}
-				const blob = base64Decode(msg.key);
-				if (!blob || !parseEd25519Blob(blob)) return close(new Error("unexpected hello frame"));
-				const seenId = await blobKeyId(blob);
+				if (hostBlob) return close(new Error("unexpected hello frame"));
+				const verified = await verifyHello(msg, options.machineId, expectedFp, false);
 				if (closed) return;
-				const fp = pairedFingerprint(seenId);
-				// Verify pinned host identity BEFORE offering this browser's key.
-				if (seenId !== options.machineId || fp !== expectedFp) {
-					return close(new SshRefused("host-key", `The server's host key is ${fp}, not the confirmed ${expectedFp}.`, fp));
-				}
-				hostBlob = blob;
-				hostNonce = msg.nonce;
-				seenFp = fp;
+				({ hostBlob, hostNonce, seenFp } = verified);
 				const myBlob = await exportPublicKeyBlob(options.key.publicKey);
 				const myId = await blobKeyId(myBlob);
 				if (closed) return;
@@ -876,7 +790,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 					pending.reject(e instanceof Error ? e : new Error(String(e)));
 					return;
 				}
-				pending.resolve({ status, type, encoding, headers, body, viaBulk: false });
+				pending.resolve({ status, type, encoding, headers, body });
 			} else if (t === "bulk_ack" && typeof msg.stream === "number" && typeof msg.bytes === "number" && msg.bytes > 0) {
 				const st = outgoingUploads.get(msg.stream);
 				if (st) {
@@ -973,11 +887,10 @@ export type NativePairOptions = {
 	open: OpenNativeStream;
 	machineId: string;
 	hostFingerprint?: string;
-	mode?: NativePairMode;
 	secret: string;
 	name: string;
 	key: CryptoKeyPair;
-	onCode?: (code: string, computer?: string, service?: string) => void;
+	onCode?: (code: string, computer?: string) => void;
 	signal?: AbortSignal;
 	timeoutMs?: number;
 };
@@ -998,7 +911,6 @@ export async function pairNativeAccess(options: NativePairOptions): Promise<Pair
 	const clientBlob = await exportPublicKeyBlob(options.key.publicKey);
 	const clientId = await blobKeyId(clientBlob);
 	const clientNonce = randomNonce();
-	const mode: NativePairMode = options.mode ?? "code";
 	const expectedFp = options.hostFingerprint ?? pairedFingerprint(options.machineId);
 	const handshakeMs = options.timeoutMs ?? AUTH_TIMEOUT_MS;
 
@@ -1039,30 +951,20 @@ export async function pairNativeAccess(options: NativePairOptions): Promise<Pair
 			const t = msg.t;
 			if (t === "hello" && !sawHello) {
 				sawHello = true;
-				if (msg.v !== NATIVE_PROTOCOL_VERSION || typeof msg.key !== "string" || typeof msg.nonce !== "string") {
-					return finish(new SshRefused("host-key", "Unexpected pairing hello from computer."));
-				}
-				const blob = base64Decode(msg.key);
-				if (!blob || !parseEd25519Blob(blob)) {
-					return finish(new SshRefused("host-key", "Computer sent an invalid Ed25519 host key."));
-				}
-				const actualId = await blobKeyId(blob);
+				const verified = await verifyHello(msg, options.machineId, expectedFp, true);
 				if (done) return;
-				hostSeenFp = pairedFingerprint(actualId);
-				if (actualId !== options.machineId || hostSeenFp !== expectedFp) {
-					return finish(new SshRefused("host-key", "Computer host key did not match the pairing link.", hostSeenFp));
-				}
-				hostBlob = blob;
-				hostNonce = msg.nonce;
+				hostBlob = verified.hostBlob;
+				hostNonce = verified.hostNonce;
+				hostSeenFp = verified.seenFp;
 				const sig = await signEd25519(
 					options.key.privateKey,
-					pairTranscript(options.machineId, clientId, mode, options.secret, clientNonce, hostNonce),
+					pairTranscript(options.machineId, clientId, "code", options.secret, clientNonce, hostNonce),
 				);
 				if (done) return;
 				await transport.control.write(
 					encodeControlFrame({
 						t: "pair",
-						mode,
+						mode: "code",
 						secret: options.secret,
 						key: base64(clientBlob),
 						nonce: clientNonce,
@@ -1087,8 +989,7 @@ export async function pairNativeAccess(options: NativePairOptions): Promise<Pair
 				}
 				clearTimeout(handshakeTimer);
 				const computer = (typeof msg.computer === "string" && cleanName(msg.computer)) || undefined;
-				const service = typeof msg.service === "string" ? msg.service : undefined;
-				options.onCode?.(msg.code, computer, service);
+				options.onCode?.(msg.code, computer);
 				return;
 			}
 			if (t === "pair_end") {

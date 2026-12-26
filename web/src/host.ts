@@ -90,7 +90,7 @@ export type WebBridgeDeps = {
 	openApp?(): void;
 	/** Whether the document is currently hidden (a sleeping device or backgrounded tab); none: always visible. */
 	hidden?: () => boolean;
-	/** How long a wake-up liveness probe (`/health`) may wait before treating the connection as dead; none: 8 seconds. */
+	/** How long a wake-up liveness probe (`/health`) may wait before treating the connection as dead; none: 2 seconds. */
 	probeMs?: number;
 	/** Minimum interval between wake-up liveness probes when no hidden→visible transition occurred; none: 5 seconds. */
 	probeCooldownMs?: number;
@@ -381,13 +381,8 @@ export function webBridge(deps: WebBridgeDeps) {
 	const readyTarget = () => (state.status === "ready" ? current : undefined);
 	const apiCall = (held: NonNullable<typeof current> | undefined, method: string, url: string, body?: unknown, ms?: number) =>
 		held?.native ? held.native.call(method, url, body, ms) : callDaemon(held?.daemon, method, url, body, ms);
-	const fetchMedia = async (held: NonNullable<typeof current>, target: string) => {
-		if (held.native) {
-			const { type, bytes } = await held.native.media(target);
-			return { type, bytes };
-		}
-		return mediaOf(held.daemon!, target);
-	};
+	const fetchMedia = (held: NonNullable<typeof current>, target: string) =>
+		held.native ? held.native.media(target) : mediaOf(held.daemon!, target);
 	const fetchDownload = (held: NonNullable<typeof current>, url: string, body: unknown) =>
 		held.native ? held.native.download(url, body) : downloadOf(held.daemon!, url, body);
 
@@ -428,13 +423,12 @@ export function webBridge(deps: WebBridgeDeps) {
 		};
 		if (!again) setState({ status: "starting", host });
 		const known = hostKeys[host];
-		const paired = isPaired(host);
 		const identity = await key();
 		if (mine !== round) return "superseded";
 
 		// Paired computers always connect over native two-channel `pine-access-v2` (zero SSH framing,
 		// zero daemon bearer token on the wire). Direct `user@host` machines use SSH below.
-		if (paired) {
+		if (isPaired(host)) {
 			const label = labelOf(host);
 			if (!deps.peerNative) return final({ status: "error", kind: "ssh", host, message: NO_PEER });
 			const machineId = host.slice(PAIRED.length);
@@ -523,7 +517,7 @@ export function webBridge(deps: WebBridgeDeps) {
 			if (said.error) throw new Error(`The pine on ${label} did not start: ${said.error}`);
 			const far = loopbackEnd(said.base);
 			held.daemon = { connection, host: far.host, port: far.port, token: String(said.token) };
-			setState({ status: "ready", mode: `on ${label}`, started: said.started === true, home: `${label}:${String(said.home ?? "~/.pine")}`, version: typeof said.version === "string" ? said.version : undefined, from: paired ? `paired ${label}` : `ssh ${host}`, host, label });
+			setState({ status: "ready", mode: `on ${label}`, started: said.started === true, home: `${label}:${String(said.home ?? "~/.pine")}`, version: typeof said.version === "string" ? said.version : undefined, from: `ssh ${host}`, host, label });
 			const events = (held.events = new AbortController());
 			// Lost: the connection ended, or pine there stopped answering with SSH still up. Either way it is made again.
 			const lost = () => {
@@ -537,10 +531,10 @@ export function webBridge(deps: WebBridgeDeps) {
 			const cut = dropped;
 			await letGo();
 			if (mine !== round) return "superseded";
-			if (e instanceof ServiceTrouble && e.message === "timeout") return passing(serviceTrouble(paired ? label : host, e));
+			if (e instanceof ServiceTrouble && e.message === "timeout") return passing(serviceTrouble(host, e));
 			// The connection went while pine service was asked: the network, not the machine.
-			if (cut) return passing(`The connection to ${paired ? label : host} was lost while pine there was asked to start.`);
-			if (e instanceof ServiceTrouble) return final({ status: "error", kind: "ssh", host, message: serviceTrouble(paired ? label : host, e) });
+			if (cut) return passing(`The connection to ${host} was lost while pine there was asked to start.`);
+			if (e instanceof ServiceTrouble) return final({ status: "error", kind: "ssh", host, message: serviceTrouble(host, e) });
 			return final({ status: "error", kind: "failed", host, message: e instanceof Error ? e.message : String(e) });
 		}
 	};
@@ -622,7 +616,6 @@ export function webBridge(deps: WebBridgeDeps) {
 				open: peerNative(link.id),
 				machineId: link.id,
 				hostFingerprint: pairedFingerprint(link.id),
-				mode: "code",
 				secret: link.code,
 				name,
 				key: identity,

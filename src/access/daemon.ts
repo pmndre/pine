@@ -3,16 +3,16 @@
 // announcer, and persistent store (`<home>/data/access/access.json`, mode `0600`) inside the Pine
 // daemon itself so mobile and web clients stay connected even when Pine Desktop is closed or on
 // headless machines (macOS/Linux/Windows).
-import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { PushService } from "../push.ts";
 import type { Bus } from "../store.ts";
 import { errText, type Logger } from "../util.ts";
-import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "./control.ts";
-import { ACCESS_FILE } from "./host.ts";
+import { type AccessControl, type AccessState, createAccessControl } from "./control.ts";
+import { writeAtomic } from "./host.ts";
 import { inProcessDaemonBackend } from "./native.ts";
 import { createAnnouncer } from "./nearby.ts";
+import { ACCESS_FILE, type AccessChange, type AccessPrefs, readAccessPrefs } from "./prefs.ts";
 import { AccessStore, memoryVault } from "./store.ts";
 
 export interface DaemonAccessOptions {
@@ -24,18 +24,6 @@ export interface DaemonAccessOptions {
 	daemon: () => Promise<string>;
 }
 
-function writeAtomic(file: string, text: string): void {
-	fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-	const tmp = `${file}.${randomBytes(4).toString("hex")}.tmp`;
-	try {
-		fs.writeFileSync(tmp, text, { mode: 0o600 });
-		fs.renameSync(tmp, file);
-	} catch (e) {
-		fs.rmSync(tmp, { force: true });
-		throw e;
-	}
-}
-
 function readPrefsFile(file: string): AccessPrefs {
 	try {
 		const raw = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -43,28 +31,6 @@ function readPrefsFile(file: string): AccessPrefs {
 	} catch {
 		return readAccessPrefs({});
 	}
-}
-
-/** Sanitize untrusted JSON body into an `AccessChange`. */
-export function parseAccessChange(raw: unknown): AccessChange {
-	const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-	const change: AccessChange = {};
-	if (typeof o.enabled === "boolean") change.enabled = o.enabled;
-	if (typeof o.visible === "boolean") change.visible = o.visible;
-	if (typeof o.service === "string") change.service = o.service;
-	if (typeof o.openAtLogin === "boolean") change.openAtLogin = o.openAtLogin;
-	if (typeof o.testServices === "boolean") change.testServices = o.testServices;
-	if (o.relay && typeof o.relay === "object") {
-		const r = o.relay as Record<string, unknown>;
-		if (typeof r.address === "string") {
-			change.relay = {
-				address: r.address,
-				...(typeof r.username === "string" ? { username: r.username } : {}),
-				...(typeof r.password === "string" ? { password: r.password } : {}),
-			};
-		}
-	}
-	return change;
 }
 
 /**

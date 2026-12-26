@@ -48,7 +48,8 @@ import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import type { PeerManager } from "./peers.ts";
-import { type DaemonAccess, parseAccessChange } from "./access/daemon.ts";
+import type { DaemonAccess } from "./access/daemon.ts";
+import { parseAccessChange } from "./access/prefs.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
@@ -1221,7 +1222,7 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
-			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
+			// Mobile push notification registration, focus heartbeats, and E2E inline actions.
 			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
 				if (!this.push) throw new HttpError(404, "push unavailable");
 				try {
@@ -1250,10 +1251,6 @@ export class HttpServer {
 					if (parts[2] === "focus") {
 						this.push.setFocus(typeof body.clientId === "string" ? body.clientId : "desktop", body.focused === true);
 						return send(200, { ok: true });
-					}
-					if (parts[2] === "host") {
-						this.push.setHost({ machineId: typeof body.machineId === "string" ? body.machineId : undefined, service: typeof body.service === "string" ? body.service : undefined });
-						return send(200, { ok: true, ...this.push.info() });
 					}
 					if (parts[2] === "action") {
 						const result = this.push.executeAction({

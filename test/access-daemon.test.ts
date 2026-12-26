@@ -12,7 +12,8 @@ import { Duplex } from "node:stream";
 import { describe, it } from "node:test";
 import { DaemonAccess } from "../src/access/daemon.ts";
 import { fileVault } from "../src/access/host.ts";
-import { clientTranscript, createNativeAccessServer, inProcessDaemonBackend } from "../src/access/native.ts";
+import { createNativeAccessServer, inProcessDaemonBackend } from "../src/access/native.ts";
+import { clientTranscript } from "../src/access/native-codec.ts";
 import type { BulkChannel } from "../src/access/peer.ts";
 import { AccessStore, memoryVault } from "../src/access/store.ts";
 import { RESERVED_TOPICS } from "../src/config.ts";
@@ -82,7 +83,6 @@ function makeFakeChannels() {
 
 	const hostBulk: BulkChannel = {
 		send: async () => {},
-		buffered: () => 0,
 		onMessage: () => {},
 		close: () => {},
 	};

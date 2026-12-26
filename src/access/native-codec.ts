@@ -38,7 +38,7 @@ export interface NativeInfo {
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-function concatBytes(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
+export function concatBytes(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(total);
 	let at = 0;
 	for (const chunk of chunks) {

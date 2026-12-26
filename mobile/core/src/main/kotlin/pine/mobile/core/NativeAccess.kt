@@ -8,7 +8,6 @@ import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.Ed25519Signer
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -26,7 +25,6 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.GZIPInputStream
 import kotlin.concurrent.thread
@@ -47,8 +45,6 @@ private const val PING_TIMEOUT_MS = 4_000L
 private const val PING_MAX_MISSES = 2
 private const val MAX_API_BYTES = 64 * 1024 * 1024
 
-private val RANGE_CHECK = Regex("^bytes=([0-9]{0,15})-([0-9]{0,15})$")
-private val SHOWN_MIME = Regex("^(image|video|audio)/")
 private val PAIR_DIGITS = Regex("^[0-9]{4}$")
 
 /** Parses a 51-byte RFC 8709 `ssh-ed25519` public key blob into its 32-byte raw public key. */
@@ -130,17 +126,16 @@ private fun jsonValue(value: Any?): Any? = when (value) {
 	else -> value.toString()
 }
 
-private fun jsonStringOf(value: Any): String = when (value) {
-	is JSONObject -> value.toString()
-	is JSONArray -> value.toString()
-	is String -> JSONObject.quote(value)
-	is Number, is Boolean -> value.toString()
-	else -> if (value === JSONObject.NULL) "null" else JSONObject.quote(value.toString())
-}
+private data class HostHello(val hostBlob: ByteArray, val hostNonce: String, val keyId: String)
 
-private fun parseJsonBody(bytes: ByteArray): Any {
-	if (bytes.isEmpty()) return JSONObject()
-	return runCatching { JSONTokener(String(bytes, Charsets.UTF_8)).nextValue() }.getOrDefault(JSONObject())
+private fun parseHostHello(hello: JSONObject): HostHello? {
+	if (hello.optString("t") != "hello" || hello.optInt("v", 0) != NATIVE_VERSION) return null
+	val hostKeyB64 = hello.optString("key")
+	val hostNonce = hello.optString("nonce")
+	if (hostKeyB64.isEmpty() || hostNonce.isEmpty()) return null
+	val hostBlob = runCatching { Base64.getDecoder().decode(hostKeyB64) }.getOrNull() ?: return null
+	if (parseEd25519Blob(hostBlob) == null) return null
+	return HostHello(hostBlob, hostNonce, blobKeyId(hostBlob))
 }
 
 private fun parseHeaders(obj: JSONObject?): Map<String, String> {
@@ -337,7 +332,6 @@ class NativeAccessClient private constructor(
 	private val earlyBulk = HashMap<Int, MutableList<Pair<Int, ByteArray>>>()
 	private val bulkQueue = LinkedBlockingQueue<ByteArray>()
 	private val outgoingUploads = ConcurrentHashMap<Int, UploadCredit>()
-	private val lastPongAt = AtomicLong(System.currentTimeMillis())
 	@Volatile
 	private var eventSub: EventSub? = null
 
@@ -461,7 +455,6 @@ class NativeAccessClient private constructor(
 		when (msg.optString("t")) {
 			"pong" -> {
 				val now = System.currentTimeMillis()
-				lastPongAt.set(now)
 				val id = msg.optInt("id", -1)
 				pendingPings.remove(id)?.complete(now)
 			}
@@ -600,7 +593,7 @@ class NativeAccessClient private constructor(
 		val future = CompletableFuture<RawReply>()
 		pendingReqs[id] = BufferedRequest(id, future, ::sendBulkAck)
 		return try {
-			val rawBody = body?.let { jsonStringOf(it).toByteArray(Charsets.UTF_8) }
+			val rawBody = body?.let { json(it).toByteArray(Charsets.UTF_8) }
 			val req = JSONObject()
 				.put("t", "req")
 				.put("id", id)
@@ -622,7 +615,7 @@ class NativeAccessClient private constructor(
 			} else reply.body
 			val ok = reply.status in 200..299
 			if (reply.type.startsWith("application/json")) {
-				CallResult(ok, reply.status, parseJsonBody(bytes))
+				CallResult(ok, reply.status, parsed(bytes))
 			} else {
 				CallResult(ok, reply.status, JSONObject().put("mime", reply.type).put("base64", Base64.getEncoder().encodeToString(bytes)))
 			}
@@ -660,7 +653,7 @@ class NativeAccessClient private constructor(
 	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer {
 		val target = path + search
 		if (!isOpen || (method != "GET" && method != "HEAD") || !MEDIA.any { it.matches(path) } || (search.isNotEmpty() && !search.startsWith("?")) || target.any { it.isWhitespace() || it.isISOControl() }) {
-			return plainMedia(404, "not found")
+			return plain(404, "not found")
 		}
 		val id = nextId.getAndIncrement()
 		val headFuture = CompletableFuture<MediaHead>()
@@ -673,7 +666,7 @@ class NativeAccessClient private constructor(
 				.put("method", method)
 				.put("url", target)
 				.put("kind", "media")
-			val cleanRange = range?.trim()?.takeIf { RANGE_CHECK.matches(it) && it != "bytes=-" }
+			val cleanRange = plainRange(range)
 			if (cleanRange != null) req.put("range", cleanRange)
 			sendControl(req)
 			val head = headFuture.get(readMs.toLong(), TimeUnit.MILLISECONDS)
@@ -683,20 +676,20 @@ class NativeAccessClient private constructor(
 					put("accept-ranges", "bytes")
 					head.headers["content-range"]?.let { put("content-range", it) }
 				}
-				return plainMedia(416, "not there", extra)
+				return plain(416, "not there", extra)
 			}
 			if (head.status == 415) {
 				runCatching { head.body.close() }
-				return plainMedia(415, "not shown")
+				return plain(415, "not shown")
 			}
 			if (head.status !in 200..299) {
 				runCatching { head.body.close() }
-				return plainMedia(404, "not found")
+				return plain(404, "not found")
 			}
 			val lower = head.type.trim().lowercase()
-			if (!SHOWN_MIME.containsMatchIn(lower) || lower.startsWith("image/svg")) {
+			if (!SHOWN.containsMatchIn(lower) || lower.startsWith("image/svg")) {
 				runCatching { head.body.close() }
-				return plainMedia(415, "not shown")
+				return plain(415, "not shown")
 			}
 			val headers = mutableMapOf(
 				"content-type" to head.type,
@@ -710,7 +703,7 @@ class NativeAccessClient private constructor(
 		} catch (_: Exception) {
 			pendingReqs.remove(id)
 			cancelReq()
-			plainMedia(404, "not found")
+			plain(404, "not found")
 		}
 	}
 
@@ -775,9 +768,6 @@ class NativeAccessClient private constructor(
 		private val STREAM_ERR = ByteArray(0)
 		private val BULK_QUEUE_END = ByteArray(0)
 
-		private fun plainMedia(status: Int, text: String, extra: Map<String, String> = emptyMap()) =
-			MediaAnswer(status, mapOf("content-type" to "text/plain; charset=utf-8") + extra, ByteArrayInputStream(text.toByteArray()))
-
 		/**
 		 * Performs the mutual Ed25519 `pine-access-v2` handshake over an open `NativeChannelPair`.
 		 * Verifies the host's pinned `machineId` BEFORE offering the client's public key, and
@@ -809,19 +799,12 @@ class NativeAccessClient private constructor(
 			}
 			val worker = thread(isDaemon = true, name = "pine-native-auth") {
 				try {
-					val hello = readControlFrame(input)
-					if (hello.optString("t") != "hello" || hello.optInt("v", 0) != NATIVE_VERSION) {
-						throw RemoteError("ssh", words.cut, passing = true)
-					}
-					val hostKeyB64 = hello.optString("key")
-					val hostNonce = hello.optString("nonce")
-					if (hostKeyB64.isEmpty() || hostNonce.isEmpty()) throw RemoteError("ssh", words.cut, passing = true)
-					val hostBlob = runCatching { Base64.getDecoder().decode(hostKeyB64) }.getOrNull()
+					val hello = parseHostHello(readControlFrame(input))
 						?: throw RemoteError("ssh", words.cut, passing = true)
-					if (parseEd25519Blob(hostBlob) == null) throw RemoteError("ssh", words.cut, passing = true)
-					val seenId = blobKeyId(hostBlob)
-					if (seenId != machineId) {
-						val seenFp = pairedFingerprint(seenId) ?: "SHA256:$seenId"
+					val hostBlob = hello.hostBlob
+					val hostNonce = hello.hostNonce
+					if (hello.keyId != machineId) {
+						val seenFp = pairedFingerprint(hello.keyId) ?: "SHA256:${hello.keyId}"
 						throw HostKeyError(words.changed(expectedFp, seenFp), host, 0, seenFp, changed = true)
 					}
 
@@ -945,18 +928,12 @@ internal fun pairNative(
 		val input = DataInputStream(pair.controlInput)
 		armTimer(handshakeMs)
 
-		val hello = readControlFrame(input)
+		val helloFrame = readControlFrame(input)
 		sawHello = true
-		if (hello.optString("t") != "hello" || hello.optInt("v", 0) != NATIVE_VERSION) {
-			return NativePairResult.Impostor
-		}
-		val hostKeyB64 = hello.optString("key")
-		val hostNonce = hello.optString("nonce")
-		if (hostKeyB64.isEmpty() || hostNonce.isEmpty()) return NativePairResult.Impostor
-		val hostBlob = runCatching { Base64.getDecoder().decode(hostKeyB64) }.getOrNull() ?: return NativePairResult.Impostor
-		if (parseEd25519Blob(hostBlob) == null || blobKeyId(hostBlob) != machineId) {
-			return NativePairResult.Impostor
-		}
+		val hello = parseHostHello(helloFrame) ?: return NativePairResult.Impostor
+		if (hello.keyId != machineId) return NativePairResult.Impostor
+		val hostBlob = hello.hostBlob
+		val hostNonce = hello.hostNonce
 
 		val clientNonceBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
 		val clientNonce = Base64.getUrlEncoder().withoutPadding().encodeToString(clientNonceBytes)
@@ -977,6 +954,7 @@ internal fun pairNative(
 			val msg = readControlFrame(input)
 			when (msg.optString("t")) {
 				"pair_code" -> {
+					if (sawCode) return NativePairResult.Impostor
 					val code = msg.opt("code") as? String
 					val hostSigB64Url = msg.opt("sig") as? String
 					if (code == null || !PAIR_DIGITS.matches(code) || hostSigB64Url.isNullOrEmpty()) {
@@ -988,9 +966,9 @@ internal fun pairNative(
 					if (!verifyEd25519Blob(hostBlob, expectedHostTranscript, hostSig)) {
 						return NativePairResult.Impostor
 					}
-					if (expectedService != null) {
+					if (mode == "nearby" || expectedService != null) {
 						val announced = (msg.opt("service") as? String)?.let { httpsOrigin(it)?.first }
-						if (announced != expectedService) return NativePairResult.WrongService
+						if (expectedService == null || announced != expectedService) return NativePairResult.WrongService
 					}
 					// Handshake complete: wait for the owner's answer without firing the handshake timeout.
 					armTimer(waitMs)

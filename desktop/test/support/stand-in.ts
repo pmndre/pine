@@ -1,24 +1,21 @@
-// A stand-in for the access host, for tests only: the app's tests name it with
-// PINE_DESKTOP_ACCESS_STAND_IN, the tests without a window hand it to the control. It has the
-// real store, the real native access server and the pairing handler it is given, and no network:
-// it says it waits at once, and a "phone" of its own plays the browser over an in-memory stream.
-// When a pairing is opened, the phone uses its link after a moment: it connects with the code,
-// makes the pairing request as "Stand-in phone", and once allowed connects again as a paired
-// device and stays connected, as a browser does.
+// A stand-in for the access host, for tests only: it has the real store, the real native access
+// server and the pairing handler it is given, and no network. It says it waits at once, and a
+// "phone" of its own plays the browser over an in-memory stream. When a pairing is opened, the phone
+// uses its link after a moment: it connects with the code, makes the pairing request as
+// "Stand-in phone", and once allowed connects again as a paired device and stays connected.
 import path from "node:path";
 import { Duplex } from "node:stream";
 import type { Host } from "../../../src/access/control.ts";
 import { ACCESS_FILE, type AccessHostOptions, fileVault, type HostStatus } from "../../../src/access/host.ts";
+import { createNativeAccessServer, httpDaemonBackend } from "../../../src/access/native.ts";
+import type { BulkChannel } from "../../../src/access/peer.ts";
+import { AccessStore } from "../../../src/access/store.ts";
 import {
 	type NativeAccessClient,
 	connectNativeAccess,
-	createNativeAccessServer,
-	httpDaemonBackend,
 	newNativeClientKey,
 	pairNativeAccess,
-} from "../../../src/access/native.ts";
-import type { BulkChannel } from "../../../src/access/peer.ts";
-import { AccessStore } from "../../../src/access/store.ts";
+} from "./native-client.ts";
 
 /** The name the stand-in phone gives itself. */
 export const STAND_IN_NAME = "Stand-in phone";
@@ -77,7 +74,6 @@ export function bulkPair(): [BulkChannel, BulkChannel] {
 		onMessage(cb) {
 			own.push(cb);
 		},
-		buffered: () => 0,
 		close() {
 			closed = true;
 		},

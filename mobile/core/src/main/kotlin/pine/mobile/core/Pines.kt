@@ -396,19 +396,9 @@ class Pines(
 					remote,
 					host,
 					follow(host),
-					failed = { e -> lost(host, e) },
-					retryMs,
-					batchMs,
+					retryMs = retryMs,
+					batchMs = batchMs,
 					computer = { paired(host) },
-					isPaused = { synchronized(lock) { paused || closed } },
-					onReconnected = { s ->
-						synchronized(lock) {
-							if (!closed && shown == host) {
-								stuck.remove(host)
-								show(round, ready(s), host)
-							}
-						}
-					},
 					onDead = { dead -> onSessionDead(host, dead) },
 				)
 			}
@@ -519,12 +509,6 @@ class Pines(
 		thread(isDaemon = true, name = "pine-connect") {
 			connect(host, next.first, tries = 0, quiet = next.second, stale = dead)
 		}
-	}
-
-	/** A held machine whose session could not be made again after its stream was lost. */
-	private fun lost(host: String, e: Exception) {
-		val (mine, wasReady) = synchronized(lock) { if (shown != host) return else round to (state.optString("status") == "ready") }
-		fault(host, mine, e, tries = 0, quiet = wasReady)
 	}
 
 	private fun failure(host: String, e: Exception): JSONObject {

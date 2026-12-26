@@ -92,7 +92,7 @@ internal fun send(
 	conn.output.flush()
 }
 
-private fun json(value: Any): String = when (value) {
+internal fun json(value: Any): String = when (value) {
 	is JSONObject, is JSONArray -> value.toString()
 	is String -> JSONObject.quote(value)
 	is Number, is Boolean -> JSONObject.wrap(value).toString()
@@ -100,7 +100,7 @@ private fun json(value: Any): String = when (value) {
 }
 
 /** The answer's JSON, or `{}` when it is none, as `res.json().catch(() => ({}))`. */
-private fun parsed(bytes: ByteArray): Any = try {
+internal fun parsed(bytes: ByteArray): Any = try {
 	val tokener = JSONTokener(bytes.toString(Charsets.UTF_8))
 	val value = tokener.nextValue()
 	if (tokener.more()) JSONObject() else value

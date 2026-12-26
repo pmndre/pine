@@ -1,10 +1,10 @@
 // The core's WebRTC (pine.mobile.core.WebRtc) on Google's libwebrtc, LiveKit's build without video
 // codecs (io.github.webrtc-sdk:android-prefixed-stripped, its classes under livekit.org.webrtc): a
-// peer connection with one data channel, and nothing else of the library is used. No track, no
-// capturer, no audio is ever made, so nothing asks for the camera or the microphone. The meeting,
-// the signals and the channel as SSH's stream are the core's (Peer.kt), which its tests prove on
-// libdatachannel; this file is proven on the emulator (androidTest/.../LibWebRtcTest.kt, run by
-// `npm run smoke -- --transport-only` in mobile/).
+// peer connection with two data channels (`pine-control` + `pine-bulk`), and nothing else of the
+// library is used. No track, no capturer, no audio is ever made, so nothing asks for the camera or
+// the microphone. The meeting, signals and channels are the core's (Peer.kt, NativeAccess.kt),
+// which its tests prove on libdatachannel; this file is proven on the emulator
+// (androidTest/.../LibWebRtcTest.kt, run by `npm run smoke -- --transport-only` in mobile/).
 package dev.pmndre.pine
 
 import android.content.Context

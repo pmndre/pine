@@ -29,13 +29,10 @@ public final class RemoteService: Daemon, @unchecked Sendable {
 	/** Reached over a data channel through the meeting service: a computer paired by its link. */
 	public let paired: Bool
 
-	/** Whether this paired connection uses the native two-channel `pine-access-v2` protocol. */
-	public var isNative: Bool { native != nil }
-
-	init(host: String, label: String, paired: Bool, line: ServiceLine, session: Channel, command: ChannelDuplex, readLimit: TimeAmount) {
+	init(host: String, label: String, line: ServiceLine, session: Channel, command: ChannelDuplex, readLimit: TimeAmount) {
 		self.host = host
 		self.label = label
-		self.paired = paired
+		self.paired = false
 		token = line.token
 		started = line.started
 		home = line.home
@@ -200,7 +197,7 @@ public final class Remote: Sendable {
 		try? await session.setOption(sockOpt(IPPROTO_TCP, TCP_KEEPALIVE), value: 5)
 		try? await session.setOption(sockOpt(IPPROTO_TCP, TCP_KEEPINTVL), value: 5)
 		try? await session.setOption(sockOpt(IPPROTO_TCP, TCP_KEEPCNT), value: 3)
-		return try await serve(session, host: given, label: named.label, paired: false, named: named) { error in
+		return try await serve(session, host: given, label: named.label, named: named) { error in
 			if let refused = hostKey.refused { return refused }
 			if signIn.refused { return RemoteError("ssh", "Could not connect to \(given) over SSH: it did not take this phone's key for \(user). Add the app's public key to ~/.ssh/authorized_keys of \(user) there, then try again.") }
 			return unreachable(error)
@@ -212,7 +209,7 @@ public final class Remote: Sendable {
 	 * `refusal` says why SSH did not let the phone in; `named` is the machine in the words of a
 	 * failure. The session is closed when anything fails.
 	 */
-	func serve(_ session: Channel, host: String, label: String, paired: Bool, named: SshHost, refusal: (Error) -> Error) async throws -> RemoteService {
+	private func serve(_ session: Channel, host: String, label: String, named: SshHost, refusal: (Error) -> Error) async throws -> RemoteService {
 		let given = named.given
 		do {
 			// A machine that takes the connection and never gets through SSH's greeting is given up on as one that does not answer.
@@ -239,11 +236,11 @@ public final class Remote: Sendable {
 				// Its code and the last of stderr come with the channel's end.
 				_ = await settled(command.channel.closeFuture, within: .seconds(5))
 				// A transport that went while pine was asked: the network, not the machine.
-				if !session.isActive { throw RemoteError("ssh", "The connection to \(paired ? label : given) was lost while pine there was asked to start.", passing: true) }
+				if !session.isActive { throw RemoteError("ssh", "The connection to \(given) was lost while pine there was asked to start.", passing: true) }
 				let (stderr, code) = await command.ended()
 				throw failure(given: given, stderr: stderr, exit: code ?? -1).withUnknownExit(code == nil)
 			}
-			return RemoteService(host: host, label: label, paired: paired, line: try serviceLine(said, named: named), session: session, command: command, readLimit: read)
+			return RemoteService(host: host, label: label, line: try serviceLine(said, named: named), session: session, command: command, readLimit: read)
 		} catch {
 			try? await session.close().get()
 			throw error
@@ -251,7 +248,7 @@ public final class Remote: Sendable {
 	}
 
 	/** The session channel `pine service` runs in, once SSH let the phone in. */
-	func execChannel(_ session: Channel) async throws -> Channel {
+	private func execChannel(_ session: Channel) async throws -> Channel {
 		let promise = session.eventLoop.makePromise(of: Channel.self)
 		session.eventLoop.execute {
 			do {
@@ -308,7 +305,7 @@ private extension RemoteError {
 }
 
 /** Offers the phone's key, once; a machine that does not take it ends the sign-in. */
-final class SignIn: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
+private final class SignIn: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable {
 	private let user: String
 	private let key: NIOSSHPrivateKey
 	private let lock = NSLock()
@@ -321,9 +318,6 @@ final class SignIn: NIOSSHClientUserAuthenticationDelegate, @unchecked Sendable 
 	}
 
 	var refused: Bool { lock.withLock { _refused } }
-
-	/** Whether the phone's key was offered (the host key was taken first). */
-	var offeredKey: Bool { lock.withLock { offered } }
 
 	func nextAuthenticationType(availableMethods: NIOSSHAvailableUserAuthenticationMethods, nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>) {
 		let first = lock.withLock {
@@ -367,7 +361,7 @@ private final class HostKeyCheck: NIOSSHClientServerAuthenticationDelegate, @unc
 }
 
 /** The end of the session's pipeline: an error there closes the connection, and is not logged. */
-final class Quiet: ChannelInboundHandler {
+private final class Quiet: ChannelInboundHandler {
 	typealias InboundIn = Any
 	func errorCaught(context: ChannelHandlerContext, error: Error) {
 		context.close(promise: nil)

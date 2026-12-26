@@ -4,7 +4,8 @@
 // on a loopback port of this computer.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import net, { type AddressInfo } from "node:net";
-import type { NativeAccessClient, NativeConnectOptions, NativeInfo, NativePairOptions } from "../../src/native-access.ts";
+import type { NativeInfo } from "../../../src/access/native-codec.ts";
+import type { NativeAccessClient, NativeConnectOptions, NativePairOptions } from "../../src/native-access.ts";
 import { pairedFingerprint, type PairAnswer } from "../../src/pairing.ts";
 import type { NativeTransport, OpenNativeStream } from "../../src/peer.ts";
 import { PeerClosed, RelayClosed, SshRefused, type Channel, type Connection, type ConnectOptions, type OpenStream, type Transport } from "../../src/ssh.ts";
@@ -124,8 +125,6 @@ export type Machine = {
 	answer(decision: "allow" | "refuse" | "expired", computerName?: string): void;
 	/** As a paired computer: what the meeting service makes of a browser that asks for it. */
 	meeting: "ok" | PeerClosed["reason"];
-	/** As a paired computer: the stand-in for the legacy peer transport's opener. */
-	peer(id: string): OpenStream;
 	/** As a paired computer: the stand-in for the native peer transport's opener (web/src/peer.ts). */
 	peerNative(id: string): OpenNativeStream;
 	/** As a paired computer: the stand-in for `connectNativeAccess`. */
@@ -136,30 +135,6 @@ export type Machine = {
 
 /** The four digits the stand-in computer shows. */
 export const DIGITS = "4821";
-
-/** The pairing request's channel: the digits first, then the owner's answer when it comes. */
-function pairChannel(): { channel: Channel; answer(line: object, exit: number): void } {
-	let listener: ((bytes: Uint8Array) => void) | undefined;
-	let finish!: (v: { exitStatus?: number }) => void;
-	const closed = new Promise<{ exitStatus?: number }>((resolve) => (finish = resolve));
-	const say = (line: object) => listener?.(new TextEncoder().encode(`${JSON.stringify(line)}\n`));
-	return {
-		channel: {
-			onData: (fn) => {
-				listener = fn;
-				setTimeout(() => say({ code: DIGITS }), 1);
-			},
-			onStderr: () => {},
-			send: async () => {},
-			close: async () => finish({}),
-			closed,
-		},
-		answer(line, exit) {
-			say(line);
-			setTimeout(() => finish({ exitStatus: exit }), 1);
-		},
-	};
-}
 
 export const fp = (c: string) => `SHA256:${c.repeat(43)}`;
 
@@ -201,10 +176,6 @@ export function fakeMachine(daemon: Daemon): Machine {
 			throw new Error("no pairing request is waiting");
 		},
 		meeting: "ok",
-		peer: (id) => async () => {
-			if (m.meeting !== "ok") throw new PeerClosed(m.meeting);
-			return fakeStream(`peer:${id}`)();
-		},
 		peerNative: (id) => async () => {
 			if (m.meeting !== "ok") throw new PeerClosed(m.meeting);
 			return fakeNativeStream(`peer:${id}`)();
@@ -271,28 +242,10 @@ export function fakeMachine(daemon: Daemon): Machine {
 			} catch {}
 			return {
 				info: parsedInfo,
-				async ping() {
-					if (gone) throw new Error("closed");
-					return 1;
-				},
 				async probe() {
 					return !gone;
 				},
 				setPaused() {},
-				async request(req) {
-					if (gone) throw new Error("closed");
-					const res = await fetch(`http://127.0.0.1:${daemon.port}${req.url}`, {
-						method: req.method,
-						headers: {
-							authorization: `Bearer ${daemon.token}`,
-							...(req.body !== undefined ? { "content-type": "application/json" } : {}),
-						},
-						body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
-						signal: req.signal,
-					});
-					const body = new Uint8Array(await res.arrayBuffer());
-					return { status: res.status, type: res.headers.get("content-type") ?? "application/octet-stream", headers: Object.fromEntries(res.headers.entries()), body, viaBulk: false };
-				},
 				async call(method, url, body) {
 					if (gone) return { ok: false, status: 0, data: { error: "closed" } };
 					const res = await fetch(`http://127.0.0.1:${daemon.port}${url}`, {
@@ -316,7 +269,7 @@ export function fakeMachine(daemon: Daemon): Machine {
 						headers: { authorization: `Bearer ${daemon.token}` },
 					});
 					const bytes = new Uint8Array(await res.arrayBuffer());
-					return { type: res.headers.get("content-type") ?? "application/octet-stream", bytes, status: res.status, headers: Object.fromEntries(res.headers.entries()) };
+					return { type: res.headers.get("content-type") ?? "application/octet-stream", bytes };
 				},
 				async download(target, body) {
 					if (gone) throw new Error("closed");
@@ -383,13 +336,7 @@ export function fakeMachine(daemon: Daemon): Machine {
 			if (!m.reachable) throw new RelayClosed(4504, "The server could not be reached.");
 			if (options.hostFingerprint !== m.fingerprint) throw new SshRefused("host-key", "not the confirmed key", m.fingerprint);
 			m.keysOffered++;
-			// A pairing session: its code is taken at once, whatever comes of it.
-			const pairing = options.user.startsWith("pair.");
-			if (pairing) {
-				const open = m.pairCode;
-				m.pairCode = undefined;
-				if (!open || options.user !== `pair.${open}`) throw new SshRefused("not-authorized", "key refused");
-			} else if (!m.authorized) throw new SshRefused("not-authorized", "key refused");
+			if (!m.authorized) throw new SshRefused("not-authorized", "key refused");
 			m.open++;
 			let gone = false;
 			let ended!: () => void;
@@ -409,20 +356,6 @@ export function fakeMachine(daemon: Daemon): Machine {
 				async exec(command) {
 					if (gone) throw new Error("the connection is closed");
 					m.commands.push(command);
-					if (pairing) {
-						const request = /^pine-pair ([A-Za-z0-9_-]+)$/.exec(command);
-						if (!request) throw new Error("a pairing session runs the pairing request and nothing else");
-						m.pairings.push(JSON.parse(Buffer.from(request[1], "base64url").toString()).name);
-						const pair = pairChannel();
-						execs.add(pair.channel);
-						m.answer = (decision, computerName = "Studio Mac") => {
-							if (decision === "allow") {
-								m.authorized = true;
-								pair.answer({ ok: true, name: computerName }, 0);
-							} else pair.answer({ ok: false, reason: decision === "refuse" ? "refused" : "expired" }, 1);
-						};
-						return pair.channel;
-					}
 					const channel = execChannel(m.service.out, m.service.err ?? "", m.service.exit);
 					execs.add(channel);
 					return channel;

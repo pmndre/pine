@@ -53,10 +53,6 @@ class HeldRemote(
 	private val batchMs: Long = 24,
 	/** What the list keeps beside a paired computer (its meeting service, its name), read at each connection; none for user@host. */
 	private val computer: () -> PairedComputer? = { null },
-	/** Whether the app is currently paused in the background (skip unsolicited background reconnects). */
-	private val isPaused: () -> Boolean = { false },
-	/** Notified when an automatic reconnect (`again`) brings back a live session. */
-	private val onReconnected: (RemoteService) -> Unit = {},
 	/** Optional owner-level handler when the live session dies (replaces internal `again` so reconnects stay cancellable). */
 	private val onDead: ((RemoteService) -> Unit)? = null,
 ) : AutoCloseable {
@@ -91,7 +87,7 @@ class HeldRemote(
 				onDead = {
 					if (onDead != null) {
 						if (!stopped) onDead.invoke(s)
-					} else if (!stopped && !isPaused()) {
+					} else if (!stopped) {
 						thread(isDaemon = true, name = "pine-reconnect") { again(s) }
 					}
 				},
@@ -104,7 +100,7 @@ class HeldRemote(
 					if (times != 5 && s.isOpen) return on.lost(times)
 					if (onDead != null) {
 						if (!stopped) onDead.invoke(s)
-					} else if (!stopped && !isPaused()) {
+					} else if (!stopped) {
 						thread(isDaemon = true, name = "pine-reconnect") { again(s) }
 					}
 					return true
@@ -123,14 +119,13 @@ class HeldRemote(
 
 	private fun again(lost: RemoteService) {
 		synchronized(lock) {
-			if (stopped || isPaused() || service !== lost) return
+			if (stopped || service !== lost) return
 			letGo(dead = true)
 		}
 		try {
-			val s = ensure()
-			if (!stopped) onReconnected(s)
+			ensure()
 		} catch (e: Exception) {
-			if (!stopped && !isPaused()) failed(e)
+			if (!stopped) failed(e)
 		}
 	}
 

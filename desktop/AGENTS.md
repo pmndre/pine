@@ -27,8 +27,7 @@ Run `npm install` in `desktop/` once before running scripts directly in `desktop
 
 ## Layout
 
-- `electron/` — Main process (window, daemon token, `pine service`, `pine` CLI installer, updates, terminal PTY, embedded `WebContentsView` browser host).
-- `electron/access/` — Test-only access host stand-in (`stand-in.ts`); the real browser access host lives in `src/access/` (daemon-hosted `pine-access-v2` over `node-datachannel`).
+- `electron/` — Main process (window, daemon token, `pine service`, `pine` CLI installer, updates, terminal PTY, embedded `WebContentsView` browser host; thin Remote Access proxy to daemon-hosted `src/access/`).
 - `src/` — Renderer page (React, Tailwind v4, shadcn on Base UI, Streamdown for markdown, lucide icons, `usehooks-ts`).
 - `test/` — `*.test.ts` (main/pure & renderer security unit tests). Read root [TESTS.md](../TESTS.md) first: do not add new tests unless explicitly asked or for a security boundary; no Electron window, browser, UI, or timing/promise-race tests.
 - `scripts/` — Build, test, preview, pack, smoke, update feed.

@@ -39,7 +39,7 @@ enum PairWords {
 	static let refused = "Your computer refused this phone: nothing was kept. To pair it after all, open Pine on your computer and add this device again."
 	static let expired = "This pairing link has expired or was used already. Open Pine on your computer and add this device again."
 	static let impostor = "The computer that answered is not the one this pairing link names: nothing was trusted. Open Pine on your computer and add this device again."
-	static let cut = "Could not reach your computer to pair with it. The connection to the computer closed before SSH let this phone in."
+	static let cut = "Could not reach your computer to pair with it. The connection to the computer closed before pairing finished."
 	/** A codeless request the computer did not let in: not visible, busy with another request, or pausing after a refusal. */
 	static let notLetIn = "Your computer did not take the request: it may be busy with another one, or no longer visible on this network. Try again in a moment, or pair with the code from Pine > Add a device."
 	/** A codeless request that got no answer in time, or whose session closed without one. */

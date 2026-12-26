@@ -377,22 +377,9 @@ public final class Pines: @unchecked Sendable {
 				remote: remote,
 				host: host,
 				on: Follow(self, host),
-				failed: { [weak self] e in self?.lost(host, e) },
 				retry: retryEvery,
 				batch: batch,
 				paired: { [weak self] in self?.paired(host) },
-				isPaused: { [weak self] in
-					guard let self else { return true }
-					return self.lock.withLock { self.paused || self.closed }
-				},
-				onReconnected: { [weak self] s in
-					guard let self else { return }
-					self.lock.withLock {
-						guard !self.closed, self.shown == host else { return }
-						self.finals.remove(host)
-						self.show(self.round, Self.ready(s), host)
-					}
-				},
 				onDead: { [weak self] dead in self?.onSessionDead(host, dead) }
 			)
 			held[host] = h
@@ -592,12 +579,6 @@ public final class Pines: @unchecked Sendable {
 		Task.detached { [weak self] in
 			await self?.connect(host, mine, tries: 0, quiet: wasReady, stale: dead)
 		}
-	}
-
-	/** A held machine whose session could not be made again after its stream was lost. */
-	private func lost(_ host: String, _ e: Error) {
-		guard let (mine, wasReady) = lock.withLock({ shown == host ? (round, current["status"] as? String == "ready") : nil }) else { return }
-		fault(host, mine, e, tries: 0, quiet: wasReady)
 	}
 
 	private func failure(_ host: String, _ e: Error) -> [String: Any] {

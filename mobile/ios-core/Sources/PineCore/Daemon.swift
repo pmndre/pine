@@ -94,7 +94,7 @@ func send(_ daemon: Daemon, _ conn: Duplex, method: String, url: String, payload
 }
 
 /** The answer's JSON, or `{}` when it is none, as `res.json().catch(() => ({}))`. */
-private func parsed(_ bytes: [UInt8]) -> Any {
+func parsed(_ bytes: [UInt8]) -> Any {
 	(try? JSONSerialization.jsonObject(with: Data(bytes), options: [.fragmentsAllowed])) ?? [String: Any]()
 }
 

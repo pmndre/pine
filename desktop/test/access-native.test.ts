@@ -10,16 +10,16 @@ import { PassThrough } from "node:stream";
 import { after, before, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { type AccessHost, startAccessHost } from "../../src/access/host.ts";
-import {
-	connectNativeAccess,
-	createNativeAccessServer,
-	httpDaemonBackend,
-	newNativeClientKey,
-	type NativeClientKey,
-} from "../../src/access/native.ts";
+import { createNativeAccessServer, httpDaemonBackend } from "../../src/access/native.ts";
 import { type BulkChannel, type NativeChannels, offerNative, type Peer, type Signal } from "../../src/access/peer.ts";
 import { AccessStore, memoryVault } from "../../src/access/store.ts";
 import { type Meeting, serveMeeting, until } from "./support/meeting.ts";
+import {
+	connectNativeAccess,
+	httpSseDaemonBackend,
+	newNativeClientKey,
+	type NativeClientKey,
+} from "./support/native-client.ts";
 
 const DAEMON_TOKEN = "super-secret-daemon-token-must-never-cross-wire";
 const LARGE_PAYLOAD = randomBytes(1024 * 1024); // 1 MiB incompressible
@@ -240,6 +240,7 @@ async function setupHost(service: string) {
 		service,
 		folder: folder(),
 		daemon: async () => serviceLine(),
+		backend: httpSseDaemonBackend(async () => serviceLine()),
 		retry: { firstMs: 50, maxMs: 400 },
 	});
 	hosts.push(host);
@@ -266,7 +267,6 @@ function memoryBulkPair(): [BulkChannel, BulkChannel] {
 			onA = fn;
 			while (qA.length) fn(qA.shift()!);
 		},
-		buffered: () => 0,
 		close() {
 			closed = true;
 		},
@@ -282,7 +282,6 @@ function memoryBulkPair(): [BulkChannel, BulkChannel] {
 			onB = fn;
 			while (qB.length) fn(qB.shift()!);
 		},
-		buffered: () => 0,
 		close() {
 			closed = true;
 		},

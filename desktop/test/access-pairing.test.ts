@@ -4,18 +4,11 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import {
-	connectNativeAccess,
 	createNativeAccessServer,
-	encodeControlFrame,
-	newNativeClientKey,
-	pairNativeAccess,
-	type NativeAccessClient,
 	type NativeAccessServer,
 	type NativeBackend,
-	type NativeClientKey,
-	type NativePairClientResult,
-	type NativePairMode,
 } from "../../src/access/native.ts";
+import { encodeControlFrame, type NativePairMode } from "../../src/access/native-codec.ts";
 import {
 	type Ask,
 	createPairing,
@@ -27,7 +20,15 @@ import {
 	type PairingOptions,
 } from "../../src/access/pairing.ts";
 import { AccessStore, memoryVault } from "../../src/access/store.ts";
-import { bulkPair, duplexPair } from "../electron/access/stand-in.ts";
+import {
+	connectNativeAccess,
+	newNativeClientKey,
+	pairNativeAccess,
+	type NativeAccessClient,
+	type NativeClientKey,
+	type NativePairClientResult,
+} from "./support/native-client.ts";
+import { bulkPair, duplexPair } from "./support/stand-in.ts";
 
 const SERVICE = "https://pine.example.workers.dev";
 

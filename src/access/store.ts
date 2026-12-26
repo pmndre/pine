@@ -1,4 +1,4 @@
-// What the access server keeps: this computer's SSH host key and the devices that were paired with it.
+// What the access server keeps: this computer's Ed25519 host key and the devices that were paired with it.
 // It is one JSON text handed to a vault the caller gives: the app's vault encrypts it with the
 // system's keychain and writes it into the app's own data folder; a test's keeps it in memory.
 // No Electron here, so that it runs under plain Node.
@@ -64,10 +64,8 @@ const uint32 = (n: number) => {
 };
 
 /**
- * A new Ed25519 key: the private key in OpenSSH's format, as ssh2 reads it, and the public key
- * blob. Made with Node's crypto and written out here, because ssh2's own generator drops a
- * leading zero byte of the public key (about one key in 128 comes out unreadable), and ssh2 does
- * not read Node's PKCS#8 export of an Ed25519 key.
+ * A new Ed25519 key: the private key in OpenSSH format (matching existing vaults) and its 51-byte
+ * `ssh-ed25519` public key blob.
  */
 export function newEd25519Key(): { private: string; public: Buffer } {
 	const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
@@ -185,11 +183,6 @@ export class AccessStore {
 		const store = new AccessStore(vault, { hostKey: newEd25519Key().private, devices: [] });
 		await vault.save(JSON.stringify(store.kept));
 		return store;
-	}
-
-	/** The host key in OpenSSH private key format, as ssh2's server takes it. */
-	hostKey(): string {
-		return this.kept.hostKey;
 	}
 
 	/** The host key's 51-byte RFC 8709 `ssh-ed25519` public key blob. */

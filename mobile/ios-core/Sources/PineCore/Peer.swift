@@ -209,13 +209,20 @@ private final class NativeLinks: @unchecked Sendable {
 	}
 }
 
+/** Internal transport seam for `NativeChannelPair`, enabling deterministic unit tests of `pairNative`. */
+protocol NativeChannels: Sendable {
+	var controlStream: AsyncStream<[UInt8]> { get }
+	func sendControl(_ bytes: [UInt8]) async throws
+	func close()
+}
+
 /**
  * Two ordered, reliable WebRTC data channels (`pine-control` + `pine-bulk`) over one libdatachannel
  * PeerConnection. Incoming frames from libdatachannel's C callbacks are immediately copied and
  * yielded into FIFO `AsyncStream`s so application logic (including sending `bulk_ack` on
  * `pine-control`) never executes synchronously inside a libdatachannel callback.
  */
-final class NativeChannelPair: @unchecked Sendable {
+final class NativeChannelPair: NativeChannels, @unchecked Sendable {
 	private let lock = NSLock()
 	private var token = 0
 	private var pc: Int32 = -1

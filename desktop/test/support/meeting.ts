@@ -14,7 +14,7 @@ import {
 	type NativeClientKey,
 	type NativePairClientOptions,
 	type NativePairClientResult,
-} from "../../../src/access/native.ts";
+} from "./native-client.ts";
 import { type NativeChannels, offerNative, type Peer, type Signal } from "../../../src/access/peer.ts";
 
 export { connectNativeAccess, newNativeClientKey, pairNativeAccess };
