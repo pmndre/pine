@@ -65,12 +65,27 @@ public final class Pines: @unchecked Sendable {
 	private var connecting: String?
 	/** Cancellation handle for the currently in-flight dial, so pause/network-change/host-switch preempt it immediately. */
 	private var activeCancel: ConnectCancel?
+	/** A dead/stale session currently being replaced so new calls wait for the replacement instead of firing into a doomed socket. */
+	private var replacing: RemoteService?
+	/** Callers waiting for an in-flight quiet reconnect to settle. */
+	private var readyWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-	private func cancelInFlightLocked() -> ConnectCancel? {
+	private func takeWaitersLocked() -> [CheckedContinuation<Void, Never>] {
+		let list = Array(readyWaiters.values)
+		readyWaiters.removeAll()
+		return list
+	}
+
+	private func wakeWaiters(_ list: [CheckedContinuation<Void, Never>]) {
+		for w in list { w.resume() }
+	}
+
+	private func cancelInFlightLocked() -> (ConnectCancel?, [CheckedContinuation<Void, Never>]) {
 		let prev = activeCancel
 		activeCancel = nil
 		connecting = nil
-		return prev
+		replacing = nil
+		return (prev, takeWaitersLocked())
 	}
 
 	public init(remote: Remote, shelf: Shelf, page: Page, retry: Duration = .seconds(1), batch: Duration = .milliseconds(24)) {
@@ -220,14 +235,14 @@ public final class Pines: @unchecked Sendable {
 
 	/** Connect again to the machine in use. */
 	public func retry() {
-		let info = lock.withLock { () -> (String, Int, Bool, ConnectCancel?)? in
+		let info = lock.withLock { () -> (String, Int, Bool, ConnectCancel?, [CheckedContinuation<Void, Never>])? in
 			guard let host = inUse else { return nil }
 			let status = current["status"] as? String
 			let inPlace = (status == "ready" || (status == "error" && (current["passing"] as? Bool) == true)) && shown == host
-			guard inPlace else { return (host, 0, false, nil) }
+			guard inPlace else { return (host, 0, false, nil, []) }
 			pairingNow?.cancel()
 			pairingNow = nil
-			let prevCancel = cancelInFlightLocked()
+			let (prevCancel, woke) = cancelInFlightLocked()
 			round += 1
 			let next = round
 			if status == "ready" {
@@ -236,9 +251,10 @@ public final class Pines: @unchecked Sendable {
 				up = false
 				if wasUp { page.connection(false) }
 			}
-			return (host, next, true, prevCancel)
+			return (host, next, true, prevCancel, woke)
 		}
-		guard let (host, mine, inPlace, prevCancel) = info else { return start(nil) }
+		guard let (host, mine, inPlace, prevCancel, woke) = info else { return start(nil) }
+		wakeWaiters(woke)
 		prevCancel?.cancel()
 		if !inPlace { return start(host) }
 		Task.detached {
@@ -270,7 +286,7 @@ public final class Pines: @unchecked Sendable {
 
 	/** One call of the control API to the pine in use (503 before there is one). */
 	public func call(method: String, url: String, body: Any? = nil) async -> CallResult {
-		if let d = daemon() { return await d.call(method: method, url: url, body: body) }
+		if let d = await awaitDaemon(within: Self.RECONNECT_CALL_WAIT) { return await d.call(method: method, url: url, body: body) }
 		return await callDaemon(nil, method: method, url: url, body: body)
 	}
 
@@ -283,16 +299,60 @@ public final class Pines: @unchecked Sendable {
 	private func daemon() -> RemoteService? {
 		lock.withLock {
 			guard current["status"] as? String == "ready", let shown else { return nil }
-			return held[shown]?.service
+			guard let s = held[shown]?.service else { return nil }
+			return s === replacing ? nil : s
+		}
+	}
+
+	/**
+	 * Returns the live session for the shown machine; when a quiet reconnect is already in flight
+	 * (session dead or being replaced while the page stays in `"ready"`), waits up to `limit` for
+	 * the replacement so user actions do not race teardown.
+	 */
+	private func awaitDaemon(within limit: Duration) async -> RemoteService? {
+		let deadline = ContinuousClock.now + limit
+		while true {
+			let step = lock.withLock { () -> (done: Bool, service: RemoteService?) in
+				guard !closed, current["status"] as? String == "ready", let shown else { return (true, nil) }
+				let s = held[shown]?.service
+				if let s, s !== replacing, s.isOpen { return (true, s) }
+				let reconnecting = !paused && (connecting == shown || replacing != nil)
+				if !reconnecting { return (true, s === replacing ? nil : s) }
+				return (false, nil)
+			}
+			if step.done { return step.service }
+			let remaining = ContinuousClock.now.duration(to: deadline)
+			if remaining <= .zero { return nil }
+			let id = UUID()
+			let timer = Task.detached { [weak self] in
+				try? await Task.sleep(for: remaining)
+				guard let self else { return }
+				let cont = self.lock.withLock { self.readyWaiters.removeValue(forKey: id) }
+				cont?.resume()
+			}
+			await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+				let resumeNow = lock.withLock { () -> Bool in
+					guard !closed, current["status"] as? String == "ready", let shown else { return true }
+					let s = held[shown]?.service
+					if let s, s !== replacing, s.isOpen { return true }
+					if paused || (connecting != shown && replacing == nil) { return true }
+					readyWaiters[id] = cont
+					return false
+				}
+				if resumeNow { cont.resume() }
+			}
+			timer.cancel()
 		}
 	}
 
 	/** The app went to the background: suspend native heartbeats, cancel any stale in-flight dial, and hold passing troubles until `check()` on return. */
 	public func pause() {
-		let (prev, natives) = lock.withLock { () -> (ConnectCancel?, [NativeAccessClient]) in
+		let (prev, waiters, natives) = lock.withLock { () -> (ConnectCancel?, [CheckedContinuation<Void, Never>], [NativeAccessClient]) in
 			paused = true
-			return (cancelInFlightLocked(), held.values.compactMap { $0.service?.native })
+			let (c, w) = cancelInFlightLocked()
+			return (c, w, held.values.compactMap { $0.service?.native })
 		}
+		wakeWaiters(waiters)
 		for n in natives { n.setPaused(true) }
 		prev?.cancel()
 	}
@@ -300,40 +360,45 @@ public final class Pines: @unchecked Sendable {
 	/**
 	 * The app came back to the front (or the OS switched active network): the pine in use is asked
 	 * whether it still answers, and connected to again when it does not. On `networkChanged`, any
-	 * in-flight dial on the old network is cancelled immediately so reconnection does not stall.
+	 * in-flight dial on the old network is cancelled immediately so reconnection does not stall,
+	 * while an already-open session is still probed first so transient VPN/interface updates never
+	 * tear down a working link.
 	 */
 	public func check(networkChanged: Bool = false) async {
-		let (natives, found) = lock.withLock { () -> ([NativeAccessClient], (String, Int, RemoteService?, Bool, Bool, ConnectCancel?)?) in
-			guard !closed, !Task.isCancelled else { return ([], nil) }
+		let (natives, waiters, found) = lock.withLock { () -> ([NativeAccessClient], [CheckedContinuation<Void, Never>], (String, Int, RemoteService?, Bool, Bool, ConnectCancel?)?) in
+			guard !closed, !Task.isCancelled else { return ([], [], nil) }
 			paused = false
 			let natives = held.values.compactMap { $0.service?.native }
-			guard let host = shown else { return (natives, nil) }
+			guard let host = shown else { return (natives, [], nil) }
 			let status = current["status"] as? String
 			let kind = current["kind"] as? String ?? ""
 			let wasReady = status == "ready"
 			let wasPassing = status == "error" && (current["passing"] as? Bool) == true && host == inUse
 			let again = status == "error" && host == inUse && ["ssh", "failed"].contains(kind) && current["fingerprint"] == nil && !finals.contains(host)
-			if !wasReady && !again { return (natives, nil) }
+			if !wasReady && !again { return (natives, [], nil) }
 			let prevCancel: ConnectCancel?
+			var woke: [CheckedContinuation<Void, Never>] = []
 			if networkChanged {
-				prevCancel = cancelInFlightLocked()
+				(prevCancel, woke) = cancelInFlightLocked()
 			} else if connecting == host {
-				return (natives, nil)
+				return (natives, [], nil)
 			} else {
 				prevCancel = nil
 			}
-			return (natives, (host, round, wasReady ? held[host]?.service : nil, wasReady, wasPassing, prevCancel))
+			return (natives, woke, (host, round, wasReady ? held[host]?.service : nil, wasReady, wasPassing, prevCancel))
 		}
+		wakeWaiters(waiters)
 		for n in natives { n.setPaused(false) }
 		guard let (host, mine, service, wasReady, wasPassing, prevCancel) = found else { return }
 		prevCancel?.cancel()
-		if !networkChanged, let service, service.isOpen, await service.probe(within: Self.RESUME_PROBE) { return }
-		let nextInfo = lock.withLock { () -> (Int, ConnectCancel?)? in
+		if let service, service.isOpen, await service.probe(within: Self.RESUME_PROBE) { return }
+		let nextInfo = lock.withLock { () -> (Int, ConnectCancel?, [CheckedContinuation<Void, Never>])? in
 			if mine != round || closed || paused || Task.isCancelled { return nil }
 			if !networkChanged && connecting == host { return nil }
-			let staleCancel = cancelInFlightLocked()
+			let (staleCancel, woke) = cancelInFlightLocked()
 			round += 1
 			let again = round
+			replacing = service
 			if wasReady {
 				streams[host] = false
 				let wasUp = up
@@ -342,21 +407,23 @@ public final class Pines: @unchecked Sendable {
 			} else if !wasPassing {
 				show(again, Self.starting(host), host)
 			}
-			return (again, staleCancel)
+			return (again, staleCancel, woke)
 		}
-		guard let (next, staleCancel) = nextInfo else { return }
+		guard let (next, staleCancel, woke) = nextInfo else { return }
+		wakeWaiters(woke)
 		staleCancel?.cancel()
 		// Once announced, the reconnect belongs to the session. Cancelling a focus check must not strand it in "starting".
 		await Task.detached { await self.connect(host, next, quiet: wasReady || wasPassing, stale: service) }.value
 	}
 
 	private func start(_ host: String?) {
-		let (mine, open, prevCancel) = lock.withLock { () -> (Int, Pairing?, ConnectCancel?) in
+		let (mine, open, prevCancel, waiters) = lock.withLock { () -> (Int, Pairing?, ConnectCancel?, [CheckedContinuation<Void, Never>]) in
 			round += 1
-			let cancelled = cancelInFlightLocked()
+			let (cancelled, woke) = cancelInFlightLocked()
 			defer { pairingNow = nil }
-			return (round, pairingNow, cancelled)
+			return (round, pairingNow, cancelled, woke)
 		}
+		wakeWaiters(waiters)
 		prevCancel?.cancel()
 		// Whatever is started now ends a pairing under way, which keeps nothing.
 		open?.cancel()
@@ -387,18 +454,23 @@ public final class Pines: @unchecked Sendable {
 		}
 		guard let h else { return }
 		defer {
-			lock.withLock {
+			let woke = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
 				if activeCancel === cancel {
 					activeCancel = nil
 					connecting = nil
+					if replacing === stale { replacing = nil }
+					return takeWaitersLocked()
 				}
+				return []
 			}
+			wakeWaiters(woke)
 		}
 		do {
 			let s = try await h.ensure(stale: stale, cancel: cancel, fast: tries == 0)
 			lock.withLock {
 				guard !closed, round == mine else { return }
 				if paused { s.native?.setPaused(true) }
+				if replacing === stale { replacing = nil }
 				finals.remove(host)
 				show(mine, Self.ready(s), host)
 			}
@@ -524,17 +596,20 @@ public final class Pines: @unchecked Sendable {
 	 * shown machine's events flow when that changed: a held machine's stream may have been up all along.
 	 */
 	private func show(_ mine: Int, _ next: [String: Any], _ host: String?) {
-		lock.withLock {
-			if mine != round || closed { return }
+		let woke = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+			if mine != round || closed { return [] }
 			let switched = shown != host
 			let was = up
 			up = next["status"] as? String == "ready" && host.flatMap { streams[$0] } == true
 			shown = host
 			current = next
+			let list = takeWaitersLocked()
 			// Told under the lock, so that the page hears the states in the order they were decided.
 			page.service(next)
 			if switched || up != was { page.connection(up) }
+			return list
 		}
+		wakeWaiters(woke)
 	}
 
 	/** A held machine's events reach the page only while it is the one shown. */
@@ -563,6 +638,7 @@ public final class Pines: @unchecked Sendable {
 			let wasReady = current["status"] as? String == "ready"
 			round += 1
 			let mine = round
+			replacing = dead
 			if wasReady {
 				streams[host] = false
 				let wasUp = up
@@ -623,17 +699,18 @@ public final class Pines: @unchecked Sendable {
 
 	/** Lets go of every machine: a pine the app started there stops. */
 	public func close() async {
-		let (all, pairing, prevCancel) = lock.withLock { () -> ([HeldRemote], Pairing?, ConnectCancel?) in
+		let (all, pairing, prevCancel, waiters) = lock.withLock { () -> ([HeldRemote], Pairing?, ConnectCancel?, [CheckedContinuation<Void, Never>]) in
 			closed = true
 			up = false
 			shown = nil
-			let cancelled = cancelInFlightLocked()
+			let (cancelled, woke) = cancelInFlightLocked()
 			defer {
 				held.removeAll()
 				pairingNow = nil
 			}
-			return (Array(held.values), pairingNow, cancelled)
+			return (Array(held.values), pairingNow, cancelled, woke)
 		}
+		wakeWaiters(waiters)
 		prevCancel?.cancel()
 		pairing?.cancel()
 		for h in all { await h.stop() }
@@ -646,8 +723,10 @@ public final class Pines: @unchecked Sendable {
 	private static let PAIRED_ENTRIES = "paired"
 	/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
 	private static let QUIET_TRIES = 3
-	/** Fast resume liveness probe budget (healthy 5G `/health` replies in 60–200ms). */
-	private static let RESUME_PROBE: Duration = .milliseconds(1200)
+	/** Resume/network-change liveness probe budget. */
+	private static let RESUME_PROBE: Duration = .milliseconds(2500)
+	/** How long a control-API call waits for an in-flight quiet reconnect before failing. */
+	private static let RECONNECT_CALL_WAIT: Duration = .seconds(6)
 
 	private static func text(_ value: Any) -> String {
 		String(decoding: try! JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes]), as: UTF8.self)

@@ -42,9 +42,9 @@ import {
 } from "./tunnel.ts";
 
 /** Background `ping`/`pong` heartbeat cadence, timeout, and consecutive miss tolerance. */
-const PING_INTERVAL_MS = 4_000;
-const PING_TIMEOUT_MS = 4_000;
-const PING_MAX_MISSES = 2;
+const PING_INTERVAL_MS = 5_000;
+const PING_TIMEOUT_MS = 5_000;
+const PING_MAX_MISSES = 3;
 
 const MAX_CREDIT_GRANT = 4 * 1024 * 1024;
 const AUTH_TIMEOUT_MS = 10_000;
@@ -247,6 +247,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 		let pingTimer: ReturnType<typeof setTimeout> | undefined;
 		let paused = false;
 		let missedPings = 0;
+		let lastRxAt = Date.now();
 
 		let resolveClosed!: () => void;
 		const closedPromise = new Promise<void>((r) => (resolveClosed = r));
@@ -381,6 +382,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 
 		transport.bulk.onMessage((frame) => {
 			if (closed) return;
+			lastRxAt = Date.now();
 			const decoded = decodeBulkFrame(frame);
 			if (!decoded) return;
 			deliverBulk(decoded.streamId, decoded.flags, decoded.payload);
@@ -419,6 +421,12 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 			pingTimer = setTimeout(() => {
 				pingTimer = undefined;
 				if (closed || paused) return;
+				const sinceRx = Date.now() - lastRxAt;
+				if (missedPings === 0 && sinceRx >= 0 && sinceRx < pingIntervalMs) {
+					schedulePing(Math.max(50, pingIntervalMs - sinceRx));
+					return;
+				}
+				const rxBefore = lastRxAt;
 				void ping(pingTimeoutMs).then(
 					() => {
 						missedPings = 0;
@@ -426,8 +434,9 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 					},
 					() => {
 						if (closed) return;
-						if (paused) {
+						if (paused || lastRxAt !== rxBefore) {
 							missedPings = 0;
+							if (!paused) schedulePing();
 							return;
 						}
 						missedPings += 1;
@@ -572,13 +581,14 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 			get info() {
 				return info;
 			},
-			async probe(timeoutMs = 1_500): Promise<boolean> {
+			async probe(timeoutMs = 2_500): Promise<boolean> {
 				if (closed) return false;
+				const rxBefore = lastRxAt;
 				try {
 					const reply = await request({ method: "GET", url: "/health", deadlineMs: timeoutMs });
 					return reply.status >= 200 && reply.status <= 299;
 				} catch {
-					return false;
+					return !closed && lastRxAt !== rxBefore;
 				}
 			},
 			setPaused,
@@ -760,6 +770,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 
 		const handleControlFrame = (msg: Record<string, unknown>) => {
 			if (closed) return;
+			lastRxAt = Date.now();
 			const t = msg.t;
 			if (t === "pong" && typeof msg.id === "number") {
 				const p = pendingPings.get(msg.id);

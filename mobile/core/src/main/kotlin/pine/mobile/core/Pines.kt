@@ -65,11 +65,25 @@ class Pines(
 	private var connecting: String? = null
 	/** Cooperative cancel token for the active in-flight connection attempt (cancelled on pause, network switch, host switch, or retry). */
 	private var activeCancel: ConnectCancel? = null
+	/** A dead/stale session currently being replaced so new calls wait for the replacement instead of firing into a doomed socket. */
+	private var replacing: RemoteService? = null
+
+	@Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+	private fun wakeWaiters() {
+		(lock as Object).notifyAll()
+	}
+
+	@Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+	private fun waitLock(timeoutMs: Long) {
+		(lock as Object).wait(timeoutMs)
+	}
 
 	private fun cancelInFlight(): ConnectCancel? {
 		val prev = activeCancel
 		activeCancel = null
 		connecting = null
+		replacing = null
+		wakeWaiters()
 		return prev
 	}
 
@@ -302,14 +316,43 @@ class Pines(
 
 	/** One call of the control API to the pine in use (503 before there is one). */
 	fun call(method: String, url: String, body: Any?): CallResult =
-		daemon()?.call(method, url, body) ?: callDaemon(null, method, url, body)
+		awaitDaemon(RECONNECT_CALL_WAIT_MS)?.call(method, url, body) ?: callDaemon(null, method, url, body)
 
 	/** A picture, video or sound of the pine in use, under `mediaFromDaemon`'s rules. */
 	fun media(method: String, path: String, search: String, range: String? = null): MediaAnswer =
 		daemon()?.media(method, path, search, range) ?: mediaFromDaemon(null, method, path, search, range)
 
 	private fun daemon(): RemoteService? = synchronized(lock) {
-		if (state.optString("status") != "ready") null else held[shown]?.service
+		if (state.optString("status") != "ready") return@synchronized null
+		val s = held[shown]?.service
+		if (s != null && s === replacing) null else s
+	}
+
+	/**
+	 * Returns the live session for the shown machine; when a quiet reconnect is already in flight
+	 * (session dead or being replaced while the page stays in `"ready"`), waits up to `waitMs` for
+	 * the replacement so user actions do not race teardown.
+	 */
+	private fun awaitDaemon(waitMs: Long): RemoteService? {
+		val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
+		synchronized(lock) {
+			while (true) {
+				if (closed || state.optString("status") != "ready") return null
+				val host = shown ?: return null
+				val s = held[host]?.service
+				if (s != null && s !== replacing && s.isOpen) return s
+				val reconnecting = !paused && (connecting == host || replacing != null)
+				if (!reconnecting) return if (s != null && s !== replacing) s else null
+				val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+				if (remainingMs <= 0L) return null
+				try {
+					waitLock(remainingMs)
+				} catch (_: InterruptedException) {
+					Thread.currentThread().interrupt()
+					return null
+				}
+			}
+		}
 	}
 
 	/** The app went to the background: suspend native heartbeats, cancel any stale in-flight dial, and hold passing troubles until `check()` on return. */
@@ -325,7 +368,9 @@ class Pines(
 	/**
 	 * The app came back to the front (or the OS switched active network): the pine in use is asked
 	 * whether it still answers, and connected to again when it does not. On `networkChanged`, any
-	 * in-flight dial on the old network is cancelled immediately so reconnection does not stall.
+	 * in-flight dial on the old network is cancelled immediately so reconnection does not stall,
+	 * while an already-open session is still probed first so transient VPN/interface updates never
+	 * tear down a working link.
 	 */
 	fun check(networkChanged: Boolean = false) {
 		var wasReady = false
@@ -352,12 +397,13 @@ class Pines(
 		natives.forEach { it.setPaused(false) }
 		prevCancel?.cancel()
 		val (host, mine, service) = target ?: return
-		if (!networkChanged && service != null && service.isOpen && service.probe(RESUME_PROBE_MS)) return
+		if (service != null && service.isOpen && service.probe(RESUME_PROBE_MS)) return
 		val (again, staleCancel) = synchronized(lock) {
 			if (mine != round || closed || paused) return
 			if (!networkChanged && connecting == host) return
 			val cancelled = cancelInFlight()
 			val next = ++round
+			replacing = service
 			if (wasReady) {
 				streams[host] = false
 				val was = connected
@@ -408,6 +454,7 @@ class Pines(
 			synchronized(lock) {
 				if (closed || round != mine) return
 				if (paused) s.native?.setPaused(true)
+				if (replacing === stale) replacing = null
 				stuck.remove(host)
 				show(mine, ready(s), host)
 			}
@@ -419,6 +466,8 @@ class Pines(
 				if (activeCancel === cancel) {
 					activeCancel = null
 					connecting = null
+					if (replacing === stale) replacing = null
+					wakeWaiters()
 				}
 			}
 		}
@@ -465,6 +514,7 @@ class Pines(
 		connected = next.optString("status") == "ready" && host != null && streams[host] == true
 		shown = host
 		state = next
+		wakeWaiters()
 		page.service(JSONObject(next.toString()))
 		if (switched || connected != was) page.connection(connected)
 	}
@@ -498,6 +548,7 @@ class Pines(
 			if (connecting == host) return
 			val wasReady = state.optString("status") == "ready"
 			val mine = ++round
+			replacing = dead
 			if (wasReady) {
 				streams[host] = false
 				val was = connected
@@ -562,8 +613,10 @@ class Pines(
 		const val PAIRED_ENTRIES = "paired"
 		/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
 		const val QUIET_TRIES = 3
-		/** Fast resume liveness probe budget (healthy 5G `/health` replies in 60–200ms). */
-		const val RESUME_PROBE_MS = 1_200L
+		/** Resume/network-change liveness probe budget. */
+		const val RESUME_PROBE_MS = 2_500L
+		/** How long a control-API call waits for an in-flight quiet reconnect before failing. */
+		const val RECONNECT_CALL_WAIT_MS = 6_000L
 
 		fun starting(host: String) = JSONObject().put("status", "starting").put("host", host)
 

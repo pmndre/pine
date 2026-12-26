@@ -40,9 +40,9 @@ private const val BULK_END = 1
 private const val BULK_ERROR = 2
 private const val BULK_INITIAL_CREDIT = 32 * 1024
 private const val BULK_ACK_STEP = 16 * 1024
-private const val PING_INTERVAL_MS = 4_000L
-private const val PING_TIMEOUT_MS = 4_000L
-private const val PING_MAX_MISSES = 2
+private const val PING_INTERVAL_MS = 5_000L
+private const val PING_TIMEOUT_MS = 5_000L
+private const val PING_MAX_MISSES = 3
 private const val MAX_API_BYTES = 64 * 1024 * 1024
 
 private val PAIR_DIGITS = Regex("^[0-9]{4}$")
@@ -324,6 +324,8 @@ class NativeAccessClient private constructor(
 	private val pauseCond = pauseLock.newCondition()
 	@Volatile
 	private var paused = false
+	@Volatile
+	private var lastRxNs = System.nanoTime()
 	private val nextId = AtomicInteger(1)
 	private val nextUploadStream = AtomicInteger(1)
 	private val pendingPings = ConcurrentHashMap<Int, CompletableFuture<Long>>()
@@ -369,6 +371,7 @@ class NativeAccessClient private constructor(
 			try {
 				while (!closed.get()) {
 					val msg = readControlFrame(input)
+					lastRxNs = System.nanoTime()
 					handleControlFrame(msg)
 				}
 			} catch (_: Exception) {
@@ -379,6 +382,7 @@ class NativeAccessClient private constructor(
 		}
 		thread(isDaemon = true, name = "pine-native-ping") {
 			var misses = 0
+			val intervalNs = TimeUnit.MILLISECONDS.toNanos(PING_INTERVAL_MS)
 			try {
 				while (!closed.get()) {
 					pauseLock.withLock {
@@ -389,8 +393,14 @@ class NativeAccessClient private constructor(
 					}
 					if (closed.get()) break
 					if (misses == 0) {
+						val elapsedNs = System.nanoTime() - lastRxNs
+						val waitMs = if (elapsedNs in 0 until intervalNs) {
+							maxOf(1L, TimeUnit.NANOSECONDS.toMillis(intervalNs - elapsedNs))
+						} else {
+							PING_INTERVAL_MS
+						}
 						pauseLock.withLock {
-							if (!paused && !closed.get()) pauseCond.await(PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
+							if (!paused && !closed.get()) pauseCond.await(waitMs, TimeUnit.MILLISECONDS)
 						}
 					}
 					if (closed.get()) break
@@ -398,10 +408,12 @@ class NativeAccessClient private constructor(
 						misses = 0
 						continue
 					}
+					if (misses == 0 && System.nanoTime() - lastRxNs < intervalNs) continue
+					val rxBefore = lastRxNs
 					if (ping(PING_TIMEOUT_MS)) {
 						misses = 0
-					} else if (paused) {
-						// App paused while the ping was in flight: do not tear down a resumable link.
+					} else if (paused || lastRxNs != rxBefore) {
+						// App paused or inbound traffic arrived while the ping was in flight: link is alive/resumable.
 						misses = 0
 					} else if (++misses >= PING_MAX_MISSES) {
 						close()
@@ -424,6 +436,7 @@ class NativeAccessClient private constructor(
 	}
 
 	private fun handleBulkFrame(frame: ByteArray) {
+		lastRxNs = System.nanoTime()
 		if (frame.size < BULK_HEADER_BYTES) return
 		val bb = ByteBuffer.wrap(frame).order(ByteOrder.BIG_ENDIAN)
 		val streamId = bb.int
@@ -554,8 +567,9 @@ class NativeAccessClient private constructor(
 	}
 
 	/** Verifies the host AND the daemon behind it answer `GET /health` within `timeoutMs`. */
-	fun probe(timeoutMs: Long = 1_500L): Boolean {
+	fun probe(timeoutMs: Long = 2_500L): Boolean {
 		if (!isOpen) return false
+		val rxBefore = lastRxNs
 		val id = nextId.getAndIncrement()
 		val future = CompletableFuture<RawReply>()
 		pendingReqs[id] = BufferedRequest(id, future, ::sendBulkAck)
@@ -572,7 +586,7 @@ class NativeAccessClient private constructor(
 		} catch (_: Exception) {
 			pendingReqs.remove(id)
 			runCatching { sendControl(JSONObject().put("t", "cancel").put("id", id)) }
-			false
+			isOpen && lastRxNs != rxBefore
 		}
 	}
 
