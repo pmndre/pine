@@ -3283,6 +3283,11 @@ export const DesignPanel = memo(function DesignPanel({ tab }: { tab: Tab }) {
 				});
 				if (!stillOpen(ws.slug, sc)) return;
 				const scopedWs: DesignWorkspaceInfo = { ...res.workspace, scope: sc };
+				const sourceMode = activeModeByFileRef.current[file];
+				if (sourceMode && sourceMode !== "default") {
+					activeModeByFileRef.current = { ...activeModeByFileRef.current, [res.frame.file]: sourceMode };
+					setActiveModeByFile((prev) => ({ ...prev, [res.frame.file]: sourceMode }));
+				}
 				setWorkspace(scopedWs);
 				workspaceRef.current = scopedWs;
 				await store.updateDesign(tab, {
