@@ -36,6 +36,7 @@ import { AttentionDrawer, AttentionTrigger } from "./Attention.tsx";
 import { Palette } from "./Palette.tsx";
 import { PairConfirm } from "./Pairing.tsx";
 import { PickDialog } from "./PickDialog.tsx";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { PublishDialog } from "./PublishDialog.tsx";
 import { ShareDialog, type ShareConversationOption } from "./ShareDialog.tsx";
 import { macKeys, newApp, shortcut, tilde, until } from "./text.ts";
@@ -49,6 +50,7 @@ import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentAvatar } from "@/components/agent-avatar";
 import { ActivityRow, TileBadges } from "@/components/activity-row";
 import { EMPTY_TILE_STATUS, type TileStatus } from "@/standing";
+import { hasTileStatus, StatusSurfaceActive, useOffscreenCalling, useStatusIndicator } from "./status-visibility.tsx";
 import { WhatsNew } from "@/components/whats-new";
 import { LensHeader, SidebarActivity } from "./sidebar/header.tsx";
 import { FAVORITES_RAIL_WIDTH, FavoritesRail } from "./sidebar/favorites-rail.tsx";
@@ -364,14 +366,15 @@ function SidebarColumnContent() {
 
 export function Sidebar() {
 	const s = useModel(store);
-	const { isMobile } = useSidebar();
-	const calling = s.activity();
+	const { isMobile, openMobile } = useSidebar();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const header = useRef<HTMLDivElement>(null);
 	// On a Mac the sheet has a free edge on the right. In a column, activity sits beside the header controls.
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
 	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "transform" : "width");
+	const sheetActive = !isMobile || openMobile;
 	if (isMobile) {
 		return (
 			<SidebarRoot
@@ -399,7 +402,7 @@ export function Sidebar() {
 							data-rail-mobile-sheet=""
 							data-state={railPresence.shown ? "open" : "closed"}
 							inert={!railOpen ? true : undefined}
-							className="flex min-h-0 w-[52px] flex-1 overflow-hidden"
+							className="flex min-h-0 w-[52px] flex-1 overflow-x-clip"
 						>
 							{railPresence.mounted ? (
 								<div
@@ -408,7 +411,9 @@ export function Sidebar() {
 									className="flex min-h-0 w-[52px] flex-none"
 									onTransitionEnd={railPresence.onTransitionEnd}
 								>
-									<FavoritesRail mobile />
+									<StatusSurfaceActive value={sheetActive && railOpen}>
+										<FavoritesRail mobile />
+									</StatusSurfaceActive>
 								</div>
 							) : null}
 						</div>
@@ -435,7 +440,9 @@ export function Sidebar() {
 							>
 								{activity}
 							</SidebarHeader>
-							<SidebarColumnContent />
+							<StatusSurfaceActive value={sheetActive}>
+								<SidebarColumnContent />
+							</StatusSurfaceActive>
 						</div>
 					</div>
 				</div>
@@ -460,7 +467,7 @@ export function Sidebar() {
 					data-state={railPresence.shown ? "open" : "closed"}
 					inert={!railOpen ? true : undefined}
 					style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="flex min-h-0 flex-none overflow-hidden"
+					className="flex min-h-0 flex-none overflow-x-clip"
 					onTransitionEnd={railPresence.onTransitionEnd}
 				>
 					{railPresence.mounted ? (
@@ -469,11 +476,15 @@ export function Sidebar() {
 							data-state={railPresence.shown ? "open" : "closed"}
 							className="flex min-h-0 w-[52px] flex-none"
 						>
-							<FavoritesRail />
+							<StatusSurfaceActive value={sheetActive && railOpen}>
+								<FavoritesRail />
+							</StatusSurfaceActive>
 						</div>
 					) : null}
 				</div>
-				<SidebarColumnContent />
+				<StatusSurfaceActive value={sheetActive}>
+					<SidebarColumnContent />
+				</StatusSurfaceActive>
 			</div>
 		</SidebarRoot>
 	);
@@ -911,14 +922,14 @@ function tabAudioState(tab: { kind: string; agent: string; session: string } | u
  * What a tab shows of itself: its icon (chat tabs always keep the agent avatar with unified two-corner `TileBadges`,
  * swapping only for active voice bars) and its name. Drawn on the tab and on its line in the tab list.
  */
-function TabFace({ item }: { item: string }) {
+function TabFace({ item, trackVisibility = false }: { item: string; trackVisibility?: boolean }) {
 	const s = store;
 	const tab = s.tabOf(item);
 	useModel(tab ?? s);
 	const speech = useSyncExternalStore(readAloud.subscribe, readAloud.snapshot);
+	const iconRef = useRef<HTMLSpanElement>(null);
 	const pane = paneOf(item);
-	if (!tab && !pane) return null;
-	const audio = tabAudioState(tab, speech);
+	const audio = tab ? tabAudioState(tab, speech) : undefined;
 	const isChat = tab?.kind === "chat" || tab?.kind === "peer-chat";
 	const isLiveChat = Boolean(tab?.kind === "chat" && !tab.isDraft && s.sessionLiveCount(tab.agent, tab.session) > 0);
 	const chatStatus: TileStatus | undefined = isChat && tab
@@ -931,9 +942,16 @@ function TabFace({ item }: { item: string }) {
 				queued: !s.isWorking(tab) && tab.isQueued ? 1 : 0,
 			}
 		: undefined;
+	useStatusIndicator(iconRef, {
+		agent: isChat && tab ? tab.agent : "",
+		sessions: isChat && tab ? [tab.session] : undefined,
+		enabled: Boolean(trackVisibility && isChat && tab && !audio && hasTileStatus(chatStatus)),
+		observeClosest: "[role=tab]",
+	});
+	if (!tab && !pane) return null;
 	return (
 		<>
-			<span data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
+			<span ref={iconRef} data-slot="tab-icon" className="grid size-5 flex-none place-items-center">
 				{!tab ? (
 					pane === "code" ? <CodeXmlIcon /> : <RadarIcon />
 				) : audio === "speaking" ? (
@@ -1073,7 +1091,7 @@ function DockTab({ item, row, index, end, grouped }: { item: string; row: string
 					onAuxClick={(e) => e.button === 1 && close()}
 					title={hoverPreview ? undefined : tab ? (tab.kind === "chat" ? `${tab.agent} · ${s.titleOf(tab.agent, tab.session)}${tab.folder ? ` · ${tab.folder}` : ""}` : tab.kind === "task" ? `task #${tab.task}` : tab.kind) : pane === "code" ? "Code panel: files, changes, terminal, browser and design for the most recent conversation" : "View: all of pine at a glance"}
 				>
-					<TabFace item={item} />
+					<TabFace item={item} trackVisibility />
 					{kept ? <StarIcon className="size-3! shrink-0 fill-current stroke-none text-warn" /> : null}
 					{/* No stop of its own: a row of tabs is one stop, and ⌘W closes the tab in front. */}
 					<Button variant="ghost" size="icon-xs" tabIndex={-1} data-action="close" aria-label={pane ? `Close the ${pane === "code" ? "code panel" : "view"}` : "Close this tab"} className={cn(canHover && "invisible group-hover/tab:visible group-focus-visible/tab:visible group-aria-selected/tab:visible")} onClick={(e) => (e.stopPropagation(), close())}><XIcon className="size-3" /></Button>
@@ -1384,7 +1402,10 @@ function NewConversationButton({ group, disabled, noDrag }: { group?: string; di
 	const s = store;
 	const front = group ? s.tabOf(dock.findGroup(s.dock, group)?.front) : s.active;
 	const agent = s.soleAgent()?.id ?? (front && (front.kind === "chat" || front.kind === "task") && s.agent(front.agent) ? front.agent : undefined);
-	const say = agent ? `New conversation with ${agent}` : "New conversation";
+	const folderName = s.folderFilter ? s.projectName(s.folderFilter) : undefined;
+	const say = folderName
+		? (agent ? `New conversation in ${folderName}, with ${agent}` : `New conversation in ${folderName}`)
+		: (agent ? `New conversation with ${agent}` : "New conversation");
 	return <HoverTooltip><TooltipTrigger render={<Button variant="ghost" size="icon-xs" disabled={disabled} className={cn("shrink-0 text-muted-foreground", noDrag && "[-webkit-app-region:no-drag]")} onClick={() => (group && s.focusGroup(group), void s.newConversation())} aria-label={say} />}><PlusIcon /></TooltipTrigger><TooltipContent side="bottom">{say}<Kbd>{shortcut("⌘T")}</Kbd></TooltipContent></HoverTooltip>;
 }
 
@@ -1527,7 +1548,7 @@ function GroupBar({ g, sides, column, leadPadding, resizing, drawer, ref }: { g:
 	const topLeft = sides.top && sides.left;
 	const lead = topLeft && !column;
 	const tail = sides.top && sides.right;
-	const calling = s.activity();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const leadPresence = useAnimatedPresence(lead, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// The tab list's button and the new conversation's go together, side by side without the bar's gap, on a row that
@@ -1601,7 +1622,7 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	useMediaQuery(ROOM);
 	const { isMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	const calling = s.activity();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
@@ -1987,7 +2008,7 @@ function DockArea({
 					data-rail-composited=""
 					data-state={mobileRail.shown ? "open" : "closed"}
 					inert={!showRail || (isMobile && openMobile) ? true : undefined}
-					className="absolute top-12 bottom-0 left-0 z-10 flex w-[52px] overflow-hidden"
+					className="absolute top-12 bottom-0 left-0 z-10 flex w-[52px] overflow-x-clip"
 					onTransitionEnd={mobileRail.onTransitionEnd}
 				>
 					{mountMobileRail ? (
@@ -1996,7 +2017,9 @@ function DockArea({
 							data-state={mobileRail.shown ? "open" : "closed"}
 							className="flex min-h-0 w-[52px] flex-none"
 						>
-							<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
+							<StatusSurfaceActive value={showRail && !(isMobile && openMobile)}>
+								<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
+							</StatusSurfaceActive>
 						</div>
 					) : null}
 				</div>
@@ -2155,11 +2178,11 @@ function Help({ close }: { close: () => void }) {
 	];
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="sm:max-w-2xl">
-				<DialogHeader>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden sm:max-w-2xl">
+				<DialogHeader className="shrink-0">
 					<DialogTitle>Keys and commands</DialogTitle>
 				</DialogHeader>
-				<ScrollArea className="-mx-4 max-h-[50vh] min-w-0 wrap-break-word flex min-h-0 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+				<ScrollArea className="-mx-4 flex min-h-0 min-w-0 flex-1 flex-col wrap-break-word *:data-[slot=scroll-area-viewport]:scroll-fade">
 					<ScrollContent>
 						<dl className="flex flex-col gap-1.5 px-4 text-xs select-text">
 							{keys.map(([k, about]) => (
@@ -2177,7 +2200,7 @@ function Help({ close }: { close: () => void }) {
 						</dl>
 					</ScrollContent>
 				</ScrollArea>
-				<DialogFooter>
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" onClick={close}>Close</Button>
 				</DialogFooter>
 			</DialogContent>
@@ -2222,14 +2245,16 @@ function UpdateAsk() {
 	}[u.phase];
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere sm:max-w-lg" data-dialog="update" data-update={u.phase} data-version={u.version}>
-				<DialogHeader>
-					<DialogTitle>{title}</DialogTitle>
-					{u.phase === "link" && u.reason ? <DialogDescription className="select-text">{u.reason}</DialogDescription> : null}
-					<DialogDescription className="select-text">{text} Your pine home, with your agents, conversations and settings, stays as it is.</DialogDescription>
-				</DialogHeader>
-				{u.phase === "link" ? <p className="cursor-auto font-mono text-xs text-muted-foreground select-text">{u.url}</p> : null}
-				<DialogFooter>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden wrap-anywhere sm:max-w-lg" data-dialog="update" data-update={u.phase} data-version={u.version}>
+				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>{title}</DialogTitle>
+						{u.phase === "link" && u.reason ? <DialogDescription className="select-text">{u.reason}</DialogDescription> : null}
+						<DialogDescription className="select-text">{text} Your pine home, with your agents, conversations and settings, stays as it is.</DialogDescription>
+					</DialogHeader>
+					{u.phase === "link" ? <p className="cursor-auto font-mono text-xs text-muted-foreground select-text">{u.url}</p> : null}
+				</div>
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" data-action="close" onClick={close}>{u.phase === "link" || u.phase === "ready" ? "Not now" : "Close"}</Button>
 					{u.phase === "link" ? <Button data-action="release-page" onClick={() => (void bridge.open(u.url), close())}><ExternalLinkIcon data-icon="inline-start" />Open the release page</Button> : null}
 					{u.phase === "ready" ? <Button data-action="restart" onClick={() => void s.restartToUpdate()}><RotateCwIcon data-icon="inline-start" />Restart to update</Button> : null}
@@ -2249,12 +2274,14 @@ function HomeScreenTip() {
 	const close = () => ((s.homeScreen = false), s.touch());
 	return (
 		<Dialog open onOpenChange={(open) => open || close()}>
-			<DialogContent showCloseButton={false} className="max-h-[calc(100dvh-2rem)] overflow-y-auto wrap-anywhere sm:max-w-lg" data-slot="home-screen-tip">
-				<DialogHeader>
-					<DialogTitle>Add Pine to your home screen</DialogTitle>
-					<DialogDescription className="select-text">In your browser's menu, choose Add to Home screen. Pine then opens like an app and connects to {s.service.host ? s.nameOf(s.service.host) : "your computer"} automatically. It keeps this browser's key, so you do not have to pair again.</DialogDescription>
-				</DialogHeader>
-				<DialogFooter>
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden wrap-anywhere sm:max-w-lg" data-slot="home-screen-tip">
+				<div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>Add Pine to your home screen</DialogTitle>
+						<DialogDescription className="select-text">In your browser's menu, choose Add to Home screen. Pine then opens like an app and connects to {s.service.host ? s.nameOf(s.service.host) : "your computer"} automatically. It keeps this browser's key, so you do not have to pair again.</DialogDescription>
+					</DialogHeader>
+				</div>
+				<DialogFooter className="shrink-0">
 					<Button onClick={close}>Got it</Button>
 				</DialogFooter>
 			</DialogContent>
@@ -2274,12 +2301,14 @@ function StartNotice({ notice }: { notice: Notice }) {
 	const later = () => void s.noticeLater(notice.id);
 	return (
 		<Dialog open onOpenChange={(open) => open || busy || later()}>
-			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-y-auto wrap-anywhere sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
-				<DialogHeader className="shrink-0">
-					<DialogTitle>{notice.title}</DialogTitle>
-					<DialogDescription className="select-text">{notice.text}</DialogDescription>
-				</DialogHeader>
-				{busy && s.initLines.length ? <Printed sm className="min-h-16" text={s.initLines.slice(-12).join("\n")} /> : null}
+			<DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden wrap-anywhere sm:max-w-xl" data-dialog="notice" data-notice={notice.id} data-kind={notice.kind}>
+				<div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+					<DialogHeader>
+						<DialogTitle>{notice.title}</DialogTitle>
+						<DialogDescription className="select-text">{notice.text}</DialogDescription>
+					</DialogHeader>
+					{busy && s.initLines.length ? <Printed sm className="min-h-16" text={s.initLines.slice(-12).join("\n")} /> : null}
+				</div>
 				<DialogFooter className="shrink-0">
 					<Button variant="outline" data-action="later" disabled={busy} onClick={later}>{notice.kind === "news" ? "Got it" : "Not now"}</Button>
 					{notice.action ? (
@@ -2313,7 +2342,7 @@ function saveSideWidth(px: number) {
  */
 function DesktopWorkspaceLayout() {
 	const s = useModel(store);
-	const calling = s.activity();
+	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
 	const shellRef = useRef<HTMLDivElement>(null);
 	const [shellWidth, setShellWidth] = useState(0);
 	useLayoutEffect(() => {
@@ -2406,7 +2435,7 @@ function DesktopWorkspaceLayout() {
 						data-rail-composited=""
 						data-state={railPresence.shown ? "open" : "closed"}
 						inert={!rail ? true : undefined}
-						className="absolute inset-y-0 left-0 flex w-[52px] flex-none overflow-hidden"
+						className="absolute inset-y-0 left-0 flex w-[52px] flex-none overflow-x-clip"
 						onTransitionEnd={railPresence.onTransitionEnd}
 					>
 						{railPresence.mounted ? (
@@ -2415,7 +2444,9 @@ function DesktopWorkspaceLayout() {
 								data-state={railPresence.shown ? "open" : "closed"}
 								className="flex min-h-0 w-[52px] flex-none"
 							>
-								<FavoritesRail standalone={!column} />
+								<StatusSurfaceActive value={rail}>
+									<FavoritesRail standalone={!column} />
+								</StatusSurfaceActive>
 							</div>
 						) : null}
 					</div>
@@ -2437,7 +2468,9 @@ function DesktopWorkspaceLayout() {
 								style={{ width: sideWidth }}
 								className="flex min-h-0 flex-none flex-col"
 							>
-								<SidebarColumnContent />
+								<StatusSurfaceActive value={column}>
+									<SidebarColumnContent />
+								</StatusSurfaceActive>
 							</div>
 						) : null}
 					</div>
@@ -2690,6 +2723,19 @@ function OwnerApp() {
 			{s.pairAsk ? <PairConfirm key={s.pairAsk.link} link={s.pairAsk} device={s.device} onPair={() => void s.confirmPair()} onCancel={() => s.dropPair()} /> : null}
 			{ready && s.pendingShare ? <ShareTargetHost /> : null}
 			{s.picker ? <PickDialog key={s.picker.title} p={s.picker} /> : null}
+			{s.confirmAsk ? (
+				<ConfirmDialog
+					open
+					onOpenChange={(open) => {
+						if (!open) s.confirmAsk?.done(false);
+					}}
+					title={s.confirmAsk.title}
+					description={s.confirmAsk.description}
+					confirmLabel={s.confirmAsk.confirmLabel}
+					confirmAction={s.confirmAsk.confirmAction}
+					onConfirm={() => s.confirmAsk?.done(true)}
+				/>
+			) : null}
 			{s.publishing ? <PublishDialog /> : null}
 			{/* A new agent is met in its conversation: once made, that opens in a tab, wherever the dialog was opened from. */}
 			<ThingDialog />
