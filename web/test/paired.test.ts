@@ -82,7 +82,7 @@ function client(machine: Machine, options: { store?: ReturnType<typeof memorySto
 		connected: () => connections.at(-1) === true,
 		store,
 		waits,
-		wake: () => bridge.wake(),
+		wake: bridge.wake,
 		stop: () => bridge.stop(),
 	};
 }
@@ -816,6 +816,15 @@ test("wake probes a half-open connection via /health and reconnects on both hidd
 	clock += 5000;
 	c.wake();
 	await until(() => connections === 4 && c.connected(), "reconnected on visible wake after probe cooldown");
+	assert.equal((await c.page.call("GET", "/agents")).status, 200);
+
+	// A network change can strand the new socket within the focus cooldown.
+	zombieConn = 4;
+	clock += 100;
+	c.wake("online");
+	c.wake("online");
+	c.wake();
+	await until(() => connections === 5 && c.connected(), "online bypassed the cooldown once");
 	assert.equal((await c.page.call("GET", "/agents")).status, 200);
 	c.stop();
 });
