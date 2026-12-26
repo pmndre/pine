@@ -287,12 +287,13 @@ public final class Pines: @unchecked Sendable {
 		}
 	}
 
-	/** The app went to the background: cancel any stale in-flight dial and hold passing troubles until `check()` on return. */
+	/** The app went to the background: suspend native heartbeats, cancel any stale in-flight dial, and hold passing troubles until `check()` on return. */
 	public func pause() {
-		let prev = lock.withLock { () -> ConnectCancel? in
+		let (prev, natives) = lock.withLock { () -> (ConnectCancel?, [NativeAccessClient]) in
 			paused = true
-			return cancelInFlightLocked()
+			return (cancelInFlightLocked(), held.values.compactMap { $0.service?.native })
 		}
+		for n in natives { n.setPaused(true) }
 		prev?.cancel()
 	}
 
@@ -302,29 +303,31 @@ public final class Pines: @unchecked Sendable {
 	 * in-flight dial on the old network is cancelled immediately so reconnection does not stall.
 	 */
 	public func check(networkChanged: Bool = false) async {
-		let found = lock.withLock { () -> (String, Int, RemoteService?, Bool, Bool, ConnectCancel?)? in
-			guard !closed, !Task.isCancelled else { return nil }
+		let (natives, found) = lock.withLock { () -> ([NativeAccessClient], (String, Int, RemoteService?, Bool, Bool, ConnectCancel?)?) in
+			guard !closed, !Task.isCancelled else { return ([], nil) }
 			paused = false
-			guard let host = shown else { return nil }
+			let natives = held.values.compactMap { $0.service?.native }
+			guard let host = shown else { return (natives, nil) }
 			let status = current["status"] as? String
 			let kind = current["kind"] as? String ?? ""
 			let wasReady = status == "ready"
 			let wasPassing = status == "error" && (current["passing"] as? Bool) == true && host == inUse
 			let again = status == "error" && host == inUse && ["ssh", "failed"].contains(kind) && current["fingerprint"] == nil && !finals.contains(host)
-			if !wasReady && !again { return nil }
+			if !wasReady && !again { return (natives, nil) }
 			let prevCancel: ConnectCancel?
 			if networkChanged {
 				prevCancel = cancelInFlightLocked()
 			} else if connecting == host {
-				return nil
+				return (natives, nil)
 			} else {
 				prevCancel = nil
 			}
-			return (host, round, wasReady ? held[host]?.service : nil, wasReady, wasPassing, prevCancel)
+			return (natives, (host, round, wasReady ? held[host]?.service : nil, wasReady, wasPassing, prevCancel))
 		}
+		for n in natives { n.setPaused(false) }
 		guard let (host, mine, service, wasReady, wasPassing, prevCancel) = found else { return }
 		prevCancel?.cancel()
-		if !networkChanged, let service, service.isOpen, await service.probe() { return }
+		if !networkChanged, let service, service.isOpen, await service.probe(within: Self.RESUME_PROBE) { return }
 		let nextInfo = lock.withLock { () -> (Int, ConnectCancel?)? in
 			if mine != round || closed || paused || Task.isCancelled { return nil }
 			if !networkChanged && connecting == host { return nil }
@@ -389,7 +392,8 @@ public final class Pines: @unchecked Sendable {
 						self.finals.remove(host)
 						self.show(self.round, Self.ready(s), host)
 					}
-				}
+				},
+				onDead: { [weak self] dead in self?.onSessionDead(host, dead) }
 			)
 			held[host] = h
 			return h
@@ -404,9 +408,10 @@ public final class Pines: @unchecked Sendable {
 			}
 		}
 		do {
-			let s = try await h.ensure(stale: stale, cancel: cancel)
+			let s = try await h.ensure(stale: stale, cancel: cancel, fast: tries == 0)
 			lock.withLock {
 				guard !closed, round == mine else { return }
+				if paused { s.native?.setPaused(true) }
 				finals.remove(host)
 				show(mine, Self.ready(s), host)
 			}
@@ -560,6 +565,35 @@ public final class Pines: @unchecked Sendable {
 		}
 	}
 
+	/** A held session died while open: route foreground reconnect through the single cancellable connect actor. */
+	private func onSessionDead(_ host: String, _ dead: RemoteService) {
+		let action = lock.withLock { () -> (HeldRemote?, (Int, Bool)?) in
+			guard !closed, let h = held[host], h.service === dead else { return (nil, nil) }
+			if paused || shown != host {
+				return (h, nil)
+			}
+			if connecting == host { return (nil, nil) }
+			let wasReady = current["status"] as? String == "ready"
+			round += 1
+			let mine = round
+			if wasReady {
+				streams[host] = false
+				let wasUp = up
+				up = false
+				if wasUp { page.connection(false) }
+			}
+			return (nil, (mine, wasReady))
+		}
+		if let dropHeld = action.0 {
+			Task.detached { await dropHeld.drop(dead) }
+			return
+		}
+		guard let (mine, wasReady) = action.1 else { return }
+		Task.detached { [weak self] in
+			await self?.connect(host, mine, tries: 0, quiet: wasReady, stale: dead)
+		}
+	}
+
 	/** A held machine whose session could not be made again after its stream was lost. */
 	private func lost(_ host: String, _ e: Error) {
 		guard let (mine, wasReady) = lock.withLock({ shown == host ? (round, current["status"] as? String == "ready") : nil }) else { return }
@@ -631,6 +665,8 @@ public final class Pines: @unchecked Sendable {
 	private static let PAIRED_ENTRIES = "paired"
 	/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
 	private static let QUIET_TRIES = 3
+	/** Fast resume liveness probe budget (healthy 5G `/health` replies in 60–200ms). */
+	private static let RESUME_PROBE: Duration = .milliseconds(1200)
 
 	private static func text(_ value: Any) -> String {
 		String(decoding: try! JSONSerialization.data(withJSONObject: value, options: [.withoutEscapingSlashes]), as: UTF8.self)

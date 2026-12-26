@@ -42,8 +42,9 @@ private const val BULK_END = 1
 private const val BULK_ERROR = 2
 private const val BULK_INITIAL_CREDIT = 32 * 1024
 private const val BULK_ACK_STEP = 16 * 1024
-private const val PING_INTERVAL_MS = 3_000L
-private const val PING_TIMEOUT_MS = 6_000L
+private const val PING_INTERVAL_MS = 4_000L
+private const val PING_TIMEOUT_MS = 4_000L
+private const val PING_MAX_MISSES = 2
 private const val MAX_API_BYTES = 64 * 1024 * 1024
 
 private val RANGE_CHECK = Regex("^bytes=([0-9]{0,15})-([0-9]{0,15})$")
@@ -306,6 +307,10 @@ class NativeAccessClient private constructor(
 	private val closed = AtomicBoolean()
 	private val sendLock = Any()
 	private val bulkStateLock = Any()
+	private val pauseLock = ReentrantLock()
+	private val pauseCond = pauseLock.newCondition()
+	@Volatile
+	private var paused = false
 	private val nextId = AtomicInteger(1)
 	private val nextUploadStream = AtomicInteger(1)
 	private val pendingPings = ConcurrentHashMap<Int, CompletableFuture<Long>>()
@@ -319,6 +324,17 @@ class NativeAccessClient private constructor(
 	private var eventSub: EventSub? = null
 
 	val isOpen: Boolean get() = !closed.get() && pair.isOpen
+
+	/**
+	 * Suspends background heartbeat pings while the app is paused so we do not push SCTP frames
+	 * into a frozen OS background socket and trigger multi-second SCTP RTO backoff on resume.
+	 */
+	fun setPaused(value: Boolean) {
+		pauseLock.withLock {
+			paused = value
+			if (!value) pauseCond.signalAll()
+		}
+	}
 
 	private fun startLoops(input: DataInputStream) {
 		// Never run application logic or send on another channel inside WebRTC's native onMessage
@@ -350,11 +366,32 @@ class NativeAccessClient private constructor(
 			}
 		}
 		thread(isDaemon = true, name = "pine-native-ping") {
+			var misses = 0
 			try {
 				while (!closed.get()) {
-					Thread.sleep(PING_INTERVAL_MS)
+					pauseLock.withLock {
+						while (paused && !closed.get()) {
+							misses = 0
+							pauseCond.await()
+						}
+					}
 					if (closed.get()) break
-					if (!ping(PING_TIMEOUT_MS)) {
+					if (misses == 0) {
+						pauseLock.withLock {
+							if (!paused && !closed.get()) pauseCond.await(PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
+						}
+					}
+					if (closed.get()) break
+					if (paused) {
+						misses = 0
+						continue
+					}
+					if (ping(PING_TIMEOUT_MS)) {
+						misses = 0
+					} else if (paused) {
+						// App paused while the ping was in flight: do not tear down a resumable link.
+						misses = 0
+					} else if (++misses >= PING_MAX_MISSES) {
 						close()
 						break
 					}
@@ -506,7 +543,7 @@ class NativeAccessClient private constructor(
 	}
 
 	/** Verifies the host AND the daemon behind it answer `GET /health` within `timeoutMs`. */
-	fun probe(timeoutMs: Long = 2_500L): Boolean {
+	fun probe(timeoutMs: Long = 1_500L): Boolean {
 		if (!isOpen) return false
 		val id = nextId.getAndIncrement()
 		val future = CompletableFuture<RawReply>()
@@ -690,6 +727,7 @@ class NativeAccessClient private constructor(
 
 	override fun close() {
 		if (!closed.compareAndSet(false, true)) return
+		pauseLock.withLock { pauseCond.signalAll() }
 		val err = IOException("Native access connection closed")
 		pendingPings.values.forEach { it.completeExceptionally(err) }
 		pendingPings.clear()
@@ -734,12 +772,23 @@ class NativeAccessClient private constructor(
 			label: String,
 			key: DeviceKey,
 			readMs: Int = 60_000,
-			handshakeMs: Long = 20_000L,
+			handshakeMs: Long = 8_000L,
+			cancel: ConnectCancel? = null,
 		): NativeAccessClient {
 			val words = PairedWords(label)
 			val expectedFp = pairedFingerprint(machineId)!!
+			if (cancel?.isCancelled == true) {
+				pair.close()
+				throw RemoteError("ssh", words.cut, passing = true)
+			}
 			val input = DataInputStream(pair.controlInput)
 			val future = CompletableFuture<NativeAccessClient>()
+			cancel?.onCancel {
+				if (!future.isDone) {
+					future.completeExceptionally(RemoteError("ssh", words.cut, passing = true))
+					pair.close()
+				}
+			}
 			val worker = thread(isDaemon = true, name = "pine-native-auth") {
 				try {
 					val hello = readControlFrame(input)

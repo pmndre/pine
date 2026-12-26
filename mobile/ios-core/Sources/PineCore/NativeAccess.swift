@@ -15,8 +15,9 @@ private let BULK_END: UInt8 = 1
 private let BULK_ERROR: UInt8 = 2
 private let BULK_INITIAL_CREDIT = 32 * 1024
 private let BULK_ACK_STEP = 16 * 1024
-private let PING_INTERVAL: Duration = .seconds(3)
-private let PING_TIMEOUT: Duration = .seconds(6)
+private let PING_INTERVAL: Duration = .seconds(4)
+private let PING_TIMEOUT: Duration = .seconds(4)
+private let PING_MAX_MISSES = 2
 private let MAX_API_BYTES = 64 * 1024 * 1024
 
 /** Parses a 51-byte RFC 8709 `ssh-ed25519` public key blob into its 32-byte raw public key. */
@@ -552,6 +553,8 @@ final class NativeAccessClient: @unchecked Sendable {
 	private let readLimit: Duration
 	private let lock = NSLock()
 	private var closed = false
+	private var paused = false
+	private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
 	private var nextId = 1
 	private var nextUploadStream = 1
 	private var pendingPings: [Int: OneShot<Bool>] = [:]
@@ -565,6 +568,32 @@ final class NativeAccessClient: @unchecked Sendable {
 	private var pingTask: Task<Void, Never>?
 
 	var isOpen: Bool { lock.withLock { !closed } && pair.isOpen }
+
+	/**
+	 * Suspends background heartbeat pings while the app is paused so we do not push SCTP frames
+	 * into a frozen OS background socket and trigger multi-second SCTP RTO backoff on resume.
+	 */
+	func setPaused(_ value: Bool) {
+		let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+			paused = value
+			if value { return [] }
+			let w = resumeWaiters
+			resumeWaiters.removeAll()
+			return w
+		}
+		for w in waiters { w.resume() }
+	}
+
+	private func waitUntilResumed() async {
+		await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+			let immediate = lock.withLock { () -> Bool in
+				if closed || !paused { return true }
+				resumeWaiters.append(cont)
+				return false
+			}
+			if immediate { cont.resume() }
+		}
+	}
 
 	private init(pair: NativeChannelPair, info: [String: Any], readLimit: Duration) {
 		self.pair = pair
@@ -608,12 +637,33 @@ final class NativeAccessClient: @unchecked Sendable {
 			}
 		}
 		let pTask = Task.detached { [weak self] in
+			var misses = 0
 			while let self, !self.lock.withLock({ self.closed }) {
-				do { try await Task.sleep(for: PING_INTERVAL) } catch { break }
-				if self.lock.withLock({ self.closed }) { break }
-				if !(await self.ping(within: PING_TIMEOUT)) {
-					self.close()
-					break
+				if self.lock.withLock({ self.paused }) {
+					misses = 0
+					await self.waitUntilResumed()
+					continue
+				}
+				if misses == 0 {
+					do { try await Task.sleep(for: PING_INTERVAL) } catch { break }
+				}
+				let (isClosed, isPaused) = self.lock.withLock { (self.closed, self.paused) }
+				if isClosed { break }
+				if isPaused {
+					misses = 0
+					continue
+				}
+				if await self.ping(within: PING_TIMEOUT) {
+					misses = 0
+				} else if self.lock.withLock({ self.paused }) {
+					// App paused while the ping was in flight: do not tear down a resumable link.
+					misses = 0
+				} else {
+					misses += 1
+					if misses >= PING_MAX_MISSES {
+						self.close()
+						break
+					}
 				}
 			}
 		}
@@ -772,7 +822,7 @@ final class NativeAccessClient: @unchecked Sendable {
 	}
 
 	/** Verifies the host AND the daemon behind it answer `GET /health` within `limit`. */
-	func probe(within limit: Duration = .milliseconds(2500)) async -> Bool {
+	func probe(within limit: Duration = .milliseconds(1500)) async -> Bool {
 		guard isOpen else { return false }
 		let id = allocateId()
 		let promise = OneShot<RawReply>()
@@ -1008,9 +1058,11 @@ final class NativeAccessClient: @unchecked Sendable {
 	}
 
 	func close() {
-		let (pings, reqs, sinks, uploads, sub, tasks) = lock.withLock { () -> ([OneShot<Bool>], [PendingRequest], [BulkSink], [UploadCredit], EventSub?, [Task<Void, Never>?]) in
-			if closed { return ([], [], [], [], nil, []) }
+		let (pings, reqs, sinks, uploads, sub, tasks, waiters) = lock.withLock { () -> ([OneShot<Bool>], [PendingRequest], [BulkSink], [UploadCredit], EventSub?, [Task<Void, Never>?], [CheckedContinuation<Void, Never>]) in
+			if closed { return ([], [], [], [], nil, [], []) }
 			closed = true
+			let w = resumeWaiters
+			resumeWaiters.removeAll()
 			let p = Array(pendingPings.values)
 			pendingPings.removeAll()
 			let r = Array(pendingReqs.values)
@@ -1026,8 +1078,9 @@ final class NativeAccessClient: @unchecked Sendable {
 			ctrlTask = nil
 			bulkTask = nil
 			pingTask = nil
-			return (p, r, s, u, e, t)
+			return (p, r, s, u, e, t, w)
 		}
+		for w in waiters { w.resume() }
 		let err = HTTPTrouble("Native access connection closed")
 		for p in pings { p.fail(err) }
 		for r in reqs { r.onError(err) }
@@ -1053,18 +1106,36 @@ final class NativeAccessClient: @unchecked Sendable {
 		label: String,
 		key: DeviceKey,
 		readLimit: Duration = .seconds(60),
-		handshakeLimit: Duration = .seconds(20)
+		handshakeLimit: Duration = .seconds(8),
+		cancel: ConnectCancel? = nil
 	) async throws -> NativeAccessClient {
 		let words = PairedWords(label: label)
 		guard let expectedFp = pairedFingerprint(machineId) else {
 			pair.close()
 			throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.")
 		}
+		if cancel?.isCancelled == true {
+			pair.close()
+			throw RemoteError("ssh", words.cut, passing: true)
+		}
+		final class Gate: @unchecked Sendable {
+			private let lock = NSLock()
+			private var done = false
+			func finish() { lock.withLock { done = true } }
+			var isDone: Bool { lock.withLock { done } }
+		}
+		let gate = Gate()
+		cancel?.onCancel {
+			if !gate.isDone { pair.close() }
+		}
 		let timer = Task.detached {
 			do { try await Task.sleep(for: handshakeLimit) } catch { return }
-			pair.close()
+			if !gate.isDone { pair.close() }
 		}
-		defer { timer.cancel() }
+		defer {
+			gate.finish()
+			timer.cancel()
+		}
 
 		do {
 			let reader = ControlFrameReader(pair.controlStream)

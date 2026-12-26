@@ -29,6 +29,13 @@ import kotlin.concurrent.thread
 /** Daemon pool for closing SSH channels off caller threads (e.g. WebView's Chrome_IOThread). */
 private val CHANNEL_CLOSER = Executors.newCachedThreadPool { r -> Thread(r, "pine-channel-close").apply { isDaemon = true } }
 
+/** Fast first-attempt ICE/signaling budget before retrying with the full `openMs`. */
+private const val FAST_OPEN_MS = 8_000L
+/** Fast first-attempt native Ed25519 handshake budget (normal handshakes complete in <300ms). */
+private const val FAST_HANDSHAKE_MS = 5_000L
+/** Retry native Ed25519 handshake budget (never reuse the 60s SSH `answerMs`). */
+private const val NATIVE_HANDSHAKE_MS = 10_000L
+
 /** What runs on the other machine: src/remote.ts's `remoteCommand()`, character for character. */
 val REMOTE_COMMAND: String = Remote::class.java.getResource("remote-command.txt")!!.readText()
 
@@ -190,8 +197,8 @@ class Remote internal constructor(
 	 * The daemon of the machine `value` names (host, user@host, user@host:port, or `paired:<machine
 	 * id>` with what the list keeps beside it, `computer`), or a `RemoteError` that says what to do.
 	 */
-	fun connect(value: String, computer: PairedComputer? = null, cancel: ConnectCancel? = null): RemoteService {
-		if (value.trim().startsWith(PAIRED)) return connectPaired(value.trim(), computer, cancel)
+	fun connect(value: String, computer: PairedComputer? = null, cancel: ConnectCancel? = null, fast: Boolean = false): RemoteService {
+		if (value.trim().startsWith(PAIRED)) return connectPaired(value.trim(), computer, cancel, fast)
 		val named = sshHost(value) ?: throw RemoteError("ssh", "Name the machine as you would after ssh: user@host, or user@host:port.")
 		val user = named.user ?: throw RemoteError("ssh", "Name the user too: user@${named.given}. A phone has no user name of its own to sign in with.")
 		val given = named.given
@@ -234,23 +241,25 @@ class Remote internal constructor(
 	 * falling back cleanly to legacy SSH only when this WebRTC implementation has no `offerNative`
 	 * or an older host explicitly rejects the native channels before opening.
 	 */
-	private fun connectPaired(value: String, computer: PairedComputer?, cancel: ConnectCancel?): RemoteService {
+	private fun connectPaired(value: String, computer: PairedComputer?, cancel: ConnectCancel?, fast: Boolean): RemoteService {
 		val id = (listed(value) as Listed.Paired).id
 		if (computer == null || computer.id != id) throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.")
 		val label = computer.name ?: YOUR_COMPUTER
 		val words = PairedWords(label)
 		val serviceUrl = meeting(computer.service)
+		val peerOpenMs = if (fast) minOf(openMs, FAST_OPEN_MS) else openMs
+		val nativeHandshakeMs = if (fast) minOf(answerMs, FAST_HANDSHAKE_MS) else minOf(answerMs, NATIVE_HANDSHAKE_MS)
 
 		// Try native 2-channel Ed25519 transport first.
 		val nativePair = try {
-			openNativePeer(serviceUrl, id, http, webrtc, openMs, cancel)
+			openNativePeer(serviceUrl, id, http, webrtc, peerOpenMs, cancel)
 		} catch (_: NativeUnsupportedException) {
 			null
 		} catch (e: PeerClosed) {
 			throw RemoteError("ssh", words.peer(e.reason), passing = true)
 		}
 		if (nativePair != null) {
-			val client = NativeAccessClient.connect(nativePair, id, value, label, key, readMs, answerMs)
+			val client = NativeAccessClient.connect(nativePair, id, value, label, key, readMs, nativeHandshakeMs, cancel)
 			val info = client.info
 			val started = when (val s = info.opt("started")) {
 				is Boolean -> s

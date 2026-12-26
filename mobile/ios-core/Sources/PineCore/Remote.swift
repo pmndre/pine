@@ -165,12 +165,12 @@ public final class Remote: Sendable {
 	 * The daemon of the machine `value` names (host, user@host or user@host:port, or `paired:<machine
 	 * id>` with what is kept for that computer as `paired`), or a `RemoteError` that says what to do.
 	 */
-	public func connect(_ value: String, paired: PairedComputer? = nil, cancel: ConnectCancel? = nil) async throws -> RemoteService {
+	public func connect(_ value: String, paired: PairedComputer? = nil, cancel: ConnectCancel? = nil, fast: Bool = false) async throws -> RemoteService {
 		if value.hasPrefix(PAIRED) {
 			guard case let .paired(id)? = try listed(value), let paired, paired.id == id else {
 				throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.")
 			}
-			return try await connect(paired: paired, cancel: cancel)
+			return try await connect(paired: paired, cancel: cancel, fast: fast)
 		}
 		guard let named = try sshHost(value) else { throw RemoteError("ssh", "Name the machine as you would after ssh: user@host, or user@host:port.") }
 		guard let user = named.user else { throw RemoteError("ssh", "Name the user too: user@\(named.given). A phone has no user name of its own to sign in with.") }

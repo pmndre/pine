@@ -25,13 +25,14 @@ export const BULK_ERROR = 2;
 export const BULK_INITIAL_CREDIT = 32 * 1024;
 /** Receiver sends `bulk_ack` once at least this many bytes (16 KiB) have been received on a stream. */
 export const BULK_ACK_STEP = 16 * 1024;
-/** Background `ping`/`pong` heartbeat cadence and timeout. */
-export const PING_INTERVAL_MS = 3_000;
-export const PING_TIMEOUT_MS = 6_000;
+/** Background `ping`/`pong` heartbeat cadence, timeout, and consecutive miss tolerance. */
+export const PING_INTERVAL_MS = 4_000;
+export const PING_TIMEOUT_MS = 4_000;
+const PING_MAX_MISSES = 2;
 
 const MAX_INFLIGHT = 64;
 const MAX_CREDIT_GRANT = 4 * 1024 * 1024;
-const AUTH_TIMEOUT_MS = 20_000;
+const AUTH_TIMEOUT_MS = 10_000;
 const RANGE_CHECK = /^bytes=([0-9]{0,15})-([0-9]{0,15})$/;
 const SHOWN_MIME = /^(image|video|audio)\//;
 
@@ -283,6 +284,7 @@ export type NativeAccessClient = {
 	readonly info: NativeInfo;
 	ping(timeoutMs?: number): Promise<number>;
 	probe(timeoutMs?: number): Promise<boolean>;
+	setPaused?(paused: boolean): void;
 	request(req: NativeRequestOptions): Promise<NativeRawResponse>;
 	call(method: string, url: string, body?: unknown, ms?: number): Promise<{ ok: boolean; status: number; data: any }>;
 	media(
@@ -354,6 +356,8 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 		let clientNonce: string | undefined;
 		let info: NativeInfo = {};
 		let pingTimer: ReturnType<typeof setTimeout> | undefined;
+		let paused = false;
+		let missedPings = 0;
 
 		let resolveClosed!: () => void;
 		const closedPromise = new Promise<void>((r) => (resolveClosed = r));
@@ -523,17 +527,41 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 				}
 			});
 
-		const schedulePing = () => {
-			if (closed || pingIntervalMs <= 0) return;
+		const schedulePing = (delayMs = pingIntervalMs) => {
+			if (closed || paused || pingIntervalMs <= 0 || pingTimer) return;
 			pingTimer = setTimeout(() => {
 				pingTimer = undefined;
-				if (closed) return;
+				if (closed || paused) return;
 				void ping(pingTimeoutMs).then(
-					() => schedulePing(),
-					() => close(new Error("native access heartbeat timed out")),
+					() => {
+						missedPings = 0;
+						schedulePing();
+					},
+					() => {
+						if (closed) return;
+						if (paused) {
+							missedPings = 0;
+							return;
+						}
+						missedPings += 1;
+						if (missedPings >= PING_MAX_MISSES) close(new Error("native access heartbeat timed out"));
+						else schedulePing(0);
+					},
 				);
-			}, pingIntervalMs);
+			}, delayMs);
 			(pingTimer as { unref?: () => void }).unref?.();
+		};
+
+		const setPaused = (value: boolean) => {
+			if (paused === value) return;
+			paused = value;
+			missedPings = 0;
+			if (value) {
+				clearTimeout(pingTimer);
+				pingTimer = undefined;
+			} else if (settled && !closed) {
+				schedulePing();
+			}
 		};
 
 		const request = (req: NativeRequestOptions): Promise<NativeRawResponse> =>
@@ -669,7 +697,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 				return info;
 			},
 			ping,
-			async probe(timeoutMs = 2_500): Promise<boolean> {
+			async probe(timeoutMs = 1_500): Promise<boolean> {
 				if (closed) return false;
 				try {
 					const reply = await request({ method: "GET", url: "/health", deadlineMs: timeoutMs });
@@ -678,6 +706,7 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 					return false;
 				}
 			},
+			setPaused,
 			request,
 			async call(method: string, url: string, body?: unknown, ms = CALL_MS): Promise<{ ok: boolean; status: number; data: any }> {
 				if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !daemonPath(url)) {

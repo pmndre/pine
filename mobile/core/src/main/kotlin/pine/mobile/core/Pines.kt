@@ -312,12 +312,13 @@ class Pines(
 		if (state.optString("status") != "ready") null else held[shown]?.service
 	}
 
-	/** The app went to the background: cancel any stale in-flight dial and hold passing troubles until `check()` on return. */
+	/** The app went to the background: suspend native heartbeats, cancel any stale in-flight dial, and hold passing troubles until `check()` on return. */
 	fun pause() {
-		val prev = synchronized(lock) {
+		val (prev, natives) = synchronized(lock) {
 			paused = true
-			cancelInFlight()
+			cancelInFlight() to held.values.mapNotNull { it.service?.native }
 		}
+		natives.forEach { it.setPaused(true) }
 		prev?.cancel()
 	}
 
@@ -330,24 +331,28 @@ class Pines(
 		var wasReady = false
 		var wasPassing = false
 		var prevCancel: ConnectCancel? = null
-		val (host, mine, service) = synchronized(lock) {
+		var natives: List<NativeAccessClient> = emptyList()
+		val target = synchronized(lock) {
 			if (closed) return
 			paused = false
-			val host = shown ?: return
+			natives = held.values.mapNotNull { it.service?.native }
+			val host = shown ?: return@synchronized null
 			val status = state.optString("status")
 			wasReady = status == "ready"
 			wasPassing = status == "error" && state.optBoolean("passing", false) && host == use
 			val again = status == "error" && host == use && state.optString("kind") in listOf("ssh", "failed") && !state.has("fingerprint") && host !in stuck
-			if (!wasReady && !again) return
+			if (!wasReady && !again) return@synchronized null
 			if (networkChanged) {
 				prevCancel = cancelInFlight()
 			} else if (connecting == host) {
-				return
+				return@synchronized null
 			}
 			Triple(host, round, if (wasReady) held[host]?.service else null)
 		}
+		natives.forEach { it.setPaused(false) }
 		prevCancel?.cancel()
-		if (!networkChanged && service != null && service.isOpen && service.probe()) return
+		val (host, mine, service) = target ?: return
+		if (!networkChanged && service != null && service.isOpen && service.probe(RESUME_PROBE_MS)) return
 		val (again, staleCancel) = synchronized(lock) {
 			if (mine != round || closed || paused) return
 			if (!networkChanged && connecting == host) return
@@ -404,13 +409,15 @@ class Pines(
 							}
 						}
 					},
+					onDead = { dead -> onSessionDead(host, dead) },
 				)
 			}
 		}
 		try {
-			val s = h.ensure(stale = stale, cancel = cancel)
+			val s = h.ensure(stale = stale, cancel = cancel, fast = tries == 0)
 			synchronized(lock) {
 				if (closed || round != mine) return
+				if (paused) s.native?.setPaused(true)
 				stuck.remove(host)
 				show(mine, ready(s), host)
 			}
@@ -488,6 +495,32 @@ class Pines(
 		}
 	}
 
+	/** A held session died while open: route foreground reconnect through the single cancellable connect actor. */
+	private fun onSessionDead(host: String, dead: RemoteService) {
+		val next = synchronized(lock) {
+			if (closed) return
+			val h = held[host] ?: return
+			if (h.service !== dead) return
+			if (paused || shown != host) {
+				thread(isDaemon = true, name = "pine-drop") { h.drop(dead) }
+				return
+			}
+			if (connecting == host) return
+			val wasReady = state.optString("status") == "ready"
+			val mine = ++round
+			if (wasReady) {
+				streams[host] = false
+				val was = connected
+				connected = false
+				if (was) page.connection(false)
+			}
+			mine to wasReady
+		}
+		thread(isDaemon = true, name = "pine-connect") {
+			connect(host, next.first, tries = 0, quiet = next.second, stale = dead)
+		}
+	}
+
 	/** A held machine whose session could not be made again after its stream was lost. */
 	private fun lost(host: String, e: Exception) {
 		val (mine, wasReady) = synchronized(lock) { if (shown != host) return else round to (state.optString("status") == "ready") }
@@ -545,6 +578,8 @@ class Pines(
 		const val PAIRED_ENTRIES = "paired"
 		/** Failed attempts to connect again before a ready page is told what is wrong (as web/src/host.ts's QUIET_TRIES). */
 		const val QUIET_TRIES = 3
+		/** Fast resume liveness probe budget (healthy 5G `/health` replies in 60–200ms). */
+		const val RESUME_PROBE_MS = 1_200L
 
 		fun starting(host: String) = JSONObject().put("status", "starting").put("host", host)
 

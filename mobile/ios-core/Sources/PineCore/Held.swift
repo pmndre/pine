@@ -80,6 +80,8 @@ public final class HeldRemote: @unchecked Sendable {
 	private let isPaused: @Sendable () -> Bool
 	/** Notified when an automatic reconnect (`again`) brings back a live session. */
 	private let onReconnected: @Sendable (RemoteService) -> Void
+	/** Optional owner-level handler when the live session dies (replaces internal `again` so reconnects stay cancellable). */
+	private let onDead: (@Sendable (RemoteService) -> Void)?
 	private let turn = Turn()
 	private let lock = NSLock()
 	private var following: Following?
@@ -96,7 +98,8 @@ public final class HeldRemote: @unchecked Sendable {
 		batch: Duration = .milliseconds(24),
 		paired: @escaping @Sendable () -> PairedComputer? = { nil },
 		isPaused: @escaping @Sendable () -> Bool = { false },
-		onReconnected: @escaping @Sendable (RemoteService) -> Void = { _ in }
+		onReconnected: @escaping @Sendable (RemoteService) -> Void = { _ in },
+		onDead: (@Sendable (RemoteService) -> Void)? = nil
 	) {
 		self.remote = remote
 		self.host = host
@@ -107,6 +110,7 @@ public final class HeldRemote: @unchecked Sendable {
 		self.paired = paired
 		self.isPaused = isPaused
 		self.onReconnected = onReconnected
+		self.onDead = onDead
 	}
 
 	/** The session in use, if there is one. */
@@ -114,18 +118,18 @@ public final class HeldRemote: @unchecked Sendable {
 
 	/** The held session when it still answers, else a new one (a `RemoteError` when it cannot be made). `stale`: a session the caller already proved unresponsive, skipped without probing again. */
 	@discardableResult
-	public func ensure(stale: RemoteService? = nil, cancel: ConnectCancel? = nil) async throws -> RemoteService {
-		try await turn.run { try await self.ensureInTurn(stale: stale, cancel: cancel) }
+	public func ensure(stale: RemoteService? = nil, cancel: ConnectCancel? = nil, fast: Bool = false) async throws -> RemoteService {
+		try await turn.run { try await self.ensureInTurn(stale: stale, cancel: cancel, fast: fast) }
 	}
 
-	private func ensureInTurn(stale: RemoteService? = nil, cancel: ConnectCancel? = nil) async throws -> RemoteService {
+	private func ensureInTurn(stale: RemoteService? = nil, cancel: ConnectCancel? = nil, fast: Bool = false) async throws -> RemoteService {
 		if let s = service, s !== stale, s.isOpen, await s.probe() { return s }
 		await letGo(dead: true)
 		// A reconnect may have queued behind stop() or lost the session while awaiting letGo().
 		if lock.withLock({ stopped }) || cancel?.isCancelled == true {
 			throw RemoteError("failed", "The connection to \(host) was closed.", passing: true)
 		}
-		let s = try await remote.connect(host, paired: paired(), cancel: cancel)
+		let s = try await remote.connect(host, paired: paired(), cancel: cancel, fast: fast)
 		let kept = lock.withLock {
 			if stopped || cancel?.isCancelled == true { return false }
 			_service = s
@@ -143,22 +147,38 @@ public final class HeldRemote: @unchecked Sendable {
 				after: after,
 				onLastId: { [weak self] id in self?.lock.withLock { self?.lastEventId = id } },
 				onDead: { [weak self] in
-					guard let self, !self.lock.withLock({ self.stopped }), !self.isPaused() else { return }
-					Task.detached { await self.again(s) }
+					guard let self, !self.lock.withLock({ self.stopped }) else { return }
+					if let onDead = self.onDead {
+						onDead(s)
+					} else if !self.isPaused() {
+						Task.detached { await self.again(s) }
+					}
 				}
 			)
 		} else {
 			f = followEvents(s, Relay(on) { [weak self] times in
 				// An SSH connection or data channel that broke does not come back by waiting: it is made again.
 				guard times == 5 || !s.isOpen else { return false }
-				if let self, !self.lock.withLock({ self.stopped }), !self.isPaused() {
-					Task.detached { await self.again(s) }
+				if let self, !self.lock.withLock({ self.stopped }) {
+					if let onDead = self.onDead {
+						onDead(s)
+					} else if !self.isPaused() {
+						Task.detached { await self.again(s) }
+					}
 				}
 				return true
 			}, retry: retry, batch: batch)
 		}
 		lock.withLock { following = f }
 		return s
+	}
+
+	/** Releases `dead` if it is still the held session, without reconnecting. */
+	public func drop(_ dead: RemoteService) async {
+		await turn.run {
+			guard self.service === dead else { return }
+			await self.letGo(dead: true)
+		}
 	}
 
 	private func again(_ lost: RemoteService) async {

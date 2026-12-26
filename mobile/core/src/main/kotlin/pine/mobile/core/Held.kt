@@ -57,6 +57,8 @@ class HeldRemote(
 	private val isPaused: () -> Boolean = { false },
 	/** Notified when an automatic reconnect (`again`) brings back a live session. */
 	private val onReconnected: (RemoteService) -> Unit = {},
+	/** Optional owner-level handler when the live session dies (replaces internal `again` so reconnects stay cancellable). */
+	private val onDead: ((RemoteService) -> Unit)? = null,
 ) : AutoCloseable {
 	private val lock = Any()
 	private var following: Following? = null
@@ -71,11 +73,11 @@ class HeldRemote(
 		private set
 
 	/** The held session when it still answers, else a new one (a `RemoteError` or `HostKeyError` when it cannot be made). `stale`: a session the caller already proved unresponsive, skipped without probing again. */
-	fun ensure(stale: RemoteService? = null, cancel: ConnectCancel? = null): RemoteService = synchronized(lock) {
+	fun ensure(stale: RemoteService? = null, cancel: ConnectCancel? = null, fast: Boolean = false): RemoteService = synchronized(lock) {
 		service?.let { s -> if (s !== stale && s.isOpen && s.probe()) return s }
 		letGo(dead = true)
 		if (stopped || cancel?.isCancelled == true) throw RemoteError("failed", "The connection to $host was closed.", passing = true)
-		val s = remote.connect(host, computer(), cancel)
+		val s = remote.connect(host, computer(), cancel, fast = fast)
 		if (stopped || cancel?.isCancelled == true) {
 			s.stop()
 			throw RemoteError("failed", "The connection to $host was closed.", passing = true)
@@ -87,7 +89,9 @@ class HeldRemote(
 				after = lastEventId,
 				onLastId = { lastEventId = it },
 				onDead = {
-					if (!stopped && !isPaused()) {
+					if (onDead != null) {
+						if (!stopped) onDead.invoke(s)
+					} else if (!stopped && !isPaused()) {
 						thread(isDaemon = true, name = "pine-reconnect") { again(s) }
 					}
 				},
@@ -98,7 +102,9 @@ class HeldRemote(
 				override fun lost(times: Int): Boolean {
 					// A closed SSH transport or data channel cannot recover by reopening the event stream.
 					if (times != 5 && s.isOpen) return on.lost(times)
-					if (!stopped && !isPaused()) {
+					if (onDead != null) {
+						if (!stopped) onDead.invoke(s)
+					} else if (!stopped && !isPaused()) {
 						thread(isDaemon = true, name = "pine-reconnect") { again(s) }
 					}
 					return true
@@ -106,6 +112,13 @@ class HeldRemote(
 			}, retryMs, batchMs)
 		}
 		s
+	}
+
+	/** Releases `dead` if it is still the held session, without reconnecting. */
+	fun drop(dead: RemoteService) {
+		synchronized(lock) {
+			if (service === dead) letGo(dead = true)
+		}
 	}
 
 	private fun again(lost: RemoteService) {

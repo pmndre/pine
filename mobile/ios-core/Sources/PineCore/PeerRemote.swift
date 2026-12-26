@@ -38,22 +38,31 @@ struct PairedWords {
 	var cut: String { "Could not connect to \(label). The connection to the computer closed before SSH let this phone in." }
 }
 
+/** Fast first-attempt ICE/signaling budget before retrying with the full `meet`. */
+private let FAST_MEET: Duration = .seconds(8)
+/** Fast first-attempt native Ed25519 handshake budget (normal handshakes complete in <300ms). */
+private let FAST_HANDSHAKE: Duration = .seconds(5)
+/** Retry native Ed25519 handshake budget (never reuse the 60s SSH `answerDuration`). */
+private let NATIVE_HANDSHAKE: Duration = .seconds(10)
+
 extension Remote {
 	/**
 	 * The daemon of a paired computer, through its meeting service. Tries the native two-channel
 	 * `pine-access-v2` protocol first (zero SSH framing, zero daemon token on the wire), falling back
 	 * cleanly to legacy SSH only when an older host rejects the native channels before opening.
 	 */
-	public func connect(paired computer: PairedComputer, cancel: ConnectCancel? = nil) async throws -> RemoteService {
+	public func connect(paired computer: PairedComputer, cancel: ConnectCancel? = nil, fast: Bool = false) async throws -> RemoteService {
 		let label = computer.name ?? YOUR_COMPUTER
 		let words = PairedWords(label: label)
 		let host = computer.host
 		guard let trusted = pairedFingerprint(computer.id) else { throw RemoteError("ssh", "This phone has nothing kept for that paired computer: pair it again from the Pine app.") }
+		let peerMeet = fast ? min(meet, FAST_MEET) : meet
+		let nativeHandshake = fast ? min(answerDuration, FAST_HANDSHAKE) : min(answerDuration, NATIVE_HANDSHAKE)
 
 		// Try native 2-channel Ed25519 transport first.
 		let nativePair: NativeChannelPair?
 		do {
-			nativePair = try await openNativePeer(service: computer.service, id: computer.id, within: meet, route: route, cancel: cancel)
+			nativePair = try await openNativePeer(service: computer.service, id: computer.id, within: peerMeet, route: route, cancel: cancel)
 		} catch is NativeUnsupported {
 			nativePair = nil
 		} catch let e as PeerClosed {
@@ -70,7 +79,8 @@ extension Remote {
 				label: label,
 				key: key,
 				readLimit: readDuration,
-				handshakeLimit: answerDuration
+				handshakeLimit: nativeHandshake,
+				cancel: cancel
 			)
 			let started: Bool
 			if let b = client.info["started"] as? Bool {

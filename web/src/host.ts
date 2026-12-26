@@ -104,7 +104,7 @@ const QUIET_TRIES = 3;
 /** Losses of the event stream in a row, with SSH still up, after which pine there is taken for gone and the connection is made again (as desktop/electron/main.ts does). */
 const STREAM_LOSSES = 5;
 /** Default timeout for a wake-up `/health` probe on an existing connection. */
-const PROBE_MS = 8000;
+const PROBE_MS = 2000;
 /** Default cooldown between visible wake-up probes without a hidden→visible transition. */
 const PROBE_COOLDOWN_MS = 5000;
 /** Default hidden duration before an in-flight dial is replaced on wake (avoids aborting dials on quick tab switches). */
@@ -469,6 +469,7 @@ export function webBridge(deps: WebBridgeDeps) {
 					lastEventHost = host;
 					lastEventId = undefined;
 				}
+				if (deps.hidden?.()) nativeClient.setPaused?.(true);
 				const held: NonNullable<typeof current> = (current = { host, native: nativeClient });
 				const info = nativeClient.info;
 				const started = info.started === true || (typeof info.started === "string" && info.started.length > 0);
@@ -927,9 +928,11 @@ export function webBridge(deps: WebBridgeDeps) {
 		wake() {
 			if (deps.hidden?.()) {
 				if (hiddenAt === undefined) hiddenAt = now();
+				current?.native?.setPaused?.(true);
 				wakeNudge();
 				return;
 			}
+			current?.native?.setPaused?.(false);
 			const t = now();
 			const fromSleep = hiddenAt !== undefined;
 			const sleptMs = fromSleep ? t - hiddenAt! : 0;
