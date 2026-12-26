@@ -1620,9 +1620,15 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	const s = useModel(store);
 	// Drawn again when the window crosses the width where the panes become sheets: what the icons say depends on it.
 	useMediaQuery(ROOM);
-	const { isMobile } = useSidebar();
+	const { isMobile, openMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
+	const liveCalling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
+	// While the mobile Sheet is open, freeze TitleBar's off-screen activity icons so registering the
+	// Sheet's sidebar rows doesn't make ActivityRow vanish and jump the tab strip behind the Sheet.
+	const frozenCalling = useRef(liveCalling);
+	const freezeCalling = isMobile && openMobile;
+	if (!freezeCalling) frozenCalling.current = liveCalling;
+	const calling = freezeCalling ? frozenCalling.current : liveCalling;
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
