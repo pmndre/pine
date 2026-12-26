@@ -1481,12 +1481,17 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 		// A shortcut can change the selection without moving focus. Only a new keyboard focus should override it.
 		let keyboard: Element | undefined;
 		let lastScroll = view.scrollLeft;
-		const reveal = () => {
+		let scrolledAway = false;
+		const measure = () => {
 			const bounds = view.getBoundingClientRect();
 			// Leave room for the edge fade, down to the list's own padding in the tightest strips.
 			const inset = Math.max(3, Math.min(8, (bounds.width - 96) / 2));
 			view.style.setProperty("--scroll-fade-size", `${inset}px`);
 			view.style.setProperty("--tab-limit", `${Math.max(96, bounds.width - 2 * inset)}px`);
+			return { bounds, inset };
+		};
+		const reveal = () => {
+			const { bounds, inset } = measure();
 			const target = keyboard?.matches(":focus-visible") ? keyboard : list.querySelector('[role=tab][aria-selected="true"]');
 			if (!target) return;
 			const r = target.getBoundingClientRect();
@@ -1494,10 +1499,26 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 			else if (r.left < bounds.left + inset) view.scrollLeft -= Math.ceil(bounds.left + inset - r.left);
 			lastScroll = view.scrollLeft;
 		};
+		const syncScroll = () => {
+			if (scrolledAway) return;
+			const max = Math.max(0, view.scrollWidth - view.clientWidth);
+			// Widening the viewport clamps scrollLeft at the trailing edge; don't mistake that for a user scroll.
+			if (lastScroll > max && Math.abs(view.scrollLeft - max) <= 1) {
+				lastScroll = view.scrollLeft;
+				return;
+			}
+			if (Math.abs(view.scrollLeft - lastScroll) > 0.25) scrolledAway = true;
+		};
 		reveal();
+		view.addEventListener("scroll", syncScroll, { passive: true });
 		const observer = new ResizeObserver((entries) => {
-			if (entries.some((entry) => entry.target === view)) keyboard = undefined;
-			else if (view.scrollLeft !== lastScroll) return;
+			const viewResized = entries.some((entry) => entry.target === view);
+			if (viewResized) keyboard = undefined;
+			syncScroll();
+			if (scrolledAway) {
+				if (viewResized) measure();
+				return;
+			}
 			reveal();
 		});
 		observer.observe(view);
@@ -1506,11 +1527,13 @@ function TabRow({ items, group, front, noDrag }: { items: string[]; group?: stri
 		const onFocus = (e: FocusEvent) => {
 			if (!(e.target instanceof Element && e.target.matches("[role=tab]:focus-visible"))) return;
 			keyboard = e.target;
+			scrolledAway = false;
 			reveal();
 		};
 		list.addEventListener("focusin", onFocus);
 		return () => {
 			observer.disconnect();
+			view.removeEventListener("scroll", syncScroll);
 			list.removeEventListener("focusin", onFocus);
 		};
 	}, [front, order]);
