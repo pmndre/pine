@@ -1113,6 +1113,8 @@ export interface WorktreeNudge {
 }
 
 export interface OpenConversation {
+	title?: string;
+	titled?: boolean;
 	folder: { folder?: string; repo?: boolean; needsBypass?: string; workspace: string };
 	model: { model?: string; override?: string; modelProblem?: string };
 	thinking?: { thinking: string; override?: string };
@@ -1348,7 +1350,7 @@ export const api = {
 	questions: (status: "open" | "answered" | "cancelled" | "all" = "open") => get<KeptQuestion[]>(`/questions${qs({ status, limit: 200 })}`),
 	answerQuestion: (id: number, answer: string) => post<{ decided: boolean; task?: number }>(`/questions/${id}/answer`, { answer }),
 	cancelQuestion: (id: number) => post<{ decided: boolean }>(`/questions/${id}/cancel`, {}),
-	tabs: () => get<{ tabs: Array<{ agent: string; session: string }>; active: number; code?: boolean; notify?: boolean }>("/ui/tabs"),
+	tabs: () => get<{ tabs: Array<{ agent: string; session: string; title?: string }>; active: number; code?: boolean; notify?: boolean; titled?: boolean }>("/ui/tabs"),
 	saveTabs: (tabs: Array<{ agent: string; session: string }>, active: number, code: boolean) => post<{ ok: boolean }>("/ui/tabs", { tabs, active, code }),
 	sidebar: () => get<{ sidebar: UiSidebar | null }>("/ui/sidebar"),
 	saveSidebar: (sidebar: UiSidebar) => post<{ sidebar: UiSidebar }>("/ui/sidebar", sidebar),

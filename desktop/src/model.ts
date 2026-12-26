@@ -1209,6 +1209,8 @@ export class Store extends Model {
 	/** What was said lately, in every conversation: for finding one by its words, and for naming one that has no name of its own. */
 	said: Task[] = [];
 	titles = new Map<string, string>();
+	/** Tabs whose title the daemon has already resolved (even when empty, so they never flash a skeleton). */
+	private titledTabs = new Set<string>();
 	/** Whether what was said has been loaded once, so that the titles drawn from it are known. */
 	titled = false;
 	private saidAt = 0;
@@ -2083,6 +2085,12 @@ export class Store extends Model {
 				map.set(moved(key), value);
 			}
 		}
+		for (const key of [...this.titledTabs]) {
+			const nextKey = moved(key);
+			if (nextKey === key) continue;
+			this.titledTabs.delete(key);
+			this.titledTabs.add(nextKey);
+		}
 		for (const [key, jobs] of [...this.backgrounds]) {
 			const nextKey = moved(key);
 			if (nextKey === key) continue;
@@ -2861,6 +2869,7 @@ export class Store extends Model {
 		this.updateWhenDone = false;
 		this.said = [];
 		this.titles = new Map();
+		this.titledTabs.clear();
 		this.ephemeralMeta.clear();
 		this.titled = false;
 		this.themesRead = false;
@@ -3205,12 +3214,16 @@ export class Store extends Model {
 				// Generic New Window on an environment already viewed by another window starts on NoTab.
 				panes = { code: false, view: false };
 			} else {
-				const saved = (await earlyTabs) ?? await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string }>, active: 0, code: false }));
+				const saved = (await earlyTabs) ?? await api.tabs().catch(() => ({ tabs: [] as Array<{ agent: string; session: string; title?: string }>, active: 0, code: false, titled: false }));
 				if (epoch !== this.loadEpoch) return;
 				// The page of the web client and the mobile app keeps its arrangement itself: the daemon keeps the tabs.
 				if (typeof bridge.windowLayout !== "function") kept = localDock();
 				const again = saved.tabs.filter((t) => this.agents.some((a) => a.id === t.agent));
 				for (const t of again) {
+					const key = `${t.agent}:${t.session}`;
+					if (typeof t.title === "string" && t.title) this.titles.set(key, t.title);
+					else if (saved.titled) this.titles.delete(key);
+					if (saved.titled || t.title) this.titledTabs.add(key);
 					await this.openTab(t.agent, t.session, false, false);
 					if (epoch !== this.loadEpoch) return;
 				}
@@ -4443,6 +4456,10 @@ export class Store extends Model {
 		const conv = this.convOf(agent, session);
 		if (conv?.name) return conv.name;
 		if (session === SETUP && this.agent(agent)?.main) return "Onboarding";
+		if (!this.conversations.has(agent) && this.titledTabs.has(`${agent}:${session}`)) {
+			const seeded = this.titles.get(`${agent}:${session}`);
+			if (seeded) return seeded;
+		}
 		// A branch of a conversation that has no name of its own is called after that one's title.
 		const from = conv?.branch?.from;
 		if (from && from !== session && !seen?.has(session)) {
@@ -4481,7 +4498,7 @@ export class Store extends Model {
 	/** Whether a conversation's title is known: one called by how it began is not, until conversations or history are loaded. */
 	titleKnown(agent: string, session: string): boolean {
 		if (this.isPeerTarget(agent)) return true;
-		if (this.titled || session === "main" || this.conversations.has(agent) || this.titles.has(`${agent}:${session}`)) return true;
+		if (this.titled || session === "main" || this.conversations.has(agent) || this.titles.has(`${agent}:${session}`) || this.titledTabs.has(`${agent}:${session}`)) return true;
 		const branch = /^(s[0-9a-z]{6,10})-branch(?:-(\d+))?$/.exec(session);
 		if (branch) return this.titleKnown(agent, branch[1]);
 		return !/^s[0-9a-z]{6,10}$/.test(session);
@@ -6861,6 +6878,7 @@ export class Store extends Model {
 			// It is called what it was called, before what was said in it is read again.
 			const title = this.titles.get(`${agent}:${session}`);
 			if (title) this.titles.set(`${to}:${done.session}`, title);
+			if (this.titledTabs.has(`${agent}:${session}`)) this.titledTabs.add(`${to}:${done.session}`);
 			this.dropTabs(agent, session);
 			// The tab that showed it shows it again, under the agent it is with now.
 			if (shown) await this.openTab(to, done.session, shown === front, true, shown.folder ? { folder: shown.folder, repo: shown.repo } : undefined);
@@ -7776,6 +7794,11 @@ export class Store extends Model {
 		const metaPromise = api.openConversation(agent, session).then(
 			(opened) => {
 				if (stale()) return false;
+				const titleKey = `${agent}:${session}`;
+				const hadTitle = this.titleKnown(agent, session);
+				if (typeof opened.title === "string" && opened.title && !this.titles.has(titleKey)) this.titles.set(titleKey, opened.title);
+				if (opened.titled || opened.title) this.titledTabs.add(titleKey);
+				if (!hadTitle && this.titleKnown(agent, session)) this.touch();
 				tab.folder = opened.folder.folder;
 				tab.repo = opened.folder.repo;
 				tab.folderNeedsBypass = opened.folder.needsBypass;
@@ -9754,9 +9777,10 @@ export class Store extends Model {
 			try {
 				const rawList = await api.sessions(id).catch(() => undefined);
 				if (epoch !== this.loadEpoch || !this.agent(id)) return;
+				const had = this.conversations.has(id);
 				const list = rawList?.filter((c) => !((c.session.startsWith("share-") && c.session.endsWith("~u")) || c.session.startsWith("room-live-")));
 				// Not read: the agent shows its main line rather than a skeleton forever, unless it was read before.
-				if (!this.conversations.has(id) || list) this.conversations.set(id, list ?? []);
+				if (!had || list) this.conversations.set(id, list ?? []);
 				if (list) {
 					// A conversation with nothing said yet is not in the list: its pin, kept by the daemon, stays as it was.
 					for (const c of list) {
@@ -9767,6 +9791,7 @@ export class Store extends Model {
 					if (!this.titled && list.some((c) => c.tasks > 0 && !c.name && !c.topic && !c.session.endsWith("~u") && !c.session.startsWith("_t"))) void this.refreshSaid();
 				}
 				this.briefDetails.delete(id);
+				if (!had && list && this.tabs.some((t) => t.kind === "chat" && t.agent === id)) this.touch();
 			} finally {
 				if (epoch === this.loadEpoch) this.convInFlight.delete(id);
 			}
@@ -9793,7 +9818,16 @@ export class Store extends Model {
 			return;
 		}
 		const epoch = this.loadEpoch;
-		const ids = agent ? [agent] : this.agents.map((a) => a.id);
+		let ids: string[];
+		if (agent) {
+			ids = [agent];
+		} else {
+			const openAgents = new Set(this.tabs.filter((t) => t.kind === "chat").map((t) => t.agent));
+			ids = [
+				...this.agents.filter((a) => openAgents.has(a.id)).map((a) => a.id),
+				...this.agents.filter((a) => !openAgents.has(a.id)).map((a) => a.id),
+			];
+		}
 		await Promise.all([...ids.map((id) => this.refreshOneAgent(id)), ...(agent ? [] : [this.refreshZones()])]);
 		if (epoch !== this.loadEpoch) return;
 		this.titled = true;
@@ -11363,6 +11397,7 @@ export class Store extends Model {
 			this.ended.delete(key);
 			this.ephemeralMeta.delete(key);
 			this.titles.delete(key);
+			this.titledTabs.delete(key);
 			this.pins.delete(key);
 			this.taints.delete(key);
 			this.sessionModes.delete(key);
