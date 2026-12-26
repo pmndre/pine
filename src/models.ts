@@ -717,7 +717,7 @@ export function checkContext(context: number | undefined): void {
 }
 
 /** A model's entry in models.json, as pine writes it for a model server of the owner's own. */
-function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean) {
+function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean, imagesOverride?: boolean, api?: string) {
 	const reasoning = reasoningOverride ?? m.reasoning;
 	const images = imagesOverride ?? m.images;
 	const maxTokens = m.maxTokens !== undefined && m.maxTokens < context ? m.maxTokens : Math.min(8192, Math.floor(context / 2));
@@ -728,6 +728,13 @@ function modelEntry(m: ServerModel, context: number, reasoningOverride?: boolean
 		input: images ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	};
+	if (api === "anthropic-messages") {
+		return {
+			...base,
+			...(reasoning ? { reasoning: true } : {}),
+			...(m.video ? { compat: { supportsVideo: true } } : {}),
+		};
+	}
 	// What a plain server may reject is not sent.
 	// Video support is kept in `compat.supportsVideo` because upstream pi currently validates `input` as `("text" | "image")[]`.
 	const baseCompat = { supportsStore: false, supportsDeveloperRole: false, maxTokensField: "max_tokens", ...(m.video ? { supportsVideo: true } : {}) };
@@ -900,7 +907,8 @@ export function addServerModel(home: string, name: string, model: ServerModel, c
 	const size = context ?? model.contextWindow;
 	if (!size) throw new Error(`the server does not say how much context ${model.id} gets. Give it: the number of tokens one request may use (what the server was started with)`);
 	editModels(home, (providers) => {
-		providers[name].models = [...(Array.isArray(providers[name].models) ? providers[name].models : []), modelEntry(model, size)];
+		const api = typeof providers[name].api === "string" ? providers[name].api : undefined;
+		providers[name].models = [...(Array.isArray(providers[name].models) ? providers[name].models : []), modelEntry(model, size, undefined, undefined, api)];
 	});
 	return `${name}/${model.id}`;
 }
@@ -1055,8 +1063,8 @@ export function setDefaultLimits(cfg: PineConfig, refs: string[], limit: number)
 }
 
 /** Merge a refreshed model entry with its previous saved entry when the server omits capabilities. */
-function refreshedModelEntry(m: ServerModel, context: number, prev: any) {
-	const fresh: Record<string, any> = modelEntry(m, context);
+function refreshedModelEntry(m: ServerModel, context: number, prev: any, api?: string) {
+	const fresh: Record<string, any> = modelEntry(m, context, undefined, undefined, api);
 	if (!prev || typeof prev !== "object") return fresh;
 	const seen = reportedByServer.get(m);
 	if (typeof prev.name === "string" && prev.name) fresh.name = prev.name;
@@ -1099,10 +1107,11 @@ export function refreshModelServer(cfg: PineConfig, name: string, models: Server
 	const fallbackCtx = prevList.map((m) => positive(m?.contextWindow)).find((n) => n !== undefined);
 	const unsized = models.filter((m) => !m.contextWindow && !positive(prevById.get(m.id)?.contextWindow) && !fallbackCtx).map((m) => m.id);
 	if (unsized.length) throw new Error(`the server does not say how much context ${unsized.length === 1 ? `the model ${unsized[0]} gets` : "the models get"}`);
+	const api = typeof entry.api === "string" ? entry.api : undefined;
 	const nextEntries = models.map((m) => {
 		const prev = prevById.get(m.id);
 		const context = m.contextWindow ?? positive(prev?.contextWindow) ?? fallbackCtx!;
-		return refreshedModelEntry(m, context, prev);
+		return refreshedModelEntry(m, context, prev, api);
 	});
 	const nextIds = new Set(models.map((m) => m.id));
 	const added = models.filter((m) => !prevById.has(m.id)).map((m) => m.id);
