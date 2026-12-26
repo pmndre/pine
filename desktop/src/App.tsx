@@ -373,7 +373,7 @@ export function Sidebar() {
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
-	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "transform" : "width");
+	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "opacity" : "width");
 	const sheetActive = !isMobile || openMobile;
 	if (isMobile) {
 		const railBg = s.translucent ? "bg-sidebar" : "bg-muted";

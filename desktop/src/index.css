@@ -1857,16 +1857,22 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 160ms ease;
 }
-[data-slot="favorites-rail-inner"] {
-	transform-origin: left center;
-}
 [data-slot="favorites-rail-inner"][data-state="closed"] {
 	opacity: 0;
-	transform: translate3d(0, 0, 0) scale3d(0.94, 0.98, 1);
+	transform: translate3d(-12px, 0, 0);
 }
 [data-slot="favorites-rail-inner"][data-state="open"] {
 	opacity: 1;
-	transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+	transform: translate3d(0, 0, 0);
+}
+/* Composited rail shells already translate the full 52px strip straight on the GPU;
+   keep the inner rail unscaled and untransformed so avatars stay crisp and never squish. */
+[data-slot="favorites-rail-shell"][data-rail-composited] > [data-slot="favorites-rail-inner"],
+[data-slot="favorites-rail-shell"][data-rail-mobile-sheet] > [data-slot="favorites-rail-inner"] {
+	transform: none;
+}
+[data-slot="favorites-rail-shell"][data-rail-composited] > [data-slot="favorites-rail-inner"][data-state="closed"] {
+	opacity: 1;
 }
 [data-slot="sidebar-list-inner"][data-state="closed"] {
 	opacity: 0;
