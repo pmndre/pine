@@ -193,7 +193,7 @@ Every key is optional (`{}` is valid). Dotted keys are nested objects. Edit via 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tools` | `read`, `bash`, `edit`, `write` | pi built-in tools from `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`. `pine init` and `create_agent` enable all seven. |
+| `tools` | `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls` | pi built-in tools enabled for owner turns (all seven by default). |
 | `mcp` | `{}` | Per-agent MCP servers (overrides same-named global server). Optional `"session"` scopes to one conversation. |
 | `globalMcp` | `true` | Global MCP servers inherited: `true` (all listing this agent), `false` (none), or array of server names (must exist in `pine.json`). |
 | `sources` | `{}` | Per-agent event sources; optional `"session"` scopes to one conversation ([sources.md](sources.md)). |

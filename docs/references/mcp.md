@@ -7,7 +7,7 @@ MCP servers expose external tools to agents. pine bundles four: `web` (search an
 Tell an agent to connect a remote URL or local command; it calls `add_mcp_server` (name: `[A-Za-z0-9_-]{1,40}`). Scope defaults to the current conversation unless you ask for the agent (`scope: "agent"` also promotes a conversation-scoped server); only `main` can add global servers. You confirm outside `bypass` mode, and in **every** mode (including `bypass`) when `secrets` are requested so secret values go straight from pine's dialog into `.env` (`PINE_MCP_*`), never through the model. After adding, pine starts a follow-up turn automatically with the new tools—no restart needed.
 
 - Local servers added by agents must be a single executable with arguments (shell operators `|&;<>`$()` are rejected), run with `"sandboxed": true` in the using agent's sandbox (refused if a sandboxed agent has no OS sandbox), and do not inherit the daemon's environment.
-- Agent-added servers default to `"approve": "tainted"` and `"taints": false`. Set `"taints": true` if the server returns untrusted external content.
+- Agent-added servers default to `"approve": "tainted"` (legacy compatibility value; use `"approve": "always"` or saved `permissions` rules when calls should prompt) and `"taints": false`. Set `"taints": true` if the server returns untrusted external content so `download` never attaches its auth `headers`.
 - `remove_mcp_server` removes the entry and deletes any `PINE_MCP_*` `.env` keys created for it.
 - `/mcp`, `pine mcp list`, and `mcp_servers` show scope, target, and connection status. Tool details in [setup.md](setup.md).
 
@@ -30,11 +30,11 @@ Sandboxed servers and commands cannot launch your browser directly, so pine puts
 
 | Name | Meaning |
 |---|---|
-| `open_link` | Approval prompt shown before pine opens a URL requested by a sandboxed program when tainted or in `manual` mode |
+| `open_link` | Approval prompt shown before pine opens a URL requested by a sandboxed program in `manual` mode |
 
 ## Signing in (OAuth)
 
-When a remote server returns unauthorized, sign in once via `pine mcp login <name>`, `/mcp login <name>`, Settings > MCP servers > Sign in, or the main agent's `sign_in_mcp_server` tool (main agent only, refused when tainted, confirms first, remote `https` servers only). Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Pre-registered OAuth clients accept an `oauth` object (`clientId`, `clientSecret`, `callbackPort`, `clientName`, `clientRegistration`). Static tokens need no login: `"headers": { "Authorization": "Bearer ${TOKEN}" }`.
+When a remote server returns unauthorized, sign in once via `pine mcp login <name>`, `/mcp login <name>`, Settings > MCP servers > Sign in, or the main agent's `sign_in_mcp_server` tool (main agent only, confirms first, remote `https` servers only). Tokens are stored and refreshed in `data/pi/mcp-auth.json` (closed to agents); `pine mcp logout <name>` clears them. Pre-registered OAuth clients accept an `oauth` object (`clientId`, `clientSecret`, `callbackPort`, `clientName`, `clientRegistration`). Static tokens need no login: `"headers": { "Authorization": "Bearer ${TOKEN}" }`.
 
 ## Global and per-agent scoping
 
@@ -70,8 +70,8 @@ When a remote server returns unauthorized, sign in once via `pine mcp login <nam
 | `sandboxed` | Runs the local server inside the using agent's sandbox. Set by `add_mcp_server`; omitted means owner process rights |
 | `session` | Conversation key for conversation-scoped servers (removed with the conversation) |
 | `taints` | Marks a server as an outside source for [downloads](security.md#other-boundaries). Defaults to `true` for bundled `web` and `browser`, `false` for `computer`, `commands` and other servers. Reading a result doesn't change an owner conversation's trust |
-| `approve` | `"never"` (default), `"tainted"` (acting tools ask after outside content), or `"always"` (every call asks outside `bypass`) |
-| `allowTools` | Raw MCP tool names or globs allowed without prompting when `approve` is `"tainted"` (ignored when `approve` is `"always"`) |
+| `approve` | `"never"` (default), `"tainted"` (legacy compatibility value; acts like `"never"` on owner chats since they don't taint), or `"always"` (every call asks outside `bypass`). Use `"always"` or saved `permissions` rules to prompt |
+| `allowTools` | Legacy compatibility list of raw MCP tool names or globs exempted from `"tainted"` (ignored when `approve` is `"always"`) |
 
 Tools with `readOnlyHint` do not prompt unless `"approve": "always"`, and are the only MCP tools allowed in `plan` mode ([security.md](security.md)).
 
@@ -149,7 +149,7 @@ Exposes fixed commands as typed tools without giving the agent a shell. Argument
 | `sandbox` | `true` runs inside the agent's sandbox (default `false`) |
 | `maxOutput` | Max returned characters (default `30000`) |
 
-Set `"approve": "tainted"` if any command mutates state.
+Set `"approve": "always"` (or add a saved `permissions` `ask` rule) if any command should ask before running.
 
 ## Bundled: browser
 

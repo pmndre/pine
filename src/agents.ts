@@ -100,7 +100,7 @@ import type { AskedQuestion, AttachmentRef, ContextUse, CostUse, ImageRef, PineE
 import { AUTO_SESSION, callTiming, cleanName, conversationTitle, errText, expandHome, type Logger, hashedKey, onPath, programName, safeName, since, sleep, speedOf, speedText, stripPromptSuffixes, truncate } from "./util.ts";
 
 const BUILTIN_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-const DEFAULT_TOOLS = ["read", "bash", "edit", "write"];
+const DEFAULT_TOOLS = BUILTIN_TOOLS;
 const FILE_TOOLS: Record<string, "read" | "write"> = { read: "read", grep: "read", find: "read", ls: "read", write: "write", edit: "write" };
 /** What an agent with no model is told, and its owner: how a new home starts. */
 /** How a run that was still at work when pine stopped ends at the next start: it is not resumed, since its tool calls may have had effects. */
