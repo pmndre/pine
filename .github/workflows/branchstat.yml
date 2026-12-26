@@ -17,7 +17,7 @@ concurrency:
 jobs:
   branchstat:
     if: github.event.action != 'edited' || github.event.changes.base != null
-    uses: abernier/dotagents/.github/workflows/branchstat.yml@8e5d720626c69abea2c50f8885c3eb52d2f09fbb
+    uses: abernier/dotagents/.github/workflows/branchstat.yml@ae7e0fbd492e390af4bab3fb12f3e8087f1bc239
     with:
       marker: "<!-- pine-branchstat -->"
     permissions:
