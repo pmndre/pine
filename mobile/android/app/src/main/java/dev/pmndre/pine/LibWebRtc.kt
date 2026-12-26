@@ -26,8 +26,6 @@ import pine.mobile.core.WebRtc
 import java.net.URI
 import java.nio.Buffer
 import java.nio.ByteBuffer
-import java.util.Timer
-import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
 
 class LibWebRtc(context: Context) : WebRtc {
@@ -46,46 +44,17 @@ class LibWebRtc(context: Context) : WebRtc {
 			continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
 		}
 		val ended = AtomicBoolean()
-		val timerLock = Any()
-		var disconnectTimer: Timer? = null
-		fun cancelDisconnectTimer() = synchronized(timerLock) {
-			disconnectTimer?.cancel()
-			disconnectTimer = null
-		}
-		val end = {
-			cancelDisconnectTimer()
-			if (ended.compareAndSet(false, true)) events.ended()
-		}
-		fun scheduleDisconnectGrace() = synchronized(timerLock) {
-			if (ended.get() || disconnectTimer != null) return@synchronized
-			val t = Timer("pine-ice-grace", true)
-			disconnectTimer = t
-			t.schedule(object : TimerTask() {
-				override fun run() {
-					end()
-				}
-			}, DISCONNECTED_GRACE_MS)
-		}
+		val end = { if (ended.compareAndSet(false, true)) events.ended() }
 
 		val pc = factory.createPeerConnection(config, object : PeerConnection.Observer {
 			override fun onIceCandidate(candidate: IceCandidate) = events.candidate(candidate.sdp.removePrefix("a="), candidate.sdpMid ?: "0")
 
 			override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
-				when (state) {
-					PeerConnection.PeerConnectionState.CONNECTED -> cancelDisconnectTimer()
-					PeerConnection.PeerConnectionState.DISCONNECTED -> scheduleDisconnectGrace()
-					PeerConnection.PeerConnectionState.FAILED, PeerConnection.PeerConnectionState.CLOSED -> end()
-					else -> Unit
-				}
+				if (state == PeerConnection.PeerConnectionState.FAILED || state == PeerConnection.PeerConnectionState.CLOSED) end()
 			}
 
 			override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
-				when (state) {
-					PeerConnection.IceConnectionState.CONNECTED, PeerConnection.IceConnectionState.COMPLETED -> cancelDisconnectTimer()
-					PeerConnection.IceConnectionState.DISCONNECTED -> scheduleDisconnectGrace()
-					PeerConnection.IceConnectionState.FAILED -> end()
-					else -> Unit
-				}
+				if (state == PeerConnection.IceConnectionState.FAILED) end()
 			}
 
 			override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
@@ -171,7 +140,6 @@ class LibWebRtc(context: Context) : WebRtc {
 			override fun bulkBuffered(): Long = bulkDc.bufferedAmount()
 
 			override fun close() {
-				cancelDisconnectTimer()
 				runCatching { controlDc.unregisterObserver() }
 				runCatching { bulkDc.unregisterObserver() }
 				runCatching { controlDc.close() }
@@ -183,10 +151,6 @@ class LibWebRtc(context: Context) : WebRtc {
 				runCatching { pc.dispose() }
 			}
 		}
-	}
-
-	private companion object {
-		const val DISCONNECTED_GRACE_MS = 3_000L
 	}
 
 	/** An ICE server: a STUN or TURN address, with the name and password a TURN address may carry. */

@@ -26,7 +26,9 @@ export const PEER_MTU = 1180;
  * - 32 KiB `sendBufferSize` (>= 2× `PIECE`) caps in-kernel FCFS bufferbloat ahead of `pine-control`.
  * - `initialCongestionWindow: 4` and `maxBurst: 4` avoid UDP tail-drop bursts on 3 Mbps cellular shapers.
  * - `minRetransmitTimeout: 100` / `initialRetransmitTimeout: 250` match WebRTC dcsctp loss recovery
- *   instead of legacy 1 s RFC 4960 RTO stalls.
+ *   instead of legacy 1 s RFC 4960 RTO stalls, paired with `maxRetransmitAttempts: 10` and
+ *   `maxRetransmitTimeout: 5000` so brief mobile/Wi-Fi/VPN stalls do not abort the association in
+ *   ~8 s under usrsctp's default 5-attempt cap.
  */
 export const SCTP_SETTINGS = {
 	sendBufferSize: 32 * 1024,
@@ -35,7 +37,9 @@ export const SCTP_SETTINGS = {
 	maxBurst: 4,
 	delayedSackTime: 20,
 	minRetransmitTimeout: 100,
+	maxRetransmitTimeout: 5_000,
 	initialRetransmitTimeout: 250,
+	maxRetransmitAttempts: 10,
 } as const;
 
 /** RFC 8445 type preference below `srflx` (100) and above `relay` (0), so overlay tunnels act as fallback instead of hijacking direct WAN. */

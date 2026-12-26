@@ -15,9 +15,9 @@ private let BULK_END: UInt8 = 1
 private let BULK_ERROR: UInt8 = 2
 private let BULK_INITIAL_CREDIT = 32 * 1024
 private let BULK_ACK_STEP = 16 * 1024
-private let PING_INTERVAL: Duration = .seconds(4)
-private let PING_TIMEOUT: Duration = .seconds(4)
-private let PING_MAX_MISSES = 2
+private let PING_INTERVAL: Duration = .seconds(5)
+private let PING_TIMEOUT: Duration = .seconds(5)
+private let PING_MAX_MISSES = 3
 private let MAX_API_BYTES = 64 * 1024 * 1024
 
 /** Parses a 51-byte RFC 8709 `ssh-ed25519` public key blob into its 32-byte raw public key. */
@@ -578,6 +578,7 @@ final class NativeAccessClient: @unchecked Sendable {
 	private var closed = false
 	private var paused = false
 	private var resumeWaiters: [CheckedContinuation<Void, Never>] = []
+	private var lastRx = ContinuousClock.now
 	private var nextId = 1
 	private var nextUploadStream = 1
 	private var pendingPings: [Int: OneShot<Bool>] = [:]
@@ -653,6 +654,7 @@ final class NativeAccessClient: @unchecked Sendable {
 			do {
 				while !self.lock.withLock({ self.closed }) {
 					guard let msg = try await reader.next() else { break }
+					self.lock.withLock { self.lastRx = ContinuousClock.now }
 					self.handleControlFrame(msg)
 				}
 			} catch {
@@ -668,18 +670,21 @@ final class NativeAccessClient: @unchecked Sendable {
 					continue
 				}
 				if misses == 0 {
-					do { try await Task.sleep(for: PING_INTERVAL) } catch { break }
+					let since = self.lock.withLock { self.lastRx }.duration(to: ContinuousClock.now)
+					let sleepFor = since < PING_INTERVAL ? max(PING_INTERVAL - since, .milliseconds(50)) : PING_INTERVAL
+					do { try await Task.sleep(for: sleepFor) } catch { break }
 				}
-				let (isClosed, isPaused) = self.lock.withLock { (self.closed, self.paused) }
+				let (isClosed, isPaused, rxBefore) = self.lock.withLock { (self.closed, self.paused, self.lastRx) }
 				if isClosed { break }
 				if isPaused {
 					misses = 0
 					continue
 				}
+				if misses == 0 && rxBefore.duration(to: ContinuousClock.now) < PING_INTERVAL { continue }
 				if await self.ping(within: PING_TIMEOUT) {
 					misses = 0
-				} else if self.lock.withLock({ self.paused }) {
-					// App paused while the ping was in flight: do not tear down a resumable link.
+				} else if self.lock.withLock({ self.paused || self.lastRx != rxBefore }) {
+					// App paused or inbound traffic arrived while the ping was in flight: link is alive/resumable.
 					misses = 0
 				} else {
 					misses += 1
@@ -722,6 +727,7 @@ final class NativeAccessClient: @unchecked Sendable {
 	}
 
 	private func handleBulkFrame(_ frame: [UInt8]) {
+		lock.withLock { lastRx = ContinuousClock.now }
 		guard let decoded = decodeBulkFrame(frame) else { return }
 		let sink: BulkSink? = lock.withLock {
 			if closed { return nil }
@@ -845,8 +851,9 @@ final class NativeAccessClient: @unchecked Sendable {
 	}
 
 	/** Verifies the host AND the daemon behind it answer `GET /health` within `limit`. */
-	func probe(within limit: Duration = .milliseconds(1500)) async -> Bool {
+	func probe(within limit: Duration = .milliseconds(2500)) async -> Bool {
 		guard isOpen else { return false }
+		let rxBefore = lock.withLock { lastRx }
 		let id = allocateId()
 		let promise = OneShot<RawReply>()
 		let req = BufferedRequest(promise: promise, ackBulk: { [weak self] s, n in self?.sendBulkAck(streamId: s, bytes: n) })
@@ -863,7 +870,7 @@ final class NativeAccessClient: @unchecked Sendable {
 		} catch {
 			_ = lock.withLock { pendingReqs.removeValue(forKey: id) }
 			sendControlDetached(["t": "cancel", "id": id])
-			return false
+			return isOpen && lock.withLock { lastRx != rxBefore }
 		}
 	}
 
