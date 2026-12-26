@@ -482,7 +482,7 @@ export class HttpServer {
 				if (url.pathname === "/acp/available") return send(200, await acpAvailable(this.cfg.home, q.get("any") === "1"));
 				if (url.pathname === "/mcp") return send(200, listServers(this.cfg));
 				if (url.pathname === "/sources") return send(200, this.sources?.list() ?? []);
-				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabs());
+				if (url.pathname === "/ui/tabs") return send(200, this.manager.uiTabsWithTitles());
 				if (url.pathname === "/ui/sidebar") return send(200, this.manager.uiSidebar());
 				if (url.pathname === "/ui/push/info") {
 					if (!this.push) throw new HttpError(404, "push unavailable");

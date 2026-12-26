@@ -4524,6 +4524,19 @@ export class AgentManager {
 		return { tabs: tabs.map((t: any) => ({ agent: t.agent, session: t.session })), active: Number.isInteger(saved?.active) ? saved.active : 0, code: saved?.code === true, notify: saved?.notify !== false };
 	}
 
+	/** The tabs a UI had open, with resolved titles so clients can render tab pills without a skeleton flash before `/sessions` finishes. */
+	uiTabsWithTitles(): { tabs: Array<{ agent: string; session: string; title?: string }>; active: number; code: boolean; notify: boolean; titled: true } {
+		const ui = this.uiTabs();
+		return {
+			...ui,
+			tabs: ui.tabs.map((t) => {
+				const title = this.tabTitleOf(t.agent, t.session);
+				return title ? { ...t, title } : t;
+			}),
+			titled: true,
+		};
+	}
+
 	/** `code`: whether the pane beside the conversation was open. `notify`: whether the UI calls for attention. Left as they were when not given. */
 	saveUiTabs(tabs: unknown, active: unknown, code?: unknown, notify?: unknown): void {
 		const list = (Array.isArray(tabs) ? tabs : []).filter((t: any) => typeof t?.agent === "string" && typeof t?.session === "string").slice(0, 50);
@@ -4556,7 +4569,10 @@ export class AgentManager {
 			this.sessionModelInfo(agentId, session),
 			this.worktreeStatus(agentId, session).catch(() => undefined),
 		]);
+		const title = this.tabTitleOf(agentId, session);
 		return {
+			...(title ? { title } : {}),
+			titled: true as const,
 			folder: { folder, ...(repo ? { repo: true } : {}), ...(needsBypass ? { needsBypass } : {}), workspace: agent.workspace },
 			model: modelInfo,
 			thinking: this.sessionThinkingInfo(agentId, session),
@@ -5210,6 +5226,29 @@ export class AgentManager {
 	nameOf(agentId: string, session: string): string | undefined {
 		const name = this.kv.get<string>(`name:${agentId}:${sessionKey(session.replace(/~u$/, ""))}`);
 		return typeof name === "string" && name ? name : undefined;
+	}
+
+	/**
+	 * Tab title matching the UI's `Store.titleOf()` rules (explicit name, branch ancestry, or first-prompt topic
+	 * for `main` / auto-generated sessions — never worktree branch fallback), so tabs render identically before
+	 * and after `/sessions` loads.
+	 */
+	private tabTitleOf(agentId: string, session: string, seen = new Set<string>()): string | undefined {
+		if (!session || session.endsWith("~u") || session.startsWith("_t")) return undefined;
+		const named = this.nameOf(agentId, session);
+		if (named) return named;
+		const branch = this.branchOf(agentId, session);
+		if (branch?.from && branch.from !== session && !seen.has(session)) {
+			const suffix = session.startsWith(`${branch.from}-branch`) ? session.slice(`${branch.from}-branch`.length) : undefined;
+			const num = suffix === "" ? "" : suffix && /^-(\d+)$/.test(suffix) ? ` ${suffix.slice(1)}` : undefined;
+			if (num !== undefined) {
+				seen.add(session);
+				const base = this.tabTitleOf(agentId, branch.from, seen) ?? (AUTO_SESSION.test(branch.from) ? "new conversation" : branch.from);
+				return `${base} · branch${num}`;
+			}
+		}
+		if (session === "main" || AUTO_SESSION.test(session)) return this.tasks.sessionTopicOf(agentId, session);
+		return undefined;
 	}
 
 	/**
