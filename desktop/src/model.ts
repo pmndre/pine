@@ -9218,7 +9218,8 @@ export class Store extends Model {
 	/**
 	 * A new conversation: opens the unified lazy draft (scoped > active > main).
 	 * When called without an explicit agent (`⌘T` / tab-bar `+`), inherits the active chat tab's
-	 * folder and checkout mode (local vs. worktree + base) if it belongs to the target agent.
+	 * folder and checkout mode (local vs. worktree + base) if it belongs to the target agent and
+	 * stays within any active `folderFilter` (otherwise `openDraft` uses `folderFilter`).
 	 */
 	async newConversation(agent?: string): Promise<void> {
 		if (agent) {
@@ -9227,7 +9228,11 @@ export class Store extends Model {
 		}
 		const front = this.active?.kind === "chat" ? this.active : undefined;
 		const sole = this.soleAgent();
-		const inherit = front && (!sole || sole.id === front.agent) ? this.activeTabDraftContext(front) : {};
+		const raw = front && (!sole || sole.id === front.agent) ? this.activeTabDraftContext(front) : {};
+		const filter = this.folderFilter;
+		const filterRoot = filter?.replace(/[\\/]+$/, "");
+		const inFilter = !filter || Boolean(raw.folder && (raw.folder === filter || raw.folder.startsWith(`${filterRoot}/`) || raw.folder.startsWith(`${filterRoot}\\`)));
+		const inherit = inFilter ? raw : {};
 		await this.openDraft({ ...inherit, ...(inherit.base ? { validateBase: true } : {}) });
 	}
 
