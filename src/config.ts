@@ -80,7 +80,7 @@ export const SOURCE_TYPES = ["folder", "mqtt", "webhook", "ftp", "telegram", "ht
 export const EVERYDAY_TYPES = ["folder", "mqtt", "webhook", "ftp", "telegram", "http", "command"];
 
 /** Topics only the daemon itself publishes on: the publish_event tool and route definitions refuse them. */
-export const RESERVED_TOPICS = ["approval/#", "agent/#", "pine/#", "state/#", "timer/#", "board/#", "question/#"];
+export const RESERVED_TOPICS = ["approval/#", "agent/#", "pine/#", "state/#", "timer/#", "board/#", "question/#", "access/#"];
 
 /**
  * What is wrong with an entry of an agent's `listen` list, if anything. The list is for events that are

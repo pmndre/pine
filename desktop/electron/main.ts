@@ -15,8 +15,8 @@ import { buildVoice, buildVoiceWindows, Listening, NO_CSC, NOT_HERE, voiceTools 
 import { findProgram, RECORDERS, thisComputer } from "../../src/tui/voice-linux.ts";
 import { BROWSER_SWITCHES, type Bounds, BrowserHost } from "./browser-host.ts";
 import { type AccessChange, type AccessControl, type AccessPrefs, type AccessState, createAccessControl, readAccessPrefs } from "./access/control.ts";
-import type { Cipher } from "./access/host.ts";
-import { createAnnouncer, pairAddress } from "./access/nearby.ts";
+import { ACCESS_FILE, type Cipher } from "./access/host.ts";
+import { pairAddress } from "./access/nearby.ts";
 import { startStandIn } from "./access/stand-in.ts";
 import { fileClipboardEntries } from "./clipboard-file.ts";
 import { type Command, install, look, remove, said } from "./command.ts";
@@ -696,7 +696,7 @@ async function refreshEmbeddedHost(): Promise<void> {
 	await browsers.start().catch(() => {});
 	if (quitting || held.get("") !== local || !browsers.url) return;
 	await callDaemon(local, "POST", "/browser/embedded", { host: browsers.url }).catch(() => {});
-	if (access) {
+	if (ACCESS_STAND_IN !== undefined && access) {
 		const s = await access.state().catch(() => undefined);
 		if (s?.enabled && s.machineId && s.service) {
 			await callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
@@ -967,11 +967,24 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 	followEvents(s, abort.signal, {
 		batch: (events) => {
 			let badgeChanged = false;
+			let refreshAccess = false;
+			let refreshAccessAsked = false;
 			const targets = windowsForHost(s.host).filter((w) => w.service === s);
 			const perWindow = new Map<ManagedWindow, unknown[]>();
 			for (const ev of events as Array<{ topic?: string; payload?: Record<string, unknown> }>) {
 				const p = ev?.payload ?? {};
 				const topic = ev?.topic;
+				if (envKey === "" && ACCESS_STAND_IN === undefined && typeof topic === "string" && topic.startsWith("access/")) {
+					if (topic === "access/changed") refreshAccess = true;
+					else if (topic === "access/paired") {
+						notifyPaired(typeof p.name === "string" && p.name ? p.name : "Device");
+						refreshAccess = true;
+					} else if (topic === "access/asked") {
+						refreshAccess = true;
+						refreshAccessAsked = true;
+					}
+					continue;
+				}
 				if (typeof topic === "string" && topic.startsWith("agent/") && topic.endsWith("/started")) {
 					const agentFromTopic = topic.slice("agent/".length, -"/started".length);
 					const agent = typeof p.agent === "string" && p.agent ? p.agent : agentFromTopic;
@@ -1032,10 +1045,14 @@ function ensureStream(envKey: string, s: Service): ServiceStream {
 			}
 			for (const [w, list] of perWindow) sendTo(w, "pine:events", list);
 			if (badgeChanged) refreshBadges();
+			if (refreshAccess) void refreshDaemonAccessState(s, { notifyAsked: refreshAccessAsked });
 		},
 		connection: (up) => {
 			entry.connected = up;
 			for (const w of windowsForHost(s.host)) if (w.service === s) sendTo(w, "pine:connection", up);
+			if (up && envKey === "" && ACCESS_STAND_IN === undefined) {
+				void syncDaemonAccessOnConnect(s);
+			}
 		},
 		// A daemon this app started and that is gone will not come back by waiting: start it again.
 		// Nor does an SSH connection that broke: it is made again.
@@ -1179,15 +1196,17 @@ function notifyAsked(request: { name: string; code: string }): void {
 	n.show();
 }
 
-/** This computer on the local network (access/nearby.ts); a test's stand-in host announces nothing. */
-const announcer = createAnnouncer();
-
 /**
- * Browser access (access/control.ts), made when the app is ready. Its daemon is this computer's,
- * held as the window holds it: it ends when the app quits, or goes on with "keep pine running".
+ * Browser access client (ADR 0014, Rule 10):
+ * - In normal operation, the Pine daemon owns the AccessHost (`src/access/daemon.ts`) so mobile
+ *   and web clients stay connected even when Pine Desktop quits; Electron is a thin control-API
+ *   client over `/access/*` with one-time automatic migration of legacy `userData/access.bin`.
+ * - Under `ACCESS_STAND_IN` (headless desktop smoke tests), runs the local stand-in controller.
  */
 let access: AccessControl | undefined;
 let accessPowerBlocker: number | undefined;
+let legacyAccessMigrated = false;
+let legacyAccessMigrating: Promise<void> | undefined;
 
 /** Prevents macOS App Nap / OS suspension while Remote Access is actively listening for phones. */
 function syncAccessPowerBlocker(active: boolean): void {
@@ -1207,38 +1226,180 @@ function syncAccessPowerBlocker(active: boolean): void {
 	}
 }
 
-function startAccess(): void {
-	access = createAccessControl({
-		folder: app.getPath("userData"),
-		cipher: keychain,
-		prefs: {
-			read: () => prefs.access,
-			write: (next) => {
-				prefs.access = next;
-				savePrefs();
-			},
-		},
-		daemon: async () => {
-			const s = await hold(undefined);
-			return JSON.stringify({ base: s.base, token: s.token, mode: s.mode, started: s.started, home: s.home, version: s.version });
-		},
-		loginItem: (open) => app.setLoginItemSettings({ openAtLogin: open }),
-		paired: (device) => notifyPaired(device.name),
-		changed: (s) => {
-			syncAccessPowerBlocker(s.enabled && s.status !== "off");
-			for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
-			// Tell the local daemon this machine's AccessHost id & relay service so mobile push registration & inline actions bind cleanly.
-			if (s.enabled && s.machineId && s.service) {
-				const local = held.get("");
-				if (local && !local.host) {
-					void callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
-				}
+function broadcastAccessState(s: AccessState): void {
+	syncAccessPowerBlocker(s.enabled && s.status !== "off");
+	for (const w of windows.values()) sendTo(w, "pine:access", accessForWindow(s, w));
+}
+
+function daemonAccessError(data: unknown, fallback: string): Error {
+	const msg = data && typeof data === "object" && typeof (data as { error?: unknown }).error === "string"
+		? (data as { error: string }).error
+		: fallback;
+	return new Error(msg);
+}
+
+/**
+ * One-time automatic migration of Electron's legacy `userData/access.bin` + `prefs.access`
+ * into the daemon's `<home>/data/access/` store so existing paired devices need zero re-pairing.
+ */
+async function migrateLegacyAccess(local: Service): Promise<void> {
+	if (legacyAccessMigrated || ACCESS_STAND_IN !== undefined) return;
+	if (legacyAccessMigrating) return legacyAccessMigrating;
+	const work = (async () => {
+		const sealedPath = path.join(app.getPath("userData"), ACCESS_FILE.sealed);
+		const hasSealed = fs.existsSync(sealedPath);
+		const hasPrefs = Boolean(prefs.access.enabled);
+		if (!hasSealed && !hasPrefs) {
+			legacyAccessMigrated = true;
+			return;
+		}
+		let vaultJson: string | undefined;
+		if (hasSealed) {
+			const c = keychain();
+			if (!c) return;
+			try {
+				vaultJson = c.open(fs.readFileSync(sealedPath));
+			} catch {
+				// Unreadable legacy blob; avoid blocking daemon-owned Remote Access.
+				legacyAccessMigrated = true;
+				return;
+			}
+		}
+		const r = await callDaemon(local, "POST", "/access/migrate", {
+			prefs: prefs.access,
+			...(vaultJson ? { vaultJson } : {}),
+		});
+		if (!r.ok) return;
+		if (hasSealed) {
+			try {
+				fs.renameSync(sealedPath, `${sealedPath}.migrated`);
+			} catch {}
+		}
+		legacyAccessMigrated = true;
+	})();
+	legacyAccessMigrating = work;
+	try {
+		await work;
+	} finally {
+		if (legacyAccessMigrating === work) legacyAccessMigrating = undefined;
+	}
+}
+
+async function refreshDaemonAccessState(local?: Service, opts?: { notifyAsked?: boolean }): Promise<AccessState | undefined> {
+	if (quitting || ACCESS_STAND_IN !== undefined) return undefined;
+	const svc = local ?? held.get("");
+	if (!svc || svc.host) return undefined;
+	const r = await callDaemon(svc, "GET", "/access/state");
+	if (!r.ok || !r.data || typeof r.data !== "object") return undefined;
+	const st = r.data as AccessState;
+	broadcastAccessState(st);
+	if (opts?.notifyAsked && st.request) notifyAsked(st.request);
+	return st;
+}
+
+async function syncDaemonAccessOnConnect(local: Service): Promise<void> {
+	try {
+		await migrateLegacyAccess(local);
+		await refreshDaemonAccessState(local);
+	} catch {}
+}
+
+/** Thin Electron client delegating Remote Access to the local Pine daemon over `/access/*`. */
+function createDaemonAccessProxy(): AccessControl {
+	const call = async <T>(method: "GET" | "POST", endpoint: string, body?: unknown): Promise<T> => {
+		const local = await hold(undefined);
+		await migrateLegacyAccess(local);
+		const r = await callDaemon(local, method, endpoint, body);
+		if (!r.ok) throw daemonAccessError(r.data, `Remote access request failed (${r.status}).`);
+		return r.data as T;
+	};
+	return {
+		async start(): Promise<void> {
+			try {
+				const local = await hold(undefined);
+				await migrateLegacyAccess(local);
+				await refreshDaemonAccessState(local);
+			} catch {
+				// Local daemon may not be installed/started yet; `ensureStream` retries on connect.
 			}
 		},
-		asked: notifyAsked,
-		announce: ACCESS_STAND_IN !== undefined ? undefined : (what) => announcer.announce(what),
-		start: ACCESS_STAND_IN !== undefined ? (options) => startStandIn({ ...options, waitMs: Number(ACCESS_STAND_IN) || undefined }) : undefined,
-	});
+		async stop(): Promise<void> {
+			// Never stop the daemon's AccessHost when Electron closes so phones stay connected.
+			syncAccessPowerBlocker(false);
+		},
+		async state(): Promise<AccessState> {
+			const st = await call<AccessState>("GET", "/access/state");
+			syncAccessPowerBlocker(st.enabled && st.status !== "off");
+			return st;
+		},
+		async set(change: AccessChange): Promise<AccessState> {
+			if (typeof change.openAtLogin === "boolean") {
+				app.setLoginItemSettings({ openAtLogin: change.openAtLogin });
+			}
+			const st = await call<AccessState>("POST", "/access/set", change);
+			broadcastAccessState(st);
+			return st;
+		},
+		async openPairing(): Promise<{ link: string; expires: string }> {
+			const opened = await call<{ link: string; expires: string }>("POST", "/access/pair", {});
+			void refreshDaemonAccessState();
+			return opened;
+		},
+		async cancelPairing(): Promise<void> {
+			await call("POST", "/access/cancel", {});
+			void refreshDaemonAccessState();
+		},
+		async testPairing(service: string): Promise<{ link: string; expires: string } | undefined> {
+			const res = await call<{ pairing?: { link: string; expires: string } | null }>("POST", "/access/test-pair", { service });
+			void refreshDaemonAccessState();
+			return res.pairing ?? undefined;
+		},
+		async answer(yes: boolean, id?: string, digits?: string): Promise<void> {
+			await call("POST", "/access/answer", { yes, ...(id ? { id } : {}), ...(digits ? { digits } : {}) });
+			void refreshDaemonAccessState();
+		},
+		async remove(id: string): Promise<boolean> {
+			const res = await call<{ removed?: boolean }>("POST", "/access/remove", { id });
+			void refreshDaemonAccessState();
+			return Boolean(res.removed);
+		},
+	};
+}
+
+function startAccess(): void {
+	if (ACCESS_STAND_IN !== undefined) {
+		access = createAccessControl({
+			folder: app.getPath("userData"),
+			cipher: keychain,
+			prefs: {
+				read: () => prefs.access,
+				write: (next) => {
+					prefs.access = next;
+					savePrefs();
+				},
+			},
+			daemon: async () => {
+				const s = await hold(undefined);
+				return JSON.stringify({ base: s.base, token: s.token, mode: s.mode, started: s.started, home: s.home, version: s.version });
+			},
+			loginItem: (open) => app.setLoginItemSettings({ openAtLogin: open }),
+			paired: (device) => notifyPaired(device.name),
+			changed: (s) => {
+				broadcastAccessState(s);
+				if (s.enabled && s.machineId && s.service) {
+					const local = held.get("");
+					if (local && !local.host) {
+						void callDaemon(local, "POST", "/ui/push/host", { machineId: s.machineId, service: s.service }).catch(() => {});
+					}
+				}
+			},
+			asked: notifyAsked,
+			announce: undefined,
+			start: (options) => startStandIn({ ...options, waitMs: Number(ACCESS_STAND_IN) || undefined }),
+		});
+	} else {
+		access = createDaemonAccessProxy();
+	}
 	accessStarted = access.start();
 }
 
@@ -1852,7 +2013,6 @@ async function installUpdate(): Promise<void> {
 	streams.clear();
 	terminals.closeAll();
 	browsers.close();
-	announcer.stop();
 	const ours = [...held.entries()].filter(([, s]) => s.started && !isRemoteService(s));
 	const others = [...held.entries()].filter(([, s]) => !s.started || isRemoteService(s));
 	held.clear();
@@ -3036,7 +3196,6 @@ else {
 		voiceModels?.shutdown();
 		terminals.closeAll();
 		browsers.close();
-		announcer.stop();
 		cleanupSessionShareTemps();
 		for (const entry of streams.values()) entry.abort.abort();
 		streams.clear();

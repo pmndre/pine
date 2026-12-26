@@ -48,6 +48,7 @@ import { type LoginRunner, OwnerApi, Refusal, settleModel } from "./owner.ts";
 import type { Router } from "./router.ts";
 import type { SourceHost } from "./sources.ts";
 import type { PeerManager } from "./peers.ts";
+import { type DaemonAccess, parseAccessChange } from "./access/daemon.ts";
 import { resolveMeetService } from "./peer-pairing.ts";
 import { webrtcAvailable } from "./peer-transport.ts";
 import type { ShareManager } from "./shares.ts";
@@ -151,6 +152,7 @@ export class HttpServer {
 	private schedules?: Scheduler;
 	private peers?: PeerManager;
 	private push?: PushService;
+	private access?: DaemonAccess;
 	private shares?: ShareManager;
 	private remoteShares?: RemoteShareManager;
 	private notices?: Notices;
@@ -158,13 +160,14 @@ export class HttpServer {
 	/** What the owner changes about pine's setup with their own hand (src/owner.ts). */
 	private owner: OwnerApi;
 
-	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
+	constructor(deps: { cfg: PineConfig; bus: Bus; state: State; tasks: TaskStore; manager: AgentManager; approvals: Approvals; sources?: SourceHost; schedules?: Scheduler; router?: Router; peers?: PeerManager; push?: PushService; access?: DaemonAccess; shares?: ShareManager; remoteShares?: RemoteShareManager; log: Logger; token: string; loginRunner?: LoginRunner; notices?: Notices; tidy?: () => Promise<Record<string, unknown>> }) {
 		this.notices = deps.notices;
 		this.thumbs = new MediaThumbs(deps.cfg.dataDir);
 		this.sources = deps.sources;
 		this.schedules = deps.schedules;
 		this.peers = deps.peers;
 		this.push = deps.push;
+		this.access = deps.access;
 		this.shares = deps.shares;
 		this.remoteShares = deps.remoteShares;
 		this.owner = new OwnerApi({ cfg: deps.cfg, manager: deps.manager, sources: deps.sources, schedules: deps.schedules, router: deps.router, log: deps.log, loginRunner: deps.loginRunner, tidy: deps.tidy });
@@ -483,6 +486,10 @@ export class HttpServer {
 				if (url.pathname === "/ui/push/info") {
 					if (!this.push) throw new HttpError(404, "push unavailable");
 					return send(200, this.push.info());
+				}
+				if (url.pathname === "/access/state") {
+					if (!this.access) throw new HttpError(404, "remote access unavailable");
+					return send(200, await this.access.state());
 				}
 				if (url.pathname === "/zones") return send(200, this.manager.zonesState());
 				if (url.pathname === "/boards") return send(200, this.manager.boardList());
@@ -1172,6 +1179,48 @@ export class HttpServer {
 			if (url.pathname === "/ui/tabs") return send(200, (this.manager.saveUiTabs(body.tabs, body.active, body.code, body.notify), { ok: true }));
 			// Durable owner sidebar configuration synced across devices (colors, folder names, pins, zone views, group/sort).
 			if (url.pathname === "/ui/sidebar") return send(200, this.manager.saveUiSidebar(body));
+			// Daemon-owned Remote Access (ADR 0014): owner-only control-API mutations (Rule 1 / Rule 10).
+			if (parts[0] === "access" && parts.length === 2) {
+				if (!this.access) throw new HttpError(404, "remote access unavailable");
+				try {
+					if (parts[1] === "set") return send(200, await this.access.set(parseAccessChange(body)));
+					if (parts[1] === "pair") return send(200, await this.access.openPairing());
+					if (parts[1] === "cancel") {
+						await this.access.cancelPairing();
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "test-pair") {
+						const svc = typeof body.service === "string" ? body.service : "";
+						const opened = svc ? await this.access.testPairing(svc) : undefined;
+						return send(200, { pairing: opened ?? null });
+					}
+					if (parts[1] === "answer") {
+						await this.access.answer(
+							body.yes === true,
+							typeof body.id === "string" ? body.id.slice(0, 64) : undefined,
+							typeof body.digits === "string" ? body.digits.slice(0, 8) : undefined,
+						);
+						return send(200, { ok: true });
+					}
+					if (parts[1] === "remove") {
+						if (typeof body.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) {
+							throw new HttpError(400, "That device is not in the list.");
+						}
+						const removed = await this.access.remove(body.id);
+						return send(200, { ok: true, removed });
+					}
+					if (parts[1] === "migrate") {
+						const result = await this.access.migrate({
+							prefs: body.prefs,
+							vaultJson: typeof body.vaultJson === "string" ? body.vaultJson : undefined,
+						});
+						return send(200, result);
+					}
+				} catch (e) {
+					if (e instanceof HttpError) throw e;
+					throw new HttpError(400, errText(e));
+				}
+			}
 			// Mobile push notification registration, focus heartbeats, host binding, and E2E inline actions.
 			if (parts[0] === "ui" && parts[1] === "push" && parts.length === 3) {
 				if (!this.push) throw new HttpError(404, "push unavailable");
