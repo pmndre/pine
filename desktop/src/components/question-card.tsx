@@ -118,7 +118,7 @@ export function ImageChoiceStrip({
 	return (
 		<>
 			<ScrollArea className="-m-[3px] flex min-w-0 flex-col *:data-[slot=scroll-area-viewport]:p-[3px] *:data-[slot=scroll-area-viewport]:scroll-fade-x">
-				<QuestionnaireChoices className="flex w-full min-w-max gap-2 pb-1">
+				<QuestionnaireChoices className="flex w-full gap-2 pb-1">
 					{options.map((o, n) => {
 						const imgUrl = resolveOptionImage(o.image, resolveImage);
 						const slideIdx = slideIndexByOption.get(n);
@@ -136,7 +136,7 @@ export function ImageChoiceStrip({
 								data-image-choice=""
 								data-recommended={n === 0 && !multiSelect ? "" : undefined}
 								className={cn(
-									"group/questionnaire-choice relative flex min-w-[148px] max-w-[220px] shrink-0 grow basis-[148px] flex-col overflow-hidden rounded-lg border border-input bg-card text-start text-sm transition-colors outline-none select-none sm:min-w-[156px] sm:basis-[156px]",
+									"group/questionnaire-choice relative flex min-w-[148px] max-w-[220px] flex-1 basis-[148px] flex-col overflow-hidden rounded-lg border border-input bg-card text-start text-sm transition-colors outline-none select-none sm:min-w-[156px] sm:basis-[156px]",
 									"hover:bg-muted/40 has-[[data-slot=questionnaire-choice-input]:focus-visible]:border-ring has-[[data-slot=questionnaire-choice-input]:focus-visible]:ring-3 has-[[data-slot=questionnaire-choice-input]:focus-visible]:ring-ring/50",
 									"data-checked:border-primary/50 data-checked:bg-muted/70 dark:bg-input/20 dark:data-checked:bg-muted",
 									"data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50",
