@@ -562,6 +562,8 @@ export class Tab extends Model {
 	loaded = false;
 	/** Initial load failed (e.g. opened while offline): re-run `fill()` cleanly once reconnected. */
 	loadFailed = false;
+	/** Event stream dropped and resumed while this tab was inactive; catch up lazily on next `activate()`. */
+	staleAfterReconnect = false;
 	/** For a conversation that is still being read: what happened in it meanwhile, taken once its history stands (`Store.fill`). */
 	held?: PineEvent[];
 
@@ -1786,21 +1788,44 @@ export class Store extends Model {
 			if (back && this.agents.length) void this.dropAnswered(resumed && this.opened);
 			if (resumed && this.opened) {
 				this.clearPreviews();
-				const tasks: Array<Promise<unknown>> = [this.refreshConversations(), this.refreshSidebar(), this.refreshTaints(), this.refreshPeers()];
+				// Refresh lightweight metadata in the background without blocking the Reconnecting banner.
+				void Promise.allSettled([this.refreshConversations(), this.refreshSidebar(), this.refreshTaints(), this.refreshPeers()]);
+				// Catch up the active tab (and any tab with an in-flight turn) right away; defer idle
+				// background tabs until activated so reconnect never floods slow mobile/VPN links.
+				const foreground: Array<Promise<unknown>> = [];
 				for (const tab of this.tabs) {
+					const isActive = tab === this.active;
 					if (tab.kind === "peer-chat" && tab.peerName && tab.peerAgent) {
-						tasks.push(this.syncPeerChat(tab));
+						if (isActive) foreground.push(this.syncPeerChat(tab));
+						else tab.staleAfterReconnect = true;
 						continue;
 					}
 					if (tab.kind !== "chat") continue;
 					if (tab.loadFailed) {
-						tab.held = [];
-						tasks.push(this.fill(tab));
+						if (isActive) {
+							tab.held = [];
+							foreground.push(this.fill(tab));
+						} else {
+							tab.staleAfterReconnect = true;
+						}
 					} else if (tab.loaded) {
-						tasks.push(this.catchUpTab(tab));
+						if (isActive || tab.running.size > 0) {
+							const p = this.catchUpTab(tab);
+							if (isActive) foreground.push(p);
+						} else {
+							tab.staleAfterReconnect = true;
+						}
 					}
 				}
-				void Promise.allSettled(tasks).then(hideNotice);
+				if (foreground.length) {
+					const cap = setTimeout(hideNotice, 5000);
+					void Promise.allSettled(foreground).then(() => {
+						clearTimeout(cap);
+						hideNotice();
+					});
+				} else {
+					hideNotice();
+				}
 			} else if (up && wasVisible) {
 				hideNotice();
 			}
@@ -6571,11 +6596,21 @@ export class Store extends Model {
 		this.touch();
 		this.badge();
 		if (tab.kind === "chat" && !options?.skipLiveFetch) {
+			if (tab.staleAfterReconnect) {
+				tab.staleAfterReconnect = false;
+				if (tab.loadFailed) {
+					tab.held = [];
+					void this.fill(tab);
+				} else if (tab.loaded) {
+					void this.catchUpTab(tab);
+				}
+			}
 			void this.pollPrograms();
 			void this.refreshBoards(tab);
 			void this.refreshDesign(tab);
 		}
 		if (tab.kind === "peer-chat" && !options?.skipLiveFetch && !tab.busy && !tab.peerPendingSend) {
+			tab.staleAfterReconnect = false;
 			void this.syncPeerChat(tab);
 		}
 	}
@@ -8000,6 +8035,7 @@ export class Store extends Model {
 	 * that happened while the connection was down appear without a manual reload.
 	 */
 	private async catchUpTab(tab: Tab): Promise<void> {
+		tab.staleAfterReconnect = false;
 		if (tab.kind !== "chat" || !tab.loaded || !this.tabs.includes(tab)) return;
 		if (tab.held) {
 			this.catchUpAgain.add(tab);
@@ -8010,13 +8046,22 @@ export class Store extends Model {
 		const prevRoots = new Set(tab.roots);
 		const prevRunning = new Set(tab.running);
 		const wasRunning = prevRunning.size > 0;
+		const hasPendingWaiting = tab.items.some((i) => Boolean(i.waits));
 		const designTick = tab.designAgentTick;
+		// When the tab was idle and already has loaded turns, ask the daemon only for tasks newer than
+		// its latest root (plus any newly started running/pending turn) instead of re-fetching 40 full turns.
+		let deltaAfter: number | undefined;
+		if (!wasRunning && !hasPendingWaiting && !tab.awaiting.length && prevRoots.size > 0) {
+			let maxRoot = 0;
+			for (const id of prevRoots) if (id > maxRoot) maxRoot = id;
+			if (maxRoot > 0) deltaAfter = maxRoot;
+		}
 		tab.held = [];
 		let sync: { done: Set<number>; replayed: Set<number>; replayedSeq: number; runningStarted?: number } = { done: new Set<number>(), replayed: new Set<number>(), replayedSeq: 0 };
 		let refilled = false;
 		try {
 			const [raw, designState] = await Promise.all([
-				api.history(agent, session).catch(() => undefined),
+				api.history(agent, session, deltaAfter !== undefined ? { limit: 40, after: deltaAfter } : 40).catch(() => undefined),
 				api.design(agent, session).catch(() => undefined),
 			]);
 			if (epoch !== this.loadEpoch || !this.tabs.includes(tab) || !raw) return;
@@ -8041,7 +8086,6 @@ export class Store extends Model {
 			}
 			const history = raw.filter((t) => isConversationTurn(t)).reverse();
 			const hasRunning = history.some((t) => t.status === "running");
-			const hasPendingWaiting = tab.items.some((i) => Boolean(i.waits));
 			if (!wasRunning && !hasRunning && !hasPendingWaiting && !tab.awaiting.length) {
 				// Fast append-only path: nothing was running or awaiting start before disconnect and nothing is running now.
 				// Append only turns whose id is not yet in `tab.roots`, preserving existing items,
@@ -8058,7 +8102,9 @@ export class Store extends Model {
 					this.takeStats(tab, history.findLast((t) => t.meta?.stats)?.meta?.stats);
 				}
 			} else {
-				const applied = await this.applyHistory(tab, raw, { epoch, refill: true });
+				const fullRaw = deltaAfter !== undefined ? await api.history(agent, session).catch(() => undefined) : raw;
+				if (!fullRaw || epoch !== this.loadEpoch || !this.tabs.includes(tab)) return;
+				const applied = await this.applyHistory(tab, fullRaw, { epoch, refill: true });
 				if (!applied || epoch !== this.loadEpoch || !this.tabs.includes(tab)) return;
 				sync = applied;
 				refilled = true;

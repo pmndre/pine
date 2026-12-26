@@ -46,6 +46,7 @@ public final class Following: @unchecked Sendable {
 		let t = Task.detached { [self] in
 			// Losses in a row: an opened stream starts the count again.
 			var down = 0
+			var lastEventId: String? = nil
 			while !isStopped {
 				do {
 					let c = try await daemon.open()
@@ -61,8 +62,8 @@ public final class Following: @unchecked Sendable {
 						lock.withLock { conn = nil }
 						c.close()
 					}
-					try await send(daemon, c, method: "GET", url: "/events/stream?topic=%23")
-					try await read(Reader(c), on, every) { down = 0 }
+					try await send(daemon, c, method: "GET", url: "/events/stream?topic=%23&ids=1", lastEventId: lastEventId)
+					try await read(Reader(c), on, every, lastEventId: &lastEventId) { down = 0 }
 				} catch {
 					// on to the retry
 				}
@@ -76,7 +77,7 @@ public final class Following: @unchecked Sendable {
 		lock.withLock { task = t }
 	}
 
-	private func read(_ reader: Reader, _ on: EventHandlers, _ every: Duration, opened: () -> Void) async throws {
+	private func read(_ reader: Reader, _ on: EventHandlers, _ every: Duration, lastEventId: inout String?, opened: () -> Void) async throws {
 		let head = try await readHead(reader)
 		if !(200...299).contains(head.status) { throw HTTPTrouble("HTTP \(head.status)") }
 		let body = Body(head, reader)
@@ -94,7 +95,17 @@ public final class Following: @unchecked Sendable {
 			for i in scanned..<pending.count where i > start && pending[i] == 10 && pending[i - 1] == 10 {
 				let frame = pending[start..<(i - 1)]
 				start = i + 1
-				guard frame.starts(with: "data: ".utf8), let value = try? JSONSerialization.jsonObject(with: Data(frame.dropFirst(6)), options: [.fragmentsAllowed]) else { continue }
+				guard let text = String(bytes: frame, encoding: .utf8) else { continue }
+				var dataLine: Substring? = nil
+				for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+					if line.hasPrefix("id: ") {
+						let id = line.dropFirst(4).trimmingCharacters(in: .whitespaces)
+						if !id.isEmpty, id.allSatisfy({ $0 >= "0" && $0 <= "9" }) { lastEventId = id }
+					} else if line.hasPrefix("data: ") {
+						dataLine = line.dropFirst(6)
+					}
+				}
+				guard let payload = dataLine, let raw = payload.data(using: .utf8), let value = try? JSONSerialization.jsonObject(with: raw, options: [.fragmentsAllowed]) else { continue }
 				add(value, on, every)
 			}
 			if start > 0 { pending = Array(pending[start...]) }

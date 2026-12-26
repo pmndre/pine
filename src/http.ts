@@ -4,6 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { gzipSync } from "node:zlib";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.ts";
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
@@ -231,9 +232,17 @@ export class HttpServer {
 	}
 
 	private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+		const acceptsGzip = /\bgzip\b/i.test(String(req.headers["accept-encoding"] ?? ""));
 		const send = (status: number, body: unknown) => {
 			if (res.headersSent || res.destroyed) return;
 			const json = JSON.stringify(body);
+			// Compress larger JSON payloads (e.g. /tasks histories) when the client accepts gzip.
+			if (acceptsGzip && json.length >= 4096) {
+				const gz = gzipSync(json, { level: 1 });
+				res.writeHead(status, { "content-type": "application/json", "content-encoding": "gzip", "content-length": gz.length, "cache-control": "no-store", "x-content-type-options": "nosniff" });
+				res.end(gz);
+				return;
+			}
 			res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
 			res.end(json);
 		};
@@ -458,7 +467,7 @@ export class HttpServer {
 						return { id: a.id, main: a.id === mainId, description: purposeOf(a), ...(a.color ? { color: a.color } : {}), ...(a.initials ? { initials: a.initials } : {}), scroll: a.scroll, notify: a.notify, workspace: a.workspace, model: a.model ?? this.cfg.defaults.model, ...(a.model ? { ownModel: true } : {}), ...(a.id === mainId && onboarded ? { onboarded: true } : {}), thinking: a.thinking, mode: a.mode, delegates: a.delegates, ...(subs?.count ? { subscriptions: subs.count } : {}), ...(scheds ? { schedules: scheds } : {}), ...(subs?.paused || a.subscriptionsPaused ? { subscriptionsPaused: true } : {}), ...(problems[a.id] ? { modelProblem: problems[a.id] } : {}) };
 					}));
 				}
-				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, limit: num("limit") }));
+				if (url.pathname === "/tasks") return send(200, this.tasks.list({ agent: q.get("agent") ?? undefined, session: q.get("session") ?? undefined, status: (q.get("status") as any) ?? undefined, after: num("after"), before: num("before"), limit: num("limit") }));
 				if (url.pathname === "/models") return send(200, q.get("all") === "1" ? await this.manager.catalogModels() : await this.manager.availableModels());
 				// Agent Client Protocol: the programs installed, and what the registry offers (read only when asked).
 				if (url.pathname === "/acp") {

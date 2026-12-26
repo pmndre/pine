@@ -1291,7 +1291,10 @@ export const api = {
 		typeof where === "number" ? post<{ board: number; id: number }>(`/boards/${where}/post`, { text, kind }) : post<{ board: number; id: number }>(`${a(where.agent)}/boards/post`, { session: where.session, text, kind }),
 	boardAct: (item: number, action: "reopen" | "answer" | "done" | "remove" | "progress", text?: string, progress?: Omit<BoardProgress, "updatedAt"> | null) => post<{ ok: boolean }>(`/boards/items/${item}`, { action, text, ...(progress !== undefined ? { progress } : {}) }),
 	boardRemove: (id: number) => post<{ removed: boolean }>(`/boards/${id}/remove`),
-	history: (agent: string, session: string, limit = 40) => get<Task[]>(`/tasks${qs({ agent, session, limit })}`),
+	history: (agent: string, session: string, opts: number | { limit?: number; after?: number; before?: number } = 40) => {
+		const q = typeof opts === "number" ? { limit: opts } : { limit: opts.limit ?? 40, after: opts.after, before: opts.before };
+		return get<Task[]>(`/tasks${qs({ agent, session, ...q })}`);
+	},
 	tasks: (agent?: string, limit = 50) => get<Task[]>(`/tasks${qs({ agent, limit })}`),
 	/** One task, as the daemon has it on record. */
 	taskRecord: (task: number) => get<Task>(`/tasks/${task}`),

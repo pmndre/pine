@@ -176,16 +176,48 @@ export function exchange(
 	});
 }
 
+/** Decompress a gzip HTTP response body with a hard output size cap. */
+async function gunzipBounded(bytes: Uint8Array, max: number): Promise<Uint8Array<ArrayBuffer>> {
+	const ds = new DecompressionStream("gzip");
+	const writer = ds.writable.getWriter();
+	const reader = ds.readable.getReader();
+	const parts: Uint8Array[] = [];
+	let total = 0;
+	const reading = (async () => {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.length;
+			if (total > max) {
+				await reader.cancel();
+				throw new Error("the daemon sent too much data");
+			}
+			parts.push(value);
+		}
+	})();
+	await writer.write(bytes as Uint8Array<ArrayBuffer>);
+	await writer.close();
+	await reading;
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.length;
+	}
+	return out;
+}
+
 /** Buffer one finite response. The event stream goes through `exchange` directly. */
 async function buffered(
 	daemon: Daemon,
 	method: string,
 	path: string,
 	body: unknown,
-	options: { max?: number; tooLarge?: () => Error; check?: (head: Head) => void; deadlineMs?: number },
+	options: { max?: number; tooLarge?: () => Error; check?: (head: Head) => void; deadlineMs?: number; acceptGzip?: boolean },
 ) {
 	const { max = MEDIA_MAX, tooLarge = () => new Error("the daemon sent too much data") } = options;
 	const headers: Record<string, string> = { Authorization: `Bearer ${daemon.token}` };
+	if (options.acceptGzip) headers["Accept-Encoding"] = "gzip";
 	// Serialize before opening a channel: a circular value from the frame cannot go into JSON.
 	const payload = body === undefined ? undefined : bytes(JSON.stringify(body));
 	if (payload) headers["Content-Type"] = "application/json";
@@ -222,7 +254,8 @@ export async function callDaemon(daemon: Daemon | undefined, method: string, url
 	if (!daemon) return { ok: false, status: 503, data: { error: "pine is not running yet" } };
 	if ((method !== "GET" && method !== "POST") || typeof url !== "string" || !daemonPath(url)) return { ok: false, status: 400, data: { error: "not a call of the control API" } };
 	try {
-		const { status, type, bytes: got } = await buffered(daemon, method, url, body, { deadlineMs: ms });
+		const { status, type, headers, bytes: raw } = await buffered(daemon, method, url, body, { deadlineMs: ms, acceptGzip: true });
+		const got = /\bgzip\b/i.test(headers["content-encoding"] ?? "") && raw.length ? await gunzipBounded(raw, MEDIA_MAX) : raw;
 		const ok = status >= 200 && status < 300;
 		if (type.startsWith("application/json")) {
 			let data: unknown = {};
@@ -297,13 +330,16 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: { batch(ev
 	};
 	const loop = async () => {
 		let down = 0;
+		let lastEventId: string | undefined;
 		while (!signal.aborted) {
 			try {
 				let buf = "";
 				const decoder = new TextDecoder();
+				const headers: Record<string, string> = { Authorization: `Bearer ${daemon.token}` };
+				if (lastEventId !== undefined) headers["Last-Event-ID"] = lastEventId;
 				await exchange(
 					daemon.connection.forward(daemon.host, daemon.port),
-					{ method: "GET", path: "/events/stream?topic=%23", host: hostHeader(daemon), headers: { Authorization: `Bearer ${daemon.token}` } },
+					{ method: "GET", path: "/events/stream?topic=%23&ids=1", host: hostHeader(daemon), headers },
 					(head) => {
 						if (head.status !== 200) throw new Error(`HTTP ${head.status}`);
 						down = 0;
@@ -316,9 +352,18 @@ export function followEvents(daemon: Daemon, signal: AbortSignal, on: { batch(ev
 							if (i > MAX_EVENT) throw new Error("the event is too large");
 							const block = buf.slice(0, i);
 							buf = buf.slice(i + 2);
-							if (!block.startsWith("data: ")) continue;
+							let dataLine: string | undefined;
+							for (const line of block.split("\n")) {
+								if (line.startsWith("id: ")) {
+									const id = line.slice(4).trim();
+									if (/^\d+$/.test(id)) lastEventId = id;
+								} else if (line.startsWith("data: ")) {
+									dataLine = line.slice(6);
+								}
+							}
+							if (dataLine === undefined) continue;
 							try {
-								batch.push(JSON.parse(block.slice(6)));
+								batch.push(JSON.parse(dataLine));
 							} catch {
 								continue;
 							}
