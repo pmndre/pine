@@ -9,10 +9,10 @@ import path from "node:path";
 import { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 import { remoteCommand } from "../../../src/remote.ts";
-import type { Host } from "./control.ts";
-import { ACCESS_FILE, type AccessHostOptions, fileVault, type HostStatus } from "./host.ts";
-import { ALGORITHMS, createAccessServer, pairedKeys } from "./server.ts";
-import { AccessStore, keyId, newEd25519Key } from "./store.ts";
+import type { Host } from "../../../src/access/control.ts";
+import { ACCESS_FILE, type AccessHostOptions, fileVault, type HostStatus } from "../../../src/access/host.ts";
+import { ALGORITHMS, createAccessServer, pairedKeys } from "../../../src/access/server.ts";
+import { AccessStore, keyId, newEd25519Key } from "../../../src/access/store.ts";
 
 /** The name the stand-in phone gives itself. */
 export const STAND_IN_NAME = "Stand-in phone";

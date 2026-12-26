@@ -60,7 +60,7 @@ export interface RelayServer {
 /** Message-framed bulk data channel (`pine-bulk`) with bounded SCTP backpressure. */
 export interface BulkChannel {
 	/** Sends one binary frame (`<= PIECE` bytes), waiting while the channel buffer exceeds `HIGH`. */
-	send(frame: Buffer): Promise<void>;
+	send(frame: Buffer | Uint8Array): Promise<void>;
 	/** Registers the handler for incoming binary frames (delivers any frames buffered since open). */
 	onMessage(fn: (frame: Buffer) => void): void;
 	/** How many bytes wait in the channel to be sent. */
@@ -633,13 +633,14 @@ class NativeBulkChannel implements BulkChannel {
 		});
 	}
 
-	async send(frame: Buffer): Promise<void> {
+	async send(frame: Buffer | Uint8Array): Promise<void> {
 		if (frame.length > PIECE) throw new Error(`bulk frame exceeds ${PIECE} bytes`);
 		while (!this.#over && (this.#dc.bufferedAmount() > BULK_HIGH || this.#controlBuffered() > 0)) {
 			await this.#waitDrain();
 		}
 		if (this.#over) throw new Error("the bulk channel is closed");
-		this.#dc.sendMessageBinary(frame);
+		const buf = Buffer.isBuffer(frame) ? frame : Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength);
+		this.#dc.sendMessageBinary(buf);
 		// Yield a turn so incoming `pine-control` frames (pings, RPCs, bulk_ack) preempt bulk bursts.
 		await new Promise<void>((resolve) => setImmediate(resolve));
 	}

@@ -6,9 +6,9 @@ import { after, test } from "node:test";
 import ssh2 from "ssh2";
 import type { Client, ClientChannel, ConnectConfig } from "ssh2";
 import { remoteCommand } from "../../src/remote.ts";
-import { type AccessServer, createAccessServer } from "../electron/access/server.ts";
-import { AccessStore, memoryVault, newEd25519Key } from "../electron/access/store.ts";
-import { type Ask, createPairing, NEARBY_GAP_MS, NEARBY_PAUSE_MS, NEARBY_REQUEST_MS, NEARBY_SUSPEND_MS, NEARBY_USER, NEARBY_WINDOW_MS, type Pairing, type PairingOptions } from "../electron/access/pairing.ts";
+import { type AccessServer, createAccessServer } from "../../src/access/server.ts";
+import { AccessStore, memoryVault, newEd25519Key } from "../../src/access/store.ts";
+import { type Ask, createPairing, NEARBY_GAP_MS, NEARBY_PAUSE_MS, NEARBY_REQUEST_MS, NEARBY_SUSPEND_MS, NEARBY_USER, NEARBY_WINDOW_MS, type Pairing, type PairingOptions } from "../../src/access/pairing.ts";
 import { duplexPair } from "../electron/access/stand-in.ts";
 
 const SERVICE = "https://pine.example.workers.dev";

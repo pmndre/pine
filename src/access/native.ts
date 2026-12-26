@@ -9,9 +9,50 @@ import type { Duplex } from "node:stream";
 import { loopbackEnd } from "../remote.ts";
 import type { Bus } from "../store.ts";
 import type { PineEvent } from "../types.ts";
-import { type BulkChannel, PIECE } from "./peer.ts";
+import {
+	BULK_ACK_STEP,
+	BULK_CHUNK_MAX,
+	BULK_DATA,
+	BULK_END,
+	BULK_ERROR,
+	BULK_HEADER_BYTES,
+	BULK_INITIAL_CREDIT,
+	ControlFrameReader,
+	MAX_CONTROL_FRAME,
+	MAX_INFLIGHT,
+	NATIVE_PROTOCOL_VERSION,
+	INLINE_LIMIT,
+	type NativeInfo,
+	clientTranscript,
+	decodeBulkFrame,
+	encodeBulkFrame,
+	encodeControlFrame,
+	hostTranscript,
+	parseEd25519Blob,
+} from "./native-codec.ts";
+import type { BulkChannel } from "./peer.ts";
 import { AUTH_TIMEOUT_MS, MAX_CONNECTIONS, type SessionEvent } from "./server.ts";
 import { type AccessStore, keyId } from "./store.ts";
+
+export {
+	BULK_ACK_STEP,
+	BULK_CHUNK_MAX,
+	BULK_DATA,
+	BULK_END,
+	BULK_ERROR,
+	BULK_HEADER_BYTES,
+	BULK_INITIAL_CREDIT,
+	INLINE_LIMIT,
+	MAX_CONTROL_FRAME,
+	NATIVE_PROTOCOL_VERSION,
+	type NativeInfo,
+	clientTranscript,
+	decodeBulkFrame,
+	encodeBulkFrame,
+	encodeControlFrame,
+	hostTranscript,
+	parseEd25519Blob,
+};
 
 const PEER_PREFIX = String.raw`(?:\/peers\/proxy\/[^/]+)?`;
 const AGENT_PATH = String.raw`${PEER_PREFIX}\/agents\/[^/]+`;
@@ -38,53 +79,20 @@ const DOWNLOAD = [
 const isDownloadPath = (url: unknown): url is string =>
 	typeof url === "string" && url.length <= 4096 && !/[\s\0-\x1f\x7f?#]/.test(url) && !/(?:^|\/)\.\.(?:\/|$)/.test(url) && DOWNLOAD.some((r) => r.test(url));
 
-/** Protocol version negotiated in `hello`. */
-export const NATIVE_PROTOCOL_VERSION = 2;
-/** Maximum control JSON frame size (256 KiB). */
-export const MAX_CONTROL_FRAME = 256 * 1024;
-/** Maximum event batch JSON size emitted on `pine-control`. */
-const MAX_EVENT_FRAME = 128 * 1024;
-/** API responses up to this byte size return inline on `pine-control`; larger ones stream on `pine-bulk`. */
-export const INLINE_LIMIT = 48 * 1024;
-/** Bulk frame header: `[u32be streamId][u8 flags]`. */
-export const BULK_HEADER_BYTES = 5;
-/**
- * Maximum payload bytes per bulk frame (1024 B + 5 B header = 1029 B, fitting inside a single
- * `PEER_MTU = 1180` UDP/DTLS/SCTP packet). Avoiding multi-chunk SCTP fragmentation lets
- * `pine-control` interleave immediately even when the peer uses RFC 4960 (non-I-DATA) usrsctp.
- */
-export const BULK_CHUNK_MAX = Math.min(1024, PIECE - BULK_HEADER_BYTES);
-export const BULK_DATA = 0;
-export const BULK_END = 1;
-export const BULK_ERROR = 2;
-/** Per-stream receive credit window on `pine-bulk` (32 KiB, ~2× cellular BDP) for end-to-end flow control without bufferbloat. */
-export const BULK_INITIAL_CREDIT = 32 * 1024;
-/** Receiver sends `bulk_ack` once at least this many bytes (16 KiB) have been received/consumed on a stream. */
-export const BULK_ACK_STEP = 16 * 1024;
-
-/** Maximum concurrent in-flight requests per authenticated native session. */
-const MAX_INFLIGHT = 64;
 /** Maximum client-to-host request body size streamed over `pine-bulk` (64 MiB). */
 const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 /** Event batching window (ms) on the host before pushing an `ev` frame. */
 const EVENT_BATCH_MS = 12;
+/** Maximum event batch JSON size emitted on `pine-control`. */
+const MAX_EVENT_FRAME = 128 * 1024;
 /** Allowed HTTP methods accepted from clients. */
 const METHODS = new Set(["GET", "POST", "HEAD"]);
 
 // ASN.1 SubjectPublicKeyInfo prefix for a 32-byte raw Ed25519 public key (RFC 8410).
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
-/** Parses a 51-byte RFC 8709 `ssh-ed25519` public key blob into its 32-byte raw public key. */
-export function parseEd25519Blob(blob: Buffer): Buffer | undefined {
-	if (blob.length !== 51) return undefined;
-	if (blob.readUInt32BE(0) !== 11) return undefined;
-	if (blob.subarray(4, 15).toString("latin1") !== "ssh-ed25519") return undefined;
-	if (blob.readUInt32BE(15) !== 32) return undefined;
-	return blob.subarray(19, 51);
-}
-
 /** Verifies a raw 64-byte Ed25519 signature against a 51-byte `ssh-ed25519` public key blob. */
-export function verifyEd25519Blob(blob: Buffer, data: Buffer, sig: Buffer): boolean {
+export function verifyEd25519Blob(blob: Uint8Array, data: Uint8Array, sig: Uint8Array): boolean {
 	const raw = parseEd25519Blob(blob);
 	if (!raw || sig.length !== 64) return false;
 	try {
@@ -93,112 +101,6 @@ export function verifyEd25519Blob(blob: Buffer, data: Buffer, sig: Buffer): bool
 	} catch {
 		return false;
 	}
-}
-
-/** Exact transcript signed by the client in `auth`. */
-export function clientTranscript(machineId: string, clientId: string, clientNonce: string, hostNonce: string): Buffer {
-	return Buffer.from(`pine-access-v2\nclient\n${machineId}\n${clientId}\n${clientNonce}\n${hostNonce}`, "utf8");
-}
-
-/** Exact transcript signed by the host in `ready`. */
-export function hostTranscript(machineId: string, clientId: string, hostNonce: string, clientNonce: string): Buffer {
-	return Buffer.from(`pine-access-v2\nhost\n${machineId}\n${clientId}\n${hostNonce}\n${clientNonce}`, "utf8");
-}
-
-/** Length-prefixed JSON control frame (`[u32be length][utf8 json]`). */
-export function encodeControlFrame(msg: Record<string, unknown>): Buffer {
-	const payload = Buffer.from(JSON.stringify(msg), "utf8");
-	if (payload.length === 0 || payload.length > MAX_CONTROL_FRAME) {
-		throw new Error(`control frame size out of bounds (${payload.length} bytes)`);
-	}
-	const frame = Buffer.allocUnsafe(4 + payload.length);
-	frame.writeUInt32BE(payload.length, 0);
-	payload.copy(frame, 4);
-	return frame;
-}
-
-/** Self-contained binary frame on `pine-bulk`: `[u32be streamId][u8 flags][payload]`. */
-export function encodeBulkFrame(streamId: number, flags: number, payload?: Buffer): Buffer {
-	const body = payload ?? Buffer.alloc(0);
-	if (body.length > BULK_CHUNK_MAX) throw new Error(`bulk payload exceeds ${BULK_CHUNK_MAX} bytes`);
-	const out = Buffer.allocUnsafe(BULK_HEADER_BYTES + body.length);
-	out.writeUInt32BE(streamId >>> 0, 0);
-	out.writeUInt8(flags & 0xff, 4);
-	if (body.length) body.copy(out, BULK_HEADER_BYTES);
-	return out;
-}
-
-/** Decodes one binary frame from `pine-bulk`. */
-export function decodeBulkFrame(buf: Buffer): { streamId: number; flags: number; payload: Buffer } | undefined {
-	if (buf.length < BULK_HEADER_BYTES) return undefined;
-	return {
-		streamId: buf.readUInt32BE(0),
-		flags: buf.readUInt8(4),
-		payload: buf.subarray(BULK_HEADER_BYTES),
-	};
-}
-
-/** Incremental length-prefixed JSON frame reader on a `Duplex` control stream. */
-class ControlFrameReader {
-	#chunks: Buffer[] = [];
-	#buffered = 0;
-	#onFrame: (msg: Record<string, unknown>) => void;
-	#onError: (err: Error) => void;
-	#failed = false;
-
-	constructor(stream: Duplex, onFrame: (msg: Record<string, unknown>) => void, onError: (err: Error) => void) {
-		this.#onFrame = onFrame;
-		this.#onError = onError;
-		stream.on("data", (chunk: Buffer) => this.#push(chunk));
-	}
-
-	#push(chunk: Buffer) {
-		if (this.#failed || !chunk.length) return;
-		this.#chunks.push(chunk);
-		this.#buffered += chunk.length;
-		while (this.#buffered >= 4) {
-			const merged = this.#chunks.length === 1 ? this.#chunks[0] : Buffer.concat(this.#chunks, this.#buffered);
-			const len = merged.readUInt32BE(0);
-			if (len === 0 || len > MAX_CONTROL_FRAME) {
-				this.#failed = true;
-				this.#chunks = [];
-				this.#buffered = 0;
-				this.#onError(new Error(`invalid control frame length: ${len}`));
-				return;
-			}
-			if (merged.length < 4 + len) {
-				this.#chunks = [merged];
-				return;
-			}
-			const body = merged.subarray(4, 4 + len);
-			const rest = merged.subarray(4 + len);
-			this.#chunks = rest.length ? [rest] : [];
-			this.#buffered = rest.length;
-			let parsed: unknown;
-			try {
-				parsed = JSON.parse(body.toString("utf8"));
-			} catch (e) {
-				this.#failed = true;
-				this.#onError(new Error(`invalid control JSON: ${e instanceof Error ? e.message : e}`));
-				return;
-			}
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-				this.#failed = true;
-				this.#onError(new Error("control frame must be a JSON object"));
-				return;
-			}
-			this.#onFrame(parsed as Record<string, unknown>);
-			if (this.#failed) return;
-		}
-	}
-}
-
-/** Non-secret daemon info returned in `ready.info` (never includes `token` or `base`). */
-export interface NativeInfo {
-	mode?: string;
-	home?: string;
-	version?: string;
-	started?: boolean | string;
 }
 
 export interface NativeRequest {
@@ -857,7 +759,7 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 					st.done = full;
 					st.resolve?.(full);
 				} else if (decoded.flags === BULK_ERROR) {
-					const err = new Error(decoded.payload.toString("utf8") || "upload stream error");
+					const err = new Error(Buffer.from(decoded.payload.buffer, decoded.payload.byteOffset, decoded.payload.byteLength).toString("utf8") || "upload stream error");
 					st.chunks.length = 0;
 					st.failed = err;
 					st.reject?.(err);
@@ -1098,8 +1000,7 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 				options.report?.({ kind: "connected", id: device.id, at: new Date(), tag });
 			};
 
-			new ControlFrameReader(
-				control,
+			const reader = new ControlFrameReader(
 				(msg) => {
 					if (closed) return;
 					const t = msg.t;
@@ -1146,6 +1047,7 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 				},
 				() => shutdown(),
 			);
+			control.on("data", (chunk: Buffer) => reader.push(chunk));
 
 			// Start the mutual Ed25519 handshake immediately once both channels are open.
 			sendControl({ t: "hello", v: NATIVE_PROTOCOL_VERSION, key: hostKeyB64, nonce: hostNonce });
@@ -1176,7 +1078,7 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 
 export interface NativeClientKey {
 	publicBlob: Buffer;
-	sign(data: Buffer): Buffer;
+	sign(data: Uint8Array): Buffer;
 }
 
 export interface NativeClientResponse {
@@ -1319,7 +1221,7 @@ export function connectNativeAccess(
 		bulk.onMessage((frame) => {
 			const decoded = decodeBulkFrame(frame);
 			if (!decoded) return;
-			deliverBulk(decoded.streamId, decoded.flags, decoded.payload);
+			deliverBulk(decoded.streamId, decoded.flags, Buffer.from(decoded.payload.buffer, decoded.payload.byteOffset, decoded.payload.byteLength));
 		});
 
 		const client: NativeAccessClient = {
@@ -1459,8 +1361,7 @@ export function connectNativeAccess(
 			closed: closedPromise,
 		};
 
-		new ControlFrameReader(
-			control,
+		const clientReader = new ControlFrameReader(
 			(msg) => {
 				if (closed) return;
 				const t = msg.t;
@@ -1559,5 +1460,6 @@ export function connectNativeAccess(
 			},
 			(err) => close(err),
 		);
+		control.on("data", (chunk: Buffer) => clientReader.push(chunk));
 	});
 }

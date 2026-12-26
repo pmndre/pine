@@ -10,12 +10,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { remoteCommand } from "../../src/remote.ts";
-import { ACCESS_FILE, type AccessHost, fileVault, type HostStatus, startAccessHost } from "../electron/access/host.ts";
-import { type AccessPrefs, createAccessControl } from "../electron/access/control.ts";
-import { createPairing, type Pairing, type PairingRequest } from "../electron/access/pairing.ts";
-import { offer, type Peer, type Signal } from "../electron/access/peer.ts";
-import { pairedKeys } from "../electron/access/server.ts";
-import { AccessStore, newEd25519Key } from "../electron/access/store.ts";
+import { ACCESS_FILE, type AccessHost, fileVault, type HostStatus, startAccessHost } from "../../src/access/host.ts";
+import { type AccessPrefs, createAccessControl } from "../../src/access/control.ts";
+import { createPairing, type Pairing, type PairingRequest } from "../../src/access/pairing.ts";
+import { offer, type Peer, type Signal } from "../../src/access/peer.ts";
+import { pairedKeys } from "../../src/access/server.ts";
+import { AccessStore, newEd25519Key } from "../../src/access/store.ts";
 import { exec, firstLine, join, type Meeting, serveMeeting, sshOver, tunnel, until } from "./support/meeting.ts";
 import { startTurn, TURN_PASSWORD, TURN_USER } from "./support/turn.ts";
 

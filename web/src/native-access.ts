@@ -2,35 +2,59 @@
 // Runs directly over WebRTC's DTLS-encrypted SCTP channels (`pine-control` + `pine-bulk`) using
 // WebCrypto Ed25519 (zero pure-JS SSH crypto, zero daemon bearer token on the wire). Works in both
 // browsers and Node 22+ without Node-only imports.
+import {
+	BULK_ACK_STEP,
+	BULK_CHUNK_MAX,
+	BULK_DATA,
+	BULK_END,
+	BULK_ERROR,
+	BULK_HEADER_BYTES,
+	BULK_INITIAL_CREDIT,
+	ControlFrameReader,
+	INLINE_LIMIT,
+	MAX_CONTROL_FRAME,
+	MAX_INFLIGHT,
+	NATIVE_PROTOCOL_VERSION,
+	type NativeInfo,
+	clientTranscript,
+	decodeBulkFrame,
+	encodeBulkFrame,
+	encodeControlFrame,
+	hostTranscript,
+	parseEd25519Blob,
+	parseHeaders,
+} from "../../src/access/native-codec.ts";
 import { pairedFingerprint } from "./pairing.ts";
-import { NativeUnsupportedError, PIECE, type NativeTransport, type OpenNativeStream } from "./peer.ts";
+import { NativeUnsupportedError, type NativeTransport, type OpenNativeStream } from "./peer.ts";
 import { daemonPath, MEDIA_MAX } from "./protocol.ts";
-import { base64, concat, publicKeyBlob, SshRefused } from "./ssh.ts";
+import { base64, publicKeyBlob, SshRefused } from "./ssh.ts";
 import { CALL_MS, gunzipBounded, MediaRefused } from "./tunnel.ts";
 
-/** Protocol version negotiated in `hello`. */
-export const NATIVE_PROTOCOL_VERSION = 2;
-/** Maximum control JSON frame size (256 KiB). */
-export const MAX_CONTROL_FRAME = 256 * 1024;
-/** API payloads up to this size ride inline on `pine-control`; larger ones stream on `pine-bulk`. */
-export const INLINE_LIMIT = 48 * 1024;
-/** Bulk frame header: `[u32be streamId][u8 flags]`. */
-export const BULK_HEADER_BYTES = 5;
-/** Maximum payload bytes per bulk frame (1 KiB fits in one MTU-1180 packet, avoiding SCTP fragmentation). */
-export const BULK_CHUNK_MAX = Math.min(1024, PIECE - BULK_HEADER_BYTES);
-export const BULK_DATA = 0;
-export const BULK_END = 1;
-export const BULK_ERROR = 2;
-/** Per-stream upload/download credit window on `pine-bulk` (32 KiB, ~2× cellular BDP). */
-export const BULK_INITIAL_CREDIT = 32 * 1024;
-/** Receiver sends `bulk_ack` once at least this many bytes (16 KiB) have been received on a stream. */
-export const BULK_ACK_STEP = 16 * 1024;
+export {
+	BULK_ACK_STEP,
+	BULK_CHUNK_MAX,
+	BULK_DATA,
+	BULK_END,
+	BULK_ERROR,
+	BULK_HEADER_BYTES,
+	BULK_INITIAL_CREDIT,
+	INLINE_LIMIT,
+	MAX_CONTROL_FRAME,
+	NATIVE_PROTOCOL_VERSION,
+	type NativeInfo,
+	clientTranscript,
+	decodeBulkFrame,
+	encodeBulkFrame,
+	encodeControlFrame,
+	hostTranscript,
+	parseEd25519Blob,
+};
+
 /** Background `ping`/`pong` heartbeat cadence, timeout, and consecutive miss tolerance. */
 export const PING_INTERVAL_MS = 4_000;
 export const PING_TIMEOUT_MS = 4_000;
 const PING_MAX_MISSES = 2;
 
-const MAX_INFLIGHT = 64;
 const MAX_CREDIT_GRANT = 4 * 1024 * 1024;
 const AUTH_TIMEOUT_MS = 10_000;
 const RANGE_CHECK = /^bytes=([0-9]{0,15})-([0-9]{0,15})$/;
@@ -68,32 +92,12 @@ function randomNonce(): string {
 	return base64UrlEncode(bytes);
 }
 
-/** Parses a 51-byte RFC 8709 `ssh-ed25519` public key blob into its 32-byte raw public key. */
-export function parseEd25519Blob(blob: Uint8Array): Uint8Array<ArrayBuffer> | undefined {
-	if (blob.length !== 51) return undefined;
-	const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
-	if (view.getUint32(0, false) !== 11) return undefined;
-	if (decoder.decode(blob.subarray(4, 15)) !== "ssh-ed25519") return undefined;
-	if (view.getUint32(15, false) !== 32) return undefined;
-	return blob.slice(19, 51);
-}
-
 /** Stable base64url SHA-256 key id of a 51-byte `ssh-ed25519` public key blob. */
 export async function blobKeyId(blob: Uint8Array): Promise<string> {
 	const copy = new Uint8Array(blob.length);
 	copy.set(blob);
 	const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", copy));
 	return base64UrlEncode(digest);
-}
-
-/** Exact transcript signed by the client in `auth`. */
-export function clientTranscript(machineId: string, clientId: string, clientNonce: string, hostNonce: string): Uint8Array<ArrayBuffer> {
-	return encoder.encode(`pine-access-v2\nclient\n${machineId}\n${clientId}\n${clientNonce}\n${hostNonce}`);
-}
-
-/** Exact transcript signed by the host in `ready`. */
-export function hostTranscript(machineId: string, clientId: string, hostNonce: string, clientNonce: string): Uint8Array<ArrayBuffer> {
-	return encoder.encode(`pine-access-v2\nhost\n${machineId}\n${clientId}\n${hostNonce}\n${clientNonce}`);
 }
 
 async function verifyEd25519Blob(blob: Uint8Array, data: Uint8Array<ArrayBuffer>, sig: Uint8Array<ArrayBuffer>): Promise<boolean> {
@@ -116,50 +120,6 @@ async function signEd25519(privateKey: CryptoKey, data: Uint8Array<ArrayBuffer>)
 	return new Uint8Array(await crypto.subtle.sign("Ed25519", privateKey, data));
 }
 
-/** Length-prefixed JSON control frame (`[u32be length][utf8 json]`). */
-export function encodeControlFrame(msg: Record<string, unknown>): Uint8Array<ArrayBuffer> {
-	const payload = encoder.encode(JSON.stringify(msg));
-	if (payload.length === 0 || payload.length > MAX_CONTROL_FRAME) {
-		throw new Error(`control frame size out of bounds (${payload.length} bytes)`);
-	}
-	const frame = new Uint8Array(4 + payload.length);
-	new DataView(frame.buffer).setUint32(0, payload.length, false);
-	frame.set(payload, 4);
-	return frame;
-}
-
-/** Self-contained binary frame on `pine-bulk`: `[u32be streamId][u8 flags][payload]`. */
-export function encodeBulkFrame(streamId: number, flags: number, payload?: Uint8Array): Uint8Array<ArrayBuffer> {
-	const bodyLen = payload?.length ?? 0;
-	if (bodyLen > BULK_CHUNK_MAX) throw new Error(`bulk payload exceeds ${BULK_CHUNK_MAX} bytes`);
-	const out = new Uint8Array(BULK_HEADER_BYTES + bodyLen);
-	const view = new DataView(out.buffer);
-	view.setUint32(0, streamId >>> 0, false);
-	view.setUint8(4, flags & 0xff);
-	if (payload && bodyLen) out.set(payload, BULK_HEADER_BYTES);
-	return out;
-}
-
-/** Decodes one binary frame from `pine-bulk`. */
-export function decodeBulkFrame(frame: Uint8Array): { streamId: number; flags: number; payload: Uint8Array } | undefined {
-	if (frame.length < BULK_HEADER_BYTES) return undefined;
-	const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-	return {
-		streamId: view.getUint32(0, false),
-		flags: view.getUint8(4),
-		payload: frame.subarray(BULK_HEADER_BYTES),
-	};
-}
-
-function parseHeaders(raw: unknown): Record<string, string> {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-	const out: Record<string, string> = {};
-	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-		if (typeof v === "string") out[k.toLowerCase()] = v;
-	}
-	return out;
-}
-
 function joinChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(total);
 	let at = 0;
@@ -169,68 +129,6 @@ function joinChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuffer
 	}
 	return out;
 }
-
-/** Incremental length-prefixed JSON frame reader on `pine-control`. */
-class ControlFrameReader {
-	#chunks: Uint8Array[] = [];
-	#buffered = 0;
-	#failed = false;
-	#onFrame: (msg: Record<string, unknown>) => void;
-	#onError: (err: Error) => void;
-
-	constructor(onFrame: (msg: Record<string, unknown>) => void, onError: (err: Error) => void) {
-		this.#onFrame = onFrame;
-		this.#onError = onError;
-	}
-
-	push(chunk: Uint8Array): void {
-		if (this.#failed || !chunk.length) return;
-		this.#chunks.push(chunk);
-		this.#buffered += chunk.length;
-		while (this.#buffered >= 4) {
-			const merged = this.#chunks.length === 1 ? this.#chunks[0] : concat(...this.#chunks);
-			const len = new DataView(merged.buffer, merged.byteOffset, merged.byteLength).getUint32(0, false);
-			if (len === 0 || len > MAX_CONTROL_FRAME) {
-				this.#failed = true;
-				this.#chunks = [];
-				this.#buffered = 0;
-				this.#onError(new Error(`invalid control frame length: ${len}`));
-				return;
-			}
-			if (merged.length < 4 + len) {
-				this.#chunks = [merged];
-				return;
-			}
-			const body = merged.subarray(4, 4 + len);
-			const rest = merged.subarray(4 + len);
-			this.#chunks = rest.length ? [rest] : [];
-			this.#buffered = rest.length;
-			let parsed: unknown;
-			try {
-				parsed = JSON.parse(decoder.decode(body));
-			} catch (e) {
-				this.#failed = true;
-				this.#onError(new Error(`invalid control JSON: ${e instanceof Error ? e.message : e}`));
-				return;
-			}
-			if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-				this.#failed = true;
-				this.#onError(new Error("control frame must be a JSON object"));
-				return;
-			}
-			this.#onFrame(parsed as Record<string, unknown>);
-			if (this.#failed) return;
-		}
-	}
-}
-
-/** Non-secret daemon info returned in `ready.info` (never includes `token` or `base`). */
-export type NativeInfo = {
-	mode?: string;
-	home?: string;
-	version?: string;
-	started?: boolean | string;
-};
 
 export type NativeConnectOptions = {
 	/** Opens the native two-channel transport (`pine-control` + `pine-bulk`). */

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import ssh2 from "ssh2";
-import { AccessStore, keyId, memoryVault, newEd25519Key } from "../electron/access/store.ts";
+import { AccessStore, keyId, memoryVault, newEd25519Key } from "../../src/access/store.ts";
 
 /** A key pair as OpenSSH writes it. */
 const ed25519 = () => {

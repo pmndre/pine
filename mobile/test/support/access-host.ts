@@ -83,9 +83,10 @@ function option(name: string): string | undefined {
 
 const checkout = fileURLToPath(new URL("../../../", import.meta.url));
 const desktopFolder = path.resolve(option("desktop") ?? path.join(checkout, "desktop"));
+const accessFolder = path.join(checkout, "src", "access");
 const NEEDED = ["ssh2", "node-datachannel", "ws"];
 const absent = NEEDED.filter((name) => !existsSync(path.join(desktopFolder, "node_modules", name, "package.json")));
-if (absent.length || !existsSync(path.join(desktopFolder, "electron", "access", "host.ts"))) {
+if (absent.length || !existsSync(path.join(accessFolder, "host.ts"))) {
 	const message = `The access host helper needs the desktop package with its dependencies (${NEEDED.join(", ")}; missing: ${absent.join(", ") || "the access host's sources"}) in ${desktopFolder}. Run \`npm install\` at the root of the checkout and in desktop/.`;
 	write({ t: "missing", message });
 	process.stderr.write(`${message}\n`);
@@ -121,7 +122,7 @@ type WsServer = {
 	close(): void;
 };
 
-const access = (file: string) => import(new URL(`file://${path.join(desktopFolder, "electron", "access", file)}`).href);
+const access = (file: string) => import(new URL(`file://${path.join(accessFolder, file)}`).href);
 const { startAccessHost } = (await access("host.ts")) as { startAccessHost(options: Record<string, unknown>): Promise<AccessHost> };
 const { createPairing } = (await access("pairing.ts")) as { createPairing(options: Record<string, unknown>): Pairing };
 const { inMemory, route } = (await import(new URL("../../../web/relay/src/meet.ts", import.meta.url).href)) as MeetModule;

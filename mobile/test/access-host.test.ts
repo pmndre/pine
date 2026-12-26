@@ -23,8 +23,9 @@ type Meeting = {
 type Store = { newEd25519Key(): { private: string; public: Buffer }; keyId(blob: Buffer): string };
 // Loaded by address, so that the mobile type check does not compile the desktop's sources.
 const desktop = (file: string) => new URL(`../../desktop/${file}`, import.meta.url).href;
+const access = (file: string) => new URL(`../../src/access/${file}`, import.meta.url).href;
 const { join, sshOver, exec, firstLine, tunnel } = (await import(desktop("test/support/meeting.ts"))) as Meeting;
-const { newEd25519Key, keyId } = (await import(desktop("electron/access/store.ts"))) as Store;
+const { newEd25519Key, keyId } = (await import(access("store.ts"))) as Store;
 
 const HELPER = fileURLToPath(new URL("./support/access-host.ts", import.meta.url));
 /** The remote command both cores run (cases/remote-command.txt), which the access server compares. */

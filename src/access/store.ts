@@ -198,7 +198,7 @@ export class AccessStore {
 	}
 
 	/** Signs `data` with the host's Ed25519 key, returning a raw 64-byte signature. */
-	sign(data: Buffer): Buffer {
+	sign(data: Uint8Array): Buffer {
 		return cryptoSign(null, data, this.privateKey);
 	}
 

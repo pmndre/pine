@@ -8,8 +8,8 @@ import type { Duplex } from "node:stream";
 import ssh2 from "ssh2";
 import type { Client, ClientChannel, ConnectConfig } from "ssh2";
 import { WebSocketServer } from "ws";
-import { offer, type Peer, type Signal } from "../../electron/access/peer.ts";
-import { keyId } from "../../electron/access/store.ts";
+import { offer, type Peer, type Signal } from "../../../src/access/peer.ts";
+import { keyId } from "../../../src/access/store.ts";
 
 /** The part of the Worker's meeting module a Node server uses (web/relay/src/meet.ts). */
 interface MeetModule {

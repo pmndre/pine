@@ -10,9 +10,9 @@ import { after, before, test } from "node:test";
 import ssh2 from "ssh2";
 import type { Client, ClientChannel, ConnectConfig } from "ssh2";
 import { remoteCommand } from "../../src/remote.ts";
-import { type AccessServer, type AccessServerOptions, createAccessServer, pairedKeys, type SessionEvent } from "../electron/access/server.ts";
+import { type AccessServer, type AccessServerOptions, createAccessServer, pairedKeys, type SessionEvent } from "../../src/access/server.ts";
 import { duplexPair } from "../electron/access/stand-in.ts";
-import { AccessStore, memoryVault, newEd25519Key } from "../electron/access/store.ts";
+import { AccessStore, memoryVault, newEd25519Key } from "../../src/access/store.ts";
 
 /** The stand-in daemon: echoes what it is sent, after a word of its own. */
 let daemon: net.Server;

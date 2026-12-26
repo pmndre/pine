@@ -11,15 +11,15 @@ import { after, before, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
 import ssh2 from "ssh2";
 import { remoteCommand } from "../../src/remote.ts";
-import { type AccessHost, startAccessHost } from "../electron/access/host.ts";
+import { type AccessHost, startAccessHost } from "../../src/access/host.ts";
 import {
 	connectNativeAccess,
 	createNativeAccessServer,
 	httpDaemonBackend,
 	type NativeClientKey,
-} from "../electron/access/native.ts";
-import { type BulkChannel, type NativeChannels, offerNative, type Peer, type Signal } from "../electron/access/peer.ts";
-import { AccessStore, memoryVault, newEd25519Key } from "../electron/access/store.ts";
+} from "../../src/access/native.ts";
+import { type BulkChannel, type NativeChannels, offerNative, type Peer, type Signal } from "../../src/access/peer.ts";
+import { AccessStore, memoryVault, newEd25519Key } from "../../src/access/store.ts";
 import { exec, firstLine, join, type Meeting, serveMeeting, sshOver, until } from "./support/meeting.ts";
 
 const DAEMON_TOKEN = "super-secret-daemon-token-must-never-cross-wire";
