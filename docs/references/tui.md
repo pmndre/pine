@@ -66,7 +66,7 @@ Unused conversations are removed after `cleanup.conversationDays` (default `7`; 
 
 Clicking elements in the top and bottom bars opens the same pickers: tabs, `+` (new tab), `×` (close tab), `▤ code` (code pane), agent name (agents + sub-tasks), conversation name (`/sessions`), folder/worktree, model, reasoning level, mode, `▸` fold lines, and `http(s)` links (opened in your browser, always printed in full). Lists filter as you type (`enter`/click picks, `esc` closes). Dragging selects text through the UI; hold Option (Terminal, iTerm) or Shift (most others) for native terminal selection.
 
-Bottom bar figures (hidden right-to-left on narrow terminals, keeping mode and `outside content` longest):
+Bottom bar figures (hidden right-to-left on narrow terminals, keeping mode longest):
 
 | Indicator | Meaning |
 |---|---|
@@ -74,7 +74,6 @@ Bottom bar figures (hidden right-to-left on narrow terminals, keeping mode and `
 | `$<amount>` | Reported session cost when supplied by the model or ACP program |
 | `cache <n>%` | Share of the last request served from prompt cache (yellow < 50%) |
 | `↑ <n> t/s ↓ <n> t/s` | Prompt-processing and generation speed over the last task |
-| `outside content` | Yellow warning when the conversation has read outside content ([security.md](security.md)) |
 
 ## Commands
 
@@ -91,8 +90,8 @@ Type `/` to open autocomplete; keep typing to filter.
 | `/rename <name>` | Rename this conversation and tab (works while busy) |
 | `/branch [--worktree\|-w] [name]` | Branch from a chosen message (or all of the conversation when named); `--worktree` (`-w`) gives the branch its own worktree ([agents.md](agents.md#branching-a-conversation)) |
 | `/pin`, `/unpin` | Keep this conversation indefinitely, or allow age cleanup |
-| `/reset` | Start this conversation fresh and clear `outside content` |
-| `/untaint` | Clear this conversation's `outside content` mark without resetting its history |
+| `/reset` | Start this conversation fresh |
+| `/untaint` | Legacy compatibility no-op (owner conversations no longer taint on outside content; [security.md](security.md)) |
 | `/undo`, `/redo` | Take back your last message and revert its file changes, or redo until you send a new message ([coding.md](coding.md#taking-a-message-back)) |
 | `/compact` | Queue compaction: summarises older history to free context. Shows an inline `⟲ … ▸ view summary` link once done; clicking opens the summary tab |
 | `/notify [on\|off]` | Terminal bell + OSC 9 notification when done, failed, or waiting for approval in the background (on by default; Terminal.app rings only; agents with `notify: false` stay silent) |
@@ -161,8 +160,6 @@ Change mode via bottom-bar click, `shift+tab`, or `/mode` ([security.md](securit
 | `bypass` (red) | Unsandboxed, no approval dialogs |
 
 Switching mode in the TUI stores a **per-conversation override** in pine's KV store (not `agent.json`): `auto`, `safe`, and `manual` persist across restarts for that conversation; `bypass` and `plan` last until pine restarts; other conversations of the agent keep theirs. `/mode default` reverts to the agent's default in `agent.json`.
-
-If a `bypass` conversation reads outside content, the bar shows `bypass (paused)` and it falls back to `auto` behaviour (unless `security.bypassWhenTainted` is enabled). Selecting `bypass` in a tainted conversation offers a clean new conversation (recommended) or bypassing there anyway; `/untaint` clears the mark.
 
 ## Approvals
 
