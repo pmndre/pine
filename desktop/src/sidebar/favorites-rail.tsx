@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { ScrollContent } from "@/components/scroll-content";
 import { Separator } from "@/components/ui/separator";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -36,6 +37,7 @@ import { LENS_LABEL, projectKey } from "../lenses.ts";
 import { store, useModel } from "../model.ts";
 import { SECTION_COLORS } from "../section-colors.ts";
 import { tileStatusSummary } from "../standing.ts";
+import { hasTileStatus, StatusVisibilityBeacon } from "../status-visibility.tsx";
 import { AGENT_COLORS, isHex, onColor } from "../theme.ts";
 import { tilde } from "../text.ts";
 import { usePointerReorderStack } from "./drag.ts";
@@ -74,52 +76,100 @@ function fallbackFolderColor(folder: string): string {
 
 const tileGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** Monogram or emoji folder tile with a subtle top folder ear so folder pins read apart from agent avatars. */
-function FolderTile({ code, accent }: { code: string; accent: string }) {
-	const emojiLike = /[^a-z0-9]/i.test(code);
+/** Monogram, emoji, or icon folder tile drawn as a single crisp folder silhouette so it never reads as a rounded square. */
+function FolderTile({
+	code,
+	icon: Icon,
+	accent,
+	active,
+	size = "default",
+}: {
+	code?: string;
+	icon?: LucideIcon;
+	accent: string;
+	active?: boolean;
+	size?: "sm" | "default";
+}) {
+	const text = typeof code === "string" && code.trim() ? code.trim() : undefined;
+	const emojiLike = Boolean(text && /[^a-z0-9]/i.test(text));
+	const small = size === "sm";
 	return (
-		<div className="relative flex size-7.5 items-center justify-center">
-			<span
-				className="absolute top-0 left-0.5 h-1.5 w-3 rounded-t-[3px]"
-				style={{ backgroundColor: `color-mix(in srgb, ${accent} 26%, var(--raised))`, opacity: 0.78 }}
-			/>
-			<div
-				className={cn(
-					"relative mt-0.5 flex h-6.5 w-7.5 items-center justify-center rounded-[7px]",
-					emojiLike ? "text-xs leading-none" : "text-[10.5px] font-semibold tracking-tight",
-				)}
-				style={{
-					backgroundColor: `color-mix(in srgb, ${accent} 22%, var(--raised))`,
-					color: accent,
-				}}
+		<span
+			data-slot="folder-tile"
+			style={{ "--folder-accent": accent } as CSSProperties}
+			className={cn("relative flex shrink-0 items-center justify-center select-none", small ? "size-6" : "size-8")}
+		>
+			<svg
+				viewBox="0 0 32 29"
+				aria-hidden="true"
+				className={cn("overflow-visible", small ? "size-6" : "size-8")}
 			>
-				{code}
-			</div>
-		</div>
+				<path
+					d="M4.5 2H11.2C12.3 2 13.3 2.5 14 3.4L15.1 4.8C15.5 5.3 16.1 5.6 16.8 5.6H27.5C29.4 5.6 31 7.2 31 9.1V23.5C31 25.4 29.4 27 27.5 27H4.5C2.6 27 1 25.4 1 23.5V5.5C1 3.6 2.6 2 4.5 2Z"
+					className={cn(
+						"transition-[fill,stroke] duration-150",
+						active
+							? "fill-[color-mix(in_srgb,var(--folder-accent)_32%,var(--raised))] stroke-[color-mix(in_srgb,var(--folder-accent)_48%,transparent)]"
+							: "fill-[color-mix(in_srgb,var(--folder-accent)_22%,var(--raised))] stroke-[color-mix(in_srgb,var(--folder-accent)_24%,transparent)] group-hover/tile:fill-[color-mix(in_srgb,var(--folder-accent)_28%,var(--raised))] group-hover/tile:stroke-[color-mix(in_srgb,var(--folder-accent)_38%,transparent)]",
+					)}
+					strokeWidth="1.15"
+				/>
+			</svg>
+			<span
+				className={cn(
+					"pointer-events-none absolute inset-x-0 flex items-center justify-center",
+					small ? "top-[5px] bottom-[1px]" : "top-[7px] bottom-[2px]",
+					text
+						? emojiLike
+							? small
+								? "text-[10px] leading-none"
+								: "text-xs leading-none"
+							: small
+								? "text-[8.5px] font-semibold tracking-tight"
+								: "text-[10.5px] font-semibold tracking-tight"
+						: undefined,
+				)}
+				style={{ color: accent }}
+			>
+				{text ? text : Icon ? <Icon className={small ? "size-3" : "size-3.5"} /> : null}
+			</span>
+		</span>
 	);
 }
 
 /**
  * Tile for a pinned sidebar view (and its mini preview inside the color swatches):
- * mirrors `AgentAvatar` so custom-colored and emoji views sit naturally alongside agent tiles.
+ * mirrors `AgentAvatar` for ordinary views, and uses `FolderTile` whenever the view is scoped to a folder or uses the folder icon.
  */
 function ViewTile({
 	icon,
 	initials,
 	color,
 	active,
+	folder,
+	fallbackCode,
 	size = "default",
 }: {
 	icon?: SidebarFavoriteIcon;
 	initials?: string;
 	color?: string;
 	active?: boolean;
+	folder?: boolean;
+	fallbackCode?: string;
 	size?: "sm" | "default";
 }) {
 	const safeColor = isHex(color) ? color.toLowerCase() : undefined;
 	const text = typeof initials === "string" && initials.trim() ? initials.trim() : undefined;
-	const pair = Boolean(text && /[^a-z0-9]/i.test(text) && [...tileGraphemes.segment(text)].length === 2);
 	const Icon = VIEW_ICONS[icon ?? "bookmark"] ?? BookmarkIcon;
+
+	if (folder || icon === "folder") {
+		const accent = safeColor ?? (color && color.startsWith("var(") ? color : "var(--muted-foreground)");
+		const innerIcon = !text && icon && icon !== "folder" ? Icon : undefined;
+		const code = text ?? (!innerIcon ? fallbackCode : undefined);
+		return <FolderTile code={code} icon={innerIcon} accent={accent} active={active} size={size} />;
+	}
+
+	const pair = Boolean(text && /[^a-z0-9]/i.test(text) && [...tileGraphemes.segment(text)].length === 2);
 	const style = safeColor ? ({ "--tile-bg": safeColor, "--tile-on": onColor(safeColor) } as CSSProperties) : undefined;
 
 	return (
@@ -223,23 +273,26 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			data-slot="favorites-rail"
 			aria-label="Favorites rail"
 			className={cn(
-				"flex w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none",
+				"flex min-h-0 w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none",
 				standalone ? "border-transparent" : "border-line-soft/80",
 				mobile ? "bg-muted/60" : "bg-transparent",
 			)}
 		>
-			<ScrollArea className="-mt-1 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
-				<div className="flex w-full flex-col items-center gap-2 pt-2 pb-1">
+			<ScrollArea className="-mt-2 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
+				<div className="flex w-full flex-col items-center gap-3.5 pt-2 pb-1">
 					{items.map((fav, index) => {
 						const active = activeId === fav.id;
 						const status = s.favoriteBadge(fav);
 						const statusText = tileStatusSummary(status);
 						const tip = tooltipOf(fav);
 						const agentInfo = fav.kind === "agent" ? (s.sidebarAgent(fav.agent) ?? { id: fav.agent }) : undefined;
+						const isFolderTile = fav.kind === "folder" || (fav.kind === "view" && (Boolean(fav.folder) || fav.icon === "folder"));
 						const folderColor =
 							fav.kind === "folder"
 								? (isHex(fav.color) ? fav.color : s.sectionColor(projectKey(fav.folder)) ?? fallbackFolderColor(fav.folder))
-								: undefined;
+								: fav.kind === "view" && fav.folder
+									? (isHex(fav.color) ? fav.color : s.sectionColor(projectKey(fav.folder)) ?? fallbackFolderColor(fav.folder))
+									: undefined;
 
 						const reorder = reorderItem(fav.id);
 
@@ -259,6 +312,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 									reorder.isDragging && "z-20",
 								)}
 							>
+								{fav.kind === "agent" ? <StatusVisibilityBeacon agent={fav.agent} full enabled={hasTileStatus(status)} /> : null}
 								{active && !reorder.isDragging ? <span className="pointer-events-none absolute left-0 h-5 w-[3px] rounded-r-full bg-selection-mark" /> : null}
 								<HoverTooltip disabled={reorder.stackDragging}>
 									<TooltipTrigger
@@ -270,7 +324,11 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 												{...reorder.headerProps}
 												className={cn(
 													"group/tile relative flex size-8 items-center justify-center rounded-lg transition-[background-color,color,transform,box-shadow] outline-none focus-visible:ring-1 focus-visible:ring-ring",
-													active ? "bg-active-fill text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+													isFolderTile
+														? "bg-transparent"
+														: active
+															? "bg-active-fill text-foreground"
+															: "text-muted-foreground hover:bg-accent hover:text-foreground",
 													reorder.isDragging && "scale-105 cursor-grabbing shadow-md ring-1 ring-ring/40",
 												)}
 												onClick={() => {
@@ -284,9 +342,16 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 										{fav.kind === "agent" && agentInfo ? (
 											<AgentAvatar agent={agentInfo} size="default" className="size-8" />
 										) : fav.kind === "folder" ? (
-											<FolderTile code={/[^a-z0-9]/i.test(fav.code ?? "") ? fav.code! : (fav.code || s.defaultFolderCode(fav.folder)).toUpperCase()} accent={folderColor!} />
+											<FolderTile code={/[^a-z0-9]/i.test(fav.code ?? "") ? fav.code! : (fav.code || s.defaultFolderCode(fav.folder)).toUpperCase()} accent={folderColor!} active={active} />
 										) : fav.kind === "view" ? (
-											<ViewTile icon={fav.icon} initials={fav.initials} color={fav.color} active={active} />
+											<ViewTile
+												icon={fav.icon}
+												initials={fav.initials}
+												color={fav.color ?? folderColor}
+												active={active}
+												folder={Boolean(fav.folder)}
+												fallbackCode={fav.folder ? s.defaultFolderCode(fav.folder) : undefined}
+											/>
 										) : null}
 										<TileBadges status={status} size="default" ringClass="ring-muted" />
 									</TooltipTrigger>
@@ -302,7 +367,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 						);
 					})}
 
-					{items.length > 0 ? <Separator className="my-0.5 w-5!" /> : null}
+					{items.length > 0 ? <Separator className="w-5!" /> : null}
 					<AddFavoritePopover pinned={items} />
 				</div>
 			</ScrollArea>
@@ -344,7 +409,7 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 
 	const beginSaveView = () => {
 		setViewName(snap.defaultLabel);
-		setViewIcon(snap.lens === "work" ? "layers" : snap.lens === "automations" ? "zap" : snap.filters.includes("unread") ? "inbox" : snap.filters.includes("pinned") ? "star" : "bookmark");
+		setViewIcon(snap.folder ? "folder" : snap.lens === "work" ? "layers" : snap.lens === "automations" ? "zap" : snap.filters.includes("unread") ? "inbox" : snap.filters.includes("pinned") ? "star" : "bookmark");
 		setViewInitials("");
 		setViewColor("");
 		setSavingView(true);
@@ -430,6 +495,8 @@ function AddFavoritePopover({ pinned }: { pinned: SidebarFavorite[] }) {
 								icon={viewIcon}
 								initials={viewInitials}
 								color={viewColor}
+								folder={Boolean(snap.folder)}
+								fallbackCode={snap.folder ? s.defaultFolderCode(snap.folder) : undefined}
 								onIcon={(next) => {
 									setViewIcon(next);
 									setViewInitials("");
@@ -550,6 +617,8 @@ function ViewStyleFields({
 	icon,
 	initials,
 	color,
+	folder,
+	fallbackCode,
 	onIcon,
 	onInitials,
 	onColor,
@@ -558,6 +627,8 @@ function ViewStyleFields({
 	icon: SidebarFavoriteIcon;
 	initials: string;
 	color: string;
+	folder?: boolean;
+	fallbackCode?: string;
 	onIcon: (icon: SidebarFavoriteIcon) => void;
 	onInitials: (initials: string) => void;
 	onColor: (color: string) => void;
@@ -586,7 +657,7 @@ function ViewStyleFields({
 					{AGENT_COLORS.map((c) => (
 						<ToggleGroupItem key={c.hex} className="relative" value={c.hex} data-color={c.hex} aria-label={c.name} title={c.name}>
 							{colorChoice === c.hex ? <CheckIcon aria-hidden className="absolute top-0.5 right-0 size-2.5" /> : null}
-							<ViewTile icon={icon} initials={previewInitials} color={c.hex} size="sm" />
+							<ViewTile icon={icon} initials={previewInitials} color={c.hex} folder={folder} fallbackCode={fallbackCode} size="sm" />
 						</ToggleGroupItem>
 					))}
 				</ToggleGroup>
@@ -690,14 +761,16 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 
 	return (
 		<Dialog open onOpenChange={(open) => open || onClose()}>
-			<DialogContent className={favorite.kind === "view" ? "sm:max-w-lg" : "sm:max-w-sm"}>
-				<DialogHeader>
+			<DialogContent className={cn("flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden", favorite.kind === "view" ? "sm:max-w-lg" : "sm:max-w-sm")}>
+				<DialogHeader className="shrink-0">
 					<DialogTitle>{favorite.kind === "folder" ? "Edit folder shortcut" : "Edit view shortcut"}</DialogTitle>
 					<DialogDescription>
 						{favorite.kind === "folder" ? tilde(favorite.folder) : "Customize how this view appears in the favorites rail."}
 					</DialogDescription>
 				</DialogHeader>
-				<FieldGroup className="gap-3">
+				<ScrollArea className="-mx-4 flex min-h-0 flex-1 flex-col *:data-[slot=scroll-area-viewport]:scroll-fade">
+					<ScrollContent>
+						<FieldGroup className="gap-3 px-4">
 					<Field>
 						<FieldLabel htmlFor="edit-fav-label">Label</FieldLabel>
 						<Input
@@ -760,6 +833,8 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 							icon={icon}
 							initials={initials}
 							color={color}
+							folder={favorite.kind === "view" && Boolean(favorite.folder)}
+							fallbackCode={favorite.kind === "view" && favorite.folder ? s.defaultFolderCode(favorite.folder) : undefined}
 							onIcon={(next) => {
 								setIcon(next);
 								setInitials("");
@@ -769,8 +844,10 @@ function EditFavoriteDialog({ favorite, onClose }: { favorite: SidebarFavorite; 
 							onSubmit={save}
 						/>
 					)}
-				</FieldGroup>
-				<DialogFooter>
+						</FieldGroup>
+					</ScrollContent>
+				</ScrollArea>
+				<DialogFooter className="shrink-0">
 					<Button variant="outline" onClick={onClose}>Cancel</Button>
 					<Button disabled={!valid} onClick={save}>Save</Button>
 				</DialogFooter>

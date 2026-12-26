@@ -34,14 +34,20 @@ import { AgentLabel, LensSection } from "./section.tsx";
  */
 export function AllNew() {
 	const s = store;
+	const folder = s.folderFilter;
+	const folderName = folder ? s.projectName(folder) : undefined;
 	return (
 		<StartWith
-			includePeers
-			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label="New conversation" />}
-			label="New conversation with"
-			tooltip={(agent) => (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")}
+			includePeers={!folder}
+			render={<SidebarMenuButton data-lens-action="conversation" disabled={s.loadingWorkspace} className="w-8 flex-none" aria-label={folderName ? `New conversation in ${folderName}` : "New conversation"} />}
+			label={folderName ? `New conversation in ${folderName} with` : "New conversation with"}
+			tooltip={(agent) =>
+				folderName
+					? (agent ? `New conversation in ${folderName}, with ${agent}` : `New conversation in ${folderName}: pick the agent`)
+					: (agent ? `New conversation with ${agent}` : "New conversation: pick the agent")
+			}
 			kbd={shortcut("⌘T")}
-			onPick={(agent) => void s.openDraft({ agent })}
+			onPick={(agent) => void s.openDraft({ agent, ...(folder ? { folder } : {}) })}
 		>
 			<PlusIcon />
 		</StartWith>
@@ -65,7 +71,7 @@ export function AllBody() {
 	const scoped = s.scope.length > 0;
 	const openable = sole ?? s.agents.find((a) => a.main) ?? s.agents[0];
 	const { empty } = s.lensEmpty();
-	const hiddenArchive = !s.showArchive && s.archiveEntries().length > 0;
+	const hiddenArchive = !s.folderFilter && !s.showArchive && s.archiveEntries().length > 0;
 	const hiddenEphemeral = empty && s.hasHiddenEphemeral();
 	const nodes = empty ? [] : s.conversationTree();
 	const liveRooms = searching ? [] : s.liveRooms();
@@ -353,7 +359,7 @@ function EmptyZoneDropWell({
  * zone" in its menu hides them from the list below. When nothing is pinned yet, the well stays hidden at rest and
  * appears during a drag of an unpinned conversation so it can be dropped straight in.
  */
-function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
+function Pinned({ canReorder = false, reorder, dragOnly = false }: { canReorder?: boolean; reorder: ZoneReorderItem; dragOnly?: boolean }) {
 	const s = store;
 	const entries = s.pinnedEntries();
 	const searching = s.isSearching();
@@ -363,7 +369,7 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
 	const color = s.sectionColor("pinned");
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [coloring, setColoring] = useState(false);
-	if (!entries.length && !keepEmpty) {
+	if (dragOnly || (!entries.length && !keepEmpty)) {
 		if (!pinDrag) return null;
 		return (
 			<EmptyZoneDropWell
@@ -480,7 +486,7 @@ function Pinned({ canReorder = false, reorder }: { canReorder?: boolean; reorder
  * is on and populated, sits as a calm subdued gray collapsible well with a green check icon; its conversations are hidden
  * from the main list and auto-cleaned after `cleanup.archiveDays` (default 7 days).
  */
-function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorder: ZoneReorderItem }) {
+function Archive({ canReorder = false, reorder, dragOnly = false }: { canReorder?: boolean; reorder: ZoneReorderItem; dragOnly?: boolean }) {
 	const s = store;
 	const entries = s.archiveEntries();
 	const searching = s.isSearching();
@@ -490,7 +496,7 @@ function Archive({ canReorder = false, reorder }: { canReorder?: boolean; reorde
 	const color = s.sectionColor("archive");
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [coloring, setColoring] = useState(false);
-	if (!s.showArchive || (!entries.length && !keepEmpty)) {
+	if (dragOnly || !s.showArchive || (!entries.length && !keepEmpty)) {
 		if (!archiveDrag) return null;
 		return (
 			<EmptyZoneDropWell
@@ -611,14 +617,17 @@ function ZonesStack() {
 	const pinDrag = usePinDragActive();
 	const archiveDrag = useArchiveDragActive();
 	const searching = s.isSearching();
-	const pinnedVisible = s.pinnedEntries().length > 0 || (!s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0);
-	const archiveVisible = s.showArchive && (s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0));
-	const visible = s.visibleZones();
+	const folderScoped = Boolean(s.folderFilter);
+	const pinnedVisible = !folderScoped && (s.pinnedEntries().length > 0 || (!s.zoneUsesGlobal("pinned") && s.zoneFilters("pinned").length > 0 && !searching && s.zoneRawEntries("pinned").length > 0));
+	const archiveVisible = !folderScoped && s.showArchive && (s.archiveEntries().length > 0 || (!s.zoneUsesGlobal("archive") && s.zoneFilters("archive").length > 0 && !searching && s.zoneRawEntries("archive").length > 0));
+	const visible = folderScoped ? [] : s.visibleZones();
 	const byId = new Map(visible.map((z) => [z.id, z]));
 	const allById = new Map(s.zones.map((z) => [z.id, z]));
 	const order = s.zoneOrder();
-	const shown = order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : id === "archive" ? archiveVisible || archiveDrag : byId.has(id) || (activeDrag && allById.has(id))));
-	const reorderableIds = order.filter((id) => (id === "pinned" ? pinnedVisible : id === "archive" ? archiveVisible : byId.has(id)));
+	const shown = folderScoped
+		? order.filter((id) => (id === "pinned" ? pinDrag : id === "archive" ? archiveDrag : false))
+		: order.filter((id) => (id === "pinned" ? pinnedVisible || pinDrag : id === "archive" ? archiveVisible || archiveDrag : byId.has(id) || (activeDrag && allById.has(id))));
+	const reorderableIds = folderScoped ? [] : order.filter((id) => (id === "pinned" ? pinnedVisible : id === "archive" ? archiveVisible : byId.has(id)));
 	const reorderFor = useZoneReorderStack(reorderableIds);
 	const canReorder = reorderableIds.length > 1;
 	// Keep scrolled rows anchored in place when drag-only drop targets mount/unmount above them.
@@ -637,14 +646,14 @@ function ZonesStack() {
 		<div ref={stackRef} data-slot="zones-stack" className="flex flex-col gap-1.5 px-1.5 pt-0.5 pb-2 empty:hidden">
 			{shown.map((id) =>
 				id === "pinned" ? (
-					<Pinned key="pinned" canReorder={canReorder} reorder={reorderFor("pinned")} />
+					<Pinned key="pinned" canReorder={canReorder} reorder={reorderFor("pinned")} dragOnly={folderScoped} />
 				) : id === "archive" ? (
-					<Archive key="archive" canReorder={canReorder} reorder={reorderFor("archive")} />
+					<Archive key="archive" canReorder={canReorder} reorder={reorderFor("archive")} dragOnly={folderScoped} />
 				) : (
 					<CustomZone key={id} zone={allById.get(id)!} canReorder={canReorder} reorderFor={reorderFor} />
 				),
 			)}
-			<NewZoneDropSlot />
+			{folderScoped ? null : <NewZoneDropSlot />}
 		</div>
 	);
 }
@@ -890,7 +899,7 @@ interface NodeContext {
 /** Unified recursive renderer for every conversation grouping level (single or combined), shared verbatim by the main list and zones. */
 function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: ConversationNode[]; depth: number; ctx?: NodeContext; inZone?: boolean }) {
 	const s = store;
-	const filtered = s.lensView("all").filters.length > 0;
+	const filtered = s.lensView("all").filters.length > 0 || Boolean(s.folderFilter);
 	const searching = s.isSearching();
 	const nested = depth > 0;
 	const zoneRoot = inZone && depth === 0;
@@ -986,7 +995,7 @@ function ConversationNodes({ nodes, depth, ctx = {}, inZone = false }: { nodes: 
 				}
 				if (node.kind === "agent") {
 					return (
-						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} status={s.entriesTileStatus(node.entries)} />} standing={s.entriesStanding(node.entries)}>
+						<LensSection key={node.key} nested={nested} inZone={zoneRoot} name={node.key} agent={node.agent} folder={ctx.folder} label={<AgentLabel id={node.agent} status={s.entriesTileStatus(node.entries)} />} standing={s.entriesStanding(node.entries)} statusSessions={node.entries.map((e) => e.c.session)}>
 							{bodyOf(node, `Conversations with ${node.agent}`, { ...ctx, agent: node.agent })}
 						</LensSection>
 					);

@@ -518,13 +518,16 @@ function queuedTask(p: Partial<QueuedTask>, ts: number): QueuedTask {
 }
 
 /** Tools of the bundled app-control ("computer") server that inspect or operate an app/screen (excluding passive `apps` listing). */
-const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+export const COMPUTER_USE_TOOL = /(^|__|_)app_(open|snapshot|screenshot|press|set_text|menu|move|click|drag|scroll|type|key|input)$/;
+/** Tools that always require frontmost focus / global HID input rather than background AX steering. */
+const COMPUTER_FOREGROUND_TOOL = /(^|__|_)app_(move|drag|scroll|key|input)$/;
 
 /** Active computer-use state while a tab's turn is driving an app on the owner's computer. */
 export interface ComputerUseState {
 	app?: string;
 	tool: string;
 	since: number;
+	mode: "background" | "foreground";
 }
 
 /** One tab: a conversation, the work of one task, or the event log. */
@@ -568,6 +571,10 @@ export class Tab extends Model {
 	silentRunning = new Set<number>();
 	/** Present while this tab's active turn is operating or capturing an app on the owner's computer. */
 	computerUse?: ComputerUseState;
+	/** Remembers the last steered app after the turn finishes so the inline preview can settle on its final frame. */
+	computerPreviewApp?: string;
+	/** Owner toggled "Hide preview" for the inline app preview card in this tab. */
+	computerPreviewHidden = false;
 	/** Tasks of this tab waiting in a daemon limiter queue for a free model slot, by task id. */
 	queued = new Map<number, QueuedTask>();
 	awaiting: string[] = [];
@@ -617,6 +624,8 @@ export class Tab extends Model {
 	folder?: string;
 	/** Whether `folder` lies inside a git repository. */
 	repo?: boolean;
+	/** Protected-folder reason when `folder` requires bypass mode (e.g. pine's own code after a restart). */
+	folderNeedsBypass?: string;
 	workspace?: string;
 	/** The model chosen for this conversation alone, if any (otherwise the agent's default). */
 	model?: string;
@@ -1266,6 +1275,7 @@ export class Store extends Model {
 	}
 	palette = false;
 	picker?: Picker;
+	confirmAsk?: { title: string; description: string; confirmLabel: string; confirmAction?: string; done: (ok: boolean) => void };
 	/** The form that publishes an event as the owner, while it is open. */
 	publishing = false;
 	/** Whether the Attention drawer (multi-agent approvals, tokens, and questionnaires) is open. */
@@ -1344,10 +1354,10 @@ export class Store extends Model {
 		if (this.active?.kind === "chat" && this.active.busy && this.active.computerUse) return this.active;
 		return this.tabs.find((t) => t.kind === "chat" && t.busy && t.computerUse);
 	}
-	/** Keeps Electron's compact floating window state in sync with active local computer-use turns. */
+	/** Keeps Electron's compact floating window state in sync with active local foreground computer-use turns. */
 	syncComputerFloat(): void {
 		if (typeof bridge.computerFloat !== "function") return;
-		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse && !this.computerFloatDismissed.has(t.key));
+		const want = !this.remote && this.tabs.some((t) => t.kind === "chat" && t.busy && t.computerUse?.mode === "foreground" && !this.computerFloatDismissed.has(t.key));
 		if (want === this.computerFloating) return;
 		void bridge.computerFloat(want).then((on) => {
 			if (this.computerFloating !== on) {
@@ -1355,6 +1365,31 @@ export class Store extends Model {
 				this.touch();
 			}
 		}).catch(() => {});
+	}
+	/** Updates the observed computer-use mode/app from the daemon's live preview state (e.g. when a background tool falls back to foreground). */
+	syncComputerMode(tab: Tab, mode?: "background" | "foreground", app?: string): void {
+		if (!tab.computerUse) return;
+		let changed = false;
+		if (mode && tab.computerUse.mode !== mode) {
+			tab.computerUse = { ...tab.computerUse, mode };
+			changed = true;
+		}
+		if (app && tab.computerUse.app !== app) {
+			tab.computerUse = { ...tab.computerUse, app };
+			tab.computerPreviewApp = app;
+			changed = true;
+		}
+		if (changed) {
+			tab.touch();
+			this.touch();
+			this.syncComputerFloat();
+		}
+	}
+	/** Toggles visibility of the inline live app preview card in a conversation. */
+	toggleComputerPreview(tab: Tab): void {
+		tab.computerPreviewHidden = !tab.computerPreviewHidden;
+		tab.touch();
+		this.touch();
 	}
 	/** Lets the owner manually expand or re-float the window without stopping the running computer-use turn. */
 	toggleComputerFloat(): void {
@@ -2501,7 +2536,7 @@ export class Store extends Model {
 				await this.openTab(dest.agent, dest.session, true);
 				tab = this.tabs.find((t) => t.kind === "chat" && t.agent === dest.agent && t.session === dest.session);
 			} else {
-				tab = await this.openDraft({ agent: dest.agent, reuse: true });
+				tab = await this.openDraft({ agent: dest.agent, folder: "", reuse: true });
 			}
 			if (!tab || this.pendingShare !== share || this.loadEpoch !== epoch || !this.tabs.includes(tab)) return;
 			// Read first. Cancelling or replacing a share must not leave half a message in the draft.
@@ -4958,6 +4993,7 @@ export class Store extends Model {
 		this.selected = new Set();
 		this.keepSideView();
 		this.touch();
+		this.autoSelectRecentInView();
 	}
 
 	/** The agent added to the side bar's scope, or taken out of it: the trailing button of a picker's row, or Cmd-click. */
@@ -5206,6 +5242,28 @@ export class Store extends Model {
 		return out;
 	}
 
+	/** Sessions currently giving `agent` an active standing, plus whether an approval waits on another agent's tab. */
+	agentActiveSessions(agent: string, m = this.sideState()): { sessions: string[]; hasCrossTabWait: boolean } {
+		const { bySession } = this.standingMaps(m);
+		const prefix = `${agent}:`;
+		const sessions: string[] = [];
+		for (const key of bySession.keys()) {
+			if (key.startsWith(prefix)) sessions.push(key.slice(prefix.length));
+		}
+		let hasCrossTabWait = false;
+		for (const t of this.tabs) {
+			if (t.kind !== "chat" || t.agent === agent) continue;
+			for (const item of t.approvals.values()) {
+				if (item.req.agent === agent) {
+					hasCrossTabWait = true;
+					break;
+				}
+			}
+			if (hasCrossTabWait) break;
+		}
+		return { sessions, hasCrossTabWait };
+	}
+
 	/**
 	 * The agents that call for something, the weightiest first (`waits` `!`, `failed`, `unread`, `working`, `queued`):
 	 * what the integrated top-bar activity stack lists.
@@ -5408,11 +5466,13 @@ export class Store extends Model {
 	private hiddenByZoneKeys(m = this.sideState()): Set<string> {
 		if (m.hiddenInMain) return m.hiddenInMain;
 		const keys = new Set<string>();
-		for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
-		for (const t of this.tabs) {
-			if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
-			const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
-			if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
+		if (!this.folderFilter) {
+			for (const z of this.zones) if (this.zoneOnlyHere(z.id)) for (const member of z.members) keys.add(member);
+			for (const t of this.tabs) {
+				if (t.kind !== "chat" || !t.draftSetup?.zone || t.draftSetup.zone === "pinned") continue;
+				const z = this.zones.find((x) => x.id === t.draftSetup!.zone);
+				if (z && this.zoneOnlyHere(z.id)) keys.add(`${t.agent}:${t.session}`);
+			}
 		}
 		for (const key of this.archived.keys()) keys.add(key);
 		return (m.hiddenInMain = keys);
@@ -5429,8 +5489,12 @@ export class Store extends Model {
 		if (cached) return cached;
 		const all = [...this.agentRows(id, m).values()];
 		const hiddenZones = this.hiddenByZoneKeys(m);
-		const pinnedOnly = this.zoneOnlyHere("pinned");
-		const rows = all.filter((c) => (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`));
+		const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
+		const folder = this.folderFilter;
+		const rows = all.filter((c) => {
+			if (folder && (c.worktree?.repo ?? c.folder) !== folder) return false;
+			return (this.showEphemeral || !isEphemeral(c)) && !(pinnedOnly && isPinned(c)) && !hiddenZones.has(`${id}:${c.session}`);
+		});
 		const filters = this.lensView("all").filters;
 		const { bySession } = this.standingMaps(m);
 		const standing = (c: Conversation) => bySession.get(conversationKey(id, c.session));
@@ -5452,7 +5516,7 @@ export class Store extends Model {
 			const q = this.searchQuery.trim().toLowerCase();
 			const matches = this.conversationMatcher(q);
 			const hiddenZones = this.hiddenByZoneKeys();
-			const pinnedOnly = this.zoneOnlyHere("pinned");
+			const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
 			const entries = this.scopedEntries().filter((e) => {
 				if (!this.showEphemeral && isEphemeral(e.c)) return false;
 				if (pinnedOnly && isPinned(e.c)) return false;
@@ -5649,7 +5713,7 @@ export class Store extends Model {
 		const q = this.searchQuery.trim().toLowerCase();
 		const matches = this.conversationMatcher(q);
 		const hiddenZones = this.hiddenByZoneKeys();
-		const pinnedOnly = this.zoneOnlyHere("pinned");
+		const pinnedOnly = !this.folderFilter && this.zoneOnlyHere("pinned");
 		return this.scopedEntries().some((e) => {
 			if (!isEphemeral(e.c)) return false;
 			if (pinnedOnly && isPinned(e.c)) return false;
@@ -5663,9 +5727,10 @@ export class Store extends Model {
 		const m = this.sideState();
 		if (m.lensEmpty) return m.lensEmpty;
 		if (this.agents.length > 0 && this.conversations.size === 0) return (m.lensEmpty = { empty: true, unfilteredEmpty: true });
-		const hasZoneMatch = this.zones.some((z) => this.zoneEntries(z.id).length > 0);
-		const hasVisiblePinned = this.pinnedEntries().length > 0;
-		const hasVisibleArchive = this.showArchive && this.archiveEntries().length > 0;
+		const hideZones = Boolean(this.folderFilter);
+		const hasZoneMatch = !hideZones && this.zones.some((z) => this.zoneEntries(z.id).length > 0);
+		const hasVisiblePinned = !hideZones && this.pinnedEntries().length > 0;
+		const hasVisibleArchive = !hideZones && this.showArchive && this.archiveEntries().length > 0;
 		const empty = !hasVisiblePinned && !hasZoneMatch && !hasVisibleArchive && this.conversationTree().length === 0;
 		const unfilteredEmpty = this.lensView("all").filters.length === 0 && !this.folderFilter && !this.isSearching() && this.showArchive && this.showEphemeral ? empty : this.allEntries().filter((e) => inScope(this.scope, e.agent)).length === 0;
 		return (m.lensEmpty = { empty, unfilteredEmpty });
@@ -6333,6 +6398,41 @@ export class Store extends Model {
 		return data;
 	}
 
+	confirm(ask: { title: string; description: string; confirmLabel: string; confirmAction?: string }): Promise<boolean> {
+		if (this.confirmAsk) this.confirmAsk.done(false);
+		return new Promise((resolve) => {
+			let settled = false;
+			const done = (ok: boolean) => {
+				if (settled) return;
+				settled = true;
+				if (this.confirmAsk?.done === done) this.confirmAsk = undefined;
+				this.touch();
+				resolve(ok);
+			};
+			this.confirmAsk = { ...ask, done };
+			this.touch();
+		});
+	}
+
+	private needsBypassForFolderError(e: unknown): boolean {
+		if (e instanceof ApiError && e.data?.needsBypass === true) return true;
+		const msg = errText(e);
+		return (
+			msg.includes("pine's own folder") ||
+			msg.includes("pine's own code") ||
+			msg.includes("is the workspace of the agent ")
+		);
+	}
+
+	private askBypassForFolder(agent: string, folder: string, reason: string): Promise<boolean> {
+		return this.confirm({
+			title: "Switch to bypass mode?",
+			description: `${tilde(folder)} needs bypass mode: ${reason}. In bypass mode, ${agent} works in this conversation without a sandbox or approval prompts until pine restarts.`,
+			confirmLabel: "Switch to bypass",
+			confirmAction: "switch-bypass",
+		});
+	}
+
 	pick(p: Omit<Picker, "done">): Promise<string | undefined> {
 		return new Promise((resolve) => {
 			const replaced = this.picker;
@@ -6614,6 +6714,17 @@ export class Store extends Model {
 		const under = (e: Entry) => Boolean(e.c.branch && e.c.branch.from !== e.c.session && this.agentRows(e.agent, memo).has(e.c.branch.from));
 		return entries
 			.filter((e) => !e.c.session.endsWith("~u") && (e.c.session === session || !under(e)))
+			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
+	}
+
+	/**
+	 * What a drag of a folder takes along: every movable conversation in `entries` (excluding `~u` / stricter-mode
+	 * threads, but keeping branches so none are left behind when pinning, zoning, or archiving the folder).
+	 */
+	draggedEntries(entries: readonly Entry[]): Array<{ agent: string; session: string; pinned: boolean; zone?: string; archived: boolean }> {
+		const memo = this.sideState();
+		return entries
+			.filter((e) => !e.c.session.includes("~"))
 			.map((e) => ({ agent: e.agent, session: e.c.session, pinned: e.c.pinned, zone: this.zoneOf(e.agent, e.c.session, memo), archived: this.isArchived(e.agent, e.c.session) }));
 	}
 
@@ -6983,7 +7094,9 @@ export class Store extends Model {
 		const draftZone = openTab?.draftSetup?.zone;
 		const zoneId = this.zoneOf(agent, session);
 		const zone = zoneId ? this.zones.find((z) => z.id === zoneId) : undefined;
-		if (this.isArchived(agent, session)) {
+		if (this.folderFilter) {
+			unfoldFor(this.groupBys("all"));
+		} else if (this.isArchived(agent, session)) {
 			if (this.folded.delete(sectionFold("all", "archive"))) changed = true;
 			unfoldFor(this.zoneGroupBys("archive"), "archive");
 		} else if ((this.zoneOnlyHere("pinned") || draftZone === "pinned") && c && isPinned(c)) {
@@ -7610,6 +7723,7 @@ export class Store extends Model {
 				if (stale()) return false;
 				tab.folder = opened.folder.folder;
 				tab.repo = opened.folder.repo;
+				tab.folderNeedsBypass = opened.folder.needsBypass;
 				tab.workspace = opened.folder.workspace;
 				learnHome(opened.folder.workspace);
 				tab.model = opened.model.override;
@@ -7658,6 +7772,7 @@ export class Store extends Model {
 			if (folder) {
 				tab.folder = folder.folder;
 				tab.repo = folder.repo;
+				tab.folderNeedsBypass = folder.needsBypass;
 				tab.workspace = folder.workspace;
 				learnHome(folder.workspace);
 			}
@@ -8913,10 +9028,10 @@ export class Store extends Model {
 			await this.openPeerChat(id);
 			return undefined;
 		}
-		const folder = opts.folder || undefined;
+		const loop = opts.loop;
+		const folder = loop === "board-task" ? undefined : opts.folder !== undefined ? (opts.folder || undefined) : this.folderFilter;
 		const worktree = opts.worktree;
 		const base = opts.base;
-		const loop = opts.loop;
 		const zone = opts.zone && opts.zone !== "archive" ? opts.zone : undefined;
 		if (opts.reuse !== false) {
 			const matches = (t: Tab): boolean => {
@@ -9143,10 +9258,29 @@ export class Store extends Model {
 		while (taken.has(name)) name = sessionName();
 		const key = `${agent}:${name}`;
 		this.bumpOwnFolder(key, 1);
-		const done = await this.attempt(() => api.setFolder(agent, name, dir));
-		if (!done) {
+		let done: { folder?: string; repo?: boolean; needsBypass?: string } | undefined;
+		let switchedToBypass = false;
+		try {
+			done = await api.setFolder(agent, name, dir);
+		} catch (e) {
 			this.bumpOwnFolder(key, -1);
-			return;
+			if (this.agent(agent)?.mode !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(agent, dir, errText(e));
+				if (!ok) return;
+				const switched = await this.attempt(() => api.setMode(agent, "bypass", name, false));
+				if (!switched) return;
+				switchedToBypass = true;
+				this.bumpOwnFolder(key, 1);
+				done = await this.attempt(() => api.setFolder(agent, name, dir));
+				if (!done) {
+					this.bumpOwnFolder(key, -1);
+					await api.setMode(agent, null, name, false).catch(() => {});
+					return;
+				}
+			} else {
+				this.flash(errText(e), "bad");
+				return;
+			}
 		}
 		let made: WorktreeMade | undefined;
 		if (worktree) {
@@ -9158,7 +9292,11 @@ export class Store extends Model {
 			? { folder: made.folder ?? done.folder, repo: true, worktree: { branch: made.branch, base: made.base ?? "", path: made.path, repo: made.repo ?? done.folder ?? dir } }
 			: { folder: done.folder, repo: done.repo };
 		await this.openTab(agent, name, true, true, seed, true);
-		if (made && this.active?.kind === "chat") this.active.note(worktreeNote(made));
+		if (this.active?.kind === "chat") {
+			this.active.folderNeedsBypass = done.needsBypass;
+			if (switchedToBypass) this.active.mode = "bypass";
+			if (made) this.active.note(worktreeNote(made));
+		}
 	}
 
 	/** A new conversation in a worktree: opens the unified lazy draft pre-filled with the active repo (or a chosen one) and worktree enabled. */
@@ -9236,7 +9374,7 @@ export class Store extends Model {
 				const worktree = tree?.worktree ? { branch: tree.worktree.branch, base: tree.worktree.base, path: tree.worktree.path, repo: tree.worktree.repo } : undefined;
 				for (const t of this.tabs)
 					if (t.kind === "chat" && t.agent === agent && t.session === session) {
-						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo));
+						if (folder) ((t.folder = folder.folder), (t.repo = folder.repo), (t.folderNeedsBypass = folder.needsBypass));
 						if (tree) t.worktree = worktree;
 						if (t.folder || t.worktree) t.nudge = undefined;
 						t.codeTick++;
@@ -9974,7 +10112,7 @@ export class Store extends Model {
 	 * mode) right before the first prompt. Returns a `rollback` handler so a later Goal/Swarm start
 	 * failure can undo every materialized change too.
 	 */
-	private async materializeDraft(tab: Tab, raw: string, alone: boolean): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
+	private async materializeDraft(tab: Tab, raw: string, alone: boolean, allowBypassPrompt = true): Promise<{ ok: true; rollback: () => Promise<void> } | { ok: false }> {
 		if (tab.draftProbe) await tab.draftProbe;
 		const setup = tab.draftSetup!;
 		const key = `${tab.agent}:${tab.session}`;
@@ -10044,6 +10182,7 @@ export class Store extends Model {
 							attachedFolder = true;
 							tab.folder = done.folder;
 							tab.repo = done.repo;
+							tab.folderNeedsBypass = done.needsBypass;
 							tab.codeTick++;
 						} catch (e) {
 							this.bumpOwnFolder(key, -1);
@@ -10124,6 +10263,18 @@ export class Store extends Model {
 			}
 		} catch (e) {
 			await rollback();
+			if (allowBypassPrompt && setup.folder && this.modeOf(tab) !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(tab.agent, setup.folder, errText(e));
+				if (!ok) return { ok: false };
+				if (!alone) {
+					tab.draft = "";
+					tab.touchDraft();
+				}
+				tab.mode = "bypass";
+				tab.touch();
+				this.touch();
+				return this.materializeDraft(tab, raw, alone, false);
+			}
 			this.flash(`Could not start conversation: ${errText(e)}`, "bad", 7000);
 			tab.note(`Not sent: ${errText(e)}`, "bad");
 			tab.touch();
@@ -10237,6 +10388,22 @@ export class Store extends Model {
 			return;
 		}
 		const wasDraft = Boolean(tab.draftSetup);
+		const target = tab.replyTarget;
+		const isRoomOnly = target?.kind === "room";
+		// An existing conversation whose saved folder requires bypass (e.g. after a daemon restart reset bypass -> auto) asks before sending.
+		if (!wasDraft && !isRoomOnly && tab.folder && tab.folderNeedsBypass && this.modeOf(tab) !== "bypass") {
+			tab.starting = true;
+			tab.touch();
+			try {
+				const ok = await this.askBypassForFolder(tab.agent, tab.folder, tab.folderNeedsBypass);
+				if (!ok) return;
+				await this.setMode(tab, "bypass");
+				if (this.modeOf(tab) !== "bypass") return;
+			} finally {
+				tab.starting = false;
+				tab.touch();
+			}
+		}
 		const designRefs = alone ? [] : tab.designRefs.splice(0);
 		const designChipsList: SentDesignChip[] = [];
 		if (activeSelection) designChipsList.push(selectionToDesignChip(activeSelection, tab.design.workspace, tab.design.scope));
@@ -10257,8 +10424,6 @@ export class Store extends Model {
 			tab.touchDraft();
 		}
 		tab.suggestedReply = undefined;
-		const target = tab.replyTarget;
-		const isRoomOnly = target?.kind === "room";
 		// Sent while work goes on or waits for a slot, it waits below that work until its own turn starts (queued) or the work reads it (steered).
 		const waits = !isRoomOnly && (tab.busy || tab.isQueued) ? { waits: true as const } : {};
 		const otherFiles = files.filter((f) => !f.preview).map((f) => f.name);
@@ -10600,12 +10765,27 @@ export class Store extends Model {
 		if (tab.kind !== "chat") return;
 		this.keepTab(tab);
 		if (tab.draftSetup) return this.setDraftFolder(tab, folder);
-		const r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
+		let r: { folder?: string; repo?: boolean; needsBypass?: string } | undefined;
+		try {
+			r = await api.setFolder(tab.agent, tab.session, folder);
+		} catch (e) {
+			if (folder && this.modeOf(tab) !== "bypass" && this.needsBypassForFolderError(e)) {
+				const ok = await this.askBypassForFolder(tab.agent, folder, errText(e));
+				if (!ok) return;
+				await this.setMode(tab, "bypass");
+				if (this.modeOf(tab) !== "bypass") return;
+				r = await this.attempt(() => api.setFolder(tab.agent, tab.session, folder));
+			} else {
+				this.flash(errText(e), "bad");
+				return;
+			}
+		}
 		if (!r) return;
 		for (const t of this.tabs)
 			if (t.kind === "chat" && t.agent === tab.agent && t.session === tab.session) {
 				t.folder = r.folder;
 				t.repo = r.repo;
+				t.folderNeedsBypass = r.needsBypass;
 				if (r.folder) t.nudge = undefined;
 				t.codeTick++;
 			}
@@ -12262,6 +12442,53 @@ export class Store extends Model {
 		return undefined;
 	}
 
+	/**
+	 * Brings the most recent visible conversation in the current sidebar view to the front (as a preview tab)
+	 * after switching scope or activating a favorites rail tile, unless the active tab is already captured by
+	 * that view (same scope, folder, and active view filters).
+	 */
+	private autoSelectRecentInView(): void {
+		if (this.waitingForDaemon || this.lens !== "all") return;
+		const filters = this.lensView("all").filters;
+		const standing = this.entryStandings();
+		const q = this.searchQuery.trim().toLowerCase();
+		const matches = this.conversationMatcher(q);
+		const candidates = this.scopedEntries().filter((e) => {
+			if (this.isArchived(e.agent, e.c.session)) return false;
+			if (!this.showEphemeral && isEphemeral(e.c)) return false;
+			if (filters.length && !passes(filters, e.c.pinned, standing(e))) return false;
+			return matches(e.agent, e.c);
+		});
+
+		const active = this.active;
+		if (active?.kind === "live-share" && !this.scope.length && !this.folderFilter && !filters.length && !q) return;
+		if (active && (active.kind === "chat" || active.kind === "peer-chat")) {
+			if (inScope(this.scope, active.agent)) {
+				const conv = this.convOf(active.agent, active.session);
+				const activeDir = active.worktree?.repo ?? active.folder ?? conv?.worktree?.repo ?? conv?.folder;
+				const folderMatch = !this.folderFilter || activeDir === this.folderFilter;
+				if (folderMatch) {
+					if (!filters.length && !q) return;
+					if (candidates.some((e) => e.agent === active.agent && e.c.session === active.session)) return;
+				}
+			}
+		}
+
+		if (!candidates.length) return;
+		const recency = (e: Entry) => Math.max(e.c.last, this.busySince.get(`${e.agent}:${e.c.session}`) ?? 0);
+		let best = candidates[0];
+		let bestTime = recency(best);
+		for (let i = 1; i < candidates.length; i++) {
+			const e = candidates[i];
+			const t = recency(e);
+			if (t > bestTime || (t === bestTime && e.c.tasks > best.c.tasks)) {
+				best = e;
+				bestTime = t;
+			}
+		}
+		void this.openFromSidebar(best.agent, best.c.session, true);
+	}
+
 	/** Activates a favorites rail tile (opens the sidebar if clicked from rail-only mode; toggles back to All when already active with sidebar open). */
 	activateFavorite(fav: SidebarFavorite): void {
 		const wasClosed = !this.sidebar;
@@ -12278,6 +12505,7 @@ export class Store extends Model {
 			this.selected = new Set();
 			this.keepSidebar();
 			this.touch();
+			this.autoSelectRecentInView();
 			return;
 		}
 		if (fav.kind === "agent") {
@@ -12287,6 +12515,7 @@ export class Store extends Model {
 			this.selected = new Set();
 			this.keepSideView();
 			this.touch();
+			this.autoSelectRecentInView();
 			return;
 		}
 		if (fav.kind === "folder") {
@@ -12296,6 +12525,7 @@ export class Store extends Model {
 			this.selected = new Set();
 			this.keepSideView();
 			this.touch();
+			this.autoSelectRecentInView();
 			return;
 		}
 		this.lens = fav.lens;
@@ -12318,6 +12548,7 @@ export class Store extends Model {
 		this.selected = new Set();
 		this.keepSidebar(true, false);
 		this.touch();
+		this.autoSelectRecentInView();
 	}
 
 	/** Full per-state status counts (`waits`, `failed`, `unread`, `working`, `queued`) for a favorites rail tile. */
@@ -13903,6 +14134,10 @@ export class Store extends Model {
 		switch (kind) {
 			case "started": {
 				if (depth <= 0) {
+					if (!replay && !tab.computerUse && tab.computerPreviewApp) {
+						tab.computerPreviewApp = undefined;
+						tab.computerPreviewHidden = false;
+					}
 					tab.running.add(p.task);
 					if (p.silentStart === true) tab.silentRunning.add(p.task);
 					tab.startedAt = at;
@@ -14070,8 +14305,14 @@ export class Store extends Model {
 						break;
 					}
 					if (!replay && depth === 0 && tab.kind === "chat" && COMPUTER_USE_TOOL.test(String(p.tool))) {
-						const app = p.subject ? oneLine(String(p.subject)).slice(0, 60) : tab.computerUse?.app;
-						tab.computerUse = { app, tool: String(p.tool), since: tab.computerUse?.since ?? Date.now() };
+						const toolName = String(p.tool);
+						const subject = p.subject ? oneLine(String(p.subject)).slice(0, 60) : undefined;
+						const app = subject || tab.computerUse?.app;
+						const wholeScreen = /(^|__|_)app_screenshot$/.test(toolName) && !subject;
+						const fg = COMPUTER_FOREGROUND_TOOL.test(toolName) || wholeScreen || this.platform !== "darwin";
+						const mode: "background" | "foreground" = fg ? "foreground" : (tab.computerUse?.mode === "foreground" ? "foreground" : "background");
+						tab.computerUse = { app, tool: toolName, since: tab.computerUse?.since ?? Date.now(), mode };
+						if (app && !wholeScreen) tab.computerPreviewApp = app;
 						this.dirty.add(this);
 						this.syncComputerFloat();
 					}

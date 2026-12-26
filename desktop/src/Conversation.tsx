@@ -35,6 +35,7 @@ import { PushPrimerBar } from "@/components/push-primer";
 import { VoiceModelPrimerBar } from "@/components/voice-model-primer";
 import { WakeWordPrimerBar } from "@/components/wake-word-primer";
 import { ComputerUseBar } from "@/components/computer-use-bar";
+import { ComputerPreviewSlot } from "@/components/computer-preview";
 import { Kbd } from "@/components/ui/kbd";
 import { Marker, MarkerContent, MarkerIcon } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -67,7 +68,7 @@ import { ImageAttachment, ImageLightbox, LinkedText, Markdown, MEDIA, SharedMedi
 import { useTick } from "./use-load.ts";
 import { resolveSilentEventGroups, type SilentEventGroup, silentGroupTimeSpan, silentGroupToolSummary } from "./silent-event-groups.ts";
 import { runs, workShown } from "./work-runs.ts";
-import { type Bookmark, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
+import { type Bookmark, COMPUTER_USE_TOOL, type DesignTouch, isPick, type Item, mediaKind, type OwnerImage, type Part, PREVIEWS, type QuoteSource, quoteId, type SentDesignChip, type SentQuote, type SentReference, type Steer, store, type Tab, type Tone, useModel, useSignal } from "./model.ts";
 import { isBubbleReadGlobally, readAloud, supportsSpeech } from "./read-aloud.ts";
 import { anchorOf, canShareText, shareIcon, shareText } from "./share.ts";
 import { SetupCard, SetupScript } from "./setup/engine.tsx";
@@ -2844,6 +2845,18 @@ export function Conversation({ tab }: { tab: Tab }) {
 		}
 	}
 	const visibleItems = visibleStart === 0 ? tab.items : tab.items.slice(visibleStart);
+	// Anchor the inline computer preview card right after the latest computer-use work block so the assistant's reply streams below it without pushing the card down.
+	const showComputerPreview = Boolean(chat && !tab.computerPreviewHidden && (tab.computerUse || tab.computerPreviewApp));
+	let computerPreviewAfter = -1;
+	if (showComputerPreview) {
+		for (let idx = visibleItems.length - 1; idx >= 0; idx--) {
+			const it = visibleItems[idx];
+			if (it.t === "work" && it.parts.some((p) => p.p === "tool" && COMPUTER_USE_TOOL.test(p.tool))) {
+				computerPreviewAfter = idx;
+				break;
+			}
+		}
+	}
 	const firstPrompt = chat ? tab.items.find((it): it is Extract<Item, { t: "user" }> => it.t === "user") : undefined;
 	const lastOwnerItem = chat && !checkpointIsAnswer && owner >= 0 ? (tab.items[owner] as Extract<Item, { t: "user" }>) : undefined;
 	const stickyConv = chat ? (store.conversations.get(tab.agent) ?? []).find((c) => c.session === tab.session) : undefined;
@@ -2980,7 +2993,7 @@ export function Conversation({ tab }: { tab: Tab }) {
 					<PromptJump targetId={jumpPromptId} ready={visibleStart === 0} root={scroller} done={() => setJumpPromptId(undefined)} />
 					{/* However short the pane, the thread keeps comfortable room above a card (`COMPOSER_QUESTION_CARD_SCROLL`). */}
 					<LightboxGalleryProvider>
-					<ChatScrollArea data-dock-overlay={above ? "" : undefined} className="@container-size min-h-24 flex-1">
+					<ChatScrollArea data-dock-overlay={above ? "" : undefined} className={cn("@container-size flex-1", above ? "min-h-[min(12.5rem,44dvh)]" : "min-h-24")}>
 						<ChatScrollViewport ref={scroller}>
 							{/* The column of the conversation, under the head and above the input. */}
 							<ChatScrollContent className={TRANSCRIPT} aria-busy={tab.busy || tab.starting}>
@@ -3049,10 +3062,20 @@ export function Conversation({ tab }: { tab: Tab }) {
 													silentGroup={silentGroup}
 													silentGroupSig={silentGroup?.sig}
 												/>
+												{showComputerPreview && idx === computerPreviewAfter ? (
+													<ChatScrollItem key="computer-preview">
+														<ComputerPreviewSlot tab={tab} />
+													</ChatScrollItem>
+												) : null}
 											</Fragment>
 										);
 									})
 								)}
+								{showComputerPreview && computerPreviewAfter === -1 ? (
+									<ChatScrollItem key="computer-preview">
+										<ComputerPreviewSlot tab={tab} />
+									</ChatScrollItem>
+								) : null}
 							</ChatScrollContent>
 						</ChatScrollViewport>
 						{showStickyUser && lastOwnerItem ? (
