@@ -7,6 +7,7 @@ import { test } from "node:test";
 import zlib from "node:zlib";
 import {
 	AGENT_PLUGIN_SCHEMA,
+	AGENT_PLUGIN_SCHEMA_1_0,
 	DISABLED_IMPORTS_FILE,
 	exportAgentBundle,
 	importAgentBundle,
@@ -122,16 +123,35 @@ test("plugin.json 1.1.0 validation: valid manifest, unknown top-level fields tol
 		["triage"],
 	);
 
-	// Missing or wrong $schema is fatal.
+	// Missing or unknown $schema is fatal.
 	const badSchema = path.join(dir, "bad-schema");
 	fs.mkdirSync(badSchema);
 	fs.writeFileSync(path.join(badSchema, "plugin.json"), JSON.stringify({ $schema: "https://example.com/old.json", name: "x", version: "1.0.0" }));
 	assert.throws(() => validateAgentBundle(badSchema), /\$schema/);
 
+	const unknownSchema = path.join(dir, "unknown-schema");
+	fs.mkdirSync(unknownSchema);
+	fs.writeFileSync(
+		path.join(unknownSchema, "plugin.json"),
+		JSON.stringify({ $schema: "https://agent-plugins.org/schemas/2.0.0/plugin.schema.json", name: "x", version: "1.0.0" }),
+	);
+	assert.throws(() => validateAgentBundle(unknownSchema), /\$schema/);
+
 	const noSchema = path.join(dir, "no-schema");
 	fs.mkdirSync(noSchema);
 	fs.writeFileSync(path.join(noSchema, "plugin.json"), JSON.stringify({ name: "x", version: "1.0.0" }));
 	assert.throws(() => validateAgentBundle(noSchema), /\$schema/);
+
+	// Invalid version when present is fatal (both bad semver string and non-string).
+	const badVersion = path.join(dir, "bad-version");
+	fs.mkdirSync(badVersion);
+	fs.writeFileSync(path.join(badVersion, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA_1_0, name: "x", version: "not-a-semver" }));
+	assert.throws(() => validateAgentBundle(badVersion), /version/);
+
+	const nonStringVersion = path.join(dir, "non-string-version");
+	fs.mkdirSync(nonStringVersion);
+	fs.writeFileSync(path.join(nonStringVersion, "plugin.json"), JSON.stringify({ $schema: AGENT_PLUGIN_SCHEMA, name: "x", version: 123 }));
+	assert.throws(() => validateAgentBundle(nonStringVersion), /version/);
 
 	// Path traversal in extensions["dev.pmndre.pine"].template rejected (§4.1).
 	const traversal = path.join(dir, "traversal");
@@ -558,10 +578,12 @@ test("HTTP control API: POST /agents/:id/export (zip + dir) and POST /agents/imp
 					mcp: {
 						docs: { url: "https://docs.example.com/mcp", headers: { Authorization: "Bearer ${DOCS_API_TOKEN:-}" } },
 					},
+					schedules: [{ name: "daily-check", every: "24h", task: "Check docs" }],
 				},
 				files: {
 					"AGENTS.md": "You are scout. You research documentation cleanly.\n",
 					"SOUL.md": "Direct and concise.\n",
+					"TOOLS.md": "Local tool notes.\n",
 					"MEMORY.md": "Private memory note.\n",
 				},
 			},
@@ -585,6 +607,31 @@ test("HTTP control API: POST /agents/:id/export (zip + dir) and POST /agents/imp
 	assert.equal((await fetch(`${base}/agents/import`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "/tmp/x", dryRun: true }) })).status, 401);
 	assert.equal((await fetch(`${base}/agents/import`, { method: "POST", headers: { ...auth, origin: "https://evil.example" }, body: JSON.stringify({ source: "/tmp/x", dryRun: true }) })).status, 403);
 	assert.equal((await fetch(`${base}/agents/nope/export`, { method: "POST", headers: auth, body: JSON.stringify({ format: "zip" }) })).status, 404);
+
+	// 0. Dry-run export preview via POST /agents/:id/export { dryRun: true } respects includeTools / includeAutomations / includeMemory.
+	const prevDefaultRes = await fetch(`${base}/agents/scout/export`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ dryRun: true }),
+	});
+	assert.equal(prevDefaultRes.status, 200);
+	const prevDefault = (await prevDefaultRes.json()) as any;
+	assert.equal(prevDefault.dryRun, true);
+	assert.equal(prevDefault.filename, "scout.pine-agent.zip");
+	assert.ok(prevDefault.workspaceFiles.includes(`${PINE_EXTENSION_KEY}/TOOLS.md`));
+	assert.ok(!prevDefault.workspaceFiles.includes(`${PINE_EXTENSION_KEY}/MEMORY.md`));
+	assert.deepEqual(prevDefault.automations.schedules, ["daily-check"]);
+
+	const prevFilteredRes = await fetch(`${base}/agents/scout/export`, {
+		method: "POST",
+		headers: auth,
+		body: JSON.stringify({ dryRun: true, includeTools: false, includeAutomations: false, includeMemory: true }),
+	});
+	assert.equal(prevFilteredRes.status, 200);
+	const prevFiltered = (await prevFilteredRes.json()) as any;
+	assert.ok(!prevFiltered.workspaceFiles.includes(`${PINE_EXTENSION_KEY}/TOOLS.md`));
+	assert.ok(prevFiltered.workspaceFiles.includes(`${PINE_EXTENSION_KEY}/MEMORY.md`));
+	assert.deepEqual(prevFiltered.automations, { sources: [], routes: [], schedules: [] });
 
 	// 1. Export as ZIP via POST /agents/:id/export { format: "zip" }.
 	const zipRes = await fetch(`${base}/agents/scout/export`, {
@@ -647,7 +694,7 @@ test("HTTP control API: POST /agents/:id/export (zip + dir) and POST /agents/imp
 	assert.deepEqual(preview.mcpServers, ["docs"]);
 	assert.deepEqual(preview.requiredEnv, ["DOCS_API_TOKEN"]);
 	assert.deepEqual(preview.missingEnv, ["DOCS_API_TOKEN"]);
-	assert.deepEqual(preview.automations, { sources: [], routes: [], schedules: [] });
+	assert.deepEqual(preview.automations, { sources: [], routes: [], schedules: ["daily-check"] });
 	assert.equal(h.pine.cfg.agents["scout-copy"], undefined, "dryRun must not create the agent");
 	assert.equal(fs.existsSync(path.join(h.home, "agents", "scout-copy")), false);
 
@@ -892,4 +939,61 @@ test("import secrets via HTTP API and import_agent tool: saved to .env (0600), r
 	const toolOut = h.toolResults().at(-1) ?? "";
 	assert.ok(!toolOut.includes(toolSecret), "tool output must never expose secret value");
 	assert.match(toolOut, /Missing env in \.env: none/);
+});
+
+test("Agent Plugins 1.0.0 minimal plugin without version imports, discovers skills, and re-exports as 1.1.0 with semver", async (t) => {
+	const dir = makeTempDir(t, "pine-v100-");
+	const bundleDir = path.join(dir, "minimal-v100");
+	fs.mkdirSync(path.join(bundleDir, "skills", "brief"), { recursive: true });
+	fs.writeFileSync(
+		path.join(bundleDir, "plugin.json"),
+		JSON.stringify({
+			$schema: AGENT_PLUGIN_SCHEMA_1_0,
+			name: "minimal-v100",
+			description: "Minimal 1.0.0 plugin without version.",
+		}),
+	);
+	fs.writeFileSync(
+		path.join(bundleDir, "skills", "brief", "SKILL.md"),
+		"---\nname: brief\ndescription: Write concise briefs.\n---\nKeep it short.\n",
+	);
+
+	// describe() + validateAgentBundle() accept 1.0.0 without version.
+	assert.deepEqual(describe(bundleDir), {
+		name: "minimal-v100",
+		version: undefined,
+		description: "Minimal 1.0.0 plugin without version.",
+	});
+	const validated = validateAgentBundle(bundleDir);
+	assert.equal(validated.manifest.$schema, AGENT_PLUGIN_SCHEMA_1_0);
+	assert.equal(validated.manifest.version, undefined);
+	assert.deepEqual(
+		validated.skills.map((s) => s.name),
+		["brief"],
+	);
+
+	// Dry-run and real import succeed without version, and agentPluginSkills() loads the 1.0.0 skill.
+	const home = makePineHome(t);
+	const cfg = loadConfig(home);
+	const dry = await importAgentBundle(cfg, bundleDir, { dryRun: true });
+	assert.equal(dry.id, "minimal-v100");
+	assert.equal(dry.version, undefined);
+	assert.deepEqual(dry.skills, ["brief"]);
+
+	const imported = await importAgentBundle(cfg, bundleDir);
+	assert.equal(imported.id, "minimal-v100");
+	assert.equal(imported.version, undefined);
+	assert.deepEqual(imported.skills, ["brief"]);
+
+	const loaded = await loadedFor(cfg, cfg.agents["minimal-v100"]);
+	assert.ok(
+		loaded.skills.some((s) => path.basename(s) === "brief"),
+		`expected 1.0.0 plugin skill "brief" to be discovered, got: ${loaded.skills.join(", ")}`,
+	);
+
+	// Re-exporting still emits Agent Plugins 1.1.0 schema and a default semver version.
+	const reExportDir = path.join(dir, "re-export");
+	const exported = await exportAgentBundle(cfg, "minimal-v100", reExportDir);
+	assert.equal(exported.manifest.$schema, AGENT_PLUGIN_SCHEMA);
+	assert.equal(exported.manifest.version, "1.0.0");
 });

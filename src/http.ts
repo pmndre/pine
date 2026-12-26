@@ -10,7 +10,7 @@ import { type AcpLimit, modelsOf, readAcp, cannotRun as acpCannot } from "./acp.
 import { type AcpProgress, AcpSignIns, available as acpAvailable, install as acpInstall, OFFERED as ACP_OFFERED, remove as acpRemove, usersOf as acpUsers } from "./acp-install.ts";
 import { checkAgentId } from "./admin.ts";
 import { checkNewAgent, instructionsWith } from "./agent-admin.ts";
-import { exportAgentBundle, exportAgentBundleZipEntries } from "./agent-bundle.ts";
+import { exportAgentBundle, exportAgentBundleZipEntries, inspectAgentExport, previewExportAgentBundle } from "./agent-bundle.ts";
 import { chromeState, connectChrome, disconnectChrome } from "./chrome.ts";
 import { MediaThumbs, parseThumbWidth } from "./media-thumbs.ts";
 import { latestRelease, recentReleases, releaseByTag, releaseMedia } from "./releases.ts";
@@ -557,6 +557,7 @@ export class HttpServer {
 						if (sub === "bookmarks") return send(200, this.manager.bookmarksOf(needAgent(), session));
 						if (sub === "design") return send(200, this.manager.designOf(needAgent(), session));
 						if (sub === "folders") return send(200, this.manager.folders(needAgent(), q.get("in") || undefined));
+						if (sub === "export") return send(200, await inspectAgentExport(this.cfg, needAgent()));
 					} else if (parts.length === 4) {
 						if (sub === "browser" && parts[3] === "frame") {
 							const bytes = await this.manager.browserFrame(needAgent(), session);
@@ -1103,25 +1104,75 @@ export class HttpServer {
 					throw new HttpError(400, errText(e));
 				}
 			}
-			// Export an existing agent as a secret-free Agent Plugins 1.1.0 ZIP archive or folder.
+			// Export an existing agent as a secret-free Agent Plugins 1.1.0 ZIP archive or folder (or preview when dryRun: true).
 			if (parts[0] === "agents" && parts[2] === "export" && parts.length === 3) {
 				if (!this.cfg.agents[parts[1]]) throw new HttpError(404, "no such agent");
 				const format = body.format === undefined ? (body.outDir !== undefined ? "dir" : "zip") : body.format;
 				if (format !== "zip" && format !== "dir") throw new HttpError(400, 'format must be "zip" or "dir"');
+				if (body.dryRun !== undefined && typeof body.dryRun !== "boolean") throw new HttpError(400, "dryRun must be a boolean");
 				if (body.include !== undefined && (!Array.isArray(body.include) || body.include.some((x: unknown) => typeof x !== "string"))) {
 					throw new HttpError(400, "include must be an array of relative workspace paths");
 				}
+				if (body.includeSoul !== undefined && typeof body.includeSoul !== "boolean") {
+					throw new HttpError(400, "includeSoul must be a boolean");
+				}
+				if (body.includeTools !== undefined && typeof body.includeTools !== "boolean") {
+					throw new HttpError(400, "includeTools must be a boolean");
+				}
 				if (body.includeMemory !== undefined && typeof body.includeMemory !== "boolean") {
 					throw new HttpError(400, "includeMemory must be a boolean");
+				}
+				if (body.includeAutomations !== undefined && typeof body.includeAutomations !== "boolean") {
+					throw new HttpError(400, "includeAutomations must be a boolean");
+				}
+				if (body.includeDefaults !== undefined && typeof body.includeDefaults !== "boolean") {
+					throw new HttpError(400, "includeDefaults must be a boolean");
+				}
+				if (body.skills !== undefined && (!Array.isArray(body.skills) || body.skills.some((x: unknown) => typeof x !== "string"))) {
+					throw new HttpError(400, "skills must be an array of skill names");
+				}
+				if (body.mcpServers !== undefined && (!Array.isArray(body.mcpServers) || body.mcpServers.some((x: unknown) => typeof x !== "string"))) {
+					throw new HttpError(400, "mcpServers must be an array of MCP server names");
+				}
+				let automationsFilter: { sources?: string[]; routes?: string[]; schedules?: string[] } | undefined;
+				if (body.automations !== undefined) {
+					if (!body.automations || typeof body.automations !== "object" || Array.isArray(body.automations)) {
+						throw new HttpError(400, "automations must be an object with optional sources/routes/schedules arrays");
+					}
+					const a = body.automations as Record<string, unknown>;
+					for (const k of ["sources", "routes", "schedules"] as const) {
+						if (a[k] !== undefined && (!Array.isArray(a[k]) || (a[k] as unknown[]).some((x) => typeof x !== "string"))) {
+							throw new HttpError(400, `automations.${k} must be an array of strings`);
+						}
+					}
+					automationsFilter = {
+						...(Array.isArray(a.sources) ? { sources: a.sources as string[] } : {}),
+						...(Array.isArray(a.routes) ? { routes: a.routes as string[] } : {}),
+						...(Array.isArray(a.schedules) ? { schedules: a.schedules as string[] } : {}),
+					};
 				}
 				if (body.version !== undefined && typeof body.version !== "string") {
 					throw new HttpError(400, "version must be a semver string");
 				}
 				const opts = {
 					...(Array.isArray(body.include) ? { include: body.include as string[] } : {}),
+					includeSoul: body.includeSoul !== false,
+					includeTools: body.includeTools !== false,
 					includeMemory: body.includeMemory === true,
+					includeAutomations: body.includeAutomations !== false,
+					includeDefaults: body.includeDefaults !== false,
+					...(Array.isArray(body.skills) ? { skills: body.skills as string[] } : {}),
+					...(Array.isArray(body.mcpServers) ? { mcpServers: body.mcpServers as string[] } : {}),
+					...(automationsFilter ? { automations: automationsFilter } : {}),
 					...(typeof body.version === "string" ? { version: body.version } : {}),
 				};
+				if (body.dryRun === true) {
+					try {
+						return send(200, await previewExportAgentBundle(this.cfg, parts[1], opts));
+					} catch (e) {
+						throw new HttpError(400, errText(e));
+					}
+				}
 				if (format === "zip") {
 					try {
 						const packed = await exportAgentBundleZipEntries(this.cfg, parts[1], opts);

@@ -197,9 +197,15 @@ function readJson(file: string): any {
 	}
 }
 
+export const AGENT_PLUGIN_SCHEMA_1_0 = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 export const AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
+export const AGENT_PLUGIN_SCHEMAS: ReadonlySet<string> = new Set([AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMA]);
 
-/** What a file or a folder says about itself: its package.json, root plugin.json (Agent Plugins 1.1.0), or .claude-plugin/plugin.json, or the comment a file begins with. */
+export function isAgentPluginSchema(value: unknown): value is string {
+	return typeof value === "string" && AGENT_PLUGIN_SCHEMAS.has(value);
+}
+
+/** What a file or a folder says about itself: its package.json, root plugin.json (Agent Plugins 1.0.0/1.1.0), or .claude-plugin/plugin.json, or the comment a file begins with. */
 export function describe(at: string): { name?: string; version?: string; description?: string } {
 	try {
 		if (fs.statSync(at).isFile()) {
@@ -213,7 +219,7 @@ export function describe(at: string): { name?: string; version?: string; descrip
 		const pkg = readJson(path.join(at, "package.json"));
 		const rootPluginFile = path.join(at, "plugin.json");
 		const rawRootPlugin = isInside(root, realish(rootPluginFile)) ? readJson(rootPluginFile) : undefined;
-		const agentPlugin = rawRootPlugin && typeof rawRootPlugin === "object" && !Array.isArray(rawRootPlugin) && rawRootPlugin.$schema === AGENT_PLUGIN_SCHEMA ? rawRootPlugin : undefined;
+		const agentPlugin = rawRootPlugin && typeof rawRootPlugin === "object" && !Array.isArray(rawRootPlugin) && isAgentPluginSchema(rawRootPlugin.$schema) ? rawRootPlugin : undefined;
 		const claudePlugin = readJson(path.join(at, ".claude-plugin", "plugin.json"));
 		const pick = (key: string) =>
 			typeof pkg?.[key] === "string"
@@ -237,7 +243,7 @@ export function describe(at: string): { name?: string; version?: string; descrip
 }
 
 /**
- * Skill folders carried by an Agent Plugins 1.1.0 bundle (`plugin.json` at root, `skills/<name>/SKILL.md`)
+ * Skill folders carried by an Agent Plugins 1.0.0/1.1.0 bundle (`plugin.json` at root, `skills/<name>/SKILL.md`)
  * when the package has no `pi` manifest in `package.json`. Every resolved path must stay inside the package root.
  */
 function agentPluginSkills(at: string): string[] | undefined {
@@ -248,7 +254,7 @@ function agentPluginSkills(at: string): string[] | undefined {
 	const manifestPath = path.join(at, "plugin.json");
 	if (!isInside(root, realish(manifestPath))) return undefined;
 	const plugin = readJson(manifestPath);
-	if (!plugin || typeof plugin !== "object" || Array.isArray(plugin) || plugin.$schema !== AGENT_PLUGIN_SCHEMA) return undefined;
+	if (!plugin || typeof plugin !== "object" || Array.isArray(plugin) || !isAgentPluginSchema(plugin.$schema)) return undefined;
 	const skillsDir = path.join(at, "skills");
 	if (!fs.existsSync(skillsDir)) return [];
 	const realSkills = realish(skillsDir);

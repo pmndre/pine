@@ -13,14 +13,14 @@ import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 import { AGENT_TOOLS, checkAgentId, reloadAgent, THINKING } from "./admin.ts";
 import { createAgent, instructionsWith } from "./agent-admin.ts";
 import { type AgentConfig, agentSkillsDir, type McpServerConfig, MODES, ownText, type PineConfig, purposeOf } from "./config.ts";
-import { AGENT_PLUGIN_SCHEMA, install, listExtensions, propose, storeDir } from "./extensions.ts";
+import { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS, install, isAgentPluginSchema, listExtensions, propose, storeDir } from "./extensions.ts";
 import { setEnv } from "./env-file.ts";
 import { editJson } from "./mcp-config.ts";
 import { isInside, realish } from "./security.ts";
 import { errText, expandHome } from "./util.ts";
 import { cleanZipName, type ZipEntry } from "./zip.ts";
 
-export { AGENT_PLUGIN_SCHEMA };
+export { AGENT_PLUGIN_SCHEMA, AGENT_PLUGIN_SCHEMA_1_0, AGENT_PLUGIN_SCHEMAS };
 export const PINE_EXTENSION_KEY = "dev.pmndre.pine";
 export const PINE_TEMPLATE_REL = "dev.pmndre.pine/agent-template.json";
 export const DISABLED_IMPORTS_FILE = "imported-disabled.json";
@@ -56,7 +56,7 @@ export interface PineBundleExtension {
 export interface AgentPluginManifest {
 	$schema: string;
 	name: string;
-	version: string;
+	version?: string;
 	description?: string;
 	extensions?: Record<string, unknown>;
 	[key: string]: unknown;
@@ -92,10 +92,63 @@ export interface ValidatedAgentBundle {
 export interface ExportAgentOptions {
 	/** Extra workspace-relative files or directories to copy under `dev.pmndre.pine/files/`. */
 	include?: string[];
+	/** Include workspace `SOUL.md` (default `true`). */
+	includeSoul?: boolean;
+	/** Include workspace `TOOLS.md` (default `true`). */
+	includeTools?: boolean;
 	/** Include workspace `MEMORY.md` (default `false`; never exported unless explicitly requested). */
 	includeMemory?: boolean;
+	/** Include agent `sources`, `routes`, and `schedules` in `agent-template.json` (default `true`, imported disabled). */
+	includeAutomations?: boolean;
+	/** Include model, thinking, mode, tools, color, and notify defaults in `agent-template.json` (default `true`). */
+	includeDefaults?: boolean;
+	/** Subset of agent-scoped skill slugs to export (default: all available). */
+	skills?: string[];
+	/** Subset of agent-scoped MCP server names to export (default: all available). */
+	mcpServers?: string[];
+	/** Subset of agent automations to export when `includeAutomations !== false` (default: all available). */
+	automations?: {
+		sources?: string[];
+		routes?: string[];
+		schedules?: string[];
+	};
 	/** Semver version for `plugin.json` (default `"1.0.0"`). */
 	version?: string;
+}
+
+export interface ExportWorkspaceFileInfo {
+	name: "AGENTS.md" | "SOUL.md" | "TOOLS.md" | "MEMORY.md";
+	exists: boolean;
+	bytes: number;
+	required: boolean;
+	defaultIncluded: boolean;
+}
+
+export interface ExportMcpItem {
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface ExportAutomationItem {
+	kind: "source" | "route" | "schedule";
+	name: string;
+	requiredEnv: string[];
+}
+
+export interface AgentExportInventory {
+	agentId: string;
+	filename: string;
+	description?: string;
+	workspaceFiles: ExportWorkspaceFileInfo[];
+	skills: string[];
+	mcpServers: ExportMcpItem[];
+	automations: ExportAutomationItem[];
+	defaults: {
+		model?: string;
+		mode: string;
+		thinking: string;
+		toolCount: number;
+	};
 }
 
 export interface ExportAgentResult {
@@ -106,7 +159,15 @@ export interface ExportAgentResult {
 	mcpServers: string[];
 	workspaceFiles: string[];
 	includedFiles: string[];
+	automations: DisabledItems;
 	requiredEnv: string[];
+}
+
+export interface ExportAgentPreviewResult extends Omit<ExportAgentResult, "outDir"> {
+	filename: string;
+	description?: string;
+	version: string;
+	dryRun: true;
 }
 
 export interface ExportAgentZipResult {
@@ -396,8 +457,8 @@ function validateMcpJson(raw: unknown): McpJsonFile {
 }
 
 /**
- * Validate an Agent Plugins 1.1.0 bundle directory locally (zero network fetch).
- * Enforces `$schema`, `name`, `version`, optional `description`, non-fatal unknown top-level fields (§5.2),
+ * Validate an Agent Plugins 1.0.0/1.1.0 bundle directory locally (zero network fetch).
+ * Enforces `$schema`, `name`, optional semver `version`, optional `description`, non-fatal unknown top-level fields (§5.2),
  * strict path and symlink confinement inside `pluginRoot` (§4.1), optional `mcp.json` (§7.2),
  * `skills/<name>/SKILL.md` (§7.1), and optional `dev.pmndre.pine` extension (§8).
  */
@@ -417,13 +478,13 @@ export function validateAgentBundle(bundleRoot: string): ValidatedAgentBundle {
 	}
 	if (!isPlainObject(rawManifest)) throw new Error("plugin.json must be a JSON object");
 
-	if (rawManifest.$schema !== AGENT_PLUGIN_SCHEMA) {
-		throw new Error(`plugin.json: unsupported or missing $schema (expected "${AGENT_PLUGIN_SCHEMA}")`);
+	if (!isAgentPluginSchema(rawManifest.$schema)) {
+		throw new Error(`plugin.json: unsupported or missing $schema (expected ${[...AGENT_PLUGIN_SCHEMAS].map((s) => `"${s}"`).join(" or ")})`);
 	}
 	if (typeof rawManifest.name !== "string" || !NAME_RE.test(rawManifest.name)) {
 		throw new Error(`plugin.json: invalid "name" (expected kebab-case identifier matching ${NAME_RE})`);
 	}
-	if (typeof rawManifest.version !== "string" || !SEMVER_RE.test(rawManifest.version)) {
+	if (rawManifest.version !== undefined && (typeof rawManifest.version !== "string" || !SEMVER_RE.test(rawManifest.version))) {
 		throw new Error('plugin.json: invalid "version" (expected semver string, e.g. "1.0.0")');
 	}
 	if (rawManifest.description !== undefined && typeof rawManifest.description !== "string") {
@@ -574,6 +635,164 @@ function copyDirRecursive(from: string, to: string): void {
 
 const MAX_ZIP_EXPORT_BYTES = 50 * 1024 * 1024;
 
+async function collectAgentSkillSources(cfg: PineConfig, agent: AgentConfig): Promise<Map<string, { dir: string; root: string }>> {
+	const skillSources = new Map<string, { dir: string; root: string }>();
+	const collectSkillsFrom = (dir: string, root: string) => {
+		if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
+		const rootReal = realish(root);
+		for (const sk of loadSkillsFromDir({ dir, source: "agent" }).skills) {
+			const baseReal = realish(sk.baseDir);
+			const fileReal = realish(sk.filePath);
+			if (!isInside(rootReal, baseReal) || !isInside(rootReal, fileReal)) continue;
+			const slug = path.basename(baseReal);
+			if (!NAME_RE.test(slug) || skillSources.has(slug)) continue;
+			skillSources.set(slug, { dir: baseReal, root: baseReal });
+		}
+	};
+	collectSkillsFrom(agentSkillsDir(agent), agentSkillsDir(agent));
+	for (const folder of agent.skills) collectSkillsFrom(folder, folder);
+	for (const ext of await listExtensions(cfg, agent)) {
+		if (ext.scope !== "agent" || ext.problem) continue;
+		for (const skillDir of ext.load.skills) collectSkillsFrom(skillDir, skillDir);
+	}
+	return skillSources;
+}
+
+/**
+ * Inspect an agent's exportable workspace files, skills, MCP servers, automations, defaults,
+ * and per-item required env var names (never exposing secret values or reading `.env`).
+ */
+export async function inspectAgentExport(cfg: PineConfig, agentId: string): Promise<AgentExportInventory> {
+	if (!Object.hasOwn(cfg.agents, agentId)) {
+		throw new Error(`unknown agent "${agentId}". Agents: ${Object.keys(cfg.agents).join(", ")}`);
+	}
+	const agent = cfg.agents[agentId];
+	const rawAgent = readRawJson(path.join(agent.dir, "agent.json"));
+	const rawPine = readRawJson(path.join(cfg.home, "pine.json"));
+	const workspaceReal = realish(agent.workspace);
+
+	const workspaceFiles: ExportWorkspaceFileInfo[] = (["AGENTS.md", "SOUL.md", "TOOLS.md", "MEMORY.md"] as const).map((name) => {
+		const required = name === "AGENTS.md";
+		const src = path.join(agent.workspace, name);
+		let exists = false;
+		let bytes = 0;
+		if (fs.existsSync(src)) {
+			const st = fs.lstatSync(src);
+			if (!st.isSymbolicLink() && st.isFile() && isInside(workspaceReal, realish(src))) {
+				const raw = fs.readFileSync(src, "utf8");
+				const hasContent = required || ownText(raw).trim().length > 0;
+				if (hasContent) {
+					exists = true;
+					bytes = st.size;
+				}
+			}
+		}
+		if (required && !exists) {
+			const fallback = instructionsWith(agentId, purposeOf(agent) || agent.description || `Agent ${agentId}`, "");
+			exists = true;
+			bytes = Buffer.byteLength(fallback, "utf8");
+		}
+		return {
+			name,
+			exists,
+			bytes,
+			required,
+			defaultIncluded: required || (name !== "MEMORY.md" && exists),
+		};
+	});
+
+	const skillSources = await collectAgentSkillSources(cfg, agent);
+	const skills = [...skillSources.keys()].sort();
+
+	const mcpServers: ExportMcpItem[] = [];
+	const rawMcp = isPlainObject(rawAgent.mcp) ? rawAgent.mcp : {};
+	for (const [name, rawEntry] of Object.entries(rawMcp)) {
+		if (!isPlainObject(rawEntry) || rawEntry.session !== undefined) continue;
+		const envSet = new Set<string>();
+		collectEnvRefs(rawEntry, envSet);
+		mcpServers.push({ name, requiredEnv: [...envSet].sort() });
+	}
+	mcpServers.sort((a, b) => a.name.localeCompare(b.name));
+
+	const automations: ExportAutomationItem[] = [];
+	const rawSources = isPlainObject(rawAgent.sources) ? rawAgent.sources : {};
+	let sourceIdx = 0;
+	for (const [name, rawSrc] of Object.entries(rawSources)) {
+		if (!isPlainObject(rawSrc) || rawSrc.session !== undefined) continue;
+		const envSet = new Set<string>();
+		collectEnvRefs({ name, ...rawSrc }, envSet);
+		automations.push({ kind: "source", name: name || `source${sourceIdx}`, requiredEnv: [...envSet].sort() });
+		sourceIdx++;
+	}
+
+	const rawRoutes = Array.isArray(rawPine.routes) ? rawPine.routes : [];
+	let routeIdx = 0;
+	for (const rawRoute of rawRoutes) {
+		if (!isPlainObject(rawRoute)) continue;
+		if (rawRoute.of !== agentId && rawRoute.agent !== agentId) continue;
+		const envSet = new Set<string>();
+		collectEnvRefs(rawRoute, envSet);
+		const name = typeof rawRoute.name === "string" && rawRoute.name ? rawRoute.name : `route${routeIdx}`;
+		automations.push({ kind: "route", name, requiredEnv: [...envSet].sort() });
+		routeIdx++;
+	}
+
+	const rawSchedules = Array.isArray(rawAgent.schedules) ? rawAgent.schedules : [];
+	let schedIdx = 0;
+	for (const rawSched of rawSchedules) {
+		if (!isPlainObject(rawSched) || rawSched.session !== undefined) continue;
+		const envSet = new Set<string>();
+		collectEnvRefs(rawSched, envSet);
+		const name = typeof rawSched.name === "string" && rawSched.name ? rawSched.name : `schedule${schedIdx}`;
+		automations.push({ kind: "schedule", name, requiredEnv: [...envSet].sort() });
+		schedIdx++;
+	}
+
+	const disabledFile = path.join(agent.dir, DISABLED_IMPORTS_FILE);
+	if (fs.existsSync(disabledFile)) {
+		const prev = readRawJson(disabledFile);
+		if (Array.isArray(prev.routes)) {
+			for (const r of prev.routes) {
+				if (!isPlainObject(r)) continue;
+				const envSet = new Set<string>();
+				collectEnvRefs(r, envSet);
+				const name = typeof r.name === "string" && r.name ? r.name : `route${routeIdx}`;
+				automations.push({ kind: "route", name, requiredEnv: [...envSet].sort() });
+				routeIdx++;
+			}
+		}
+		if (Array.isArray(prev.schedules)) {
+			for (const s of prev.schedules) {
+				if (!isPlainObject(s)) continue;
+				const envSet = new Set<string>();
+				collectEnvRefs(s, envSet);
+				const name = typeof s.name === "string" && s.name ? s.name : `schedule${schedIdx}`;
+				automations.push({ kind: "schedule", name, requiredEnv: [...envSet].sort() });
+				schedIdx++;
+			}
+		}
+	}
+
+	const bundleName = agentId.toLowerCase().replace(/_/g, "-");
+	const description = purposeOf(agent) || agent.description || undefined;
+	const toolList = Array.isArray(rawAgent.tools) ? rawAgent.tools.map(String) : (agent.tools ?? [...AGENT_TOOLS]);
+	return {
+		agentId,
+		filename: `${bundleName}.pine-agent.zip`,
+		...(description ? { description } : {}),
+		workspaceFiles,
+		skills,
+		mcpServers,
+		automations,
+		defaults: {
+			...(typeof rawAgent.model === "string" ? { model: rawAgent.model } : agent.model ? { model: agent.model } : {}),
+			mode: typeof rawAgent.mode === "string" ? rawAgent.mode : agent.mode,
+			thinking: typeof rawAgent.thinking === "string" ? rawAgent.thinking : agent.thinking,
+			toolCount: toolList.length,
+		},
+	};
+}
+
 /**
  * Build and validate a secret-free Agent Plugins 1.1.0 bundle inside a temporary staging directory.
  * Callers must remove `stageDir` in a `finally` block.
@@ -589,7 +808,16 @@ async function stageAgentBundle(
 	const agent = cfg.agents[agentId];
 	const version = options.version ?? "1.0.0";
 	if (!SEMVER_RE.test(version)) throw new Error(`invalid bundle version "${version}" (expected semver like "1.0.0")`);
+	const includeSoul = options.includeSoul !== false;
+	const includeTools = options.includeTools !== false;
 	const includeMemory = options.includeMemory === true;
+	const includeAutomations = options.includeAutomations !== false;
+	const includeDefaults = options.includeDefaults !== false;
+	const skillFilter = options.skills ? new Set(options.skills) : undefined;
+	const mcpFilter = options.mcpServers ? new Set(options.mcpServers) : undefined;
+	const sourceFilter = options.automations?.sources ? new Set(options.automations.sources) : undefined;
+	const routeFilter = options.automations?.routes ? new Set(options.automations.routes) : undefined;
+	const scheduleFilter = options.automations?.schedules ? new Set(options.automations.schedules) : undefined;
 	const envSecrets = collectEnvSecrets(cfg, agent);
 	const requiredEnvSet = new Set<string>();
 
@@ -632,8 +860,8 @@ async function stageAgentBundle(
 		};
 
 		exportWorkspaceMd("AGENTS.md", true);
-		exportWorkspaceMd("SOUL.md", false);
-		exportWorkspaceMd("TOOLS.md", false);
+		if (includeSoul) exportWorkspaceMd("SOUL.md", false);
+		if (includeTools) exportWorkspaceMd("TOOLS.md", false);
 		if (includeMemory) exportWorkspaceMd("MEMORY.md", false);
 
 		// 2. Optional extra workspace files via --include.
@@ -666,28 +894,11 @@ async function stageAgentBundle(
 		}
 
 		// 3. Agent-scoped skills -> skills/<name>/SKILL.md + siblings.
-		const skillSources = new Map<string, { dir: string; root: string }>();
-		const collectSkillsFrom = (dir: string, root: string) => {
-			if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return;
-			const rootReal = realish(root);
-			for (const sk of loadSkillsFromDir({ dir, source: "agent" }).skills) {
-				const baseReal = realish(sk.baseDir);
-				const fileReal = realish(sk.filePath);
-				if (!isInside(rootReal, baseReal) || !isInside(rootReal, fileReal)) continue;
-				const slug = path.basename(baseReal);
-				if (!NAME_RE.test(slug) || skillSources.has(slug)) continue;
-				skillSources.set(slug, { dir: baseReal, root: baseReal });
-			}
-		};
-		collectSkillsFrom(agentSkillsDir(agent), agentSkillsDir(agent));
-		for (const folder of agent.skills) collectSkillsFrom(folder, folder);
-		for (const ext of await listExtensions(cfg, agent)) {
-			if (ext.scope !== "agent" || ext.problem) continue;
-			for (const skillDir of ext.load.skills) collectSkillsFrom(skillDir, skillDir);
-		}
+		const skillSources = await collectAgentSkillSources(cfg, agent);
 
 		const exportedSkills: string[] = [];
 		for (const [slug, { dir, root }] of skillSources) {
+			if (skillFilter && !skillFilter.has(slug)) continue;
 			const dstSkillDir = path.join(stageDir, "skills", slug);
 			copyTreeChecked(dir, dstSkillDir, root, false, (fileSrc, fileDst, rel) => {
 				writeCheckedFile(fileSrc, fileDst, `skills/${slug}/${rel}`, cfg, agent, envSecrets, true);
@@ -701,6 +912,7 @@ async function stageAgentBundle(
 		const rawMcp = isPlainObject(rawAgent.mcp) ? rawAgent.mcp : {};
 		for (const [name, rawEntry] of Object.entries(rawMcp)) {
 			if (!isPlainObject(rawEntry) || rawEntry.session !== undefined) continue;
+			if (mcpFilter && !mcpFilter.has(name)) continue;
 			const normalized = mapStrings(
 				collectAndNormalizeEnvRefs(rawEntry, requiredEnvSet),
 				(s) => normalizeExportText(s, cfg, agent),
@@ -721,70 +933,101 @@ async function stageAgentBundle(
 
 		// 5. Pine agent-template.json (tools, color, notify, model?, thinking?, mode?, sources, routes, schedules, requiredEnv).
 		const exportedSources: Array<Record<string, unknown>> = [];
-		const rawSources = isPlainObject(rawAgent.sources) ? rawAgent.sources : {};
-		for (const [name, rawSrc] of Object.entries(rawSources)) {
-			if (!isPlainObject(rawSrc) || rawSrc.session !== undefined) continue;
-			const normalized = mapStrings(
-				collectAndNormalizeEnvRefs({ name, ...rawSrc }, requiredEnvSet),
-				(s) => normalizeExportText(s, cfg, agent),
-			) as Record<string, unknown>;
-			checkSensitiveObjectEntries(normalized, `sources.${name}`);
-			delete normalized.session;
-			exportedSources.push(normalized);
-		}
-
 		const exportedRoutes: Array<Record<string, unknown>> = [];
-		const rawRoutes = Array.isArray(rawPine.routes) ? rawPine.routes : [];
-		for (const rawRoute of rawRoutes) {
-			if (!isPlainObject(rawRoute)) continue;
-			if (rawRoute.of !== agentId && rawRoute.agent !== agentId) continue;
-			const normalized = mapStrings(
-				collectAndNormalizeEnvRefs(rawRoute, requiredEnvSet),
-				(s) => normalizeExportText(s, cfg, agent),
-			) as Record<string, unknown>;
-			exportedRoutes.push(normalized);
-		}
-
 		const exportedSchedules: Array<Record<string, unknown>> = [];
-		const rawSchedules = Array.isArray(rawAgent.schedules) ? rawAgent.schedules : [];
-		for (const rawSched of rawSchedules) {
-			if (!isPlainObject(rawSched) || rawSched.session !== undefined) continue;
-			const normalized = mapStrings(
-				collectAndNormalizeEnvRefs(rawSched, requiredEnvSet),
-				(s) => normalizeExportText(s, cfg, agent),
-			) as Record<string, unknown>;
-			delete normalized.session;
-			exportedSchedules.push(normalized);
+
+		if (includeAutomations) {
+			const rawSources = isPlainObject(rawAgent.sources) ? rawAgent.sources : {};
+			let sourceIdx = 0;
+			for (const [name, rawSrc] of Object.entries(rawSources)) {
+				if (!isPlainObject(rawSrc) || rawSrc.session !== undefined) continue;
+				const itemName = name || `source${sourceIdx}`;
+				sourceIdx++;
+				if (sourceFilter && !sourceFilter.has(itemName)) continue;
+				const normalized = mapStrings(
+					collectAndNormalizeEnvRefs({ name, ...rawSrc }, requiredEnvSet),
+					(s) => normalizeExportText(s, cfg, agent),
+				) as Record<string, unknown>;
+				checkSensitiveObjectEntries(normalized, `sources.${name}`);
+				delete normalized.session;
+				exportedSources.push(normalized);
+			}
+
+			const rawRoutes = Array.isArray(rawPine.routes) ? rawPine.routes : [];
+			let routeIdx = 0;
+			for (const rawRoute of rawRoutes) {
+				if (!isPlainObject(rawRoute)) continue;
+				if (rawRoute.of !== agentId && rawRoute.agent !== agentId) continue;
+				const itemName = typeof rawRoute.name === "string" && rawRoute.name ? rawRoute.name : `route${routeIdx}`;
+				routeIdx++;
+				if (routeFilter && !routeFilter.has(itemName)) continue;
+				const normalized = mapStrings(
+					collectAndNormalizeEnvRefs(rawRoute, requiredEnvSet),
+					(s) => normalizeExportText(s, cfg, agent),
+				) as Record<string, unknown>;
+				exportedRoutes.push(normalized);
+			}
+
+			const rawSchedules = Array.isArray(rawAgent.schedules) ? rawAgent.schedules : [];
+			let schedIdx = 0;
+			for (const rawSched of rawSchedules) {
+				if (!isPlainObject(rawSched) || rawSched.session !== undefined) continue;
+				const itemName = typeof rawSched.name === "string" && rawSched.name ? rawSched.name : `schedule${schedIdx}`;
+				schedIdx++;
+				if (scheduleFilter && !scheduleFilter.has(itemName)) continue;
+				const normalized = mapStrings(
+					collectAndNormalizeEnvRefs(rawSched, requiredEnvSet),
+					(s) => normalizeExportText(s, cfg, agent),
+				) as Record<string, unknown>;
+				delete normalized.session;
+				exportedSchedules.push(normalized);
+			}
+
+			// Also include any previously imported disabled routes/schedules if present.
+			const disabledFile = path.join(agent.dir, DISABLED_IMPORTS_FILE);
+			if (fs.existsSync(disabledFile)) {
+				const prev = readRawJson(disabledFile);
+				if (Array.isArray(prev.routes)) {
+					for (const r of prev.routes) {
+						if (!isPlainObject(r)) continue;
+						const itemName = typeof r.name === "string" && r.name ? r.name : `route${routeIdx}`;
+						routeIdx++;
+						if (routeFilter && !routeFilter.has(itemName)) continue;
+						const normalized = mapStrings(collectAndNormalizeEnvRefs(r, requiredEnvSet), (s) => normalizeExportText(s, cfg, agent)) as Record<string, unknown>;
+						exportedRoutes.push(normalized);
+					}
+				}
+				if (Array.isArray(prev.schedules)) {
+					for (const s of prev.schedules) {
+						if (!isPlainObject(s)) continue;
+						const itemName = typeof s.name === "string" && s.name ? s.name : `schedule${schedIdx}`;
+						schedIdx++;
+						if (scheduleFilter && !scheduleFilter.has(itemName)) continue;
+						const normalized = mapStrings(collectAndNormalizeEnvRefs(s, requiredEnvSet), (s2) => normalizeExportText(s2, cfg, agent)) as Record<string, unknown>;
+						exportedSchedules.push(normalized);
+					}
+				}
+			}
 		}
 
-		// Also include any previously imported disabled routes/schedules if present.
-		const disabledFile = path.join(agent.dir, DISABLED_IMPORTS_FILE);
-		if (fs.existsSync(disabledFile)) {
-			const prev = readRawJson(disabledFile);
-			if (Array.isArray(prev.routes)) {
-				for (const r of prev.routes) {
-					if (!isPlainObject(r)) continue;
-					const normalized = mapStrings(collectAndNormalizeEnvRefs(r, requiredEnvSet), (s) => normalizeExportText(s, cfg, agent)) as Record<string, unknown>;
-					exportedRoutes.push(normalized);
-				}
-			}
-			if (Array.isArray(prev.schedules)) {
-				for (const s of prev.schedules) {
-					if (!isPlainObject(s)) continue;
-					const normalized = mapStrings(collectAndNormalizeEnvRefs(s, requiredEnvSet), (s2) => normalizeExportText(s2, cfg, agent)) as Record<string, unknown>;
-					exportedSchedules.push(normalized);
-				}
-			}
-		}
+		const automations: DisabledItems = {
+			sources: exportedSources.map((s, i) => (typeof s.name === "string" && s.name ? s.name : `source${i}`)),
+			routes: exportedRoutes.map((r, i) => (typeof r.name === "string" && r.name ? r.name : `route${i}`)),
+			schedules: exportedSchedules.map((s, i) => (typeof s.name === "string" && s.name ? s.name : `schedule${i}`)),
+		};
 
 		const requiredEnv = [...requiredEnvSet].sort();
 		const template: PineAgentTemplate = {
-			tools: Array.isArray(rawAgent.tools) ? rawAgent.tools.map(String) : (agent.tools ?? [...AGENT_TOOLS]),
-			...(agent.color ? { color: agent.color } : {}),
-			notify: agent.notify,
-			...(typeof rawAgent.model === "string" ? { model: rawAgent.model } : {}),
-			...(typeof rawAgent.thinking === "string" ? { thinking: rawAgent.thinking } : {}),
-			...(typeof rawAgent.mode === "string" ? { mode: rawAgent.mode } : {}),
+			...(includeDefaults
+				? {
+						tools: Array.isArray(rawAgent.tools) ? rawAgent.tools.map(String) : (agent.tools ?? [...AGENT_TOOLS]),
+						...(agent.color ? { color: agent.color } : {}),
+						notify: agent.notify,
+						...(typeof rawAgent.model === "string" ? { model: rawAgent.model } : {}),
+						...(typeof rawAgent.thinking === "string" ? { thinking: rawAgent.thinking } : {}),
+						...(typeof rawAgent.mode === "string" ? { mode: rawAgent.mode } : {}),
+					}
+				: {}),
 			sources: exportedSources,
 			routes: exportedRoutes,
 			schedules: exportedSchedules,
@@ -828,12 +1071,36 @@ async function stageAgentBundle(
 				mcpServers: exportedMcpNames,
 				workspaceFiles,
 				includedFiles,
+				automations,
 				requiredEnv,
 			},
 		};
 	} catch (e) {
 		fs.rmSync(stageDir, { recursive: true, force: true });
 		throw e;
+	}
+}
+
+/**
+ * Validate and preview an agent export without writing any output files.
+ * Runs the same confinement, path normalization, manifest validation, and secret scanning as a real export.
+ */
+export async function previewExportAgentBundle(
+	cfg: PineConfig,
+	agentId: string,
+	options: ExportAgentOptions = {},
+): Promise<ExportAgentPreviewResult> {
+	const { stageDir, result } = await stageAgentBundle(cfg, agentId, options);
+	try {
+		return {
+			...result,
+			filename: `${result.manifest.name}.pine-agent.zip`,
+			...(result.manifest.description ? { description: result.manifest.description } : {}),
+			version: result.manifest.version ?? options.version ?? "1.0.0",
+			dryRun: true,
+		};
+	} finally {
+		fs.rmSync(stageDir, { recursive: true, force: true });
 	}
 }
 
@@ -1000,7 +1267,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 			return {
 				id: targetId,
 				...(manifest.description ? { description: manifest.description } : {}),
-				version: manifest.version,
+				...(manifest.version ? { version: manifest.version } : {}),
 				workspace,
 				skills: skillNames,
 				mcpServers: mcpServerNames,
@@ -1160,7 +1427,7 @@ export async function importAgentBundle(cfg: PineConfig, source: string, options
 			return {
 				id: targetId,
 				...(manifest.description ? { description: manifest.description } : {}),
-				version: manifest.version,
+				...(manifest.version ? { version: manifest.version } : {}),
 				workspace: reloaded.workspace,
 				skills: skillNames,
 				mcpServers: mcpServerNames,
