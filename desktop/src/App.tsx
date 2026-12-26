@@ -65,7 +65,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { Sidebar as SidebarRoot, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuAction, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
-import { SidebarCycleButton } from "@/components/sidebar-toggle";
+import { applyMobileSidebarState, nextSidebarCycleState, SidebarCycleButton } from "@/components/sidebar-toggle";
 import { useAnimatedPresence } from "@/hooks/use-animated-presence";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { Pulse } from "@/components/pulse";
@@ -373,19 +373,97 @@ export function Sidebar() {
 	const hintRight = isMobile && s.platform === "darwin" && calling.length > 0;
 	const activity = <SidebarActivity calling={calling} onOpenCalling={(id) => void s.openCalling(id)} onClearUnread={() => s.clearUnread()} hintRight={hintRight} noDrag={!isMobile} />;
 	const railOpen = s.favoritesRail;
-	const railPresence = useAnimatedPresence(railOpen, 220);
+	const railPresence = useAnimatedPresence(railOpen, 220, isMobile ? "opacity" : "width");
 	const sheetActive = !isMobile || openMobile;
+	if (isMobile) {
+		const railBg = s.translucent ? "bg-sidebar" : "bg-muted";
+		return (
+			<SidebarRoot
+				collapsible="offcanvas"
+				className="w-full min-w-0 bg-transparent text-sm"
+			>
+				{/* Two-layer mobile Sheet: left 52px rail column matches the standalone rail pixel-for-pixel and
+				    stays completely stationary when opening/closing the Sheet with the rail already active, while
+				    only the right 284px drawer slides out from behind its right edge (zero duplicate-rail ghosting). */}
+				<div className="relative flex h-full min-h-0 w-full">
+					<div
+						data-slot="mobile-sidebar-lead"
+						data-rail-state={railPresence.shown ? "open" : "closed"}
+						className="absolute top-2.5 left-window-buttons z-20 flex h-8 items-center"
+					>
+						<SidebarCycleButton tooltipSide="bottom" tooltipAlign="start" />
+					</div>
+					<div
+						data-slot="mobile-sidebar-rail-col"
+						className="relative z-10 flex h-full w-[52px] flex-none flex-col"
+					>
+						{/* Stop the static top-bar cap at 38px (right after the 28px toggle at x=8..36px) so it
+						    never slices TitleBar's HistoryNav Back chevron (x=40..64px) while the drawer closes. */}
+						<div className={cn("h-12 w-[38px] flex-none", railBg)} />
+						<div
+							data-slot="favorites-rail-shell"
+							data-rail-mobile-sheet=""
+							data-state={railPresence.shown ? "open" : "closed"}
+							inert={!railOpen ? true : undefined}
+							className={cn("flex min-h-0 w-[52px] flex-1 overflow-x-clip", railBg)}
+						>
+							{railPresence.mounted ? (
+								<div
+									data-slot="favorites-rail-inner"
+									data-state={railPresence.shown ? "open" : "closed"}
+									className="flex min-h-0 w-[52px] flex-none"
+									onTransitionEnd={railPresence.onTransitionEnd}
+								>
+									<StatusSurfaceActive value={sheetActive && railOpen}>
+										<FavoritesRail mobile />
+									</StatusSurfaceActive>
+								</div>
+							) : null}
+						</div>
+					</div>
+					<div
+						data-slot="mobile-sidebar-drawer-clip"
+						className="flex min-h-0 min-w-0 flex-1"
+					>
+						<div
+							data-slot="mobile-sidebar-drawer"
+							className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col border-r border-border bg-sidebar shadow-lg"
+						>
+							{/* Seamlessly completes the 52px rail top cap (x=38..52px) while open, and slides away
+							    with the drawer so HistoryNav's Back chevron uncovers intact during 2->3 / 3->2. */}
+							{railPresence.shown ? <div aria-hidden className={cn("pointer-events-none absolute top-0 -left-[14px] h-12 w-[14px]", railBg)} /> : null}
+							<SidebarHeader
+								ref={header}
+								className={cn(
+									"h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5",
+									railPresence.shown
+										? "pl-[max(0.5rem,calc(var(--spacing-window-buttons)+2.25rem-52px))]"
+										: "pl-[calc(var(--spacing-window-buttons)+2.25rem)]",
+								)}
+							>
+								{activity}
+							</SidebarHeader>
+							<div className={cn("flex min-h-0 min-w-0 flex-1 flex-col", railPresence.shown && "border-l border-l-line-soft/80")}>
+								<StatusSurfaceActive value={sheetActive}>
+									<SidebarColumnContent />
+								</StatusSurfaceActive>
+							</div>
+						</div>
+					</div>
+				</div>
+			</SidebarRoot>
+		);
+	}
 	return (
 		<SidebarRoot
-			collapsible={isMobile ? "offcanvas" : "none"}
+			collapsible="none"
 			className="w-full min-w-0 bg-transparent text-sm"
-			style={isMobile && railOpen ? ({ "--sidebar-width-mobile": "21rem" } as React.CSSProperties) : undefined}
 		>
 			{/* Shared 48px drag bar across both the favorites rail and the sidebar list: the two-line toggle button
 			    stays anchored right beside the macOS window buttons so all four cycle clicks happen in place. */}
-			<SidebarHeader ref={header} className={cn("h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons", !isMobile && "[-webkit-app-region:drag]")}>
-				<SidebarCycleButton className={cn(!isMobile && "[-webkit-app-region:no-drag]")} tooltipSide="bottom" tooltipAlign="start" />
-				{!isMobile && <HistoryNav noDrag />}
+			<SidebarHeader ref={header} className="h-12 flex-none flex-row items-center gap-1 pt-2.5 pr-2 pb-1.5 pl-window-buttons [-webkit-app-region:drag]">
+				<SidebarCycleButton className="[-webkit-app-region:no-drag]" tooltipSide="bottom" tooltipAlign="start" />
+				<HistoryNav noDrag />
 				{activity}
 			</SidebarHeader>
 			<div className="flex min-h-0 min-w-0 flex-1">
@@ -404,7 +482,7 @@ export function Sidebar() {
 							className="flex min-h-0 w-[52px] flex-none"
 						>
 							<StatusSurfaceActive value={sheetActive && railOpen}>
-								<FavoritesRail mobile={isMobile} />
+								<FavoritesRail />
 							</StatusSurfaceActive>
 						</div>
 					) : null}
@@ -1547,9 +1625,15 @@ export function TitleBar({ ref, pinnedChrome, columnShown, leadPadding, resizing
 	const s = useModel(store);
 	// Drawn again when the window crosses the width where the panes become sheets: what the icons say depends on it.
 	useMediaQuery(ROOM);
-	const { isMobile } = useSidebar();
+	const { isMobile, openMobile } = useSidebar();
 	const column = columnShown !== undefined ? columnShown : (s.sidebar && !isMobile);
-	const calling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
+	const liveCalling = useOffscreenCalling(s.activity(), (id) => s.agentActiveSessions(id));
+	// While the mobile Sheet is open, freeze TitleBar's off-screen activity icons so registering the
+	// Sheet's sidebar rows doesn't make ActivityRow vanish and jump the tab strip behind the Sheet.
+	const frozenCalling = useRef(liveCalling);
+	const freezeCalling = isMobile && openMobile;
+	if (!freezeCalling) frozenCalling.current = liveCalling;
+	const calling = freezeCalling ? frozenCalling.current : liveCalling;
 	const leadPresence = useAnimatedPresence(!column, 220, "grid-template-columns");
 	const hasLeadItems = leadPresence.mounted && (calling.length > 0 || s.connecting || s.service.status !== "ready" || !s.connected);
 	// This row runs to the window's edge, the pane's frame below stops `pr-1.5` short of it: the last control ends on that
@@ -1807,9 +1891,19 @@ function DockArea({
 }) {
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// In wide mode the favorites rail lives in the unified left sidebar shell; only narrow mode hosts a standalone rail here.
-	const showRail = narrow && railOnly && !(isMobile && openMobile);
-	const mobileRail = useAnimatedPresence(showRail, 220);
+	// In wide mode the favorites rail lives in the unified left sidebar shell; in narrow mode keep the
+	// standalone rail seated behind the mobile Sheet too so enabling it takes effect immediately without
+	// waiting for the Sheet to close (and dismissing the Sheet never jumps or reflows the chat).
+	const showRail = Boolean(narrow && railOnly);
+	// When the mobile Sheet covers the left 52px edge (or just started closing together with the rail on
+	// `2 -> 0`), settle or unmount the standalone rail immediately so it never ghost-animates behind the Sheet.
+	const prevOpenMobile = useRef(openMobile);
+	const railCovered = isMobile && (openMobile || prevOpenMobile.current);
+	useEffect(() => {
+		prevOpenMobile.current = openMobile;
+	}, [openMobile]);
+	const mobileRail = useAnimatedPresence(showRail, 220, "transform", railCovered);
+	const mountMobileRail = mobileRail.mounted && !(railCovered && !showRail);
 	// Drawn again when the window crosses the width where the groups give way to one tab at a time and the panes to sheets (`store.sheets`).
 	useMediaQuery(ROOM);
 	const [room, setRoom] = useState<{ width: number; height: number }>();
@@ -1922,19 +2016,19 @@ function DockArea({
 			{narrow ? (
 				<div
 					data-slot="favorites-rail-shell"
+					data-rail-composited=""
 					data-state={mobileRail.shown ? "open" : "closed"}
-					inert={!showRail ? true : undefined}
-					style={{ width: mobileRail.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-					className="absolute top-12 bottom-0 left-0 flex overflow-x-clip"
+					inert={!showRail || (isMobile && openMobile) ? true : undefined}
+					className="absolute top-12 bottom-0 left-0 z-10 flex w-[52px] overflow-x-clip"
 					onTransitionEnd={mobileRail.onTransitionEnd}
 				>
-					{mobileRail.mounted ? (
+					{mountMobileRail ? (
 						<div
 							data-slot="favorites-rail-inner"
 							data-state={mobileRail.shown ? "open" : "closed"}
 							className="flex min-h-0 w-[52px] flex-none"
 						>
-							<StatusSurfaceActive value={showRail}>
+							<StatusSurfaceActive value={showRail && !(isMobile && openMobile)}>
 								<FavoritesRail standalone onActivate={() => isMobile && setOpenMobile(true)} />
 							</StatusSurfaceActive>
 						</div>
@@ -1946,7 +2040,6 @@ function DockArea({
 					key={b.key}
 					id={!sheets ? (b.item === PANE.code ? "code-panel" : b.item === PANE.view ? "view-panel" : undefined) : undefined}
 					data-slot={sheets ? "room" : "group-body"}
-					data-rail-animated={sheets && narrow ? "" : undefined}
 					data-group={b.g?.id}
 					data-index={b.g ? groups.indexOf(b.g) : undefined}
 					data-edges={b.g && at ? (["top", "left", "right", "bottom"] as const).filter((e) => at.sides.get(b.g!.id)?.[e]).join(" ") : undefined}
@@ -1959,7 +2052,7 @@ function DockArea({
 							: b.rect
 								? { left: b.rect.x, top: b.rect.y, width: b.rect.width, height: b.rect.height }
 								: narrow
-									? { paddingLeft: mobileRail.shown ? FAVORITES_RAIL_WIDTH : GAP }
+									? { paddingLeft: showRail ? FAVORITES_RAIL_WIDTH : GAP }
 									: undefined
 					}
 					// A click into a group brings its tab to the front of the window. Not a focus: a conversation that comes
@@ -2001,25 +2094,14 @@ function DockArea({
 function SidebarSignals() {
 	const s = useModel(store);
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
-	// The menu's Toggle Sidebar (⌘B) follows the same 4-step cycle as clicking the sidebar button.
+	// The menu's Toggle Sidebar (⌘B) follows the same cycle as clicking the sidebar button.
 	useSignal("sidebar", () => {
 		if (!isMobile) {
 			s.cycleSidebar();
 			return;
 		}
 		const state = s.sidebarCycleState(openMobile);
-		if (state === 0) {
-			s.setFavoritesRail(false);
-			setOpenMobile(true);
-		} else if (state === 1) {
-			s.setFavoritesRail(true);
-		} else if (state === 2) {
-			s.setFavoritesRail(true);
-			setOpenMobile(false);
-		} else {
-			s.setFavoritesRail(false);
-			setOpenMobile(false);
-		}
+		applyMobileSidebarState(nextSidebarCycleState(state, true), (open) => s.setFavoritesRail(open), setOpenMobile);
 	});
 	// The sheet of a narrow window is put away once another tab comes to the front (from the sheet, the palette,
 	// a menu), and when the window gets wide. A click on the conversation already in front puts it away too (ConversationRow).
@@ -2287,7 +2369,7 @@ function DesktopWorkspaceLayout() {
 	const column = s.sidebar;
 	const rail = s.favoritesRail;
 	const columnPresence = useAnimatedPresence(column, 220);
-	const railPresence = useAnimatedPresence(rail, 220);
+	const railPresence = useAnimatedPresence(rail, 220, "transform");
 
 	const savedSideWidth = Math.min(SIDE_MAX, Math.max(SIDE_MIN, s.widthOf("sidebar") ?? (Number(localStorage.getItem(SIDE_KEY)) || SIDE_WIDTH)));
 	const [preferredWidth, setPreferredWidth] = useState(savedSideWidth);
@@ -2358,13 +2440,13 @@ function DesktopWorkspaceLayout() {
 					) : null}
 				</div>
 
-				<div className="flex min-h-0 min-w-0 flex-1">
+				<div className="relative flex min-h-0 min-w-0 flex-1">
 					<div
 						data-slot="favorites-rail-shell"
+						data-rail-composited=""
 						data-state={railPresence.shown ? "open" : "closed"}
 						inert={!rail ? true : undefined}
-						style={{ width: railPresence.shown ? FAVORITES_RAIL_WIDTH : 0 }}
-						className="flex min-h-0 flex-none overflow-x-clip"
+						className="absolute inset-y-0 left-0 flex w-[52px] flex-none overflow-x-clip"
 						onTransitionEnd={railPresence.onTransitionEnd}
 					>
 						{railPresence.mounted ? (
@@ -2383,6 +2465,7 @@ function DesktopWorkspaceLayout() {
 					<div
 						data-slot="sidebar-list-shell"
 						data-state={columnPresence.shown ? "open" : "closed"}
+						data-rail-offset={railPresence.shown || undefined}
 						data-resizing={resizing || undefined}
 						inert={!column ? true : undefined}
 						style={{ width: columnPresence.shown ? sideWidth : 0 }}

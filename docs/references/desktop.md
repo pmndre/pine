@@ -97,9 +97,11 @@ On Linux and Windows, `Ctrl` replaces `⌘` in all shortcuts. Drop a folder onto
 for you across connected machines.
 
 - **Top bar**: Left side leads with the sidebar button (`⌘B`), pinned beside the window buttons so
-  it doesn't jump between clicks. Its icon previews the next layout. Click it to cycle through all
-  four views — content only, sidebar, sidebar + favorites rail, rail only, and back (right-click to
-  jump straight to any state). Beside it sit **Back / Forward** history buttons (`⌘[` / `⌘]` on
+  it doesn't jump between clicks. Its icon previews the next layout. On desktop, click it to cycle
+  through all four views — content only, sidebar, sidebar + favorites rail, rail only, and back
+  (right-click to jump straight to any state). On narrow/mobile screens, dismissing the drawer keeps
+  the favorites rail pinned on the left, tapping the sidebar button in rail-only mode reopens the
+  drawer with the rail, and tapping it inside `sidebar + rail` hides both. Beside it sit **Back / Forward** history buttons (`⌘[` / `⌘]` on
   macOS, `Alt+←` / `Alt+→` on Windows/Linux, plus `⌃-` / `⌃⇧-` on macOS, mouse side buttons, macOS
   three-finger swipe, and right-click on either button for a searchable previous/next history list)
   and the borderless, responsive **activity monitor** (`!` needs you > `×` failed > green new answer

@@ -1720,13 +1720,99 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 
 /* Sidebar, favorites icon rail, and Attention drawer open/close transitions.
-   Outer shells animate width cleanly (disabled during live drag resize via `[data-resizing]`);
-   inner fixed-width surfaces slide and fade without text reflow. */
+   Outer sidebar/drawer shells animate width cleanly (disabled during live drag resize via `[data-resizing]`);
+   the favorites rail itself runs purely on the GPU compositor (`translate3d`, `scale3d`, `opacity`) without
+   per-frame `width` or `padding-left` layout reflow. */
 [data-slot="sidebar-shell"],
-[data-slot="favorites-rail-shell"],
-[data-slot="sidebar-list-shell"],
+[data-slot="favorites-rail-shell"]:not([data-rail-composited]):not([data-rail-mobile-sheet]),
 [data-slot="attention-drawer-shell"] {
 	transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="sidebar-list-shell"] {
+	will-change: transform;
+	transform: translate3d(0, 0, 0);
+	transition:
+		width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="sidebar-list-shell"][data-rail-offset] {
+	transform: translate3d(52px, 0, 0);
+}
+[data-slot="favorites-rail-shell"][data-rail-composited] {
+	width: 52px;
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="favorites-rail-shell"][data-rail-composited][data-state="closed"] {
+	opacity: 0;
+	pointer-events: none;
+	transform: translate3d(-100%, 0, 0);
+}
+[data-slot="favorites-rail-shell"][data-rail-composited][data-state="open"] {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+/* Mobile sidebar Sheet keeps a constant width (52px favorites rail + list, clamped so a tappable
+   backdrop strip remains on narrow phones) and slides via GPU `translate3d(-52px, 0, 0) <-> (0, 0, 0)`
+   so toggling the rail never animates `width` or reflows the conversation list. The outer popup is
+   visually transparent so the left 52px rail column and right 284px drawer surface can animate
+   independently: when the rail is already open (`3 <-> 2`), the rail stays completely stationary at
+   `x = 0` while only the right drawer glides out from behind its edge (`clip-path`). */
+[data-slot="sidebar"][data-mobile="true"] {
+	width: min(21rem, calc(100vw - 3rem));
+	background: transparent;
+	border-right: 0;
+	box-shadow: none;
+	overflow: visible;
+	transform: translate3d(-52px, 0, 0);
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transition:
+		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+		translate 200ms ease-in-out,
+		opacity 200ms ease-in-out;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"]) {
+	transform: translate3d(0, 0, 0);
+}
+/* When opening or dismissing the Sheet while the favorites rail stays open (`3 -> 2` / `2 -> 3`),
+   keep the outer popup (and its left 52px rail + toggle) pinned at `x = 0` with an imperceptible
+   opacity transition (`0.999 <-> 1`) so Base UI waits the full 200ms while only the right drawer
+   slides in/out behind the rail — preventing any duplicated rail sliding over the standalone rail. */
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] {
+	translate: 0 0;
+	opacity: 0.999;
+}
+[data-slot="mobile-sidebar-drawer-clip"] {
+	clip-path: polygon(-14px 0, calc(100% + 32px) 0, calc(100% + 32px) 100%, 0 100%, 0 48px, -14px 48px);
+}
+[data-slot="mobile-sidebar-drawer"] {
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transform: translate3d(0, 0, 0);
+	opacity: 1;
+	transition:
+		transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style] [data-slot="mobile-sidebar-drawer"],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] [data-slot="mobile-sidebar-drawer"] {
+	transform: translate3d(-100%, 0, 0);
+	opacity: 0;
+}
+/* Counter-translate the mobile header toggle by +52px while the Sheet sits at -52px so the cycle
+   button stays pinned to the exact same screen coordinate on every frame. */
+[data-slot="mobile-sidebar-lead"] {
+	will-change: transform;
+	transform: translate3d(52px, 0, 0);
+	transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-slot="mobile-sidebar-lead"][data-rail-state="open"] {
+	transform: translate3d(0, 0, 0);
 }
 [data-slot="sidebar-shell"][data-resizing],
 [data-slot="sidebar-list-shell"][data-resizing] {
@@ -1735,9 +1821,6 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="group-bar"][data-lead-animated],
 [data-slot="title-bar"][data-lead-animated] {
 	transition: margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-[data-slot="room"][data-rail-animated] {
-	transition: padding-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 [data-slot="group-bar"][data-resizing],
 [data-slot="title-bar"][data-resizing] {
@@ -1769,6 +1852,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="sidebar-list-inner"],
 [data-slot="attention-drawer-inner"] {
 	will-change: transform, opacity;
+	backface-visibility: hidden;
 	transition:
 		transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
 		opacity 160ms ease;
@@ -1780,6 +1864,15 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 [data-slot="favorites-rail-inner"][data-state="open"] {
 	opacity: 1;
 	transform: translate3d(0, 0, 0);
+}
+/* Composited rail shells already translate the full 52px strip straight on the GPU;
+   keep the inner rail unscaled and untransformed so avatars stay crisp and never squish. */
+[data-slot="favorites-rail-shell"][data-rail-composited] > [data-slot="favorites-rail-inner"],
+[data-slot="favorites-rail-shell"][data-rail-mobile-sheet] > [data-slot="favorites-rail-inner"] {
+	transform: none;
+}
+[data-slot="favorites-rail-shell"][data-rail-composited] > [data-slot="favorites-rail-inner"][data-state="closed"] {
+	opacity: 1;
 }
 [data-slot="sidebar-list-inner"][data-state="closed"] {
 	opacity: 0;
@@ -1828,6 +1921,9 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="composer-dock-morph"][data-morph-ready] [data-slot="composer-dock-dense"],
 	[data-slot="composer-dock-morph"][data-morph-ready][data-morph-dense] [data-slot="composer-dock-dense"],
 	[data-slot="sidebar-shell"],
+	[data-slot="sidebar"][data-mobile="true"],
+	[data-slot="mobile-sidebar-lead"],
+	[data-slot="mobile-sidebar-drawer"],
 	[data-slot="favorites-rail-shell"],
 	[data-slot="sidebar-list-shell"],
 	[data-slot="favorites-rail-inner"],
@@ -1837,8 +1933,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="attention-drawer-inner"],
 	[data-slot="group-bar"][data-lead-animated],
 	[data-slot="title-bar"][data-lead-animated],
-	[data-slot="lead-cluster"],
-	[data-slot="room"][data-rail-animated] {
+	[data-slot="lead-cluster"] {
 		transition: none;
 	}
 	[data-slot="pulse"], [data-slot="avatar-badge"][data-standing="working"],

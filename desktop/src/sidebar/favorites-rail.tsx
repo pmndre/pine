@@ -273,9 +273,8 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 			data-slot="favorites-rail"
 			aria-label="Favorites rail"
 			className={cn(
-				"flex min-h-0 w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none",
-				standalone ? "border-transparent" : "border-line-soft/80",
-				mobile ? "bg-muted/60" : "bg-transparent",
+				"flex min-h-0 w-[52px] flex-none flex-col items-center border-r pb-2 transition-colors duration-200 select-none bg-transparent",
+				standalone || mobile ? "border-transparent" : "border-line-soft/80",
 			)}
 		>
 			<ScrollArea className="-mt-2 min-h-0 w-full flex-1 *:data-[slot=scroll-area-scrollbar]:hidden">
@@ -332,7 +331,7 @@ export function FavoritesRail({ mobile, standalone, onActivate }: { mobile?: boo
 													reorder.isDragging && "scale-105 cursor-grabbing shadow-md ring-1 ring-ring/40",
 												)}
 												onClick={() => {
-													s.activateFavorite(fav);
+													s.activateFavorite(fav, { closed: standalone });
 													onActivate?.();
 												}}
 												onContextMenu={(e) => void onTileContextMenu(e, fav, index)}
