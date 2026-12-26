@@ -24,12 +24,11 @@ bridge through the same tunnel under the desktop app's rules (`MEDIA` in
 `desktop/electron/daemon.ts`) and handed to the page as bytes. Addresses are opened by the bridge,
 `http(s)` only, in a new tab with `noopener`.
 
-A paired computer is reached natively over `pine-control` + `pine-bulk`: the daemon's access host
-authenticates the paired Ed25519 key against `<home>/data/access/access.json` (`0600`), serves
-control-API calls and live `Bus` events in-process without exposing the daemon bearer token, and
-blocks local-only routes (`/access/migrate`). Older clients using the legacy `"ssh"` data channel
-are still accepted whenever `ssh2` is installed, running only `pine service` and forwarding only to
-the daemon's loopback port.
+A paired computer is reached natively over `pine-control` + `pine-bulk` (`pine-access-v2`,
+ADR 0014) for both pairing and paired sessions: the daemon's access host authenticates Ed25519 keys
+against `<home>/data/access/access.json` (`0600`), serves control-API calls and live `Bus` events
+in-process without exposing the daemon bearer token, and blocks local-only routes
+(`/access/migrate`). Direct `user@host` machines continue to use SSH over the WebSocket relay.
 
 ## Deploying it
 

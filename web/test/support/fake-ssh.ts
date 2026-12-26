@@ -4,6 +4,9 @@
 // on a loopback port of this computer.
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import net, { type AddressInfo } from "node:net";
+import type { NativeAccessClient, NativeConnectOptions, NativeInfo, NativePairOptions } from "../../src/native-access.ts";
+import { pairedFingerprint, type PairAnswer } from "../../src/pairing.ts";
+import type { NativeTransport, OpenNativeStream } from "../../src/peer.ts";
 import { PeerClosed, RelayClosed, SshRefused, type Channel, type Connection, type ConnectOptions, type OpenStream, type Transport } from "../../src/ssh.ts";
 
 export type Daemon = { port: number; token: string; seen: { method: string; url: string; auth?: string; host?: string; body: string }[]; stop(): Promise<void> };
@@ -121,8 +124,14 @@ export type Machine = {
 	answer(decision: "allow" | "refuse" | "expired", computerName?: string): void;
 	/** As a paired computer: what the meeting service makes of a browser that asks for it. */
 	meeting: "ok" | PeerClosed["reason"];
-	/** As a paired computer: the stand-in for the peer transport's opener (web/src/peer.ts). */
+	/** As a paired computer: the stand-in for the legacy peer transport's opener. */
 	peer(id: string): OpenStream;
+	/** As a paired computer: the stand-in for the native peer transport's opener (web/src/peer.ts). */
+	peerNative(id: string): OpenNativeStream;
+	/** As a paired computer: the stand-in for `connectNativeAccess`. */
+	connectNative(options: NativeConnectOptions): Promise<NativeAccessClient>;
+	/** As a paired computer: the stand-in for `pairNativeAccess`. */
+	pairNative(options: NativePairOptions): Promise<PairAnswer>;
 };
 
 /** The four digits the stand-in computer shows. */
@@ -156,10 +165,19 @@ export const fp = (c: string) => `SHA256:${c.repeat(43)}`;
 
 /** A transport that carries nothing: the stand-in connection never reads it, and only says where it went. */
 export type FakeTransport = Transport & { where: string };
+export type FakeNativeTransport = NativeTransport & { where: string };
 
 /** An opener of a transport that says it goes to `where` (the relay's address the bridge asked for). */
 export function fakeStream(where: string): OpenStream {
 	return async (): Promise<FakeTransport> => ({ where, write: async () => {}, onData: () => {}, ended: new Promise(() => {}), close: () => {} });
+}
+
+export function fakeNativeStream(where: string): OpenNativeStream {
+	return async (): Promise<FakeNativeTransport> => {
+		const control: Transport = { write: async () => {}, onData: () => {}, ended: new Promise(() => {}), close: () => {} };
+		const bulk = { send: async () => {}, onMessage: () => {}, close: () => {} };
+		return { where, control, bulk, close: () => {} };
+	};
 }
 
 /** A machine whose pine runs the daemon given, at its port on the loopback. */
@@ -186,6 +204,176 @@ export function fakeMachine(daemon: Daemon): Machine {
 		peer: (id) => async () => {
 			if (m.meeting !== "ok") throw new PeerClosed(m.meeting);
 			return fakeStream(`peer:${id}`)();
+		},
+		peerNative: (id) => async () => {
+			if (m.meeting !== "ok") throw new PeerClosed(m.meeting);
+			return fakeNativeStream(`peer:${id}`)();
+		},
+		async pairNative(options) {
+			const transport = (await options.open()) as FakeNativeTransport;
+			const expectedFp = options.hostFingerprint ?? pairedFingerprint(options.machineId);
+			m.connects.push({ url: transport.where, user: `pair.${options.secret}`, hostFingerprint: expectedFp });
+			if (expectedFp !== m.fingerprint) throw new SshRefused("host-key", "not the confirmed key", m.fingerprint);
+			m.keysOffered++;
+			const open = m.pairCode;
+			m.pairCode = undefined;
+			if (!open || options.secret !== open) return { ok: false, reason: "expired" };
+			m.pairings.push(options.name);
+			return new Promise<PairAnswer>((resolve) => {
+				let done = false;
+				const finish = (ans: PairAnswer) => {
+					if (done) return;
+					done = true;
+					options.signal?.removeEventListener("abort", onAbort);
+					resolve(ans);
+				};
+				const onAbort = () => finish({ ok: false, reason: "expired" });
+				if (options.signal?.aborted) return finish({ ok: false, reason: "expired" });
+				options.signal?.addEventListener("abort", onAbort, { once: true });
+				setTimeout(() => {
+					if (!done) options.onCode?.(DIGITS);
+				}, 1);
+				m.answer = (decision, computerName = "Studio Mac") => {
+					if (decision === "allow") {
+						m.authorized = true;
+						finish({ ok: true, name: computerName });
+					} else {
+						finish({ ok: false, reason: decision === "refuse" ? "refused" : "expired" });
+					}
+				};
+			});
+		},
+		async connectNative(options) {
+			const transport = (await options.open()) as FakeNativeTransport;
+			const expectedFp = options.hostFingerprint ?? pairedFingerprint(options.machineId);
+			m.connects.push({ url: transport.where, user: "pine", hostFingerprint: expectedFp });
+			if (expectedFp !== m.fingerprint) throw new SshRefused("host-key", "not the confirmed key", m.fingerprint);
+			m.keysOffered++;
+			if (!m.authorized) throw new SshRefused("not-authorized", "key refused");
+			m.open++;
+			let gone = false;
+			let ended!: () => void;
+			const closed = new Promise<void>((resolve) => (ended = resolve));
+			const eventAborts = new Set<AbortController>();
+			const cut = () => {
+				if (!gone) m.open--;
+				gone = true;
+				cuts.delete(cut);
+				for (const ac of eventAborts) ac.abort();
+				eventAborts.clear();
+				ended();
+			};
+			cuts.add(cut);
+			let parsedInfo: NativeInfo = {};
+			try {
+				const raw = JSON.parse(m.service.out.trim());
+				parsedInfo = { mode: raw.mode, home: raw.home, version: raw.version, started: raw.started };
+			} catch {}
+			return {
+				info: parsedInfo,
+				async ping() {
+					if (gone) throw new Error("closed");
+					return 1;
+				},
+				async probe() {
+					return !gone;
+				},
+				setPaused() {},
+				async request(req) {
+					if (gone) throw new Error("closed");
+					const res = await fetch(`http://127.0.0.1:${daemon.port}${req.url}`, {
+						method: req.method,
+						headers: {
+							authorization: `Bearer ${daemon.token}`,
+							...(req.body !== undefined ? { "content-type": "application/json" } : {}),
+						},
+						body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
+						signal: req.signal,
+					});
+					const body = new Uint8Array(await res.arrayBuffer());
+					return { status: res.status, type: res.headers.get("content-type") ?? "application/octet-stream", headers: Object.fromEntries(res.headers.entries()), body, viaBulk: false };
+				},
+				async call(method, url, body) {
+					if (gone) return { ok: false, status: 0, data: { error: "closed" } };
+					const res = await fetch(`http://127.0.0.1:${daemon.port}${url}`, {
+						method,
+						headers: {
+							authorization: `Bearer ${daemon.token}`,
+							...(body !== undefined ? { "content-type": "application/json" } : {}),
+						},
+						body: body !== undefined ? JSON.stringify(body) : undefined,
+					});
+					const text = await res.text();
+					let data: any = text;
+					try {
+						data = JSON.parse(text);
+					} catch {}
+					return { ok: res.ok, status: res.status, data };
+				},
+				async media(target) {
+					if (gone) throw new Error("closed");
+					const res = await fetch(`http://127.0.0.1:${daemon.port}${target}`, {
+						headers: { authorization: `Bearer ${daemon.token}` },
+					});
+					const bytes = new Uint8Array(await res.arrayBuffer());
+					return { type: res.headers.get("content-type") ?? "application/octet-stream", bytes, status: res.status, headers: Object.fromEntries(res.headers.entries()) };
+				},
+				async download(target, body) {
+					if (gone) throw new Error("closed");
+					const res = await fetch(`http://127.0.0.1:${daemon.port}${target}`, {
+						method: "POST",
+						headers: { authorization: `Bearer ${daemon.token}`, "content-type": "application/json" },
+						body: JSON.stringify(body),
+					});
+					const bytes = new Uint8Array(await res.arrayBuffer());
+					return { type: res.headers.get("content-type") ?? "application/octet-stream", bytes, disposition: res.headers.get("content-disposition") ?? undefined };
+				},
+				events(signal, on) {
+					const ac = new AbortController();
+					eventAborts.add(ac);
+					const onStop = () => ac.abort();
+					signal.addEventListener("abort", onStop, { once: true });
+					void (async () => {
+						try {
+							const res = await fetch(`http://127.0.0.1:${daemon.port}/events/stream`, {
+								headers: { authorization: `Bearer ${daemon.token}` },
+								signal: ac.signal,
+							});
+							if (!res.ok || !res.body) {
+								on.connection(false);
+								return;
+							}
+							on.connection(true);
+							const reader = res.body.getReader();
+							const dec = new TextDecoder();
+							let buf = "";
+							while (!ac.signal.aborted && !gone) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								buf += dec.decode(value, { stream: true });
+								let nl: number;
+								while ((nl = buf.indexOf("\n")) !== -1) {
+									const line = buf.slice(0, nl).trim();
+									buf = buf.slice(nl + 1);
+									if (line.startsWith("data:")) {
+										try {
+											on.batch([JSON.parse(line.slice(5).trim())]);
+										} catch {}
+									}
+								}
+							}
+						} catch {
+							// aborted or closed
+						} finally {
+							eventAborts.delete(ac);
+							signal.removeEventListener("abort", onStop);
+							on.connection(false);
+						}
+					})();
+				},
+				close: cut,
+				closed,
+			};
 		},
 		async connect(options) {
 			const transport = (await options.open()) as FakeTransport;

@@ -66,12 +66,39 @@ private func randomNonce() -> String {
 	return key.withUnsafeBytes { base64UrlEncode(Data($0)) }
 }
 
+/** Pairing mode carried in a native `pair` frame (`code` from QR/link, or `nearby` from Bonjour). */
+enum NativePairMode: String, Sendable {
+	case code
+	case nearby
+}
+
+/** Result of one native `pine-access-v2` pairing attempt over `pine-control`. */
+enum NativePairResult: Equatable, Sendable {
+	case allowed(name: String)
+	case refused
+	case expired
+	case notLetIn
+	case impostor
+	case nearbyService
+	case closed(beforeHello: Bool)
+	case cancelled
+	case failed(message: String)
+}
+
 private func clientTranscript(machineId: String, clientId: String, clientNonce: String, hostNonce: String) -> Data {
 	Data("pine-access-v2\nclient\n\(machineId)\n\(clientId)\n\(clientNonce)\n\(hostNonce)".utf8)
 }
 
 private func hostTranscript(machineId: String, clientId: String, hostNonce: String, clientNonce: String) -> Data {
 	Data("pine-access-v2\nhost\n\(machineId)\n\(clientId)\n\(hostNonce)\n\(clientNonce)".utf8)
+}
+
+private func pairTranscript(machineId: String, clientId: String, mode: NativePairMode, secret: String, clientNonce: String, hostNonce: String) -> Data {
+	Data("pine-access-v2\npair\n\(machineId)\n\(clientId)\n\(mode.rawValue)\n\(secret)\n\(clientNonce)\n\(hostNonce)".utf8)
+}
+
+private func hostPairTranscript(machineId: String, clientId: String, hostNonce: String, clientNonce: String) -> Data {
+	Data("pine-access-v2\npair-host\n\(machineId)\n\(clientId)\n\(hostNonce)\n\(clientNonce)".utf8)
 }
 
 private func encodeControlFrame(_ msg: [String: Any]) throws -> [UInt8] {
@@ -1203,5 +1230,163 @@ final class NativeAccessClient: @unchecked Sendable {
 			pair.close()
 			throw RemoteError("ssh", words.cut, passing: true)
 		}
+	}
+}
+
+/**
+ * Runs one native `pine-access-v2` pairing exchange over an open `NativeChannelPair`'s
+ * `pine-control` channel (`hello` -> `pair` -> `pair_code` -> `pair_end`).
+ * Always closes `pair` before returning.
+ */
+func pairNative(
+	pair: NativeChannelPair,
+	machineId: String,
+	mode: NativePairMode,
+	secret: String,
+	deviceName: String,
+	expectedService: String,
+	key: DeviceKey,
+	handshakeLimit: Duration = .seconds(15),
+	answerLimit: Duration = PAIR_WAIT,
+	cancel: ConnectCancel? = nil,
+	onCode: @Sendable (String, String?) -> Void
+) async -> NativePairResult {
+	if cancel?.isCancelled == true {
+		pair.close()
+		return .cancelled
+	}
+	final class PairGate: @unchecked Sendable {
+		private let lock = NSLock()
+		private var done = false
+		private var awaitingAnswer = false
+		private var cancelled = false
+		func finish() { lock.withLock { done = true } }
+		func enterAnswerWait() { lock.withLock { awaitingAnswer = true } }
+		func markCancelled() -> Bool {
+			lock.withLock {
+				if done { return false }
+				cancelled = true
+				return true
+			}
+		}
+		func shouldTimeoutHandshake() -> Bool { lock.withLock { !done && !awaitingAnswer } }
+		func shouldTimeoutAnswer() -> Bool { lock.withLock { !done } }
+		var isCancelled: Bool { lock.withLock { cancelled } }
+	}
+	let gate = PairGate()
+	cancel?.onCancel {
+		if gate.markCancelled() { pair.close() }
+	}
+	let handshakeTimer = Task.detached {
+		do { try await Task.sleep(for: handshakeLimit) } catch { return }
+		if gate.shouldTimeoutHandshake() { pair.close() }
+	}
+	var answerTimer: Task<Void, Never>?
+	defer {
+		gate.finish()
+		handshakeTimer.cancel()
+		answerTimer?.cancel()
+		pair.close()
+	}
+
+	var sawHello = false
+	do {
+		let reader = ControlFrameReader(pair.controlStream)
+		guard let hello = try await reader.next() else {
+			if gate.isCancelled || cancel?.isCancelled == true { return .cancelled }
+			return .closed(beforeHello: true)
+		}
+		sawHello = true
+		guard hello["t"] as? String == "hello",
+		      jsonInt(hello["v"]) == NATIVE_VERSION,
+		      let hostKeyB64 = hello["key"] as? String, !hostKeyB64.isEmpty,
+		      let hostNonce = hello["nonce"] as? String, !hostNonce.isEmpty,
+		      let hostBlob = Data(base64Encoded: hostKeyB64),
+		      parseEd25519Blob(hostBlob) != nil,
+		      blobKeyId(hostBlob) == machineId else {
+			return .impostor
+		}
+
+		let clientNonce = randomNonce()
+		let clientBlob: Data
+		let clientId: String
+		let sig: Data
+		do {
+			clientBlob = try key.publicKeyBlob()
+			clientId = try key.deviceId()
+			sig = try key.signEd25519(
+				pairTranscript(
+					machineId: machineId,
+					clientId: clientId,
+					mode: mode,
+					secret: secret,
+					clientNonce: clientNonce,
+					hostNonce: hostNonce
+				)
+			)
+		} catch {
+			return .failed(message: "\(error)")
+		}
+
+		let pairMsg: [String: Any] = [
+			"t": "pair",
+			"mode": mode.rawValue,
+			"secret": secret,
+			"key": clientBlob.base64EncodedString(),
+			"nonce": clientNonce,
+			"name": cleanName(deviceName),
+			"sig": base64UrlEncode(sig),
+		]
+		try await pair.sendControl(try encodeControlFrame(pairMsg))
+
+		var sawCode = false
+		while let msg = try await reader.next() {
+			if gate.isCancelled || cancel?.isCancelled == true { return .cancelled }
+			guard let t = msg["t"] as? String else { continue }
+			if t == "pair_code" {
+				guard !sawCode,
+				      let code = msg["code"] as? String,
+				      wholeMatch("[0-9]{4}", code) != nil,
+				      let hostSigB64Url = msg["sig"] as? String,
+				      let hostSig = base64UrlDecode(hostSigB64Url),
+				      verifyEd25519Blob(
+				      	hostBlob,
+				      	data: hostPairTranscript(machineId: machineId, clientId: clientId, hostNonce: hostNonce, clientNonce: clientNonce),
+				      	sig: hostSig
+				      ) else {
+					return .impostor
+				}
+				if mode == .nearby {
+					let announced = (msg["service"] as? String).flatMap { httpsOrigin($0)?.origin }
+					if announced != expectedService {
+						return .nearbyService
+					}
+				}
+				sawCode = true
+				gate.enterAnswerWait()
+				handshakeTimer.cancel()
+				answerTimer = Task.detached {
+					do { try await Task.sleep(for: answerLimit) } catch { return }
+					if gate.shouldTimeoutAnswer() { pair.close() }
+				}
+				let computer = cleanName(msg["computer"] as? String ?? "")
+				onCode(code, computer.isEmpty ? nil : computer)
+			} else if t == "pair_end" {
+				if msg["ok"] as? Bool == true {
+					let named = cleanName(msg["name"] as? String ?? "")
+					return .allowed(name: named.isEmpty ? YOUR_COMPUTER : named)
+				}
+				switch msg["reason"] as? String {
+				case "refused": return .refused
+				case "not_let_in": return .notLetIn
+				default: return .expired
+				}
+			}
+		}
+		if gate.isCancelled || cancel?.isCancelled == true { return .cancelled }
+		return .closed(beforeHello: false)
+	} catch {
+		if gate.isCancelled || cancel?.isCancelled == true { return .cancelled }
+		return .closed(beforeHello: !sawHello)
 	}
 }

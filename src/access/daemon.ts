@@ -1,5 +1,5 @@
 // Daemon-owned Remote Access service (`src/access/daemon.ts`, ADR 0014):
-// Hosts the WebRTC AccessHost (`pine-access-v2` + legacy `"ssh"` fallback), Bonjour nearby
+// Hosts the native WebRTC AccessHost (`pine-access-v2`), Bonjour nearby
 // announcer, and persistent store (`<home>/data/access/access.json`, mode `0600`) inside the Pine
 // daemon itself so mobile and web clients stay connected even when Pine Desktop is closed or on
 // headless machines (macOS/Linux/Windows).

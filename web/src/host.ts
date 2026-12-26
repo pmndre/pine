@@ -12,9 +12,16 @@ import { FUNNEL_PORTS, isFunnel } from "../relay/src/addresses.ts";
 import { CLOSE } from "../relay/src/relay.ts";
 import { daemonPath, type BridgeEvent } from "./protocol.ts";
 import { REMOTE_COMMAND } from "./remote-command.ts";
-import { connectNativeAccess, type NativeAccessClient, type NativeConnectOptions } from "./native-access.ts";
-import { askToPair, cleanName, deviceName, pairedFingerprint, PAIRED_USER, pairUser, type PairLink } from "./pairing.ts";
-import { NativeUnsupportedError, type OpenNativeStream } from "./peer.ts";
+import {
+	connectNativeAccess,
+	PairDroppedBeforeHello,
+	pairNativeAccess,
+	type NativeAccessClient,
+	type NativeConnectOptions,
+	type NativePairOptions,
+} from "./native-access.ts";
+import { cleanName, deviceName, pairedFingerprint, type PairAnswer, type PairLink } from "./pairing.ts";
+import type { OpenNativeStream } from "./peer.ts";
 import { generateKey, PeerClosed, publicKeyLine, RelayClosed, SshRefused, type Channel, type Connection, type ConnectOptions, type OpenStream } from "./ssh.ts";
 import { callDaemon, downloadOf, followEvents, loopbackEnd, mediaOf, runService, ServiceTrouble, type Daemon } from "./tunnel.ts";
 
@@ -31,19 +38,15 @@ export type WebBridgeDeps = {
 	/** The transport to a host and port through the relay: its WebSocket (ssh.ts `relayStream`). */
 	relay(host: string, port: number): OpenStream;
 	/**
-	 * The transport to a paired computer by its machine id: a data channel made through the meeting
-	 * service (peer.ts). Its opener throws `PeerClosed` when there is no way to it. None: a paired
-	 * computer cannot be reached from this browser, and saying so is all the bridge does.
-	 */
-	peer?(id: string): OpenStream;
-	/**
 	 * The native two-channel transport (`pine-control` + `pine-bulk`) to a paired computer by its
-	 * machine id (`peer.ts` `offerNative`). Tried first for paired computers; falls back to legacy
-	 * `peer` (`ssh`) only if the host rejects the native channels (`NativeUnsupportedError`).
+	 * machine id (`peer.ts` `offerNative`). None: a paired computer cannot be reached from this
+	 * browser, and saying so is all the bridge does.
 	 */
 	peerNative?(id: string): OpenNativeStream;
 	/** Native `pine-access-v2` connector (`native-access.ts` `connectNativeAccess`), or a stand-in. */
 	connectNative?(options: NativeConnectOptions): Promise<NativeAccessClient>;
+	/** Native `pine-access-v2` pairer (`native-access.ts` `pairNativeAccess`), or a stand-in. */
+	pairNative?(options: NativePairOptions): Promise<PairAnswer>;
 	/** The pairing link the address carried when the document loaded, already taken out of it (pairing.ts `takePairLink`). */
 	pairLink?: PairLink;
 	/**
@@ -307,10 +310,6 @@ export function webBridge(deps: WebBridgeDeps) {
 	/** What the owner calls a machine: the name kept for it, else for a paired computer "your computer", else for user@host its host's first label. */
 	const labelOf = (host: string) => kept.names[host] ?? (isPaired(host) ? YOUR_COMPUTER : parseHost(host).label);
 	const opener = (host: string): Pick<ConnectOptions, "open" | "user"> => {
-		if (isPaired(host)) {
-			if (!deps.peer) throw new Error(NO_PEER);
-			return { open: deps.peer(host.slice(PAIRED.length)), user: PAIRED_USER };
-		}
 		const { user, hostname, port } = parseHost(host);
 		return { open: deps.relay(hostname, port), user };
 	};
@@ -340,8 +339,8 @@ export function webBridge(deps: WebBridgeDeps) {
 	};
 
 	const now = () => (deps.now ?? Date.now)();
-	// The connection in use: either native two-channel (`pine-access-v2`) or legacy SSH + service channel + daemon tunnel.
-	let current: { host: string; connection?: Connection; service?: Channel; daemon?: Daemon; native?: NativeAccessClient; events?: AbortController } | undefined;
+	// The connection in use: either native two-channel (`pine-access-v2`), an in-flight pairing (`cancel`), or direct SSH (`user@host`).
+	let current: { host: string; connection?: Connection; service?: Channel; daemon?: Daemon; native?: NativeAccessClient; events?: AbortController; cancel?: () => void } | undefined;
 	// Preserved SSE cursor across reconnects to the same host (cleared on host switch, disconnect, forget, or stop).
 	let lastEventHost: string | undefined;
 	let lastEventId: number | undefined;
@@ -372,6 +371,7 @@ export function webBridge(deps: WebBridgeDeps) {
 	const letGo = async () => {
 		const c = current;
 		current = undefined;
+		c?.cancel?.();
 		c?.events?.abort();
 		setConnected(false);
 		c?.native?.close();
@@ -432,15 +432,14 @@ export function webBridge(deps: WebBridgeDeps) {
 		const identity = await key();
 		if (mine !== round) return "superseded";
 
-		// For paired computers, try native two-channel `pine-access-v2` first (zero SSH framing,
-		// zero daemon bearer token on the wire). Fall back to legacy `ssh` only if the host rejects
-		// the native channels (`NativeUnsupportedError`).
-		if (paired && deps.peerNative) {
-			const machineId = host.slice(PAIRED.length);
+		// Paired computers always connect over native two-channel `pine-access-v2` (zero SSH framing,
+		// zero daemon bearer token on the wire). Direct `user@host` machines use SSH below.
+		if (paired) {
 			const label = labelOf(host);
+			if (!deps.peerNative) return final({ status: "error", kind: "ssh", host, message: NO_PEER });
+			const machineId = host.slice(PAIRED.length);
 			const connectNative = deps.connectNative ?? connectNativeAccess;
-			let nativeClient: NativeAccessClient | undefined;
-			let fallbackLegacy = false;
+			let nativeClient: NativeAccessClient;
 			try {
 				nativeClient = await connectNative({
 					open: deps.peerNative(machineId),
@@ -450,47 +449,40 @@ export function webBridge(deps: WebBridgeDeps) {
 				});
 			} catch (e) {
 				if (mine !== round) return "superseded";
-				if (e instanceof NativeUnsupportedError && deps.peer) {
-					fallbackLegacy = true;
-				} else {
-					if (e instanceof SshRefused && e.reason === "host-key")
-						return final({ status: "error", kind: "ssh", host, fingerprint: e.hostFingerprint, changed: true, message: `The host key of ${label} changed: it was ${known ?? "none"}, it is now ${e.hostFingerprint ?? "unknown"}. Someone may stand between this browser and ${label}. Forget it here, then open Pine on ${label} and add this device again.` });
-					if (e instanceof SshRefused) return final({ status: "error", kind: "ssh", host, message: notKnown(label) });
-					if (e instanceof PeerClosed) return passing(peerTrouble(label, e.reason));
-					return passing(`Could not connect to ${label}. ${e instanceof Error ? e.message : String(e)}`);
-				}
+				if (e instanceof SshRefused && e.reason === "host-key")
+					return final({ status: "error", kind: "ssh", host, fingerprint: e.hostFingerprint, changed: true, message: `The host key of ${label} changed: it was ${known ?? "none"}, it is now ${e.hostFingerprint ?? "unknown"}. Someone may stand between this browser and ${label}. Forget it here, then open Pine on ${label} and add this device again.` });
+				if (e instanceof SshRefused) return final({ status: "error", kind: "ssh", host, message: notKnown(label) });
+				if (e instanceof PeerClosed) return passing(peerTrouble(label, e.reason));
+				return passing(`Could not connect to ${label}. ${e instanceof Error ? e.message : String(e)}`);
 			}
-			if (nativeClient) {
-				if (mine !== round) {
-					nativeClient.close();
-					return "superseded";
-				}
-				if (lastEventHost !== host) {
-					lastEventHost = host;
-					lastEventId = undefined;
-				}
-				if (deps.hidden?.()) nativeClient.setPaused?.(true);
-				const held: NonNullable<typeof current> = (current = { host, native: nativeClient });
-				const info = nativeClient.info;
-				const started = info.started === true || (typeof info.started === "string" && info.started.length > 0);
-				setState({ status: "ready", mode: `on ${label}`, started, home: `${label}:${String(info.home ?? "~/.pine")}`, version: typeof info.version === "string" ? info.version : undefined, from: `paired ${label}`, host, label });
-				const events = (held.events = new AbortController());
-				const lost = () => {
-					if (current === held) void reconnect(host);
-				};
-				void nativeClient.closed.then(lost);
-				nativeClient.events(events.signal, {
-					after: lastEventId,
-					onLastId: (id) => {
-						if (lastEventHost === host) lastEventId = id;
-					},
-					batch: (b) => emit("events", b),
-					connection: setConnected,
-					lost: (times) => (times >= STREAM_LOSSES ? (lost(), true) : false),
-				});
-				return "ready";
+			if (mine !== round) {
+				nativeClient.close();
+				return "superseded";
 			}
-			if (!fallbackLegacy) return passing(`Could not connect to ${label}.`);
+			if (lastEventHost !== host) {
+				lastEventHost = host;
+				lastEventId = undefined;
+			}
+			if (deps.hidden?.()) nativeClient.setPaused?.(true);
+			const held: NonNullable<typeof current> = (current = { host, native: nativeClient });
+			const info = nativeClient.info;
+			const started = info.started === true || (typeof info.started === "string" && info.started.length > 0);
+			setState({ status: "ready", mode: `on ${label}`, started, home: `${label}:${String(info.home ?? "~/.pine")}`, version: typeof info.version === "string" ? info.version : undefined, from: `paired ${label}`, host, label });
+			const events = (held.events = new AbortController());
+			const lost = () => {
+				if (current === held) void reconnect(host);
+			};
+			void nativeClient.closed.then(lost);
+			nativeClient.events(events.signal, {
+				after: lastEventId,
+				onLastId: (id) => {
+					if (lastEventHost === host) lastEventId = id;
+				},
+				batch: (b) => emit("events", b),
+				connection: setConnected,
+				lost: (times) => (times >= STREAM_LOSSES ? (lost(), true) : false),
+			});
+			return "ready";
 		}
 
 		let connection: Connection;
@@ -499,15 +491,6 @@ export function webBridge(deps: WebBridgeDeps) {
 			connection = await deps.connect({ ...opener(host), key: identity, hostFingerprint: known ?? "none" });
 		} catch (e) {
 			if (mine !== round) return "superseded";
-			if (paired) {
-				// A paired computer's key came from its link and is never asked about: another one is refused for good.
-				if (e instanceof SshRefused && e.reason === "host-key")
-					return final({ status: "error", kind: "ssh", host, fingerprint: e.hostFingerprint, changed: true, message: `The host key of ${labelOf(host)} changed: it was ${known ?? "none"}, it is now ${e.hostFingerprint ?? "unknown"}. Someone may stand between this browser and ${labelOf(host)}. Forget it here, then open Pine on ${labelOf(host)} and add this device again.` });
-				if (e instanceof SshRefused) return final({ status: "error", kind: "ssh", host, message: notKnown(labelOf(host)) });
-				if (e instanceof PeerClosed) return passing(peerTrouble(labelOf(host), e.reason));
-				if (e instanceof Error && e.message === NO_PEER) return final({ status: "error", kind: "ssh", host, message: NO_PEER });
-				return passing(`Could not connect to ${labelOf(host)}. ${e instanceof Error ? e.message : String(e)}`);
-			}
 			if (e instanceof SshRefused && e.reason === "host-key" && e.hostFingerprint) {
 				const seen = e.hostFingerprint;
 				if (known)
@@ -627,46 +610,39 @@ export function webBridge(deps: WebBridgeDeps) {
 		const name = deviceName(deps.userAgent ?? "");
 		const stop = (message: string) => mine === round && setState({ status: "error", kind: "ssh", message });
 		setState({ status: "starting", pairing: { name } });
-		let connection: Connection;
+		const peerNative = deps.peerNative;
+		if (!peerNative) return stop(`Could not reach your computer to pair with it. ${NO_PEER}`);
+		const identity = await key();
+		if (mine !== round) return;
+		const ac = new AbortController();
+		const held = (current = { host, cancel: () => ac.abort() });
+		const runPair = deps.pairNative ?? pairNativeAccess;
+		const attempt = () =>
+			runPair({
+				open: peerNative(link.id),
+				machineId: link.id,
+				hostFingerprint: pairedFingerprint(link.id),
+				mode: "code",
+				secret: link.code,
+				name,
+				key: identity,
+				signal: ac.signal,
+				onCode: (code, computer) => mine === round && setState({ status: "starting", pairing: { code, name, ...(computer ? { computer } : {}) } }),
+			});
+		let answer: PairAnswer;
 		try {
-			const peer = deps.peer;
-			if (!peer) throw new Error(NO_PEER);
-			// Whether the channel opened, and whether the computer sent a byte over it. One that ended
-			// before the computer said anything (it can let go of a channel that is slow to reach it)
-			// never got to authentication: the link's one-time code is unused, and one more session may try it.
-			let opened = false;
-			let heard = false;
-			const open: OpenStream = async () => {
-				const transport = await peer(link.id)();
-				opened = true;
-				return { ...transport, onData: (next) => transport.onData((bytes) => ((heard = true), next(bytes))) };
-			};
-			const identity = await key();
-			if (mine !== round) return;
-			const attempt = () => {
-				opened = heard = false;
-				return deps.connect({ open, user: pairUser(link.code), key: identity, hostFingerprint: pairedFingerprint(link.id) });
-			};
 			try {
-				connection = await attempt();
+				answer = await attempt();
 			} catch (e) {
-				if (!opened || heard || e instanceof SshRefused || mine !== round) throw e;
-				connection = await attempt();
+				// If the peer channel closed before `hello` arrived, the one-time code was never sent: retry once.
+				if (!(e instanceof PairDroppedBeforeHello) || mine !== round) throw e;
+				answer = await attempt();
 			}
 		} catch (e) {
 			if (e instanceof SshRefused && e.reason === "host-key") return stop("The computer that answered is not the one this pairing link names: nothing was trusted. Open Pine on your computer and add this device again.");
 			if (e instanceof SshRefused) return stop(PAIR_EXPIRED);
 			if (e instanceof PeerClosed) return stop(PAIR_TROUBLE[e.reason]);
 			return stop(`Could not reach your computer to pair with it. ${e instanceof Error ? e.message : String(e)}`);
-		}
-		if (mine !== round) return void connection.close().catch(() => {});
-		// An unanswered pairing is a live SSH session too. A disconnect or another dial must close it.
-		const held = (current = { host, connection });
-		let answer: Awaited<ReturnType<typeof askToPair>>;
-		try {
-			answer = await askToPair(connection, name, (code, computer) => mine === round && setState({ status: "starting", pairing: { code, name, ...(computer ? { computer } : {}) } }));
-		} catch (e) {
-			return stop(`The pairing with your computer did not go through. ${e instanceof Error ? e.message : String(e)}`);
 		} finally {
 			if (current === held) void letGo();
 		}

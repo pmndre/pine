@@ -2,6 +2,7 @@
 // Runs directly over WebRTC's DTLS-encrypted SCTP channels (`pine-control` + `pine-bulk`) using
 // WebCrypto Ed25519 (zero pure-JS SSH crypto, zero daemon bearer token on the wire). Works in both
 // browsers and Node 22+ without Node-only imports.
+import { YOUR_COMPUTER } from "../../desktop/src/machines.ts";
 import {
 	BULK_ACK_STEP,
 	BULK_CHUNK_MAX,
@@ -16,16 +17,19 @@ import {
 	MAX_INFLIGHT,
 	NATIVE_PROTOCOL_VERSION,
 	type NativeInfo,
+	type NativePairMode,
 	clientTranscript,
 	decodeBulkFrame,
 	encodeBulkFrame,
 	encodeControlFrame,
+	hostPairTranscript,
 	hostTranscript,
+	pairTranscript,
 	parseEd25519Blob,
 	parseHeaders,
 } from "../../src/access/native-codec.ts";
-import { pairedFingerprint } from "./pairing.ts";
-import { NativeUnsupportedError, type NativeTransport, type OpenNativeStream } from "./peer.ts";
+import { cleanName, pairedFingerprint, type PairAnswer } from "./pairing.ts";
+import type { NativeTransport, OpenNativeStream } from "./peer.ts";
 import { daemonPath, MEDIA_MAX } from "./protocol.ts";
 import { base64, publicKeyBlob, SshRefused } from "./ssh.ts";
 import { CALL_MS, gunzipBounded, MediaRefused } from "./tunnel.ts";
@@ -42,11 +46,14 @@ export {
 	MAX_CONTROL_FRAME,
 	NATIVE_PROTOCOL_VERSION,
 	type NativeInfo,
+	type NativePairMode,
 	clientTranscript,
 	decodeBulkFrame,
 	encodeBulkFrame,
 	encodeControlFrame,
+	hostPairTranscript,
 	hostTranscript,
+	pairTranscript,
 	parseEd25519Blob,
 };
 
@@ -316,7 +323,6 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 
 		void transport.control.ended.then((reason) => {
 			if (closed) return;
-			if (!settled && reason instanceof NativeUnsupportedError) return close(reason);
 			if (!settled) return close(reason ?? new Error("The connection to the computer closed before authentication finished."));
 			close(reason);
 		});
@@ -951,6 +957,155 @@ export async function connectNativeAccess(options: NativeConnectOptions): Promis
 			(err) => close(err),
 		);
 
+		transport.control.onData((bytes) => reader.push(bytes));
+	});
+}
+
+/** Thrown by `pairNativeAccess` when the peer channel closed before `hello` arrived (one-time code unused). */
+export class PairDroppedBeforeHello extends Error {
+	constructor() {
+		super("The connection to the computer closed before pairing started.");
+		this.name = "PairDroppedBeforeHello";
+	}
+}
+
+export type NativePairOptions = {
+	open: OpenNativeStream;
+	machineId: string;
+	hostFingerprint?: string;
+	mode?: NativePairMode;
+	secret: string;
+	name: string;
+	key: CryptoKeyPair;
+	onCode?: (code: string, computer?: string, service?: string) => void;
+	signal?: AbortSignal;
+	timeoutMs?: number;
+};
+
+/**
+ * Runs one native pairing exchange over `pine-control` (`hello` -> `pair` -> `pair_code` -> `pair_end`).
+ * Verifies the host's pinned Ed25519 key (`machineId`) before sending anything, and verifies the
+ * host's signature on `pair_code`. Throws `SshRefused("host-key")` on impostor, and
+ * `PairDroppedBeforeHello` if the channel ended before `hello` so the caller can retry once.
+ */
+export async function pairNativeAccess(options: NativePairOptions): Promise<PairAnswer> {
+	if (options.signal?.aborted) return { ok: false, reason: "expired" };
+	const transport = await options.open();
+	if (options.signal?.aborted) {
+		transport.close();
+		return { ok: false, reason: "expired" };
+	}
+	const clientBlob = await exportPublicKeyBlob(options.key.publicKey);
+	const clientId = await blobKeyId(clientBlob);
+	const clientNonce = randomNonce();
+	const mode: NativePairMode = options.mode ?? "code";
+	const expectedFp = options.hostFingerprint ?? pairedFingerprint(options.machineId);
+	const handshakeMs = options.timeoutMs ?? AUTH_TIMEOUT_MS;
+
+	return new Promise<PairAnswer>((resolve, reject) => {
+		let done = false;
+		let sawHello = false;
+		let hostBlob: Uint8Array | undefined;
+		let hostNonce: string | undefined;
+		let hostSeenFp: string | undefined;
+		let queue = Promise.resolve();
+
+		const finish = (outcome: PairAnswer | Error) => {
+			if (done) return;
+			done = true;
+			clearTimeout(handshakeTimer);
+			options.signal?.removeEventListener("abort", onAbort);
+			try {
+				transport.close();
+			} catch {}
+			if (outcome instanceof Error) reject(outcome);
+			else resolve(outcome);
+		};
+
+		const onAbort = () => finish({ ok: false, reason: "expired" });
+		options.signal?.addEventListener("abort", onAbort, { once: true });
+
+		const handshakeTimer = setTimeout(() => {
+			finish(sawHello ? { ok: false, reason: "expired" } : new PairDroppedBeforeHello());
+		}, handshakeMs);
+
+		void transport.control.ended.then(() => {
+			if (done) return;
+			finish(sawHello ? { ok: false, reason: "expired" } : new PairDroppedBeforeHello());
+		});
+
+		const handleFrame = async (msg: Record<string, unknown>) => {
+			if (done) return;
+			const t = msg.t;
+			if (t === "hello" && !sawHello) {
+				sawHello = true;
+				if (msg.v !== NATIVE_PROTOCOL_VERSION || typeof msg.key !== "string" || typeof msg.nonce !== "string") {
+					return finish(new SshRefused("host-key", "Unexpected pairing hello from computer."));
+				}
+				const blob = base64Decode(msg.key);
+				if (!blob || !parseEd25519Blob(blob)) {
+					return finish(new SshRefused("host-key", "Computer sent an invalid Ed25519 host key."));
+				}
+				const actualId = await blobKeyId(blob);
+				if (done) return;
+				hostSeenFp = pairedFingerprint(actualId);
+				if (actualId !== options.machineId || hostSeenFp !== expectedFp) {
+					return finish(new SshRefused("host-key", "Computer host key did not match the pairing link.", hostSeenFp));
+				}
+				hostBlob = blob;
+				hostNonce = msg.nonce;
+				const sig = await signEd25519(
+					options.key.privateKey,
+					pairTranscript(options.machineId, clientId, mode, options.secret, clientNonce, hostNonce),
+				);
+				if (done) return;
+				await transport.control.write(
+					encodeControlFrame({
+						t: "pair",
+						mode,
+						secret: options.secret,
+						key: base64(clientBlob),
+						nonce: clientNonce,
+						name: cleanName(options.name),
+						sig: base64UrlEncode(sig),
+					}),
+				);
+				return;
+			}
+			if (t === "pair_code") {
+				if (!hostBlob || !hostNonce || typeof msg.code !== "string" || !/^\d{4}$/.test(msg.code) || typeof msg.sig !== "string") {
+					return finish(new SshRefused("host-key", "Malformed pairing confirmation from computer.", hostSeenFp));
+				}
+				const hostSig = base64UrlDecode(msg.sig);
+				if (!hostSig) {
+					return finish(new SshRefused("host-key", "Malformed host signature in pairing confirmation.", hostSeenFp));
+				}
+				const ok = await verifyEd25519Blob(hostBlob, hostPairTranscript(options.machineId, clientId, hostNonce, clientNonce), hostSig);
+				if (done) return;
+				if (!ok) {
+					return finish(new SshRefused("host-key", "Computer failed to prove possession of its host key.", hostSeenFp));
+				}
+				clearTimeout(handshakeTimer);
+				const computer = (typeof msg.computer === "string" && cleanName(msg.computer)) || undefined;
+				const service = typeof msg.service === "string" ? msg.service : undefined;
+				options.onCode?.(msg.code, computer, service);
+				return;
+			}
+			if (t === "pair_end") {
+				if (msg.ok === true) {
+					return finish({ ok: true, name: cleanName(typeof msg.name === "string" ? msg.name : "") || YOUR_COMPUTER });
+				}
+				return finish({ ok: false, reason: msg.reason === "refused" ? "refused" : "expired" });
+			}
+		};
+
+		const reader = new ControlFrameReader(
+			(msg) => {
+				if (done) return;
+				queue = queue.then(() => handleFrame(msg)).catch((e) => finish(e instanceof Error ? e : new Error(String(e))));
+			},
+			() => finish(sawHello ? { ok: false, reason: "expired" } : new PairDroppedBeforeHello()),
+		);
 		transport.control.onData((bytes) => reader.push(bytes));
 	});
 }

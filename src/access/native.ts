@@ -3,7 +3,7 @@
 // SSH-in-SCTP framing or double encryption. Mutual Ed25519 authentication binds the session to the
 // existing host and paired device keys in `AccessStore`, and the daemon bearer token never leaves
 // the host. No Electron and no ssh2 here, so it runs under plain Node and in the Pine daemon.
-import { createPublicKey, randomBytes, verify } from "node:crypto";
+import { createPublicKey, randomBytes, sign as cryptoSign, verify } from "node:crypto";
 import http from "node:http";
 import type { Duplex } from "node:stream";
 import { loopbackEnd } from "../remote.ts";
@@ -23,16 +23,32 @@ import {
 	NATIVE_PROTOCOL_VERSION,
 	INLINE_LIMIT,
 	type NativeInfo,
+	type NativePairMode,
 	clientTranscript,
 	decodeBulkFrame,
 	encodeBulkFrame,
 	encodeControlFrame,
+	hostPairTranscript,
 	hostTranscript,
+	pairTranscript,
 	parseEd25519Blob,
 } from "./native-codec.ts";
+import type { NativePairingHandler } from "./pairing.ts";
 import type { BulkChannel } from "./peer.ts";
-import { AUTH_TIMEOUT_MS, MAX_CONNECTIONS, type SessionEvent } from "./server.ts";
-import { type AccessStore, keyId } from "./store.ts";
+import { type AccessStore, keyId, newEd25519Key, parseOpenSshEd25519 } from "./store.ts";
+
+/** How long a peer connection has to authenticate or start pairing before being dropped. */
+export const AUTH_TIMEOUT_MS = 20_000;
+/** Maximum simultaneous live peer connections served by one host. */
+export const MAX_CONNECTIONS = 8;
+
+/** A session that began or ended, for a list that says "connected now". `tag` is what `accept` was handed. */
+export interface SessionEvent {
+	kind: "connected" | "left";
+	id: string;
+	at: Date;
+	tag?: unknown;
+}
 
 export {
 	BULK_ACK_STEP,
@@ -46,11 +62,14 @@ export {
 	MAX_CONTROL_FRAME,
 	NATIVE_PROTOCOL_VERSION,
 	type NativeInfo,
+	type NativePairMode,
 	clientTranscript,
 	decodeBulkFrame,
 	encodeBulkFrame,
 	encodeControlFrame,
+	hostPairTranscript,
 	hostTranscript,
+	pairTranscript,
 	parseEd25519Blob,
 };
 
@@ -552,6 +571,8 @@ export function inProcessDaemonBackend(bus: Bus, daemon: () => Promise<string>):
 export interface NativeAccessServerOptions {
 	store: AccessStore;
 	backend: NativeBackend;
+	/** Optional native pairing handler (`createPairing(...).handler`) for `pair` frames on `pine-control`. */
+	pairing?: NativePairingHandler;
 	authTimeoutMs?: number;
 	maxConnections?: number;
 	report?: (event: SessionEvent) => void;
@@ -620,8 +641,17 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 			let closed = false;
 			let reported = false;
 			let authHandled = false;
+			let pairAbort: AbortController | undefined;
+			let closeTimer: ReturnType<typeof setTimeout> | undefined;
 			let nextStreamId = 0;
 			const hostNonce = randomBytes(32).toString("base64url");
+
+			const finishSoon = () => {
+				if (closed || closeTimer) return;
+				clearTimeout(authTimer);
+				closeTimer = setTimeout(shutdown, 2_000);
+				closeTimer.unref?.();
+			};
 
 			const sendControl = (msg: Record<string, unknown>) => {
 				if (closed || control.destroyed) return;
@@ -683,6 +713,12 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 				if (closed) return;
 				closed = true;
 				clearTimeout(authTimer);
+				if (closeTimer) {
+					clearTimeout(closeTimer);
+					closeTimer = undefined;
+				}
+				pairAbort?.abort();
+				pairAbort = undefined;
 				for (const ac of entry.inflight.values()) ac.abort();
 				entry.inflight.clear();
 				for (const st of incomingBodies.values()) st.reject?.(new Error("connection closed"));
@@ -1000,6 +1036,66 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 				options.report?.({ kind: "connected", id: device.id, at: new Date(), tag });
 			};
 
+			const handlePair = async (msg: Record<string, unknown>) => {
+				if (authHandled) return;
+				authHandled = true;
+				const mode: NativePairMode | undefined = msg.mode === "code" || msg.mode === "nearby" ? msg.mode : undefined;
+				const secret = typeof msg.secret === "string" ? msg.secret : "";
+				const keyB64 = typeof msg.key === "string" ? msg.key : "";
+				const clientNonce = typeof msg.nonce === "string" ? msg.nonce : "";
+				const name = typeof msg.name === "string" ? msg.name : "";
+				const sigB64Url = typeof msg.sig === "string" ? msg.sig : "";
+				const rejectPair = (reason: "refused" | "expired" | "not_let_in") => {
+					sendControl({ t: "pair_end", ok: false, reason });
+					finishSoon();
+				};
+				if (!mode || !options.pairing || !keyB64 || !clientNonce || clientNonce.length > 128 || !sigB64Url) {
+					return rejectPair(mode === "nearby" ? "not_let_in" : "expired");
+				}
+				const clientBlob = Buffer.from(keyB64, "base64");
+				if (!parseEd25519Blob(clientBlob)) {
+					return rejectPair(mode === "nearby" ? "not_let_in" : "expired");
+				}
+				const clientId = keyId(clientBlob);
+				const clientSig = Buffer.from(sigB64Url, "base64url");
+				const expected = pairTranscript(machineId, clientId, mode, secret, clientNonce, hostNonce);
+				if (!verifyEd25519Blob(clientBlob, expected, clientSig)) {
+					return rejectPair(mode === "nearby" ? "not_let_in" : "expired");
+				}
+				const ac = new AbortController();
+				pairAbort = ac;
+				const admitted = options.pairing.handle(
+					{ mode, secret, clientKey: clientBlob, name },
+					({ code, computer, service }) => {
+						const hostSig = options.store.sign(hostPairTranscript(machineId, clientId, hostNonce, clientNonce));
+						sendControl({
+							t: "pair_code",
+							code,
+							computer,
+							service,
+							sig: hostSig.toString("base64url"),
+						});
+					},
+					ac.signal,
+				);
+				if (!admitted) {
+					pairAbort = undefined;
+					return rejectPair(mode === "nearby" ? "not_let_in" : "expired");
+				}
+				clearTimeout(authTimer);
+				entry.deviceId = admitted.id;
+				reported = true;
+				options.report?.({ kind: "connected", id: admitted.id, at: new Date(), tag });
+				const result = await admitted.outcome;
+				if (closed) return;
+				if (result.ok) {
+					sendControl({ t: "pair_end", ok: true, name: result.name });
+				} else {
+					sendControl({ t: "pair_end", ok: false, reason: result.reason });
+				}
+				finishSoon();
+			};
+
 			const reader = new ControlFrameReader(
 				(msg) => {
 					if (closed) return;
@@ -1011,7 +1107,9 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 					if (!entry.authenticated) {
 						if (t === "auth") {
 							void handleAuth(msg);
-						} else {
+						} else if (t === "pair") {
+							void handlePair(msg);
+						} else if (!authHandled) {
 							sendControl({ t: "auth_err", code: "refused", error: "authenticate first" });
 							setImmediate(shutdown);
 						}
@@ -1079,6 +1177,20 @@ export function createNativeAccessServer(options: NativeAccessServerOptions): Na
 export interface NativeClientKey {
 	publicBlob: Buffer;
 	sign(data: Uint8Array): Buffer;
+}
+
+/** Builds a `NativeClientKey` from an OpenSSH `ssh-ed25519` private key PEM. */
+export function clientKeyFromPem(pem: string): NativeClientKey {
+	const { privateKey, publicBlob } = parseOpenSshEd25519(pem);
+	return {
+		publicBlob,
+		sign: (data) => cryptoSign(null, data, privateKey),
+	};
+}
+
+/** Generates a fresh Ed25519 `NativeClientKey` (for tests and stand-ins). */
+export function newNativeClientKey(): NativeClientKey {
+	return clientKeyFromPem(newEd25519Key().private);
 }
 
 export interface NativeClientResponse {
@@ -1461,5 +1573,123 @@ export function connectNativeAccess(
 			(err) => close(err),
 		);
 		control.on("data", (chunk: Buffer) => clientReader.push(chunk));
+	});
+}
+
+export interface NativePairClientOptions {
+	machineId: string;
+	mode: NativePairMode;
+	secret: string;
+	name: string;
+	key: NativeClientKey;
+	onCode?: (info: { code: string; computer?: string; service?: string }) => void;
+	timeoutMs?: number;
+	signal?: AbortSignal;
+}
+
+export type NativePairClientResult =
+	| { ok: true; name: string }
+	| { ok: false; reason: "refused" | "expired" | "not_let_in" | "impostor" | "closed" | "cancelled"; beforeHello?: boolean };
+
+/** Runs one native pairing exchange over `pine-control` (`hello` -> `pair` -> `pair_code` -> `pair_end`). */
+export function pairNativeAccess(control: Duplex, options: NativePairClientOptions): Promise<NativePairClientResult> {
+	return new Promise<NativePairClientResult>((resolve) => {
+		let done = false;
+		let sawHello = false;
+		let hostBlob: Buffer | undefined;
+		let hostNonce: string | undefined;
+		const clientNonce = randomBytes(32).toString("base64url");
+		const clientId = keyId(options.key.publicBlob);
+
+		const finish = (result: NativePairClientResult) => {
+			if (done) return;
+			done = true;
+			clearTimeout(handshakeTimer);
+			options.signal?.removeEventListener("abort", onAbort);
+			try {
+				control.destroy();
+			} catch {}
+			resolve(result);
+		};
+
+		const onAbort = () => finish({ ok: false, reason: "cancelled", ...(sawHello ? {} : { beforeHello: true }) });
+		if (options.signal?.aborted) {
+			finish({ ok: false, reason: "cancelled", beforeHello: true });
+			return;
+		}
+		options.signal?.addEventListener("abort", onAbort, { once: true });
+
+		const handshakeTimer = setTimeout(
+			() => finish({ ok: false, reason: "closed", ...(sawHello ? {} : { beforeHello: true }) }),
+			options.timeoutMs ?? AUTH_TIMEOUT_MS,
+		);
+
+		control.once("close", () => finish({ ok: false, reason: "closed", ...(sawHello ? {} : { beforeHello: true }) }));
+		control.on("error", () => finish({ ok: false, reason: "closed", ...(sawHello ? {} : { beforeHello: true }) }));
+
+		const reader = new ControlFrameReader(
+			(msg) => {
+				if (done) return;
+				const t = msg.t;
+				if (t === "hello" && !sawHello) {
+					sawHello = true;
+					if (msg.v !== NATIVE_PROTOCOL_VERSION || typeof msg.key !== "string" || typeof msg.nonce !== "string") {
+						return finish({ ok: false, reason: "impostor" });
+					}
+					const blob = Buffer.from(msg.key, "base64");
+					if (!parseEd25519Blob(blob) || keyId(blob) !== options.machineId) {
+						return finish({ ok: false, reason: "impostor" });
+					}
+					hostBlob = blob;
+					hostNonce = msg.nonce;
+					const sig = options.key.sign(pairTranscript(options.machineId, clientId, options.mode, options.secret, clientNonce, hostNonce));
+					try {
+						control.write(
+							encodeControlFrame({
+								t: "pair",
+								mode: options.mode,
+								secret: options.secret,
+								key: options.key.publicBlob.toString("base64"),
+								nonce: clientNonce,
+								name: options.name,
+								sig: sig.toString("base64url"),
+							}),
+						);
+					} catch {
+						finish({ ok: false, reason: "closed" });
+					}
+					return;
+				}
+				if (t === "pair_code") {
+					if (!hostBlob || !hostNonce || typeof msg.code !== "string" || typeof msg.sig !== "string") {
+						return finish({ ok: false, reason: "impostor" });
+					}
+					const hostSig = Buffer.from(msg.sig, "base64url");
+					if (!verifyEd25519Blob(hostBlob, hostPairTranscript(options.machineId, clientId, hostNonce, clientNonce), hostSig)) {
+						return finish({ ok: false, reason: "impostor" });
+					}
+					clearTimeout(handshakeTimer);
+					try {
+						options.onCode?.({
+							code: msg.code,
+							computer: typeof msg.computer === "string" ? msg.computer : undefined,
+							service: typeof msg.service === "string" ? msg.service : undefined,
+						});
+					} catch {
+						return finish({ ok: false, reason: "cancelled" });
+					}
+					return;
+				}
+				if (t === "pair_end") {
+					if (msg.ok === true) {
+						return finish({ ok: true, name: typeof msg.name === "string" ? msg.name : "" });
+					}
+					const reason = msg.reason === "refused" || msg.reason === "expired" || msg.reason === "not_let_in" ? msg.reason : "refused";
+					return finish({ ok: false, reason });
+				}
+			},
+			() => finish({ ok: false, reason: "closed", ...(sawHello ? {} : { beforeHello: true }) }),
+		);
+		control.on("data", (chunk: Buffer) => reader.push(chunk));
 	});
 }

@@ -6,9 +6,9 @@
 import { CLOSE, isIceServer } from "../relay/src/meet.ts";
 import { PeerClosed, type OpenStream, type Transport } from "./ssh.ts";
 
-/** The legacy channel the browser makes and the paired computer takes (kept for pairing and older hosts). */
-export const LABEL = "ssh";
-/** Native access control channel (auth, heartbeat, RPC headers/small responses, events). */
+/** Default channel label for peer/share streams (`peerStream`). */
+export const LABEL = "pine-peer";
+/** Native access control channel (auth, pairing, heartbeat, RPC headers/small responses, events). */
 export const CONTROL_LABEL = "pine-control";
 /** Native access bulk channel (large API payloads, uploads, media, downloads — isolated from control). */
 export const BULK_LABEL = "pine-bulk";
@@ -19,14 +19,6 @@ export const HIGH = 128 * 1024;
 export const LOW = 32 * 1024;
 /** Fallback poll interval while waiting for `onbufferedamountlow` to fire. */
 const DRAIN_POLL_MS = 50;
-
-/** Thrown when an older host rejects `pine-control`/`pine-bulk`, signaling legacy `ssh` fallback. */
-export class NativeUnsupportedError extends Error {
-	constructor(message = "Host does not support native access channels.") {
-		super(message);
-		this.name = "NativeUnsupportedError";
-	}
-}
 
 /** Message-framed bulk data channel (`pine-bulk`) with bounded SCTP backpressure. */
 export type BulkTransport = {
@@ -176,10 +168,6 @@ function toBytes(data: unknown): Uint8Array {
 	return new Uint8Array(0);
 }
 
-function isPeerConnected(pc: RTCPeerConnection): boolean {
-	return pc.connectionState === "connected" || pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
-}
-
 /**
  * Two open data channels (`pine-control` byte stream + `pine-bulk` message-framed channel) on one
  * peer connection with bounded SCTP backpressure (`HIGH` / `LOW`).
@@ -193,9 +181,7 @@ export function nativeChannelTransport(
 ): NativeTransport {
 	let controlListener: ((bytes: Uint8Array) => void) | undefined;
 	let bulkListener: ((frame: Uint8Array) => void) | undefined;
-	let sawControlData = earlyControl.length > 0;
 	controlDc.onmessage = (e) => {
-		sawControlData = true;
 		const bytes = toBytes(e.data);
 		if (controlListener) controlListener(bytes);
 		else earlyControl.push(bytes);
@@ -244,13 +230,7 @@ export function nativeChannelTransport(
 		} catch {}
 		finish(reason);
 	};
-	const onChannelClose = () => {
-		// In browsers, locally created DCs can fire `onopen` via DCEP before an older host's
-		// immediate channel rejection arrives. If the peer closed the channels before sending a
-		// single byte while DTLS/ICE is still connected, treat it as native-unsupported.
-		if (!sawControlData && isPeerConnected(pc)) return end(new NativeUnsupportedError());
-		end();
-	};
+	const onChannelClose = () => end();
 	controlDc.onclose = onChannelClose;
 	bulkDc.onclose = onChannelClose;
 	controlDc.onerror = () => end();
@@ -634,11 +614,7 @@ export function offerNative(id: string, options: PeerOptions): OpenNativeStream 
 						};
 						const onRejected = () => {
 							if (settled) return;
-							if (controlOpen || bulkOpen || isPeerConnected(peer)) {
-								fail(new NativeUnsupportedError());
-							} else {
-								fail(new PeerClosed("no-path"));
-							}
+							fail(new PeerClosed("no-path"));
 						};
 						controlDc.onopen = () => {
 							controlOpen = true;

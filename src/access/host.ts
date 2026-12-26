@@ -9,9 +9,9 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { verifyPushAction } from "../push-crypto.ts";
-import { createNativeAccessServer, httpDaemonBackend, type NativeAccessServer, type NativeBackend } from "./native.ts";
+import { createNativeAccessServer, httpDaemonBackend, MAX_CONNECTIONS, type NativeAccessServer, type NativeBackend, type SessionEvent } from "./native.ts";
+import type { NativePairingHandler } from "./pairing.ts";
 import { answer, type IceServer, type Peer, type PeerPath, type RelayServer, type Signal } from "./peer.ts";
-import { type AccessServer, type Admit, createAccessServer, MAX_CONNECTIONS, pairedKeys, type SessionEvent } from "./server.ts";
 import { AccessStore, type Vault } from "./store.ts";
 
 /** The text the computer signs before the challenge and the service's address (the meeting's `PROOF_PREFIX`). */
@@ -64,12 +64,12 @@ export function fileVault(file: string, cipher?: Cipher): Vault {
 /** The name of the file in the data folder: one name for each form, so that one is never read as the other. */
 export const ACCESS_FILE = { plain: "access.json", sealed: "access.bin" };
 
-/** What a decision of who may authenticate is made from. */
-export interface AdmitContext {
+/** What a pairing handler is constructed from (`createPairing`). */
+export interface PairingContext {
 	store: AccessStore;
 	/** The service's origin, which a pairing link starts with. */
 	service: string;
-	/** Ends every live session of an id (`AccessServer.cut`). */
+	/** Ends every live session of an id (`NativeAccessServer.cut`). */
 	cut(id: string): number;
 }
 
@@ -88,11 +88,8 @@ export interface AccessHostOptions {
 	daemon: () => Promise<string>;
 	/** Optional custom native access backend (defaults to `httpDaemonBackend(daemon)`). */
 	backend?: NativeBackend;
-	/**
-	 * Who may authenticate: paired keys by default (`pairedKeys`); paired keys and pairing in the
-	 * app (`createPairing(...).admit`, which is handed the same store, the service's origin and `cut`).
-	 */
-	admit?: (host: AdmitContext) => Admit;
+	/** Optional native pairing handler (`createPairing(...).handler`), constructed with this host's store, service origin, and `cut`. */
+	pairing?: (host: PairingContext) => NativePairingHandler;
 	onStatus?: (status: HostStatus) => void;
 	/** Sessions that began or ended (the access server's events); `tag` is `{ path }` of the connection. */
 	report?: (event: SessionEvent) => void;
@@ -117,7 +114,7 @@ export interface AccessHost {
 	/** The service's origin. */
 	service: string;
 	store: AccessStore;
-	server: AccessServer;
+	server: NativeAccessServer;
 	status(): HostStatus;
 	/** The devices connected now, and the kind of path each connection took. */
 	connected(): Array<{ id: string; path?: PeerPath }>;
@@ -166,29 +163,21 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 		options.report?.(event);
 	};
 
-	const nativeServer: NativeAccessServer = createNativeAccessServer({
+	const pairingRef: { current?: NativePairingHandler } = {};
+	const server: NativeAccessServer = createNativeAccessServer({
 		store,
 		backend: options.backend ?? httpDaemonBackend(options.daemon),
-		maxConnections: maxPeers,
-		report: reportSession,
-	});
-	const admit = options.admit ? options.admit({ store, service: origin, cut: (id) => server.cut(id) }) : pairedKeys(store);
-	const sshServer: AccessServer = createAccessServer({
-		hostKey: store.hostKey(),
-		admit,
-		daemon: options.daemon,
-		maxConnections: maxPeers,
-		report: reportSession,
-	});
-	const server: AccessServer = {
-		accept: (stream, tag) => sshServer.accept(stream, tag),
-		cut: (id) => sshServer.cut(id) + nativeServer.cut(id),
-		connected: () => [...sshServer.connected(), ...nativeServer.connected()],
-		close: () => {
-			sshServer.close();
-			nativeServer.close();
+		pairing: {
+			handle(req, onCode, signal) {
+				return pairingRef.current ? pairingRef.current.handle(req, onCode, signal) : false;
+			},
 		},
-	};
+		maxConnections: maxPeers,
+		report: reportSession,
+	});
+	if (options.pairing) {
+		pairingRef.current = options.pairing({ store, service: origin, cut: (id) => server.cut(id) });
+	}
 
 	let status: HostStatus = "connecting";
 	const say = (next: HostStatus) => {
@@ -347,24 +336,12 @@ export async function startAccessHost(options: AccessHostOptions): Promise<Acces
 				peers.delete(peer);
 				if (meeting.get(s) === peer) meeting.delete(s);
 			});
-			peer.channel.then(
-				(stream) => {
-					// The meeting has done its part, and legacy SSH takes the channel. The client ends the
-					// meeting once its own end of the channel is open: ended from here, it could close
-					// before the client saw the channel open.
-					if (meeting.get(s) === peer) meeting.delete(s);
-					if (lifetime.signal.aborted || stream.destroyed) return peer.close();
-					const tag: Tag = { path: peer.path(), peer };
-					if (!sshServer.accept(stream, tag)) peer.close();
-				},
-				() => {},
-			);
 			peer.native.then(
 				({ control, bulk }) => {
 					if (meeting.get(s) === peer) meeting.delete(s);
 					if (lifetime.signal.aborted || control.destroyed) return peer.close();
 					const tag: Tag = { path: peer.path(), peer };
-					if (!nativeServer.accept(control, bulk, tag)) peer.close();
+					if (!server.accept(control, bulk, tag)) peer.close();
 				},
 				() => {},
 			);

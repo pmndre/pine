@@ -94,8 +94,7 @@ async function main() {
 		connect,
 		store: idbStore(),
 		relay,
-		// A paired computer, peer to peer: the meeting service at this deployment's address, the peer connection in this document.
-		peer: (id) => peerStream(id, { service: location.href, config }),
+		// A paired computer, peer to peer: native `pine-access-v2` channels over WebRTC.
 		peerNative: (id) => offerNative(id, { service: location.href, config }),
 		pairLink: link,
 		// On an iPhone or iPad a link opens the browser, never the app: the owner chooses before the code is used.

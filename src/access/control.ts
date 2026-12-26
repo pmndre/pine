@@ -496,7 +496,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				relay: relayOf(prefs),
 				daemon: options.daemon,
 				...(options.backend ? { backend: options.backend } : {}),
-				admit: ({ store, service, cut }) =>
+				pairing: ({ store, service, cut }) =>
 					(pairing = createPairing({
 						store,
 						service,
@@ -518,7 +518,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 							options.paired(device);
 							emit();
 						},
-					})).admit,
+					})).handler,
 				onStatus: (_status: HostStatus) => emit(),
 				report: () => emit(),
 			});
@@ -544,7 +544,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 				relay: relayOf(prefs),
 				daemon: options.daemon,
 				...(options.backend ? { backend: options.backend } : {}),
-				admit: ({ store, service, cut }) =>
+				pairing: ({ store, service, cut }) =>
 					(testPairingObj = createPairing({
 						store,
 						service,
@@ -572,7 +572,7 @@ export function createAccessControl(options: AccessControlOptions): AccessContro
 							}
 							emit();
 						},
-					})).admit,
+					})).handler,
 				onStatus: () => emit(),
 				report: (event) => {
 					// A paired device connected on the test service: keep the test host alive.

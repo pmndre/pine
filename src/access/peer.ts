@@ -78,9 +78,7 @@ export interface NativeChannels {
 export interface Peer {
 	/** Hands this peer a message the other one sent. */
 	signal(d: Signal): void;
-	/** The legacy `ssh` channel as a byte stream, once it is open. Rejected when native opens or it never opens. */
-	channel: Promise<Duplex>;
-	/** The native `pine-control` + `pine-bulk` channels, once both are open. Rejected when legacy `ssh` opens or they never open. */
+	/** The native `pine-control` + `pine-bulk` channels, once both are open. */
 	native: Promise<NativeChannels>;
 	/** The path the connection chose, once it is connected. */
 	path(): PeerPath | undefined;
@@ -108,31 +106,22 @@ export interface PeerOptions {
 	timeoutMs?: number;
 }
 
-/** Legacy SSH channel label (kept for pairing and older clients). */
-export const LABEL = "ssh";
-/** Native access control channel (auth, heartbeat, RPC headers/small responses, events). */
+/** Native access control channel (auth, pairing, heartbeat, RPC headers/small responses, events). */
 export const CONTROL_LABEL = "pine-control";
 /** Native access bulk channel (large API payloads, media, downloads — isolated from control). */
 export const BULK_LABEL = "pine-bulk";
 
-/** The computer's side: waits for the client's offer and either `ssh` or `pine-control` + `pine-bulk`. */
+/** The computer's side: waits for the client's offer and `pine-control` + `pine-bulk`. */
 export function answer(options: PeerOptions): Peer {
-	return start(options, { kind: "answer" });
-}
-
-/** The client's legacy side, for tests and the smoke run: makes the offer and the channel (`label`, `ssh` by default). */
-export function offer(options: PeerOptions & { label?: string }): Peer {
-	return start(options, { kind: "offer-ssh", label: options.label ?? LABEL });
+	return start(options, "answer");
 }
 
 /** The client's native side, for tests and Node clients: makes the offer with `pine-control` + `pine-bulk`. */
 export function offerNative(options: PeerOptions): Peer {
-	return start(options, { kind: "offer-native" });
+	return start(options, "offer-native");
 }
 
-type StartMode = { kind: "answer" } | { kind: "offer-ssh"; label: string } | { kind: "offer-native" };
-
-function start(options: PeerOptions, mode: StartMode): Peer {
+function start(options: PeerOptions, mode: "answer" | "offer-native"): Peer {
 	const ndc = requireDatachannel();
 	acquireNdc(ndc);
 	let pc: PeerConnection;
@@ -152,7 +141,6 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 	let bulkStream: NativeBulkChannel | undefined;
 	// Reserve accepted channels before they open. Rejected channels are closed immediately.
 	const taken = new Set<DataChannel>();
-	let sshDc: DataChannel | undefined;
 	let controlDc: DataChannel | undefined;
 	let bulkDc: DataChannel | undefined;
 	let controlOpen = false;
@@ -179,10 +167,6 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 
 	let resolveClosed!: () => void;
 	const closed = new Promise<void>((r) => (resolveClosed = r));
-	let resolveChannel!: (s: Duplex) => void;
-	let rejectChannel!: (e: Error) => void;
-	const channel = new Promise<Duplex>((res, rej) => ((resolveChannel = res), (rejectChannel = rej)));
-	channel.catch(() => {});
 
 	let resolveNative!: (n: NativeChannels) => void;
 	let rejectNative!: (e: Error) => void;
@@ -195,7 +179,6 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 		clearTimeout(timer);
 		clearOverlayTimers();
 		const err = new Error(why ?? "the connection closed before the channel opened");
-		rejectChannel(err);
 		rejectNative(err);
 		stream?.gone();
 		bulkStream?.gone();
@@ -210,35 +193,14 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 		opened = true;
 		clearTimeout(timer);
 		clearOverlayTimers();
-		rejectChannel(new Error("peer opened native channels"));
 		stream = new ChannelStream(controlDc, () => close());
 		bulkStream = new NativeBulkChannel(bulkDc, () => close(), () => stream?.buffered() ?? 0);
 		resolveNative({ control: stream, bulk: bulkStream });
 	};
 
-	const takeSsh = (dc: DataChannel) => {
-		if (done || sshDc || controlDc || bulkDc || dc.getLabel() !== LABEL) {
-			dc.close();
-			return;
-		}
-		sshDc = dc;
-		taken.add(dc);
-		const open = () => {
-			if (done || opened) return;
-			opened = true;
-			clearTimeout(timer);
-			clearOverlayTimers();
-			rejectNative(new Error("peer opened legacy ssh channel"));
-			stream = new ChannelStream(dc, () => close());
-			resolveChannel(stream);
-		};
-		if (dc.isOpen()) open();
-		else dc.onOpen(open);
-	};
-
 	const takeNative = (dc: DataChannel) => {
 		const lbl = dc.getLabel();
-		if (done || sshDc || (lbl !== CONTROL_LABEL && lbl !== BULK_LABEL)) {
+		if (done || (lbl !== CONTROL_LABEL && lbl !== BULK_LABEL)) {
 			dc.close();
 			return;
 		}
@@ -271,13 +233,6 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 		}
 	};
 
-	const takeIncoming = (dc: DataChannel) => {
-		const lbl = dc.getLabel();
-		if (lbl === LABEL) return takeSsh(dc);
-		if (lbl === CONTROL_LABEL || lbl === BULK_LABEL) return takeNative(dc);
-		dc.close();
-	};
-
 	pc.onLocalDescription((sdp, type) => !done && options.send({ sdp: { type, sdp: deprioritizeOverlaySdp(sdp) } }));
 	pc.onLocalCandidate((candidate, mid) => {
 		if (done) return;
@@ -289,18 +244,8 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 	pc.onStateChange((state) => {
 		if (state === "closed" || state === "failed") close(`the connection ${state}`);
 	});
-	if (mode.kind === "answer") {
-		pc.onDataChannel(takeIncoming);
-	} else if (mode.kind === "offer-ssh") {
-		try {
-			const dc = pc.createDataChannel(mode.label);
-			// A channel of another name (a test's) is opened and nothing else: the other side refuses it.
-			if (mode.label === LABEL) takeSsh(dc);
-			else taken.add(dc);
-		} catch (e) {
-			close();
-			throw e;
-		}
+	if (mode === "answer") {
+		pc.onDataChannel(takeNative);
 	} else {
 		try {
 			const c = pc.createDataChannel(CONTROL_LABEL);
@@ -338,7 +283,6 @@ function start(options: PeerOptions, mode: StartMode): Peer {
 				// A message that does not fit this connection changes nothing: the connection times out.
 			}
 		},
-		channel,
 		native,
 		path() {
 			if (done) return undefined;

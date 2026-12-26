@@ -92,7 +92,7 @@ function algorithmOf(blob: Buffer): string | undefined {
 }
 
 /** Parses an unencrypted OpenSSH `ssh-ed25519` private key into a Node `KeyObject` and its 51-byte SSH public blob. */
-function parseOpenSshEd25519(pem: string): { privateKey: KeyObject; publicBlob: Buffer } {
+export function parseOpenSshEd25519(pem: string): { privateKey: KeyObject; publicBlob: Buffer } {
 	const m = /-----BEGIN OPENSSH PRIVATE KEY-----([\s\S]+?)-----END OPENSSH PRIVATE KEY-----/.exec(pem);
 	if (!m) throw new Error("not an OpenSSH private key");
 	const buf = Buffer.from(m[1].replace(/\s+/g, ""), "base64");

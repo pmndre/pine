@@ -67,9 +67,10 @@ Paired devices connect directly over two independent WebRTC DataChannels on the 
     downloads, and media without ever blocking `pine-control`.
 - SCTP pacing (`sendBufferSize: 128 KiB`, `recvBufferSize: 512 KiB`, `maxBurst: 4`, `mtu: 1180`)
   and explicit transport backpressure prevent UDP burst collapse over cellular and Tailscale links.
-- **Transitional compatibility:** hosts accept both `"pine-control"` + `"pine-bulk"` and legacy
-  `"ssh"` DataChannels during rollout; native clients fall back to legacy `"ssh"` when talking to
-  an older host. The daemon's bearer token never crosses the wire to the client.
+- **Native pairing & clean cutover:** Pairing (`code` QR/link and `nearby` Bonjour, ADR 0005) runs
+  natively over `pine-control` (`hello` -> signed `pair` -> host-signed `pair_code` -> `pair_end`),
+  with zero `ssh2` on the host and no legacy `"ssh"` WebRTC DataChannel fallback. The daemon's
+  bearer token never crosses the wire to the client.
 
 ### 3. Single-actor mobile and web session controller
 

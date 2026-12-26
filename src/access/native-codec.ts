@@ -58,6 +58,9 @@ export function parseEd25519Blob(blob: Uint8Array): Uint8Array<ArrayBuffer> | un
 	return blob.slice(19, 51);
 }
 
+/** Pairing mode carried in a native `pair` frame (`code` from QR/link, or `nearby` from Bonjour). */
+export type NativePairMode = "code" | "nearby";
+
 /** Exact transcript signed by the client in `auth`. */
 export function clientTranscript(machineId: string, clientId: string, clientNonce: string, hostNonce: string): Uint8Array<ArrayBuffer> {
 	return encoder.encode(`pine-access-v2\nclient\n${machineId}\n${clientId}\n${clientNonce}\n${hostNonce}`);
@@ -66,6 +69,23 @@ export function clientTranscript(machineId: string, clientId: string, clientNonc
 /** Exact transcript signed by the host in `ready`. */
 export function hostTranscript(machineId: string, clientId: string, hostNonce: string, clientNonce: string): Uint8Array<ArrayBuffer> {
 	return encoder.encode(`pine-access-v2\nhost\n${machineId}\n${clientId}\n${hostNonce}\n${clientNonce}`);
+}
+
+/** Exact transcript signed by the client in `pair`. */
+export function pairTranscript(
+	machineId: string,
+	clientId: string,
+	mode: NativePairMode,
+	secret: string,
+	clientNonce: string,
+	hostNonce: string,
+): Uint8Array<ArrayBuffer> {
+	return encoder.encode(`pine-access-v2\npair\n${machineId}\n${clientId}\n${mode}\n${secret}\n${clientNonce}\n${hostNonce}`);
+}
+
+/** Exact transcript signed by the host in `pair_code`. */
+export function hostPairTranscript(machineId: string, clientId: string, hostNonce: string, clientNonce: string): Uint8Array<ArrayBuffer> {
+	return encoder.encode(`pine-access-v2\npair-host\n${machineId}\n${clientId}\n${hostNonce}\n${clientNonce}`);
 }
 
 /** Length-prefixed JSON control frame (`[u32be length][utf8 json]`). */

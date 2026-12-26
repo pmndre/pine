@@ -9,18 +9,17 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { after, before, test } from "node:test";
 import { gunzipSync, gzipSync } from "node:zlib";
-import ssh2 from "ssh2";
-import { remoteCommand } from "../../src/remote.ts";
 import { type AccessHost, startAccessHost } from "../../src/access/host.ts";
 import {
 	connectNativeAccess,
 	createNativeAccessServer,
 	httpDaemonBackend,
+	newNativeClientKey,
 	type NativeClientKey,
 } from "../../src/access/native.ts";
 import { type BulkChannel, type NativeChannels, offerNative, type Peer, type Signal } from "../../src/access/peer.ts";
-import { AccessStore, memoryVault, newEd25519Key } from "../../src/access/store.ts";
-import { exec, firstLine, join, type Meeting, serveMeeting, sshOver, until } from "./support/meeting.ts";
+import { AccessStore, memoryVault } from "../../src/access/store.ts";
+import { type Meeting, serveMeeting, until } from "./support/meeting.ts";
 
 const DAEMON_TOKEN = "super-secret-daemon-token-must-never-cross-wire";
 const LARGE_PAYLOAD = randomBytes(1024 * 1024); // 1 MiB incompressible
@@ -36,19 +35,8 @@ const folders: string[] = [];
 const hosts: AccessHost[] = [];
 const meetings: Meeting[] = [];
 
-function keyPair(): NativeClientKey & { private: string } {
-	const raw = newEd25519Key();
-	const parsed = ssh2.utils.parseKey(raw.private);
-	if (parsed instanceof Error) throw parsed;
-	return {
-		private: raw.private,
-		publicBlob: raw.public,
-		sign(data: Buffer) {
-			const sig = parsed.sign(data);
-			if (sig instanceof Error) throw sig;
-			return sig;
-		},
-	};
+function keyPair(): NativeClientKey {
+	return newNativeClientKey();
 }
 
 function joinNative(service: string, id: string): { peer: Peer; native: Promise<NativeChannels>; close(): void } {
@@ -544,27 +532,4 @@ test("native access security: remove(id) cuts live native sessions immediately",
 	await client.closed;
 	await until(() => host.connected().length === 0, "native cut immediately");
 	peer.close();
-});
-
-test("native access compatibility: legacy ssh client and native client connect simultaneously to same host", async () => {
-	const m = await meeting();
-	const { host, phone } = await setupHost(m.url);
-
-	const nativePeer = joinNative(m.url, host.machineId);
-	const ch = await nativePeer.native;
-	const nativeClient = await connectNativeAccess(ch.control, ch.bulk, { machineId: host.machineId, key: phone });
-
-	const legacyPeer = join(m.url, host.machineId);
-	const ssh = sshOver(await legacyPeer.channel, host.machineId, phone.private);
-	const sshClient = await ssh.ready;
-	assert.equal(await firstLine(await exec(sshClient, remoteCommand())), serviceLine());
-
-	const res = await nativeClient.request({ method: "GET", url: "/status" });
-	assert.equal(res.status, 200);
-	assert.equal(host.connected().length, 2);
-
-	sshClient.end();
-	legacyPeer.close();
-	nativeClient.close();
-	nativePeer.close();
 });

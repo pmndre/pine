@@ -49,6 +49,7 @@ private const val MAX_API_BYTES = 64 * 1024 * 1024
 
 private val RANGE_CHECK = Regex("^bytes=([0-9]{0,15})-([0-9]{0,15})$")
 private val SHOWN_MIME = Regex("^(image|video|audio)/")
+private val PAIR_DIGITS = Regex("^[0-9]{4}$")
 
 /** Parses a 51-byte RFC 8709 `ssh-ed25519` public key blob into its 32-byte raw public key. */
 internal fun parseEd25519Blob(blob: ByteArray): ByteArray? {
@@ -83,12 +84,29 @@ private fun clientTranscript(machineId: String, clientId: String, clientNonce: S
 private fun hostTranscript(machineId: String, clientId: String, hostNonce: String, clientNonce: String): ByteArray =
 	"pine-access-v2\nhost\n$machineId\n$clientId\n$hostNonce\n$clientNonce".toByteArray(Charsets.UTF_8)
 
+private fun pairTranscript(
+	machineId: String,
+	clientId: String,
+	mode: String,
+	secret: String,
+	clientNonce: String,
+	hostNonce: String,
+): ByteArray =
+	"pine-access-v2\npair\n$machineId\n$clientId\n$mode\n$secret\n$clientNonce\n$hostNonce".toByteArray(Charsets.UTF_8)
+
+private fun hostPairTranscript(machineId: String, clientId: String, hostNonce: String, clientNonce: String): ByteArray =
+	"pine-access-v2\npair-host\n$machineId\n$clientId\n$hostNonce\n$clientNonce".toByteArray(Charsets.UTF_8)
+
 private fun readControlFrame(input: DataInputStream): JSONObject {
 	val len = input.readInt()
 	if (len <= 0 || len > MAX_CONTROL_FRAME) throw IOException("Invalid control frame length: $len")
 	val bytes = ByteArray(len)
 	input.readFully(bytes)
-	return JSONObject(String(bytes, Charsets.UTF_8))
+	return try {
+		JSONObject(String(bytes, Charsets.UTF_8))
+	} catch (e: Exception) {
+		throw IOException("Invalid control JSON", e)
+	}
 }
 
 private fun encodeControlFrame(msg: JSONObject): ByteArray {
@@ -862,5 +880,146 @@ class NativeAccessClient private constructor(
 				throw RemoteError("ssh", words.cut, passing = true)
 			}
 		}
+	}
+}
+
+/** Outcome of one native `pine-access-v2` pairing exchange over `pine-control`. */
+internal sealed interface NativePairResult {
+	data class Allowed(val name: String) : NativePairResult
+	data object Refused : NativePairResult
+	data object Expired : NativePairResult
+	data object NotLetIn : NativePairResult
+	data object Impostor : NativePairResult
+	data object WrongService : NativePairResult
+	data class Closed(val beforeHello: Boolean) : NativePairResult
+}
+
+/**
+ * Runs one native `pine-access-v2` pairing exchange (`hello` -> `pair` -> `pair_code` -> `pair_end`)
+ * over `pine-control`. Verifies the host key against `machineId` BEFORE sending `pair`, verifies
+ * the host signature on `pair_code`, checks `expectedService` for nearby pairing (ADR 0005), and
+ * clears the handshake timeout once `pair_code` arrives so waiting for the owner's answer is
+ * bounded only by `waitMs`.
+ */
+internal fun pairNative(
+	pair: NativeChannelPair,
+	machineId: String,
+	mode: String,
+	secret: String,
+	name: String,
+	key: DeviceKey,
+	expectedService: String? = null,
+	handshakeMs: Long = 10_000L,
+	waitMs: Long = PAIR_WAIT_MS,
+	onCode: (code: String, computer: String?) -> Unit = { _, _ -> },
+): NativePairResult {
+	// Channel already closed before reading `hello` (never sent `pair`): caller may retry once.
+	if (!pair.isOpen) {
+		runCatching { pair.close() }
+		return NativePairResult.Closed(beforeHello = true)
+	}
+	val timerLock = Any()
+	var timer: java.util.Timer? = null
+	fun armTimer(ms: Long) = synchronized(timerLock) {
+		timer?.cancel()
+		if (ms <= 0L) {
+			timer = null
+			return@synchronized
+		}
+		val t = java.util.Timer("pine-pair-timeout", true)
+		timer = t
+		t.schedule(object : java.util.TimerTask() {
+			override fun run() {
+				runCatching { pair.close() }
+			}
+		}, ms)
+	}
+	fun cancelTimer() = synchronized(timerLock) {
+		timer?.cancel()
+		timer = null
+	}
+
+	var sawHello = false
+	var sawCode = false
+	try {
+		val input = DataInputStream(pair.controlInput)
+		armTimer(handshakeMs)
+
+		val hello = readControlFrame(input)
+		sawHello = true
+		if (hello.optString("t") != "hello" || hello.optInt("v", 0) != NATIVE_VERSION) {
+			return NativePairResult.Impostor
+		}
+		val hostKeyB64 = hello.optString("key")
+		val hostNonce = hello.optString("nonce")
+		if (hostKeyB64.isEmpty() || hostNonce.isEmpty()) return NativePairResult.Impostor
+		val hostBlob = runCatching { Base64.getDecoder().decode(hostKeyB64) }.getOrNull() ?: return NativePairResult.Impostor
+		if (parseEd25519Blob(hostBlob) == null || blobKeyId(hostBlob) != machineId) {
+			return NativePairResult.Impostor
+		}
+
+		val clientNonceBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+		val clientNonce = Base64.getUrlEncoder().withoutPadding().encodeToString(clientNonceBytes)
+		val clientBlob = key.publicKeyBlob
+		val clientId = key.deviceId
+		val sig = key.signEd25519(pairTranscript(machineId, clientId, mode, secret, clientNonce, hostNonce))
+		val pairMsg = JSONObject()
+			.put("t", "pair")
+			.put("mode", mode)
+			.put("secret", secret)
+			.put("key", Base64.getEncoder().encodeToString(clientBlob))
+			.put("nonce", clientNonce)
+			.put("name", cleanName(name))
+			.put("sig", Base64.getUrlEncoder().withoutPadding().encodeToString(sig))
+		pair.controlOutput.write(encodeControlFrame(pairMsg))
+
+		while (true) {
+			val msg = readControlFrame(input)
+			when (msg.optString("t")) {
+				"pair_code" -> {
+					val code = msg.opt("code") as? String
+					val hostSigB64Url = msg.opt("sig") as? String
+					if (code == null || !PAIR_DIGITS.matches(code) || hostSigB64Url.isNullOrEmpty()) {
+						return NativePairResult.Impostor
+					}
+					val hostSig = runCatching { Base64.getUrlDecoder().decode(hostSigB64Url) }.getOrNull()
+						?: return NativePairResult.Impostor
+					val expectedHostTranscript = hostPairTranscript(machineId, clientId, hostNonce, clientNonce)
+					if (!verifyEd25519Blob(hostBlob, expectedHostTranscript, hostSig)) {
+						return NativePairResult.Impostor
+					}
+					if (expectedService != null) {
+						val announced = (msg.opt("service") as? String)?.let { httpsOrigin(it)?.first }
+						if (announced != expectedService) return NativePairResult.WrongService
+					}
+					// Handshake complete: wait for the owner's answer without firing the handshake timeout.
+					armTimer(waitMs)
+					sawCode = true
+					val computer = (msg.opt("computer") as? String)?.let(::cleanName)?.ifEmpty { null }
+					onCode(code, computer)
+				}
+				"pair_end" -> {
+					val ok = msg.opt("ok") as? Boolean
+					if (ok == true) {
+						// Never accept `ok: true` without a host-signed `pair_code` proving host key ownership.
+						if (!sawCode) return NativePairResult.Impostor
+						val computerName = cleanName(msg.opt("name") as? String ?: "").ifEmpty { YOUR_COMPUTER }
+						return NativePairResult.Allowed(computerName)
+					}
+					return when (msg.optString("reason")) {
+						"refused" -> NativePairResult.Refused
+						"not_let_in" -> NativePairResult.NotLetIn
+						else -> NativePairResult.Expired
+					}
+				}
+			}
+		}
+	} catch (_: EOFException) {
+		return if (sawCode) NativePairResult.Expired else NativePairResult.Closed(beforeHello = !sawHello)
+	} catch (_: IOException) {
+		return if (sawCode) NativePairResult.Expired else NativePairResult.Closed(beforeHello = !sawHello)
+	} finally {
+		cancelTimer()
+		runCatching { pair.close() }
 	}
 }
