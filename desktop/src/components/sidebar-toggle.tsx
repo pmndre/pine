@@ -95,6 +95,9 @@ export function SidebarCycleButton({
 	const { isMobile, openMobile, setOpenMobile } = useSidebar();
 	const state = s.sidebarCycleState(isMobile ? openMobile : undefined);
 	const next = nextSidebarCycleState(state, isMobile);
+	// In mobile rail-only mode the rail is already visible and tapping simply reopens the sidebar Sheet,
+	// so show the single-division "Show sidebar" icon rather than the desktop three-panel icon.
+	const iconNext: SidebarCycleState = isMobile && state === 3 ? 1 : next;
 	const label = (isMobile ? MOBILE_NEXT_LABEL : DESKTOP_NEXT_LABEL)[state];
 
 	const onClick = () => {
@@ -146,7 +149,7 @@ export function SidebarCycleButton({
 					/>
 				}
 			>
-				<SidebarCycleIcon next={next} />
+				<SidebarCycleIcon next={iconNext} />
 			</TooltipTrigger>
 			<TooltipContent side={tooltipSide} align={tooltipAlign}>
 				{label}
