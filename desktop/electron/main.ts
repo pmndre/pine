@@ -2150,11 +2150,20 @@ function wire(): void {
 	// Where the browser panel is, and which conversation's tab is in front there: its page is laid over the panel.
 	handle("pine:browser-show", (w, key: unknown, index: unknown, bounds: unknown) => {
 		const b = bounds as Partial<Bounds> | undefined;
+		const coord = (v: unknown, max: number): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= max;
 		const fine = (v: unknown, max: number): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
-		const place = b && fine(b.x, 20_000) && fine(b.y, 20_000) && fine(b.width, 20_000) && fine(b.height, 20_000) && b.width >= 1 && b.height >= 1 ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
-		// (The page's places are in its own points, which the window's zoom makes larger or smaller.)
+		const place = b && coord(b.x, 20_000) && coord(b.y, 20_000) && coord(b.width, 20_000) && coord(b.height, 20_000) && b.width >= 1 && b.height >= 1 ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
+		// (The page's places are in its own points, which the window's zoom makes larger or smaller.
+		// Snap inward to integer DIPs once after scaling so fractional split widths never clip the panel border.)
 		const zoom = w.win.webContents.getZoomFactor() ?? 1;
-		const scaled = place && { x: Math.round(place.x * zoom), y: Math.round(place.y * zoom), width: Math.round(place.width * zoom), height: Math.round(place.height * zoom) };
+		let scaled: Bounds | undefined;
+		if (place) {
+			const x = Math.max(0, Math.ceil(place.x * zoom - 0.01));
+			const y = Math.max(0, Math.ceil(place.y * zoom - 0.01));
+			const width = Math.floor((place.x + place.width) * zoom + 0.01) - x;
+			const height = Math.floor((place.y + place.height) * zoom + 0.01) - y;
+			if (width >= 1 && height >= 1) scaled = { x, y, width, height };
+		}
 		return browsers.show(w.win, typeof key === "string" && !w.host && w.service ? key : undefined, fine(index, 99) ? index : 0, scaled);
 	});
 	handle("pine:browser-focus", (w) => browsers.focus(w.win));
