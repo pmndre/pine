@@ -1755,11 +1755,16 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 /* Mobile sidebar Sheet keeps a constant width (52px favorites rail + list, clamped so a tappable
    backdrop strip remains on narrow phones) and slides via GPU `translate3d(-52px, 0, 0) <-> (0, 0, 0)`
-   so toggling the rail never animates `width` or reflows the conversation list. The independent CSS
-   `translate` property stays free for SheetContent's open/close entrance animation. */
+   so toggling the rail never animates `width` or reflows the conversation list. The outer popup is
+   visually transparent so the left 52px rail column and right 284px drawer surface can animate
+   independently: when the rail is already open (`3 <-> 2`), the rail stays completely stationary at
+   `x = 0` while only the right drawer glides out from behind its edge (`clip-path`). */
 [data-slot="sidebar"][data-mobile="true"] {
 	width: min(21rem, calc(100vw - 3rem));
-	overflow: hidden;
+	background: transparent;
+	border-right: 0;
+	box-shadow: none;
+	overflow: visible;
 	transform: translate3d(-52px, 0, 0);
 	will-change: transform, opacity;
 	backface-visibility: hidden;
@@ -1770,6 +1775,32 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 }
 [data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"]) {
 	transform: translate3d(0, 0, 0);
+}
+/* When opening or dismissing the Sheet while the favorites rail stays open (`3 -> 2` / `2 -> 3`),
+   keep the outer popup (and its left 52px rail + toggle) pinned at `x = 0` with an imperceptible
+   opacity transition (`0.999 <-> 1`) so Base UI waits the full 200ms while only the right drawer
+   slides in/out behind the rail — preventing any duplicated rail sliding over the standalone rail. */
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] {
+	translate: 0 0;
+	opacity: 0.999;
+}
+[data-slot="mobile-sidebar-drawer-clip"] {
+	clip-path: inset(0 -32px 0 0);
+}
+[data-slot="mobile-sidebar-drawer"] {
+	will-change: transform, opacity;
+	backface-visibility: hidden;
+	transform: translate3d(0, 0, 0);
+	opacity: 1;
+	transition:
+		transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 160ms ease;
+}
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-starting-style] [data-slot="mobile-sidebar-drawer"],
+[data-slot="sidebar"][data-mobile="true"]:has([data-slot="favorites-rail-shell"][data-state="open"])[data-ending-style] [data-slot="mobile-sidebar-drawer"] {
+	transform: translate3d(-100%, 0, 0);
+	opacity: 0;
 }
 /* Counter-translate the mobile header toggle by +52px while the Sheet sits at -52px so the cycle
    button stays pinned to the exact same screen coordinate on every frame. */
@@ -1884,6 +1915,7 @@ html.dark[data-sunk-floor="true"]:not([data-translucent="true"]) [data-slot="pin
 	[data-slot="sidebar-shell"],
 	[data-slot="sidebar"][data-mobile="true"],
 	[data-slot="mobile-sidebar-lead"],
+	[data-slot="mobile-sidebar-drawer"],
 	[data-slot="favorites-rail-shell"],
 	[data-slot="sidebar-list-shell"],
 	[data-slot="favorites-rail-inner"],
