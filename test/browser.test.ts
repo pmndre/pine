@@ -231,7 +231,7 @@ test("browser: opening a local address asks in safe, auto-allows loopback in aut
 	t.after(() => target.close());
 	const port = (target.address() as net.AddressInfo).port;
 	// No browser is started: the program it would run does not exist. What is tested is who gets asked.
-	const h = await harness({ pine: { http: { port: 0 }, mcp: { browser: { pine: "browser", options: { executablePath: "/nonexistent/browser" } } } }, agents: { main: { agent: { untrusted: { mcp: ["browser"] } } } } });
+	const h = await harness({ pine: { defaults: { mode: "safe" }, http: { port: 0 }, mcp: { browser: { pine: "browser", options: { executablePath: "/nonexistent/browser" } } } }, agents: { main: { agent: { untrusted: { mcp: ["browser"] } } } } });
 	t.after(() => h.close());
 	let answer = false;
 	const asked: any[] = [];

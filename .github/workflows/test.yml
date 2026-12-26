@@ -78,6 +78,13 @@ jobs:
       - run: node scripts/test.mjs --test-force-exit --test-timeout=180000 "test/*.test.ts"
         env:
           PINE_TEST_PATIENCE: "4"
+      # Run desktop pure-Node unit tests on the same macOS runner instead of requesting a second
+      # macos-15 runner in parallel (two concurrent macos-15 jobs often starve on hosted capacity).
+      - if: runner.os == 'macOS'
+        run: npm ci && npm run check && npm run test:unit
+        working-directory: desktop
+        env:
+          PINE_TEST_PATIENCE: "4"
 
   desktop-changed:
     if: github.event_name != 'pull_request' || github.head_ref != 'next' || github.event.pull_request.head.repo.full_name != github.repository
@@ -107,7 +114,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15", "windows-latest"]') }}
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
