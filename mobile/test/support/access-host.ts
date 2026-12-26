@@ -199,7 +199,7 @@ let pairing: Pairing | undefined;
 let visible = process.argv.includes("--nearby");
 
 async function waitingHost(folder: string, pairing?: (context: PairingContext) => unknown, report?: (event: SessionEvent) => void) {
-	const daemonLine = async () => serviceLine;
+	const daemonLine = async () => serviceLine ?? "";
 	const host = await startAccessHost({
 		service,
 		folder,
