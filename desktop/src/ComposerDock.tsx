@@ -28,7 +28,7 @@ import { Separator } from "@/components/ui/separator";
 import { TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Approval, AskedQuestion } from "./api.ts";
 import { APPROVAL_HOSTED, ApprovalInlineContent, type ApprovalDecisionHandler, keyboardFree } from "./ApprovalDialog.tsx";
-import { approvalHeadline, resolveApprovalDetails } from "./approval-view.ts";
+import { approvalAsk, approvalLine, resolveApprovalDetails } from "./approval-view.ts";
 import { type ComposerDockItem, type Tab, store, useModel } from "./model.ts";
 import { questionAnswerSummary, questionNumbers } from "./questions.ts";
 import { oneLine, plural } from "./text.ts";
@@ -62,23 +62,18 @@ export function FoldButton({ label, onClick }: { label: string; onClick: () => v
 	);
 }
 
-/** Short label for an approval's collapsed rail row. */
-function approvalRowLabel(req: Approval): string {
+/** Short label for an approval's row. Open, the agent's sentence stands below it, so the row only says whose it is. */
+function approvalRowLabel(req: Approval, open = false): string {
 	if (req.inputs?.length) {
 		const names = req.inputs.map((f) => f.name).join(", ");
 		return `Secret needed: ${names}`;
 	}
-	return oneLine(approvalHeadline(req));
+	return open ? oneLine(approvalAsk(req)) : approvalLine(req);
 }
 
+/** The one mark that stays on the heading: the request may come from what the agent read. The tool and "critical" are under "Technical details". */
 function ApprovalMarks({ req }: { req: Approval }) {
-	return (
-		<>
-			<Badge variant="secondary" className="h-auto min-h-5 max-w-full py-0 whitespace-normal wrap-anywhere">{req.tool}</Badge>
-			{req.critical ? <Badge variant="destructive" data-mark="critical">critical</Badge> : null}
-			{req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null}
-		</>
-	);
+	return req.tainted ? <Badge variant="destructive" data-mark="tainted">after outside content</Badge> : null;
 }
 
 /** Short muted preview shown on a collapsed rail row when the row is not expanded. */
@@ -324,7 +319,7 @@ export function ComposerRailView({
 						)}
 						<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
 							<span className="min-w-0 flex-[1_1_10rem] truncate text-xs font-medium text-foreground">
-								{approvalRowLabel(req)}
+								{approvalRowLabel(req, true)}
 							</span>
 							<ApprovalMarks req={req} />
 						</div>
@@ -380,7 +375,7 @@ export function ComposerRailView({
 						: isChoice && req
 							? oneLine(req.summary)
 							: req
-								? approvalRowLabel(req)
+								? approvalRowLabel(req, isOpen)
 								: "";
 
 					const preview = isQ && q
