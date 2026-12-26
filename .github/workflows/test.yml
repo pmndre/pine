@@ -47,7 +47,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "windows-latest"]') }}
+        # macos-15 (arm64) frequently fails runner acquisition at 15 min under GitHub's arm64 capacity
+        # limits; macos-15-intel runs the same macOS 15 OS and sandbox-exec without arm64 starvation.
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
